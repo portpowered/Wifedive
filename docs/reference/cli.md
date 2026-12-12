@@ -808,6 +808,7 @@ Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-browser    Only print the link address; do not open it in a browser
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --no-wait       Ask the running daemon to start the link and print its code and address at once; the daemon waits for approval
       --json          Print machine-readable JSON
   -h, --help          Print help
 ```

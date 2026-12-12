@@ -6,6 +6,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- **Sign in to Port OS in setup.** The setup window has a required **Sign in to Port OS** step after Port OS starts: **Sign in** opens the Port OS sign-in page with the code already in it, you approve this computer, and the window goes on to your agent by itself. The code is shown small for signing in on another device. A failed sign-in (no network, too slow, declined) is an error card with **Try again**. A computer already linked skips the step. The command line and the daemon still work without signing in.
+- **`portos cloud link --no-wait`** asks the running daemon to start the link and prints its code and sign-in page at once; the daemon waits for approval, and `portos cloud status` follows it. A link that could not start is now reported by `cloud status` too (`lastLinkError`).
+
 ### Changed
 
 - **A calmer setup window.** The header of the setup window and Choose agent... is the Port OS logo and the window's title alone: the line under it (**Starting up. This takes a few seconds.**, **Something went wrong while starting.**) is gone. While Port OS starts, the window shows only the steps (**Starting Port OS**, **Setting up your agent**, **Ready**), with the error card under them when the start fails: the second, larger logo and the heading over them (**Starting Port OS**, **Port OS did not start**, **Port OS is ready**) are gone, and the steps no longer float in an empty card. A screen reader still hears the step, or that the start failed and why. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).

@@ -100,7 +100,11 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Logs { count } => crate::events::logs(&home, count, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
-        Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,
+        // The daemon runs the link and waits for approval (the setup window).
+        Command::Cloud(CloudCmd::Link { no_wait: true, .. }) => {
+            one_shot(&home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await
+        }
+        Command::Cloud(CloudCmd::Link { no_browser, .. }) => link(&home, out, no_browser).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
         Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,

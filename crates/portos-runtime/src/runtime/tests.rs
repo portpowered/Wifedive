@@ -1777,6 +1777,28 @@ async fn m13_a_declined_or_abandoned_runtime_link_stores_nothing() {
     e.rt.shutdown().await;
 }
 
+/// A link that cannot start because Port OS Cloud does not answer fails
+/// with `CLOUD_UNREACHABLE`, and `cloud/status` says so afterwards (the
+/// setup window shows why).
+#[tokio::test]
+async fn m13_a_runtime_link_that_cannot_start_is_the_last_link_error() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    drop(service);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let err = api.call("cloud/link", Value::Null).await.unwrap_err();
+    assert_eq!(err.data.as_ref().map(|d| d["reason"].clone()), Some(json!("CLOUD_UNREACHABLE")), "{err:?}");
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(
+        (status["state"].clone(), status["lastLinkError"]["data"]["reason"].clone()),
+        (json!("unlinked"), json!("CLOUD_UNREACHABLE"))
+    );
+    assert!(api.call("cloud/link", Value::Null).await.is_err(), "it is tried again each time");
+    e.rt.shutdown().await;
+}
+
 #[test]
 fn routes_keep_each_hardware_mac_address_once_in_one_form() {
     let raw: Vec<String> = ["00-0e-58-A0-B1-C2", "00:00:00:00:00:00", "00:0e:58:a0:b1:c2", "09:00:00:00:00:71", "001a11000071"]
