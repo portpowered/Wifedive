@@ -2,10 +2,12 @@
 // Choose agent window, the Droid settings window and the droid's own window.
 //
 // A card says, in this order: a short title ("Couldn't set up the droid",
-// or "Error"), the error's code ("Code: DROID_SETUP_FAILED"), what went
-// wrong in plain words, what to do about it, and its actions, right-aligned
-// at the bottom (Try again last, as the primary). The raw message (the CLI's
-// or Codex's own words) is under Details.
+// or "Error"), then one paragraph: what went wrong in plain words and what
+// to do about it (where to look if it keeps happening last). At the bottom
+// its code (DROID_SETUP_FAILED), small, and Details, which opens the raw
+// message (the CLI's or Codex's own words), on the left; its actions on the
+// right (Try again last, as the primary). A card the user may dismiss has
+// an x at its top right, and Escape dismisses it too (dismissible()).
 //
 // A page puts the card's frame in its markup, with its buttons:
 //
@@ -16,15 +18,15 @@
 // and shows an error with PortosErrors.show(card, {code, message}): the
 // title and lines come from the code (`data.reason`, or `data.type`), or,
 // for the droid's page server, which answers with words alone, from the
-// message. An unknown code gets the generic card (with no code, no Code
-// line). Text between backticks is shown as code.
+// message. An unknown code gets the generic card (with no code, no code
+// shown). Text between backticks is shown as code.
 "use strict";
 (function (root) {
   const LOG = "`logs\\daemon.log` in the Port OS home";
   const GENERIC = {
     title: "Error",
     what: "Something went wrong.",
-    fix: `Try again; if it keeps failing, run \`portos doctor\` or check ${LOG}.`,
+    fix: `Try again. If it keeps failing, run \`portos doctor\` or check ${LOG}.`,
   };
 
   // Each known code: its title and lines, and `cases` for a message that
@@ -255,40 +257,64 @@
       });
   }
 
-  // The card's part `name`, made the first time, before its actions.
-  function part(card, name, tag) {
-    let el = card.querySelector(`:scope > .error-card-${name}`);
-    if (!el) {
-      el = document.createElement(tag);
-      el.className = `error-card-${name}`;
-      card.insertBefore(el, card.querySelector(":scope > .error-card-actions"));
-    }
+  function make(tag, cls) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
     return el;
+  }
+
+  // The card's parts, made the first time it is shown: its title (and the
+  // dismiss x, with dismissible()), the paragraph, the raw message, and
+  // the bottom row of the code, Details and the page's own actions.
+  function build(card) {
+    let head = card.querySelector(":scope > .error-card-head");
+    if (head) return head;
+    const actions = card.querySelector(":scope > .error-card-actions") || make("div", "error-card-actions");
+    head = make("div", "error-card-head");
+    head.appendChild(make(card.dataset.heading || "h3", "error-card-title"));
+    const text = make("p", "error-card-text");
+    text.append(make("span", "error-card-what"), " ", make("span", "error-card-fix"));
+    const raw = make("p", "error-card-raw");
+    raw.id = `${card.id || "error-card"}-detail`;
+    raw.hidden = true;
+    const code = make("span", "error-card-code");
+    const label = make("span", "error-card-sr");
+    label.textContent = "Error code ";
+    code.append(label, make("code"));
+    const more = make("button", "error-card-more");
+    more.type = "button";
+    more.textContent = "Details";
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", raw.id);
+    more.addEventListener("click", () => openDetails(card, raw.hidden));
+    const meta = make("div", "error-card-meta");
+    meta.append(code, more);
+    const foot = make("div", "error-card-foot");
+    foot.append(meta, actions);
+    card.append(head, text, raw, foot);
+    return head;
+  }
+
+  function openDetails(card, open) {
+    const more = card.querySelector(".error-card-more");
+    card.querySelector(".error-card-raw").hidden = !open;
+    if (more) more.setAttribute("aria-expanded", String(open));
   }
 
   // Shows `error` in `card`; returns what it says.
   function show(card, error) {
     const d = describe(error);
-    part(card, "title", card.dataset.heading || "h3").textContent = d.title;
-    const code = part(card, "code", "p");
-    code.textContent = "Code: ";
-    const value = document.createElement("code");
-    value.textContent = d.code;
-    code.appendChild(value);
+    build(card);
+    card.querySelector(".error-card-title").textContent = d.title;
+    setText(card.querySelector(".error-card-what"), d.what);
+    setText(card.querySelector(".error-card-fix"), d.fix);
+    const code = card.querySelector(".error-card-code");
+    code.querySelector("code").textContent = d.code;
     code.hidden = !d.code;
-    setText(part(card, "what", "p"), d.what);
-    setText(part(card, "fix", "p"), d.fix);
-    const details = part(card, "details", "details");
-    if (!details.firstChild) {
-      const summary = document.createElement("summary");
-      summary.textContent = "Details";
-      const raw = document.createElement("p");
-      raw.className = "error-card-raw";
-      details.append(summary, raw);
-    }
-    details.querySelector(".error-card-raw").textContent = d.detail;
-    details.hidden = !d.detail;
-    details.open = false;
+    card.querySelector(".error-card-raw").textContent = d.detail;
+    card.querySelector(".error-card-more").hidden = !d.detail;
+    openDetails(card, false);
+    card.querySelector(".error-card-meta").hidden = !d.code && !d.detail;
     card.dataset.code = d.code;
     card.hidden = false;
     return d;
@@ -298,5 +324,26 @@
     card.hidden = true;
   }
 
-  root.PortosErrors = { describe, show, hide, KNOWN, GENERIC };
+  // Gives `card` a dismiss x at its top right, and has Escape dismiss it
+  // while it shows: both call `onDismiss` (which hides it, say). Returns
+  // the x, `<card id>-dismiss`.
+  function dismissible(card, onDismiss) {
+    const head = build(card);
+    const x = make("button", "error-card-close");
+    x.type = "button";
+    if (card.id) x.id = `${card.id}-dismiss`;
+    x.setAttribute("aria-label", "Dismiss");
+    x.title = "Dismiss";
+    x.innerHTML = '<svg viewBox="0 0 14 14" aria-hidden="true" focusable="false"><path d="M2 2l10 10M12 2L2 12"/></svg>';
+    x.addEventListener("click", () => onDismiss());
+    head.appendChild(x);
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || card.hidden) return;
+      e.preventDefault();
+      onDismiss();
+    });
+    return x;
+  }
+
+  root.PortosErrors = { describe, show, hide, dismissible, KNOWN, GENERIC };
 })(typeof globalThis !== "undefined" ? globalThis : window);

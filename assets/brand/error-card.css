@@ -1,23 +1,25 @@
-/* The Port OS error card (errors.js fills it), shared by the tray's setup
+/* The Port OS error card (errors.js builds it), shared by the tray's setup
    and Choose agent window, the Droid settings window and the droid's own
    window. Load it after tokens.css and type.css: it uses their levels.
 
-     [!] Couldn't set up the droid        heading
-     Code: DROID_SETUP_FAILED             caption, the code in the mono face
-     What went wrong, in plain words.     body
-     What to do about it.                 body
-     > Details                            caption: the raw message, closed
-                       [Cancel] [Try again]  the actions, right-aligned
+     Couldn't reach the droid                              [x]  heading; x only
+                                                                 when dismissible
+     The droid isn't running, so it didn't answer. Try again.   body: what
+     If it keeps failing, run `portos instances list`.          happened, then
+                                                                 what to do
+     DROID_UNREACHABLE  Details >                  [Try again]  caption, mono
+                                                                 code; actions
 
-   Buttons take the page's own button style. `.compact` is the droid
+   Details opens the raw message (the CLI's or Codex's own words) above the
+   bottom row. Buttons take the page's own button style: the primary (Try
+   again) filled and last, the others outlined. `.compact` is the droid
    window's: less padding, and colours from `--error-card-*`. */
 .error-card {
   box-sizing: border-box;
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1, 4px);
-  padding: var(--space-4, 16px);
+  padding: var(--space-5, 20px);
   border: 1px solid var(--error-card-edge, color-mix(in srgb, var(--color-destructive) 45%, transparent));
   border-radius: var(--radius-xl, 12px);
   background: var(--error-card-surface, var(--color-card));
@@ -36,34 +38,56 @@
   margin: 0;
 }
 
-.error-card-title {
-  margin: 0;
+/* The title, and the dismiss x at the top right, centred on its first line. */
+.error-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2, 8px);
+}
+
+.error-card-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   font: var(--type-heading);
   letter-spacing: var(--type-heading-tracking);
 }
 
-/* A red "!" before the title; screen readers read the title alone. */
-.error-card-title::before {
-  content: "!" / "";
+.error-card .error-card-close {
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  /* The x's strokes end where the buttons' right edges do. */
+  margin: 0 -5px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md, 6px);
   display: grid;
   place-items: center;
-  background: var(--color-destructive);
-  color: #fff;
-  font: 800 var(--type-caption-size) / 1 var(--type-family);
+  background: none;
+  color: var(--error-card-muted, var(--color-muted-foreground));
+  cursor: pointer;
 }
 
-.error-card-code,
-.error-card-details summary,
-.error-card-raw {
-  font: var(--type-caption);
-  color: var(--error-card-muted, var(--color-muted-foreground));
+.error-card .error-card-close svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.error-card .error-card-close:hover {
+  color: var(--error-card-text, var(--color-card-foreground));
+  background: var(--error-card-hover, var(--color-muted));
+}
+
+/* What happened, then what to do: one paragraph. */
+.error-card-text {
+  margin-top: var(--space-2, 8px) !important;
+  font: var(--type-body);
 }
 
 .error-card code {
@@ -71,51 +95,108 @@
   font-size: inherit;
 }
 
-.error-card-what {
-  margin-top: var(--space-2, 8px) !important;
+/* The bottom row: the code and Details on the left, on the buttons' text
+   baseline; the actions on the right, Try again last. */
+.error-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2, 8px) var(--space-3, 12px);
+  margin-top: var(--space-4, 16px);
 }
 
-.error-card-what,
-.error-card-fix {
-  font: var(--type-body);
+/* It gives way first: Details goes under the code before the row breaks
+   and the buttons go under them both. */
+.error-card-meta {
+  flex: 1 1 0;
+  min-width: min-content;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3, 12px);
 }
 
-/* A page's own `details` style (a rule above it, say) is not the card's. */
-.error-card-details {
-  border: 0;
+.error-card-code,
+.error-card .error-card-more,
+.error-card-raw {
+  font: var(--type-caption);
+  color: var(--error-card-muted, var(--color-muted-foreground));
+}
+
+.error-card-code {
+  overflow-wrap: anywhere;
+}
+
+.error-card-code code {
+  font-weight: inherit;
+}
+
+/* Read to a screen reader ("Error code ..."), not shown. */
+.error-card-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.error-card .error-card-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
   padding: 0;
-}
-
-.error-card-details summary {
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: none;
   cursor: pointer;
-  width: max-content;
 }
 
-.error-card-details summary:focus-visible {
-  outline: 2px solid var(--portos-brand-gold);
+.error-card .error-card-more::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin: 0 2px 2px 4px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+
+.error-card .error-card-more[aria-expanded="true"]::after {
+  margin-bottom: 4px;
+  transform: rotate(45deg);
+}
+
+.error-card .error-card-more:hover {
+  color: var(--error-card-text, var(--color-card-foreground));
+}
+
+.error-card .error-card-close:focus-visible,
+.error-card .error-card-more:focus-visible {
+  outline: 2px solid var(--error-card-focus, var(--portos-brand-gold));
   outline-offset: 2px;
 }
 
 .error-card-raw {
-  margin-top: var(--space-1, 4px) !important;
+  margin-top: var(--space-2, 8px) !important;
   font-family: var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* The actions: at the bottom, right-aligned, the primary (Try again) last. */
 .error-card-actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--space-2, 8px);
-  margin-top: var(--space-3, 12px);
+  margin-left: auto;
 }
 
 .error-card.compact {
   padding: var(--space-3, 12px) var(--space-4, 16px);
 }
 
-.error-card.compact .error-card-actions {
-  margin-top: var(--space-2, 8px);
+.error-card.compact .error-card-foot {
+  margin-top: var(--space-3, 12px);
 }

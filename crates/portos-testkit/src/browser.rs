@@ -446,12 +446,21 @@ pub fn type_scale_problems(page: &mut Cdp, skip: &str) -> Vec<String> {
 }
 
 /// What the error card (`assets/brand/error-card.css`, `errors.js`) at
-/// `selector` shows, as `{hidden, role, heading, title, code, what, fix,
-/// detail, actions, last, right_gap}`: its title and the heading element
-/// it is, the code (`Code: X`, or `null`), what happened, what to do, the
-/// raw message under Details, the buttons shown (in order), whether the
-/// actions are the card's last part, and how far the last button's right
-/// edge is from the card's right padding (0 when it is right-aligned).
+/// `selector` shows, as JSON:
+///
+/// - `hidden`, `role`, `heading` (the title's element) and `title`;
+/// - `code` (or `null`), `code_size` (its font size, px) and `code_below`
+///   (whether it sits below the paragraph, at the card's left edge, not
+///   under the title);
+/// - `what` and `fix`, and `paragraphs`, how many paragraphs say them;
+/// - `detail`, the raw message behind Details (`null` without one), and
+///   `details_open`;
+/// - `actions`, the buttons shown at the bottom (in order), `last`, whether
+///   they are in the card's last part, and `right_gap`, how far the last
+///   one's right edge is from the card's right padding (0 when it is
+///   right-aligned);
+/// - `dismiss`: `null`, or the x's `label`, `top_gap` (from the title's
+///   top) and `right_gap` (from the card's right padding).
 ///
 /// # Panics
 /// When the page cannot be read.
@@ -464,24 +473,66 @@ pub fn error_card(page: &mut Cdp, selector: &str) -> Value {
   const say = (cls) => (shown(part(cls)) ? part(cls).textContent.trim() : null);
   const buttons = [...card.querySelectorAll(".error-card-actions button")].filter(shown);
   const cs = getComputedStyle(card);
+  const box = card.getBoundingClientRect();
   const last = buttons[buttons.length - 1];
-  // The right padding's inner edge, inside a scrollbar when the card scrolls.
-  const inner = card.getBoundingClientRect().left + card.clientLeft + card.clientWidth - parseFloat(cs.paddingRight);
+  // The padding's inner edges, inside a scrollbar when the card scrolls.
+  const left = box.left + card.clientLeft + parseFloat(cs.paddingLeft);
+  const inner = box.left + card.clientLeft + card.clientWidth - parseFloat(cs.paddingRight);
   const parts = [...card.children].filter(shown);
+  const title = part("error-card-title");
+  const code = part("error-card-code");
+  const text = part("error-card-text");
+  const x = part("error-card-close");
+  const more = part("error-card-more");
+  const r = (e) => e.getBoundingClientRect();
   return {
     hidden: card.hidden || !card.getClientRects().length,
     role: card.getAttribute("role"),
-    heading: part("error-card-title") ? part("error-card-title").tagName : null,
+    heading: title ? title.tagName : null,
     title: say("error-card-title"),
-    code: shown(part("error-card-code")) ? part("error-card-code").querySelector("code").textContent : null,
-    code_line: say("error-card-code"),
+    code: shown(code) ? code.querySelector("code").textContent : null,
+    code_size: shown(code) ? parseFloat(getComputedStyle(code.querySelector("code")).fontSize) : null,
+    code_below: shown(code) && shown(text) ? r(code).top >= r(text).bottom && Math.round(r(code).left - left) === 0 : null,
     what: say("error-card-what"),
     fix: say("error-card-fix"),
-    detail: part("error-card-raw") && shown(part("error-card-details")) ? part("error-card-raw").textContent : null,
+    paragraphs: [...card.querySelectorAll("p")].filter((p) => shown(p) && !p.classList.contains("error-card-raw")).length,
+    detail: part("error-card-raw") && shown(more) ? part("error-card-raw").textContent : null,
+    details_open: shown(more) ? more.getAttribute("aria-expanded") === "true" && shown(part("error-card-raw")) : null,
     actions: buttons.map((b) => b.textContent.trim()),
-    last: parts.length > 0 && parts[parts.length - 1].classList.contains("error-card-actions"),
-    right_gap: last ? Math.round(inner - last.getBoundingClientRect().right) : null,
+    last: parts.length > 0 && !!parts[parts.length - 1].querySelector(".error-card-actions"),
+    right_gap: last ? Math.round(inner - r(last).right) : null,
+    dismiss: shown(x)
+      ? { label: x.getAttribute("aria-label"), top_gap: Math.round(r(x).top - r(title).top), right_gap: Math.round(inner - r(x).right) }
+      : null,
   };
 })"#;
     page.eval(&format!("{script}({})", json!(selector))).unwrap_or_else(|e| panic!("the error card {selector}: {e}"))
+}
+
+/// Saves the page as `<name>.png` in the folder `PORTOS_SCREENSHOTS` names,
+/// if it is set (to look at a window by eye; tests check what they need).
+/// With `size`, the page is that size for the shot and its own size again
+/// after it.
+///
+/// # Panics
+/// When the page cannot be captured or the file cannot be written.
+pub fn screenshot(page: &mut Cdp, name: &str, size: Option<(u32, u32)>) {
+    use base64::Engine as _;
+    let Some(dir) = std::env::var_os("PORTOS_SCREENSHOTS") else { return };
+    if let Some((width, height)) = size {
+        page.call("Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}))
+            .unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
+        // Laid out at that size before the shot.
+        page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+            .unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
+    }
+    let shot = page.call("Page.captureScreenshot", json!({"format": "png"})).unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
+    if size.is_some() {
+        page.call("Emulation.clearDeviceMetricsOverride", json!({})).unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
+    }
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(shot["data"].as_str().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", Path::new(&dir).display()));
+    std::fs::write(Path::new(&dir).join(format!("{name}.png")), png).unwrap_or_else(|e| panic!("the screenshot {name}: {e}"));
 }

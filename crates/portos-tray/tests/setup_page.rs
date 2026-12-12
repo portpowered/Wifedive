@@ -439,22 +439,32 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     let mut page = browser.page();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=boot", server.port)).unwrap();
 
-    // The first step failed, plainly: the error card, with a title, the
-    // code, what happened and what to do in plain words, the start's own
-    // words under Details, and Try again at the bottom right.
+    // The first step failed, plainly: the error card, with a title, what
+    // happened and what to do in one paragraph of plain words, and at the
+    // bottom the code, small, the start's own words under Details, and Try
+    // again at the right. No x: the start cannot be dismissed.
     until(&mut page, "!document.getElementById('boot-error').hidden", Duration::from_secs(30));
     assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS did not start");
     let card = browser::error_card(&mut page, "#boot-error");
     assert_eq!(card["role"], "alert", "{card}");
     assert_eq!(card["heading"], "H3", "{card}");
     assert_eq!(card["title"], "Couldn't start Port OS", "{card}");
-    assert_eq!(card["code_line"], "Code: PORTOS_FAILED", "{card}");
+    assert_eq!(card["code"], "PORTOS_FAILED", "{card}");
+    let caption = text(&mut page, "parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--type-caption-size'))");
+    assert_eq!((&card["code_size"], &card["code_below"]), (&caption, &json!(true)), "the code, small, at the bottom left: {card}");
+    assert_eq!(card["paragraphs"], 1, "what happened and what to do, one paragraph: {card}");
+    assert_eq!(card["dismiss"], Value::Null, "{card}");
     assert_eq!(card["what"], "Port OS couldn't run its own program (portos).", "{card}");
     assert_eq!(card["fix"], "Try again. If it keeps failing, run portos doctor to see what's wrong.", "{card}");
     assert!(card["detail"].as_str().unwrap().contains("cannot run"), "{card}");
     assert_eq!(card["actions"], json!(["Try again"]), "{card}");
     assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
-    assert_eq!(text(&mut page, "document.querySelector('#boot-error details').open"), false, "Details, closed");
+    assert_eq!(card["details_open"], false, "Details, closed: {card}");
+    // Details opens the start's own words, and closes them.
+    text(&mut page, "document.querySelector('#boot-error .error-card-more').click()");
+    assert_eq!(browser::error_card(&mut page, "#boot-error")["details_open"], true);
+    text(&mut page, "document.querySelector('#boot-error .error-card-more').click()");
+    assert_eq!(browser::error_card(&mut page, "#boot-error")["details_open"], false);
     let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
     assert_eq!(steps, json!(["failed", "", ""]));
     keeps_to_the_type_scale(&mut page, "the boot screen, failed");
@@ -475,6 +485,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     assert_eq!(card["detail"], missing, "{card}");
     assert_eq!(card["right_gap"], 0, "{card}");
     keeps_to_the_type_scale(&mut page, "the boot screen, the droid not set up");
+    browser::screenshot(&mut page, "error-card-setup-droid-setup-failed", Some((520, 720)));
     // A code the page does not know: Error, the code, and the generic advice.
     let odd = json!({"boot": {"stage": "failed", "reason": "SOMETHING_NEW", "message": "a new kind of failure"}});
     text(&mut page, &format!("window.portosSetup({odd})"));
@@ -482,9 +493,10 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     assert_eq!(card["title"], "Error", "{card}");
     assert_eq!(card["code"], "SOMETHING_NEW", "{card}");
     assert_eq!(card["what"], "Something went wrong.", "{card}");
-    assert_eq!(card["fix"], "Try again; if it keeps failing, run portos doctor or check logs\\daemon.log in the Port OS home.", "{card}");
+    assert_eq!(card["fix"], "Try again. If it keeps failing, run portos doctor or check logs\\daemon.log in the Port OS home.", "{card}");
     assert_eq!(card["detail"], "a new kind of failure", "{card}");
     keeps_to_the_type_scale(&mut page, "the boot screen, an unknown code");
+    browser::screenshot(&mut page, "error-card-setup-unknown-code", Some((520, 720)));
 
     // Try again: the page goes back to the first step and asks the tray.
     text(&mut page, "document.getElementById('boot-retry').click()");
@@ -615,8 +627,10 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     assert_eq!(card["detail"], "Codex stopped", "{card}");
     assert_eq!(card["actions"], json!(["Open the droid", "Try again"]), "{card}");
     assert_eq!(card["right_gap"], 0, "{card}");
-    assert_eq!(buttons(&mut page, "view-codex"), json!(["Open the droid", "Try again"]));
+    assert_eq!(card["dismiss"], Value::Null, "{card}");
+    assert_eq!(buttons(&mut page, "view-codex"), json!(["Details", "Open the droid", "Try again"]));
     keeps_to_the_type_scale(&mut page, "the Codex step, failed");
+    browser::screenshot(&mut page, "error-card-codex-step", Some((520, 720)));
     let before = tray.commands.lock().unwrap().len();
     text(&mut page, "document.getElementById('codex-retry').click()");
     let deadline = Instant::now() + Duration::from_secs(10);
