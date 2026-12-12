@@ -39,9 +39,8 @@
     $("progress").hidden = starting || view !== "setup";
     $("footer").hidden = starting;
     if (starting) {
+      // The header is the title alone: the stepper says where the start is.
       $("title").textContent = "Port OS";
-      $("subtitle").hidden = false;
-      $("subtitle").textContent = failed ? "Something went wrong while starting." : ready ? "Ready." : "Starting up. This takes a few seconds.";
       show("view-boot");
       return;
     }
@@ -49,7 +48,6 @@
     const pick = agent ? (choosing ? `Setting up ${agent.name}...` : `Choose ${agent.name}`) : "Choose";
     if (view === "agents") {
       $("title").textContent = "Choose your agent";
-      $("subtitle").hidden = true;
       show("view-agents");
       $("back").hidden = true;
       $("next").textContent = pick;
@@ -57,8 +55,6 @@
       return;
     }
     $("title").textContent = "Set up Port OS";
-    // The steps have the title alone.
-    $("subtitle").hidden = true;
     show(SETUP[step]);
     document.querySelectorAll("#progress li").forEach((li, i) => li.classList.toggle("on", i <= step));
     // Done is "Done!" and the button that closes the window.
@@ -75,11 +71,20 @@
       li.className = i < at || boot.stage === "ready" ? "done" : i === at ? (failed ? "failed" : "active") : "";
       li.setAttribute("aria-current", i === at && !failed && boot.stage !== "ready" ? "step" : "false");
     });
-    $("h-boot").textContent = failed ? "Port OS did not start" : boot.stage === "ready" ? "Port OS is ready" : "Starting Port OS";
     // A failed start: the error card says what went wrong and what to do
     // (errors.js), with the start's own words under Details.
     if (failed) window.PortosErrors.show($("boot-error"), { code: boot.reason, message: boot.message });
     else window.PortosErrors.hide($("boot-error"));
+    // There is no heading: a screen reader hears the step the start is at,
+    // or that it failed and the error card's title.
+    const label = (i) => document.querySelectorAll("#boot-steps li")[i]?.textContent.trim() ?? "";
+    const title = () => $("boot-error").querySelector(".error-card-title")?.textContent.trim() ?? "";
+    announce(failed ? `Port OS did not start. ${title()}` : boot.stage === "ready" ? "Port OS is ready." : `${label(at)}...`);
+  }
+
+  // Tells a screen reader `text` (politely), once.
+  function announce(text) {
+    if ($("boot-live").textContent !== text) $("boot-live").textContent = text;
   }
 
   // ---- The agents carousel ------------------------------------------------
