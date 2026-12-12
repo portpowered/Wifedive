@@ -412,12 +412,14 @@ body.problem #status {
   --error-card-text: var(--droid-text);
   --error-card-muted: var(--droid-muted);
   --error-card-edge: rgb(248 113 113 / 0.55);
+  --error-card-hover: rgb(250 250 250 / 0.12);
+  --error-card-focus: var(--droid-accent);
   box-shadow: var(--shadow-modal);
   cursor: auto;
   -webkit-app-region: no-drag;
 }
 
-#problem button {
+#problem .error-card-actions button {
   font: var(--type-label);
   cursor: pointer;
   padding: var(--space-1, 4px) var(--space-4, 16px);
@@ -427,13 +429,13 @@ body.problem #status {
   color: var(--droid-text);
 }
 
-#problem button.primary {
+#problem .error-card-actions button.primary {
   border-color: var(--droid-accent);
   background: var(--droid-accent);
   color: var(--portos-brand-ink, #17191d);
 }
 
-#problem button:focus-visible {
+#problem .error-card-actions button:focus-visible {
   outline: 2px solid var(--droid-accent);
   outline-offset: 2px;
 }

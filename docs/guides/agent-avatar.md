@@ -90,7 +90,7 @@ A small pill under the window strip says where a call is. While the droid sleeps
 
 It is a polite live region, so screen readers read each change. During sign-in it is hidden: the sign-in card says what to do.
 
-**When something fails**, an error card under the window strip says so, as every Port OS window does: a short title, the code (**Code: CALL_FAILED**), what happened and what to do in plain words, the original message under **Details**, and **Dismiss** and **Try again** at its bottom right. Try again is a click on **Talk**. The card is an alert, so screen readers read it at once, and it stays until you dismiss it, try again or a new call starts; the pill is hidden while it shows. It shows when:
+**When something fails**, an error card under the window strip says so, as every Port OS window does: a short title, with an **×** at its top right that dismisses it (so does Escape), what happened and what to do in one paragraph of plain words, and at the bottom its code (`CALL_FAILED`), small, and **Details**, which shows the original message, on the left and **Try again** on the right. Try again is a click on **Talk**. The card is an alert, so screen readers read it at once, and it stays until you dismiss it, try again or a new call starts; the pill is hidden while it shows. It shows when:
 
 | Title (code) | When |
 |---|---|

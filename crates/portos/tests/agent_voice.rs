@@ -1706,7 +1706,8 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     assert_eq!(card["code"], "CALL_FAILED", "{card}");
     assert_eq!(card["what"], "The voice call didn't start.", "{card}");
     assert_eq!(card["detail"], "the call was refused", "{card}");
-    assert_eq!((&card["actions"], &card["right_gap"]), (&json!(["Dismiss", "Try again"]), &json!(0)), "{card}");
+    assert_eq!((&card["actions"], &card["right_gap"]), (&json!(["Try again"]), &json!(0)), "{card}");
+    assert_eq!(card["dismiss"]["label"], "Dismiss", "an x dismisses it: {card}");
     wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
     assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], false, "the card stays once the session ends");
 

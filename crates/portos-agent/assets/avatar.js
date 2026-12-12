@@ -478,7 +478,7 @@
   // Why a call or a click failed, or why the droid is in its error state
   // (the worker's caption, with its code in the frame's `reason`), and what
   // to do: the error card (errors.js), under the window strip. It stays
-  // until Try again (a wake, as Talk is), Dismiss, or the next session.
+  // until Try again (a wake, as Talk is), its x or Escape, or the next session.
   const problemCard = document.getElementById("problem");
   let problem = null; // {code, message, session}: a call or click that failed
   let reason = null; // the error state's code, from the worker's frame
@@ -506,7 +506,8 @@
   }
 
   document.getElementById("problem-retry").addEventListener("click", () => wake());
-  document.getElementById("problem-dismiss").addEventListener("click", () => {
+  // Its x at the top right, or Escape, dismisses it.
+  window.PortosErrors.dismissible(problemCard, () => {
     if (!problem && state === "error") dismissed = caption;
     problem = null;
     renderProblem();

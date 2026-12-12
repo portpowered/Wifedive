@@ -377,7 +377,8 @@ fn the_page_frames_the_character_at_any_size() {
     page.eval("document.querySelector('#droid-frame button.menu').click()").unwrap();
 
     // A click the droid does not take: the error card says why and what to
-    // do, with Dismiss and Try again at its bottom right, at any size.
+    // do in one paragraph, its code small at the bottom left, Try again at
+    // its bottom right and an x to dismiss it at its top right, at any size.
     page.eval(WAKE_REFUSED).unwrap();
     page.eval("window.__wake = { status: 409, body: \"Codex isn't ready\" }; document.getElementById('call').click(); true").unwrap();
     let card = wait_for(Duration::from_secs(10), "the error card", || {
@@ -391,14 +392,18 @@ fn the_page_frames_the_character_at_any_size() {
     assert_eq!(card["what"], "Codex, which the droid thinks with, isn't running.", "{card}");
     assert_eq!(card["fix"], "Try again. If it keeps failing, run portos agent doctor to see why.", "{card}");
     assert_eq!(card["detail"], "Codex isn't ready", "{card}");
-    assert_eq!(card["actions"], json!(["Dismiss", "Try again"]), "{card}");
+    assert_eq!(card["paragraphs"], 1, "{card}");
+    assert_eq!((&card["code_size"], &card["code_below"]), (&json!(12), &json!(true)), "the code, small, at the bottom left: {card}");
+    assert_eq!(card["actions"], json!(["Try again"]), "{card}");
     assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
+    assert_dismiss_at_top_right(&card);
     for (w, h) in [(240, 200), (360, 480), (900, 450)] {
         resize(&mut page, w, h);
         check_layout(&mut page, w, h);
         keeps_to_the_type_scale(&mut page, &format!("the error card at {w} x {h}"));
-        let gap = browser::error_card(&mut page, "#problem")["right_gap"].clone();
-        assert_eq!(gap, 0, "Try again, at the bottom right at {w} x {h}");
+        let card = browser::error_card(&mut page, "#problem");
+        assert_eq!(card["right_gap"], 0, "Try again, at the bottom right at {w} x {h}: {card}");
+        assert_dismiss_at_top_right(&card);
     }
     // Try again asks again; the droid not answering is another card.
     page.eval("window.__wake = { status: 500, body: '' }; document.getElementById('problem-retry').click(); true").unwrap();
@@ -409,10 +414,43 @@ fn the_page_frames_the_character_at_any_size() {
     assert_eq!(page.eval("window.__wakes").unwrap(), 2, "Try again is a wake");
     assert_eq!(card["title"], "Couldn't reach the droid", "{card}");
     assert_eq!(card["detail"], "the droid's page server answered 500", "{card}");
-    // Dismiss hides it, and the call button has the focus.
-    page.eval("document.getElementById('problem-dismiss').click(); true").unwrap();
-    assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], true);
+    // The surface put away, the card on its own, as the user sees it.
+    page.eval("document.querySelector('.a2ui-dismiss').click(); true").unwrap();
+    for (w, h) in [(360, 480), (240, 200)] {
+        resize(&mut page, w, h);
+        browser::screenshot(&mut page, &format!("error-card-droid-{w}x{h}"), None);
+    }
+    page.eval("document.getElementById('problem').scrollTop = 1e6; true").unwrap();
+    browser::screenshot(&mut page, "error-card-droid-240x200-scrolled", None);
+    // The x is a button the keyboard reaches; Escape dismisses the card,
+    // and the call button has the focus.
+    page.eval("document.getElementById('problem-dismiss').focus(); true").unwrap();
+    assert_eq!(page.eval("document.activeElement.getAttribute('aria-label')").unwrap(), "Dismiss");
+    escape(&mut page);
+    assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], true, "Escape dismisses the card");
     assert_eq!(page.eval("document.activeElement.id").unwrap(), "call");
+    // The x, clicked, dismisses it too.
+    page.eval("document.getElementById('call').click(); true").unwrap();
+    wait_for(Duration::from_secs(10), "the card again", || (browser::error_card(&mut page, "#problem")["hidden"] == false).then_some(()));
+    page.eval("document.getElementById('problem-dismiss').click(); true").unwrap();
+    assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], true, "the x dismisses the card");
+    assert_eq!(page.eval("document.activeElement.id").unwrap(), "call");
+}
+
+/// The card's x, named Dismiss, sits at its top right, level with the
+/// title's first line.
+fn assert_dismiss_at_top_right(card: &Value) {
+    let x = &card["dismiss"];
+    assert_eq!((&x["label"], &x["top_gap"]), (&json!("Dismiss"), &json!(0)), "the x, level with the title: {card}");
+    let right = x["right_gap"].as_i64().unwrap_or_else(|| panic!("the x: {card}"));
+    assert!((-6..=0).contains(&right), "the x, at the right edge: {card}");
+}
+
+/// Presses Escape in the page, as the keyboard does.
+fn escape(page: &mut Cdp) {
+    for kind in ["keyDown", "keyUp"] {
+        page.call("Input.dispatchKeyEvent", json!({"type": kind, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})).unwrap();
+    }
 }
 
 /// Answers the page's `POST /v1/wake` as `window.__wake` says (`{status,
