@@ -224,6 +224,19 @@ fn keeps_to_the_type_scale(page: &mut Cdp, at: &str) {
     assert!(problems.is_empty(), "{at}:\n{}", problems.join("\n"));
 }
 
+/// Fails unless the window shows one header, the Port OS logo and `title`
+/// alone (no subtitle under it), one Port OS logo in all (no second one in
+/// the body) and no heading over the boot stepper.
+fn has_one_header(page: &mut Cdp, title: &str, at: &str) {
+    assert_eq!(text(page, "document.querySelector('header').innerText.trim()"), title, "{at}: the header is the title alone");
+    assert_eq!(text(page, "!!document.querySelector('#subtitle, .sub, header p')"), false, "{at}: no subtitle under the header");
+    let logos = "[...document.querySelectorAll('img')].filter((e) => e.src.endsWith('/portos.svg') && e.getClientRects().length).length";
+    assert_eq!(text(page, logos), 1, "{at}: one Port OS logo");
+    assert_eq!(text(page, "document.querySelector('header .mark').getClientRects().length"), 1, "{at}: the logo is the header's");
+    let headings = "[...document.querySelectorAll('#view-boot h1, #view-boot h2, #view-boot h3:not(.error-card-title)')].length";
+    assert_eq!(text(page, headings), 0, "{at}: no heading over the stepper");
+}
+
 /// `GET path` from the droid's page server (its `avatar-url`).
 fn droid_get(home: &TestHome, path: &str) -> (u16, Vec<u8>) {
     let url = std::fs::read_to_string(home.home.instance_data_dir("agent").join("avatar-url")).unwrap();
@@ -334,8 +347,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Droid");
     assert_eq!(text(&mut page, "document.getElementById('agent-current').hidden"), false, "the droid is the agent now");
     assert_eq!(text(&mut page, "document.getElementById('carousel').getAttribute('aria-roledescription')"), "carousel");
-    assert_eq!(text(&mut page, "document.getElementById('subtitle').hidden"), true, "no subtitle under the header");
-    assert_eq!(text(&mut page, "document.getElementById('subtitle').getClientRects().length"), 0);
+    has_one_header(&mut page, "Choose your agent", "Choose your agent");
     assert_eq!(text(&mut page, "!!document.querySelector('#lines, #agent-voice, ul.lines')"), false, "no list of lines");
     keeps_to_the_type_scale(&mut page, "Choose your agent");
 
@@ -444,7 +456,12 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     // bottom the code, small, the start's own words under Details, and Try
     // again at the right. No x: the start cannot be dismissed.
     until(&mut page, "!document.getElementById('boot-error').hidden", Duration::from_secs(30));
-    assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS did not start");
+    // The window is the header, the stepper and the error card: no second
+    // logo, subtitle or heading. A screen reader hears what they said.
+    has_one_header(&mut page, "Port OS", "the boot screen, failed");
+    let live = "document.getElementById('boot-live')";
+    assert_eq!(text(&mut page, &format!("{live}.getAttribute('aria-live')")), "polite");
+    assert_eq!(text(&mut page, &format!("{live}.textContent")), "Port OS did not start. Couldn't start Port OS");
     let card = browser::error_card(&mut page, "#boot-error");
     assert_eq!(card["role"], "alert", "{card}");
     assert_eq!(card["heading"], "H3", "{card}");
@@ -503,6 +520,8 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     assert_eq!(text(&mut page, "document.getElementById('boot-error').hidden"), true);
     let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
     assert_eq!(steps, json!(["active", "", ""]));
+    assert_eq!(text(&mut page, &format!("{live}.textContent")), "Starting Port OS...");
+    has_one_header(&mut page, "Port OS", "the boot screen, starting");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !tray.commands.lock().unwrap().contains(&PageCommand::Retry) {
         assert!(Instant::now() < deadline, "the page did not ask to retry");
@@ -510,15 +529,16 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     }
 
     // The tray pushes each step, then ready.
-    for (state, classes) in [
-        (page::starting(tray::Stage::Droid), json!(["done", "active", ""])),
-        (json!({"boot": {"stage": "ready"}}), json!(["done", "done", "done"])),
+    for (state, classes, said) in [
+        (page::starting(tray::Stage::Droid), json!(["done", "active", ""]), "Setting up your agent..."),
+        (json!({"boot": {"stage": "ready"}}), json!(["done", "done", "done"]), "Port OS is ready."),
     ] {
         text(&mut page, &format!("window.portosSetup({state})"));
         let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
         assert_eq!(steps, classes, "{state}");
+        assert_eq!(text(&mut page, &format!("{live}.textContent")), said, "{state}");
     }
-    assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS is ready");
+    has_one_header(&mut page, "Port OS", "the boot screen, ready");
     keeps_to_the_type_scale(&mut page, "the boot screen, ready");
 
     drop(page);
@@ -577,11 +597,10 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
     let mut page = browser.page();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
-    let subtitle = "document.getElementById('subtitle').getClientRects().length";
 
     // The agent, chosen: the tray says so, and the page goes on to Codex.
     until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
-    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the agent step");
+    has_one_header(&mut page, "Set up Port OS", "the agent step");
     let mut chosen = state["agents"].clone();
     chosen["chosen"] = json!("droid");
     text(&mut page, &format!("window.portosSetup({})", json!({"agents": chosen})));
@@ -589,8 +608,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
 
     // Signed in: one line, with no status light, version or buttons, and the
     // step's own Back and Next.
-    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the Codex step");
-    assert_eq!(text(&mut page, "document.getElementById('title').textContent"), "Set up Port OS");
+    has_one_header(&mut page, "Set up Port OS", "the Codex step");
     assert_eq!(text(&mut page, "document.querySelectorAll('#progress li.on').length"), 2, "the progress bar");
     assert_eq!(shown(&mut page, "view-codex"), json!(["You've already logged in! Using Codex."]));
     assert_eq!(text(&mut page, "document.getElementById('h-codex').tagName"), "H2", "the line is the step's heading");
@@ -646,7 +664,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     // The camera: one switch, "Grant permissions to camera", by that name.
     text(&mut page, "document.getElementById('next').click()");
     until(&mut page, "document.getElementById('view-devices').classList.contains('on')", Duration::from_secs(5));
-    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the camera step");
+    has_one_header(&mut page, "Set up Port OS", "the camera step");
     assert_eq!(shown(&mut page, "view-devices"), json!(["Grant permissions to camera"]));
     assert_eq!(text(&mut page, "document.getElementById('camera').labels[0].textContent.trim()"), "Grant permissions to camera");
     assert_eq!(text(&mut page, "document.getElementById('camera').getAttribute('role')"), "switch");
@@ -662,7 +680,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     // Done: "Done!", large, and Finish, which closes the window.
     text(&mut page, "document.getElementById('next').click()");
     until(&mut page, "document.getElementById('view-done').classList.contains('on')", Duration::from_secs(5));
-    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the done step");
+    has_one_header(&mut page, "Set up Port OS", "the done step");
     assert_eq!(shown(&mut page, "view-done"), json!(["Done!"]));
     let size = text(&mut page, "parseFloat(getComputedStyle(document.getElementById('h-done')).fontSize)");
     assert!(size.as_f64().unwrap() >= 40.0, "Done! is {size}px");

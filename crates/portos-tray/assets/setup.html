@@ -29,7 +29,6 @@
   .mark { width: 40px; height: 40px; flex: none; }
   /* Type: the levels of type.css (display, title, heading, body, label, caption). */
   h1 { font: var(--type-title); letter-spacing: var(--type-title-tracking); margin: 0; }
-  .sub { color: var(--color-muted-foreground); margin: 0; }
   ol.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--space-2); }
   ol.steps li { flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--color-muted); }
   ol.steps li.on { background: var(--portos-brand-gold); }
@@ -88,17 +87,13 @@
   [hidden] { display: none !important; }
 
   /* ---- Boot: Port OS starting --------------------------------------- */
-  #view-boot { align-items: center; justify-content: center; text-align: center; gap: var(--space-6); }
-  .boot-mark { position: relative; width: 96px; height: 96px; display: grid; place-items: center; }
-  .boot-mark img { width: 64px; height: 64px; position: relative; }
-  .boot-mark::before {
-    content: ""; position: absolute; inset: 0; border-radius: 50%;
-    background: radial-gradient(circle, color-mix(in srgb, var(--portos-brand-gold) 35%, transparent) 0%, transparent 70%);
-    animation: breathe 2.8s ease-in-out infinite;
-  }
-  body.failed .boot-mark::before { animation: none; opacity: 0.25; }
-  @keyframes breathe { 0%, 100% { transform: scale(0.85); opacity: 0.5; } 50% { transform: scale(1.1); opacity: 1; } }
-  ol.boot-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); text-align: left; min-width: 240px; }
+  /* The stepper alone, under the header (whose logo and title are the only
+     ones), then the error card when the start failed: no frame, no second
+     logo, no heading (the stepper says where the start is). */
+  #view-boot { flex: none; background: none; border: 0; border-radius: 0; padding: var(--space-2) 0 0; gap: var(--space-6); }
+  /* Its labels line up with the window title: indented by the logo's width
+     less a mark's (the header and a step have the same gap). */
+  ol.boot-steps { list-style: none; margin: 0; padding: 0 0 0 calc(40px - 18px); display: flex; flex-direction: column; gap: var(--space-4); }
   ol.boot-steps li { display: flex; align-items: center; gap: var(--space-3); color: var(--color-muted-foreground); }
   ol.boot-steps li .mark-step {
     flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--color-border);
@@ -244,7 +239,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .boot-mark::before, ol.boot-steps li.active .mark-step, .face .eye, .face.emote .screen, .toast, .toast.leaving { animation: none; }
+    ol.boot-steps li.active .mark-step, .face .eye, .face.emote .screen, .toast, .toast.leaving { animation: none; }
     .pane.moving, .poster, .chev, .dots button::before { transition: none; }
   }
 </style>
@@ -252,17 +247,14 @@
 <body>
 <header>
   <img class="mark" src="portos.svg" alt="">
-  <div>
-    <h1 id="title">Set up Port OS</h1>
-    <p class="sub" id="subtitle" hidden></p>
-  </div>
+  <h1 id="title">Set up Port OS</h1>
 </header>
 <ol class="steps" id="progress" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
 
-<section id="view-boot" aria-labelledby="h-boot">
-  <div class="boot-mark" aria-hidden="true"><img src="portos.svg" alt=""></div>
-  <h2 id="h-boot">Starting Port OS</h2>
-  <ol class="boot-steps" id="boot-steps" aria-live="polite">
+<!-- What the stepper shows is told to screen readers by #boot-live: the
+     step it is at, or that the start failed and the error card's title. -->
+<section id="view-boot" aria-label="Starting Port OS">
+  <ol class="boot-steps" id="boot-steps">
     <li data-stage="daemon"><span class="mark-step" aria-hidden="true"></span><span>Starting Port OS</span></li>
     <li data-stage="droid"><span class="mark-step" aria-hidden="true"></span><span>Setting up your agent</span></li>
     <li data-stage="ready"><span class="mark-step" aria-hidden="true"></span><span>Ready</span></li>
@@ -270,6 +262,7 @@
   <div class="error-card" id="boot-error" role="alert" hidden>
     <div class="error-card-actions"><button class="primary" id="boot-retry">Try again</button></div>
   </div>
+  <p class="sr-only" id="boot-live" role="status" aria-live="polite"></p>
 </section>
 
 <section id="view-agents" aria-labelledby="h-agents">
