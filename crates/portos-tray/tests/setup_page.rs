@@ -13,7 +13,7 @@
 //! the droid restarts with that model and comes forward. A tiny VRM stands in for
 //! the agent's model; the droid has no window and a fake Codex. The setup
 //! steps after the agent are a line each: Codex signed in, the camera and
-//! done. Needs
+//! done. Signing in to Port OS, against a loopback token service. Needs
 //! `cargo build --workspace` first, and Chrome or Edge (skipped without
 //! one, except in CI).
 
@@ -29,8 +29,9 @@ use std::time::{Duration, Instant};
 
 use portos_config::Home;
 use portos_testkit::browser::{self, Browser, Cdp};
-use portos_testkit::{TestHome, workspace_bin};
+use portos_testkit::{FakeTokenService, TestHome, workspace_bin};
 use portos_tray::agents::Agents;
+use portos_tray::cloud;
 use portos_tray::first_run;
 use portos_tray::page::{self, Command as PageCommand};
 use portos_tray::portos::{self as tray, Cli};
@@ -97,6 +98,9 @@ struct Tray {
     files: Vec<(&'static str, &'static str, &'static str)>,
     /// The page state, when the test sets it rather than asking Port OS.
     state: Option<Value>,
+    /// The sign-in pages the tray would have opened in the browser
+    /// (`cloud::link`'s, from the daemon): recorded, not opened.
+    opened: Mutex<Vec<String>>,
 }
 
 impl Tray {
@@ -111,6 +115,12 @@ impl Tray {
                 state
             }
             PageCommand::Choose(id) => page::choose(&self.cli, &self.home, &self.agents, &id, POLL),
+            PageCommand::Cloud => cloud::status(&self.cli).state,
+            PageCommand::CloudLink => {
+                let step = cloud::link(&self.cli);
+                self.opened.lock().unwrap().extend(step.sign_in_page);
+                step.state
+            }
             _ => json!({}),
         }
     }
@@ -329,6 +339,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
         commands: Mutex::new(vec![]),
         files: vec![],
         state: None,
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray.clone());
 
@@ -423,6 +434,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one story, read top to bottom
 fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     let Some(exe) = browser::find_or_skip("the_boot_screen_says_why_port_os_did_not_start_and_retries") else { return };
     let th = TestHome::new();
@@ -444,6 +456,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
         commands: Mutex::new(vec![]),
         files: vec![],
         state: None,
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
@@ -482,7 +495,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     assert_eq!(browser::error_card(&mut page, "#boot-error")["details_open"], true);
     text(&mut page, "document.querySelector('#boot-error .error-card-more').click()");
     assert_eq!(browser::error_card(&mut page, "#boot-error")["details_open"], false);
-    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].filter((li) => !li.hidden).map((li) => li.className)");
     assert_eq!(steps, json!(["failed", "", ""]));
     keeps_to_the_type_scale(&mut page, "the boot screen, failed");
     // Try again is a button the keyboard reaches.
@@ -518,7 +531,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     // Try again: the page goes back to the first step and asks the tray.
     text(&mut page, "document.getElementById('boot-retry').click()");
     assert_eq!(text(&mut page, "document.getElementById('boot-error').hidden"), true);
-    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].filter((li) => !li.hidden).map((li) => li.className)");
     assert_eq!(steps, json!(["active", "", ""]));
     assert_eq!(text(&mut page, &format!("{live}.textContent")), "Starting Port OS...");
     has_one_header(&mut page, "Port OS", "the boot screen, starting");
@@ -534,7 +547,8 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
         (json!({"boot": {"stage": "ready"}}), json!(["done", "done", "done"]), "Port OS is ready."),
     ] {
         text(&mut page, &format!("window.portosSetup({state})"));
-        let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+        let steps =
+            text(&mut page, "[...document.querySelectorAll('#boot-steps li')].filter((li) => !li.hidden).map((li) => li.className)");
         assert_eq!(steps, classes, "{state}");
         assert_eq!(text(&mut page, &format!("{live}.textContent")), said, "{state}");
     }
@@ -580,7 +594,8 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let signed_in = first_run::codex_step(&doctor, Some(&json!({"state": "idle", "login": null})));
     assert_eq!(signed_in["state"], "signed-in");
     let state = json!({
-        "boot": {"stage": "ready"}, "agents": agents.page_state(&th.home), "codex": signed_in, "camera": false, "droid": true,
+        "boot": {"stage": "ready"}, "cloud": {"state": "linked"}, "agents": agents.page_state(&th.home), "codex": signed_in, "camera": false,
+        "droid": true,
     });
     let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
     let tray = Arc::new(Tray {
@@ -591,6 +606,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
         commands: Mutex::new(vec![]),
         files: vec![],
         state: Some(state.clone()),
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
@@ -741,6 +757,161 @@ window.echoVrm = {
 };
 ";
 
+/// Starts the daemon for `th` as the tray does, and waits until it answers.
+fn start_daemon(cli: &Cli, th: &TestHome) {
+    use portos_tray::portos::Portos as _;
+    cli.start_daemon().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let o = run(th.path(), &["--no-ephemeral", "--json", "status"]);
+        if o.status.success() && serde_json::from_slice::<Value>(&o.stdout).is_ok_and(|v| v["starting"] == false) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the daemon did not start: {}", String::from_utf8_lossy(&o.stderr));
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Clicks the button `id`.
+fn click(page: &mut Cdp, id: &str) {
+    text(page, &format!("document.getElementById('{id}').click()"));
+}
+
+/// The stepper: each step's label and class.
+fn stepper(page: &mut Cdp) -> Value {
+    text(
+        page,
+        "[...document.querySelectorAll('#boot-steps li')].filter((li) => !li.hidden).map((li) => [li.textContent.trim(), li.className])",
+    )
+}
+
+/// Sign in to Port OS, against a real daemon and a loopback token service
+/// (never Port OS Cloud): the step comes after Port OS has started and is
+/// required; Sign in opens the daemon's sign-in page (the page names no
+/// address) and shows the code small; the window goes on by itself once
+/// the daemon has the link; already linked is done; a declined, expired or
+/// unreachable sign-in is the error card with Try again, and no way around.
+#[test]
+fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
+    let Some(exe) = browser::find_or_skip("sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked") else { return };
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    service.set_device_code_error(Some("authorization_pending"));
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let _stop = StopDaemon(&th);
+    start_daemon(&cli, &th);
+
+    // Port OS has started; the droid is still being set up.
+    let tray = Arc::new(Tray {
+        cli: cli.clone(),
+        home: th.home.clone(),
+        agents: Agents::new(None),
+        boot: json!({}),
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: Some(json!({"boot": {"stage": "droid"}})),
+        opened: Mutex::new(vec![]),
+    });
+    let server = Server::start(tray.clone());
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    let url = format!("http://127.0.0.1:{}/setup.html?view=setup", server.port);
+    page.open_with(IPC, &url).unwrap();
+
+    // The step, after Starting Port OS: one line and Sign in. No skip.
+    until(&mut page, "!document.getElementById('cloud-step').hidden", Duration::from_secs(30));
+    assert!(tray.commands.lock().unwrap().contains(&PageCommand::Cloud), "the page asks for the sign-in's state");
+    has_one_header(&mut page, "Port OS", "the sign-in step");
+    assert_eq!(
+        stepper(&mut page),
+        json!([["Starting Port OS", "done"], ["Sign in to Port OS", "active"], ["Setting up your agent", ""], ["Ready", ""]])
+    );
+    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Sign in"]));
+    assert_eq!(text(&mut page, "document.getElementById('boot-live').textContent"), "Sign in to Port OS...");
+    keeps_to_the_type_scale(&mut page, "the sign-in step");
+    browser::screenshot(&mut page, "setup-signin", Some((520, 720)));
+
+    // Sign in: the tray opens the daemon's sign-in page (in the real tray
+    // only if it is https://; the loopback token service's is http), and
+    // the window says to finish in the browser, with the code small.
+    click(&mut page, "cloud-sign-in");
+    until(&mut page, "document.getElementById('cloud-code').textContent === 'TEST-CODE'", Duration::from_secs(30));
+    assert_eq!(tray.opened.lock().unwrap().as_slice(), [format!("{}/device", service.url())]);
+    assert_eq!(
+        text(&mut page, "document.getElementById('cloud-text').textContent"),
+        "Finish signing in in your browser. This window goes on by itself."
+    );
+    let page_text = service.url().trim_start_matches("http://").to_owned() + "/device";
+    assert_eq!(text(&mut page, "document.getElementById('cloud-page').textContent"), page_text.as_str());
+    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Open the sign-in page again", "Copy"]));
+    assert_eq!(
+        text(&mut page, "document.getElementById('boot-live').textContent"),
+        "Sign in to Port OS: finish signing in in your browser."
+    );
+    keeps_to_the_type_scale(&mut page, "the sign-in step, waiting");
+    browser::screenshot(&mut page, "setup-signin-waiting", Some((520, 720)));
+
+    // Required: the droid is ready, but the setup waits for the sign-in.
+    text(&mut page, "window.portosSetup({boot: {stage: 'ready'}})");
+    assert_eq!(text(&mut page, "document.getElementById('view-boot').classList.contains('on')"), true);
+    assert_eq!(stepper(&mut page)[1], json!(["Sign in to Port OS", "active"]));
+
+    // Approved on the website: the daemon stores the link and the window
+    // goes on to the agent by itself.
+    service.set_device_code_error(None);
+    until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
+    assert_eq!(text(&mut page, "document.getElementById('title').textContent"), "Set up Port OS");
+    assert_eq!(serde_json::from_slice::<Value>(&run(th.path(), &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
+
+    // Already linked: the step is done (the droid is being set up again
+    // here), and Sign in is signed in too.
+    page.open_with(IPC, &url).unwrap();
+    until(&mut page, "document.querySelector('#boot-steps li[data-stage=\"cloud\"]').className === 'done'", Duration::from_secs(30));
+    assert_eq!(stepper(&mut page)[2], json!(["Setting up your agent", "active"]));
+    assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
+    assert_eq!(cloud::link(&cli).state, json!({"cloud": {"state": "linked", "connection": "disabled"}}), "ALREADY_LINKED");
+    assert_eq!(tray.opened.lock().unwrap().len(), 1, "nothing more was opened");
+
+    // A sign-in that took too long, then one declined: the error card, with
+    // Try again alone.
+    assert!(run(th.path(), &["cloud", "unlink"]).status.success());
+    service.set_device_code_error(Some("expired_token"));
+    page.open_with(IPC, &url).unwrap();
+    until(&mut page, "!document.getElementById('cloud-step').hidden", Duration::from_secs(30));
+    click(&mut page, "cloud-sign-in");
+    until(&mut page, "!document.getElementById('cloud-error').hidden", Duration::from_secs(30));
+    let card = browser::error_card(&mut page, "#cloud-error");
+    assert_eq!((card["title"].clone(), card["code"].clone()), (json!("The sign-in took too long"), json!("LINK_EXPIRED")), "{card}");
+    assert_eq!(buttons(&mut page, "cloud-error"), json!(["Details", "Try again"]), "no skip");
+    assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
+    assert_eq!(stepper(&mut page)[1], json!(["Sign in to Port OS", "failed"]));
+    assert_eq!(text(&mut page, "document.getElementById('boot-live').textContent"), "Sign in to Port OS: The sign-in took too long");
+    service.set_device_code_error(Some("access_denied"));
+    click(&mut page, "cloud-retry");
+    until(
+        &mut page,
+        "document.querySelector('#cloud-error .error-card-code code')?.textContent === 'LINK_DENIED'",
+        Duration::from_secs(30),
+    );
+    assert_eq!(browser::error_card(&mut page, "#cloud-error")["title"], "Sign-in was declined");
+
+    // Port OS Cloud does not answer: the error card says to check the
+    // network, with Try again.
+    drop(service);
+    click(&mut page, "cloud-retry");
+    until(
+        &mut page,
+        "document.querySelector('#cloud-error .error-card-code code')?.textContent === 'CLOUD_UNREACHABLE'",
+        Duration::from_secs(30),
+    );
+    assert_eq!(browser::error_card(&mut page, "#cloud-error")["title"], "Couldn't reach Port OS");
+    keeps_to_the_type_scale(&mut page, "the sign-in step, failed");
+    browser::screenshot(&mut page, "setup-signin-error", Some((520, 720)));
+    assert_eq!(tray.opened.lock().unwrap().len(), 3, "each started sign-in opened its page once");
+}
+
 /// A VRM with a rim matcap, as the agents' models have: a VRM 0.x material
 /// with `_SphereAdd` and a VRM 1.0 one with `matcapTexture`, and a binary
 /// chunk ending `BINDATA!`.
@@ -813,6 +984,7 @@ fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
         commands: Mutex::new(vec![]),
         files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
         state: Some(state),
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray);
     let dir = th.path().join("browser");
@@ -919,6 +1091,7 @@ fn each_vrm_agent_rests_in_its_own_pose() {
         commands: Mutex::new(vec![]),
         files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
         state: Some(state),
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray);
     let dir = th.path().join("browser");
@@ -1124,6 +1297,7 @@ fn claudia_s_poster_is_her_first_frame() {
         commands: Mutex::new(vec![]),
         files: vec![],
         state: Some(state),
+        opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray);
 

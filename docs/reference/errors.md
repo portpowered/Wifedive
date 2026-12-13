@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`SIGN_IN_FAILED`](#sign_in_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
 
 ### `OVERLOADED`
 
@@ -551,6 +551,10 @@ Type `UNAVAILABLE`. No daemon was running and the tray could not start one. Run 
 #### `DAEMON_TIMEOUT`
 
 Type `TIMEOUT`. The daemon the tray started was not ready within 30 seconds. Its log is `logs/daemon.log` in the home; open the droid again from the tray to retry.
+
+#### `SIGN_IN_FAILED`
+
+Type `UNAVAILABLE`. The setup window's **Sign in to Port OS** step could not run `portos cloud link --no-wait` or `portos cloud status`, for example because the daemon stopped. A link that failed at Port OS Cloud has that error instead (`CLOUD_UNREACHABLE`, `LINK_DENIED`, `LINK_EXPIRED`, ...). Run `portos cloud link` in a terminal to see why.
 
 #### `DROID_SETUP_FAILED`
 

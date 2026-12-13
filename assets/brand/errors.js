@@ -53,6 +53,37 @@
       what: "Port OS's background service didn't answer within 30 seconds.",
       fix: `Try again. If it keeps happening, check ${LOG}.`,
     },
+    // ---- Signing in to Port OS (the tray's setup) ---------------------------
+    SIGN_IN_FAILED: {
+      title: "Couldn't sign in to Port OS",
+      what: "Port OS couldn't start the sign-in.",
+      fix: "Try again. If it keeps failing, run `portos cloud link` in a terminal to see why.",
+    },
+    CLOUD_UNREACHABLE: {
+      title: "Couldn't reach Port OS",
+      what: "Port OS Cloud didn't answer. Your network may be down, or a proxy or firewall is in the way.",
+      fix: "Check your internet connection, then try again.",
+    },
+    CLOUD_REJECTED: {
+      title: "Couldn't sign in to Port OS",
+      what: "Port OS Cloud refused the sign-in.",
+      fix: "Try again in a few minutes. If it keeps failing, check for an update to Port OS.",
+    },
+    LINK_DENIED: {
+      title: "Sign-in was declined",
+      what: "The sign-in was declined on the Port OS website.",
+      fix: "Try again, and approve this computer on the website.",
+    },
+    LINK_EXPIRED: {
+      title: "The sign-in took too long",
+      what: "The sign-in wasn't approved in time.",
+      fix: "Try again, and approve this computer on the website within a few minutes.",
+    },
+    GRANT_REVOKED: {
+      title: "This computer was signed out",
+      what: "Port OS Cloud no longer accepts this computer, for example because it was removed on the website.",
+      fix: "Try again to sign in again.",
+    },
     DROID_SETUP_FAILED: {
       title: "Couldn't set up the droid",
       what: "Port OS couldn't set up the droid.",

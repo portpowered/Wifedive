@@ -344,6 +344,9 @@ pub enum CloudCmd {
         /// Only print the link address; do not open it in a browser.
         #[arg(long)]
         no_browser: bool,
+        /// Ask the running daemon to start the link and print its code and address at once; the daemon waits for approval.
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Unlink from Port OS Cloud.
     Unlink,

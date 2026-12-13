@@ -25,6 +25,7 @@ use wry::http::{Request, Response};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 use portos_tray::agents::Agents;
+use portos_tray::cloud;
 use portos_tray::first_run;
 use portos_tray::page::{self, Command};
 use portos_tray::portos::{self, Cli, Report, Stage};
@@ -116,16 +117,9 @@ fn icon() -> Result<Icon, String> {
     Icon::from_rgba(rgba, info.width, info.height).map_err(|e| e.to_string())
 }
 
-/// `https://` only, with nothing a command line could read as more.
-fn is_plain_https(url: &str) -> bool {
-    url.len() > "https://".len()
-        && url.starts_with("https://")
-        && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '\\' | '<' | '>' | '|' | '^'))
-}
-
 /// Opens a sign-in link in the user's browser (as `portos cloud link` does).
 fn open_url(url: &str) {
-    if !is_plain_https(url) {
+    if !page::is_plain_https(url) {
         return;
     }
     let mut c = if cfg!(windows) {
@@ -269,6 +263,8 @@ struct Tray {
     ready: bool,
     /// Show the droid once the start finishes.
     show_when_ready: bool,
+    /// The setup window has seen this computer linked to Port OS Cloud.
+    signed_in: bool,
     /// Quitting: exit at this moment at the latest.
     quitting: Option<Instant>,
 }
@@ -347,10 +343,11 @@ impl Tray {
     }
 
     /// Closes the window. Closing the setup or the agents counts as having
-    /// seen the setup page.
+    /// seen the setup page, but the setup only once signed in to Port OS:
+    /// the next start asks again.
     fn close_setup(&mut self) {
         if let Some(setup) = self.setup.take()
-            && setup.view != View::Boot
+            && (setup.view == View::Agents || setup.view == View::Setup && self.signed_in)
             && let Err(e) = first_run::mark_done(&self.home)
         {
             log(&self.home, &format!("cannot write the setup marker: {e}"));
@@ -388,6 +385,21 @@ impl Tray {
             }
             Command::OpenDroid => self.show_droid(target),
             Command::OpenUrl(url) => open_url(&url),
+            Command::Cloud => {
+                let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+                std::thread::spawn(move || proxy.send(User::PageState(cloud::status(&cli).state)));
+            }
+            // The sign-in page is the daemon's answer, never the page's.
+            Command::CloudLink => {
+                let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+                std::thread::spawn(move || {
+                    let step = cloud::link(&cli);
+                    if let Some(url) = &step.sign_in_page {
+                        open_url(url);
+                    }
+                    proxy.send(User::PageState(step.state));
+                });
+            }
             Command::Done => self.close_setup(),
         }
     }
@@ -555,7 +567,10 @@ impl Tray {
                 self.tooltip(&format!("Port OS: {message}"));
             }
             Event::UserEvent(User::PageCommand(body)) => self.page_command(&body, target),
-            Event::UserEvent(User::PageState(state)) => self.page_state(&state),
+            Event::UserEvent(User::PageState(state)) => {
+                self.signed_in |= state["cloud"]["state"] == "linked";
+                self.page_state(&state);
+            }
             Event::UserEvent(User::SettingsCommand(body)) => self.settings_command(&body, target),
             Event::UserEvent(User::SettingsState(state)) => self.settings_state(&state),
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
@@ -657,6 +672,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         boot: page::starting(Stage::Daemon),
         ready: false,
         show_when_ready: false,
+        signed_in: false,
         quitting: None,
     };
     let mut first = open_setup_now;

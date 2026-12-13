@@ -936,6 +936,38 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     assert_eq!(service.requests().len(), 2, "a second link makes no request");
 }
 
+/// M13 for the setup window: `portos cloud link --no-wait` asks the daemon
+/// to start the link and prints its code and sign-in page at once; the
+/// daemon waits for approval and `cloud status` follows it. Without a
+/// daemon it is exit code 4; once linked, 7.
+#[test]
+fn m13_cloud_link_no_wait_hands_the_link_to_the_daemon() {
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    service.set_device_code_error(Some("authorization_pending"));
+    let h = th.home.root();
+    assert_eq!(run(h, &["--json", "cloud", "link", "--no-wait"]).status.code(), Some(4), "no daemon");
+
+    let _daemon = start_daemon(h);
+    let o = run(h, &["--json", "cloud", "link", "--no-wait"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["state"].clone(), v["userCode"].clone()), (json!("linking"), json!("TEST-CODE")));
+    assert_eq!(v["verificationUri"], format!("{}/device", service.url()));
+    assert!(!stdout(&o).contains("dc-test") && !stderr(&o).contains("Opened"), "no device code, no browser");
+    let status = |args: &[&str]| -> Value { serde_json::from_slice(&run(h, args).stdout).unwrap() };
+    assert_eq!(status(&["--json", "cloud", "status"])["state"], "linking");
+
+    service.set_device_code_error(None);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while status(&["--json", "cloud", "status"])["linked"] != true {
+        assert!(Instant::now() < deadline, "the daemon did not store the link");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(run(h, &["--json", "cloud", "link", "--no-wait"]).status.code(), Some(7), "already linked");
+}
+
 /// `portos cloud publish` and `unpublish` edit the instance file without a
 /// daemon, keep its comments, and report an unknown instance with exit 7.
 #[test]

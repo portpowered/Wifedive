@@ -37,11 +37,11 @@ pub struct Output {
 }
 
 impl Output {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_str(self.stdout.trim()).unwrap_or(Value::Null)
     }
 
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         let text = if self.stderr.trim().is_empty() { &self.stdout } else { &self.stderr };
         text.trim().trim_start_matches("error: ").to_owned()
     }

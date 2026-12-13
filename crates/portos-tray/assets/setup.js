@@ -9,12 +9,19 @@
   const asked = new URLSearchParams(location.search).get("view");
   const view = VIEWS.includes(asked) ? asked : "setup";
   const SETUP = ["view-agents", "view-codex", "view-devices", "view-done"];
-  const STAGES = ["daemon", "droid", "ready"];
+  // The setup alone has Sign in to Port OS, and it is required: the agent's
+  // steps come once this computer is linked (the droid starts meanwhile).
+  const SIGN_IN = view === "setup";
+  const STAGES = SIGN_IN ? ["daemon", "cloud", "droid", "ready"] : ["daemon", "droid", "ready"];
 
   let step = 0; // the setup view's step, in SETUP
   let boot = { stage: "daemon" };
   let lastStage = "daemon"; // the step a failure happened in
   let ready = false;
+  let cloud = null; // the sign-in's state from the tray: {state: unlinked|linking|linked|failed, ...}
+  let cloudAsked = false;
+  let cloudPressed = false; // Sign in was pressed in this window
+  let cloudPoll = null; // the next look while the daemon waits for the sign-in
   let login = null;
   let agents = [];
   let current = null; // the droid's agent now
@@ -35,7 +42,7 @@
   function paint() {
     const failed = boot.stage === "failed";
     document.body.classList.toggle("failed", failed);
-    const starting = !ready || view === "boot";
+    const starting = !ready || view === "boot" || !signedIn();
     $("progress").hidden = starting || view !== "setup";
     $("footer").hidden = starting;
     if (starting) {
@@ -64,22 +71,99 @@
     $("next").disabled = onAgents && (!agent || !agent.installed || choosing);
   }
 
+  const signedIn = () => !SIGN_IN || cloud?.state === "linked";
+
+  // The step the stepper is at: the start's, except that after Port OS has
+  // started the setup waits at Sign in to Port OS until it is linked.
+  function stageAt() {
+    if (boot.stage === "failed") return lastStage;
+    if (boot.stage === "daemon" || signedIn()) return boot.stage;
+    return "cloud";
+  }
+
   function renderBoot() {
     const failed = boot.stage === "failed";
-    const at = STAGES.indexOf(failed ? lastStage : boot.stage);
-    document.querySelectorAll("#boot-steps li").forEach((li, i) => {
-      li.className = i < at || boot.stage === "ready" ? "done" : i === at ? (failed ? "failed" : "active") : "";
-      li.setAttribute("aria-current", i === at && !failed && boot.stage !== "ready" ? "step" : "false");
+    const signIn = !failed && stageAt() === "cloud";
+    const cloudFailed = signIn && cloud?.state === "failed";
+    const at = STAGES.indexOf(stageAt());
+    const allDone = boot.stage === "ready" && signedIn();
+    const steps = [...document.querySelectorAll("#boot-steps li")].filter((li) => !li.hidden);
+    steps.forEach((li, i) => {
+      // Sign in is done only once linked, even when a later step failed.
+      const done = allDone || (i < at && (STAGES[i] !== "cloud" || signedIn()));
+      li.className = done ? "done" : i === at ? (failed || cloudFailed ? "failed" : "active") : "";
+      li.setAttribute("aria-current", i === at && !done && !failed ? "step" : "false");
     });
+    renderCloud(signIn, cloudFailed);
     // A failed start: the error card says what went wrong and what to do
     // (errors.js), with the start's own words under Details.
     if (failed) window.PortosErrors.show($("boot-error"), { code: boot.reason, message: boot.message });
     else window.PortosErrors.hide($("boot-error"));
     // There is no heading: a screen reader hears the step the start is at,
     // or that it failed and the error card's title.
-    const label = (i) => document.querySelectorAll("#boot-steps li")[i]?.textContent.trim() ?? "";
-    const title = () => $("boot-error").querySelector(".error-card-title")?.textContent.trim() ?? "";
-    announce(failed ? `Port OS did not start. ${title()}` : boot.stage === "ready" ? "Port OS is ready." : `${label(at)}...`);
+    const label = (i) => steps[i]?.textContent.trim() ?? "";
+    const title = (card) => $(card).querySelector(".error-card-title")?.textContent.trim() ?? "";
+    announce(
+      failed
+        ? `Port OS did not start. ${title("boot-error")}`
+        : cloudFailed
+          ? `Sign in to Port OS: ${title("cloud-error")}`
+          : signIn && cloud?.state === "linking"
+            ? "Sign in to Port OS: finish signing in in your browser."
+            : allDone
+              ? "Port OS is ready."
+              : `${label(at)}...`,
+    );
+    followCloud(signIn);
+  }
+
+  // Sign in to Port OS: Sign in opens the sign-in page (the tray opens the
+  // daemon's address, with the code in it); then the page says to finish in
+  // the browser, and the code is there small for another device. A failed
+  // sign-in is the error card, with Try again; there is no way around it.
+  function renderCloud(signIn, cloudFailed) {
+    $("cloud-step").hidden = !signIn || cloudFailed;
+    const linking = cloud?.state === "linking";
+    $("cloud-text").textContent = linking
+      ? "Finish signing in in your browser. This window goes on by itself."
+      : "Sign in with your Port OS account to finish setting up this computer.";
+    $("cloud-sign-in").textContent = linking ? "Open the sign-in page again" : "Sign in";
+    $("cloud-sign-in").className = linking ? "" : "primary";
+    $("cloud-sign-in").disabled = cloud?.state === "starting";
+    $("cloud-waiting").hidden = !linking || !cloud.code;
+    if (linking) {
+      $("cloud-code").textContent = cloud.code;
+      $("cloud-page").textContent = String(cloud.page || "").replace(/^https?:\/\//, "");
+    }
+    if (cloudFailed) window.PortosErrors.show($("cloud-error"), { code: cloud.error?.reason, message: cloud.error?.message });
+    else window.PortosErrors.hide($("cloud-error"));
+  }
+
+  // Asks the tray for the sign-in's state when the step comes, then once a
+  // second while the daemon waits for it.
+  function followCloud(signIn) {
+    if (!signIn) {
+      clearTimeout(cloudPoll);
+      cloudPoll = null;
+      return;
+    }
+    if (!cloudAsked) {
+      cloudAsked = true;
+      send({ cmd: "cloud" });
+    }
+    if (cloud?.state === "linking" && !cloudPoll) {
+      cloudPoll = setTimeout(() => {
+        cloudPoll = null;
+        send({ cmd: "cloud" });
+      }, 1000);
+    }
+  }
+
+  function signIn() {
+    cloudPressed = true;
+    cloud = { state: "starting" };
+    renderBoot();
+    send({ cmd: "cloud-link" });
   }
 
   // Tells a screen reader `text` (politely), once.
@@ -961,6 +1045,13 @@
       ready = boot.stage === "ready";
       renderBoot();
     }
+    if (state.cloud) {
+      // A look that was on its way when Sign in was pressed does not undo it;
+      // a sign-in that failed before this window opened is not this one's.
+      const stale = (cloud?.state === "starting" && state.cloud.state === "unlinked") || (!cloudPressed && state.cloud.state === "failed");
+      cloud = stale ? cloud ?? { state: "unlinked" } : state.cloud;
+      renderBoot();
+    }
     if (state.codex) {
       const c = state.codex;
       const dot = { "signed-in": "ok", missing: "bad", error: "bad" }[c.state] || "wait";
@@ -996,6 +1087,11 @@
     renderBoot();
     render();
     send({ cmd: "retry" });
+  };
+  $("cloud-sign-in").onclick = signIn;
+  $("cloud-retry").onclick = signIn;
+  $("cloud-copy").onclick = () => {
+    navigator.clipboard?.writeText($("cloud-code").textContent).then(() => ($("cloud-copy").textContent = "Copied"), () => {});
   };
   $("codex-refresh").onclick = () => {
     $("codex-message").textContent = "Checking Codex...";
@@ -1035,6 +1131,7 @@
     }
   };
 
+  document.querySelector('#boot-steps li[data-stage="cloud"]').hidden = !SIGN_IN;
   renderBoot();
   render();
   send({ cmd: "refresh" });

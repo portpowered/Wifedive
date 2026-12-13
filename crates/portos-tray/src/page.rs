@@ -6,7 +6,8 @@
 //! The page has three views, picked by its URL's `view`:
 //!
 //! - `setup` (the first start, and Setup... in the menu): Port OS starting,
-//!   then the agents, Codex, the camera and done.
+//!   signing in to Port OS (required, [`crate::cloud`]), then the agents,
+//!   Codex, the camera and done.
 //! - `agents` (Choose agent... in the menu): Port OS starting if it is,
 //!   then the agents.
 //! - `boot` (Open droid before Port OS is up, or a failed start): Port OS
@@ -97,7 +98,13 @@ pub enum Command {
     /// Make this agent the droid, then show the droid.
     Choose(String),
     OpenDroid,
+    /// Open this sign-in link (Codex's), if [`is_plain_https`].
     OpenUrl(String),
+    /// The Sign in to Port OS step's state again ([`crate::cloud::status`]).
+    Cloud,
+    /// Sign in to Port OS: start the link, or get the one waiting, and open
+    /// its sign-in page ([`crate::cloud::link`]). The page names no address.
+    CloudLink,
     /// Close the window: the setup is done.
     Done,
 }
@@ -115,10 +122,21 @@ impl Command {
             "choose" => Self::Choose(text("agent")?),
             "open-droid" => Self::OpenDroid,
             "open-url" => Self::OpenUrl(text("url")?),
+            "cloud" => Self::Cloud,
+            "cloud-link" => Self::CloudLink,
             "done" => Self::Done,
             _ => return None,
         })
     }
+}
+
+/// Whether the tray may open `url` in the browser: `https://` only, with
+/// nothing a command line could read as more.
+#[must_use]
+pub fn is_plain_https(url: &str) -> bool {
+    url.len() > "https://".len()
+        && url.starts_with("https://")
+        && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '\\' | '<' | '>' | '|' | '^'))
 }
 
 /// The page state while Port OS starts: `{boot: {stage}}`, where `stage`
@@ -217,9 +235,33 @@ mod tests {
         assert_eq!(Command::parse(r#"{"cmd":"camera","on":true}"#), Some(Command::Camera(true)));
         assert_eq!(Command::parse(r#"{"cmd":"camera"}"#), Some(Command::Camera(false)));
         assert_eq!(Command::parse(r#"{"cmd":"retry"}"#), Some(Command::Retry));
+        assert_eq!(Command::parse(r#"{"cmd":"cloud"}"#), Some(Command::Cloud));
+        assert_eq!(
+            Command::parse(r#"{"cmd":"cloud-link","url":"https://evil.example"}"#),
+            Some(Command::CloudLink),
+            "no address from the page"
+        );
         assert_eq!(Command::parse(r#"{"cmd":"choose"}"#), None);
         assert_eq!(Command::parse(r#"{"cmd":"format-disk"}"#), None);
         assert_eq!(Command::parse("not json"), None);
+    }
+
+    #[test]
+    fn only_plain_https_links_open() {
+        assert!(is_plain_https("https://portoperatingsystem.com/device?user_code=ABCD-EFGH"));
+        for url in [
+            "http://portoperatingsystem.com/device",
+            "http://127.0.0.1:8080/device",
+            "https://",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\"&calc",
+            "https://example.com/|calc",
+            "https://example.com/^calc",
+        ] {
+            assert!(!is_plain_https(url), "{url}");
+        }
     }
 
     #[test]

@@ -166,10 +166,22 @@ impl Linker {
             )
             .with_data("reason", serde_json::json!("ALREADY_LINKED")));
         }
-        let endpoints = portos_cloud::Endpoints::from_config(device_client)?;
-        let http = portos_cloud::HttpsClient::new()?;
-        let key = portos_cloud::DpopKey::generate().map_err(RpcError::internal)?;
-        let auth = portos_cloud::start(&http, &endpoints, &key).await?;
+        // A link that cannot start (no network, a refused request) is the
+        // last failure too, for `cloud/status`.
+        let started = async {
+            let endpoints = portos_cloud::Endpoints::from_config(device_client)?;
+            let http = portos_cloud::HttpsClient::new()?;
+            let key = portos_cloud::DpopKey::generate().map_err(RpcError::internal)?;
+            let auth = portos_cloud::start(&http, &endpoints, &key).await?;
+            Ok::<_, RpcError>((endpoints, http, key, auth))
+        };
+        let (endpoints, http, key, auth) = match started.await {
+            Ok(started) => started,
+            Err(e) => {
+                *state = LinkState::Failed(e.clone());
+                return Err(e);
+            }
+        };
         let view = serde_json::json!({
             "linked": false,
             "state": "linking",
@@ -213,7 +225,7 @@ impl Linker {
     }
 
     /// Fields `cloud/status` adds while unlinked: the waiting link's code,
-    /// or why the last link failed.
+    /// or why the last link failed (or could not start).
     pub async fn status(&self) -> Option<Value> {
         match &*self.state.lock().await {
             LinkState::Idle => None,
