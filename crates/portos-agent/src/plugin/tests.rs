@@ -467,6 +467,8 @@ async fn click_and_call(droid: &Droid) -> String {
     let s = until(droid, "a session", |s| s.state == "listening" && s.session.is_some()).await;
     let reply = page_post(droid, "/v1/call", b"v=0 offer").await;
     assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+    let reply = page_post(droid, "/v1/call-up", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
     s.session.unwrap()
 }
 
@@ -484,8 +486,10 @@ async fn jsonl(dir: &tempfile::TempDir, file: &str, n: usize) -> Vec<Value> {
 
 /// Another agent's session on GPT-Live with the droid asleep: the session
 /// a click on Talk opens, with Talk's sound. The brain answers the text
-/// first; then the page makes its call, which opens with the text and the
-/// answer, and GPT-Live speaks the answer. No caption: the call says it.
+/// first; then the page makes its call, and once the page says it is up,
+/// the text and the answer go into it (`appendText`, `appendSpeech`), and
+/// GPT-Live speaks the answer at once. (Given in the call's `initialItems`,
+/// GPT-Live took some 17 seconds to say it.) No caption: the call says it.
 #[tokio::test]
 async fn live_start_session_answers_then_the_call_it_opens_says_the_answer() {
     let (dir, droid) = live_droid(&[]).await;
@@ -500,18 +504,24 @@ async fn live_start_session_answers_then_the_call_it_opens_says_the_answer() {
     let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
     assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
     let start = jsonl(&dir, "realtime.jsonl", 1).await.remove(0);
-    let items = start["initialItems"].as_array().unwrap();
-    let n = items.len();
-    assert!(n >= 2, "{start}");
-    assert_eq!(items[n - 2], json!({"role": "user", "text": "your build passed"}));
-    assert_eq!(items[n - 1]["role"], "developer");
-    let answer = items[n - 1]["text"].as_str().unwrap();
-    assert!(answer.starts_with(crate::codex::OPENING_ANSWERED) && answer.ends_with("You said: your build passed"), "{answer}");
-    // Only that call opens with it.
-    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
-    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-    let again = jsonl(&dir, "realtime.jsonl", 2).await.remove(1);
-    assert!(!again["initialItems"].to_string().contains("your build passed"), "{again}");
+    assert!(!start["initialItems"].to_string().contains("your build passed"), "not in the call's start: {start}");
+    assert!(!dir.path().join("codex").join("appended.jsonl").exists(), "nothing goes in before the call is up");
+    let reply = page_post(&droid, "/v1/call-up", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let appended = jsonl(&dir, "appended.jsonl", 2).await;
+    assert_eq!(
+        appended,
+        [
+            json!({"method": "thread/realtime/appendText", "thread": "thread-1", "role": "user", "text": "your build passed"}),
+            json!({"method": "thread/realtime/appendSpeech", "thread": "thread-1", "role": null, "text": "You said: your build passed"}),
+        ]
+    );
+    // Said once: the call coming up again adds nothing.
+    let reply = page_post(&droid, "/v1/call-up", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let calls = std::fs::read_to_string(dir.path().join("codex").join("calls.log")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "one call: {calls}");
+    assert_eq!(jsonl(&dir, "appended.jsonl", 2).await.len(), 2);
 }
 
 /// Another agent's text with a GPT-Live call up: no second call; the

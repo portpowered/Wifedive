@@ -243,6 +243,7 @@ impl Droid {
             failure: None,
             signed_in_early: false,
             call_up: false,
+            call_connected: false,
             calls_pending: 0,
             realtime_evidence: None,
             data: None,
@@ -379,6 +380,9 @@ struct Actor {
     /// device code (a fast sign-in races `account/login/start`'s reply).
     signed_in_early: bool,
     call_up: bool,
+    /// The page reported the call's connection up (`/v1/call-up`): what the
+    /// voice says from now on is heard.
+    call_connected: bool,
     /// Calls the page asked for that Codex has not answered yet (each
     /// bounded by the call's timeouts): the session does not idle out
     /// meanwhile.
@@ -660,6 +664,7 @@ impl Actor {
             }
             AvatarRequest::Speaking(on) => self.handle(Event::Speaking(on)),
             AvatarRequest::CallTextSent(id) => self.call_text_sent(id),
+            AvatarRequest::CallUp => self.on_call_up(),
             AvatarRequest::Ended => {
                 // The peer going away does not end Codex's side of the call.
                 self.end_call();
@@ -693,12 +698,8 @@ impl Actor {
                     return;
                 };
                 self.call_up = true;
+                self.call_connected = false;
                 self.words = Said::default();
-                let session = self.machine.session().map(str::to_owned);
-                let opening = self.opening.take().filter(|(s, _)| Some(s) == session.as_ref()).map(|(_, o)| o);
-                if opening.is_some() {
-                    eprintln!("agent: the call opens with the answer to another agent's text");
-                }
                 // Setting the call up is not the user being quiet: the
                 // session does not idle out while Codex answers, and its
                 // idle time counts from when they can talk. A slow window
@@ -710,7 +711,7 @@ impl Actor {
                 let done = done.clone();
                 let evidence = self.realtime_evidence.clone().filter(|_| voice == Voice::Realtime);
                 tokio::spawn(async move {
-                    let answer = brain.call_opening(&sdp, voice, speaker.as_deref(), opening).await;
+                    let answer = brain.call(&sdp, voice, speaker.as_deref()).await;
                     // The stock Codex refusing the Realtime API: the droid's
                     // status says so until the setting or Codex changes.
                     let mut problem = None;
@@ -787,6 +788,7 @@ impl Actor {
                     eprintln!("agent: Codex ended the voice call ({})", reason.as_deref().unwrap_or("no reason"));
                     self.words = Said::default();
                     self.call_up = false;
+                    self.call_connected = false;
                     self.handle(Event::CallEnded);
                 }
             }
@@ -809,6 +811,7 @@ impl Actor {
             BrainEvent::Exited(why) => {
                 self.brain = None;
                 self.call_up = false;
+                self.call_connected = false;
                 self.problems.push(format!("Codex stopped: {why}"));
                 self.fail(Some(CODEX_EXITED.to_owned()), "Codex stopped".into());
             }
@@ -878,16 +881,11 @@ impl Actor {
                     Ok(reply) if let Some(text) = in_call => {
                         let answer = if reply.trim().is_empty() { "Done.".to_owned() } else { reply };
                         let opening = Opening { text, answer };
-                        match self.brain.clone().filter(|_| self.call_up) {
-                            Some(brain) => {
-                                eprintln!("agent: the answer to another agent's text goes into the voice call");
-                                tokio::spawn(async move {
-                                    if let Err(e) = brain.answer_in_call(opening).await {
-                                        eprintln!("agent: the answer did not reach the voice call: {}", e.message);
-                                    }
-                                });
-                            }
-                            None => self.opening = Some((session, opening)),
+                        if self.call_connected {
+                            self.say_in_call(opening);
+                        } else {
+                            eprintln!("agent: the answer to another agent's text waits for the voice call");
+                            self.opening = Some((session, opening));
                         }
                         self.handle(Event::TurnHandedOff);
                     }
@@ -934,7 +932,34 @@ impl Actor {
         });
     }
 
+    /// The page's call is connected: an answer waiting for it goes in now.
+    /// Given at the call's start instead (`initialItems`), GPT-Live took
+    /// some 17 seconds to say it; put into the call once it is up, it says
+    /// it at once.
+    fn on_call_up(&mut self) {
+        if !self.call_up {
+            return;
+        }
+        self.call_connected = true;
+        let session = self.machine.session().map(str::to_owned);
+        if let Some(opening) = self.opening.take().filter(|(s, _)| Some(s) == session.as_ref()).map(|(_, o)| o) {
+            self.say_in_call(opening);
+        }
+    }
+
+    /// GPT-Live says another agent's text's answer in the call that is up.
+    fn say_in_call(&self, opening: Opening) {
+        let Some(brain) = self.brain.clone() else { return };
+        eprintln!("agent: the answer to another agent's text goes into the voice call");
+        tokio::spawn(async move {
+            if let Err(e) = brain.answer_in_call(opening).await {
+                eprintln!("agent: the answer did not reach the voice call: {}", e.message);
+            }
+        });
+    }
+
     fn end_call(&mut self) {
+        self.call_connected = false;
         if std::mem::take(&mut self.call_up)
             && let Some(brain) = self.brain.clone()
         {

@@ -113,7 +113,7 @@ const PROBE: &str = r#"
   const fetchLog = window.fetch;
   window.fetch = (u, o) => {
     const r = fetchLog(u, o);
-    if (String(u).startsWith("/v1/call")) {
+    if (/^\/v1\/call(\?|$)/.test(String(u))) {
       log.push({ at: now(), k: "call" });
       r.then((res) => log.push({ at: now(), k: "call answered", text: String(res.status) }), (e) => log.push({ at: now(), k: "call failed", text: String(e) }));
     }
@@ -737,7 +737,7 @@ fn voice_call_from(test: &str, call: &Call, body: &Value) -> Option<Seen> {
     let probe = page.eval("window.__probe").unwrap_or(probe);
 
     let opening = body["initialText"].as_str();
-    let text_reply = (text_reply || (opening.is_some() && voice == Voice::Realtime)).then(|| text_in_call(h, &codex, voice, opening));
+    let text_reply = (text_reply || opening.is_some()).then(|| text_in_call(h, &codex, voice, opening));
 
     let camera_answers = || -> Vec<Value> {
         let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
@@ -1078,19 +1078,23 @@ fn realtime_another_agents_session_calls_and_sends_its_text() {
 }
 
 /// Another agent's session with the droid asleep on GPT-Live: the brain
-/// answers, then the page makes the call Talk makes, which opens with the
-/// text and the answer for GPT-Live to speak.
+/// answers, then the page makes the call Talk makes, and once it is up the
+/// text and the answer go into it for GPT-Live to speak (not in the call's
+/// start, where GPT-Live took some 17 seconds to say it).
 #[test]
 fn live_another_agents_session_calls_with_the_answer() {
     let call = Call { voice: Voice::Live, camera: false, text_reply: false, extra_js: "", config: "", fake_files: &[] };
     let body = json!({"initialText": "Your build passed"});
     let Some(seen) = voice_call_from("live_another_agents_session_calls_with_the_answer", &call, &body) else { return };
     assert_eq!(seen.starts.len(), 1, "one call: {:?}", seen.starts);
-    let items = seen.starts[0]["initialItems"].as_array().unwrap();
-    let n = items.len();
-    assert_eq!(items[n - 2], json!({"role": "user", "text": "Your build passed"}));
-    let answer = items[n - 1]["text"].as_str().unwrap();
-    assert!(answer.starts_with(portos_agent::codex::OPENING_ANSWERED) && answer.ends_with("You said: Your build passed"), "{answer}");
+    assert!(!seen.starts[0]["initialItems"].to_string().contains("Your build passed"), "{:?}", seen.starts);
+    assert_eq!(
+        seen.text_reply.unwrap(),
+        [
+            json!({"method": "thread/realtime/appendText", "thread": "thread-1", "role": "user", "text": "Your build passed"}),
+            json!({"method": "thread/realtime/appendSpeech", "thread": "thread-1", "role": null, "text": "You said: Your build passed"}),
+        ]
+    );
 }
 
 /// Also a gesture while the droid speaks: it plays, and the voice goes on.
@@ -1749,7 +1753,7 @@ const STATUS_PROBE: &str = r#"
   md.getUserMedia = (c) => { s.media++; return gum(c); };
   const f = window.fetch;
   window.fetch = (u, o) => {
-    if (!String(u).startsWith("/v1/call")) return f(u, o);
+    if (!/^\/v1\/call(\?|$)/.test(String(u))) return f(u, o);
     s.calls++;
     // A call the test has the worker refuse, as the worker would (502).
     if (window.__refuseCall) return Promise.resolve(new Response(window.__refuseCall, { status: 502 }));
