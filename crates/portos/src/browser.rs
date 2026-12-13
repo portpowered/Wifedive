@@ -48,6 +48,20 @@ pub fn command_for(os: &str, url: &str) -> Option<(&'static str, Vec<String>)> {
     }
 }
 
+/// Whether `portos cloud link` signs in through the browser by default: a
+/// desktop session, not reached over SSH.
+pub fn desktop_session() -> bool {
+    has_desktop() && std::env::var_os("SSH_CONNECTION").is_none_or(|v| v.is_empty())
+}
+
+/// Opens a browser sign-in page unless `--no-browser`. Unlike the
+/// device-code page, a person need not be at a terminal: the tray runs the
+/// sign-in with no terminal, and only a browser can finish it. Still only
+/// a plain `https://` address on a desktop.
+pub fn open_sign_in(url: &str, no_browser: bool) -> bool {
+    open(url, Context { no_browser, stderr_is_terminal: true, has_desktop: has_desktop() })
+}
+
 /// Windows and macOS sessions have a desktop; elsewhere an X11 or Wayland
 /// display must be set (not over plain SSH).
 fn has_desktop() -> bool {
