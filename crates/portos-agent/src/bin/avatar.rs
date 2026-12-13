@@ -16,6 +16,9 @@
 //! Grips in its bottom corners scale it and one on its bottom edge frames
 //! the character (`assets/resize.js`, sizes in `portos_agent::window_size`);
 //! the size is kept in `window.json` in the data folder.
+//! The page reports its memory every 30 seconds; the window logs it, trims
+//! or reloads the page when it grows too large, and reloads it when the
+//! reports stop (its renderer crashed). See `portos_agent::memory`.
 
 use std::process::ExitCode;
 
@@ -60,7 +63,9 @@ fn main() -> ExitCode {
 #[cfg(any(windows, target_os = "macos"))]
 mod window {
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
+    use portos_agent::memory::{Action, Guard, Limits, Report};
     use portos_agent::window_size::{self, Bounds, Request, Size};
     use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
     use tao::event::{Event, WindowEvent};
@@ -87,6 +92,27 @@ mod window {
         Show,
         /// A grip, Ctrl+scroll or the keyboard resizing the window.
         Size(Request),
+        /// The page's memory report (every 30 seconds).
+        Memory(Report),
+        /// Time to check on the page's memory.
+        Tick,
+    }
+
+    /// How often the window checks on the page's memory.
+    const TICK: Duration = Duration::from_secs(30);
+
+    /// What a message from the page asks for.
+    fn message(body: &str) -> Option<User> {
+        Some(match body {
+            "drag" => User::Drag,
+            "minimize" => User::Minimize,
+            "close" => User::Close,
+            "show" => User::Show,
+            other => match Report::parse(other) {
+                Some(r) => User::Memory(r),
+                None => User::Size(Request::parse(other)?),
+            },
+        })
     }
 
     /// A monitor's size in logical pixels.
@@ -110,6 +136,15 @@ mod window {
             let lifeline = event_loop.create_proxy();
             std::thread::spawn(move || exit_when_stdin_closes(&lifeline));
         }
+        let clock = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(TICK);
+                if clock.send_event(User::Tick).is_err() {
+                    break;
+                }
+            }
+        });
         // The size it had last time, within the monitor it opens on.
         let start = window_size::restore(window_size::load(&data), &Bounds::new(logical(event_loop.primary_monitor())));
         // Not resizable by the OS: its edges would fight the transparent,
@@ -132,17 +167,9 @@ mod window {
             .with_initialization_script(FRAME)
             .with_initialization_script(RESIZE)
             .with_ipc_handler(move |req| {
-                let event = match req.body().as_str() {
-                    "drag" => User::Drag,
-                    "minimize" => User::Minimize,
-                    "close" => User::Close,
-                    "show" => User::Show,
-                    other => match Request::parse(other) {
-                        Some(r) => User::Size(r),
-                        None => return,
-                    },
-                };
-                let _ = proxy.send_event(event);
+                if let Some(event) = message(req.body()) {
+                    let _ = proxy.send_event(event);
+                }
             })
             // Only the droid's own page: no navigating away.
             .with_navigation_handler(move |to| to.starts_with(&origin))
@@ -162,10 +189,15 @@ mod window {
         // another scale keeps it.
         let mut ratios = None;
         let mut size = inner(&window);
+        let mut guard = Guard::new(Limits::default());
         event_loop.run(move |event, _, flow| {
             *flow = ControlFlow::Wait;
-            let _ = &webview;
             match event {
+                Event::UserEvent(User::Memory(report)) => act(&webview, guard.report(Instant::now(), report, renderer_bytes())),
+                Event::UserEvent(User::Tick) => {
+                    let showing = window.is_visible() && !window.is_minimized();
+                    act(&webview, guard.tick(Instant::now(), renderer_bytes(), showing));
+                }
                 Event::UserEvent(User::Drag) => {
                     let _ = window.drag_window();
                 }
@@ -205,6 +237,40 @@ mod window {
                 _ => {}
             }
         })
+    }
+
+    /// Does what the memory guard decided. A page that cannot be reloaded
+    /// (its webview itself is gone) ends the window with an error; the
+    /// tray's Open droid opens it again.
+    fn act(webview: &wry::WebView, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Log(line) => eprintln!("portos-avatar: {line}"),
+                Action::Trim => {
+                    let _ = webview.evaluate_script("window.dispatchEvent(new Event('portos-trim'))");
+                }
+                Action::Reload => {
+                    if let Err(e) = webview.reload() {
+                        eprintln!("portos-avatar: could not reload the page: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The private bytes of the webview's largest process (the page's
+    /// renderer, which is what runs out of memory).
+    #[cfg(windows)]
+    fn renderer_bytes() -> Option<u64> {
+        portos_windows_desktop::descendants(std::process::id()).into_iter().filter_map(portos_windows_desktop::private_bytes).max()
+    }
+
+    /// `WKWebView`'s processes are not this process's children; the page's
+    /// own report is all there is.
+    #[cfg(not(windows))]
+    fn renderer_bytes() -> Option<u64> {
+        None
     }
 
     /// Waits for stdin to close (the worker went away), then closes the

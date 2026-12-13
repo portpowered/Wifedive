@@ -3134,6 +3134,7 @@ dependencies = [
  "portos-plugin-sdk",
  "portos-ruby",
  "portos-testkit",
+ "portos-windows-desktop",
  "rustfft",
  "serde",
  "serde_json",

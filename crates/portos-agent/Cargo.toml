@@ -56,5 +56,10 @@ cpal = "0.18"
 tao = "0.38"
 wry = "0.58"
 
+[target.'cfg(windows)'.dependencies]
+# The avatar window reads its webview renderer's memory (its guard,
+# `src/memory.rs`). A workspace crate; no new download.
+portos-windows-desktop.workspace = true
+
 [lints]
 workspace = true

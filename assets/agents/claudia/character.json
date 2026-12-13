@@ -6,8 +6,8 @@
   "assets": [
     {
       "path": "character.js",
-      "bytes": 230130,
-      "sha256": "811f5cb1cbf444ac9c59d67663a0323badf8f84ef1cc3f46aad9ab0f461717b3"
+      "bytes": 230452,
+      "sha256": "73295e70f08120b239f049b0f9e86111fd738fbcb202209fa0e40eab656fbed0"
     },
     {
       "path": "portrait.png",
