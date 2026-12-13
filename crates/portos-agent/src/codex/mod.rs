@@ -363,7 +363,10 @@ enum Cmd {
     SignedIn(Reply<bool>),
     Login(Reply<Login>),
     Turn(String, Reply<String>),
-    Call(String, Voice, Option<String>, Reply<String>),
+    Call(String, Voice, Option<String>, Option<Opening>, Reply<String>),
+    /// Another agent's text and the brain's answer to it, into the call
+    /// that is up ([`CodexBrain::answer_in_call`]).
+    AnswerInCall(Opening, Reply<()>),
     EndCall(oneshot::Sender<()>),
     NewThread,
     ForgetThread(String),
@@ -535,7 +538,36 @@ impl CodexBrain {
     /// [`REALTIME_NEEDS_PATCHED_CODEX`] when the stock Codex refuses
     /// `voice = "realtime"`; otherwise Codex's refusal or failure.
     pub async fn call(&self, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
-        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), tx)).await
+        self.call_opening(offer, voice, speaker, None).await
+    }
+
+    /// [`CodexBrain::call`], opening on GPT-Live with another agent's text
+    /// and the brain's answer to it ([`Opening`]): the voice speaks the
+    /// answer as the peer connects. Other voices take no opening.
+    ///
+    /// # Errors
+    /// As [`CodexBrain::call`].
+    pub async fn call_opening(
+        &self,
+        offer: &str,
+        voice: Voice,
+        speaker: Option<&str>,
+        opening: Option<Opening>,
+    ) -> Result<String, RpcError> {
+        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), opening, tx)).await
+    }
+
+    /// Puts another agent's text and the brain's answer to it into the
+    /// GPT-Live call that is up: the text as the user's item
+    /// (`thread/realtime/appendText`, which the voice takes as context and
+    /// does not answer), then the answer as speech the voice says
+    /// (`thread/realtime/appendSpeech`), as Echo delivers a wake into a live
+    /// call.
+    ///
+    /// # Errors
+    /// No call's thread, or Codex refused or did not answer either request.
+    pub async fn answer_in_call(&self, opening: Opening) -> Result<(), RpcError> {
+        self.ask(|tx| Cmd::AnswerInCall(opening, tx)).await
     }
 
     /// The persona and instructions GPT-Live gets first in every call from
@@ -841,10 +873,10 @@ impl Owner {
                 };
                 let _ = reply.send(r);
             }
-            Cmd::Call(offer, voice, speaker, reply) => {
+            Cmd::Call(offer, voice, speaker, opening, reply) => {
                 let r = match self.thread().await {
                     Ok(thread) => {
-                        let r = self.call(&thread, &offer, voice, speaker.as_deref()).await;
+                        let r = self.call(&thread, &offer, voice, speaker.as_deref(), opening.as_ref()).await;
                         self.noted("thread/realtime/start", r)
                     }
                     Err(e) => Err(e),
@@ -854,6 +886,10 @@ impl Owner {
                 if r.as_ref().is_err_and(|e| e.message.contains(HISTORY_RECOVERY_MESSAGE)) {
                     self.thread = None;
                 }
+                let _ = reply.send(r);
+            }
+            Cmd::AnswerInCall(opening, reply) => {
+                let r = self.answer_in_call(&opening).await;
                 let _ = reply.send(r);
             }
             Cmd::EndCall(reply) => {
@@ -1017,7 +1053,44 @@ impl Owner {
         .map_err(|e| turn_error(e, started.elapsed()))
     }
 
-    async fn call(&mut self, thread: &str, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
+    /// [`CodexBrain::answer_in_call`]: `appendText` then `appendSpeech`, each
+    /// answered within [`Deadlines::request`]. Neither is a turn, and a
+    /// Codex late with one is restarted like any other.
+    async fn answer_in_call(&mut self, opening: &Opening) -> Result<(), RpcError> {
+        const TEXT: &str = "thread/realtime/appendText";
+        const SPEECH: &str = "thread/realtime/appendSpeech";
+        let Some(thread) = self.thread.clone() else {
+            return Err(typed(error_codes::UNAVAILABLE, "CALL_NOT_UP", "no voice call is up"));
+        };
+        let r = self.append(TEXT, &json!({"threadId": thread, "role": "user", "text": opening.text})).await;
+        self.noted(TEXT, r)?;
+        let r = self.append(SPEECH, &json!({"threadId": thread, "text": bounded(&opening.answer)})).await;
+        self.noted(SPEECH, r)
+    }
+
+    /// A request whose reply carries nothing, answered within
+    /// [`Deadlines::request`]; Codex's messages meanwhile wait for the IO's
+    /// next turn round.
+    async fn append(&mut self, method: &'static str, params: &Value) -> Result<(), RpcError> {
+        let id = self.io.begin_request(method, params).map_err(|e| rpc_error(method, e))?;
+        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.request, self.io.wait_reply_detailed(&id)).await else {
+            self.io.cancel(&id);
+            return Err(rpc_error(method, Error::Deadline));
+        };
+        reply.map(|_| ()).map_err(|e| match e.remote {
+            Some(remote) => refused(method, &remote),
+            None => rpc_error(method, e.error),
+        })
+    }
+
+    async fn call(
+        &mut self,
+        thread: &str,
+        offer: &str,
+        voice: Voice,
+        speaker: Option<&str>,
+        opening: Option<&Opening>,
+    ) -> Result<String, RpcError> {
         let start = if voice == Voice::Realtime {
             // The Realtime API on the Platform route: Echo's patch 0005.
             let known = self.known_voices().await;
@@ -1040,6 +1113,7 @@ impl Owner {
         let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
         let mut params = call_params(&start, voice, speaker, tools);
         with_live_instructions(&mut params, voice, self.live_instructions.as_deref());
+        with_opening(&mut params, voice, opening);
         let forward = self.forward.clone();
         let tools = &self.tools;
         let within = self.launch.deadlines.request;
@@ -1120,6 +1194,54 @@ fn with_live_instructions(params: &mut Value, voice: Voice, text: Option<&str>) 
         _ => Vec::new(),
     };
     items.insert(0, json!({"role": "developer", "text": text}));
+    params["initialItems"] = Value::Array(items);
+}
+
+/// Another agent's text (`start-session`'s `initialText`) and the brain's
+/// answer to it, for the voice to speak: as a GPT-Live call's opening
+/// ([`with_opening`]) or into the call that is up
+/// ([`CodexBrain::answer_in_call`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub text: String,
+    pub answer: String,
+}
+
+/// What GPT-Live is told, after the text, of the brain's answer to it: it
+/// speaks the answer as its reply. Measured on the Echo (portos-echo #591):
+/// a typed request opened as the user's item alone gets no voice turn when
+/// it needs a tool, and text appended later is not spoken; a finished
+/// answer in the history at call creation is.
+pub const OPENING_ANSWERED: &str = "The agent has already done the user's typed request above. Speak its answer to the user now \
+as your reply, briefly; do not delegate the request again. The agent's answer: ";
+
+/// The answer's share of a GPT-Live item (Codex refuses an item past 8192
+/// tokens, about four bytes each).
+const ANSWER_MAX_BYTES: usize = 16_384;
+
+/// `text` cut to at most [`ANSWER_MAX_BYTES`], on a character boundary.
+fn bounded(text: &str) -> &str {
+    if text.len() <= ANSWER_MAX_BYTES {
+        return text;
+    }
+    let mut end = ANSWER_MAX_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Ends a GPT-Live call's `initialItems` with the [`Opening`]: the text as
+/// the user's item, then [`OPENING_ANSWERED`] and the answer as a developer
+/// item, after the persona and the droid's rules. Other voices take none.
+fn with_opening(params: &mut Value, voice: Voice, opening: Option<&Opening>) {
+    let Some(opening) = opening.filter(|_| voice == Voice::Live) else { return };
+    let mut items = match params.get_mut("initialItems").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    items.push(json!({"role": "user", "text": opening.text}));
+    items.push(json!({"role": "developer", "text": format!("{OPENING_ANSWERED}{}", bounded(&opening.answer))}));
     params["initialItems"] = Value::Array(items);
 }
 

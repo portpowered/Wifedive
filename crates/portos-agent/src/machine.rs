@@ -64,8 +64,15 @@ pub enum Event {
         text: Option<String>,
         origin: Origin,
     },
+    /// Another agent starts or joins a session whose text the voice call
+    /// takes, not a turn: a session opens listening, or the live one goes
+    /// on as it is. Busy while a turn runs, as [`Event::StartSession`].
+    Join(Origin),
     EndSession(String),
     TurnFinished(String),
+    /// The turn finished and its reply goes to the voice call, which says
+    /// it: no caption, and the session listens until the voice speaks.
+    TurnHandedOff,
     /// The voice started or stopped speaking.
     Speaking(bool),
     /// Something happened in the call (speech, a transcript): not idle.
@@ -177,6 +184,32 @@ impl Machine {
         id
     }
 
+    /// [`Event::Join`].
+    fn join(&mut self, ready: bool, origin: Origin, now: Instant, out: &mut Vec<Effect>) -> Result<(), MachineError> {
+        if !ready {
+            return Err(MachineError::NotReady);
+        }
+        if self.state == State::Thinking {
+            return Err(MachineError::Busy);
+        }
+        if self.session.is_none() {
+            self.open(origin, now);
+            self.go(State::Listening, out);
+        }
+        self.touch(now);
+        Ok(())
+    }
+
+    /// [`Event::TurnHandedOff`].
+    fn handed_off(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if self.session.is_some() {
+            self.touch(now);
+            if self.state == State::Thinking {
+                self.go(State::Listening, out);
+            }
+        }
+    }
+
     fn touch(&mut self, now: Instant) {
         if let Some(s) = &mut self.session {
             s.since = now;
@@ -262,6 +295,8 @@ impl Machine {
                     None => self.go(State::Listening, &mut out),
                 }
             }
+            Event::Join(origin) => self.join(ready, origin, now, &mut out)?,
+            Event::TurnHandedOff => self.handed_off(now, &mut out),
             Event::EndSession(id) => {
                 if self.session() != Some(id.as_str()) {
                     return Err(MachineError::NotFound);
@@ -501,6 +536,35 @@ mod tests {
         assert!(at - t > VOICE_STALE);
         assert_eq!(m.state(), &State::Speaking);
         assert_eq!(m.handle(Event::Tick, at + VOICE_STALE).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
+    fn a_join_opens_a_session_or_leaves_the_live_one_as_it_is() {
+        let (mut m, t) = m();
+        assert_eq!(m.handle(Event::Join(Origin::PortOs), t).unwrap(), [Effect::Show(State::Listening)]);
+        assert_eq!((m.session(), m.origin()), (Some("s-1"), Some(Origin::PortOs)));
+        // The droid speaking in the call: it goes on speaking.
+        m.handle(Event::Speaking(true), t).unwrap();
+        assert_eq!(m.handle(Event::Join(Origin::PortOs), t).unwrap(), []);
+        assert_eq!((m.state(), m.session()), (&State::Speaking, Some("s-1")));
+        // A turn running: busy.
+        m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();
+        assert_eq!(m.handle(Event::Join(Origin::PortOs), t), Err(MachineError::Busy));
+        m.handle(Event::SetupNeeded("sign in".into()), t).unwrap();
+        assert_eq!(m.handle(Event::Join(Origin::PortOs), t), Err(MachineError::NotReady));
+    }
+
+    #[test]
+    fn a_turn_handed_to_the_call_listens_without_a_caption() {
+        let (mut m, t) = m();
+        m.handle(Event::StartSession { text: Some("hi".into()), origin: Origin::PortOs }, t).unwrap();
+        assert_eq!(m.handle(Event::TurnHandedOff, t).unwrap(), [Effect::Show(State::Listening)]);
+        // The session idles out from then, as after any reply.
+        let later = t + Duration::from_secs(10);
+        m.handle(Event::TurnHandedOff, later).unwrap();
+        assert_eq!(m.handle(Event::Tick, later + IDLE.checked_sub(Duration::from_millis(1)).unwrap()).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, later + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+        assert_eq!(m.handle(Event::TurnHandedOff, later).unwrap(), [], "no session, nothing to hand off");
     }
 
     #[test]

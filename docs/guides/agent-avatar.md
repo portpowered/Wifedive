@@ -294,20 +294,31 @@ The droid is a Port OS device: route `agent/assistant`, named after `name`, with
 { "initialText": "Turn off the kitchen light and tell me when it's done." }
 ```
 
-The text runs as the droid's next turn, in the current session or a new one, and its answer is shown as a caption. Because the user did not ask for it, the droid's window comes forward (even if it was minimized) and, unless `voice = "off"`, the answer is also said aloud in the computer's own voice; nothing leaves the computer for that. A session the user started by voice or with a click is answered by the call as usual.
+`start-session` starts the session a click on **Talk** starts, for the `voice` you chose, and the text goes into it as your first words:
+
+- **The droid asleep (no session).** The droid's window opens if it was closed and comes forward (even if it was minimized), the page plays Talk's sound and makes Talk's call, with **Connecting…** and **End call** as for a click, and the session ends after `session_idle_seconds` of quiet as usual.
+  - `voice = "live"` (GPT-Live): the droid's Codex answers the text first, then the call opens with the text and that answer in its history, and GPT-Live says the answer as it connects. The reply's `state` is `thinking`.
+  - `voice = "realtime"` (Realtime API): once the call is up, the page sends the text into it as your words and asks for a reply, and the voice answers it. The reply's `state` is `listening`.
+  - `voice = "off"`: no call. The text is a turn, and its answer is shown as a caption. The reply's `state` is `thinking`.
+- **A session already open** (the user's call, or another agent's): no second call. On GPT-Live the droid's Codex answers the text, then the text and the answer go into the call (`thread/realtime/appendText` as your words, then `thread/realtime/appendSpeech`), and GPT-Live says the answer. On the Realtime API the page sends the text into the call once the droid has finished what it is saying. The reply's `sessionId` is the open session's.
+- **No `initialText`**: the session alone, as a click on Talk starts it (`state` `listening`).
+
+Nothing is ever said in the computer's own voice: with a voice, the call says it; with `voice = "off"`, the answer is a caption. If the call cannot be made, it fails as a click's call does: the window shows the same error, the worker logs why (`agent: voice call refused: …` when Codex is not ready), and the session idles out.
 
 **"Your code just finished."** To have the droid tell you when Claude Code finishes, give Claude Code a [Stop hook](https://docs.claude.com/en/docs/claude-code/hooks) that runs:
 
 ```sh
 portos devices control Droid assistant-session start-session --body '{"initialText": "Tell me in one short sentence that my Claude Code task just finished."}'
-``` The reply to `start-session` comes at once: `{sessionId, state}`, with `state` `thinking`. From a terminal the same is:
+```
+
+The droid calls you (or speaks into the call you are on) and says it. The reply to `start-session` comes at once: `{sessionId, state}`, with `state` as above. From a terminal the same is:
 
 ```sh
 portos devices control Droid assistant-session start-session --body '{"initialText": "What is on my calendar?"}'
 portos devices control Droid assistant-session end-session --body '{"sessionId": "s-1"}'
 ```
 
-While a turn is running, another `start-session` is refused with [`AGENT_BUSY`](../reference/errors.md#agent_busy) (exit code 7); it is not queued.
+While the droid's Codex is answering a text (`state` `thinking`), or a text is still waiting for its call to connect, another `start-session` with `initialText` is refused with [`AGENT_BUSY`](../reference/errors.md#agent_busy) (exit code 7); it is not queued. While the droid is speaking in a call, a text is taken: on GPT-Live its answer goes into the call when the droid's Codex has it, and on the Realtime API the page sends it when the droid stops speaking.
 
 **The droid to Claude and Codex.** The droid's `AGENTS.md` tells it to hand coding work to `codex exec --cd <repo> "<task>"` or `claude -p "<task>"`, and to ask Claude what it has done with `claude -p --continue "<question>"` (or `--resume <session-id>`) in the repository. These are the `codex` and `claude` on its `PATH`; the doctor reports whether `claude` is there.
 

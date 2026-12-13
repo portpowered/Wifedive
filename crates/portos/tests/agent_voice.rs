@@ -402,10 +402,6 @@ fn vrm_never_outlined(page: &mut browser::Cdp) {
     assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline after it");
 }
 
-/// The droid's caption bubble, when shown.
-const BUBBLE: &str =
-    "(() => { const b = document.getElementById('bubble'); return b && b.classList.contains('shown') ? b.textContent : null; })()";
-
 fn portos(home: &Path) -> Command {
     let mut c = Command::new(PORTOS);
     c.arg("--home").arg(home).env("PORTOS_LOG", "warn");
@@ -582,8 +578,11 @@ struct Seen {
     probe: Value,
     /// What the fake realtime peer received from the page, one message a line.
     received: Vec<String>,
-    /// The bubble after another agent's text reply during the call.
-    text_reply: Option<String>,
+    /// How another agent's text reached the call that was up: on GPT-Live,
+    /// what the worker appended (the fake Codex's `appended.jsonl`); on the
+    /// Realtime API, what the page sent on the call's channel from the text
+    /// on.
+    text_reply: Option<Vec<Value>>,
     /// What the brain's `camera` tool got (the fake Codex's `camera.jsonl`).
     camera: Vec<Value>,
     /// The tools of each thread the brain started (`threads.log`).
@@ -632,7 +631,7 @@ fn call_timed_out(probe: &Value, console: Value, home: &Path, codex: &Path) -> !
 
 /// Runs the scripted call against the droid's page, or `None` when there
 /// is no browser here (outside CI). With `text_reply`, another agent's text
-/// turn runs once the script ends, and the bubble that shows it is kept.
+/// goes into the call once the script ends ([`Seen::text_reply`]).
 /// With `camera`, it also waits for the `camera` tool's answer. With
 /// `gesture`, the brain shows that gesture while the droid speaks.
 fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str, gesture: Option<&str>) -> Option<Seen> {
@@ -651,6 +650,24 @@ fn voice_call_with(
     config: &str,
     fake_files: &[(&str, &str)],
 ) -> Option<Seen> {
+    let call = Call { voice, camera, text_reply, extra_js, config, fake_files };
+    voice_call_from(test, &call, &json!({}))
+}
+
+/// What [`voice_call_from`] runs.
+struct Call<'a> {
+    voice: Voice,
+    camera: bool,
+    text_reply: bool,
+    extra_js: &'a str,
+    config: &'a str,
+    fake_files: &'a [(&'a str, &'a str)],
+}
+
+/// [`voice_call_with`], the droid asleep until `start-session` with `body`
+/// (another agent's, with `initialText`, or Talk's, `{}`).
+fn voice_call_from(test: &str, call: &Call, body: &Value) -> Option<Seen> {
+    let Call { voice, camera, text_reply, extra_js, config, fake_files } = *call;
     let exe = browser::find_or_skip(test)?;
     let th = home_with_droid(voice.setting(), camera, config);
     let h = th.path();
@@ -678,7 +695,7 @@ fn voice_call_with(
         let p = page.eval("window.__probe || null").ok()?;
         p["frames"].as_array().is_some_and(|f| !f.is_empty()).then_some(())
     });
-    start_session(h, &json!({}));
+    start_session(h, body);
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let probe = loop {
@@ -719,12 +736,8 @@ fn voice_call_with(
     }
     let probe = page.eval("window.__probe").unwrap_or(probe);
 
-    let text_reply = text_reply.then(|| {
-        start_session(h, &json!({"initialText": "Your build passed"}));
-        wait_for(Duration::from_secs(20), "the text reply's caption", || {
-            page.eval(BUBBLE).ok().and_then(|v| v.as_str().map(str::to_owned)).filter(|t| t.contains("Your build passed"))
-        })
-    });
+    let opening = body["initialText"].as_str();
+    let text_reply = (text_reply || (opening.is_some() && voice == Voice::Realtime)).then(|| text_in_call(h, &codex, voice, opening));
 
     let camera_answers = || -> Vec<Value> {
         let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
@@ -756,6 +769,24 @@ fn voice_call_with(
     drop(page);
     drop(browser);
     Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers, starts })
+}
+
+/// [`Seen::text_reply`]: another agent's text in the call that is up, sent
+/// now unless the session `opening` it already had it.
+fn text_in_call(h: &Path, codex: &Path, voice: Voice, opening: Option<&str>) -> Vec<Value> {
+    let text = opening.unwrap_or("Your build passed");
+    if opening.is_none() {
+        start_session(h, &json!({"initialText": text}));
+    }
+    wait_for(Duration::from_secs(20), "the text in the call", || match voice {
+        Voice::Live => Some(jsonl(codex, "appended.jsonl")).filter(|a| a.len() >= 2),
+        Voice::Realtime => {
+            let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default();
+            let sent: Vec<Value> = received.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let from = sent.iter().position(|m| m["item"]["content"][0]["text"] == text)?;
+            Some(sent[from..].to_vec()).filter(|s| s.len() >= 2)
+        }
+    })
 }
 
 /// The lines of a JSON-lines file in `dir`, parsed.
@@ -1002,8 +1033,13 @@ fn the_tool_saw(seen: &Seen) {
 
 #[test]
 fn realtime_subtitles_barge_in_and_a_camera_frame() {
-    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false, "", None) else { return };
+    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, true, "", None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+    // Another agent's text during the call: the page sends it on the call's
+    // channel as the user's, and asks for the reply.
+    let sent = seen.text_reply.as_ref().unwrap();
+    let text = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Your build passed"}]});
+    assert_eq!(sent[..2], [json!({"type": "conversation.item.create", "item": text}), json!({"type": "response.create"})]);
     check_false_trigger(&seen.probe);
     // The camera was asked for, with the microphone, and the tool saw.
     the_tool_saw(&seen);
@@ -1024,6 +1060,37 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     let (w, h) = jpeg_size(&jpeg).expect("a JPEG frame header");
     assert!(w > 0 && h > 0 && w.max(h) <= 640, "{w}x{h}");
     eprintln!("camera frame: {w}x{h}, {} bytes of JPEG", jpeg.len());
+}
+
+/// Another agent's session with the droid asleep on the Realtime API: the
+/// page makes the call Talk makes, and once it is up and the droid quiet,
+/// sends the text on the call's channel as the user's and asks for the reply.
+#[test]
+fn realtime_another_agents_session_calls_and_sends_its_text() {
+    let call = Call { voice: Voice::Realtime, camera: false, text_reply: false, extra_js: "", config: "", fake_files: &[] };
+    let body = json!({"initialText": "Your build passed"});
+    let Some(seen) = voice_call_from("realtime_another_agents_session_calls_and_sends_its_text", &call, &body) else { return };
+    let sent = seen.text_reply.as_ref().unwrap();
+    let text = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Your build passed"}]});
+    assert_eq!(sent[..2], [json!({"type": "conversation.item.create", "item": text}), json!({"type": "response.create"})]);
+    assert_eq!(sent.iter().filter(|m| m["type"] == "conversation.item.create" && m["item"] == text).count(), 1, "sent once: {sent:?}");
+    assert_eq!(seen.starts.len(), 1, "one call: {:?}", seen.starts);
+}
+
+/// Another agent's session with the droid asleep on GPT-Live: the brain
+/// answers, then the page makes the call Talk makes, which opens with the
+/// text and the answer for GPT-Live to speak.
+#[test]
+fn live_another_agents_session_calls_with_the_answer() {
+    let call = Call { voice: Voice::Live, camera: false, text_reply: false, extra_js: "", config: "", fake_files: &[] };
+    let body = json!({"initialText": "Your build passed"});
+    let Some(seen) = voice_call_from("live_another_agents_session_calls_with_the_answer", &call, &body) else { return };
+    assert_eq!(seen.starts.len(), 1, "one call: {:?}", seen.starts);
+    let items = seen.starts[0]["initialItems"].as_array().unwrap();
+    let n = items.len();
+    assert_eq!(items[n - 2], json!({"role": "user", "text": "Your build passed"}));
+    let answer = items[n - 1]["text"].as_str().unwrap();
+    assert!(answer.starts_with(portos_agent::codex::OPENING_ANSWERED) && answer.ends_with("You said: Your build passed"), "{answer}");
 }
 
 /// Also a gesture while the droid speaks: it plays, and the voice goes on.
@@ -1109,8 +1176,17 @@ fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
     camera_rule(&seen, true);
     gesture_rule(&seen, true);
     assert!(notes(&seen.messages()).is_empty(), "the page sent a note");
-    // Another agent's text reply during the call shows in the bubble.
-    assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
+    // Another agent's text during the call: the brain answers it, and the
+    // text and the answer go into the call, which says the answer. No
+    // second call.
+    assert_eq!(
+        seen.text_reply.unwrap(),
+        [
+            json!({"method": "thread/realtime/appendText", "thread": "thread-1", "role": "user", "text": "Your build passed"}),
+            json!({"method": "thread/realtime/appendSpeech", "thread": "thread-1", "role": null, "text": "You said: Your build passed"}),
+        ]
+    );
+    assert_eq!(seen.starts.len(), 1, "{:?}", seen.starts);
 }
 
 /// The speaking flag the page sends as on for the droid's last reply

@@ -34,6 +34,9 @@
 //!   would when asked what it sees.
 //! - `thread/realtime/start` appends `<version> voice: <voice>` (`none`
 //!   when it names none) to `CODEX_HOME/calls.log`.
+//! - `thread/realtime/appendText` and `thread/realtime/appendSpeech` on a
+//!   thread whose call is up append `{method, thread, role, text}` to
+//!   `CODEX_HOME/appended.jsonl`; on any other thread they are refused.
 //! - `thread/realtime/listVoices` answers the voices Codex 0.171 lists
 //!   ([`VOICES_0_171`]), or, with `CODEX_HOME/fake-voices` (holding JSON),
 //!   `{"voices": <that JSON>}`. With `CODEX_HOME/fake-no-list-voices` it is
@@ -768,6 +771,19 @@ fn main() {
                     call_camera(&mut out, &ask, &thread, "turn-look");
                     looks.insert(ask, None);
                 }
+            }
+            // Text and speech into the call that is up, as Codex 0.171 takes
+            // them; refused on a thread with no call, as Codex refuses them.
+            "thread/realtime/appendText" | "thread/realtime/appendSpeech" => {
+                let key = thread.as_str().unwrap_or_default();
+                if !voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).contains(key) {
+                    let message = "no active realtime conversation";
+                    send(&mut out, &json!({"id": id, "error": {"code": -32600, "message": message}}));
+                    continue;
+                }
+                let line = json!({"method": method, "thread": thread, "role": params["role"], "text": params["text"]});
+                append(&home, "appended.jsonl", &line.to_string());
+                send(&mut out, &json!({"id": id, "result": {}}));
             }
             "thread/realtime/listVoices" if home.join("fake-no-list-voices").exists() => {
                 let message = "Invalid request: unknown variant `thread/realtime/listVoices`";

@@ -142,9 +142,18 @@ pub struct Frame {
     /// failed): a click waits for it, and the page says so.
     pub starting: bool,
     pub session: Option<String>,
-    /// A reply to say now: the page brings the window forward and, when
-    /// `aloud`, speaks it. Only in the frame that carries it.
+    /// A reply to another agent's session: the page brings the window
+    /// forward to show it. Only in the frame that carries it.
     pub say: Option<Say>,
+    /// Another agent's text for the voice call to answer (`start-session`
+    /// on `voice = "realtime"`): once its call is up and the droid is not
+    /// speaking, the page sends it on the call's own `oai-events` channel
+    /// as the user's item, then `response.create`, and posts its id to
+    /// `/v1/call-text`. In every frame until then, or until the session ends.
+    pub call_text: Option<CallText>,
+    /// Another agent started a session: the page plays the sound a click on
+    /// Talk plays. A new number each time; only in the frame that carries it.
+    pub wake: Option<u64>,
     /// Come forward now: a new number for each `show-avatar` message (the
     /// tray's click). The page passes it to the window as "show". Only in
     /// the frame that carries it.
@@ -152,15 +161,22 @@ pub struct Frame {
 }
 
 /// The reply to a session another agent started (`start-session` with
-/// `initialText`, e.g. Claude Code saying "your code just finished"): the
-/// user did not ask, so the droid comes forward and says it.
+/// `initialText`, e.g. Claude Code saying "your code just finished") on
+/// `voice = "off"`: the user did not ask, so the droid comes forward and
+/// shows it. With a voice, the call says the reply instead.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Say {
-    /// New for each reply, so a page says each one once.
+    /// New for each reply, so a page shows each one once.
     pub id: u64,
     pub text: String,
-    /// False with `voice = "off"`: shown, not spoken.
-    pub aloud: bool,
+}
+
+/// Another agent's text for the Realtime API call ([`Frame::call_text`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CallText {
+    /// New for each text, so a page sends each one once.
+    pub id: u64,
+    pub text: String,
 }
 
 /// What the page asks of the worker.
@@ -176,6 +192,9 @@ pub enum AvatarRequest {
     Speaking(bool),
     /// `POST /v1/ended`: the page closed the call on its side.
     Ended,
+    /// `POST /v1/call-text`: the page sent [`Frame::call_text`] of this id
+    /// into the call.
+    CallTextSent(u64),
     /// `POST /v1/ended` with the body `hang-up`: the user pressed End call.
     /// The session ends, whatever it is doing, as `end-session` ends it.
     HangUp,
@@ -615,8 +634,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/v1/readings" => return readings_post(stream, &mut head).await,
         "/v1/tray" if !get && !post => http::status(stream, 405).await,
         "/v1/tray" => return tray(stream, shared, &mut head, post).await,
-        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" if !post => http::status(stream, 405).await,
-        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" => return command(stream, shared, &mut head).await,
+        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" | "/v1/call-text" if !post => http::status(stream, 405).await,
+        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" | "/v1/call-text" => return command(stream, shared, &mut head).await,
         _ => {
             if let Some(look) = path.strip_prefix("/v1/look/") {
                 if !post {
@@ -971,6 +990,13 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
                 return Done::Respond;
             }
         },
+        "/v1/call-text" => {
+            let Some(id) = std::str::from_utf8(body.trim_ascii()).ok().and_then(|id| id.parse().ok()) else {
+                http::status(stream, 400).await;
+                return Done::Respond;
+            };
+            AvatarRequest::CallTextSent(id)
+        }
         "/v1/speaking" => match body.trim_ascii() {
             b"1" => AvatarRequest::Speaking(true),
             b"0" => AvatarRequest::Speaking(false),

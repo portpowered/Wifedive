@@ -356,7 +356,7 @@ Type `TIMEOUT`. Codex did not answer the voice call within 30 seconds. The droid
 
 #### `AGENT_BUSY`
 
-Type `CONFLICT`. `start-session` arrived while the droid was still working on a turn. It was not queued. Wait until its `state` is no longer `thinking`, then send it again.
+Type `CONFLICT`. `start-session` arrived while the droid was still working on a turn, or with `initialText` while another agent's text was still waiting for the droid's call to connect. It was not queued. Wait until its `state` is no longer `thinking` (or the call is up), then send it again.
 
 #### `AGENT_NOT_READY`
 
