@@ -117,12 +117,23 @@ pub(crate) fn cloud_route_id(local: &str) -> String {
     })
 }
 
-/// A device-code link run by a long-lived runtime (daemon or embedded
+/// A link to Port OS Cloud run by a long-lived runtime (daemon or embedded
 /// app-server) for a local client such as the app (architecture plan §8,
-/// M13): `cloud/link` starts it and returns the code at once, the runtime
-/// polls the token service in the background, and `cloud/status` shows
-/// `linking` until the grant is stored. One link runs at a time; asking
-/// again returns the same code.
+/// M13). One link waits at a time, of either kind:
+///
+/// - **Device code**: `cloud/link` starts it and returns the code at once,
+///   the runtime polls the token service in the background, and
+///   `cloud/status` shows `linking` until the grant is stored. Asking again
+///   returns the same code.
+/// - **Browser**: `cloud/link {mode: "browser", redirectPort}` makes a
+///   fresh DPoP key, the PKCE verifier and `state`, keeps them here, and
+///   returns the authorize URL. The in-session process that asked runs the
+///   one-shot loopback listener and hands the callback to
+///   `cloud/link/complete`, which checks `state` and redeems the code. The
+///   runtime runs no listener.
+///
+/// Starting a link of either kind replaces a waiting one of the other kind,
+/// and a new browser link replaces a waiting browser link.
 pub struct Linker {
     state: Arc<tokio::sync::Mutex<LinkState>>,
     stop: tokio_util::sync::CancellationToken,
@@ -130,8 +141,81 @@ pub struct Linker {
 
 enum LinkState {
     Idle,
-    Pending { view: Value, cancel: tokio_util::sync::CancellationToken },
+    /// A device-code link, polled in the background.
+    Pending {
+        view: Value,
+        cancel: tokio_util::sync::CancellationToken,
+    },
+    /// A browser link waiting for its callback.
+    Browser {
+        link: Box<portos_cloud::BrowserLink>,
+        view: Value,
+    },
+    /// A browser link's code being redeemed.
+    Redeeming {
+        view: Value,
+        cancel: tokio_util::sync::CancellationToken,
+    },
     Failed(RpcError),
+}
+
+impl LinkState {
+    /// Abandons a waiting link of either kind.
+    fn abandon(&mut self) -> bool {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Pending { cancel, .. } | Self::Redeeming { cancel, .. } => {
+                cancel.cancel();
+                true
+            }
+            Self::Browser { .. } => true,
+            Self::Idle => false,
+            failed @ Self::Failed(_) => {
+                *self = failed;
+                false
+            }
+        }
+    }
+
+    /// A browser link that has waited too long becomes `LINK_EXPIRED`.
+    fn expire(&mut self, now: u64) {
+        if let Self::Browser { link, .. } = self
+            && now >= link.expires_at()
+        {
+            *self = Self::Failed(link_expired());
+        }
+    }
+}
+
+/// What a browser sign-in's callback carried, for `cloud/link/complete`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Callback {
+    #[serde(default)]
+    pub code: Option<String>,
+    pub state: String,
+    /// An OAuth error instead of a code, such as `access_denied`.
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
+}
+
+fn no_pending_link() -> RpcError {
+    RpcError::new(
+        error_codes::NOT_FOUND,
+        "no browser sign-in is waiting for this callback (Port OS restarted, or the sign-in was cancelled or replaced); sign in again",
+    )
+    .with_data("reason", json!("NO_PENDING_LINK"))
+}
+
+fn state_mismatch() -> RpcError {
+    RpcError::new(error_codes::DENIED, "the sign-in callback does not belong to this sign-in (its state does not match); sign in again")
+        .with_data("reason", json!("STATE_MISMATCH"))
+}
+
+fn link_expired() -> RpcError {
+    RpcError::new(error_codes::TIMEOUT, "the browser sign-in was not finished within 10 minutes; sign in again")
+        .with_data("reason", json!("LINK_EXPIRED"))
 }
 
 impl Default for Linker {
@@ -146,9 +230,21 @@ impl Drop for Linker {
     }
 }
 
+fn already_linked(home: &portos_config::Home) -> Result<(), RpcError> {
+    if portos_cloud::stored_status(home)?["linked"] == true {
+        return Err(RpcError::new(
+            error_codes::CONFLICT,
+            "this computer is already linked to Port OS Cloud; unlink it first to link it again",
+        )
+        .with_data("reason", serde_json::json!("ALREADY_LINKED")));
+    }
+    Ok(())
+}
+
 impl Linker {
-    /// Starts a link for `home`, or returns the one already waiting.
-    /// `on_linked` runs once the grant is stored.
+    /// Starts a device-code link for `home`, or returns the one already
+    /// waiting. A waiting browser link is abandoned. `on_linked` runs once
+    /// the grant is stored.
     pub async fn start(
         &self,
         home: &portos_config::Home,
@@ -159,13 +255,8 @@ impl Linker {
         if let LinkState::Pending { view, .. } = &*state {
             return Ok(view.clone());
         }
-        if portos_cloud::stored_status(home)?["linked"] == true {
-            return Err(RpcError::new(
-                error_codes::CONFLICT,
-                "this computer is already linked to Port OS Cloud; unlink it first to link it again",
-            )
-            .with_data("reason", serde_json::json!("ALREADY_LINKED")));
-        }
+        already_linked(home)?;
+        state.abandon();
         // A link that cannot start (no network, a refused request) is the
         // last failure too, for `cloud/status`.
         let started = async {
@@ -185,6 +276,7 @@ impl Linker {
         let view = serde_json::json!({
             "linked": false,
             "state": "linking",
+            "mode": "device",
             "userCode": auth.user_code,
             "verificationUri": auth.verification_uri,
             "verificationUriComplete": auth.verification_uri_complete,
@@ -204,32 +296,112 @@ impl Linker {
             if cancel.is_cancelled() {
                 return;
             }
-            let stored = outcome.and_then(|reply| {
-                use portos_cloud::GrantStore;
-                let grant = portos_cloud::Grant::new(&reply, &key, portos_cloud::unix_now());
-                portos_cloud::FileGrantStore::new(&home).save(&grant)
-            });
-            *state = match stored {
-                Ok(()) => {
-                    tracing::info!("linked to Port OS Cloud");
-                    on_linked();
-                    LinkState::Idle
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e.message, "the Port OS Cloud link did not complete");
-                    LinkState::Failed(e)
-                }
-            };
+            *state = finish(&home, outcome.map(|reply| (reply, key)), on_linked);
         });
         Ok(view)
     }
 
-    /// Fields `cloud/status` adds while unlinked: the waiting link's code,
-    /// or why the last link failed (or could not start).
+    /// Starts a browser link whose callback comes to
+    /// `http://127.0.0.1:<redirect_port>/callback`, replacing any waiting
+    /// link, and returns the authorize URL to open. Nothing is sent to Port
+    /// OS Cloud until the callback's code is redeemed.
+    pub async fn start_browser(
+        &self,
+        home: &portos_config::Home,
+        device_client: &portos_config::model::DeviceClientSection,
+        redirect_port: u16,
+    ) -> Result<Value, RpcError> {
+        let mut state = self.state.lock().await;
+        already_linked(home)?;
+        let endpoints = portos_cloud::Endpoints::from_config(device_client)?;
+        let link = portos_cloud::BrowserLink::new(redirect_port, portos_cloud::unix_now())?;
+        state.abandon();
+        let view = serde_json::json!({
+            "linked": false,
+            "state": "linking",
+            "mode": "browser",
+            "authorizeUrl": link.authorize_url(&endpoints),
+            "expiresAt": link.expires_at(),
+        });
+        *state = LinkState::Browser { link: Box::new(link), view: view.clone() };
+        Ok(view)
+    }
+
+    /// Finishes the waiting browser link with its callback: the `state`
+    /// must match, then the code is redeemed with the link's verifier and
+    /// key and the grant stored; `on_linked` runs after. A callback with an
+    /// error, a wrong `state` or after the link expired ends the link.
+    /// Without a waiting browser link it is `NO_PENDING_LINK`.
+    pub async fn complete(
+        &self,
+        home: &portos_config::Home,
+        device_client: &portos_config::model::DeviceClientSection,
+        callback: Callback,
+        on_linked: impl FnOnce() + Send + 'static,
+    ) -> Result<(), RpcError> {
+        let (link, cancel) = {
+            let mut state = self.state.lock().await;
+            state.expire(portos_cloud::unix_now());
+            let (link, view) = match std::mem::replace(&mut *state, LinkState::Idle) {
+                LinkState::Browser { link, view } => (link, view),
+                LinkState::Failed(e) if e.data.as_ref().is_some_and(|d| d["reason"] == "LINK_EXPIRED") => {
+                    *state = LinkState::Failed(e.clone());
+                    return Err(e);
+                }
+                other => {
+                    *state = other;
+                    return Err(no_pending_link());
+                }
+            };
+            let mut failed = |e: RpcError| {
+                *state = LinkState::Failed(e.clone());
+                Err(e)
+            };
+            if callback.state != link.state {
+                return failed(state_mismatch());
+            }
+            if let Some(error) = &callback.error {
+                return failed(portos_cloud::callback_error(error, callback.error_description.as_deref()));
+            }
+            if callback.code.as_deref().is_none_or(str::is_empty) {
+                // Not a callback a token service sends; the link stays.
+                *state = LinkState::Browser { link, view };
+                return Err(RpcError::invalid_params("a callback needs a code or an error"));
+            }
+            let cancel = self.stop.child_token();
+            *state = LinkState::Redeeming { view, cancel: cancel.clone() };
+            (link, cancel)
+        };
+        let code = callback.code.unwrap_or_default();
+        let redeemed = async {
+            let endpoints = portos_cloud::Endpoints::from_config(device_client)?;
+            let http = portos_cloud::HttpsClient::new()?;
+            portos_cloud::exchange_code(&http, &endpoints, &link, &code).await
+        };
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => return Err(no_pending_link()),
+            r = redeemed => r,
+        };
+        let mut state = self.state.lock().await;
+        // An unlink or a new link that replaced this one while the reply
+        // was on its way wins: nothing is stored.
+        if cancel.is_cancelled() {
+            return Err(no_pending_link());
+        }
+        let failure = outcome.as_ref().err().cloned();
+        *state = finish(home, outcome.map(|reply| (reply, link.key.clone())), on_linked);
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Fields `cloud/status` adds while unlinked: the waiting link (its
+    /// code, or its authorize URL), or why the last link failed (or could
+    /// not start).
     pub async fn status(&self) -> Option<Value> {
-        match &*self.state.lock().await {
+        let mut state = self.state.lock().await;
+        state.expire(portos_cloud::unix_now());
+        match &*state {
             LinkState::Idle => None,
-            LinkState::Pending { view, .. } => Some(view.clone()),
+            LinkState::Pending { view, .. } | LinkState::Browser { view, .. } | LinkState::Redeeming { view, .. } => Some(view.clone()),
             LinkState::Failed(e) => Some(serde_json::json!({"lastLinkError": e})),
         }
     }
@@ -238,15 +410,42 @@ impl Linker {
     /// waiting.
     pub async fn cancel(&self) -> bool {
         let mut state = self.state.lock().await;
-        let was_pending = match &*state {
-            LinkState::Pending { cancel, .. } => {
-                cancel.cancel();
-                true
-            }
-            _ => false,
-        };
+        let was_pending = state.abandon();
         *state = LinkState::Idle;
         was_pending
+    }
+
+    /// Makes the waiting browser link `secs` older, for expiry tests.
+    #[cfg(test)]
+    pub(crate) async fn age_browser_link(&self, secs: u64) {
+        if let LinkState::Browser { link, .. } = &mut *self.state.lock().await {
+            link.created_at -= secs;
+        }
+    }
+}
+
+/// Stores the grant a link got, bound to its key, and runs `on_linked`; or
+/// keeps why it failed, for `cloud/status`. The state the link ends in.
+fn finish(
+    home: &portos_config::Home,
+    outcome: Result<(portos_cloud::TokenReply, portos_cloud::DpopKey), RpcError>,
+    on_linked: impl FnOnce(),
+) -> LinkState {
+    let stored = outcome.and_then(|(reply, key)| {
+        use portos_cloud::GrantStore;
+        let grant = portos_cloud::Grant::new(&reply, &key, portos_cloud::unix_now());
+        portos_cloud::FileGrantStore::new(home).save(&grant)
+    });
+    match stored {
+        Ok(()) => {
+            tracing::info!("linked to Port OS Cloud");
+            on_linked();
+            LinkState::Idle
+        }
+        Err(e) => {
+            tracing::warn!(error = %e.message, "the Port OS Cloud link did not complete");
+            LinkState::Failed(e)
+        }
     }
 }
 

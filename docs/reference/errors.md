@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`STATE_MISMATCH`](#state_mismatch), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -60,13 +60,13 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
-Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled), and [`CLOUD_UNREACHABLE`](#cloud_unreachable) when a browser sign-in's code was sent but no reply came (it may have been spent: check `portos cloud status`, then sign in again). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous), [`SESSION_NOT_FOUND`](#session_not_found).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`NO_PENDING_LINK`](#no_pending_link), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous), [`SESSION_NOT_FOUND`](#session_not_found).
 
 ### `INVALID_CONFIG`
 
@@ -214,11 +214,19 @@ Type `CONFLICT`. `portos cloud link` (or the local API's `cloud/link`) was run o
 
 #### `LINK_DENIED`
 
-Type `DENIED`. The link was declined on the Port OS website. Run `portos cloud link` again to get a new code.
+Type `DENIED`. The link was declined on the Port OS website: the device code was declined, or Cancel was chosen on the browser sign-in's consent page. Run `portos cloud link` again (or **Try again** in setup).
 
 #### `LINK_EXPIRED`
 
-Type `TIMEOUT`. The link code expired before it was approved. Run `portos cloud link` again and approve the new code sooner.
+Type `TIMEOUT`. The link code expired before it was approved, or the browser sign-in was not finished within 10 minutes. Run `portos cloud link` again and approve sooner.
+
+#### `NO_PENDING_LINK`
+
+Type `NOT_FOUND`. A browser sign-in's callback arrived, but no browser sign-in is waiting for it: Port OS restarted, or the sign-in was cancelled, replaced by another, or already finished. Nothing was redeemed. Sign in again.
+
+#### `STATE_MISMATCH`
+
+Type `DENIED`. A browser sign-in's callback carried a `state` that is not this sign-in's, so it did not come from the sign-in this computer started. The code is not redeemed and the sign-in ends. Sign in again.
 
 #### `GRANT_REVOKED`
 
