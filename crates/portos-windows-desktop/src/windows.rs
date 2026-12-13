@@ -10,7 +10,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -34,7 +36,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VkKeyScanExW,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    ASSOCF, ASSOCF_IS_PROTOCOL, ASSOCF_OPEN_BYEXENAME, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW,
+    ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
@@ -378,6 +383,133 @@ pub fn launch(program: &str) -> io::Result<()> {
     let result = unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
     // ShellExecute reports success as a value above 32.
     if result as isize > 32 { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("Windows could not open {program}"))) }
+}
+
+/// `text` as a NUL-terminated UTF-16 string.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// One `AssocQueryStringW` answer, or `None` when Windows has none.
+fn assoc_query(flags: ASSOCF, what: ASSOCSTR, assoc: &str, extra: Option<&str>) -> Option<String> {
+    let assoc = wide(assoc);
+    let extra = extra.map(wide);
+    let extra_ptr = extra.as_ref().map_or(ptr::null(), Vec::as_ptr);
+    let mut buf = vec![0u16; 1024];
+    let mut len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: the strings are NUL-terminated and outlive the call; `buf` is
+    // writable for `len` units, and `len` receives the length written
+    // (with the NUL). The HRESULT is checked before `buf` is read.
+    let hr = unsafe { AssocQueryStringW(flags, what, assoc.as_ptr(), extra_ptr, buf.as_mut_ptr(), &raw mut len) };
+    if hr != 0 {
+        return None;
+    }
+    buf.truncate(usize::try_from(len).ok()?.saturating_sub(1));
+    let text = String::from_utf16_lossy(&buf);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The program's App Paths entry (per user, then per machine), which is
+/// how the Run dialog and `ShellExecute` find `chrome.exe`.
+fn app_path(program: &str) -> Option<PathBuf> {
+    let key = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{program}"));
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buf = vec![0u16; 1024];
+        let mut bytes = u32::try_from(buf.len() * 2).ok()?;
+        // SAFETY: `key` is NUL-terminated; a null value name reads the
+        // key's default value; `buf` is writable for `bytes` bytes, and
+        // `bytes` receives the size written. The type is not wanted.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                ptr::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &raw mut bytes,
+            )
+        };
+        if status != 0 {
+            continue;
+        }
+        buf.truncate((usize::try_from(bytes).ok()? / 2).saturating_sub(1));
+        let text = String::from_utf16_lossy(&buf);
+        let path = PathBuf::from(text.trim().trim_matches('"'));
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Where Windows finds `program` (a bare name such as `chrome.exe`) when
+/// it is opened the way the Run dialog opens it: its App Paths entry, its
+/// `HKCR\Applications` registration, else the search path. `None` when it
+/// is not installed. It starts nothing.
+#[must_use]
+pub fn find_program(program: &str) -> Option<PathBuf> {
+    if let Some(path) = app_path(program) {
+        return Some(path);
+    }
+    if let Some(path) = assoc_query(ASSOCF_OPEN_BYEXENAME, ASSOCSTR_EXECUTABLE, program, Some("open")) {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let name = wide(program);
+    let mut buf = vec![0u16; 1024];
+    let len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: `name` is NUL-terminated; `buf` is writable for `len` units;
+    // the path and extension are null (the default search path, no
+    // extension added) and the file-part pointer is not wanted.
+    let n = unsafe { SearchPathW(ptr::null(), name.as_ptr(), ptr::null(), len, buf.as_mut_ptr(), ptr::null_mut()) };
+    let n = usize::try_from(n).ok()?;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    buf.truncate(n);
+    Some(PathBuf::from(String::from_utf16_lossy(&buf)))
+}
+
+/// The name Windows shows for the program at `path` (`Google Chrome` for
+/// `chrome.exe`), from its registration or version resource.
+#[must_use]
+pub fn program_name(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    assoc_query(ASSOCF_OPEN_BYEXENAME, ASSOCSTR_FRIENDLYAPPNAME, path, Some("open"))
+}
+
+/// The program that opens `https` links for this user.
+#[must_use]
+pub fn default_browser() -> Option<PathBuf> {
+    assoc_query(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, "https", Some("open")).map(PathBuf::from)
+}
+
+/// Opens `url` with `program` (a bare name such as `chrome.exe`), or with
+/// the default browser when `program` is `None`. The caller has checked
+/// that `url` is an `http`/`https` address with no spaces or quotes; it is
+/// passed quoted, as the program's only argument.
+pub fn open_url(program: Option<&str>, url: &str) -> io::Result<()> {
+    let verb = wide("open");
+    let (file, params) = match program {
+        Some(p) => (wide(p), Some(wide(&format!("\"{url}\"")))),
+        None => (wide(url), None),
+    };
+    let params_ptr = params.as_ref().map_or(ptr::null(), Vec::as_ptr);
+    // SAFETY: every string is NUL-terminated and outlives the call; the
+    // window and directory are null.
+    let result = unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, ptr::null(), SW_SHOWNORMAL) };
+    // ShellExecute reports success as a value above 32.
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Windows could not open {url} with {}", program.unwrap_or("the default browser")),
+        ))
+    }
 }
 
 // --- Capture ---------------------------------------------------------------

@@ -1,7 +1,9 @@
 //! Deterministic fake backend (computer-use contract §5): a fixture app
 //! with a counter button and a text field, plus a second app that tests
-//! keep out of the allowlist. It records side effects and renders its state
-//! into the captured image; policy still runs in the plugin.
+//! keep out of the allowlist, and an installed browser ([`BROWSER_APP`],
+//! "Google Chrome", the default) that `open` can start. It records side
+//! effects and renders its state into the captured image; policy still runs
+//! in the plugin.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +16,10 @@ use crate::encode::png_rgb;
 
 pub const FIXTURE_APP: &str = "fixture-app";
 pub const OTHER_APP: &str = "other-app";
+/// Installed, not running: the default browser, named "Google Chrome".
+pub const BROWSER_APP: &str = "chrome.exe";
+/// What the fake reports as installed: (app ID, name).
+const INSTALLED: [(&str, &str); 3] = [(FIXTURE_APP, "Fixture App"), (OTHER_APP, "Other App"), (BROWSER_APP, "Google Chrome")];
 const W: u32 = 160;
 const H: u32 = 100;
 const BUTTON: Rect = Rect { x: 10, y: 10, width: 60, height: 30 };
@@ -215,6 +221,28 @@ impl ComputerBackend for FakeBackend {
             return Err(not_found("application"));
         }
         self.with_state(|s| s.effects.push(format!("Launch({app_id})")));
+        Ok(())
+    }
+
+    /// Matches the app ID, the app ID without `.exe`, or the name, in any case.
+    async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
+        let wanted = name.trim().to_lowercase();
+        INSTALLED
+            .iter()
+            .find(|(id, n)| *id == wanted || id.strip_suffix(".exe") == Some(wanted.as_str()) || n.to_lowercase() == wanted)
+            .map(|(id, n)| AppRef { app_id: (*id).into(), name: (*n).into() })
+            .ok_or_else(|| BackendError::new(BackendErrorKind::NotFound, format!("no installed application is called {name:?}")))
+    }
+
+    async fn default_browser(&self) -> BackendResult<AppRef> {
+        Ok(AppRef { app_id: BROWSER_APP.into(), name: "Google Chrome".into() })
+    }
+
+    async fn open(&self, app_id: &str, url: Option<&str>) -> BackendResult<()> {
+        if !INSTALLED.iter().any(|(id, _)| *id == app_id) {
+            return Err(not_found("application"));
+        }
+        self.with_state(|s| s.effects.push(format!("Open({app_id}, {url:?})")));
         Ok(())
     }
 

@@ -363,3 +363,88 @@ async fn c06_launch_and_focus_only_approved_targets() {
     assert_eq!(reason(&e.computer_use("focus-window", &gone).await.unwrap_err()), "STALE_OBSERVATION");
     assert_eq!(fake.with_state(|s| s.effects.len()), 2, "nothing else reached the backend");
 }
+
+/// `open`: an installed application by the name a person would use, a page
+/// in the default browser, or a page in a named browser. The backend says
+/// which application that is; the session decides whether it may open.
+#[tokio::test]
+async fn open_starts_allowed_apps_by_name_and_pages_in_browsers() {
+    let (e, fake) = engine(json!({"backend": "fake", "allowed_apps": [FIXTURE_APP, BROWSER_APP]})).await;
+    let sid = session(&e).await;
+    for name in ["chrome", "Chrome", "chrome.exe", "Google Chrome"] {
+        let r = e.computer_use("open", &json!({"sessionId": sid, "app": name})).await.unwrap();
+        assert_eq!((&r["appId"], &r["name"], &r["status"]), (&json!(BROWSER_APP), &json!("Google Chrome"), &json!("executed")), "{name}");
+    }
+    let page = "https://www.youtube.com/";
+    let r = e.computer_use("open", &json!({"sessionId": sid, "app": "chrome", "url": page})).await.unwrap();
+    assert_eq!((&r["appId"], &r["url"]), (&json!(BROWSER_APP), &json!(page)));
+    // No app: the default browser, which must be allowed too.
+    let r = e.computer_use("open", &json!({"sessionId": sid, "url": "http://example.test/a?b=c#d"})).await.unwrap();
+    assert_eq!(r["appId"], BROWSER_APP);
+    e.computer_use("open", &json!({"sessionId": sid, "app": "fixture-app"})).await.unwrap();
+    let effects = fake.with_state(|s| s.effects.clone());
+    assert_eq!(effects.len(), 7, "{effects:?}");
+    assert_eq!(effects[4], format!("Open({BROWSER_APP}, Some({page:?}))"));
+    assert_eq!(effects[5], format!("Open({BROWSER_APP}, Some(\"http://example.test/a?b=c#d\"))"));
+    assert_eq!(effects[6], format!("Open({FIXTURE_APP}, None)"));
+}
+
+#[tokio::test]
+async fn open_refuses_unknown_and_unallowed_apps_and_anything_but_a_name_or_web_page() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    // Chrome is installed but not allowed, with or without a page, and so is
+    // the default browser (it is Chrome).
+    for body in [json!({"app": "chrome"}), json!({"app": "Google Chrome", "url": "https://example.test/"}), json!({"url": "https://example.test/"})]
+    {
+        let mut body = body;
+        body["sessionId"] = json!(sid);
+        let err = e.computer_use("open", &body).await.unwrap_err();
+        assert_eq!((err.code, reason(&err)), (error_codes::DENIED, "TARGET_NOT_ALLOWED"), "{body}");
+        assert!(err.message.contains("chrome.exe") && err.message.contains("allowed_apps"), "{}", err.message);
+    }
+    // Allowed or not, an application that is not installed is named as such.
+    let err = e.computer_use("open", &json!({"sessionId": sid, "app": "no-such-app"})).await.unwrap_err();
+    assert_eq!((err.code, reason(&err)), (error_codes::NOT_FOUND, "UNKNOWN_APPLICATION"));
+    // Never a path, a command line or another kind of link.
+    for extra in [
+        json!({}),
+        json!({"app": ""}),
+        json!({"app": 7}),
+        json!({"app": r"C:\Windows\System32\cmd.exe"}),
+        json!({"app": "/bin/sh"}),
+        json!({"app": "cmd.exe /c calc"}),
+        json!({"app": "chrome & calc"}),
+        json!({"app": "--remote-debugging-port=9222"}),
+        json!({"app": "x".repeat(65)}),
+        json!({"url": "file:///C:/Windows/System32/cmd.exe"}),
+        json!({"url": "javascript:alert(1)"}),
+        json!({"url": "ms-settings:privacy"}),
+        json!({"url": "https://"}),
+        json!({"url": "https://example.test/a b"}),
+        json!({"url": "https://example.test/\" --incognito"}),
+        json!({"url": "www.youtube.com"}),
+        json!({"app": "chrome", "url": format!("https://example.test/{}", "a".repeat(2048))}),
+    ] {
+        let mut body = extra.clone();
+        body["sessionId"] = json!(sid);
+        let err = e.computer_use("open", &body).await.unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_PARAMS, "{extra}");
+    }
+    let err = e.computer_use("open", &json!({"app": "fixture-app"})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::INVALID_PARAMS, "a session is required");
+    assert!(fake.with_state(|s| s.effects.is_empty()), "nothing reached the backend");
+}
+
+/// Sessions nobody ended expire and stop counting against the limit, so a
+/// client that forgets `end-session` is not locked out.
+#[tokio::test]
+async fn expired_sessions_do_not_block_new_ones() {
+    let (e, _) = engine(json!({"backend": "fake", "allowed_apps": [FIXTURE_APP], "session_ttl_seconds": 1})).await;
+    for _ in 0..MAX_SESSIONS {
+        session(&e).await;
+    }
+    assert_eq!(e.computer_use("start-session", &json!({})).await.unwrap_err().code, error_codes::OVERLOADED);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    session(&e).await;
+}

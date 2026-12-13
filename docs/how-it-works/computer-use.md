@@ -50,6 +50,15 @@ Windows has no per-application permission for screen capture or input: the nativ
 
 `launch-application` and `focus-window` work only for allowed applications. Launching takes an application ID, never a path or arguments.
 
+## Opening applications and pages
+
+`open` is for "open Chrome" and "open YouTube in Chrome": it needs no observation. Its body has the session's `sessionId` and:
+
+- `app`: an application's name as a person would say it (`chrome`, `Google Chrome`, `notepad.exe`). It is a name, never a path or a command line: path separators, quotes, shell characters and a leading `-` are refused, and it is at most 64 characters.
+- `url`: an absolute `http://` or `https://` address with a host, at most 2048 characters, with spaces and quotes percent-encoded. No other kind of link (`file:`, `javascript:`, `ms-settings:`) is opened. Without `app` it opens in the default browser.
+
+At least one is required. The backend reports which installed application the name means, or the default browser, and the engine allows it only if the session allows that application's ID: opening Chrome needs `chrome.exe` in `allowed_apps`, also for a page in the default browser when Chrome is it. An application that is not installed is [`UNKNOWN_APPLICATION`](../reference/errors.md#unknown_application). The URL is the only thing passed to the application. The result names the application (`appId`, `name`) with `"status": "executed"`: it was started, which is not yet a window to observe.
+
 ## The Windows backend
 
 With `backend = "native"` on Windows, the worker controls the desktop of the user who started the daemon. A daemon you start yourself (`portos daemon`, or the per-user logon task from `portos service install`) runs in your desktop session, so this works without the helper.
@@ -62,6 +71,7 @@ With `backend = "native"` on Windows, the worker controls the desktop of the use
 - **Typing pace.** Keys go in one change at a time, 20 ms apart, about 30 to 50 characters a second: some programs read the keyboard's state late and misread faster input. One `type-text` or `press-key` call may take up to 25 seconds; longer text should be split over several calls. If the window loses the foreground or the time runs out part way, the rest is not sent and the error says how many characters went in (`OUTCOME_UNKNOWN`); if nothing went in, it is `PERMISSION_DENIED`.
 - **Not built.** The accessibility tree (UI Automation), so element actions: work by screenshots and positions; and the input lock that Windows applies to elevated programs: input to a program running as administrator is silently dropped by Windows when the daemon is not elevated.
 - **Launching** opens the ID the way the Run dialog does, so `notepad.exe` starts Notepad. Only bare program names are accepted.
+- **Opening by name.** `open` turns a name into a program file: lower case, `.exe` added, and a few common names mapped (`Google Chrome` to `chrome.exe`, `Microsoft Edge` or `edge` to `msedge.exe`, `calculator` to `calc.exe`, `paint` to `mspaint.exe`, `word` to `winword.exe`). The program must be registered under App Paths (per user, then per machine), in `HKEY_CLASSES_ROOT\Applications`, or on the search path; its name in the result is the one Windows shows. The default browser is the program registered for `https` links. A page in the default browser is opened through that registration, as a click on a link would be; in another browser it is that program's only argument.
 
 ## Stale observations
 

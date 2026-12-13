@@ -183,6 +183,21 @@ pub trait ComputerBackend: Send + Sync + 'static {
     /// checked it against the session's allowlist; a backend never takes a
     /// path or arguments from the caller.
     fn launch(&self, app_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
+    /// Finds an installed application by the name a person would use
+    /// (`chrome`, `Google Chrome`, `notepad.exe`) and reports its stable
+    /// identity, or `NotFound`. It starts nothing: the plugin decides
+    /// whether the application may be opened.
+    fn resolve_application(&self, name: &str) -> impl Future<Output = BackendResult<AppRef>> + Send;
+    /// The application that opens web pages by default, or `NotFound`.
+    fn default_browser(&self) -> impl Future<Output = BackendResult<AppRef>> + Send;
+    /// Opens an application that [`resolve_application`] or
+    /// [`default_browser`] reported and the plugin allowed, with an
+    /// `http`/`https` URL the plugin checked when one is given. Nothing
+    /// else is passed to the application.
+    ///
+    /// [`resolve_application`]: ComputerBackend::resolve_application
+    /// [`default_browser`]: ComputerBackend::default_browser
+    fn open(&self, app_id: &str, url: Option<&str>) -> impl Future<Output = BackendResult<()>> + Send;
     /// Brings a window to the front.
     fn focus(&self, window_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
     /// Releases held keys and buttons (session end, error, revoke).

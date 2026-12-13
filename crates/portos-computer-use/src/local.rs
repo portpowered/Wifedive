@@ -74,6 +74,18 @@ impl ComputerBackend for LocalBackend {
         each!(self, b => b.launch(app_id).await)
     }
 
+    async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
+        each!(self, b => b.resolve_application(name).await)
+    }
+
+    async fn default_browser(&self) -> BackendResult<AppRef> {
+        each!(self, b => b.default_browser().await)
+    }
+
+    async fn open(&self, app_id: &str, url: Option<&str>) -> BackendResult<()> {
+        each!(self, b => b.open(app_id, url).await)
+    }
+
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         each!(self, b => b.focus(window_id).await)
     }

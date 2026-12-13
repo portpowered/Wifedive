@@ -145,6 +145,35 @@ fn launchable(app_id: &str) -> bool {
         })
 }
 
+/// Names people use for programs whose file name differs.
+const ALIASES: [(&str, &str); 14] = [
+    ("google chrome", "chrome"),
+    ("microsoft edge", "msedge"),
+    ("edge", "msedge"),
+    ("mozilla firefox", "firefox"),
+    ("file explorer", "explorer"),
+    ("windows explorer", "explorer"),
+    ("calculator", "calc"),
+    ("paint", "mspaint"),
+    ("microsoft word", "winword"),
+    ("word", "winword"),
+    ("microsoft excel", "excel"),
+    ("microsoft powerpoint", "powerpnt"),
+    ("powerpoint", "powerpnt"),
+    ("visual studio code", "code"),
+];
+
+/// The program file a person means by `name`: `chrome`, `Chrome.exe` and
+/// `Google Chrome` all mean `chrome.exe`. `None` when it cannot be a bare
+/// program name.
+fn program_for(name: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
+    let stem = ALIASES.iter().find(|(alias, _)| *alias == stem).map_or(stem, |(_, program)| program);
+    let program = format!("{stem}.exe");
+    launchable(&program).then_some(program)
+}
+
 fn epoch(frame: ScreenRect, screen: ScreenRect) -> u64 {
     let mut h = DefaultHasher::new();
     (frame.left, frame.top, frame.width, frame.height).hash(&mut h);
@@ -433,6 +462,42 @@ impl ComputerBackend for WindowsBackend {
         blocking("launching", move || win::launch(&program)).await?.map_err(|e| not_found(e.to_string()))
     }
 
+    async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
+        let unknown = || not_found(format!("no installed application is called {name:?}"));
+        let program = program_for(name).ok_or_else(unknown)?;
+        let p = program.clone();
+        let found = blocking("finding the application", move || win::find_program(&p).map(|path| (win::program_name(&path), path))).await?;
+        let (friendly, path) = found.ok_or_else(unknown)?;
+        Ok(AppRef { app_id: program, name: friendly.unwrap_or_else(|| app_name(&path)) })
+    }
+
+    async fn default_browser(&self) -> BackendResult<AppRef> {
+        let path = blocking("finding the default browser", win::default_browser).await?;
+        let path = path.ok_or_else(|| not_found("Windows has no default browser for https links"))?;
+        let app_id = app_id(&path)
+            .filter(|id| launchable(id))
+            .ok_or_else(|| not_found("the default browser is not a program this backend opens"))?;
+        let p = path.clone();
+        let friendly = blocking("finding the default browser", move || win::program_name(&p)).await?;
+        Ok(AppRef { app_id, name: friendly.unwrap_or_else(|| app_name(&path)) })
+    }
+
+    async fn open(&self, app_id: &str, url: Option<&str>) -> BackendResult<()> {
+        let Some(url) = url else { return self.launch(app_id).await };
+        if !launchable(app_id) {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("{app_id:?} is not a program name this backend opens (like chrome.exe)"),
+            ));
+        }
+        // The default browser opens the link through its registration, as
+        // a click on it would; another browser gets it as its argument.
+        let default = blocking("finding the default browser", win::default_browser).await?;
+        let program = (default.as_deref().and_then(self::app_id).as_deref() != Some(app_id)).then(|| app_id.to_owned());
+        let url = url.to_owned();
+        blocking("opening the page", move || win::open_url(program.as_deref(), &url)).await?.map_err(|e| not_found(e.to_string()))
+    }
+
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         let handle = self.current(window_id)?.handle;
         match blocking("focusing the window", move || win::focus(handle)).await? {
@@ -541,6 +606,40 @@ mod tests {
         }
         for bad in ["", ".exe", "notepad", "Notepad.exe", r"c:\windows\notepad.exe", "../x.exe", "a b.exe", "cmd.exe /c x", "x.exe.lnk"] {
             assert!(!launchable(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_people_use_become_program_files() {
+        for (name, program) in [
+            ("chrome", "chrome.exe"),
+            ("Chrome.EXE", "chrome.exe"),
+            (" Google Chrome ", "chrome.exe"),
+            ("Microsoft Edge", "msedge.exe"),
+            ("notepad", "notepad.exe"),
+            ("calculator", "calc.exe"),
+        ] {
+            assert_eq!(program_for(name).as_deref(), Some(program), "{name}");
+        }
+        for bad in ["", ".exe", "google chrome canary", r"c:\x\chrome", "a&b", "cmd /c x"] {
+            assert_eq!(program_for(bad), None, "{bad}");
+        }
+    }
+
+    /// Against this machine: finds Notepad by name and reports what it
+    /// cannot find. Starts nothing.
+    #[tokio::test]
+    async fn resolves_installed_programs_by_name() {
+        let backend = WindowsBackend::new();
+        let notepad = backend.resolve_application("Notepad").await;
+        assert_eq!(notepad.map(|a| a.app_id), Ok("notepad.exe".to_owned()));
+        let missing = backend.resolve_application("portos-no-such-program").await.unwrap_err();
+        assert_eq!(missing.kind, BackendErrorKind::NotFound, "{missing:?}");
+        // A machine may have no default browser (a CI runner); either way
+        // the answer is a launchable program or NotFound.
+        match backend.default_browser().await {
+            Ok(b) => assert!(launchable(&b.app_id), "{b:?}"),
+            Err(e) => assert_eq!(e.kind, BackendErrorKind::NotFound, "{e:?}"),
         }
     }
 
