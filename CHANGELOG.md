@@ -8,7 +8,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
-- **Sign in to Port OS in setup.** The setup window has a required **Sign in to Port OS** step after Port OS starts: **Sign in** opens the Port OS sign-in page with the code already in it, you approve this computer, and the window goes on to your agent by itself. The code is shown small for signing in on another device. A failed sign-in (no network, too slow, declined) is an error card with **Try again**. A computer already linked skips the step. The command line and the daemon still work without signing in.
+- **Sign in to Port OS in setup.** The setup window has a required **Sign in to Port OS** step after Port OS starts: **Sign in** opens the Port OS sign-in page in your browser, you sign in and approve this computer, and the browser comes back to Port OS by itself (the tab says you're signed in); the window goes on to your agent. **Open the page again** reopens it, and **Sign in on another device** shows a code, small, to sign in on a phone or another computer instead. A failed sign-in (cancelled, too slow, no network) is an error card with **Try again**. A computer already linked skips the step. The command line and the daemon still work without signing in. Needs the Port OS backend's browser sign-in (deployed before this release).
+- **`portos cloud link` signs in through the browser on a desktop.** It opens the sign-in page and comes back by itself; `--device` (and SSH or no display) keeps the device code, and `--browser` forces the browser. The local API has `cloud/link {mode: "browser", redirectPort}` and `cloud/link/complete`. See [the CLI guide](docs/guides/cli.md#commands).
 - **`portos cloud link --no-wait`** asks the running daemon to start the link and prints its code and sign-in page at once; the daemon waits for approval, and `portos cloud status` follows it. A link that could not start is now reported by `cloud status` too (`lastLinkError`).
 
 ### Changed
@@ -61,6 +62,7 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- **Browser sign-in listens once on loopback.** While a browser sign-in waits, `portos cloud link` (which the tray starts) listens on `127.0.0.1` only, at a port the system picks, for one `GET /callback`, for at most 10 minutes; other requests get 404. The daemon never listens. The sign-in is bound to a fresh DPoP key that only the daemon holds (PKCE S256, `state` checked, `dpop_jkt` on the authorize request), so a code caught by another program cannot be redeemed. The page it shows loads nothing.
 - The droid's window page can now also ask the agent worker to run the `portos-tray` beside `portos` with `--settings` (besides `--status`, `--choose-agent`, `--setup` and `--start-at-sign-in on|off`), which opens the running tray's Droid settings window. No other argument is allowed.
 - A character pack's script runs in the droid's window with the window page's access. The droid loads a pack only from the characters installed with Port OS or its own data folder, and `portos agent avatar` installs one there only with `--trust`; a `character` setting pointing anywhere else is not loaded. The droid's page server serves only the files a pack's manifest lists. Nothing leaves the computer.
 
