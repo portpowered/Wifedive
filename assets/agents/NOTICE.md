@@ -16,7 +16,7 @@ Port OS, her voice and her sample lines are Port OS's.
 
 | Agent | Files | Source | SHA-256 of `character.json` |
 |---|---|---|---|
-| Claudia | `agents/claudia/character.json`, `character.js`, `portrait.png`, `poster.png` | <https://claudia.gallery> | `766420408bad8b1055e782778b5a7a97829812e5c6f13439256f05ed8420fff1` |
+| Claudia | `agents/claudia/character.json`, `character.js`, `portrait.png`, `poster.png` | <https://claudia.gallery> | `8702c14fd705edc60b043410998cc9a5a76874f51ac990282d30852139a86322` |
 
 `character.json` names the size and SHA-256 of the other three files.
 

@@ -2,6 +2,8 @@
 //! needs (computer-use contract §5, Windows): top-level windows and the
 //! executables behind them, capturing a window or the whole display,
 //! synthesized mouse and keyboard input, and bringing a window to the front.
+//! Also the memory of a process's descendants, which the agent's avatar
+//! window reads to watch its webview's renderer.
 //!
 //! Policy is not here: which applications and windows may be used, whether
 //! an observation is still current, and the coordinates' bounds are checked

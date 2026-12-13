@@ -1404,6 +1404,27 @@
     };
   }
 
+  // Memory: the window (portos-avatar) gets the page's JavaScript heap and
+  // element count every 30 seconds, logs them, and trims or reloads the
+  // page when it grows too large or reloads it when the reports stop
+  // (portos_agent::memory). Trimming mounts the character again, which
+  // drops its canvases, buffers and GPU context; never during a call.
+  // `body[data-trims]` counts trims (for tests).
+  const MEMORY_MS = 30000;
+  function reportMemory() {
+    const heap = performance.memory ? performance.memory.usedJSHeapSize : undefined;
+    const nodes = document.getElementsByTagName("*").length;
+    window.ipc?.postMessage("memory:" + JSON.stringify({ heap, nodes, call: !!call }));
+  }
+  window.addEventListener("portos-trim", () => {
+    if (call || mounting || !character) return;
+    document.body.dataset.trims = String(Number(document.body.dataset.trims || 0) + 1);
+    showEyes();
+    mountCharacter();
+  });
+  setTimeout(reportMemory, 5000);
+  setInterval(reportMemory, MEMORY_MS);
+
   setState("idle");
   mountCharacter();
   listen();

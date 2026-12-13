@@ -22,6 +22,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
@@ -261,6 +265,64 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     }
     buf.truncate(usize::try_from(len).ok()?);
     Some(PathBuf::from(String::from_utf16_lossy(&buf)))
+}
+
+/// The processes started by `root`, by its children, and so on: their
+/// ids, from one snapshot of the system's processes. A process whose parent
+/// ended before it may be missed; one whose id was reused may be included,
+/// which a caller that only reads memory can live with.
+#[must_use]
+pub fn descendants(root: u32) -> Vec<u32> {
+    // SAFETY: no pointers; a failure returns INVALID_HANDLE_VALUE, checked below.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw.is_null() || raw as isize == -1 {
+        return Vec::new();
+    }
+    // SAFETY: the snapshot succeeded, so `raw` is an open handle nothing
+    // else owns or closes.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut parents = Vec::new();
+    let mut entry = PROCESSENTRY32W { dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0), ..Default::default() };
+    // SAFETY: `entry` is a writable PROCESSENTRY32W whose dwSize says so.
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+    while more {
+        parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+    }
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        for &(pid, ppid) in &parents {
+            if ppid == parent && pid != parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+        i += 1;
+    }
+    found.remove(0);
+    found
+}
+
+/// The memory process `pid` has committed for itself (its private bytes:
+/// what Task Manager calls the commit size), if this user may query it.
+#[must_use]
+pub fn private_bytes(pid: u32) -> Option<u64> {
+    // SAFETY: no pointers; a failure returns null, checked below.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: OpenProcess succeeded, so `raw` is an open handle nothing else
+    // owns or closes.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX { cb: size, ..Default::default() };
+    // SAFETY: `counters` is a writable PROCESS_MEMORY_COUNTERS_EX of `size`
+    // bytes, which starts with a PROCESS_MEMORY_COUNTERS, as the call allows.
+    let ok = unsafe { GetProcessMemoryInfo(process.as_raw_handle(), (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(), size) };
+    (ok != 0).then_some(counters.PrivateUsage as u64)
 }
 
 /// The foreground window's top-level ancestor, if there is one.
@@ -1085,6 +1147,18 @@ fn key_up(vk: u16, extended: bool) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_is_a_descendant_and_has_private_bytes() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let found = descendants(std::process::id());
+        let bytes = private_bytes(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found.contains(&child.id()), "{found:?} lacks {}", child.id());
+        assert!(bytes.is_some_and(|b| b > 0), "{bytes:?}");
+        assert!(private_bytes(std::process::id()).is_some_and(|b| b > 0));
+    }
 
     #[test]
     fn layout_answers_become_strokes() {

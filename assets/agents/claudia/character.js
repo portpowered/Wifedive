@@ -2096,6 +2096,11 @@ function headSurface(){
    gpu.uniform4f(bandAxis,bandX,height-bandY,tiltY,invH);
    gpu.clear(gpu.COLOR_BUFFER_BIT)
   }else resetPixels();
+  // `commands` only tracks transforms: it is never drawn, so its canvas
+  // never flushes the save/transform/restore calls it records, and that
+  // recording grew each frame until the page ran out of memory (about
+  // 3.5 hours). A reset each frame drops it.
+  if(commands.reset)commands.reset();else scratch.width=1;
   commands.resetTransform();paint.setTransform(1,0,0,1,-face.x,-face.y);paint.clearRect(face.x,face.y,faceCanvas.width,faceCanvas.height)
  }
  function emit(name,part,matrix,glint=false){

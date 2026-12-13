@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod editable;
 pub mod gestures;
 pub mod machine;
+pub mod memory;
 pub mod plugin;
 pub mod said;
 pub mod settings;
