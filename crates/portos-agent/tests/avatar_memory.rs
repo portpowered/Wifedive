@@ -7,7 +7,10 @@
 //!   drawn keeps every call; Claudia's transform scratch canvas was such a
 //!   one, and the droid's window ran out of memory after about three and a
 //!   half hours of her drawing. Here every 2D canvas's calls since it was
-//!   last drawn are counted while she talks for 600 frames.
+//!   last drawn are counted while she talks for 60 frames. Each frame she
+//!   draws about 1,100 calls, so the leak shows as some 70,000 by then and
+//!   the fix as one frame's worth; more frames only slowed the test (600
+//!   took about 100 seconds in CI, where the browser draws in software).
 //! - The page reports its memory to the window (`memory:` over
 //!   `window.ipc`), and a trim from the window mounts its character again.
 
@@ -136,7 +139,8 @@ fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Result<T
 
 /// Talking, Claudia's canvases never hold more than a few frames' calls.
 /// Before the fix her scratch canvas held every call since she loaded
-/// (about 450 a frame: some 270,000 after 600 frames).
+/// (about 1,100 a frame: some 70,000 after 60 frames); with it the most is
+/// one frame's, about 1,100.
 #[test]
 fn claudia_talking_does_not_pile_up_canvas_work() {
     let Some(exe) = browser::find_or_skip("claudia_talking_does_not_pile_up_canvas_work") else { return };
@@ -153,17 +157,17 @@ fn claudia_talking_does_not_pile_up_canvas_work() {
     page.eval("window.__claudia.state('speaking'); setInterval(() => window.__claudia.level(Math.random()), 50); window.__start = window.__frames")
         .unwrap();
     let mut worst = Value::Null;
-    wait_for(Duration::from_secs(120), "600 frames of Claudia talking", || {
+    wait_for(Duration::from_secs(120), "60 frames of Claudia talking", || {
         let now = page.eval("({ frames: window.__frames - window.__start, backlog: window.__backlog() })")?;
         if now["backlog"]["calls"].as_u64().unwrap_or(0) > worst["backlog"]["calls"].as_u64().unwrap_or(0) {
             worst = now.clone();
         }
-        if now["frames"].as_u64().unwrap_or(0) >= 600 { Ok(()) } else { Err(now.to_string()) }
+        if now["frames"].as_u64().unwrap_or(0) >= 60 { Ok(()) } else { Err(now.to_string()) }
     });
     let i = page.eval("window.__claudia.inspect()").unwrap();
     assert_eq!(i["activity"], "Speaking", "{i}");
     let calls = worst["backlog"]["calls"].as_u64().unwrap_or(0);
-    assert!(calls < 20_000, "a canvas holds {calls} calls it never drew: {worst}");
+    assert!(calls < 10_000, "a canvas holds {calls} calls it never drew: {worst}");
 }
 
 /// The droid's page (served as the worker serves it, with the tests' fake
