@@ -13,6 +13,9 @@
 //! surface's button comes back as `POST /v1/surface/action`, and the user
 //! putting the surface away as `POST /v1/surface/hide`.
 //!
+//! The subtitles ask for a line's readings (furigana, pinyin, romanization)
+//! on `POST /v1/readings` ([`readings`]), and draw them as ruby.
+//!
 //! The window's menu asks for the tray's actions on `/v1/tray` (`GET` for
 //! what it can do, `POST` to do one), which the worker runs with
 //! `portos-tray` ([`crate::tray`]).
@@ -22,6 +25,7 @@
 //! anything else gets an empty 403.
 
 mod http;
+pub mod readings;
 #[cfg(test)]
 mod tests;
 
@@ -607,6 +611,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/v1/surface/events" => return surface_events(stream, shared, head_only).await,
         "/v1/surface/action" | "/v1/surface/hide" if !post => http::status(stream, 405).await,
         "/v1/surface/action" | "/v1/surface/hide" => return surface_post(stream, shared, &mut head).await,
+        "/v1/readings" if !post => http::status(stream, 405).await,
+        "/v1/readings" => return readings_post(stream, &mut head).await,
         "/v1/tray" if !get && !post => http::status(stream, 405).await,
         "/v1/tray" => return tray(stream, shared, &mut head, post).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" if !post => http::status(stream, 405).await,
@@ -980,6 +986,37 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
     };
     let status = if shared.forward(request).await { 204 } else { 503 };
     http::status(stream, status).await;
+    Done::Respond
+}
+
+/// `POST /v1/readings` with a subtitle line as UTF-8 text: 200 with its
+/// [`readings::Line`] as JSON; 400 for text that is not UTF-8, 413 for more
+/// than [`readings::MAX_TEXT`] bytes.
+async fn readings_post(stream: &mut TcpStream, head: &mut Head) -> Done {
+    if head.content_length > readings::MAX_TEXT {
+        http::status(stream, 413).await;
+        return Done::Respond;
+    }
+    let body = match http::read_body(stream, head).await {
+        Ok(body) => body,
+        Err(ReadError::Gone) => return Done::Close,
+        Err(ReadError::Bad) => {
+            http::status(stream, 400).await;
+            return Done::Respond;
+        }
+        Err(ReadError::TooLarge) => {
+            http::status(stream, 413).await;
+            return Done::Respond;
+        }
+    };
+    let Ok(text) = std::str::from_utf8(&body) else {
+        http::status(stream, 400).await;
+        return Done::Respond;
+    };
+    match serde_json::to_vec(&readings::line(text)) {
+        Ok(json) => http::respond(stream, 200, Some(JSON), &json, false).await,
+        Err(_) => http::status(stream, 500).await,
+    }
     Done::Respond
 }
 

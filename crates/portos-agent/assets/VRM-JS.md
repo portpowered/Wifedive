@@ -45,9 +45,9 @@ rebuild; `a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head` in
 
 The bundle keeps the libraries' license comments at the end of the file (`--legal-comments=eof`).
 
-## The hover outline
+## The outline
 
-`outline.js` (the droid's window and the tray's Choose agent) turns the character's MToon outline
-and rim off until the pointer is over it. The runtime's API does not expose its scene, so it finds
+`outline.js` turns the character's MToon outline and rim off: for good in the droid's window, and
+until the pointer is over it in the tray's Choose agent. The runtime's API does not expose its scene, so it finds
 it through three.js's devtools hook (`window.__THREE_DEVTOOLS__`, an `observe` event for each
 `THREE.Scene`). Check that a rebuilt bundle still announces its scene there.

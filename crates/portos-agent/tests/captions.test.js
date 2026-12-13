@@ -1,7 +1,7 @@
 // Unit tests for captions.js, run in headless Chrome by tests/captions.rs
 // (no Node needed). Evaluated after captions.js; the value of the last
-// expression is the list of failures, empty when all pass.
-(() => {
+// expression is (a promise of) the list of failures, empty when all pass.
+(async () => {
   const C = globalThis.DroidCaptions;
   const failures = [];
   const eq = (name, got, want) => {
@@ -490,6 +490,79 @@
       "Microphone unavailable",
     ],
   );
+
+  // ---- Readings: ruby over Chinese, Japanese and Korean ----------------------
+
+  eq(
+    "readings: asked for kana, hangul and Han text only",
+    ["今日は", "カメラ", "银行", "같이", "Hello, world!", "9:30", ""].map(C.needsReadings),
+    [true, true, true, true, false, false, false],
+  );
+  {
+    // The worker's readings drawn as ruby: <rt> above each reading's text,
+    // none over kana; the text as text, never markup.
+    const el = document.createElement("div");
+    const line = {
+      lang: "ja",
+      segments: [{ text: "今日", reading: "きょう" }, { text: "は" }, { text: "家", reading: "いえ" }, { text: "で<b>" }],
+    };
+    C.renderLine(el, "今日は家で<b>", line);
+    eq("ruby: markup", el.innerHTML, "<ruby>今日<rt>きょう</rt></ruby>は<ruby>家<rt>いえ</rt></ruby>で&lt;b&gt;");
+    eq("ruby: lang and class", [el.lang, el.classList.contains("ruby")], ["ja", true]);
+    eq("ruby: the readings", Array.from(el.querySelectorAll("rt"), (rt) => rt.textContent), ["きょう", "いえ"]);
+    // The readings of the line it grew from, then plain text for the rest.
+    C.renderLine(el, "今日は家で<b>寿司", line);
+    eq("ruby: grown line", el.innerHTML, "<ruby>今日<rt>きょう</rt></ruby>は<ruby>家<rt>いえ</rt></ruby>で&lt;b&gt;寿司");
+    // Readings that are not for this line, or none: the plain line.
+    C.renderLine(el, "行走", line);
+    eq("ruby: readings for another line", [el.innerHTML, el.hasAttribute("lang"), el.classList.contains("ruby")], ["行走", false, false]);
+    C.renderLine(el, "Hello.", null);
+    eq("ruby: none", el.innerHTML, "Hello.");
+    C.renderLine(el, "银行", { lang: "zh-Hans", segments: [{ text: "银", reading: "yín" }, { text: "行", reading: "háng" }] });
+    eq("ruby: pinyin", [el.innerHTML, el.lang], ["<ruby>银<rt>yín</rt></ruby><ruby>行<rt>háng</rt></ruby>", "zh-Hans"]);
+    C.renderLine(el, "", null);
+    eq("ruby: empty", [el.innerHTML, el.classList.contains("ruby")], ["", false]);
+  }
+  {
+    // The readings of the lines shown: asked once each, kept, Latin never
+    // asked about; a line grown from one asked about gets its readings until
+    // its own come.
+    const asked = [];
+    let ready = 0;
+    const answers = {
+      今日は: { lang: "ja", segments: [{ text: "今日", reading: "きょう" }, { text: "は" }] },
+      今日は家: { lang: "ja", segments: [{ text: "今日", reading: "きょう" }, { text: "は" }, { text: "家", reading: "いえ" }] },
+    };
+    const r = C.readings(
+      (text) => {
+        asked.push(text);
+        return Promise.resolve(answers[text] || null);
+      },
+      () => (ready += 1),
+    );
+    eq("readings: none yet", r.get("今日は"), null);
+    eq("readings: Latin is never asked about", r.get("Hello"), null);
+    r.get("今日は");
+    await new Promise((done) => setTimeout(done, 0));
+    eq("readings: asked once", asked, ["今日は"]);
+    eq("readings: ready", ready, 1);
+    eq("readings: kept", r.get("今日は"), answers["今日は"]);
+    eq("readings: a grown line has its start's", r.get("今日は家"), answers["今日は"]);
+    await new Promise((done) => setTimeout(done, 0));
+    eq("readings: then its own", r.get("今日は家"), answers["今日は家"]);
+    // Readings that do not match the line asked about are none.
+    answers["银行"] = { lang: "zh-Hans", segments: [{ text: "别的", reading: "bié de" }] };
+    r.get("银行");
+    await new Promise((done) => setTimeout(done, 0));
+    eq("readings: a wrong answer is none", r.get("银行"), null);
+    eq("readings: asked", asked, ["今日は", "今日は家", "银行"]);
+    // At most READINGS_KEPT lines are kept.
+    for (let i = 0; i < C.READINGS_KEPT + 10; i++) r.get(`家${i}`);
+    await new Promise((done) => setTimeout(done, 0));
+    for (let i = 0; i < C.READINGS_KEPT + 10; i++) r.get(`家${i}`);
+    await new Promise((done) => setTimeout(done, 0));
+    ok("readings: kept within the cap", r.size <= C.READINGS_KEPT, r.size);
+  }
 
   return failures;
 })();

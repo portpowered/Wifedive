@@ -142,6 +142,8 @@ A tag runs once (step 2), so a release that was built unsigned is never signed a
 
 The tray's Choose agent… lists the agents in `assets/agents/agents.json`. Each agent with a model has `assets/agents/<id>/model.vrm`, or a [character pack](../reference/character-pack.md) (`assets/agents/<id>/character.json` and the files it lists, such as Claudia's); the models and the packs' PNG art are in Git LFS (run `git lfs pull` before packaging; only the release workflow's Windows and macOS package jobs fetch LFS files). `scripts/package.py` and `package_msi.py` refuse a model or pack file that is an LFS pointer or not the size and SHA-256 the catalog (or the pack's manifest) names. A new pack file needs a `File` entry in `packaging/windows/portos.wxs`. Licences and sources are in `assets/agents/NOTICE.md`, which ships beside the models.
 
+The agent plugin's worker has dictionaries built in for the subtitles' readings (`crates/portos-ruby`, vendored from Echo's `echo-ruby`). Their licences and sources are in `third_party/portos-ruby-data`, which `scripts/package.py` ships as `plugins/agent/licenses/` in the archives, the MSI and the macOS `.pkg`; a new file there needs a `File` entry in `packaging/windows/portos.wxs`.
+
 Every agent has three sample lines, recorded once in its voice and committed as `assets/agents/<id>/line-<n>.webm` (Opus, mono, about 10 KB each); the tray builds them in. When the lines or the voices change, record them again with
 
 ```sh

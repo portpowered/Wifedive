@@ -1,6 +1,6 @@
-// The VRM character's outline, shown only while the pointer is over the
-// character (the droid's window, the tray's Choose agent picker) or, in the
-// picker, while it has the keyboard focus.
+// The VRM character's outline: never shown in the droid's window, and in the
+// tray's Choose agent picker only while the pointer is over the character or
+// it has the keyboard focus.
 //
 // VRoid's models give each MToon material a thin dark outline and a rim: a
 // white matcap (MToon's `_SphereAdd`) and a rim colour. Echo's VRM runtime

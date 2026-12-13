@@ -47,6 +47,8 @@
 //!   The page's sounds play at each step: the wake, the call connecting,
 //!   the call ending. With `PORTOS_SCREENSHOTS` set to a folder, the button
 //!   tests save `call-button-*.png` there (Claudia, and the eyes).
+//! - A reply in Japanese shows with its readings (furigana) as ruby above
+//!   the subtitle line.
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
 //! elsewhere. Needs `cargo build --workspace` first.
@@ -383,15 +385,21 @@ const VRM_STUB: &str = r#"
 /// whether the outline pass is drawn, and the matcap's and rim colour's red.
 const VRM_OUTLINE: &str = "(([surface, pass]) => [surface.outlineWidthFactor, pass.outlineWidthFactor, pass.visible,                            surface.matcapFactor.r, surface.parametricRimColorFactor.r])(window.__vrmMaterials)";
 
-/// The VRM character's outline and rim are off until the pointer is over it
-/// (`#stage`), fade in, and fade out when it leaves.
-fn vrm_outline_on_hover(page: &mut browser::Cdp) {
+/// The VRM character has no outline and no rim, before and while the pointer
+/// is over it (`#stage`): the page holds them at 0 (outline.js) and never
+/// shows them.
+fn vrm_never_outlined(page: &mut browser::Cdp) {
     let outline = |page: &mut browser::Cdp| page.eval(VRM_OUTLINE).ok().map(|v| v.to_string());
-    assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline before the pointer is over it");
+    assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline once the character shows");
     page.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": 100, "y": 100})).unwrap();
-    wait_for(Duration::from_secs(5), "the outline", || (outline(page)? == "[0.004,0.004,true,1,0.5]").then_some(()));
+    // Longer than outline.js's fade (150 ms): 30 frames.
+    page.eval(
+        "new Promise((done) => { let n = 30; const f = () => (--n ? requestAnimationFrame(f) : done(true)); requestAnimationFrame(f); })",
+    )
+    .unwrap();
+    assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline with the pointer over it");
     page.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": -1, "y": -1})).unwrap();
-    wait_for(Duration::from_secs(5), "no outline", || (outline(page)? == "[0,0,false,0,0]").then_some(()));
+    assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline after it");
 }
 
 /// The droid's caption bubble, when shown.
@@ -1067,12 +1075,12 @@ fn realtime_a_cut_read_late() {
 /// setting the call up is not the user being quiet, so the session stays
 /// open and the call goes ahead. Before, the session closed while the page
 /// waited for the answer, and the page hung up. While the page waits, its
-/// pill says Codex is slow, until the call is up.
+/// call button says Codex is slow, until the call is up.
 #[test]
 fn realtime_a_call_slow_to_answer() {
     let test = "realtime_a_call_slow_to_answer";
     let config = "session_idle_seconds = 15\n";
-    // The status pill's changes, kept in the probe the test reads.
+    // The call button's statuses, kept in the probe the test reads.
     let status = format!("{STATUS_PROBE}\nwindow.__probe.status = window.__status;");
     let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, &status, config, &[("fake-call-delay-ms", "17000")]) else {
         return;
@@ -1265,6 +1273,37 @@ const LIVE_VOICE: &str = r#"
 /// pause. That is allowed only if the analyser, read as the page reads it,
 /// heard the voice go on after no pause of `VOICE_PAUSE_MS` from that
 /// line's first word until it showed.
+/// Records the readings drawn over the subtitle line (`window.__probe.ruby`):
+/// each time the strip changes, its `lang` and each `<ruby>`'s base text
+/// and `<rt>`.
+const RUBY_PROBE: &str = r#"
+document.addEventListener("DOMContentLoaded", () => {
+  const strip = document.getElementById("subtitle");
+  const p = window.__probe;
+  p.ruby = [];
+  new MutationObserver(() => {
+    const rubies = Array.from(strip.querySelectorAll("ruby"), (r) => [r.firstChild ? r.firstChild.textContent : "", r.querySelector("rt") ? r.querySelector("rt").textContent : ""]);
+    if (rubies.length) p.ruby.push({ lang: strip.lang, rubies });
+  }).observe(strip, { childList: true, subtree: true, characterData: true, attributes: true });
+});
+"#;
+
+/// A GPT-Live reply in Japanese: the subtitle shows it with furigana over
+/// its kanji, as ruby (`<rt>`) above the line, which the worker read from
+/// its compiled-in dictionaries (`POST /v1/readings`); none over its kana.
+#[test]
+fn live_subtitles_have_readings_over_japanese() {
+    let test = "live_subtitles_have_readings_over_japanese";
+    let reply = "今日は家で寿司を食べます。";
+    let Some(seen) = voice_call_with(test, Voice::Live, false, false, RUBY_PROBE, "", &[("fake-long-reply", reply)]) else { return };
+    let p = &seen.probe;
+    let lines: Vec<&str> = lines_shown(p).iter().map(|l| l.1).collect();
+    assert_eq!(lines, [reply], "{p}");
+    let drawn = p["ruby"].as_array().and_then(|r| r.last()).unwrap_or_else(|| panic!("no readings drawn: {p}"));
+    assert_eq!(drawn["lang"], "ja", "{drawn}");
+    assert_eq!(drawn["rubies"], json!([["今日", "きょう"], ["家", "いえ"], ["寿司", "すし"], ["食", "た"]]), "{drawn}");
+}
+
 #[test]
 fn live_subtitles_keep_up_with_a_long_reply() {
     let test = "live_subtitles_keep_up_with_a_long_reply";
@@ -1550,7 +1589,7 @@ fn each_gesture_plays_on_the_page() {
     wait_for(Duration::from_secs(10), "the character", || {
         page.eval("document.body.classList.contains('vrm')").ok()?.as_bool()?.then_some(())
     });
-    vrm_outline_on_hover(&mut page);
+    vrm_never_outlined(&mut page);
     start_session(h, &json!({"initialText": "gesture thumbs_up"}));
     answers(builtins.len() + 3);
     let g = wait_for(Duration::from_secs(10), "the last gesture to end", || {
@@ -1622,8 +1661,10 @@ fn each_gesture_plays_on_the_page() {
     });
 }
 
-/// Records the call status line's text each time it changes
-/// (`window.__status`), and every `getUserMedia` and `/v1/call`.
+/// Records the call's status, which the call button carries (its
+/// `data-status`; there is no status pill or dot), each time it changes,
+/// with what screen readers hear (`#call-status`) (`window.__status`), and
+/// every `getUserMedia` and `/v1/call`.
 const STATUS_PROBE: &str = r#"
 (() => {
   const s = (window.__status = { shown: [], media: 0, calls: 0 });
@@ -1639,14 +1680,17 @@ const STATUS_PROBE: &str = r#"
     return f(u, o);
   };
   document.addEventListener("DOMContentLoaded", () => {
-    const el = document.getElementById("status");
+    // No status pill: the call button carries the status (`data-status`).
+    s.pill = !!document.getElementById("status");
+    const el = document.getElementById("call");
     if (!el) return;
     let last = null;
     new MutationObserver(() => {
-      const text = el.classList.contains("shown") ? el.textContent : "";
-      if (text !== last) s.shown.push({ text, kind: el.dataset.kind || "" });
+      const text = el.dataset.status || "";
+      const heard = document.getElementById("call-status");
+      if (text !== last) s.shown.push({ text, kind: el.dataset.kind || "", heard: heard ? heard.textContent : null });
       last = text;
-    }).observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
+    }).observe(el, { attributes: true });
   });
 })();
 "#;
@@ -1661,7 +1705,7 @@ fn calls(codex: &Path) -> Vec<String> {
 /// hang-up from anyone, and a thread that takes no more calls): the page
 /// shows the call ended, and the next click on the character starts a new
 /// session and a new call. Before, the clicks after such a drop did
-/// nothing. The status pill shows each step, and a call that fails shows
+/// nothing. The call button's status shows each step, and a call that fails shows
 /// why in the error card.
 #[test]
 fn live_a_call_codex_drops_then_a_click_calls_again() {
@@ -1695,7 +1739,7 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
         wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
     }
     // A call that fails: the error card says why and what to do, and the
-    // pill does not say the call ended.
+    // call button does not say the call ended.
     page.eval("window.__refuseCall = 'the call was refused', true").unwrap();
     click(&mut page);
     let card = wait_for(Duration::from_secs(30), "the failure shown", || {
@@ -1711,9 +1755,9 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
     assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], false, "the card stays once the session ends");
 
-    // Idle again: once the failure has shown, the pill goes away and the
+    // Idle again: once the failure has shown, the call button's status goes away and the
     // droid sleeps, its eyes half closed and breathing.
-    wait_for(Duration::from_secs(15), "the pill to hide", || {
+    wait_for(Duration::from_secs(15), "the status to clear", || {
         let s = page.eval("window.__status").ok()?;
         (s["shown"].as_array()?.last()?["text"] == "").then_some(())
     });
@@ -1727,9 +1771,12 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
 
     let status = page.eval("window.__status").unwrap();
     let shown: Vec<&str> = status["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str()).collect();
-    // Idle, the pill shows nothing: no "Sleeping" or "Waiting".
+    // Idle, the call button's status shows nothing: no "Sleeping" or "Waiting".
     assert!(shown.iter().all(|s| !s.starts_with("Sleeping") && !s.starts_with("Waiting")), "{shown:?}");
     assert_eq!(status["calls"], 3, "{status}");
+    assert_eq!(status["pill"], false, "no status pill: {status}");
+    // Screen readers hear each status, from a live region that is not shown.
+    assert!(status["shown"].as_array().unwrap().iter().all(|s| s["heard"] == s["text"]), "{status}");
     assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 2);
     assert_eq!(shown.iter().filter(|s| **s == "Connecting…").count(), 3, "{shown:?}");
     assert_eq!(shown.iter().filter(|s| **s == "Call ended").count(), 2, "{shown:?}");
@@ -1842,7 +1889,7 @@ fn earcons(page: &mut browser::Cdp) -> Vec<String> {
     b["earcons"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect()
 }
 
-/// The status pill's texts, in order.
+/// The call's statuses on the call button, in order.
 fn shown(page: &mut browser::Cdp) -> Vec<String> {
     let s = page.eval("window.__status").unwrap();
     s["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str().map(str::to_owned)).collect()
@@ -1853,7 +1900,7 @@ fn shown(page: &mut browser::Cdp) -> Vec<String> {
 /// droid sleeps. Pressed from the keyboard it wakes the droid as a click
 /// does (the wake sound, then the connect chime once the call is up), and
 /// is named End call from then on. End call hangs up: the page tells the
-/// worker (`/v1/ended`, `hang-up`), the session ends, the pill says the
+/// worker (`/v1/ended`, `hang-up`), the session ends, the call button's status says the
 /// call ended (with the falling sound) and the button is Talk again.
 #[test]
 fn live_the_call_button_talks_and_ends_the_call() {
@@ -1909,7 +1956,7 @@ fn live_the_call_button_talks_and_ends_the_call() {
 /// End call while the call still connects (Codex slow to answer, as when
 /// the user's droid hung on Connecting…): the page stops, the worker ends
 /// the session, and the late answer connects nothing. No connect chime, no
-/// Listening; the pill says the call ended. The eyes, with the sounds off
+/// Listening; the call button's status says the call ended. The eyes, with the sounds off
 /// (`sounds = false`): announced, not played.
 #[test]
 fn live_end_call_while_connecting_cancels_the_call() {
@@ -1924,15 +1971,15 @@ fn live_end_call_while_connecting_cancels_the_call() {
     // Still connecting: the answer is 3 s away. A call that failed here
     // says why (the page's log has the call's error: "the droid didn't
     // answer" is the page's request to the worker failing, not a timeout).
-    let pill = shown(&mut page);
-    if pill.last().map(String::as_str) != Some("Connecting…") {
+    let status = shown(&mut page);
+    if status.last().map(String::as_str) != Some("Connecting…") {
         let log = page.eval("window.__log").unwrap_or(Value::Null);
         let tail = |file: &str| {
             let text = std::fs::read_to_string(h.join(file)).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();
             lines[lines.len().saturating_sub(40)..].join("\n")
         };
-        panic!("not connecting: {pill:?}\npage log: {log}\ndaemon log:\n{}\nbrowser log:\n{}", tail("daemon.log"), tail("browser.log"));
+        panic!("not connecting: {status:?}\npage log: {log}\ndaemon log:\n{}\nbrowser log:\n{}", tail("daemon.log"), tail("browser.log"));
     }
     assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
     screenshot(&mut page, "connecting-eyes");
@@ -2117,7 +2164,7 @@ fn realtime_a_character_packs_mouth_moves_with_the_voice() {
 
 /// A click while Codex does not start (it never answers `initialize`, as
 /// on the user's machine under heavy load): the button shows (Talk) though
-/// the droid is setting up, the pill says the click is connecting while
+/// the droid is setting up, the call button's status says the click is connecting while
 /// Codex starts, and after 8 s the click is refused with why (the error
 /// card). Codex is
 /// killed and started again meanwhile.

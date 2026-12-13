@@ -20,7 +20,8 @@
   <div class="login-label">and enter the code</div>
   <div class="login-code" id="login-code"></div>
 </div>
-<div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
+<!-- Where a call is, for screen readers only: the call button shows it. -->
+<div id="call-status" class="droid-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <!-- Why a call or the droid failed, and what to do: the error card
      (error-card.css, errors.js), with a dismiss x (avatar.js). -->
 <div class="error-card compact" id="problem" role="alert" data-heading="h2" hidden>

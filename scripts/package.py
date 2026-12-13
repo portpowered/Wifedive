@@ -29,6 +29,9 @@ Layout (one top-level directory, named like the archive):
         config.schema.json           the worker looks for it
         bin/portos-agent-worker[.exe]
         bin/portos-avatar[.exe]
+        licenses/                    the notices of the reading dictionaries
+                                     compiled into the worker, from
+                                     third_party/portos-ruby-data
     agents/                          Windows and macOS: the agents' characters
         NOTICE.md                    for the tray's Choose agent... (their
         <id>/model.vrm               licences in NOTICE.md): VRM models, or
@@ -69,6 +72,10 @@ REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-amd64", "linux-arm64")
 AGENTS = REPO / "assets" / "agents"
+# Notices that must accompany a plugin's binaries: the agent's worker compiles
+# in the subtitles' reading dictionaries (crates/portos-ruby), whose licences
+# (IPADIC, Unicode, MIT) ask for their text with every copy.
+PLUGIN_NOTICES = {"agent": REPO / "third_party" / "portos-ruby-data"}
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 
 
@@ -114,6 +121,9 @@ def plugin_files(platform_name: str, build: Path, exe: str):
             (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json", False),
         ]
         files += [(f"plugins/{plugin_id}/bin/{name}{exe}", build / f"{name}{exe}", True) for name in binaries]
+        notices = PLUGIN_NOTICES.get(plugin_id)
+        if notices:
+            files += [(f"plugins/{plugin_id}/licenses/{p.name}", p, False) for p in sorted(notices.iterdir()) if p.is_file()]
     return files
 
 

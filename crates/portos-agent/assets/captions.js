@@ -25,6 +25,13 @@
 // - A barge-in cuts the reply that was playing: its later lines, and any of
 //   its words that still arrive, never show. What is on screen stays.
 //
+// - Readings over Chinese, Japanese and Korean words, as ruby above the
+//   line (renderLine): furigana over kanji, pinyin over hanzi, romanization
+//   over hangul. The worker finds them (POST /v1/readings, its compiled-in
+//   dictionaries); `readings` keeps the last few lines' and asks for a new
+//   one's. A line shows at once, bare or with the readings of the line it
+//   grew from, and gets its own when they come. Latin text never asks.
+//
 // Also the bubble's notice for a microphone that does not open (micNotice).
 "use strict";
 (function (root) {
@@ -467,5 +474,125 @@
     return Object.prototype.hasOwnProperty.call(MIC_NOTICES, name) ? MIC_NOTICES[name] : "Microphone unavailable";
   }
 
-  root.DroidCaptions = { create, chunk, sentences, hold, micNotice, LINE_CHARS, SAY_MS_PER_CHAR, LINGER_MS, LEAD_MS, MAX_LEAD_MS };
+  // ---- Readings ------------------------------------------------------------
+
+  // Kana, hangul or Han characters: a line the worker may have readings for.
+  const CJK = /[ᄀ-ᇿ぀-ヿㄱ-ㆎ㐀-䶿一-鿿가-힣豈-﫿]/;
+  function needsReadings(text) {
+    return typeof text === "string" && CJK.test(text);
+  }
+
+  // Lines kept, and asked about at once.
+  const READINGS_KEPT = 32;
+  const READINGS_ASKING = 4;
+
+  // The readings of the lines shown: `ask(text)` resolves to the worker's
+  // { lang, segments: [{ text, reading? }] } (or null), and `ready()` is
+  // called when one arrives. `get(text)` is the line's readings, else those
+  // of the longest line it grew from (its words shown so far), else null;
+  // it asks for the line's own once. Keeps READINGS_KEPT lines.
+  function readings(ask, ready) {
+    const kept = new Map(); // text -> line, oldest first; null: no readings
+    const asking = new Set();
+    function keep(text, line) {
+      kept.delete(text);
+      kept.set(text, line);
+      while (kept.size > READINGS_KEPT) kept.delete(kept.keys().next().value);
+    }
+    function grownFrom(text) {
+      let best = null;
+      let length = 0;
+      for (const [known, line] of kept) {
+        if (line && known.length > length && text.startsWith(known)) {
+          best = line;
+          length = known.length;
+        }
+      }
+      return best;
+    }
+    return {
+      get(text) {
+        if (!needsReadings(text)) return null;
+        if (kept.has(text)) return kept.get(text);
+        if (!asking.has(text) && asking.size < READINGS_ASKING) {
+          asking.add(text);
+          Promise.resolve()
+            .then(() => ask(text))
+            .catch(() => null)
+            .then((line) => {
+              asking.delete(text);
+              keep(text, valid(line, text) ? line : null);
+              if (ready) ready();
+            });
+        }
+        return grownFrom(text);
+      },
+      get size() {
+        return kept.size;
+      },
+    };
+  }
+
+  // Readings whose segments, joined, are the start of `text` (all of it, when
+  // asked about `text` itself).
+  function valid(line, text) {
+    if (!line || !Array.isArray(line.segments)) return false;
+    let joined = "";
+    for (const s of line.segments) {
+      if (!s || typeof s.text !== "string" || (s.reading !== undefined && typeof s.reading !== "string")) return false;
+      joined += s.text;
+    }
+    return text.startsWith(joined);
+  }
+
+  // Draws `text` into `el`: each segment of `line` with a reading as
+  // <ruby>text<rt>reading</rt></ruby>, the rest as plain text (all of it
+  // when `line` is null or not for `text`). Text only, never markup. The
+  // line is first set whole as the element's text, so a line without
+  // readings is just that. The element's `lang` is the line's, for the right
+  // glyph forms of Han characters, and `ruby` is set while any reading shows.
+  function renderLine(el, text, line) {
+    el.textContent = text;
+    const ok = !!line && valid(line, text) && line.segments.some((s) => s.reading);
+    if (ok) {
+      const doc = el.ownerDocument;
+      const nodes = [];
+      let rest = text;
+      for (const s of line.segments) {
+        if (s.reading) {
+          const ruby = doc.createElement("ruby");
+          ruby.appendChild(doc.createTextNode(s.text));
+          const rt = doc.createElement("rt");
+          rt.textContent = s.reading;
+          ruby.appendChild(rt);
+          nodes.push(ruby);
+        } else if (s.text) {
+          nodes.push(doc.createTextNode(s.text));
+        }
+        rest = rest.slice(s.text.length);
+      }
+      if (rest) nodes.push(doc.createTextNode(rest));
+      el.replaceChildren(...nodes);
+    }
+    if (ok && line.lang && line.lang !== "und") el.lang = line.lang;
+    else el.removeAttribute("lang");
+    el.classList.toggle("ruby", ok);
+  }
+
+  root.DroidCaptions = {
+    create,
+    chunk,
+    sentences,
+    hold,
+    micNotice,
+    needsReadings,
+    readings,
+    renderLine,
+    LINE_CHARS,
+    SAY_MS_PER_CHAR,
+    LINGER_MS,
+    LEAD_MS,
+    MAX_LEAD_MS,
+    READINGS_KEPT,
+  };
 })(typeof globalThis !== "undefined" ? globalThis : window);

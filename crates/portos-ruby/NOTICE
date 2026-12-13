@@ -1,0 +1,14 @@
+portos-ruby is vendored from portos-echo's echo-ruby crate
+(https://github.com/portpowered/portos-echo, crates/echo-ruby at commit
+75acad246a16511371a2634da5922cac49603679), Apache-2.0.
+
+Changes from upstream: src/caption.rs stands in for echo_screen_contract::caption
+(the same type names and caps, without serde); tests/golden.rs reads its fixture
+by hand and allows unwrap and panic, as this workspace's lints ask of
+integration tests; the code is formatted with this workspace's rustfmt; the size_ja,
+size_zh, size_ko and rss examples are left out. The tables in data/ are
+unchanged.
+
+The tables are derived from mecab-ipadic 2.7.0-20070801, the Unicode Han
+Database 18.0.0 and phrase-pinyin-data 0.20.1; their notices and licence texts
+are in third_party/portos-ruby-data/ at the repository root.

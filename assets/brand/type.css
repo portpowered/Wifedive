@@ -17,10 +17,11 @@
    body     14 / 400 / 22  text, switches, menus and fields
    label    14 / 600 / 20  button text and the label that names a field
    caption  12 / 500 / 18  hints, character counts, badges, errors under a
-                           field, the droid's status pill
+                           field
 
    No level is below 12px. The droid's subtitles fit between the title's
-   size and 1.5 times it (avatar.js). */
+   size and 1.5 times it, or down to the body's in a window too small for
+   the line (avatar.js). */
 :root {
   --type-display-size: 48px;
   --type-display-weight: var(--font-weight-extrabold, 800);

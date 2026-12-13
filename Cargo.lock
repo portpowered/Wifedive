@@ -3132,6 +3132,7 @@ dependencies = [
  "portos-jsonrpc 0.1.0",
  "portos-jsonrpc 0.7.0",
  "portos-plugin-sdk",
+ "portos-ruby",
  "portos-testkit",
  "rustfft",
  "serde",
@@ -3316,6 +3317,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "portos-ruby"
+version = "0.7.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

@@ -59,8 +59,6 @@
   let state = "idle";
   let character; // the character (a pack's or the VRM's) once its first frame is drawn
   let mounting; // the character while it loads
-  let hovered = false; // the pointer is over the character
-  let vrmOutline = null; // the VRM character's outline (outline.js)
 
   // Fallback eyes blink at random intervals (not while asleep: they are
   // half closed).
@@ -251,7 +249,12 @@
       if (!head.ok) return; // no model: the eyes are the droid
       await loadScript(url("/vrm.js"));
       if (!window.echoVrm) return showEyes("no runtime");
-      await loadScript(url("/outline.js")).catch(() => undefined); // without it, the outline always shows
+      // The VRM character has no outline. VRoid's models give each MToon
+      // material a dark outline and a rim, and the runtime draws them; it has
+      // no option to leave them out, so outline.js (shared with the tray's
+      // picker, which shows them on hover) holds them at 0 and the page never
+      // shows them. Should it not load, the character still shows.
+      await loadScript(url("/outline.js")).catch(() => undefined);
       document.getElementById("vrm-stage")?.remove();
       const vrmStage = document.createElement("div");
       vrmStage.id = "vrm-stage";
@@ -280,9 +283,9 @@
       };
       let outline = null;
       if (window.portosOutline) {
+        // Off from the start, and never shown.
         ({ character: pending, outline } = window.portosOutline.mount(() => window.echoVrm.mount(options)));
-        outline.show(hovered);
-        vrmOutline = outline;
+        outline.show(false);
       } else {
         pending = window.echoVrm.mount(options);
       }
@@ -301,15 +304,6 @@
   // A click wakes the droid. One it cannot take says why (409, with the
   // reason); a worker that does not answer says so too.
   stage.addEventListener("click", () => wake());
-
-  // The VRM character's outline shows only while the pointer is over it
-  // (outline.js fades it in and out).
-  const hover = (on) => {
-    hovered = on;
-    vrmOutline?.show(on);
-  };
-  stage.addEventListener("pointerenter", () => hover(true));
-  stage.addEventListener("pointerleave", () => hover(false));
 
   // The call button: Talk wakes the droid, as a click on it does; End call
   // hangs up. A real button outside the window's drag strip: its name says
@@ -377,11 +371,13 @@
 
   // ---- Call status -----------------------------------------------------------
 
-  // The pill under the window strip says where the call is: connecting from
-  // the click until the call is up, then listening, thinking or speaking;
-  // briefly that the call ended. Idle, it is hidden: the droid looks asleep
-  // and the call button says Talk. Why a call failed is the error card's.
-  const status = document.getElementById("status");
+  // Where the call is: connecting from the click until the call is up, then
+  // listening, thinking or speaking; briefly that the call ended. No badge
+  // or dot says it: the call button does, by its look (it pulses while the
+  // call connects; red while the call is on) and its tooltip ("End call:
+  // Listening"), with the status in its `data-status` and `data-kind`
+  // (busy, live, ended). Idle, there is none: the droid looks asleep and the
+  // button says Talk. Why a call failed is the error card's.
   const CONNECT_WAIT_MS = 10000; // a click with no session after this is over
   // Codex answers a call in a second or two; one that has not after this is
   // slow (busy, or being restarted by the worker), and the pill says so.
@@ -392,7 +388,6 @@
   let starting = false; // Codex is starting: a click waits for it
   let connecting = 0; // a click is waiting for its session (a timer)
   let hold = null; // {text, kind, session, timer}: an ended call
-  let statusClear = 0;
 
   function stopConnecting() {
     clearTimeout(connecting);
@@ -443,31 +438,33 @@
     setAsleep(state === "idle" && !current && !connecting);
     const held = hold && (!current || current === hold.session);
     const [text, kind] = held ? [hold.text, hold.kind] : liveStatus() || [null, ""];
-    clearTimeout(statusClear);
-    if (text) {
-      if (status.textContent !== text) status.textContent = text;
-      status.dataset.kind = kind;
-    } else if (status.textContent) {
-      // Emptied once faded out, so nothing stale is left to read.
-      statusClear = setTimeout(() => {
-        status.textContent = "";
-      }, 300);
-    }
-    status.classList.toggle("shown", !!text);
-    renderCallButton();
+    renderCallButton(text, kind);
   }
 
   // Talk while the droid sleeps; End call from the click until the session
   // is over (connecting, in the call, thinking or speaking). Not while
   // signing in or setting up: there is nothing to call yet.
-  function renderCallButton() {
+  const callStatus = document.getElementById("call-status");
+  function renderCallButton(status, kind) {
     const end = !!((current && current !== hungUp) || connecting || call);
     const mode = end ? "end" : "talk";
+    const name = end ? "End call" : "Talk";
     if (callButton.dataset.mode !== mode) {
-      const name = end ? "End call" : "Talk";
       callButton.dataset.mode = mode;
       callButton.setAttribute("aria-label", name);
-      callButton.title = name;
+    }
+    // Screen readers hear each change, as a polite live region; not while
+    // signing in, where the sign-in card says what to do.
+    const heard = document.body.classList.contains("login") ? "" : status || "";
+    if (callStatus.textContent !== heard) callStatus.textContent = heard;
+    const title = status ? `${name}: ${status}` : name;
+    if (callButton.title !== title) callButton.title = title;
+    if (status) {
+      callButton.dataset.status = status;
+      callButton.dataset.kind = kind;
+    } else {
+      delete callButton.dataset.status;
+      delete callButton.dataset.kind;
     }
     // Setting up hides it, but not while Codex starts: a click waits.
     callButton.hidden = state === "setup" && !starting && !connecting;
@@ -590,20 +587,32 @@
   // The strip's type: as large as fits two rows, down to the smallest, past
   // which the strip grows. No word is ever clipped. The smallest is the type
   // scale's title (/type.css), the largest 1.5 times it: 20 and 30 px.
+  // The subtitle's type: 1.5 times the title's size down to the title's,
+  // and down to the body's only while the line would not fit the window
+  // otherwise (beside the call button in a narrow window).
   function subtitleSizes() {
-    const title = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--type-title-size"));
+    const root = getComputedStyle(document.documentElement);
+    const title = parseFloat(root.getPropertyValue("--type-title-size"));
+    const body = parseFloat(root.getPropertyValue("--type-body-size"));
     const min = title > 0 ? title : 20;
-    return [Math.round(min * 1.5), min];
+    return [Math.round(min * 1.5), min, body > 0 ? Math.min(body, min) : 14];
   }
 
   function fitSubtitle() {
-    const [largest, smallest] = subtitleSizes();
+    const [largest, smallest, least] = subtitleSizes();
     let size = largest;
     subtitle.style.fontSize = `${size}px`;
-    // The strip's height less its 8px top and bottom padding, in rows.
-    const rows = () => (subtitle.clientHeight - 16) / (size * 1.3);
+    // The strip's height less its 8px top and bottom padding, in rows (a
+    // row with readings above it is taller: subtitles.css).
+    const lineHeight = subtitle.classList.contains("ruby") ? 1.9 : 1.3;
+    const rows = () => (subtitle.clientHeight - 16) / (size * lineHeight);
     while (rows() > 2.2 && size > smallest) {
       size = Math.max(smallest, size - 2);
+      subtitle.style.fontSize = `${size}px`;
+    }
+    // Still over the window's top edge (8px from it): smaller.
+    while (subtitle.getBoundingClientRect().top < 8 && size > least) {
+      size = Math.max(least, size - 1);
       subtitle.style.fontSize = `${size}px`;
     }
   }
@@ -613,12 +622,25 @@
     if (subtitle.textContent) fitSubtitle();
   });
 
+  // A Chinese, Japanese or Korean line's readings, from the worker; the
+  // line is drawn again when they arrive.
+  const readings = window.DroidCaptions.readings(
+    (text) =>
+      fetch(url("/v1/readings"), { method: "POST", body: text, cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+    () => renderSubtitle(),
+  );
+
   let subtitleTimer = 0;
+  let subtitleText = ""; // the line drawn
+  let subtitleLine = null; // and the readings it was drawn with
   function renderSubtitle() {
     clearTimeout(subtitleTimer);
     const view = captions.view();
-    if (subtitle.textContent !== view.text) {
-      subtitle.textContent = view.text;
+    const line = view.text ? readings.get(view.text) : null;
+    if (subtitleText !== view.text || subtitleLine !== line) {
+      subtitleText = view.text;
+      subtitleLine = line;
+      window.DroidCaptions.renderLine(subtitle, view.text, line);
       if (view.text) fitSubtitle();
     }
     subtitle.classList.toggle("shown", !!view.text);

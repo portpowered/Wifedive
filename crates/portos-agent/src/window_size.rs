@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 /// The window's first size, and what Ctrl+0 goes back to: the droid's
 /// portrait window since it first shipped.
 pub const DEFAULT: Size = Size { width: 360.0, height: 480.0 };
-/// The narrowest window: the call's status pill and the window's buttons
-/// still fit across it, and a character's face is still readable.
+/// The narrowest window: the window's buttons still fit across it, the
+/// subtitles beside the call button, and a character's face is still readable.
 pub const MIN_WIDTH: f64 = 240.0;
 /// The widest: two and a half times the default, so the droid stays a
 /// companion beside your work rather than a window over it.

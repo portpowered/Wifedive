@@ -222,8 +222,14 @@ pub mod long {
 /// a pause after each sentence and clause.
 #[must_use]
 pub fn long_pieces() -> Vec<(u64, String)> {
+    pieces_of(long::WORDS)
+}
+
+/// [`long_pieces`] for any `words`. Text with no spaces (Chinese, Japanese)
+/// is one piece.
+fn pieces_of(words: &str) -> Vec<(u64, String)> {
     let mut at = 0;
-    long::WORDS
+    words
         .split(' ')
         .map(|w| {
             let piece = (at, format!(" {w}"));
@@ -243,9 +249,16 @@ pub fn long_pieces() -> Vec<(u64, String)> {
 /// turn ends. Ends with `session.usage.updated`.
 #[must_use]
 pub fn live_long_script() -> Vec<Step> {
+    live_reply_script(long::WORDS)
+}
+
+/// [`live_long_script`] with `words` as the reply: the subtitles' readings
+/// over Chinese, Japanese and Korean, say.
+#[must_use]
+pub fn live_reply_script(words: &str) -> Vec<Step> {
     use script::STARTED_MS;
     let at = |ms: u64, event: Value| Step { at: Duration::from_millis(ms), event };
-    let pieces = long_pieces();
+    let pieces = pieces_of(words);
     let end = STARTED_MS + pieces.last().map_or(0, |p| p.0) + 1500;
     let mut steps = Vec::new();
     for (i, (ms, text)) in pieces.into_iter().enumerate() {
@@ -263,7 +276,7 @@ pub fn live_long_script() -> Vec<Step> {
     }
     steps.push(at(
         end,
-        json!({"type": "turn.done", "turn": {"id": "turn_a1", "role": "assistant", "start_ms": 0, "end_ms": 0, "transcript": long::WORDS}}),
+        json!({"type": "turn.done", "turn": {"id": "turn_a1", "role": "assistant", "start_ms": 0, "end_ms": 0, "transcript": words}}),
     ));
     steps.push(at(end + 10, json!({"type": "session.usage.updated", "usage": {}})));
     steps

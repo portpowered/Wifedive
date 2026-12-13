@@ -734,3 +734,25 @@ async fn surface_streams_and_its_button_becomes_a_turn() {
     drop(rx);
     assert_eq!(request(&server, "POST", "/v1/surface/action", click).await.status, 503);
 }
+
+/// A subtitle line's readings: JSON segments, the line's text unchanged.
+#[tokio::test]
+async fn readings_are_segments_with_ruby() {
+    let (server, mut rx) = plain_server().await;
+    let reply = request(&server, "POST", "/v1/readings", "我爱Rust！".as_bytes()).await;
+    assert_eq!((reply.status, reply.header("content-type")), (200, Some("application/json")));
+    let line: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({"lang": "zh-Hans", "segments": [
+            {"text": "我", "reading": "wǒ"}, {"text": "爱", "reading": "ài"}, {"text": "Rust！"}
+        ]})
+    );
+    let reply = request(&server, "POST", "/v1/readings", b"Hello.").await;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["segments"], serde_json::json!([{"text": "Hello."}]));
+    assert_eq!(request(&server, "POST", "/v1/readings", b"\xff\xfe").await.status, 400);
+    assert_eq!(request(&server, "POST", "/v1/readings", &vec![b'a'; readings::MAX_TEXT + 1]).await.status, 413);
+    assert_eq!(get(&server, "/v1/readings").await.status, 405);
+    // Nothing reaches the worker.
+    assert!(rx.try_recv().is_err());
+}
