@@ -27,8 +27,8 @@ body {
   --droid-muted: #a1a1aa;
   --droid-accent: var(--portos-brand-gold, #ffda36);
   --droid-hairline: #2e2e33;
-  /* The call button at the bottom, and the room the bubble and the
-     subtitles leave for it. */
+  /* The call button at the bottom right, and the room the bubble leaves
+     above it (the subtitles sit beside it: subtitles.css). */
   --droid-call-size: 48px;
   --droid-call-space: calc(var(--droid-call-size) + var(--space-2, 8px));
 }
@@ -336,63 +336,6 @@ body[data-gesture="thinking"] .eyes {
   transform: none;
 }
 
-/* ---- Call status ---------------------------------------------------------- */
-
-/* A small pill under the window strip: connecting, listening, thinking,
-   speaking, a call that ended. Hidden while idle, and while the error card
-   shows. */
-#status {
-  position: fixed;
-  top: calc(22px + var(--space-2, 8px));
-  left: 50%;
-  max-width: calc(100vw - 2 * var(--space-4, 16px));
-  box-sizing: border-box;
-  padding: var(--space-1, 4px) var(--space-3, 12px);
-  border-radius: 999px;
-  background: var(--droid-surface);
-  color: var(--droid-text);
-  font: var(--type-caption);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 0;
-  transform: translate(-50%, -4px);
-  transition: opacity 200ms ease, transform 200ms ease;
-  pointer-events: none;
-}
-
-#status.shown {
-  opacity: 0.92;
-  transform: translate(-50%, 0);
-}
-
-#status::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  vertical-align: 1px;
-  background: currentColor;
-  opacity: 0.6;
-}
-
-#status[data-kind="busy"]::before {
-  animation: droid-status-pulse 1s ease-in-out infinite alternate;
-}
-
-#status[data-kind="live"]::before {
-  background: #4ade80;
-  opacity: 1;
-}
-
-/* Signing in: the sign-in card says what to do; a failure: the error card. */
-body.login #status,
-body.problem #status {
-  display: none;
-}
-
 /* ---- Error card ------------------------------------------------------------ */
 
 /* Why a call or the droid failed and what to do (the compact error card of
@@ -496,6 +439,25 @@ body.problem #status {
   background: var(--color-destructive-emphasis, #b91c1c);
 }
 
+/* Read by screen readers, not shown (`#call-status`, avatar.js). */
+.droid-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The call connecting (avatar.js, `data-kind="busy"`): the button itself
+   pulses, rather than a badge or a dot saying so. */
+#call[data-kind="busy"] {
+  animation: droid-call-pulse 1s ease-in-out infinite alternate;
+}
+
 #call[data-mode="end"] svg {
   transform: rotate(135deg);
 }
@@ -505,13 +467,13 @@ body.login #call {
   display: none;
 }
 
-@keyframes droid-status-pulse {
-  from { opacity: 0.25; }
-  to { opacity: 0.9; }
+@keyframes droid-call-pulse {
+  from { opacity: 0.6; }
+  to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #status, #status[data-kind="busy"]::before, body.asleep .eye, #call, #call svg {
+  body.asleep .eye, #call, #call[data-kind="busy"], #call svg {
     transition: none;
     animation: none;
   }

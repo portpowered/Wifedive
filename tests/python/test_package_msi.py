@@ -234,7 +234,9 @@ class StagerTests(unittest.TestCase):
         self.assertEqual((staged / "portos-tray.exe").read_bytes(), b"MZ portos-tray.exe")
         # The agent's avatar window is installed beside its worker.
         agent = sorted(p.relative_to(staged).as_posix() for p in (staged / "plugins" / "agent").rglob("*") if p.is_file())
-        expected = ["bin/portos-agent-worker.exe", "bin/portos-avatar.exe", "config.schema.json", "plugin.toml"]
+        expected = ["bin/portos-agent-worker.exe", "bin/portos-avatar.exe", "config.schema.json"]
+        expected += [f"licenses/{name}" for name in ("IPADIC-COPYING", "NOTICE.md", "PHRASE-PINYIN-DATA-LICENSE", "SOURCES", "UNICODE-LICENSE")]
+        expected.append("plugin.toml")
         self.assertEqual(agent, ["plugins/agent/" + p for p in expected])
         cmd = package_msi.wix_command(staged, "1.2.3-rc.1", "Example Inc.", Path("o.msi"))
         self.assertEqual(cmd[:4], ["wix", "build", "-arch", "x64"])

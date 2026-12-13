@@ -1,0 +1,7825 @@
+#echo-ruby zh-phrases 1 7824 10
+一不小心	yí bù xiǎo xīn
+一丘之貉	yī qiū zhī hé
+一丝不差	yì sī bù chā
+一个	yí gè
+一之为甚	yī zhī wéi shèn
+一乱涂地	yī luàn tú dì
+一了	yī liǎo
+一了百了	yī liǎo bǎi liǎo
+一了百当	yī liǎo bǎi dàng
+一事无成	yí shì wú chéng
+一五一十	yì wǔ yì shí
+一人做事一人当	yì rén zuò shì yì rén dāng
+一仆二主	yī pú èr zhǔ
+一代	yí dài
+一令纸	yī lǐng zhǐ
+一伙儿	yī huǒ er
+一体两面	yì tǐ liǎng miàn
+一佛出世	yī fó chū shì
+一倍	yí bèi
+一倡百和	yī chàng bǎi hè
+一出戏	yì chū xì
+一刀两断	yì dāo liǎng duàn
+一刀切	yī dāo qiē
+一分钟	yì fēn zhōng
+一切万物	yī qiē wàn wù
+一劳永逸	yì láo yǒng yì
+一匹	yì pǐ
+一半	yí bàn
+一卷	yī juàn
+一厢情愿	yì xiāng qíng yuàn
+一发千钧	yī fà qiān jūn
+一口吸尽西江水	yī kǒu xī jìn xī jiāng shuǐ
+一口咬定	yì kǒu yǎo dìng
+一口气	yì kǒu qì
+一只	yī zhī
+一叶扁舟	yí yè piān zhōu
+一吐为快	yī tǔ wéi kuài
+一向	yí xiàng
+一呼百应	yī hū bǎi yìng
+一命呜呼	yí mìng wū hū
+一哄而上	yì hōng ér shàng
+一哄而散	yī hòng ér sàn
+一哭二闹	yì kū èr nào
+一唱一和	yī chàng yī hè
+一回儿	yì huí er
+一场	yī cháng
+一场梦	yì cháng mèng
+一坐尽倾	yī zuò jìn qīng
+一坐尽惊	yī zuò jìn jīng
+一块石头落了地	yī kuài shí tou luò le dì
+一块石头落地	yī kuài shí tóu luò dì
+一声不响	yì shēng bù xiǎng
+一夕之间	yì xī zhī jiān
+一夜情	yí yè qíng
+一夜走红	yí yè zǒu hóng
+一天一地	yī tiān yī dì
+一如既往	yì rú jì wǎng
+一定	yí dìng
+一宿	yī xiǔ
+一射之地	yī shè zhī dì
+一席之地	yī xí zhī dì
+一幕	yí mù
+一干	yī gān
+一年到头	yì nián dào tóu
+一年级	yì nián jí
+一度	yí dù
+一弹指顷	yī tán zhǐ qǐng
+一得	yī de
+一心一意	yì xīn yí yì
+一心向往	yì xīn xiàng wǎng
+一念之差	yī niàn zhī chā
+一念之间	yí niàn zhī jiān
+一怒之下	yí nù zhī xià
+一怔	yí zhèng
+一成	yì chéng
+一扎	yī zā
+一技之长	yī jì zhī cháng
+一把子	yī bà zi
+一抔黄沙	yì póu huáng shā
+一报还一报	yī bào huán yī bào
+一撮	yī zuǒ
+一方面	yì fāng miàn
+一无所长	yī wú suǒ cháng
+一日三省	yī rì sān xǐng
+一日三秋	yí rì sān qiū
+一日之长	yī rì zhī cháng
+一旦	yí dàn
+一时千载	yī shí qiān zǎi
+一时得逞	yì shí dé chěng
+一时疏忽	yì shí shū hū
+一星儿	yī xīng er
+一暴十寒	yī pù shí hán
+一曲阳关	yī qǔ yáng guān
+一月	yí yuè
+一服	yī fù
+一望无垠	yí wàng wú yín
+一望无涯	yí wàng wú yá
+一望无际	yí wàng wú jì
+一朝	yī zhāo
+一模一样	yī mú yī yàng
+一次性	yí cì xìng
+一步一步	yí bù yí bù
+一步步	yí bù bù
+一死了之	yī sǐ liǎo zhī
+一毫不差	yī háo bù chā
+一气之下	yí qì zhī xià
+一沓纸	yì dá zhǐ
+一沓钞票	yì dá chāo piào
+一泻千里	yí xiè qiān lǐ
+一派胡言	yí pài hú yán
+一流	yì liú
+一清二楚	yì qīng èr chǔ
+一清宿弊	yì qīng sù bì
+一溜儿	yī liù ér
+一溜歪斜	yī liù wāi xié
+一溜烟	yī liù yān
+一溜烟跑掉	yí liù yān pǎo diào
+一溜风	yī liù fēng
+一点	yì diǎn
+一片昏黑	yí piàn hūn hēi
+一片混乱	yí piàn hùn luàn
+一片空白	yí piàn kòng bái
+一牛吼地	yī niú hǒu dì
+一牛鸣地	yī niú míng dì
+一物降一物	yī wù xiáng yī wù
+一狐之掖	yī hú zhī yè
+一现昙华	yī xiàn tán huā
+一生一世	yì shēng yí shì
+一百	yì bǎi
+一百二十行	yī bǎi èr shí háng
+一目五行	yī mù wǔ háng
+一目十行	yī mù shí háng
+一目数行	yī mù shù háng
+一直	yì zhí
+一竿子插到底	yī gān zi chā dào dǐ
+一笑了之	yī xiào liǎo zhī
+一笔抹摋	yī bǐ mò sà
+一等奖	yì děng jiǎng
+一箭上垛	yī jiàn shàng duò
+一箭之地	yī jiàn zhī dì
+一篇文章	yì piān wén zhāng
+一线之隔	yí xiàn zhī gé
+一网尽扫	yī wǎng jìn sǎo
+一网打尽	yī wǎng dǎ jìn
+一而再	yì ér zài
+一股劲	yì gǔ jìn
+一股劲儿	yī gǔ jìn er
+一致	yí zhì
+一般	yì bān
+一艘船	yì sōu chuán
+一览无遗	yì lǎn wú yí
+一觉	yī jiào
+一言中的	yì yán zhòng dì
+一言为定	yī yán wéi dìng
+一言九鼎	yì yán jiǔ dǐng
+一言难尽	yī yán nán jìn
+一语中人	yī yǔ zhòng rén
+一语中的	yī yǔ zhòng dì
+一语破的	yī yǔ pò dì
+一诺千金	yí nuò qiān jīn
+一败涂地	yī bài tú dì
+一贯	yí guàn
+一走了之	yī zǒu liǎo zhī
+一起	yì qǐ
+一路平安	yí lù píng ān
+一蹴而就	yí cù ér jiù
+一蹶不兴	yī juě bù xīng
+一边倒	yī biān dǎo
+一还一报	yī huán yī bào
+一连气儿	yī lián qì er
+一通	yí tòng
+一邱之貉	yī qiū zhī hé
+一重一掩	yī chóng yī yǎn
+一针见血	yī zhēn jiàn xiě
+一钱不落虚空地	yī qián bù luò xū kōng dì
+一长一短	yī cháng yī duǎn
+一长两短	yī cháng liǎng duǎn
+一长串	yī cháng chuàn
+一长二短	yī cháng èr duǎn
+一长半短	yī cháng bàn duǎn
+一隅	yì yú
+一隅之地	yī yú zhī dì
+一面	yí miàn
+一面倒	yí miàn dǎo
+一鞭先著	yī biān xiān zhuó
+一驮粮	yí duò liáng
+一鸣惊人	yì míng jīng rén
+丁点儿	dīng diǎn er
+七十二行	qī shí èr háng
+七次量衣一次裁	qī cì liáng yī yī cì cái
+七病八倒	qī bìng bā dǎo
+七老八倒	qī lǎo bā dǎo
+七行俱下	qī háng jù xià
+七长八短	qī cháng bā duǎn
+七颠八倒	qī diān bā dǎo
+万俟	mò qí
+万别千差	wàn bié qiān chā
+万卷	wàn juàn
+万家生佛	wàn jiā shēng fó
+万应灵丹	wàn yìng líng dān
+万应锭	wàn yìng dìng
+万箭攒心	wàn jiàn cuán xīn
+丈量	zhàng liáng
+三不拗六	sān bù niù liù
+三十儿	sān shí er
+三十六行	sān shí liù háng
+三占从二	sān zhān cóng èr
+三只手	sān zhī shǒu
+三天两宿	sān tiān liǎng xiǔ
+三差两错	sān chā liǎng cuò
+三差五错	sān chā wǔ cuò
+三年五载	sān nián wǔ zǎi
+三折肱为良医	sān zhé gōng wéi liáng yī
+三更	sān gēng
+三灾八难	sān zāi bā nàn
+三班倒	sān bān dǎo
+三百六十行	sān bǎi liù shí háng
+三省吾身	sān xǐng wú shēn
+三老四少	sān lǎo sì shào
+三藏	sān zàng
+三轮儿	sān lún er
+三连冠	sān lián guàn
+三部曲	sān bù qǔ
+三重	sān chóng
+三长两短	sān cháng liǎng duǎn
+三长四短	sān cháng sì duǎn
+上供	shàng gòng
+上卷	shàng juàn
+上吐下泻	shàng tù xià xiè
+上声	shǎng shēng
+上天入地	shàng tiān rù dì
+上头	shàng tou
+上嫚下暴	shàng màn xià bào
+上将	shàng jiàng
+上座儿	shàng zuò er
+上当	shàng dàng
+上相	shàng xiàng
+上行	shàng háng
+下不为例	xià bù wéi lì
+下乘	xià shèng
+下卷	xià juàn
+下地	xià dì
+下处	xià chǔ
+下头	xià tou
+下帖	xià tiě
+下调	xià tiáo
+不一样	bù yí yàng
+不为名不为利	bù wéi míng bù wéi lì
+不为已甚	bù wéi yǐ shèn
+不为瓦全	bù wéi wǎ quán
+不义	bú yì
+不习地土	bù xí dì tǔ
+不了	bù liǎo
+不了了之	bù liǎo liǎo zhī
+不了而了	bù liǎo ér liǎo
+不亦说乎	bù yì yuè hū
+不以语人	bù yǐ yù rén
+不会	bú huì
+不住	bú zhù
+不倒翁	bù dǎo wēng
+不值识者一笑	bù zhí shí zhě yí xiào
+不兴	bù xīng
+不切实际	bù qiē shí jì
+不切题	bú qiè tí
+不到	bú dào
+不动如山	bú dòng rú shān
+不可揆度	bù kě kuí duó
+不可胜数	bù kě shèng shǔ
+不含糊	bù hán hù
+不大方便	bú dà fāng biàn
+不客气	bú kè qì
+不寐	bú mèi
+不对	bú duì
+不对味儿	bú duì wèi er
+不尽	bù jìn
+不屑一读	bú xiè yì dú
+不屑于	bú xiè yú
+不屑意	bú xiè yì
+不差上下	bù chā shàng xià
+不差毫厘	bù chā háo lí
+不差毫发	bù chā háo fà
+不差累黍	bù chā lěi shǔ
+不干不净	bù gān bù jìng
+不干胶	bù gān jiāo
+不幸而言中	bù xìng ér yán zhòng
+不当	bù dàng
+不得已而为之	bù dé yǐ ér wéi zhī
+不忘宿志	bú wàng sù zhì
+不怀好意	bù huái hào yì
+不悦	bú yuè
+不惜一切代价	bù xī yí qiè dài jià
+不战而胜	bú zhàn ér shèng
+不战而降	bú zhàn ér xiáng
+不拔一毛	bù bá yì máo
+不拘形迹	bù jū xíng jī
+不揣冒昧	bù chuǎi mào mèi
+不敢为天下先	bù gǎn wéi tiān xià xiān
+不是	bú shì
+不正常	bú zhèng cháng
+不毛之地	bù máo zhī dì
+不点儿	bù diǎn er
+不牧之地	bù mù zhī dì
+不犯着	bù fàn zháo
+不用说	bú yòng shuō
+不相为谋	bù xiāng wéi móu
+不省人事	bù xǐng rén shì
+不看僧面看佛面	bù kàn sēng miàn kàn fó miàn
+不着疼热	bù zhuó téng rè
+不知起倒	bù zhī qǐ dǎo
+不破不立	bú pò bú lì
+不禁	bù jīn
+不粘锅	bù nián guō
+不绝如发	bù jué rú fà
+不肖子	bú xiào zǐ
+不胜杯杓	bù shèng bēi sháo
+不胜桮杓	bù shèng bēi sháo
+不要	bú yào
+不见	bú jiàn
+不见不散	bú jiàn bú sàn
+不见得	bú jiàn de
+不见经传	bù jiàn jīng zhuàn
+不计得失	bú jì dé shī
+不记得	bú jì dé
+不论如何	bú lùn rú hé
+不识起倒	bù shí qǐ dǎo
+不败之地	bù bài zhī dì
+不贪为宝	bù tān wéi bǎo
+不足为凭	bù zú wéi píng
+不足为外人道	bù zú wéi wài rén dào
+不足为奇	bù zú wéi qí
+不足为意	bù zú wéi yì
+不足为据	bù zú wéi jù
+不足为法	bù zú wéi fǎ
+不足为训	bù zú wéi xùn
+不足齿数	bù zú chǐ shǔ
+不辟斧钺	bù bì fǔ yuè
+不适合	bú shì hé
+不透明	bú tòu míng
+不遂	bù suí
+不遑启处	bù huáng qǐ chǔ
+不遑宁处	bù huáng níng chǔ
+不遗寸长	bù yí cùn cháng
+不重要	bú zhòng yào
+不问事实真相	bú wèn shì shí zhēn xiàng
+不问年龄大小	bú wèn nián líng dà xiǎo
+不问是非曲直	bú wèn shì fēi qū zhí
+不食之地	bù shí zhī dì
+与会	yù huì
+与赛	yù sài
+与闻	yù wén
+丑媳妇总得见公婆	chǒu xí fù zǒng de jiàn gōng pó
+丑相	chǒu xiàng
+丑角	chǒu jué
+专差	zhuān chāi
+专横	zhuān hèng
+专长	zhuān cháng
+且住为佳	qiě zhù wéi jiā
+东倒西歪	dōng dǎo xī wāi
+东家西舍	dōng jiā xī shè
+东扯西拽	dōng chě xī zhuāi
+东扶西倒	dōng fú xī dǎo
+东抹西涂	dōng mò xī tú
+东横西倒	dōng héng xī dǎo
+东歪西倒	dōng wāi xī dǎo
+东渐于海	dōng jiān yú hǎi
+东踅西倒	dōng xué xī dǎo
+东量西折	dōng liàng xī shé
+东阿	dōng ē
+东飘西泊	dōng piāo xī bó
+丝恩发怨	sī ēn fà yuàn
+丞相	chéng xiàng
+丢三落四	diū sān là sì
+丢下耙儿弄扫帚	diū xià pá er nòng sào zhǒu
+丢卒保车	diū zú bǎo jū
+两地	liǎng dì
+两边倒	liǎng biān dǎo
+两重天	liǎng chóng tiān
+严处	yán chǔ
+丧乱	sāng luàn
+丧事	sāng shì
+丧假	sāng jià
+丧家	sāng jiā
+丧尽天良	sàng jìn tiān liáng
+丧服	sāng fú
+丧礼	sāng lǐ
+丧葬	sāng zàng
+丧钟	sāng zhōng
+丧门星	sāng mén xīng
+个头儿	gè tou er
+个子	gè zi
+丫头	yā tou
+丫杈	yā chà
+中伤	zhòng shāng
+中卷	zhōng juàn
+中奖	zhòng jiǎng
+中将	zhōng jiàng
+中弹	zhòng dàn
+中彩	zhòng cǎi
+中招	zhòng zhāo
+中暑	zhòng shǔ
+中标	zhòng biāo
+中毒	zhòng dú
+中牟	zhōng mù
+中行	zhōng háng
+中计	zhòng jì
+中都	zhōng dū
+中长	zhōng cháng
+中靶	zhòng bǎ
+中风	zhòng fēng
+丰草长林	fēng cǎo cháng lín
+串供	chuàn gòng
+串味儿	chuàn wèi er
+临了	lín liǎo
+临崖勒马	lín yá lè mǎ
+临帖	lín tiè
+临敌易将	lín dí yì jiàng
+临深履薄	lín shēn lǚ bó
+临难	lín nàn
+丸子	wán zi
+丹参	dān shēn
+为主	wéi zhǔ
+为之语塞	wéi zhī yǔ sè
+为五斗米折腰	wèi wǔ dǒu mǐ zhé yāo
+为人	wéi rén
+为仁不富	wéi rén bù fù
+为伍	wéi wǔ
+为善最乐	wéi shàn zuì lè
+为好成歉	wéi hǎo chéng qiàn
+为害	wéi hài
+为富不仁	wéi fù bù rén
+为山止篑	wéi shān zhǐ kuì
+为德不卒	wéi dé bù zú
+为德不终	wéi dé bù zhōng
+为恶不悛	wéi è bù quān
+为患	wéi huàn
+为所欲为	wéi suǒ yù wéi
+为政	wéi zhèng
+为数	wéi shù
+为时	wéi shí
+为期	wéi qī
+为止	wéi zhǐ
+为民父母	wéi mín fù mǔ
+为法自弊	wéi fǎ zì bì
+为生	wéi shēng
+为虺弗摧	wéi huǐ fú cuī
+为蛇添足	wéi shé tiān zú
+为蛇画足	wéi shé huà zú
+为裘为箕	wéi qiú wéi jī
+为限	wéi xiàn
+为难	wéi nán
+为非作恶	wéi fēi zuò è
+为非作歹	wéi fēi zuò dǎi
+为饥寒所迫	wéi jī hán suǒ pò
+为首	wéi shǒu
+为鬼为蜮	wéi guǐ wéi yù
+主仆	zhǔ pú
+主将	zhǔ jiàng
+主少国疑	zhǔ shào guó yí
+主角	zhǔ jué
+丽水	lí shuǐ
+丽都	lì dū
+举世混浊	jǔ shì hún zhuó
+久安长治	jiǔ ān cháng zhì
+久要不忘	jiǔ yāo bù wàng
+久长	jiǔ cháng
+义薄云天	yì bó yún tiān
+乌拉圭	wū la guī
+乌拉尔山脉	wū la ěr shān mài
+乌拉草	wū la cǎo
+乍暖还寒	zhà nuǎn huán hán
+乐亭	lào tíng
+乐善好义	lè shàn hào yì
+乐善好施	lè shàn hào shī
+乐器	yuè qì
+乐团	yuè tuán
+乐坛	yuè tán
+乐子	lè zi
+乐官	yuè guān
+乐尽哀生	lè jìn āi shēng
+乐尽悲来	lè jìn bēi lái
+乐工	yuè gōng
+乐师	yuè shī
+乐府	yuè fǔ
+乐律	yuè lǜ
+乐感	yuè gǎn
+乐户	yuè hù
+乐手	yuè shǒu
+乐曲	yuè qǔ
+乐歌	yuè gē
+乐毅	yuè yì
+乐池	yuè chí
+乐清	yuè qīng
+乐理	yuè lǐ
+乐章	yuè zhāng
+乐舞	yuè wǔ
+乐谱	yuè pǔ
+乐迷	yuè mí
+乐都	lè dū
+乐队	yuè duì
+乐音	yuè yīn
+乘肥衣轻	chéng féi yì qīng
+乘舆	shèng yú
+乘风兴浪	chéng fēng xīng làng
+乜斜缠帐	niè xié chán zhàng
+九垓八埏	jiǔ gāi bā yán
+九天九地	jiǔ tiān jiǔ dì
+九死一生	jiǔ sǐ yì shēng
+九牛一毛	jiǔ niú yì máo
+九牛拉不转	jiǔ niú lā bù zhuàn
+九行八业	jiǔ háng bā yè
+九重	jiǔ chóng
+九鼎不足为重	jiǔ dǐng bù zú wéi zhòng
+乞降	qǐ xiáng
+乡巴佬儿	xiāng bā lǎo er
+书卷	shū juàn
+书摊儿	shū tān er
+书缺有间	shū quē yǒu jiàn
+买得起	mǎi de qǐ
+乱作胡为	luàn zuò hú wéi
+乱发	luàn fà
+乱弹	luàn tán
+乱成一团	luàn chéng yì tuán
+乱箭攒心	luàn jiàn cuán xīn
+乳晕	rǔ yùn
+乳臭	rǔ xiù
+乳臭未干	rǔ xiù wèi gān
+了不可见	liǎo bù kě jiàn
+了不得	liǎo bù dé
+了不起	liǎo bù qǐ
+了不长进	liǎo bù zhǎng jìn
+了了	liǎo liǎo
+了事	liǎo shì
+了却	liǎo què
+了如指掌	liǎo rú zhǐ zhǎng
+了局	liǎo jú
+了当	liǎo dàng
+了得	liǎo de
+了悟	liǎo wù
+了断	liǎo duàn
+了无	liǎo wú
+了望台	liào wàng tái
+了然	liǎo rán
+了结	liǎo jié
+了若指掌	liǎo ruò zhǐ zhǎng
+了解	liǎo jiě
+了账	liǎo zhàng
+了身脱命	liǎo shēn tuō mìng
+了身达命	liǎo shēn dá mìng
+予取予夺	yú qǔ yú duó
+予取予携	yú qǔ yú xié
+予取予求	yú qǔ yú qiú
+予智予雄	yú zhì yú xióng
+争得	zhēng de
+争短论长	zhēng duǎn lùn cháng
+争长竞短	zhēng cháng jìng duǎn
+争长论短	zhēng cháng lùn duǎn
+事与心违	shì yù xīn wéi
+事假	shì jià
+二人转	èr rén zhuàn
+二十八宿	èr shí bā xiù
+二竖为虐	èr shù wéi nüè
+二重	èr chóng
+二长岩	èr cháng yán
+二长花岗岩	èr cháng huā gǎng yán
+二长闪长岩	èr cháng shǎn cháng yán
+于今为烈	yú jīn wéi liè
+于家为国	yú jiā wéi guó
+于思	yú sāi
+亏得	kuī de
+亏累	kuī lěi
+云兴霞蔚	yún xīng xiá wèi
+云堦月地	yún jiē yuè dì
+云天雾地	yún tiān wù dì
+云朝雨暮	yún zhāo yǔ mù
+云泥之差	yún ní zhī chā
+云窗雾槛	yún chuāng wù jiàn
+云阶月地	yún jiē yuè dì
+互为	hù wéi
+五体投地	wǔ tǐ tóu dì
+五侯蜡烛	wǔ hòu là zhú
+五斗折腰	wǔ dǒu zhé yāo
+五斗柜	wǔ dǒu guì
+五斗橱	wǔ dǒu chú
+五更	wǔ gēng
+五藏六府	wǔ zàng liù fǔ
+五行八作	wǔ háng bā zuō
+五行并下	wǔ háng bìng xià
+五金行	wǔ jīn háng
+亚得里亚海	yà de lǐ yà hǎi
+交卷	jiāo juàn
+交响乐	jiāo xiǎng yuè
+交响曲	jiāo xiǎng qǔ
+交差	jiāo chāi
+交恶	jiāo wù
+交行	jiāo háng
+交还	jiāo huán
+产假	chǎn jià
+产地	chǎn dì
+京味儿	jīng wèi er
+京片子	jīng piàn zi
+京都	jīng dū
+亭子	tíng zi
+亮相	liàng xiàng
+亲为	qīn wéi
+亲家	qìng jia
+人为	rén wéi
+人事不省	rén shì bù xǐng
+人参	rén shēn
+人味儿	rén wèi er
+人地生疏	rén dì shēng shū
+人多阙少	rén duō què shǎo
+人尽其才	rén jìn qí cái
+人心丧尽	rén xīn sàng jìn
+人才济济	rén cái jǐ jǐ
+人杰地灵	rén jié dì líng
+人样儿	rén yàng er
+人模狗样	rén mú gǒu yàng
+人给家足	rén jǐ jiā zú
+人自为战	rén zì wéi zhàn
+人莫予毒	rén mò yú dú
+人足家给	rén zú jiā jǐ
+人轧人	rén gá rén
+什件儿	shí jiàn ér
+什伍东西	shí wǔ dōng xī
+什围伍攻	shí wéi wǔ gōng
+什物	shí wù
+什袭以藏	shí xí yǐ cáng
+什袭珍藏	shí xí zhēn cáng
+什袭而藏	shí xí ér cáng
+什锦	shí jǐn
+仁儿	rén er
+仁至义尽	rén zhì yì jìn
+仆人	pú rén
+仆仆亟拜	pú pú jí bài
+仆仆道途	pú pú dào tú
+仆仆风尘	pú pú fēng chén
+仆从	pú cóng
+仆妇	pú fù
+仆役	pú yì
+仇姓	qiú xìng
+今朝	jīn zhāo
+从长商议	cóng cháng shāng yì
+从长计议	cóng cháng jì yì
+从长计较	cóng cháng jì jiào
+仓卒	cāng cù
+仔肩	zī jiān
+他处	tā chǔ
+付之一炬	fù zhī yí jù
+代为	dài wéi
+令原之戚	líng yuán zhī qī
+令狐	líng hú
+以不济可	yǐ fǒu jì kě
+以为	yǐ wéi
+以书为御	yǐ shū wéi yù
+以利累形	yǐ lì lěi xíng
+以升量石	yǐ shēng liáng dàn
+以古为鉴	yǐ gǔ wéi jiàn
+以古为镜	yǐ gǔ wéi jìng
+以夜继朝	yǐ yè jì zhāo
+以大恶细	yǐ dà wù xì
+以天下为己任	yǐ tiān xià wéi jǐ rèn
+以守为攻	yǐ shǒu wéi gōng
+以宫笑角	yǐ gōng xiào jué
+以己度人	yǐ jǐ duó rén
+以微知着	yǐ wēi zhī zhuó
+以忍为阍	yǐ rěn wéi hūn
+以意为之	yǐ yì wéi zhī
+以慎为键	yǐ shèn wéi jiàn
+以攻为守	yǐ gōng wéi shǒu
+以日为年	yǐ rì wéi nián
+以毁为罚	yǐ huǐ wéi fá
+以水济水	yǐ shuǐ jǐ shuǐ
+以法为教	yǐ fǎ wéi jiào
+以泽量尸	yǐ zé liáng shī
+以牙还牙	yǐ yá huán yá
+以珠弹雀	yǐ zhū tán què
+以疏间亲	yǐ shū jiàn qīn
+以白为黑	yǐ bái wéi hēi
+以眼还眼	yǐ yǎn huán yǎn
+以筌为鱼	yǐ quán wéi yú
+以紫为朱	yǐ zǐ wéi zhū
+以耳为目	yǐ ěr wéi mù
+以茶当酒	yǐ chá dàng jiǔ
+以规为瑱	yǐ guī wéi tiàn
+以言为讳	yǐ yán wéi huì
+以还	yǐ huán
+以退为进	yǐ tuì wéi jìn
+以邻为壑	yǐ lín wéi hè
+以郄视文	yǐ xì shì wén
+以锥刺地	yǐ zhuī cì dì
+以鹿为马	yǐ lù wéi mǎ
+以黑为白	yǐ hēi wéi bái
+仰事俯畜	yǎng shì fǔ xù
+仰屋着书	yǎng wū zhuó shū
+仰给	yǎng jǐ
+任丘	rén qiū
+任姓	rén xìng
+份儿菜	fèn er cài
+份地	fèn dì
+份子	fèn zi
+仿徨失措	páng huáng shī cuò
+伎俩	jì liǎng
+伏地	fú dì
+伏而咶天	fú ér shì tiān
+休假	xiū jià
+众口难调	zhòng kǒu nán tiáo
+众喣漂山	zhòng xǔ piāo shān
+众好众恶	zhòng hào zhòng wù
+众星攒月	zhòng xīng cuán yuè
+众毛攒裘	zhòng máo cuán qiú
+众生相	zhòng shēng xiàng
+众矢之的	zhòng shǐ zhī dì
+会儿	huì er
+会计	kuài jì
+伛偻	yǔ lǚ
+传为佳话	chuán wéi jiā huà
+传为笑柄	chuán wéi xiào bǐng
+传为笑谈	chuán wéi xiào tán
+传为美谈	chuán wéi měi tán
+传柄移藉	chuán bǐng yí jiè
+传略	zhuàn lüè
+传神阿堵	chuán shén ē dǔ
+传记	zhuàn jì
+传风扇火	chuán fēng shān huǒ
+伯伯	bó bo
+估衣	gù yī
+估量	gū liáng
+伸长	shēn cháng
+伺侯	cì hòu
+伺弄	sì nòng
+伺机	sì jī
+伺瑕导蠙	sì xiá dǎo pín
+伺瑕导隙	sì xiá dǎo xì
+伺瑕抵蠙	sì xiá dǐ pín
+伺瑕抵隙	sì xiá dǐ xì
+伺隙	sì xì
+似的	shì de
+伽蓝	qié lán
+伽马	gā mǎ
+低地	dī dì
+住一宿	zhù yì xiǔ
+住地	zhù dì
+体己	tī jǐ
+何乐不为	hé lè bù wéi
+何乐而不为	hé lè ér bù wéi
+何干	hé gān
+何所不为	hé suǒ bù wéi
+何曾	hé zēng
+何足为奇	hé zú wéi qí
+余切	yú qiē
+余勇可贾	yú yǒng kě gǔ
+余地	yú dì
+佛事	fó shì
+佛会	fó huì
+佛像	fó xiàng
+佛光	fó guāng
+佛兰德	fó lán dé
+佛典	fó diǎn
+佛口蛇心	fó kǒu shé xīn
+佛号	fó hào
+佛堂	fó táng
+佛塔	fó tǎ
+佛头加秽	fó tóu jiā huì
+佛头着粪	fó tóu zhuó fèn
+佛头著粪	fó tóu zhuó fèn
+佛学	fó xué
+佛家	fó jiā
+佛寺	fó sì
+佛山	fó shān
+佛徒	fó tú
+佛得角	fó dé jiǎo
+佛心蛇口	fó xīn shé kǒu
+佛性	fó xìng
+佛手	fó shǒu
+佛教	fó jiào
+佛朗哥	fó lǎng gē
+佛殿	fó diàn
+佛法	fó fǎ
+佛爷	fó yé
+佛牙	fó yá
+佛珠	fó zhū
+佛甲草	fó jiǎ cǎo
+佛眼佛心	fó yǎn fó xīn
+佛眼相看	fó yǎn xiāng kàn
+佛祖	fó zǔ
+佛系	fó xì
+佛经	fó jīng
+佛罗伦萨	fó luó lún sà
+佛罗里达	fó luó lǐ dá
+佛蒙特	fó méng tè
+佛门	fó mén
+佛陀	fó tuó
+佛龛	fó kān
+作为	zuò wéi
+作兴	zuò xīng
+作坊	zuō fang
+作曲	zuò qǔ
+作歹为非	zuò dǎi wéi fēi
+作浪兴风	zuò làng xīng fēng
+佣中佼佼	yòng zhōng jiǎo jiǎo
+佣金	yòng jīn
+佣钱	yòng qián
+佹形僪状	guǐ xíng yù zhuàng
+佻薄	tiāo bó
+使得	shǐ de
+使性子	shǐ xìng zi
+使羊将狼	shǐ yáng jiàng láng
+侄子	zhí zi
+侉子	kuǎ zi
+例假	lì jià
+例子	lì zi
+侍应生	shì yìng shēng
+侔色揣称	móu sè chuǎi chèn
+供不应求	gōng bù yìng qiú
+供事	gòng shì
+供佛	gòng fó
+供养	gòng yǎng
+供品	gòng pǐn
+供奉	gòng fèng
+供应	gōng yìng
+供果	gòng guǒ
+供案	gòng àn
+供桌	gòng zhuō
+供状	gòng zhuàng
+供献	gòng xiàn
+供称	gòng chēng
+供给	gōng jǐ
+供职	gòng zhí
+供认	gòng rèn
+供认不讳	gòng rèn bú huì
+供词	gòng cí
+侜张为幻	zhōu zhāng wéi huàn
+依丱附木	yī kuàng fù mù
+依头缕当	yī tóu lǚ dàng
+依阿取容	yī ē qǔ róng
+侧歪	zhāi wāi
+便了	biàn liǎo
+便佞	pián nìng
+便嬖	pián bì
+便宜	pián yi
+便宜货	pián yí huò
+便溺	biàn niào
+便血	biàn xiě
+俏头	qiào tou
+俗曲	sú qǔ
+俚曲	lǐ qǔ
+俛拾地芥	fǔ shí dì jiè
+保得住	bǎo de zhù
+俟河之清	sì hé zhī qīng
+信差	xìn chāi
+信皮儿	xìn pí er
+俭不中礼	jiǎn bù zhòng lǐ
+修长	xiū cháng
+俯拾地芥	fǔ shí dì jiè
+倏地	shū dì
+倒三颠四	dǎo sān diān sì
+倒下	dǎo xià
+倒不错	dào bú cuò
+倒买倒卖	dǎo mǎi dǎo mài
+倒仓	dǎo cāng
+倒伏	dǎo fú
+倒休	dǎo xiū
+倒儿爷	dǎo er yé
+倒冠落佩	dǎo guān luò pèi
+倒冠落珮	dǎo guàn luò pèi
+倒凤颠鸾	dǎo fèng diān luán
+倒包	dǎo bāo
+倒卖	dǎo mài
+倒反	dǎo fǎn
+倒台	dǎo tái
+倒嗓	dǎo sǎng
+倒嚼	dǎo jiào
+倒因为果	dǎo yīn wéi guǒ
+倒圈	dǎo juàn
+倒在地上	dǎo zài dì shàng
+倒地	dǎo dì
+倒坍	dǎo tān
+倒垂	dǎo chuí
+倒塌	dǎo tā
+倒头	dǎo tóu
+倒好儿	dǎo hǎo ér
+倒山倾海	dǎo shān qīng hǎi
+倒峡泻河	dǎo xiá xiè hé
+倒序	dǎo xù
+倒座	dǎo zuò
+倒廪倾囷	dǎo lǐn qīng qūn
+倒弄	dǎo nòng
+倒戈	dǎo gē
+倒戢干戈	dǎo jí gān gē
+倒手	dǎo shǒu
+倒打一耙	dào dǎ yī pá
+倒执手版	dǎo zhí shǒu bǎn
+倒找	dǎo zhǎo
+倒把	dǎo bǎ
+倒抽一口冷气	dào chōu yì kǒu lěng qì
+倒持太阿	dǎo chí tài ā
+倒持干戈	dǎo chí gān gē
+倒持戈矛	dǎo chí gē máo
+倒持手板	dǎo chí shǒu bǎn
+倒持泰阿	dào chí tài ē
+倒换	dǎo huàn
+倒数	dào shǔ
+倒春寒	dǎo chūn hán
+倒是	dǎo shì
+倒替	dǎo tì
+倒板	dǎo bǎn
+倒果为因	dào guǒ wéi yīn
+倒栽葱	dǎo zāi cōng
+倒毙	dǎo bì
+倒汇	dǎo huì
+倒海翻江	dǎo hǎi fān jiāng
+倒灶	dǎo zào
+倒爷	dǎo yé
+倒牌子	dǎo pái zi
+倒牙	dǎo yá
+倒班	dǎo bān
+倒票	dǎo piào
+倒算	dǎo suàn
+倒箧倾囊	dǎo qiè qīng náng
+倒箧倾筐	dǎo qiè qīng kuāng
+倒胃口	dǎo wèi kǒu
+倒腾	dǎo téng
+倒茬	dǎo chá
+倒血霉	dǎo xuè méi
+倒街卧巷	dǎo jiē wò xiàng
+倒裳索领	dào cháng suǒ lǐng
+倒账	dǎo zhàng
+倒运	dǎo yùn
+倒退一步	dào tuì yí bù
+倒错	dǎo cuò
+倒闭	dǎo bì
+倒阁	dǎo gé
+倒霉	dǎo méi
+倔头倔脑	juè tóu juè nǎo
+倔头强脑	juè tóu jiàng nǎo
+倔強	jué jiàng
+倔强	jué jiàng
+倘佯	cháng yáng
+倚闾望切	yǐ lǘ wàng qiē
+借花献佛	jiè huā xiàn fó
+倡优	chāng yōu
+倡条冶叶	chāng tiáo yě yè
+倡而不和	chàng ér bù hè
+倥侗	kōng tóng
+倦鸟知还	juàn niǎo zhī huán
+值当	zhí dàng
+值得	zhí de
+值得一提	zhí dé yì tí
+倾倒	qīng dǎo
+倾肠倒肚	qīng cháng dào dǔ
+偃旗仆鼓	yǎn qí pú gǔ
+偃革为轩	yǎn gé wéi xuān
+假日	jià rì
+假期	jià qī
+假条	jià tiáo
+假洋鬼子	jiǎ yáng guǐ zi
+偎干就湿	wēi gān jiù shī
+偏差	piān chā
+偏心眼儿	piān xīn yǎn er
+偏裨	piān pí
+停当	tíng dàng
+停泊	tíng bó
+健将	jiàn jiàng
+偶一为之	ǒu yī wéi zhī
+偷空	tōu kòng
+偿还	cháng huán
+傍若无人	páng ruò wú rén
+傧相	bīn xiàng
+催眠曲	cuī mián qǔ
+像模像样	xiàng mú xiàng yàng
+僬侥	jiāo yáo
+僮仆	tóng pú
+儋石之储	dàn shí zhī chǔ
+儒将	rú jiàng
+儿女亲家	ér nǚ qìng jiā
+儿女情长	ér nǚ qíng cháng
+儿子	ér zi
+兀秃	wū tū
+允当	yǔn dàng
+元曲	yuán qǔ
+充分	chōng fèn
+充塞	chōng sè
+充天塞地	chōng tiān sāi dì
+充类至尽	chōng lèi zhì jìn
+兆头	zhào tou
+兆载永劫	zhào zǎi yǒng jié
+先下手为强	xiān xià shǒu wéi qiáng
+先我着鞭	xiān wǒ zhuó biān
+先睹为快	xiān dǔ wéi kuài
+光晕	guāng yùn
+光杆	guāng gǎn
+光栅	guāng shān
+克什米尔	kè shí mǐ ěr
+克尽厥职	kè jìn jué zhí
+免得	miǎn de
+免麻	wèn má
+兔子	tù zi
+兔起鹘落	tù qǐ hú luò
+党参	dǎng shēn
+党豺为虐	dǎng chái wéi nüè
+兜肚连肠	dōu dǔ lián cháng
+入味儿	rù wèi er
+入土为安	rù tǔ wéi ān
+入地无门	rù dì wú mén
+入孝出弟	rù xiào chū tì
+入理切情	rù lǐ qiē qíng
+入行	rù háng
+全功尽弃	quán gōng jìn qì
+八字没一撇	bā zì méi yī piě
+八字没见一撇	bā zì méi jiàn yī piě
+八字还没有一撇	bā zì hái méi yǒu yī piě
+八斗之才	bā dǒu zhī cái
+八斗才	bā dǒu cái
+八旗子弟	bā qí zi dì
+八竿子打不着	bā gān zǐ dǎ bù zháo
+八行书	bā háng shū
+八难三灾	bā nàn sān zāi
+公了	gōng liǎo
+公仆	gōng pú
+公假	gōng jià
+公切线	gōng qiē xiàn
+公地	gōng dì
+公差	gōng chāi
+公正不阿	gōng zhèng bù ē
+公转	gōng zhuàn
+六安	lù ān
+兰若	lán rě
+共为唇齿	gòng wéi chún chǐ
+共处	gòng chǔ
+关卡	guān qiǎ
+关塞	guān sài
+兴业	xīng yè
+兴中会	xīng zhōng huì
+兴义	xīng yì
+兴云致雨	xīng yún zhì yǔ
+兴亡	xīng wáng
+兴修	xīng xiū
+兴兵	xīng bīng
+兴利除弊	xīng lì chú bì
+兴办	xīng bàn
+兴化	xīng huà
+兴叹	xīng tàn
+兴国	xīng guó
+兴城	xīng chéng
+兴头	xìng tou
+兴头儿上	xìng tou er shàng
+兴奋	xīng fèn
+兴如嚼蜡	xìng rú jiáo là
+兴妖作乱	xīng yāo zuò luàn
+兴妖作孽	xīng yāo zuò niè
+兴妖作怪	xīng yāo zuò guài
+兴学	xīng xué
+兴安	xīng ān
+兴家立业	xīng jiā lì yè
+兴工	xīng gōng
+兴师	xīng shī
+兴平	xīng píng
+兴废	xīng fèi
+兴建	xīng jiàn
+兴微继绝	xīng wēi jì jué
+兴文	xīng wén
+兴旺	xīng wàng
+兴替	xīng tì
+兴灭继绝	xīng miè jì jué
+兴盛	xīng shèng
+兴筑	xīng zhù
+兴衰	xīng shuāi
+兴许	xīng xǔ
+兴讹造讪	xīng é zào shàn
+兴词构讼	xīng cí gòu sòng
+兴起	xīng qǐ
+兴邦	xīng bāng
+兴隆	xīng lóng
+兴革	xīng gé
+兴风作浪	xīng fēng zuò làng
+兵不由将	bīng bù yóu jiàng
+兵多将广	bīng duō jiàng guǎng
+兵差	bīng chāi
+兵微将寡	bīng wēi jiàng guǎ
+兵败如山倒	bīng bài rú shān dǎo
+其应如响	qí yìng rú xiǎng
+其应若响	qí yìng ruò xiǎng
+典当	diǎn dàng
+养分	yǎng fèn
+养尊处优	yǎng zūn chǔ yōu
+养精畜锐	yǎng jīng xù ruì
+兼差	jiān chāi
+内传	nèi zhuàn
+内切圆	nèi qiē yuán
+内地	nèi dì
+内应	nèi yìng
+内省	nèi xǐng
+内行	nèi háng
+册子	cè zi
+再一次	zài yí cì
+冒顿	mò dú
+冗长	rǒng cháng
+军乐	jūn yuè
+军地	jūn dì
+军帖	jūn tiě
+农舍	nóng shè
+农行	nóng háng
+冠军	guàn jūn
+冠名	guàn míng
+冠子	guān zi
+冠屦倒施	guàn jù dǎo shī
+冠山戴粒	guàn shān dài lì
+冠盖相属	guān gài xiāng zhǔ
+冠礼	guàn lǐ
+冠绝一时	guàn jué yī shí
+冤天屈地	yuān tiān qū dì
+冤家对头	yuān jia duì tóu
+冤家路狭	yuān jia lù xiá
+冥行擿埴	míng xíng zhì zhí
+冥顽不化	míng wán bú huà
+冬种	dōng zhòng
+冬裘夏葛	dōng qiú xià gě
+冯河	píng hé
+冰山易倒	bīng shān yì dǎo
+冰斗	bīng dǒu
+冰解的破	bīng jiě dì pò
+冲冠发怒	chōng guàn fā nù
+冲冠怒发	chōng guàn nù fà
+冲冠眦裂	chōng guàn zì liè
+冲劲	chòng jìn
+冲劲儿	chòng jìn er
+冲压	chòng yā
+冲子	chòng zi
+冲孔	chòng kǒng
+冲床	chòng chuáng
+冲模	chòng mú
+冲盹儿	chòng dǔn er
+冷颤	lěng zhàn
+冻儿	dòng er
+净尽	jìng jìn
+净得	jìng de
+准信儿	zhǔn xìn er
+准假	zhǔn jià
+准头	zhǔn tou
+准将	zhǔn jiàng
+凉一凉	liàng yī liàng
+几不欲生	jī bù yù shēng
+几乎	jī hū
+几十年如一日	jǐ shí nián rú yí rì
+几只	jǐ zhī
+几希	jī xī
+几微	jī wēi
+几曾	jǐ zēng
+几案	jī àn
+几率	jī lǜ
+几至	jī zhì
+凤只鸾孤	fèng zhī luán gū
+凤楼龙阙	fèng lóu lóng què
+凤泊鸾漂	fèng bó luán piāo
+凤泊鸾飘	fèng bó luán piāo
+凤靡鸾吪	fèng mǐ luán é
+凫短鹤长	fú duǎn hè cháng
+凭一己之力	píng yì jǐ zhī lì
+凭几据杖	píng jī jù zhàng
+凭藉	píng jiè
+凳子	dèng zi
+凶横	xiōng hèng
+凶煞	xiōng shà
+凶相	xiōng xiàng
+出一头地	chū yī tóu dì
+出丧	chū sāng
+出人头地	chū rén tóu dì
+出塞	chū sài
+出处	chū chǔ
+出将入相	chū jiàng rù xiàng
+出差	chū chāi
+出差错	chū chā cuò
+出摊儿	chū tān er
+出没	chū mò
+出落	chū là
+出血	chū xiě
+击中	jī zhòng
+击排冒没	jī pái mào mò
+击石弹丝	jī shí tán sī
+凿坏以遁	záo pī yǐ dùn
+凿坏而遁	záo pī ér dùn
+凿龟数策	záo guī shǔ cè
+刀刀见血	dāo dāo jiàn xiě
+刀削	dāo xiāo
+刀把	dāo bà
+刀把儿	dāo bà er
+刀把子	dāo bà zi
+刀耕火种	dāo gēng huǒ zhòng
+刁天决地	diāo tiān jué dì
+刁斗森严	diāo dǒu sēn yán
+刁横	diāo hèng
+刁难	diāo nàn
+分为	fēn wéi
+分内	fèn nèi
+分叉	fēn chà
+分地	fēn dì
+分外	fèn wài
+分子	fèn zǐ
+分当	fèn dāng
+分得	fēn de
+分散染料	fēn sǎn rǎn liào
+分毫不差	fēn háo bù chā
+分行	fēn háng
+分量	fèn liàng
+分际	fèn jì
+分风劈流	fēn fēng pǐ liú
+切中	qiè zhòng
+切入	qiē rù
+切分	qiē fēn
+切切	qiē qiē
+切削	qiē xiāo
+切割	qiē gē
+切力效应	qiē lì xiào yìng
+切变	qiē biàn
+切口	qiē kǒu
+切屑	qiē xiè
+切当	qiè dàng
+切断	qiē duàn
+切树倒根	qiē shù dǎo gēn
+切点	qiē diǎn
+切片	qiē piàn
+切理会心	qiē lǐ huì xīn
+切理厌心	qiē lǐ yàn xīn
+切理餍心	qiē lǐ yàn xīn
+切瑳琢磨	qiē cuō zhuó mó
+切磋	qiē cuō
+切糕	qiē gāo
+切结	qiē jié
+切花	qiē huā
+切近的当	qiē jìn de dāng
+切除	qiē chú
+切面	qiē miàn
+刊载	kān zǎi
+划不来	huá bù lái
+划划	huá huá
+划地为牢	huá dì wéi láo
+划子	huá zi
+划得来	huá de lái
+划拉	huá lā
+划拳	huá quán
+划桨	huá jiǎng
+划算	huá suàn
+划船	huá chuán
+划艇	huá tǐng
+划行	huá xíng
+划过	huá guò
+刓方为圆	wán fāng wéi yuán
+列传	liè zhuàn
+刘海儿	liú hǎi er
+刚劲	gāng jìng
+刚正不阿	gāng zhèng bù ē
+刚直不阿	gāng zhí bù ē
+创伤	chuāng shāng
+创口	chuāng kǒu
+创巨痛深	chuāng jù tòng shēn
+创痕	chuāng hén
+创痛	chuāng tòng
+创面	chuāng miàn
+判处	pàn chǔ
+刨冰	bào bīng
+刨刀	bào dāo
+刨子	bào zǐ
+刨平	bào píng
+刨床	bào chuáng
+刨木板	bào mù bǎn
+刨花	bào huā
+利口捷给	lì kǒu jié jǐ
+利得	lì de
+利斯的明	lì sī dì míng
+利爪	lì zhuǎ
+别传	bié zhuàn
+别具只眼	bié jù zhī yǎn
+别创一格	bié chuàng yí gé
+别嘴	biè zuǐ
+别开一格	bié kāi yí gé
+别开蹊径	bié kāi xī jìng
+别扭	biè niǔ
+刬恶锄奸	chǎn è chú jiān
+刬旧谋新	chǎn jiù móu xīn
+刬草除根	chǎn cǎo chú gēn
+刮削	guā xiāo
+刷子	shuā zi
+刷白	shuà bái
+刹时	chà shí
+刹那	chà nà
+刺啦	cī lā
+刺溜	cī liū
+刺痒	cì yáng
+刺的一声	cī de yī shēng
+刻划	kè huá
+刻木为吏	kè mù wéi lì
+刻木为鹄	kè mù wéi hú
+刻章琢句	kè zhāng zhuó jù
+刻薄	kè bó
+刽子手	guì zi shǒu
+剃发	tì fà
+削发	xuē fà
+削地	xuē dì
+削木为吏	xuē mù wéi lì
+削球	xiāo qiú
+削皮	xiāo pí
+削职为民	xuē zhí wéi mín
+削铅笔	xiāo qiān bǐ
+削面	xiāo miàn
+前仆后踣	qián pú hòu bó
+前功尽废	qián gōng jìn fèi
+前功尽弃	qián gōng jìn qì
+前功尽灭	qián gōng jìn miè
+前后脚儿	qián hòu jiǎo er
+前头	qián tou
+前奏曲	qián zòu qǔ
+剔抽秃揣	tī chōu tū chuǎi
+剔蝎撩蜂	tī xiē liáo fēng
+剥剥	bāo bāo
+剥取	bāo qǔ
+剥壳	bāo ké
+剥皮	bāo pí
+剥肤椎髓	bō fū chuí suǐ
+剥脱	bāo tuō
+剥花生	bāo huā shēng
+剥苹果	bāo píng guǒ
+剥除	bāo chú
+剧曲	jù qǔ
+剪发	jiǎn fà
+割切	gē qiē
+割地	gē dì
+剿袭	chāo xí
+剿说	chāo shuō
+劈叉	pǐ chà
+劈天盖地	pī tiān gài dì
+劈成	pǐ chéng
+劈柴	pǐ chái
+劈里啪啦	pī lǐ pā la
+劚玉如泥	zhú yù rú ní
+力尽	lì jìn
+力有未逮	lì yǒu wèi dài
+劝降	quàn xiáng
+办差	bàn chāi
+功夫	gōng fu
+功薄蝉翼	gōng bó chán yì
+加勒比海	jiā lè bǐ hǎi
+动地惊天	dòng dì jīng tiān
+动弹	dòng tán
+动画影片	dòng huà yǐng piān
+助天为虐	zhù tiān wéi nüè
+助桀为恶	zhù jié wéi è
+助桀为暴	zhù jié wéi bào
+助桀为虐	zhù jié wéi nüè
+助纣为虐	zhù zhòu wéi nüè
+努瓦克肖特	nǔ wǎ kè xiāo tè
+劫难	jié nàn
+劲儿	jìn er
+劲兵	jìng bīng
+劲吹	jìng chuī
+劲射	jìng shè
+劲敌	jìng dí
+劲旅	jìng lǚ
+劲松	jìng sōng
+劲直	jìng zhí
+劲草	jìng cǎo
+劲风	jìng fēng
+劲骨丰肌	jìng gǔ fēng jī
+劳什子	láo shí zi
+势头	shì tou
+勃兴	bó xīng
+勇冠三军	yǒng guàn sān jūn
+勇将	yǒng jiàng
+勉为其难	miǎn wéi qí nán
+勉强	miǎn qiǎng
+勒令	lè lìng
+勒派	lè pài
+勒索	lè suǒ
+勒逼	lè bī
+勘校	kān jiào
+勤朴	qín piáo
+勾勒	gōu lè
+勾当	gòu dàng
+匀称	yún chèn
+包干	bāo gān
+包扎	bāo zā
+化为乌有	huà wéi wū yǒu
+化为泡影	huà wéi pào yǐng
+化为灰烬	huà wéi huī jìn
+化干戈为玉帛	huà gān gē wéi yù bó
+化敌为友	huà dí wéi yǒu
+化整为零	huà zhěng wéi líng
+化枭为鸠	huà xiāo wéi jiū
+化腐为奇	huà fǔ wéi qí
+化腐朽为神奇	huà fǔ xiǔ wéi shén qí
+化险为夷	huà xiǎn wéi yí
+化零为整	huà líng wéi zhěng
+化鸱为凤	huà chī wéi fèng
+北斗	běi dǒu
+北曲	běi qǔ
+北门管钥	běi mén guǎn yuè
+匙子	chí zi
+匝地	zā dì
+匹马只轮	pǐ mǎ zhī lún
+区域网路	qū yù wǎng luò
+十四行诗	shí sì háng shī
+十夫楺椎	shí fū róu zhuī
+十行俱下	shí háng jù xià
+十载寒窗	shí zǎi hán chuāng
+十里堡	shí lǐ pù
+十魔九难	shí mó jiǔ nàn
+千乘之国	qiān shèng zhī guó
+千了万当	qiān le wàn dàng
+千了百了	qiān liǎo bǎi liǎo
+千了百当	qiān liǎo bǎi dàng
+千差万别	qiān chā wàn bié
+千年万载	qiān nián wàn zǎi
+千磨百折	qiān mó bǎi shé
+千载一会	qiān zǎi yī huì
+千载一圣	qiān zǎi yī shèng
+千载一弹	qiān zǎi yī dàn
+千载一日	qiān zǎi yī rì
+千载一时	qiān zǎi yī shí
+千载一逢	qiān zǎi yī féng
+千载一遇	qiān zǎi yī yù
+千载奇遇	qiān zǎi qí yù
+千载难逢	qiān zǎi nán féng
+千载难遇	qiān zǎi nán yù
+千里一曲	qiān lǐ yī qǔ
+千钧一发	qiān jūn yī fà
+午觉	wǔ jiào
+半宿	bàn xiǔ
+半拉	bàn lǎ
+半点儿	bàn diǎn er
+半载	bàn zǎi
+华亭鹤唳	huà tíng hè lì
+华佗	huà tuó
+华发	huá fà
+华山	huà shān
+华氏温度计	huà shì wēn dù jì
+华达呢	huá dá ní
+协奏曲	xié zòu qǔ
+协调	xié tiáo
+卑宫菲食	bēi gōng fěi shí
+单于	chán yú
+单姓	shàn xìng
+单子	dān zi
+单薄	dān bó
+单鹄寡凫	dān hú guǎ fú
+卖相	mài xiàng
+南乐	nán yuè
+南味儿	nán wèi er
+南无	nā mó
+南贩北贾	nán fàn běi gǔ
+博采众长	bó cǎi zhòng cháng
+博闻强识	bó wén qiáng zhì
+卜卦	bǔ guà
+卜夜卜昼	bǔ yè bǔ zhòu
+卜居	bǔ jū
+卜昼卜夜	bǔ zhòu bǔ yè
+卜筮	bǔ shì
+卜辞	bǔ cí
+卜骨	bǔ gǔ
+占便宜	zhàn pián yí
+占卜	zhān bǔ
+占卦	zhān guà
+占地	zhàn dì
+占山为王	zhàn shān wéi wáng
+占星	zhān xīng
+占梦	zhān mèng
+占着茅坑不拉屎	zhān zhe máo kēng bù lā shǐ
+占筮	zhān shì
+占课	zhān kè
+占风使帆	zhān fēng shǐ fān
+占风望气	zhān fēng wàng qì
+卡具	qiǎ jù
+卡壳	qiǎ ké
+卡子	qiǎ zi
+卡脖子	qiǎ bó zi
+卧倒	wò dǎo
+卬首信眉	áng shǒu shēn méi
+印儿	yìn er
+印把	yìn bà
+印把子	yìn bà zi
+印累绶若	yìn léi shòu ruò
+危难	wēi nàn
+卷卷	juàn juàn
+卷发	juǎn fà
+卷土重来	juǎn tǔ chóng lái
+卷地皮	juàn dì pí
+卷子	juǎn zi
+卷宗	juàn zōng
+卷层云	juàn céng yún
+卷帘	juàn lián
+卷帙	juàn zhì
+卷席而居	juàn xí ér jū
+卷柏	juàn bǎi
+卷积云	juàn jī yún
+卷筒纸	juàn tǒng zhǐ
+卷轴	juàn zhóu
+卷面	juàn miàn
+卸磨杀驴	xiè mò shā lǘ
+厂子	chǎng zi
+厄难	è nàn
+历历可数	lì lì kě shǔ
+历尽	lì jìn
+历精为治	lì jīng wéi zhì
+压倒	yā dǎo
+压卷	yā juàn
+压板	yà bǎn
+压根儿	yà gēn ér
+压良为贱	yā liáng wéi jiàn
+压蔓	yā wàn
+压轴	yā zhòu
+厌恶	yàn wù
+厚今薄古	hòu jīn bó gǔ
+厚古薄今	hòu gǔ bó jīn
+厚味腊毒	hòu wèi xī dú
+厚德载福	hòu dé zǎi fú
+厚朴	hòu pò
+厚此薄彼	hòu cǐ bó bǐ
+厚积薄发	hòu jī bó fā
+厚薄	hòu bó
+厝火燎原	cuò huǒ liǎo yuán
+原地	yuán dì
+厦门	xià mén
+参与	cān yù
+参伍错综	cēn wǔ cuò zōng
+参商	shēn shāng
+参回斗转	shēn huí dǒu zhuǎn
+参天贰地	cān tiān èr dì
+参差	cēn cī
+参校	cān jiào
+参横斗转	shēn héng dǒu zhuǎn
+参茸	shēn róng
+参辰卯酉	shēn chén mǎo yǒu
+参辰日月	shēn chén rì yuè
+参错	cēn cuò
+又吐又泻	yòu tù yòu xiè
+又细又长	yòu xì yòu cháng
+叉儿	chā er
+叉子	chā zi
+叉开	chǎ kāi
+双柑斗酒	shuāng gān dǒu jiǔ
+双足重茧	shuāng zú chóng jiǎn
+双重	shuāng chóng
+反动分子	fǎn dòng fèn zi
+反劳为逸	fǎn láo wéi yì
+反应	fǎn yìng
+反弹	fǎn tán
+反战分子	fǎn zhàn fèn zi
+反扒	fǎn pá
+反朴还淳	fǎn pǔ huán chún
+反正还淳	fǎn zhèng huán chún
+反省	fǎn xǐng
+反败为胜	fǎn bài wéi shèng
+反间	fǎn jiàn
+发上冲冠	fà shàng chōng guān
+发上指冠	fà shàng zhǐ guān
+发丧	fā sāng
+发乳	fà rǔ
+发刷	fà shuā
+发卡	fà qiǎ
+发型	fà xíng
+发套	fà tào
+发妻	fà qī
+发屋	fà wū
+发廊	fà láng
+发式	fà shì
+发引千钧	fà yǐn qiān jūn
+发怒冲冠	fà nù chōng guān
+发怒穿冠	fà nù chuān guān
+发怔	fā zhèng
+发指	fà zhǐ
+发植穿冠	fà zhí chuān guān
+发癣	fà xuǎn
+发短心长	fà duǎn xīn cháng
+发祥地	fā xiáng dì
+发秃齿豁	fà tū chǐ huò
+发箍	fà gū
+发网	fà wǎng
+发胶	fà jiāo
+发菜	fà cài
+发蒙	fā mēng
+发蜡	fà là
+发踊冲冠	fà yǒng chōng guān
+发辫	fà biàn
+发还	fā huán
+发际	fà jì
+发难	fā nàn
+发髻	fà jì
+发鬓	fà bìn
+叔度陂湖	shū dù bēi hú
+取给	qǔ jǐ
+取长弃短	qǔ cháng qì duǎn
+取长补短	qǔ cháng bǔ duǎn
+受累	shòu lěi
+受降	shòu xiáng
+受难	shòu nàn
+变危为安	biàn wēi wéi ān
+变味儿	biàn wèi er
+变奏曲	biàn zòu qǔ
+变更	biàn gēng
+变相	biàn xiàng
+变贪厉薄	biàn tān lì bó
+叠矩重规	dié jǔ chóng guī
+口不应心	kǒu bù yìng xīn
+口供	kǒu gòng
+口子	kǒu zi
+口干舌焦	kǒu gān shé jiāo
+口干舌燥	kǒu gān shé zào
+口燥唇干	kǒu zào chún gān
+口腹之累	kǒu fù zhī lěi
+口血未干	kǒu xuè wèi gān
+口角炎	kǒu jué yán
+口轻舌薄	kǒu qīng shé bó
+古为今用	gǔ wéi jīn yòng
+古刹	gǔ chà
+古朴	gǔ piáo
+古调不弹	gǔ diào bù tán
+古调单弹	gǔ diào dān tán
+古都	gǔ dū
+句子	jù zi
+句读	jù dòu
+另辟蹊径	lìng pì xī jìng
+叨光	tāo guāng
+叨咕	dáo gu
+叨在知己	tāo zài zhī jǐ
+叨扰	tāo rǎo
+叨拢	tāo lǒng
+叨陪	tāo péi
+只字	zhī zì
+只此	zhī cǐ
+只言片语	zhī yán piàn yǔ
+只读存储器	zhī dú cún chǔ qì
+只身	zhī shēn
+只轮不反	zhī lún bù fǎn
+只轮不返	zhī lún bù fǎn
+只轮无反	zhī lún wú fǎn
+只骑不反	zhī qí bù fǎn
+只鸡斗酒	zhī jī dǒu jiǔ
+只鸡樽酒	zhī jī zūn jiǔ
+只鸡絮酒	zhī jī xù jiǔ
+叫化	jiào huā
+叫座儿	jiào zuò er
+可发一噱	kě fā yī jué
+可怜相	kě lián xiàng
+可恶	kě wù
+可曾	kě zēng
+可汗	kè hán
+可的松	kě dì sōng
+台地	tái dì
+台子	tái zi
+台州	tāi zhōu
+台柱子	tái zhù zi
+台湾话	tāi wān huà
+叱喝	chì hè
+史乘	shǐ shèng
+右肋	yòu lē
+叶公好龙	yè gōng hào lóng
+叶子	yè zi
+叶韵	xié yùn
+号丧	háo sāng
+号叫	háo jiào
+号咷大哭	háo táo dà kū
+号哭	háo kū
+号啕	háo táo
+号天扣地	hào tiān kòu dì
+号子	hào zi
+号寒啼饥	háo hán tí jī
+叹为观止	tàn wéi guān zhǐ
+叽哩咕噜	jī lǐ gū lū
+叽里呱啦	jī lǐ guā lā
+吁咈都俞	xū fú dū yú
+吁天呼地	yù tiān hū dì
+吁求	yù qiú
+吁请	yù qǐng
+吃人不吐骨头	chī rén bù tǔ gú tou
+吃儿	chī er
+吃得下	chī de xià
+吃得住	chī de zhù
+吃得开	chī de kāi
+吃得来	chī de lái
+吃得消	chī de xiāo
+吃相	chī xiàng
+吃着不尽	chī zhuó bù jìn
+吃里扒外	chī lǐ pá wài
+各取所长	gè qǔ suǒ cháng
+各奔前程	gè bèn qián chéng
+各尽其职	gè jìn qí zhí
+各尽所能	gè jìn suǒ néng
+各有所好	gè yǒu suǒ hào
+各有所长	gè yǒu suǒ cháng
+各自为战	gè zì wéi zhàn
+各行各业	gè háng gè yè
+吆五喝六	yāo wǔ hè liù
+合两为一	hé liǎng wéi yī
+合二为一	hé èr wéi yī
+合从连衡	hé zòng lián héng
+合得来	hé de lái
+合浦珠还	hé pǔ zhū huán
+合而为一	hé ér wéi yī
+吉人天相	jí rén tiān xiàng
+吉人自有天相	jí rén zì yǒu tiān xiàng
+吉卜赛	jí bǔ sài
+吊丧	diào sāng
+吊儿郎当	diào er láng dāng
+吊卷	diào juàn
+同好	tóng hào
+同工异曲	tóng gōng yì qǔ
+同归于尽	tóng guī yú jìn
+同恶相助	tóng wù xiāng zhù
+同恶相恤	tóng wù xiāng xù
+同行	tóng háng
+名不见经传	míng bú jiàn jīng zhuàn
+名分	míng fèn
+名刹	míng chà
+名将	míng jiàng
+名帖	míng tiě
+名角	míng jué
+后头	hòu tou
+后尾儿	hòu wěi er
+后爪	hòu zhuǎ
+吐口水	tù kǒu shuǐ
+吐哺握发	tǔ bǔ wò fà
+吐沫	tù mò
+吐泻	tù xiè
+吐血	tù xiě
+吐谷浑	tǔ yù hún
+向上一纵	xiàng shàng yí zòng
+吓一大跳	xià yí dà tiào
+吗啡	mǎ fēi
+吗玩意儿	má wán yì er
+吞没	tūn mò
+吞言咽理	tūn yán yān lǐ
+吟哦	yín é
+吡啶斯的明	bǐ dìng sī dì míng
+否去泰来	pǐ qù tài lái
+否往泰来	pǐ wǎng tài lái
+否极泰回	pǐ jí tài huí
+否极泰来	pǐ jí tài lái
+否极阳回	pǐ jí yáng huí
+否终则泰	pǐ zhōng zé tài
+否终复泰	pǐ zhōng fù tài
+吧台	bā tái
+吧唧	bā jī
+吧嗒	bā dā
+吧女	bā nǚ
+吧的一声	bā de yī shēng
+含商咀徵	hán shāng jǔ zhēng
+含宫咀徵	hán gōng jǔ zhēng
+含笑入地	hán xiào rù dì
+听差	tīng chāi
+听得到	tīng de dào
+听得懂	tīng de dǒng
+听得见	tīng de jiàn
+听而不闻	tīng ér bú wén
+吱扭	zī niǔ
+吴堡	wú bǔ
+吸着	xī zhuó
+吹叶嚼蕊	chuī yè jiáo ruǐ
+吹弹	chuī tán
+吹拉弹唱	chuī lā tán chàng
+吹竹弹丝	chuī zhú tán sī
+吹花嚼蕊	chuī huā jiáo ruǐ
+吾自有处	wú zì yǒu chǔ
+吾谁与归	wú shuí yǔ guī
+呀呀	yā yā
+呆子	dāi zi
+告一段落	gào yí duàn luò
+告倒	gào dǎo
+告假	gào jià
+告朔饩羊	gù shuò xì yáng
+告老还家	gào lǎo huán jiā
+呒不	wǔ bù
+呒啥	wǔ shá
+呒没	wǔ méi
+呒淘成	wǔ táo chéng
+呒虾米输入法	wǔ xiā mǐ shū rù fǎ
+呕吐	ǒu tù
+呕哑	ōu yā
+呗唱	bài chàng
+呛人	qiàng rén
+呛到	qiàng dào
+呛眼	qiàng yǎn
+呛鼻	qiàng bí
+呜呜咽咽	wū wū yè yè
+呜咽	wū yè
+呢喃	ní nán
+呢子	ní zi
+呢绒	ní róng
+周郎顾曲	zhōu láng gù qǔ
+周长	zhōu cháng
+呱呱叫	guā guā jiào
+呱唧	guā jī
+呱嗒	guā dā
+呲牙	zī yá
+味同嚼蜡	wèi tóng jiáo là
+味如嚼蜡	wèi rú jiáo là
+呵佛骂祖	hē fó mà zǔ
+呵叻	kē lè
+呵喝	hē hè
+呼不给吸	hū bù jǐ xī
+呼卢喝雉	hū lú hè zhì
+呼号	hū háo
+呼吁	hū yù
+呼喝	hū hè
+呼天叩地	hū tiān kòu dì
+呼天叫地	hū tiān jiào dì
+呼天号地	hū tiān hào dì
+呼天吁地	hū tiān yù dì
+呼天唤地	hū tiān huàn dì
+呼天抢地	hū tiān qiāng dì
+呼天钥地	hū tiān yào dì
+呼幺喝六	hū yāo hè liù
+呼应	hū yìng
+呼来喝去	hū lái hè qù
+命中	mìng zhòng
+命相	mìng xiàng
+命薄	mìng bó
+咋呼	zhā hū
+咋舌	zé shé
+和了	hú le
+和弄	huò nòng
+和泥	huó ní
+和稀泥	huò xī ní
+和药	huò yào
+和面	huó miàn
+和颜说色	hé yán yuè sè
+咒天骂地	zhòu tiān mà dì
+咔嚓	kā chā
+咖喱	gā lí
+咧咧	liē liē
+咬人狗儿不露齿	yǎo rén gǒu ér bù lòu chǐ
+咬文嚼字	yǎo wén jiáo zì
+咬血为盟	yǎo xuè wéi méng
+咬钉嚼铁	yǎo dīng jiáo tiě
+咯血	kǎ xiě
+咱家	zá jiā
+咳唾成珠	ké tuò chéng zhū
+咳喘	ké chuǎn
+咳嗽	ké sòu
+咳珠唾玉	ké zhū tuò yù
+咳血	ké xiě
+咽喉	yān hóu
+咽头	yān tóu
+咽峡炎	yān xiá yán
+咽炎	yān yán
+咿呀	yī yā
+哀号	āi háo
+哀天叫地	āi tiān jiào dì
+哀的美敦书	āi dì měi dūn shū
+品竹弹丝	pǐn zhú tán sī
+品竹调丝	pǐn zhú tiáo sī
+哄人	hǒng rén
+哄劝	hǒng quàn
+哄哄	hǒng hǒng
+哄场	hòng chǎng
+哄孩子	hǒng hái zi
+哄小孩	hǒng xiǎo hái
+哄弄	hǒng nòng
+哄诱	hǒng yòu
+哄逗	hǒng dòu
+哄骗	hǒng piàn
+哈什蚂	hà shí mǎ
+哈佛	hā fó
+哈巴狗	hǎ bā gǒu
+哈达	hǎ dá
+响应	xiǎng yìng
+哎呀	āi yā
+哑哑	yā yā
+哑子	yǎ zi
+哑巴	yǎ ba
+哗世动俗	huá shì dòng sú
+哗世取名	huá shì qǔ míng
+哗世取宠	huá shì qǔ chǒng
+哗众	huá zhòng
+哗变	huá biàn
+哗然	huá rán
+哗笑	huá xiào
+哥们儿	gē men er
+哥儿们	gē er men
+哥儿俩	gē er liǎ
+哧的一声	chī de yì shēng
+哨卡	shào qiǎ
+哩哩啦啦	li li lā lā
+哩哩罗罗	li li luō luō
+哪个	nǎ ge
+哪会儿	něi huì er
+哪吒	né zhā
+哪里都	nǎ li dōu
+哪门子	nǎ mén zi
+哭丧	kū sāng
+哭天喊地	kū tiān hǎn dì
+哭天抢地	kū tiān qiāng dì
+哺乳假	bǔ rǔ jià
+哺糟啜醨	bǔ zāo chuò lí
+哼哈二将	hēng hā èr jiàng
+哽咽	gěng yè
+哽塞	gěng sè
+唇干口燥	chún gān kǒu zào
+唔哩	wú lǐ
+唛头	mà tóu
+唠唠	lào lào
+唠嗑	lào kē
+唠扯	lào chě
+唤头	huàn tou
+唯唯否否	wěi wěi fǒu fǒu
+唯妙唯肖	wéi miào wéi xiāo
+唯恐天下不乱	wéi kǒng tiān xià bú luàn
+唯所欲为	wéi suǒ yù wéi
+唯邻是卜	wéi lín shì bǔ
+唱和	chàng hè
+唱筹量沙	chàng chóu liáng shā
+唵嘛呢叭咪吽	ǎn ma ne ba mī hōng
+唾地成文	tuò dì chéng wén
+唾面自干	tuò miàn zì gān
+啁啾	zhōu jiū
+商行	shāng háng
+商贾	shāng gǔ
+商量	shāng liáng
+啛啛喳喳	cuì cuì chā chā
+啜泣	chuò qì
+啜英咀华	chuò yīng jǔ huá
+啜菽饮水	chuò shū yǐn shuǐ
+啜食吐哺	chuò shí tǔ bǔ
+啥子	shá zi
+啮血为盟	niè xuè wéi méng
+啸吒风云	xiào zhà fēng yún
+啼天哭地	tí tiān kū dì
+啼饥号寒	tí jī háo hán
+喀什	kā shí
+喀吧	kā bā
+喀嚓	kā chā
+善为士者不武	shàn wéi shì zhě bù wǔ
+善为说辞	shàn wéi shuō cí
+善善从长	shàn shàn cóng cháng
+善善恶恶	shàn shàn wù è
+善处	shàn chǔ
+善罢干休	shàn bà gān xiū
+善自为谋	shàn zì wéi móu
+善贾而沽	shàn gǔ ér gū
+喉长气短	hóu cháng qì duǎn
+喊倒好儿	hǎn dào hǎo er
+喊哑嗓子	hǎn yǎ sǎng zi
+喔喔	wō wō
+喙长三尺	huì cháng sān chǐ
+喜丧	xǐ sāng
+喜好	xǐ hào
+喜帖	xǐ tiě
+喝令	hè lìng
+喝倒彩	hè dào cǎi
+喝彩	hè cǎi
+喝斥	hè chì
+喝止	hè zhǐ
+喝道	hè dào
+喝采	hè cǎi
+喝问	hè wèn
+喧哗	xuān huá
+喷撒	pēn sǎ
+喷薄	pēn bó
+喷香	pèn xiāng
+嗒丧	tà sàng
+嗒然	tà rán
+嗓门儿	sǎng mén er
+嗔目切齿	chēn mù qiē chǐ
+嗜好	shì hào
+嗝儿	gé er
+嗳声叹气	ài shēng tàn qì
+嗳气	ài qì
+嘀嗒	dī dā
+嘁哩喀喳	qī lǐ kā chā
+嘉兴市	jiā xīng shì
+嘉应	jiā yìng
+嘌呤	piào líng
+嘎子	gǎ zǐ
+嘲哳	zhāo zhā
+嘴儿	zuǐ er
+嘴快舌长	zuǐ kuài shé cháng
+噗哧一声	pū chī yì shēng
+器乐	qì yuè
+噱头	xué tou
+噶厦	gá xià
+嚎天动地	háo tiān dòng dì
+嚎天喊地	háo tiān hǎn dì
+嚷嚷	rāng rang
+嚼子	jiáo zi
+嚼穿龈血	jiáo chuān yín xuè
+嚼腭搥床	jiáo è chuí chuáng
+嚼舌	jiáo shé
+嚼舌头	jiáo shé tou
+嚼铁咀金	jiáo tiě jǔ jīn
+嚼齿穿龈	jiáo chǐ chuān yín
+四不拗六	sì bù niù liù
+四亭八当	sì tíng bā dàng
+四战之地	sì zhàn zhī dì
+四海为家	sì hǎi wéi jiā
+四马攒蹄	sì mǎ cuán tí
+回佣	huí yòng
+回天倒日	huí tiān dǎo rì
+回天转地	huí tiān zhuǎn dì
+回天运斗	huí tiān yùn dǒu
+回山倒海	huí shān dǎo hǎi
+回干就湿	huí gān jiù shī
+回应	huí yìng
+回弹	huí tán
+回旋曲	huí xuán qǔ
+回还	huí huán
+因地制宜	yīn dì zhì yí
+因应	yīn yìng
+因敌为资	yīn dí wéi zī
+因树为屋	yīn shù wéi wū
+因祸为福	yīn huò wéi fú
+因缘为市	yīn yuán wéi shì
+团团转	tuán tuán zhuàn
+囤积	tún jī
+囤聚	tún jù
+园地	yuán dì
+困处	kùn chǔ
+困觉	kùn jiào
+围脖儿	wéi bó er
+固执不变	gù zhí bú biàn
+固着	gù zhuó
+国丧	guó sāng
+国乐	guó yuè
+国子监	guó zǐ jiàn
+国都	guó dū
+国难	guó nàn
+图卷	tú juàn
+图穷匕见	tú qióng bǐ xiàn
+图穷匕首见	tú qióng bǐ shǒu xiàn
+圈儿	quān er
+圈地	quān dì
+圈子	quān zi
+圈牢养物	juàn láo yǎng wù
+土地	tǔ dì
+土堡	tǔ pù
+土老帽儿	tǔ lǎo mào er
+圣人不为而成	shèng rén bù wéi ér chéng
+圣君贤相	shèng jūn xián xiàng
+圣地	shèng dì
+圣经贤传	shèng jīng xián zhuàn
+在行	zài háng
+圩场	xū cháng
+地丁	dì dīng
+地上	dì shàng
+地下	dì xià
+地丑力敌	dì chǒu lì dí
+地丑德齐	dì chǒu dé qí
+地中海	dì zhōng hǎi
+地主	dì zhǔ
+地久天长	dì jiǔ tiān cháng
+地产	dì chǎn
+地亩	dì mǔ
+地价	dì jià
+地位	dì wèi
+地保	dì bǎo
+地利	dì lì
+地力	dì lì
+地动	dì dòng
+地势	dì shì
+地勤	dì qín
+地北天南	dì běi tiān nán
+地区	dì qū
+地名	dì míng
+地图	dì tú
+地址	dì zhǐ
+地块	dì kuài
+地块儿	dì kuài er
+地坪	dì píng
+地坼天崩	dì chè tiān bēng
+地垄	dì lǒng
+地垒	dì lěi
+地埂	dì gěng
+地域	dì yù
+地基	dì jī
+地堡	dì bǎo
+地塌天荒	dì tā tiān huāng
+地塞米松	dì sāi mǐ sōng
+地壳	dì qiào
+地处	dì chǔ
+地大物博	dì dà wù bó
+地头	dì tóu
+地契	dì qì
+地委	dì wěi
+地学	dì xué
+地宫	dì gōng
+地层	dì céng
+地峡	dì xiá
+地崩山摧	dì bēng shān cuī
+地市	dì shì
+地带	dì dài
+地幔	dì màn
+地平	dì píng
+地广人希	dì guǎng rén xī
+地广人稀	dì guǎng rén xī
+地府	dì fǔ
+地形	dì xíng
+地心	dì xīn
+地志	dì zhì
+地摊	dì tān
+地摊儿	dì tān er
+地支	dì zhī
+地政	dì zhèng
+地方	dì fāng
+地旷人稀	dì kuàng rén xī
+地暴十寒	dì pù shí hán
+地机	dì jī
+地权	dì quán
+地板	dì bǎn
+地极	dì jí
+地栗	dì lì
+地核	dì hé
+地梨	dì lí
+地棘天荆	dì jí tiān jīng
+地榆	dì yú
+地步	dì bù
+地段	dì duàn
+地毡	dì zhān
+地毯	dì tǎn
+地气	dì qì
+地沟	dì gōu
+地沥青	dì lì qīng
+地波	dì bō
+地洞	dì dòng
+地温	dì wēn
+地滚球	dì gǔn qiú
+地漏	dì lòu
+地灵人杰	dì líng rén jié
+地炕	dì kàng
+地点	dì diǎn
+地热	dì rè
+地牢	dì láo
+地物	dì wù
+地狱	dì yù
+地球	dì qiú
+地理	dì lǐ
+地瓜	dì guā
+地电	dì diàn
+地界	dì jiè
+地痞	dì pǐ
+地瘠民贫	dì jí mín pín
+地皮	dì pí
+地盘	dì pán
+地矿	dì kuàng
+地砖	dì zhuān
+地磁	dì cí
+地磅	dì bàng
+地租	dì zū
+地秤	dì chèng
+地积	dì jī
+地税	dì shuì
+地穴	dì xué
+地空导弹	dì kōng dǎo dàn
+地窖	dì jiào
+地窟	dì kū
+地窨子	dì yìn zi
+地精	dì jīng
+地线	dì xiàn
+地缘	dì yuán
+地网天罗	dì wǎng tiān luó
+地老天昏	dì lǎo tiān hūn
+地老天荒	dì lǎo tiān huāng
+地老虎	dì lǎo hǔ
+地脉	dì mài
+地脚	dì jiǎo
+地膜	dì mó
+地藏寺	dì zàng sì
+地衣	dì yī
+地表	dì biǎo
+地覆天翻	dì fù tiān fān
+地角	dì jiǎo
+地貌	dì mào
+地负海涵	dì fù hǎi hán
+地质	dì zhì
+地轴	dì zhóu
+地边	dì biān
+地道	dì dào
+地邻	dì lín
+地铁	dì tiě
+地铺	dì pù
+地陷	dì xiàn
+地雷	dì léi
+地震	dì zhèn
+地面	dì miàn
+地骨皮	dì gǔ pí
+地黄	dì huáng
+地龙	dì lóng
+场地	chǎng dì
+场子	chǎng zi
+场屋	cháng wū
+场院	cháng yuàn
+坏东西	huài dōng xi
+坏心眼儿	huài xīn yǎn er
+坏点子	huài diǎn zi
+坏裳为裤	huài shang wéi kù
+坐不重席	zuò bù chóng xí
+坐地分赃	zuò dì fēn zāng
+坐地自划	zuò dì zì huá
+坐月子	zuò yuè zi
+坛子	tán zi
+坝地	bà dì
+坟地	fén dì
+坠地	zhuì dì
+坡地	pō dì
+坤角儿	kūn jué ér
+坦率	tǎn shuài
+坯子	pī zi
+坷垃	kē lā
+垛子	duǒ zi
+垦种	kěn zhòng
+垫儿	diàn er
+垫圈	diàn juàn
+埋三怨四	mán sān yuàn sì
+埋天怨地	mán tiān yuàn dì
+埋怨	mán yuàn
+埋没	mái mò
+城阙	chéng què
+埒才角妙	liè cái jué miào
+埙篪相和	xūn chí xiāng hè
+基地	jī dì
+堆案盈几	duī àn yíng jī
+堕地	duò dì
+堙没	yīn mò
+堡子	bǔ zi
+堰塞湖	yàn sè hú
+堵塞	dǔ sè
+塔什干	tǎ shí gàn
+塞上	sài shàng
+塞北	sài běi
+塞外	sài wài
+塞子	sāi zi
+塞擦音	sè cā yīn
+塞翁之马	sài wēng zhī mǎ
+塞翁失马	sài wēng shī mǎ
+塞翁得马	sài wēng dé mǎ
+塞责	sè zé
+塞门	sài mén
+塞音	sè yīn
+填塞	tián sè
+填空	tián kòng
+境地	jìng dì
+墓地	mù dì
+墙倒众人推	qiáng dǎo zhòng rén tuī
+墨斗	mò dǒu
+墨晕	mò yùn
+墨汁未干	mò zhī wèi gān
+墨迹未干	mò jì wèi gān
+壅塞	yōng sè
+壮发冲冠	zhuàng fā chōng guàn
+声乐	shēng yuè
+声应气求	shēng yìng qì qiú
+声求气应	shēng qiú qì yìng
+壹败涂地	yī bài tú dì
+处世	chǔ shì
+处之泰然	chǔ zhī tài rán
+处事	chǔ shì
+处于	chǔ yú
+处以	chǔ yǐ
+处决	chǔ jué
+处分	chǔ fèn
+处刑	chǔ xíng
+处在瓶颈	chǔ zài píng jǐng
+处堂燕雀	chǔ táng yàn què
+处堂燕鹊	chǔ táng yàn què
+处境	chǔ jìng
+处士	chǔ shì
+处女	chǔ nǚ
+处女地	chǔ nǚ dì
+处子	chǔ zǐ
+处实效功	chǔ shí xiào gōng
+处尊居显	chǔ zūn jū xiǎn
+处心积虑	chǔ xīn jī lǜ
+处方	chǔ fāng
+处暑	chǔ shǔ
+处死	chǔ sǐ
+处治	chǔ zhì
+处理	chǔ lǐ
+处罚	chǔ fá
+处置	chǔ zhì
+处身	chǔ shēn
+处高临深	chǔ gāo lín shēn
+复兴	fù xīng
+复辟	fù bì
+夏种	xià zhòng
+夏虫朝菌	xià chóng zhāo jūn
+夕寐宵兴	xī mèi xiāo xīng
+夕惕朝乾	xī tì zhāo qián
+外传	wài zhuàn
+外切	wài qiē
+外合里应	wài hé lǐ yìng
+外地	wài dì
+外场	wài cháng
+外头	wài tou
+外强中干	wài qiáng zhōng gān
+外相	wài xiàng
+外行	wài háng
+外面儿光	wài miàn er guāng
+夙兴夜处	sù xīng yè chǔ
+夙兴夜寐	sù xīng yè mèi
+夙兴昧旦	sù xīng mèi dàn
+多劳多得	duō láo duō de
+多咱	duō zá
+多文为富	duō wén wéi fù
+多普勒效应	duō pǔ lè xiào yìng
+多灾多难	duō zāi duō nàn
+多言数穷	duō yán shuò qióng
+多财善贾	duō cái shàn gǔ
+多钱善贾	duō qián shàn gǔ
+多难兴邦	duō nàn xīng bāng
+夜如何其	yè rú hé jī
+夜曲	yè qǔ
+夜猫子	yè māo zi
+夜长梦多	yè cháng mèng duō
+夜长梦短	yè cháng mèng duǎn
+夜静更阑	yè jìng gēng lán
+够呛	gòu qiàng
+够戗	gòu qiàng
+大事不妙	dà shì bú miào
+大伯子	dà bǎi zǐ
+大兴	dà xīng
+大包干儿	dà bāo gān er
+大地	dà dì
+大堡礁	dà pù jiāo
+大妹子	dà mèi zi
+大姑子	dà gū zi
+大姨子	dà yí zi
+大家伙儿	dà jiā huo er
+大将	dà jiàng
+大师傅	dà shī fū
+大撒把	dà sā bà
+大有可为	dà yǒu kě wéi
+大模大样	dà mú dà yàng
+大汗	dà hán
+大溜	dà liù
+大煞风趣	dà shà fēng qù
+大率	dà shuài
+大璞不完	tài pú bù wán
+大碗儿茶	dà wǎn er chá
+大缪不然	dà miù bù rán
+大而无当	dà ér wú dàng
+大肚子	dà dù zi
+大腹便便	dà fù pián pián
+大舅子	dà jiù zi
+大藏	dà zàng
+大行大市	dà háng dà shì
+大轴子	dà zhòu zǐ
+大都	dà dū
+大难	dà nàn
+大面儿	dà miàn er
+大黄鱼	dài huáng yú
+天下为公	tiān xià wéi gōng
+天下为家	tiān xià wéi jiā
+天下为笼	tiān xià wéi lóng
+天兵天将	tiān bīng tiān jiàng
+天冠地屦	tiān guān dì jù
+天凝地闭	tiān níng dì bì
+天分	tiān fèn
+天华乱坠	tiān huā luàn zhuì
+天南地北	tiān nán dì běi
+天呀	tiān yā
+天地	tiān dì
+天姥山	tiān mǔ shān
+天寒地冻	tiān hán dì dòng
+天崩地坍	tiān bēng dì tān
+天崩地坼	tiān bēng dì chè
+天崩地塌	tiān bēng dì tā
+天崩地裂	tiān bēng dì liè
+天崩地解	tiān bēng dì jiě
+天差地远	tiān chā dì yuǎn
+天干	tiān gān
+天开地辟	tiān kāi dì pì
+天悬地隔	tiān xuán dì gé
+天愁地惨	tiān chóu dì cǎn
+天授地设	tiān shòu dì shè
+天摧地塌	tiān cuī dì tā
+天旋地转	tiān xuán dì zhuàn
+天昏地暗	tiān hūn dì àn
+天昏地黑	tiān hūn dì hēi
+天灾地变	tiān zāi dì biàn
+天灾地妖	tiān zāi dì yāo
+天生一对	tiān shēng yí duì
+天知地知	tiān zhī dì zhī
+天经地义	tiān jīng dì yì
+天经地纬	tiān jīng dì wěi
+天罗地网	tiān luó dì wǎng
+天老地荒	tiān lǎo dì huāng
+天荆地棘	tiān jīng dì jí
+天覆地载	tiān fù dì zǎi
+天诛地灭	tiān zhū dì miè
+天造地设	tiān zào dì shè
+天道好还	tiān dào hǎo huán
+天长地久	tiān cháng dì jiǔ
+天长地老	tiān cháng dì lǎo
+天长日久	tiān cháng rì jiǔ
+天阙	tiān què
+天震地骇	tiān zhèn dì hài
+太冲	tài chòng
+太子参	tài zi shēn
+太监	tài jiàn
+太行山	tài háng shān
+太阳地儿	tài yáng dì ér
+太阿	tài ē
+央行	yāng háng
+失地	shī dì
+失当	shī dàng
+失着	shī zhāo
+失而复得	shī ér fù de
+失调	shī tiáo
+失败为成功之母	shī bài wéi chéng gōng zhī mǔ
+失马塞翁	shī mǎ sài wēng
+头上著头	tóu shàng zhuó tóu
+头会箕敛	tóu kuài jī liǎn
+头会箕赋	tóu kuài jī fù
+头儿	tóu er
+头出头没	tóu chū tóu mò
+头发	tóu fà
+头子	tóu zi
+头没杯案	tóu mò bēi àn
+头童齿豁	tóu tóng chǐ huò
+头足异处	tóu zú yì chǔ
+夷为平地	yí wéi píng dì
+夹克	jiá kè
+夹子	jiā zi
+夹板医驼子	jiá bǎn yī tuó zǐ
+夹衣	jiá yī
+夹袄	jiá ǎo
+夹被	jiá bèi
+夹裤	jiá kù
+夺人所好	duó rén suǒ hào
+夺冠	duó guàn
+夺得	duó de
+奇偶	jī ǒu
+奇函数	jī hán shù
+奇数	jī shù
+奇零	jī líng
+奉为	fèng wéi
+奉公不阿	fèng gōng bù ē
+奉还	fèng huán
+奏乐	zòu yuè
+奏鸣曲	zòu míng qǔ
+奔丧	bēn sāng
+奔命	bèn mìng
+奔头	bèn tou
+奔头儿	bèn tou er
+奖掖	jiǎng yè
+套曲	tào qǔ
+套种	tào zhòng
+奠都	diàn dū
+女仆	nǚ pú
+女大不中留	nǚ dà bù zhòng liú
+女将	nǚ jiàng
+女相	nǚ xiàng
+女红	nǚ gōng
+女角	nǚ jué
+奴仆	nú pú
+好丹非素	hào dān fēi sù
+好为事端	hào wéi shì duān
+好为人师	hào wéi rén shī
+好事之徒	hào shì zhī tú
+好事者	hào shì zhě
+好佚恶劳	hào yì wù láo
+好动	hào dòng
+好勇斗狠	hào yǒng dòu hěn
+好古	hào gǔ
+好吃懒做	hào chī lǎn zuò
+好吹牛	hào chuī niú
+好善乐施	hào shàn lè shī
+好善嫉恶	hào shàn jí è
+好善恶恶	hǎo shàn wù è
+好大喜功	hào dà xǐ gōng
+好天儿	hǎo tiān er
+好奇	hào qí
+好学	hào xué
+好客	hào kè
+好尚	hào shàng
+好得很	hǎo de hěn
+好恶	hào wù
+好战	hào zhàn
+好战分子	hào zhàn fèn zi
+好整以暇	hào zhěng yǐ xiá
+好斗	hào dòu
+好景不长	hǎo jǐng bù cháng
+好样儿的	hǎo yàng er de
+好梦不长	hǎo mèng bù cháng
+好生之德	hào shēng zhī dé
+好管闲事	hào guǎn xián shì
+好胜	hào shèng
+好自为之	hǎo zì wéi zhī
+好色	hào sè
+好行小惠	hào xíng xiǎo huì
+好读书	hào dú shū
+好谋善断	hào móu shàn duàn
+好逸恶劳	hào yì wù láo
+好酒贪杯	hào jiǔ tān bēi
+好问决疑	hào wèn jué yí
+好问则裕	hào wèn zé yù
+好骑者堕	hào qí zhě duò
+好高务远	hào gāo wù yuǎn
+好高骛远	hào gāo wù yuǎn
+好高鹜远	hào gāo wù yuǎn
+如切如磋	rú qiē rú cuō
+如履薄冰	rú lǚ bó bīng
+如应斯响	rú yìng sī xiǎng
+如拾地芥	rú shí dì jiè
+如数家珍	rú shǔ jiā zhēn
+如来佛	rú lái fó
+妄为	wàng wéi
+妖由人兴	yāo yóu rén xīng
+妗子	jìn zi
+妙着	miào zhāo
+妞儿	niū er
+妞子	niū zi
+妥当	tuǒ dàng
+姑射神人	gū yè shén rén
+姓仇	xìng qiú
+姓任	xìng rén
+姓冠	xìng guàn
+姓干	xìng gān
+姓解	xìng xiè
+委委佗佗	wēi wēi tuó tuó
+委曲成全	wěi qǔ chéng quán
+委肉虎蹊	wěi ròu hǔ xī
+委蛇	wēi yí
+委靡	wěi mǐ
+姘头	pīn tou
+姥姥	lǎo lao
+威吓	wēi hè
+娘们儿	niáng men er
+婀娜	ē nuó
+婆婆	pó po
+婊子	biǎo zi
+婚丧喜庆	hūn sāng xǐ qìng
+婚假	hūn jià
+婵媛	chán yuán
+婶儿	shěn er
+媳妇儿	xí fù er
+嫂子	sǎo zi
+嫌恶	xián wù
+嫌长道短	xián cháng dào duǎn
+嫚子	mān zi
+嫣然一笑	yān rán yí xiào
+子为父隐	zǐ wéi fù yǐn
+孕吐	yùn tù
+字帖	zì tiè
+字帖儿	zì tiě ér
+字模	zì mú
+字眼儿	zì yǎn er
+孙子	sūn zi
+孟什维克	mèng shí wéi kè
+孤单一人	gū dān yì rén
+孤文只义	gū wén zhī yì
+孤注一掷	gū zhù yí zhì
+孤独矜寡	gū dú guān guǎ
+孤身只影	gū shēn zhī yǐng
+孩子	hái zi
+宁为玉碎	nìng wéi yù suì
+宁可	nìng kě
+宁愿	nìng yuàn
+宁折不弯	nìng zhé bù wān
+宁死不屈	nìng sǐ bù qū
+宁缺勿滥	nìng quē wù làn
+宁缺毋滥	nìng quē wú làn
+宁肯	nìng kěn
+宅地	zhái dì
+守丧	shǒu sāng
+守分	shǒu fèn
+守将	shǒu jiàng
+守正不阿	shǒu zhèng bù ē
+守阙抱残	shǒu què bào cán
+安分	ān fèn
+安常处顺	ān cháng chǔ shùn
+安时处顺	ān shí chǔ shùn
+安步当车	ān bù dàng chē
+安老怀少	ān lǎo huái shào
+安身为乐	ān shēn wéi lè
+安身之地	ān shēn zhī dì
+安魂曲	ān hún qǔ
+官倒	guān dǎo
+官地	guān dì
+官官相为	guān guān xiāng wéi
+官差	guān chāi
+定冠词	dìng guàn cí
+定名为	dìng míng wéi
+定当	dìng dàng
+定都	dìng dū
+宝刹	bǎo chà
+宝地	bǎo dì
+宝应	bǎo yìng
+宝盖儿	bǎo gài er
+宝藏	bǎo zàng
+实与有力	shí yù yǒu lì
+实偪处此	shí bī chǔ cǐ
+实地	shí dì
+实相	shí xiàng
+实蕃有徒	shí fān yǒu tú
+实逼处此	shí bī chǔ cǐ
+审处	shěn chǔ
+审己度人	shěn jǐ duó rén
+审度	shěn duó
+审时度势	shěn shí duó shì
+审曲面势	shěn qǔ miàn shì
+审曲面埶	shěn qǔ miàn shì
+审校	shěn jiào
+宫掖	gōng yè
+宫阙	gōng què
+宰相	zǎi xiàng
+害臊	hài sào
+宴安酖毒	yàn ān dān dú
+家什	jiā shí
+家仆	jiā pú
+家伙	jiā huo
+家将	jiā jiàng
+家底儿	jiā dǐ er
+家当	jiā dàng
+家无儋石	jiā wú dàn shí
+家无担石	jiā wú dàn shí
+家种	jiā zhòng
+家累	jiā lěi
+家给人足	jiā jǐ rén zú
+家给户足	jiā jǐ hù zú
+家给民足	jiā jǐ mín zú
+家长礼短	jiā cháng lǐ duǎn
+家长里短	jiā cháng lǐ duǎn
+家雀	jiā qiǎo
+容膝之地	róng xī zhī dì
+宽大为怀	kuān dà wéi huái
+宿将	sù jiàng
+宿水飡风	xiǔ shuǐ cān fēng
+宿水餐风	xiǔ shuǐ cān fēng
+宿舍	sù shè
+宿雨餐风	xiǔ yǔ cān fēng
+寂天寞地	jì tiān mò dì
+密发	mì fà
+富商大贾	fù shāng dà gǔ
+富国彊兵	fù guó qiáng bīng
+富贾	fù gǔ
+寒伧	hán chen
+寒假	hán jià
+寒舍	hán shè
+寒酸相	hán suān xiàng
+寒颤	hán zhàn
+察察为明	chá chá wéi míng
+寡凫单鹄	guǎ fú dān hú
+寡廉鲜耻	guǎ lián xiǎn chǐ
+寡见鲜闻	guǎ jiàn xiǎn wén
+寥寥可数	liáo liáo kě shǔ
+寸善片长	cùn shàn piàn cháng
+寸土尺地	cùn tǔ chǐ dì
+寸地尺天	cùn dì chǐ tiān
+寸有所长	cùn yǒu suǒ cháng
+寸积铢累	cùn jī zhū lěi
+寸量铢称	cùn liáng zhū chēng
+寸长尺技	cùn cháng chǐ jì
+寸长尺短	cùn cháng chǐ duǎn
+寸长片善	cùn cháng piàn shàn
+对应	duì yìng
+对得住	duì de zhù
+对得起	duì de qǐ
+对称	duì chèn
+对薄公堂	duì bù gōng táng
+寺观	sì guàn
+寻思	xín sī
+寻行数墨	xún háng shǔ mò
+封地	fēng dì
+封妻荫子	fēng qī yìn zǐ
+封禅	fēng shàn
+封豕长蛇	fēng shǐ cháng shé
+射干	yè gàn
+将令	jiàng lìng
+将伯之助	qiāng bó zhī zhù
+将伯之呼	qiāng bó zhī hū
+将兵	jiàng bīng
+将功折过	jiāng gōng shé guò
+将士	jiàng shì
+将官	jiàng guān
+将将	qiāng qiāng
+将尉	jiàng wèi
+将帅	jiàng shuài
+将才	jiàng cái
+将校	jiàng xiào
+将相	jiàng xiàng
+将进酒	qiāng jìn jiǔ
+将遇良材	jiàng yù liáng cái
+将门	jiàng mén
+将门有将	jiàng mén yǒu jiàng
+将领	jiàng lǐng
+尉犁	yù lí
+尉迟	yù chí
+小事一件	xiǎo shì yí jiàn
+小人儿	xiǎo rén er
+小传	xiǎo zhuàn
+小便宜	xiǎo pián yí
+小家子气	xiǎo jiā zi qì
+小将	xiǎo jiàng
+小尕子	xiǎo gǎ zi
+小廉曲谨	xiǎo lián qǔ jǐn
+小曲	xiǎo qǔ
+小眼薄皮	xiǎo yǎn bó pí
+小肚子	xiǎo dù zi
+小舅子	xiǎo jiù zi
+小道儿消息	xiǎo dào er xiāo xī
+小院儿	xiǎo yuàn er
+少不了	shào bù liǎo
+少不得	shào bù dé
+少不更事	shào bù gēng shì
+少不经事	shào bù jīng shì
+少东家	shào dōng jiā
+少儿	shào ér
+少先队	shào xiān duì
+少商	shào shāng
+少壮	shào zhuàng
+少女	shào nǚ
+少奶奶	shào nǎi nai
+少妇	shào fù
+少将	shào jiàng
+少尉	shào wèi
+少小	shào xiǎo
+少帅	shào shuài
+少年	shào nián
+少府	shào fǔ
+少成若性	shào chéng ruò xìng
+少掌柜	shào zhǎng guì
+少林	shào lín
+少校	shào xiào
+少爷	shào yé
+少男	shào nán
+少相	shào xiāng
+少管所	shào guǎn suǒ
+尕驴儿	gǎ lǘ er
+尖削	jiān xiāo
+尖嘴薄舌	jiān zuǐ bó shé
+尖担两头脱	jiān dàn liǎng tóu tuō
+尝鼎一脔	cháng dǐng yì luán
+尥蹶子	liào juě zi
+尨眉皓发	máng méi hào fà
+就地	jiù dì
+尸居龙见	shī jū lóng xiàn
+尺二冤家	chǐ èr yuān jia
+尺头	chǐ tou
+尺子	chǐ zi
+尺寸之地	chǐ cùn zhī dì
+尺布斗粟	chǐ bù dǒu sù
+尺短寸长	chǐ duǎn cùn cháng
+尽义务	jìn yì wù
+尽人事	jìn rén shì
+尽人皆知	jìn rén jiē zhī
+尽付东流	jìn fù dōng liú
+尽信书不如无书	jìn xìn shū bù rú wú shū
+尽入彀中	jìn rù gòu zhōng
+尽全力	jìn quán lì
+尽兴	jìn xìng
+尽其所能	jìn qí suǒ néng
+尽其所长	jìn qí suǒ cháng
+尽力	jìn lì
+尽力而为	jìn lì ér wéi
+尽善尽美	jìn shàn jìn měi
+尽头	jìn tóu
+尽如人意	jìn rú rén yì
+尽孝	jìn xiào
+尽心	jìn xīn
+尽忠	jìn zhōng
+尽态极妍	jìn tài jí yán
+尽性	jìn xìng
+尽情	jìn qíng
+尽意	jìn yì
+尽收眼底	jìn shōu yǎn dǐ
+尽数	jìn shù
+尽是	jìn shì
+尽显	jìn xiǎn
+尽欢	jìn huān
+尽然	jìn rán
+尽瘁	jìn cuì
+尽着	jìn zhe
+尽美尽善	jìn měi jìn shàn
+尽职	jìn zhí
+尽致	jìn zhì
+尽诚竭节	jìn chéng jié jié
+尽说漂亮话	jìn shuō piào liàng huà
+尽责	jìn zé
+尾巴	wěi ba
+尾随不舍	wěi suí bú shè
+尿泡	suī pào
+尿脬	suī pāo
+尿血	niào xiě
+局地扣天	jú dì kòu tiān
+局地钥天	jú dì yào tiān
+局天促地	jú tiān cù dì
+局天扣地	jú tiān kòu dì
+局天蹐地	jú tiān jí dì
+层台累榭	céng tái lěi xiè
+层见迭出	céng xiàn dié chū
+居不重席	jū bù chóng xí
+居不重茵	jū bù chóng yīn
+居丧	jū sāng
+居处	jū chǔ
+居轴处中	jū zhóu chǔ zhōng
+屈折	qū shé
+屈指可数	qū zhǐ kě shǔ
+屈曲	qū qǔ
+屋子	wū zi
+屎壳郎	shǐ ké làng
+屏住	bǐng zhù
+屏声息气	bǐng shēng xī qì
+屏声敛息	bǐng shēng liǎn xī
+屏声静气	bǐng shēng jìng qì
+屏弃	bǐng qì
+屏息	bǐng xī
+屏气	bǐng qì
+屏迹	bǐng jì
+屏退	bǐng tuì
+屏除	bǐng chú
+屑子	xiè zi
+展地	zhǎn dì
+屙金溺银	ē jīn niào yín
+属垣有耳	zhǔ yuán yǒu ěr
+属意	zhǔ yì
+属文	zhǔ wén
+属望	zhǔ wàng
+属毛离里	zhǔ máo lí lǐ
+属词比事	zhǔ cí bǐ shì
+属辞比事	zhǔ cí bǐ shì
+屠门大嚼	tú mén dà jiáo
+履薄临深	lǚ bó lín shēn
+屯子	tún zi
+屯蹶否塞	tún juě fǒu sāi
+山公倒载	shān gōng dǎo zǎi
+山地	shān dì
+山大王	shān dài wáng
+山崩地坼	shān bēng dì chè
+山崩地塌	shān bēng dì tā
+山崩地裂	shān bēng dì liè
+山崩钟应	shān bēng zhōng yìng
+山殽野湋	shān yáo yě wéi
+山溜穿石	shān liù chuān shí
+山穷水尽	shān qióng shuǐ jìn
+山行海宿	shān xíng hǎi xiǔ
+山重水复	shān chóng shuǐ fù
+山长水远	shān cháng shuǐ yuǎn
+山长水阔	shān cháng shuǐ kuò
+山阴乘兴	shān yīn chéng xīng
+山高水长	shān gāo shuǐ cháng
+山鸣谷应	shān míng gǔ yìng
+岁聿其莫	suì yù qí mù
+岂弟君子	kǎi tì jūn zǐ
+岔子	chà zi
+岗地	gǎng dì
+岗头泽底	gāng tóu zé dǐ
+岩居穴处	yán jū xué chǔ
+岩栖穴处	yán qī xué chǔ
+岩芯	yán xìn
+岳镇渊渟	yuè zhèn yuān tīng
+峨峨汤汤	é é shāng shāng
+崛地而起	jué dì ér qǐ
+川渟岳峙	chuān tīng yuè zhì
+巡更	xún gēng
+巢居穴处	cháo jū xué chǔ
+工地	gōng dì
+工夫	gōng fu
+工尺	gōng chě
+工行	gōng háng
+左传	zuǒ zhuàn
+左撇子	zuǒ piě zi
+左支右调	zuǒ zhī yòu tiáo
+左邻右舍	zuǒ lín yòu shè
+巧发奇中	qiǎo fā qí zhòng
+巨贾	jù gǔ
+差一点儿	chà yì diǎn er
+差三错四	chā sān cuò sì
+差不多	chà bu duō
+差之千里	chā zhī qiān lǐ
+差之毫厘	chā zhī háo lí
+差事	chāi shì
+差人去	chāi rén qù
+差价	chā jià
+差使	chāi shǐ
+差值	chā zhí
+差分	chā fēn
+差别	chā bié
+差动	chā dòng
+差可	chā kě
+差异	chā yì
+差强人意	chā qiáng rén yì
+差役	chāi yì
+差得很远	chà de hěn yuǎn
+差得远	chà de yuǎn
+差拨	chāi bō
+差数	chā shù
+差旅费	chāi lǚ fèi
+差池	chā chí
+差缺	chāi quē
+差距	chā jù
+差遣	chāi qiǎn
+差错	chā cuò
+差额	chā é
+差饷	chāi xiǎng
+巴勒斯坦	bā lè sī tǎn
+巴巴结结	bā bā jiē jiē
+巷子	xiàng zi
+巷道	hàng dào
+布天盖地	bù tiān gài dì
+布尔什维克	bù ěr shí wéi kè
+布鲁塞尔	bù lǔ sài ěr
+师直为壮	shī zhí wéi zhuàng
+帖子	tiě zi
+帘子	lián zi
+帝都	dì dū
+带累	dài lěi
+席地	xí dì
+帷薄不修	wéi bó bù xiū
+帽子	mào zi
+幌子	huǎng zi
+幔子	màn zi
+幛子	zhàng zi
+干云蔽日	gān yún bì rì
+干亲	gān qīn
+干儿	gān ér
+干冰	gān bīng
+干冷	gān lěng
+干净	gān jìng
+干卿底事	gān qīng dǐ shì
+干号	gān háo
+干名采誉	gān míng cǎi yù
+干吗	gàn má
+干呕	gān ǒu
+干咳	gān ké
+干哕	gān yuě
+干哭	gān kū
+干啼湿哭	gān tí shī kū
+干嘛	gàn má
+干嚎	gān háo
+干城	gān chéng
+干城之将	gān chéng zhī jiàng
+干姜	gān jiāng
+干娘	gān niáng
+干将	gàn jiàng
+干将莫邪	gān jiāng mò yé
+干尸	gān shī
+干巴	gān ba
+干巴利脆	gān bā lì cuì
+干巴利落	gān bā lì luò
+干巴巴	gān bā bā
+干干净净	gān gān jìng jìng
+干急	gān jí
+干性油	gān xìng yóu
+干戈	gān gē
+干戈载戢	gān gē zǎi jí
+干打垒	gān dǎ lěi
+干扰	gān rǎo
+干支	gān zhī
+干政	gān zhèng
+干旱	gān hàn
+干杯	gān bēi
+干松	gān sōng
+干果	gān guǒ
+干枯	gān kū
+干柴	gān chái
+干洗	gān xǐ
+干涉	gān shè
+干涩	gān sè
+干涸	gān hé
+干渴	gān kě
+干点	gān diǎn
+干燥	gān zào
+干爸	gān bà
+干爹	gān diē
+干爽	gān shuǎng
+干犯	gān fàn
+干电池	gān diàn chí
+干瘦	gān shòu
+干瘪	gān biě
+干白	gān bái
+干着急	gān zháo jí
+干瞪眼	gān dèng yǎn
+干硬	gān yìng
+干碍	gān ài
+干笑	gān xiào
+干粉	gān fěn
+干粮	gān liáng
+干系	gān xì
+干结	gān jié
+干股	gān gǔ
+干脆	gān cuì
+干花	gān huā
+干草	gān cǎo
+干菜	gān cài
+干薪	gān xīn
+干裂	gān liè
+干谒	gān yè
+干贝	gān bèi
+干货	gān huò
+干连	gān lián
+干酪	gān lào
+干酵母	gān jiào mǔ
+干霄凌云	gān xiāo líng yún
+干预	gān yù
+干饭	gān fàn
+干馏	gān liú
+干鲜果品	gān xiān guǒ pǐn
+平地	píng dì
+平巷	píng hàng
+平铺	píng pū
+年假	nián jià
+年分	nián fèn
+年少	nián shào
+并为一谈	bìng wéi yī tán
+并处	bìng chǔ
+并州	bīng zhōu
+幸得	xìng de
+幻想曲	huàn xiǎng qǔ
+幽咽	yōu yè
+广种薄收	guǎng zhòng bó shōu
+广譬曲谕	guǎng pì qǔ yù
+广陵散绝	guǎng líng sǎn jué
+庄严宝相	zhuāng yán bǎo xiàng
+庄稼地	zhuāng jià dì
+庇荫	bì yìn
+床头金尽	chuáng tóu jīn jìn
+床子	chuáng zi
+序曲	xù qǔ
+应举	yìng jǔ
+应从	yìng cóng
+应付	yìng fù
+应傲	yìng ào
+应刃而解	yìng rèn ér jiě
+应分	yīng fèn
+应制	yìng zhì
+应募	yìng mù
+应卯	yìng mǎo
+应变	yìng biàn
+应召	yìng zhào
+应名儿	yìng míng ér
+应名点卯	yìng míng diǎn mǎo
+应命	yìng mìng
+应和	yìng hè
+应声虫	yìng shēng chóng
+应天从人	yìng tiān cóng rén
+应天承运	yìng tiān chéng yùn
+应天顺人	yìng tiān shùn rén
+应天顺民	yìng tiān shùn mín
+应季	yìng jì
+应对	yìng duì
+应市	yìng shì
+应弦而倒	yìng xián ér dǎo
+应征	yìng zhēng
+应徵	yìng zhǐ
+应急	yìng jí
+应战	yìng zhàn
+应手	yìng shǒu
+应承	yìng chéng
+应招	yìng zhāo
+应接	yìng jiē
+应敌	yìng dí
+应时	yìng shí
+应景	yìng jǐng
+应有尽有	yīng yǒu jìn yǒu
+应机立断	yìng jī lì duàn
+应权通变	yìng quán tōng biàn
+应用	yìng yòng
+应答	yìng dá
+应约	yìng yuē
+应考	yìng kǎo
+应聘	yìng pìn
+应节合拍	yìng jié hé pāi
+应诊	yìng zhěn
+应试	yìng shì
+应诺	yìng nuò
+应运	yìng yùn
+应邀	yìng yāo
+应酬	yìng chóu
+应门	yìng mén
+应验	yìng yàn
+底子	dǐ zi
+庚帖	gēng tiě
+庞眉皓发	páng méi hào fà
+度人之心	duó rén zhī xīn
+度人之腹	duó rén zhī fù
+度假	dù jià
+度己以绳	duó jǐ yǐ shéng
+度德量力	duó dé liàng lì
+度曲	dù qǔ
+度长絜大	dù cháng xié dà
+度长絜短	dù cháng xié duǎn
+廊子	láng zi
+延长	yán cháng
+延颈跂踵	yán jǐng qǐ zhǒng
+建行	jiàn háng
+建都	jiàn dū
+开华结果	kāi huā jié guǒ
+开卷	kāi juàn
+开小差	kāi xiǎo chāi
+开户行	kāi hù háng
+开拓	kāi tuò
+开疆拓土	kāi jiāng tuò tǔ
+开疆拓境	kāi jiāng tuò jìng
+开疆拓宇	kāi jiāng tuò yǔ
+开豁	kāi huò
+开阔地	kāi kuò dì
+异地	yì dì
+异曲同工	yì qǔ tóng gōng
+弃短就长	qì duǎn jiù cháng
+弃短用长	qì duǎn yòng cháng
+弄口	lòng kǒu
+弄堂	lòng táng
+弄成一团	nòng chéng yì tuán
+弄管调弦	nòng guǎn tiáo xián
+弄脏	nòng zāng
+弓折刀尽	gōng zhé dāo jìn
+引吭悲歌	yǐn háng bēi gē
+引吭高唱	yǐn háng gāo chàng
+引吭高声	yǐn háng gāo shēng
+引吭高歌	yǐn háng gāo gē
+引短推长	yǐn duǎn tuī cháng
+引绳切墨	yǐn shéng qiē mò
+引芯	yǐn xìn
+弟弟	dì di
+张脉偾兴	zhāng mài fèn xīng
+张靓颖	zhāng liàng yǐng
+弥勒	mí lè
+弥勒佛	mí lè fó
+弥缝	mí féng
+弥缝其阙	mí féng qí què
+弦乐	xián yuè
+弦切角	xián qiē jiǎo
+弱冠	ruò guàn
+弹丝品竹	tán sī pǐn zhú
+弹丸之地	dàn wán zhī dì
+弹丸脱手	tán wán tuō shǒu
+弹冠振衣	tán guān zhèn yī
+弹冠振衿	tán guān zhèn jīn
+弹冠相庆	tán guān xiāng qìng
+弹冠结绶	tán guān jié shòu
+弹剑作歌	tán jiàn zuò gē
+弹力	tán lì
+弹劾	tán hé
+弹射	tán shè
+弹尽援绝	dàn jìn yuán jué
+弹尽粮绝	dàn jìn liáng jué
+弹性	tán xìng
+弹指之间	tán zhǐ zhī jiān
+弹斤估两	tán jīn gū liǎng
+弹琴	tán qín
+弹空说嘴	tán kōng shuō zuǐ
+弹簧	tán huáng
+弹腿	tán tuǐ
+弹词	tán cí
+弹跳力	tán tiào lì
+弹钢琴	tán gāng qín
+强不知以为知	qiǎng bù zhī yǐ wéi zhī
+强人	qiǎng rén
+强作解人	qiǎng zuò jiě rén
+强劲	qiáng jìng
+强嘴	jiàng zuǐ
+强嘴拗舌	jiàng zuǐ niù shé
+强将	qiáng jiàng
+强干弱枝	qiáng gān ruò zhī
+强弓劲弩	qiáng gōng jìng nǔ
+强得易贫	qiǎng dé yì pín
+强文假醋	qiǎng wén jiǎ cù
+强横	qiáng hèng
+强死强活	qiǎng sǐ qiǎng huó
+强死赖活	qiǎng sǐ lài huó
+强求	qiǎng qiú
+强留	qiǎng liú
+强直自遂	qiáng zhí zì suí
+强笑	qiǎng xiào
+强而后可	qiǎng ér hòu kě
+强聒不舍	qiǎng guō bù shě
+强自取折	qiáng zì qǔ shé
+强识博闻	qiǎng shí bó wén
+强词	qiǎng cí
+强迫	qiǎng pò
+强逼	qiǎng bī
+强颜	qiǎng yán
+强食自爱	qiǎng shí zì ài
+强食靡角	qiǎng shí mí jiǎo
+归省	guī xǐng
+归还	guī huán
+归降	guī xiáng
+当一天和尚撞一天钟	dāng yì tiān hé shàng zhuàng yì tiān zhōng
+当中间儿	dāng zhōng jiān er
+当作	dàng zuò
+当做	dàng zuò
+当出去	dàng chū qù
+当口儿	dāng kǒu er
+当地	dāng dì
+当外人看	dàng wài rén kàn
+当天	dàng tiān
+当差	dāng chāi
+当成	dàng chéng
+当晚	dàng wǎn
+当月	dàng yuè
+当真	dàng zhēn
+当着不着	dāng zhuó bù zhuó
+当票	dàng piào
+当行出色	dāng háng chū sè
+当行本色	dāng háng běn sè
+当轴处中	dāng zhóu chǔ zhōng
+当铺	dàng pù
+当间儿	dāng jiàn ér
+形单影只	xíng dān yǐng zhī
+形只影单	xíng zhī yǐng dān
+形孤影只	xíng gū yǐng zhī
+彫肝琢肾	diāo gān zhuó shèn
+彬彬济济	bīn bīn jǐ jǐ
+彰善瘅恶	zhāng shàn dàn è
+彰明较着	zhāng míng jiào zhù
+影只形单	yǐng zhī xíng dān
+影只形孤	yǐng zhī xíng gū
+影子	yǐng zi
+彷佛	páng fó
+彼一时此一时	bǐ yì shí cǐ yì shí
+彼倡此和	bǐ chàng cǐ hè
+彼唱此和	bǐ chàng cǐ hè
+往渚还汀	wǎng zhǔ huán tīng
+往还	wǎng huán
+径行直遂	jìng xíng zhí suí
+很不错	hěn bú cuò
+很脏	hěn zāng
+得亏	děi kuī
+得喝水了	děi hē shuǐ le
+得当	dé dàng
+得空	dé kòng
+得薄能鲜	dé bó néng xiān
+得间	dé jiàn
+得马折足	dé mǎ shé zú
+微晕	wēi yùn
+微薄	wēi bó
+德兴市	dé xīng shì
+德薄才疏	dé bó cái shū
+德薄能鲜	dé bó néng xiǎn
+徼幸	jiǎo xìng
+心中一懔	xīn zhōng yì lǐn
+心地	xīn dì
+心宽体胖	xīn kuān tǐ pán
+心广体胖	xīn guǎng tǐ pán
+心急火燎	xīn jí huǒ liǎo
+心惊胆颤	xīn jīng dǎn zhàn
+心手相应	xīn shǒu xiāng yìng
+心拙口夯	xīn zhuō kǒu bèn
+心痒难挝	xīn yǎng nán zhuā
+心细如发	xīn xì rú fà
+心长力短	xīn cháng lì duǎn
+心长绠短	xīn cháng gěng duǎn
+必争之地	bì zhēng zhī dì
+必得	bì děi
+忖度	cǔn duó
+忘啜废枕	wàng chuò fèi zhěn
+忙得不亦乐乎	máng de bú yì lè hū
+忠仆	zhōng pú
+念佛	niàn fó
+念头	niàn tou
+忽地	hū dì
+怀才不遇	huái cái bú yù
+怆地呼天	chuàng dì hū tiān
+怆天呼地	chuàng tiān hū dì
+怎地	zěn dì
+怒发冲冠	nù fà chōng guān
+怒号	nù háo
+怒喝	nù hè
+怔住	zhèng zhù
+怔忪	zhēng zhōng
+思量	sī liáng
+急公好义	jí gōng hào yì
+急公好施	jí gōng hào shī
+急功好利	jí gōng hào lì
+急景凋年	jí yǐng diāo nián
+急来报佛脚	jí lái bào fó jiǎo
+急难	jí nàn
+怨天怨地	yuàn tiān yuàn dì
+怪样儿	guài yàng er
+怪相	guài xiàng
+总得	zǒng děi
+恁地	nèn dì
+恐吓	kǒng hè
+恐怖分子	kǒng bù fèn zi
+恫吓	dòng hè
+恫疑虚喝	dòng yí xū hè
+恫疑虚猲	dòng yí xū gé
+恬不为怪	tián bù wéi guài
+恬不为意	tián bù wéi yì
+恰切	qià qiē
+恰如其分	qià rú qí fèn
+恰当	qià dàng
+恶不去善	wù bù qù shàn
+恶噷噷	è hěn hěn
+恶少	è shào
+恶居下流	wù jū xià liú
+恶心	ě xīn
+恶恶从短	wù wù cóng duǎn
+恶湿居下	wù shī jū xià
+恶煞	è shà
+恶相	è xiàng
+恶紫夺朱	wù zǐ duó zhū
+恶醉强酒	wù zuì qiǎng jiǔ
+悄声	qiǎo shēng
+悄寂	qiǎo jì
+悄没声	qiǎo méi shēng
+悄然	qiǎo rán
+悉索薄赋	xī suǒ bó fù
+悍将	hàn jiàng
+患难	huàn nàn
+悬崖勒马	xuán yá lè mǎ
+悬石程书	xuán dàn chéng shū
+悬首吴阙	xuán shǒu wú què
+悲号	bēi háo
+悲咽	bēi yè
+悲悲切切	bēi bēi qiè qiē
+情深意长	qíng shēn yì cháng
+情至意尽	qíng zhì yì jìn
+情见乎辞	qíng xiàn hū cí
+情见力屈	qíng xiàn lì qū
+情见势屈	qíng xiàn shì qū
+情见埶竭	qíng jiàn shì jié
+情长纸短	qíng cháng zhǐ duǎn
+惊倒	jīng dǎo
+惊天动地	jīng tiān dòng dì
+惜客好义	xī kè hào yì
+惟所欲为	wéi suǒ yù wéi
+惟日为岁	wéi rì wéi suì
+惟肖惟妙	wéi xiāo wéi miào
+惠更斯	huì gēng sī
+惩处	chéng chǔ
+惩艾	chéng yì
+想头	xiǎng tou
+想得到	xiǎng de dào
+愁多夜长	chóu duō yè cháng
+愁长殢酒	chóu cháng tì jiǔ
+意兴索然	yì xīng suǒ rán
+意思	yì si
+愚氓	yú méng
+感天动地	gǎn tiān dòng dì
+感应	gǎn yìng
+感恩荷德	gǎn ēn hè dé
+感荷	gǎn hè
+愧悔无地	kuì huǐ wú dì
+慈悲为本	cí bēi wéi běn
+慕古薄今	mù gǔ bó jīn
+慰藉	wèi jiè
+憎恶	zēng wù
+懂得	dǒng de
+懂行	dǒng háng
+懒得	lǎn de
+懒散	lǎn sǎn
+懒觉	lǎn jiào
+戎行	róng háng
+戏园子	xì yuán zi
+戏子	xì zi
+戏报子	xì bào zi
+戏曲	xì qǔ
+戏班子	xì bān zi
+成个儿	chéng gè er
+成为	chéng wéi
+成佛作祖	chéng fó zuò zǔ
+成分	chéng fèn
+成吉思汗	chéng jí sī hán
+成宿	chéng xiǔ
+成年累月	chéng nián lěi yuè
+成行	chéng háng
+成都	chéng dū
+成风尽垩	chéng fēng jìn è
+戒奢宁俭	jiè shē nìng jiǎn
+戗住	qiàng zhù
+戗脊	qiàng jǐ
+戗金	qiàng jīn
+戗面	qiàng miàn
+战地	zhàn dì
+战天斗地	zhàn tiān dòu dì
+战将	zhàn jiàng
+截铁斩钉	jié tiě zhǎn dìng
+截长补短	jié cháng bǔ duǎn
+戴天履地	dài tiān lǚ dì
+戴天蹐地	dài tiān jí dì
+户限为穿	hù xiàn wéi chuān
+戽斗	hù dǒu
+房地	fáng dì
+房子	fáng zi
+房脊	fáng jí
+房舍	fáng shè
+所作所为	suǒ zuò suǒ wéi
+所在地	suǒ zài dì
+所得	suǒ de
+扁担	biǎn dàn
+扁舟	piān zhōu
+扇动	shān dòng
+扇子	shàn zi
+扇惑	shān huò
+扇枕温席	shān zhěn wēn xí
+扇枕温被	shān zhěn wēn bèi
+扇风	shān fēng
+手卷	shǒu juàn
+手相	shǒu xiàng
+手足异处	shǒu zú yì chǔ
+手足重茧	shǒu zú chóng jiǎn
+才分	cái fèn
+才占八斗	cái zhān bā dǒu
+才夸八斗	cái kuā bā dǒu
+才疏德薄	cái shū dé bó
+才薄智浅	cái bó zhì qiǎn
+才轻德薄	cái qīng dé bó
+才高八斗	cái gāo bā dǒu
+扎挣	zhá zhēng
+扎染	zā rǎn
+扎猛子	zhā měng zi
+扎耳朵	zhā ěr duo
+扑地	pū dì
+扑天盖地	pū tiān gài dì
+扑扇	pū shān
+扑棱	pū lēng
+扒手	pá shǒu
+扒灰	pá huī
+扒窃	pá qiè
+扒粪	pá fèn
+扒糕	pá gāo
+扒耳搔腮	pá ěr sāo sāi
+扒草	pá cǎo
+扒鸡	pá jī
+打一折	dǎ yì zhé
+打中	dǎ zhòng
+打伙儿	dǎ huǒ er
+打倒	dǎ dǎo
+打光棍儿	dǎ guāng gùn er
+打击乐	dǎ jī yuè
+打呃	dǎ e
+打哆嗦	dǎ duō suo
+打场	dǎ cháng
+打家劫舍	dǎ jiā jié shè
+打家截舍	dǎ jiā jié shè
+打工仔	dǎ gōng zǎi
+打拍子	dǎ pāi zi
+打摆子	dǎ bǎi zi
+打擂	dǎ lèi
+打更	dǎ gēng
+打杂儿	dǎ zá er
+打杈	dǎ chà
+打滚儿	dǎ gǔn er
+打烊	dǎ yàng
+打的	dǎ dī
+打谷场	dǎ gǔ cháng
+打躬作揖	dǎ gōng zuō yī
+打转	dǎ zhuàn
+打颤	dǎ zhàn
+托物寓兴	tuō wù yù xīng
+扛大个儿	káng dà gè er
+扛得住	káng de zhù
+扛鼎	gāng dǐng
+扣子	kòu zi
+执拗	zhí niù
+执着	zhí zhuó
+执著	zhí zhuó
+扪参历井	mén shēn lì jǐng
+扫地	sǎo dì
+扫地以尽	sǎo dì yǐ jìn
+扫地俱尽	sǎo dì jù jìn
+扫帚	sào zhǒu
+扫把	sào bǎ
+扬场	yáng cháng
+扬眉眴目	yáng méi shùn mù
+扬长	yáng cháng
+扬风扢雅	yáng fēng jié yǎ
+扭亏为盈	niǔ kuī wéi yíng
+扮相	bàn xiàng
+扯纤拉烟	chě qiàn lā yān
+扳倒	bān dǎo
+扶掖	fú yè
+批假	pī jià
+批吭捣虚	pī háng dǎo xū
+批风抹月	pī fēng mò yuè
+扼吭夺食	è háng duó shí
+扼吭拊背	è háng fǔ bèi
+扼襟控咽	è jīn kòng yān
+找头	zhǎo tou
+找得到	zhǎo de dào
+找着	zhǎo zháo
+找茬儿	zhǎo chá er
+承应	chéng yìng
+抄没	chāo mò
+把口儿	bǎ kǒu er
+把子	bǎ zi
+抑塞磊落	yì sè lěi luò
+抓差	zhuā chāi
+抓空儿	zhuā kòng er
+投传而去	tóu zhuàn ér qù
+投其所好	tóu qí suǒ hào
+投奔	tóu bèn
+投机分子	tóu jī fèn zi
+投降	tóu xiáng
+抖搂	dǒu lōu
+抗颜为师	kàng yán wéi shī
+折堕	shé duò
+折头	zhé tou
+折子	zhé zi
+折本	shé běn
+折秤	shé chèng
+折箭为誓	shé jiàn wéi shì
+折耗	shé hào
+折腰五斗	shé yāo wǔ dòu
+折腾	zhē teng
+折跟头	zhē gēn tou
+折长补短	zhé cháng bǔ duǎn
+抛到一边	pāo dào yì biān
+抟沙嚼蜡	tuán shā jiáo là
+抢地呼天	qiāng dì hū tiān
+抢种	qiǎng zhòng
+抢风	qiāng fēng
+护发	hù fà
+报丧	bào sāng
+报喜不报忧	bào xǐ bú bào yōu
+报应	bào yìng
+报载	bào zǎi
+抨弹	pēng tán
+披卷	pī juàn
+披发	pī fà
+披发缨冠	pī fā yīng guàn
+披散	pī sǎn
+披肩发	pī jiān fà
+披靡	pī mǐ
+抱佛脚	bào fó jiǎo
+抱关执钥	bào guān zhí yuè
+抱法处势	bào fǎ chǔ shì
+抱蔓摘瓜	bào wàn zhāi guā
+抵得上	dǐ de shàng
+抹下来	mā xià lái
+抹不开	mò bù kāi
+抹墙	mò qiáng
+抹子	mǒ zi
+抹布	mā bù
+抹桌子	mā zhuō zi
+抹灰	mò huī
+抹粉施脂	mò fěn shī zhī
+抹胸	mò xiōng
+押头	yā tou
+押当	yā dàng
+押解	yā jiè
+抽咽	chōu yè
+抽斗	chōu dǒu
+抽祕骋妍	chōu bì chěng yán
+抽空	chōu kòng
+担子	dàn zi
+担担面	dàn dàn miàn
+拉倒	lā dǎo
+拉杆	lā gǎn
+拉枯折朽	lā kū shé xiǔ
+拉纤	lā qiàn
+拉肚子	lā dù zi
+拉长	lā cháng
+拌和	bàn huò
+拍卖行	pāi mài háng
+拐弯抹角	guǎi wān mò jiǎo
+拐棍儿	guǎi gùn er
+拓地	tuò dì
+拓宽	tuò kuān
+拓展	tuò zhǎn
+拓扑	tuò pū
+拓拔	tuò bá
+拓殖	tuò zhí
+拓荒	tuò huāng
+拔地	bá dì
+拔本塞原	bá běn sè yuán
+拔本塞源	bá běn sè yuán
+拖斗	tuō dǒu
+拖沓	tuō tà
+拖累	tuō lěi
+拖长	tuō cháng
+拗不过	niù bù guò
+拗断	ǎo duàn
+拘泥	jū nì
+拘神遣将	jū shén qiǎn jiàng
+拙朴	zhuō piáo
+招供	zhāo gòng
+招行	zhāo háng
+招降	zhāo xiáng
+拜佛	bài fó
+拜倒	bài dǎo
+拜将	bài jiàng
+拣佛烧香	jiǎn fó shāo xiāng
+拥塞	yōng sè
+拧一把	níng yì bǎ
+拧紧	nǐng jǐn
+拧脾气	nìng pí qì
+拨乱为治	bō luàn wéi zhì
+拨云撩雨	bō yún liáo yǔ
+拨嘴撩牙	bō zuǐ liáo yá
+拨雨撩云	bō yǔ liáo yún
+择不开	zhái bù kāi
+择地而蹈	zé dì ér dǎo
+择席	zhái xí
+择菜	zhái cài
+拭目以俟	shì mù yǐ sì
+拮据	jié jū
+拱券	gǒng xuàn
+拱手而降	gǒng shǒu ér xiáng
+拳头	quán tou
+拶子	zǎn zi
+拶指	zǎn zhǐ
+拽巷啰街	zhuài xiàng luó jiē
+拽巷攞街	zhuài xiàng luǒ jiē
+拽耙扶犁	zhuāi pá fú lí
+拾带重还	shí dài zhòng huán
+拾级而上	shè jí ér shàng
+拿得起	ná de qǐ
+持续不断	chí xù bú duàn
+挂席为门	guà xí wéi mén
+挂斗	guà dǒu
+挂累	guà lěi
+指不胜偻	zhǐ bù shèng lǚ
+指供	zhǐ gòng
+指天为誓	zhǐ tiān wéi shì
+指天画地	zhǐ tiān huà dì
+指头	zhǐ tou
+指山卖磨	zhǐ shān mài mò
+指山说磨	zhǐ shān shuō mò
+指树为姓	zhǐ shù wéi xìng
+指甲盖儿	zhǐ jiǎ gài er
+指皁为白	zhǐ zào wéi bái
+指皂为白	zhǐ zào wéi bái
+指腹为婚	zhǐ fù wéi hūn
+指雁为羹	zhǐ yàn wéi gēng
+指鹿为马	zhǐ lù wéi mǎ
+挈瓶之知	qiè píng zhī zhì
+挎斗	kuà dǒu
+挑中	tiāo zhòng
+挑么挑六	tiāo yāo tiāo liù
+挑刺儿	tiāo cì er
+挑动	tiǎo dòng
+挑唆	tiǎo suō
+挑唇料嘴	tiǎo chún liào zuǐ
+挑大梁	tiǎo dà liáng
+挑子	tiāo zi
+挑弄	tiǎo nòng
+挑得篮里便是菜	tiǎo dé lán lǐ biàn shì cài
+挑战	tiǎo zhàn
+挑担	tiāo dàn
+挑拨	tiǎo bō
+挑明	tiǎo míng
+挑灯	tiǎo dēng
+挑牙料唇	tiǎo yá liào chún
+挑花	tiǎo huā
+挑衅	tiǎo xìn
+挑逗	tiǎo dòu
+挑错儿	tiāo cuò er
+挟主行令	jiā zhǔ xíng lìng
+挠直为曲	náo zhí wéi qū
+挡子	dǎng zi
+挣命	zhèng mìng
+挣扎	zhēng zhá
+挣揣	zhèng chuài
+挣脱	zhèng tuō
+挣钱	zhèng qián
+挨冻受饿	ái dòng shòu è
+挨山塞海	āi shān sè hǎi
+挨打	ái dǎ
+挨日子	ái rì zi
+挨时间	ái shí jiān
+挨说	ái shuō
+挨闷雷	ái mèn léi
+挨饿	ái è
+挨骂	ái mà
+振兴	zhèn xīng
+挹斗扬箕	yì dǒu yáng jī
+挺括	tǐng guā
+挼好长发	ruó hǎo cháng fà
+捅娄子	tǒng lóu zi
+捆扎	kǔn zā
+捋虎须	luō hǔ xū
+捋袖子	luō xiù zi
+捋袖揎拳	luō xiù xuān quán
+损兵折将	sǔn bīng zhé jiàng
+损军折将	sǔn jūn zhé jiàng
+捡便宜	jiǎn pián yí
+换帖	huàn tiě
+换斗移星	huàn dǒu yí xīng
+换血	huàn xiě
+换行	huàn háng
+捣乱分子	dǎo luàn fèn zi
+捣虚批吭	dǎo xū pī háng
+据为己有	jù wéi jǐ yǒu
+捰袖揎拳	luò xiù xuān quán
+捱风缉缝	āi fēng qī fèng
+捻土为香	niǎn tǔ wéi xiāng
+掀天动地	xiān tiān dòng dì
+掀天揭地	xiān tiān jiē dì
+掀天斡地	xiān tiān wò dì
+掂斤抹两	diān jīn mò liǎng
+掂量	diān liáng
+掊斗折衡	pǒu dǒu zhé héng
+掌掴	zhǎng guó
+掎挈伺诈	jǐ qiè sì zhà
+掎裳连袂	jǐ cháng lián mèi
+排子车	pǎi zi chē
+排山倒海	pái shān dǎo hǎi
+排忧解难	pái yōu jiě nàn
+排行	pái háng
+排难解纷	pái nàn jiě fēn
+掞藻飞声	shàn zǎo fēi shēng
+掠地攻城	lüè dì gōng chéng
+探亲假	tàn qīn jià
+推天抢地	tuī tiān qiǎng dì
+推干就湿	tuī gān jiù shī
+推枯折腐	tuī kū shé fǔ
+推磨	tuī mò
+措辞不当	cuò cí bú dàng
+掴手	guó shǒu
+掷地作金石声	zhì dì zuò jīn shí shēng
+掷地有声	zhì dì yǒu shēng
+掷地赋声	zhì dì fù shēng
+掷地金声	zhì dì jīn shēng
+掸子	dǎn zi
+掺和	chān huo
+揆情度理	kuí qíng duó lǐ
+揆理度情	kuí lǐ duó qíng
+揎拳捋袖	xuān quán luō xiù
+揎拳捰袖	xuān quán luǒ xiù
+提溜	dī liū
+提防	dī fáng
+插曲	chā qǔ
+插空	chā kòng
+握发吐哺	wò fà tǔ bǔ
+揣合逢迎	chuǎi hé féng yíng
+揣度	chuǎi duó
+揣想	chuǎi xiǎng
+揣手儿	chuāi shǒu er
+揣摩	chuǎi mó
+揣摸	chuǎi mō
+揣时度力	chuǎi shí duó lì
+揣测	chuǎi cè
+揭地掀天	jiē dì xiān tiān
+揭帖	jiē tiě
+揭衣涉水	qì yī shè shuǐ
+援藏	yuán zàng
+搀和	chān huo
+搀行夺市	chān háng duó shì
+搁不住	gé bú zhù
+搁得住	gé de zhù
+搅和	jiǎo huo
+搅混	jiǎo gǔn
+搋子	chuāi zi
+搪塞	táng sè
+搴旗取将	qiān qí qǔ jiàng
+搴旗斩将	qiān qí zhǎn jiàng
+搶水	qiāng shuǐ
+摆摊儿	bǎi tān er
+摆擂	bǎi lèi
+摇头晃脑	yáo tóu huàng nǎo
+摇把	yáo bà
+摇晃	yáo huàng
+摇滚乐	yáo gǔn yuè
+摇笔杆儿	yáo bǐ gǎn er
+摇篮曲	yáo lán qǔ
+摊子	tān zi
+摔倒	shuāi dǎo
+摔打	shuāi dá
+摘桃子	zhāi táo zi
+摧刚为柔	cuī gāng wéi róu
+摩挲	mā sā
+摸不着	mō bù zháo
+摸不着边	mō bù zhuó biān
+摸头不着	mō tóu bù zháo
+摸门不着	mō mén bù zháo
+摸门儿	mō mén er
+摸黑儿	mō hēi er
+撅坑撅堑	jué kēng jué qiàn
+撇呆打堕	piě dāi dǎ duò
+撇嘴	piě zuǐ
+撇条	piě tiáo
+撑天拄地	chēng tiān zhǔ dì
+撑天柱地	chēng tiān zhù dì
+撒布	sǎ bù
+撒播	sǎ bō
+撒施	sǎ shī
+撒种	sǎ zhǒng
+撒落	sǎ luò
+撒豆成兵	sǎ dòu chéng bīng
+撤差	chè chāi
+撩乱	liáo luàn
+撩云拨雨	liáo yún bō yǔ
+撩人	liáo rén
+撩动	liáo dòng
+撩开	liáo kāi
+撩拨	liáo bō
+撩火加油	liáo huǒ jiā yóu
+撩蜂剔蝎	liáo fēng tī xiē
+撩蜂吃螫	liáo fēng chī shì
+撩逗	liáo dòu
+播撒	bō sǎ
+播穅眯目	bō kāng mǐ mù
+播糠眯目	bō kāng mǐ mù
+撮科打哄	cuō kē dǎ hòng
+撼地摇天	hàn dì yáo tiān
+撼天动地	hàn tiān dòng dì
+撼天震地	hàn tiān zhèn dì
+擂主	lèi zhǔ
+擂台	lèi tái
+擅长	shàn cháng
+擢发莫数	zhuó fà mò shǔ
+擢发难数	zhuó fà nán shǔ
+擦拳抹掌	cā quán mò zhǎng
+擿埴索涂	zhāi zhí suǒ tú
+擿埴索途	zhāi zhí suǒ tú
+擿植索涂	zhāi zhí suǒ tú
+攀供	pān gòng
+攀藤揽葛	pān téng lǎn gě
+攀藤附葛	pān téng fù gě
+攀蟾折桂	pān chán shé guì
+攒三聚五	cuán sān jù wǔ
+攒三集五	cuán sān jí wǔ
+攒动	cuán dòng
+攒射	cuán shè
+攒盒	cuán hé
+攒眉	cuán méi
+攒聚	cuán jù
+攒锋聚镝	cuán fēng jù dí
+攒集	cuán jí
+攒零合整	cuán líng hé zhěng
+攫为己有	jué wéi jǐ yǒu
+支差	zhī chāi
+支应	zhī yìng
+支招儿	zhī zhāo er
+支着	zhī zhāo
+收摊儿	shōu tān er
+收旗卷伞	shōu qí juàn sǎn
+收载	shōu zǎi
+改为	gǎi wéi
+改口沓舌	gǎi kǒu tà shé
+改天换地	gǎi tiān huàn dì
+改恶为善	gǎi è wéi shàn
+改曲易调	gǎi qǔ yì diào
+改行	gǎi háng
+改行为善	gǎi xíng wéi shàn
+攻城掠地	gōng chéng lüè dì
+攻城略地	gōng chéng lüè dì
+攻心扼吭	gōng xīn è háng
+攻过箴阙	gōng guò zhēn què
+放倒	fàng dǎo
+放假	fàng jià
+放血	fàng xiě
+放还	fàng huán
+故地	gù dì
+故态复还	gù tài fù huán
+故都	gù dū
+效应	xiào yìng
+救寒莫如重裘	jiù hán mò rú chóng qiú
+救苦救难	jiù kǔ jiù nàn
+敖不可长	ào bù kě zhǎng
+教一识百	jiāo yī shí bǎi
+教中文	jiāo zhōng wén
+教书	jiāo shū
+教猱升木	jiāo náo shēng mù
+教给	jiāo gěi
+教音乐	jiāo yīn yuè
+敝綈恶粟	bì tì è sù
+敢为敢做	gǎn wéi gǎn zuò
+敢作敢为	gǎn zuò gǎn wéi
+散乱	sǎn luàn
+散件	sǎn jiàn
+散体	sǎn tǐ
+散光	sǎn guāng
+散兵	sǎn bīng
+散剂	sǎn jì
+散发	sàn fà
+散射	sǎn shè
+散居	sǎn jū
+散工	sǎn gōng
+散座	sǎn zuò
+散户	sǎn hù
+散文	sǎn wén
+散曲	sǎn qǔ
+散板	sǎn bǎn
+散架	sǎn jià
+散沙	sǎn shā
+散漫	sǎn màn
+散碎	sǎn suì
+散装	sǎn zhuāng
+散见	sǎn jiàn
+散言碎语	sǎn yán suì yǔ
+散记	sǎn jì
+敦朴	dūn piáo
+敩学相长	xiào xué xiāng cháng
+数一数二	shǔ yī shǔ èr
+数不清	shǔ bù qīng
+数不着	shǔ bù zháo
+数不胜数	shǔ bù shèng shǔ
+数九	shǔ jiǔ
+数以万计	shǔ yǐ wàn jì
+数典忘祖	shǔ diǎn wàng zǔ
+数年如一日	shù nián rú yí rì
+数往知来	shǔ wǎng zhī lái
+数得上	shǔ de shàng
+数得着	shǔ de zháo
+数数	shǔ shù
+数来宝	shǔ lái bǎo
+数白论黄	shǔ bái lùn huáng
+数短论长	shǔ duǎn lùn cháng
+数米而炊	shǔ mǐ ér chuī
+数米量柴	shǔ mǐ liáng chái
+数落	shǔ luò
+数见不鲜	shuò jiàn bù xiān
+数说	shǔ shuō
+数黄道黑	shǔ huáng dào hēi
+数黑论黄	shǔ hēi lùn huáng
+敲骨剥髓	qiāo gǔ bāo suǐ
+整地	zhěng dì
+整躬率物	zhěng gōng shuài wù
+文卷	wén juàn
+文房四侯	wén fáng sì hòu
+文曲星	wén qǔ xīng
+文蛤	wén gé
+斗升之水	dǒu shēng zhī shuǐ
+斗南一人	dǒu nán yī rén
+斗子	dǒu zi
+斗室	dǒu shì
+斗折蛇行	dǒu zhé shé xíng
+斗拱	dǒu gǒng
+斗挹箕扬	dǒu yì jī yáng
+斗方	dǒu fāng
+斗榫合缝	dǒu sǔn hé fèng
+斗渠	dǒu qú
+斗笠	dǒu lì
+斗筲之人	dǒu shāo zhī rén
+斗筲之器	dǒu shāo zhī qì
+斗筲穿窬	dǒu shāo chuān yú
+斗篷	dǒu péng
+斗米尺布	dǒu mǐ chǐ bù
+斗粟尺布	dǒu sù chǐ bù
+斗绝一隅	dǒu jué yī yú
+斗胆	dǒu dǎn
+斗车	dǒu chē
+斗转参横	dǒu zhuǎn shēn héng
+斗转星移	dǒu zhuǎn xīng yí
+斗酒只鸡	dǒu jiǔ zhī jī
+斗酒学士	dǒu jiǔ xué shì
+斗酒百篇	dǒu jiǔ bǎi piān
+斗量筲计	dǒu liáng shāo jì
+斗量车载	dǒu liáng chē zài
+斗门	dǒu mén
+料斗	liào dǒu
+斜长岩	xié cháng yán
+斜长斑岩	xié cháng bān yán
+斜长角闪岩	xié cháng jiǎo shǎn yán
+斤斗	jīn dǒu
+斩将刈旗	zhǎn jiàng yì qí
+斩将搴旗	zhǎn jiàng qiān qí
+斩尽杀绝	zhǎn jìn shā jué
+斩钉切铁	zhǎn dīng qiē tiě
+斫木为舟	zhuó mù wéi zhōu
+斫琱为朴	zhuó diāo wéi pǔ
+斫雕为朴	zhuó diāo wéi pǔ
+断发文身	duàn fà wén shēn
+断发纹身	duàn fà wén shēn
+断手续玉	duàn shóu xù yù
+断木掘地	duàn mù jué dì
+断还归宗	duàn huán guī zōng
+断长续短	duàn cháng xù duǎn
+断长补短	duàn cháng bǔ duǎn
+新兴	xīn xīng
+新斯的明	xīn sī dì míng
+新正	xīn zhēng
+方兴未已	fāng xīng wèi yǐ
+方兴未艾	fāng xīng wèi ài
+方寸万重	fāng cùn wàn chóng
+方寸之地	fāng cùn zhī dì
+方正不阿	fāng zhèng bù ē
+方领圆冠	fāng lǐng yuán guàn
+於菟	wū tú
+施为	shī wéi
+旁引曲证	páng yǐn qǔ zhèng
+旁指曲谕	páng zhǐ qǔ yù
+旁通曲畅	páng tōng qǔ chàng
+旁通曲鬯	páng tōng qǔ chàng
+旅舍	lǚ shè
+旋儿	xuán er
+旋干转坤	xuán qián zhuǎn kūn
+无下箸处	wú xià zhù chǔ
+无与为比	wú yǔ wéi bǐ
+无为	wú wéi
+无人之地	wú rén zhī dì
+无佛处称尊	wú fó chù chēng zūn
+无偏无陂	wú piān wú bēi
+无动为大	wú dòng wéi dà
+无地可容	wú dì kě róng
+无地自厝	wú dì zì cuò
+无地自处	wú dì zì chǔ
+无地自容	wú dì zì róng
+无处	wú chǔ
+无宁	wú nìng
+无容身之地	wú róng shēn zhī dì
+无尽	wú jìn
+无干	wú gān
+无恶不为	wú è bù wéi
+无所不为	wú suǒ bù wéi
+无的放矢	wú dì fàng shǐ
+无着	wú zhuó
+无置锥地	wú zhì zhuī dì
+无能为力	wú néng wéi lì
+无能为役	wú néng wéi yì
+无臭	wú xiù
+无適无莫	wú dí wú mò
+无间	wú jiàn
+无间可伺	wú jiān kě sì
+无颠无倒	wú diān wú dǎo
+日不暇给	rì bù xiá jǐ
+日中为市	rì zhōng wéi shì
+日久天长	rì jiǔ tiān cháng
+日久岁长	rì jiǔ suì cháng
+日削月朘	rì xuē yuè juān
+日复一日	rì fù yí rì
+日头	rì tou
+日子	rì zi
+日引月长	rì yǐn yuè cháng
+日晕	rì yùn
+日月参辰	rì yuè shēn chén
+日朘月减	rì juān yuè jiǎn
+日朘月削	rì juān yuè xuē
+日没	rì mò
+日省月修	rì xǐng yuè xiū
+日省月试	rì xǐng yuè shì
+日省月课	rì xǐng yuè kè
+日短心长	rì duǎn xīn cháng
+日积月累	rì jī yuè lěi
+日薄西山	rì bó xī shān
+日进斗金	rì jìn dǒu jīn
+日长一线	rì cháng yī xiàn
+日长似岁	rì cháng sì suì
+旦不报夕	dàn bú bào xī
+旦暮入地	dàn mù rù dì
+旦种暮成	dàn zhòng mù chéng
+旦角	dàn jué
+旧地	jiù dì
+旧地重游	jiù dì chóng yóu
+旧框框	jiù kuāng kuāng
+旧都	jiù dū
+早占勿药	zǎo zhān wù yào
+旱地	hàn dì
+时兴	shí xīng
+时运不齐	shí yùn bù jì
+时长	shí cháng
+旷日累时	kuàng rì lěi shí
+昆曲	kūn qǔ
+明了	míng liǎo
+明珠弹雀	míng zhū tán què
+明窗净几	míng chuāng jìng jī
+昏天熙地	hūn tiān xī dì
+昏定晨省	hūn dìng chén xǐng
+昏迷不省	hūn mí bù xǐng
+昏镜重明	hūn jìng chóng míng
+昏镜重磨	hūn jìng chóng mó
+易地	yì dì
+易地而处	yì dì ér chǔ
+星占	xīng zhān
+星宿	xīng xiù
+星斗	xīng dǒu
+星相	xīng xiàng
+星移斗转	xīng yí dǒu zhuǎn
+春假	chūn jià
+春种	chūn zhòng
+春蚕到死丝方尽	chūn cán dào sǐ sī fāng jìn
+昧地瞒天	mèi dì mán tiān
+昧地谩天	mèi dì mán tiān
+昧旦晨兴	mèi dàn chén xīng
+昭德塞违	zhāo dé sè wéi
+昼度夜思	zhòu duó yè sī
+显得	xiǎn de
+显豁	xiǎn huò
+晃动	huàng dòng
+晃悠	huàng yōu
+晃摇	huàng yáo
+晃晃	huàng huàng
+晃荡	huàng dàng
+晏安酖毒	yàn ān dān dú
+晒场	shài cháng
+晓得	xiǎo de
+晕倒	yūn dǎo
+晕场	yùn chǎng
+晕头转向	yūn tóu zhuàn xiàng
+晕影	yùn yǐng
+晕池	yùn chí
+晕船	yùn chuán
+晕车	yùn chē
+晕过去	yùn guò qù
+晕针	yùn zhēn
+晕高	yùn gāo
+晚食当肉	wǎn shí dàng ròu
+晦盲否塞	huì máng pǐ sè
+晨兴夜寐	chén xīng yè mèi
+晨昏定省	chén hūn dìng xǐng
+普天率土	pǔ tiān shuài tǔ
+晰毛辨发	xī máo biàn fà
+智尽能索	zhì jìn néng suǒ
+智穷才尽	zhì qióng cái jìn
+晾干	liàng gān
+暑假	shǔ jià
+暖和	nuǎn huo
+暗地	àn dì
+暗扣儿	àn kòu er
+暗箭中人	àn jiàn zhòng rén
+暮去朝来	mù qù zhāo lái
+暮四朝三	mù sì zhāo sān
+暮想朝思	mù xiǎng zhāo sī
+暮暮朝朝	mù mù zhāo zhāo
+暮爨朝舂	mù cuàn zhāo chōng
+暮翠朝红	mù cuì zhāo hóng
+暮虢朝虞	mù guó zhāo yú
+暮雨朝云	mù yǔ zhāo yún
+暴晒	pù shài
+暴腮龙门	pù sāi lóng mén
+暴衣露冠	pù yī lù guàn
+暴衣露盖	pù yī lù gài
+暴露文学	bào lòu wén xué
+曝光	bào guāng
+曲不离口	qǔ bù lí kǒu
+曲剧	qǔ jù
+曲子	qǔ zi
+曲学诐行	qǔ xué bì xíng
+曲学阿世	qǔ xué ā shì
+曲尽其妙	qū jìn qí miào
+曲度	qǔ dù
+曲张	qǔ zhāng
+曲意奉迎	qǔ yì fèng yíng
+曲意承迎	qǔ yì chéng yíng
+曲意迎合	qǔ yì yíng hé
+曲水	qǔ shuǐ
+曲江	qǔ jiāng
+曲池	qǔ chí
+曲泉	qǔ quán
+曲泽	qǔ zé
+曲牌	qǔ pái
+曲目	qǔ mù
+曲眉丰颊	qǔ méi fēng jiá
+曲突移薪	qǔ tū yí xīn
+曲终人散	qǔ zhōng rén sàn
+曲终奏雅	qǔ zhōng zòu yǎ
+曲肱而枕	qǔ gōng ér zhěn
+曲艺	qǔ yì
+曲蟮	qǔ shàn
+曲调	qǔ diào
+曲谱	qǔ pǔ
+曲高和寡	qǔ gāo hè guǎ
+更为	gèng wéi
+更事	gēng shì
+更仆难尽	gèng pú nán jìn
+更仆难数	gēng pú nán shǔ
+更仆难终	gēng pú nán zhōng
+更令明号	gēng lìng míng hào
+更动	gēng dòng
+更卒	gēng zú
+更名	gēng míng
+更唱叠和	gēng chàng dié hé
+更唱迭和	gēng chàng dié hé
+更夫	gēng fū
+更始	gēng shǐ
+更姓改物	gēng xìng gǎi wù
+更定	gēng dìng
+更年期	gēng nián qī
+更张	gēng zhāng
+更弦改辙	gēng xián gǎi zhé
+更弦易辙	gēng xián yì zhé
+更待干罢	gèng dài gān bà
+更换	gēng huàn
+更改	gēng gǎi
+更新	gēng xīn
+更易	gēng yì
+更替	gēng tì
+更次	gēng cì
+更正	gēng zhèng
+更深	gēng shēn
+更生	gēng shēng
+更番	gēng fān
+更衣	gēng yī
+更迭	gēng dié
+更长梦短	gēng cháng mèng duǎn
+更阑人静	gēng lán rén jìng
+更难仆数	gēng nán pú shù
+更鼓	gēng gǔ
+曾不惨然	zēng bù cǎn rán
+曾参杀人	zēng shēn shā rén
+曾孙	zēng sūn
+曾母投杼	zēng mǔ tóu zhù
+曾祖	zēng zǔ
+最后一刻	zuì hòu yí kè
+月中折桂	yuè zhōng shé guì
+月地云阶	yuè dì yún jiē
+月夕花朝	yuè xī huā zhāo
+月夜花朝	yuè yè huā zhāo
+月头儿	yuè tou er
+月晕	yuè yùn
+月氏	yuè zhī
+月没参横	yuè mò shēn héng
+月牙儿	yuè yá er
+月相	yuè xiàng
+月落参横	yuè luò shēn héng
+有三有俩	yǒu sān yǒu liǎng
+有两下子	yǒu liǎng xià zi
+有中国特色的社会主义	yǒu zhōng guó tè shǎi de shè huì zhǔ yì
+有为	yǒu wéi
+有借无还	yǒu jiè wú huán
+有冯有翼	yǒu píng yǒu yì
+有味儿	yǒu wèi er
+有朝一日	yǒu zhāo yī rì
+有模有样	yǒu mú yǒu yàng
+有求必应	yǒu qiú bì yìng
+有的放矢	yǒu dì fàng shǐ
+有空	yǒu kòng
+有空儿	yǒu kòng er
+有门儿	yǒu mén er
+朋比为奸	péng bǐ wéi jiān
+服丧	fú sāng
+望阙谢恩	wàng què xiè ēn
+望风而靡	wàng fēng ér mǐ
+朝三暮二	zhāo sān mù èr
+朝三暮四	zhāo sān mù sì
+朝不保夕	zhāo bù bǎo xī
+朝不保暮	zhāo bù bǎo mù
+朝不及夕	zhāo bù jí xī
+朝不虑夕	zhāo bù lǜ xī
+朝不谋夕	zhāo bù móu xī
+朝乾夕惕	zhāo qián xī tì
+朝乾夕愓	zhāo qián xī dàng
+朝云暮雨	zhāo yún mù yǔ
+朝令夕改	zhāo lìng xī gǎi
+朝令暮改	zhāo lìng mù gǎi
+朝会	zhāo huì
+朝前夕惕	zhāo qián xī tì
+朝升暮合	zhāo shēng mù gě
+朝华夕秀	zhāo huá xī xiù
+朝发夕至	zhāo fā xī zhì
+朝发暮至	zhāo fā mù zhì
+朝夕	zhāo xī
+朝夷暮跖	zhāo yí mù zhí
+朝奏夕召	zhāo zòu xī zhào
+朝奏暮召	zhāo zòu mù zhào
+朝思暮想	zhāo sī mù xiǎng
+朝成夕毁	zhāo chéng xī huǐ
+朝成暮徧	zhāo chéng mù biàn
+朝成暮毁	zhāo chéng mù huǐ
+朝成暮遍	zhāo chéng mù biàn
+朝折暮折	zhāo shé mù shé
+朝攀暮折	zhāo pān mù shé
+朝斯夕斯	zhāo sī xī sī
+朝日	zhāo rì
+朝晖	zhāo huī
+朝暮	zhāo mù
+朝更暮改	zhāo gèng mù gǎi
+朝朝暮暮	zhāo zhāo mù mù
+朝梁暮周	zhāo liáng mù zhōu
+朝梁暮晋	zhāo liáng mù jìn
+朝梁暮陈	zhāo liáng mù chén
+朝欢暮乐	zhāo huān mù lè
+朝歌夜弦	zhāo gē yè xián
+朝歌暮弦	zhāo gē mù xián
+朝气	zhāo qì
+朝生夕死	zhāo shēng xī sǐ
+朝生暮死	zhāo shēng mù sǐ
+朝种暮获	zhāo zhòng mù huò
+朝秦暮楚	zhāo qín mù chǔ
+朝穿暮塞	zhāo chuān mù sāi
+朝经暮史	zhāo jīng mù shǐ
+朝荣夕灭	zhāo róng xī miè
+朝衣东市	zhāo yī dōng shì
+朝趁暮食	zhāo chèn mù shí
+朝过夕改	zhāo guò xī gǎi
+朝钟暮鼓	zhāo zhōng mù gǔ
+朝锺暮鼓	zhāo zhōng mù gǔ
+朝闻夕改	zhāo wén xī gǎi
+朝闻夕死	zhāo wén xī sǐ
+朝闻道夕死可矣	zhāo wén dào xī sǐ kě yǐ
+朝阳	zhāo yáng
+朝霞	zhāo xiá
+朝露	zhāo lù
+朝饔夕飧	zhāo yōng xī sūn
+朝鲜族	cháo xiǎn zú
+朝齑夕盐	zhāo jī xī yán
+朝齑暮盐	zhāo jī mù yán
+期年	jī nián
+木头	mù tou
+木干鸟栖	mù gān niǎo qī
+木杆	mù gǎn
+木栅	mù shān
+木模	mù mú
+木钻	mù zuàn
+未为不可	wèi wéi bù kě
+未了	wèi liǎo
+未卜	wèi bǔ
+未艾方兴	wèi ài fāng xīng
+末了	mò liǎo
+本分	běn fèn
+本地	běn dì
+本相	běn xiàng
+本行	běn háng
+朱干玉戚	zhū gān yù qī
+朱槃玉敦	zhū pán yù duì
+朱盘玉敦	zhū pán yù duì
+朴刀	pō dāo
+朴硝	pò xiāo
+朵颐大嚼	duǒ yí dà jiáo
+机关用尽	jī guān yòng jìn
+机关算尽	jī guān suàn jìn
+杀妻求将	shā qī qiú jiàng
+杀鸡为黍	shā jī wéi shǔ
+杂处	zá chǔ
+杂沓	zá tà
+杂院儿	zá yuàn er
+杆子	gān zi
+杆秤	gǎn chèng
+杆菌	gǎn jūn
+杉木	shā mù
+李卜克内西	lǐ bǔ kè nèi xī
+李子	lǐ zi
+李广不侯	lǐ guǎng bù hòu
+材优干济	cái yōu gàn jǐ
+材薄质衰	cái bó zhì shuāi
+材轻德薄	cái qīng dé bó
+材高知深	cái gāo zhì shēn
+村生泊长	cūn shēng bó cháng
+村舍	cūn shè
+杜默为诗	dù mò wéi shī
+束发	shù fà
+束戈卷甲	shù gē juàn jiǎ
+束椽为柱	shù chuán wéi zhù
+束缊举火	shù yūn jǔ huǒ
+束缊还妇	shù yūn huán fù
+束蒲为脯	shù pú wéi pú
+束身自好	shù shēn zì hào
+杠子	gàng zi
+杠杆	gàng gǎn
+条几	tiáo jī
+条子	tiáo zi
+来头	lái tou
+来得	lái de
+来日方长	lái rì fāng cháng
+杯子	bēi zi
+杼柚之空	zhù zhóu zhī kōng
+杼柚其空	zhù zhóu qí kōng
+杼柚空虚	zhù zhóu kōng xū
+松塔儿	sōng tǎ er
+松散	sōng sǎn
+板上钉钉	bǎn shàng dìng dīng
+板子	bǎn zi
+极为	jí wéi
+极地	jí dì
+极天罔地	jí tiān wǎng dì
+极天蟠地	jí tiān pán dì
+极天际地	jí tiān jì dì
+极深研几	jí shēn yán jī
+极深研幾	jí shēn yán jī
+枉曲直凑	wǎng qǔ zhí còu
+枕头	zhěn tou
+枕席还师	zhěn xí huán shī
+枕曲藉糟	zhěn qū jiè zāo
+枕石嗽流	zhěn shí shù liú
+枕藉	zhěn jiè
+枕麹藉糟	zhěn qū jiè zāo
+林地	lín dì
+果子露	guǒ zi lù
+果干儿	guǒ gān er
+枝子	zhī zi
+枝杈	zhī chà
+枝附叶着	zhī fù yè zhuó
+枝附叶著	zhī fù yè zhuó
+枞阳	zōng yáng
+枣子	zǎo zi
+枪子儿	qiāng zi er
+枪把	qiāng bà
+枪杆	qiāng gǎn
+枪杆子	qiāng gǎn zi
+枭将	xiāo jiàng
+枯干	kū gān
+枯树生华	kū shù shēng huā
+架子	jià zi
+架得住	jià de zhù
+枸橘	gōu jú
+枸橼	jǔ yuán
+柏拉图	bó lā tú
+柏林	bó lín
+柏油纸	bó yóu zhǐ
+某地	mǒu dì
+染坊	rǎn fáng
+柚子	yòu zi
+柚木	yóu mù
+柜子	guì zi
+柞丝绸	zuò sī chóu
+柞木	zuò mù
+柞树	zuò shù
+柞绸	zuò chóu
+柞蚕	zuò cán
+查处	chá chǔ
+查查	zhā zhā
+柬帖	jiǎn tiě
+柱天踏地	zhù tiān tà dì
+柳子戏	liǔ zi xì
+柴沟堡	chái gōu bǔ
+柴立不阿	chái lì bù ē
+柿子	shì zi
+栅子	zhà zi
+栅极	shān jí
+标的	biāo dì
+栋折榱坏	dòng shé cuī huài
+栏干	lán gān
+栏栅	lán shān
+树倒根摧	shù dǎo gēn cuī
+树倒猢孙散	shù dǎo hú sūn sàn
+树倒猢狲散	shù dǎo hú sūn sàn
+树杈	shù chà
+树行子	shù hàng zi
+栓塞	shuān sè
+栖栖	xī xī
+栖风宿雨	qī fēng xiǔ yǔ
+栗子	lì zi
+校准	jiào zhǔn
+校勘	jiào kān
+校场	jiào chǎng
+校对	jiào duì
+校改	jiào gǎi
+校本	jiào běn
+校样	jiào yàng
+校核	jiào hé
+校正	jiào zhèng
+校注	jiào zhù
+校点	jiào diǎn
+校短推长	xiào duǎn tuī cháng
+校短量长	jiào duǎn liáng cháng
+校舍	xiào shè
+校订	jiào dìng
+校阅	jiào yuè
+校验	jiào yàn
+核儿	hú ér
+核桃凹	hé táo wā
+根据地	gēn jù dì
+格格不吐	gē gē bù tǔ
+格格不纳	gē gē bù nà
+栽倒	zāi dǎo
+栽种	zāi zhòng
+桂折一枝	guì shé yī zhī
+桂折兰摧	guì shé lán cuī
+桂玉之地	guì yù zhī dì
+桃蹊柳曲	táo qī liǔ qǔ
+框定	kuāng dìng
+案卷	àn juàn
+案子	àn zi
+桌子	zhuō zi
+桑土绸缪	sāng tǔ chóu miù
+桑户棬枢	sāng hù juàn shū
+桑葚	sāng shèn
+桑葚儿	sāng rèn er
+桠杈	yā chà
+梆子	bāng zi
+梗塞	gěng sè
+梗泛萍漂	gěng fàn píng piāo
+梦撒撩丁	mèng sā liáo dīng
+梭天摸地	suō tiān mō dì
+梯子	tī zi
+梳子	shū zi
+梵刹	fàn chà
+梵呗	fàn bài
+棉猴儿	mián hóu er
+棋输先着	qí shū xiān zhāo
+棋输先著	qí shū xiān zhuó
+棋高一着	qí gāo yī zhāo
+棍子	gùn zi
+棒喝	bàng hè
+棒子面	bàng zi miàn
+棘地荆天	jí dì jīng tiān
+棚圈	péng juàn
+椅子	yǐ zi
+植发冲冠	zhí fà chōng guàn
+植发穿冠	zhí fà chuān guàn
+椎埋屠狗	chuí mái tú gǒu
+椎埋狗窃	chuí mái gǒu qiè
+椎天抢地	chuí tiān qiǎng dì
+椎心呕血	chuí xīn ǒu xuè
+椎心泣血	chuí xīn qì xuè
+椎心顿足	chuí xīn dùn zú
+椎心饮泣	chuí xīn yǐn qì
+椎牛发冢	chuí niú fā zhǒng
+椎牛歃血	chuí niú shà xuè
+椎牛飨士	chuí niú xiǎng shì
+椎肤剥体	chuí fū bō tǐ
+椎肤剥髓	chuí fū bō suǐ
+椎胸跌足	chuí xiōng diē zú
+椎胸顿足	chuí xiōng dùn zú
+椎膺顿足	chuí yīng dùn zú
+椎锋陷阵	chuí fēng xiàn zhèn
+椎锋陷陈	chuí fēng xiàn chén
+椰子	yē zi
+楔子	xiē zi
+楛耘伤岁	kǔ yún shāng suì
+楞伽	léng qié
+楞眉横眼	lèng méi héng yǎn
+楼观	lóu guàn
+榔头	láng tou
+榧子	fěi zi
+榫头	sǔn tou
+榫子	sǔn zi
+榱崩栋折	cuī bēng dòng shé
+榱栋崩折	cuī dòng bēng shé
+槌胸蹋地	chuí xiōng tà dì
+槛花笼鹤	jiàn huā lóng hè
+槟子	bīn zi
+槟榔	bīng láng
+槽子	cáo zi
+模具	mú jù
+模子	mú zi
+模板	mú bǎn
+模样	mú yàng
+横事	hèng shì
+横倒竖卧	héng dǎo shù wò
+横加梗阻	hèng jiā gěng zǔ
+横征暴赋	hèng zhēng bào fù
+横征苛役	hèng zhēng kē yì
+横征苛敛	hèng zhēng kē liǎn
+横恩滥赏	hèng ēn làn shǎng
+横抢武夺	hèng qiǎng wǔ duó
+横抢硬夺	hèng qiǎng yìng duó
+横拖倒拽	héng tuō dào zhuāi
+横无忌惮	hèng wú jì dàn
+横暴	hèng bào
+横死	hèng sǐ
+横殃飞祸	hèng yāng fēi huò
+横灾飞祸	hèng zāi fēi huò
+横祸	hèng huò
+横科暴敛	hèng kē bào liǎn
+横蛮	hèng mán
+横议	hèng yì
+横话	hèng huà
+横财	hèng cái
+横逆	hèng nì
+橄长岩	gǎn cháng yán
+橘化为枳	jú huà wéi zhǐ
+橘子	jú zi
+橙黄桔绿	chéng huáng jú lǜ
+橛子	jué zi
+橡皮钉子	xiàng pí dìng zǐ
+檐溜	yán liù
+檩子	lǐn zi
+欢天喜地	huān tiān xǐ dì
+欺上蒙下	qī shàng mēng xià
+欺哄	qī hǒng
+欺天罔地	qī tiān wǎng dì
+欺天诳地	qī tiān kuáng dì
+欺行霸市	qī háng bà shì
+款曲周至	kuǎn qǔ zhōu zhì
+款识	kuǎn zhì
+歃血为盟	shà xuè wéi méng
+歌曲	gē qǔ
+止戈为武	zhǐ gē wéi wǔ
+止戈兴仁	zhǐ gē xīng rén
+正中下怀	zhèng zhòng xià huái
+正中己怀	zhèng zhòng jǐ huái
+正传	zhèng zhuàn
+正冠李下	zhèng guàn lǐ xià
+正冠纳履	zhèng guàn nà lǚ
+正切	zhèng qiē
+正当防卫	zhèng dàng fáng wèi
+正旦	zhēng dàn
+正月	zhēng yuè
+正朔	zhēng shuò
+正身率下	zhèng shēn shuài xià
+正长岩	zhèng cháng yán
+正长斑岩	zhèng cháng bān yán
+此唱彼和	cǐ chàng bǐ hè
+此地	cǐ dì
+步斗踏罡	bù dǒu tà gāng
+步步为营	bù bù wéi yíng
+步罡踏斗	bù gāng tà dǒu
+武将	wǔ jiàng
+武行	wǔ háng
+歪打正着	wāi dǎ zhèng zháo
+歪歪倒倒	wāi wāi dǎo dǎo
+死劲儿	sǐ jìng er
+死地	sǐ dì
+死对头	sǐ duì tou
+死当	sǐ dàng
+死心塌地	sǐ xīn tā dì
+死心搭地	sǐ xīn dā dì
+死心踏地	sǐ xīn tà dì
+死扣儿	sǐ kòu er
+死无葬身之地	sǐ wú zàng shēn zhī dì
+死败涂地	sǐ bài tú dì
+死难	sǐ nàn
+殆尽	dài jìn
+殉难	xùn nàn
+殊功劲节	shū gōng jìng jié
+残卷	cán juàn
+殒身不恤	yǔn shēn bú xù
+殖民地	zhí mín dì
+殷红	yān hóng
+毁冠裂裳	huǐ guān liè cháng
+毁家纾难	huǐ jiā shū nàn
+毁舟为杕	huǐ zhōu wéi duò
+毁钟为铎	huǐ zhōng wéi duó
+毋宁	wú nìng
+比兴	bǐ xīng
+比勒陀利亚	bǐ lè tuó lì yà
+比干	bǐ gān
+比物属事	bǐ wù zhǔ shì
+比量	bǐ liáng
+毕剥	bì bāo
+毛发	máo fà
+毛发倒竖	máo fà dǎo shù
+毛呢	máo ní
+毛头小子	máo tóu xiǎo zi
+毛葛	máo gě
+毛遂	máo suí
+毡子	zhān zi
+毫发不爽	háo fà bù shuǎng
+毯子	tǎn zi
+民为贵君为轻	mín wéi guì jūn wéi qīng
+民乐	mín yuè
+民以食为天	mín yǐ shí wéi tiān
+民穷财尽	mín qióng cái jìn
+气克斗牛	qì kè dǒu niú
+气冲斗牛	qì chōng dǒu niú
+气冲牛斗	qì chōng niú dǒu
+气吞牛斗	qì tūn niú dǒu
+气息奄奄	qì xī yān yān
+氧吧	yǎng bā
+水中著盐	shuǐ zhōng zhuó yán
+水分	shuǐ fèn
+水地	shuǐ dì
+水尽山穷	shuǐ jìn shān qióng
+水尽鹅飞	shuǐ jìn é fēi
+水栅	shuǐ shān
+水浒传	shuǐ hǔ zhuàn
+水溜	shuǐ liù
+水漂儿	shuǐ piǎo ér
+水穷山尽	shuǐ qióng shān jìn
+水舀子	shuǐ yǎo zi
+水远山长	shuǐ yuǎn shān cháng
+求过于供	qiú guò yú gòng
+求降	qiú xiáng
+汆子	cuān zi
+汗褂儿	hàn guà er
+汗颜无地	hàn yán wú dì
+江河行地	jiāng hé xíng dì
+江淹才尽	jiāng yān cái jìn
+江翻海倒	jiāng fān hǎi dǎo
+江郎才尽	jiāng láng cái jìn
+江都	jiāng dū
+汤婆子	tāng pó zi
+汩没	gǔ mò
+沃地	wò dì
+沈博绝丽	chén bó jué lì
+沉没	chén mò
+沉着	chén zhuó
+沉谋重虑	chén móu chóng lǜ
+沐猴而冠	mù hóu ér guàn
+沐猴衣冠	mù hóu yī guàn
+沓冈复岭	tà gāng fù lǐng
+沓子	tà zǐ
+沓来踵至	tà lái zhǒng zhì
+沓来麕至	tà lái jūn zhì
+沙参	shā shēn
+沙地	shā dì
+沙子	shā zi
+没世	mò shì
+没入	mò rù
+没头没尾	méi tóu mò wěi
+没奈何	mò nài hé
+没完没了	méi wán méi liǎo
+没挑儿	méi tiāo er
+没收	mò shōu
+没样儿	méi yàng er
+没没无闻	mò mò wú wén
+没空	méi kòng
+没药	mò yào
+没落	mò luò
+没衷一是	mò zhōng yī shì
+没谱儿	méi pǔ er
+没过	mò guò
+没金饮羽	mò jīn yǐn yǔ
+没颠没倒	méi diān méi dǎo
+没齿	mò chǐ
+沤沫槿艳	ōu mò jǐn yàn
+沤浮泡影	ōu fú pào yǐng
+沤珠槿艳	ōu zhū jǐn yàn
+沦没	lún mò
+沫儿	mò er
+沫子	mò zi
+沮洳	jù rù
+河南坠子	hé nán zhuì zi
+河涸海干	hé hé hǎi gān
+河清难俟	hé qīng nán sì
+河落海干	hé luò hǎi gān
+沸天震地	fèi tiān zhèn dì
+沸沸汤汤	fèi fèi shāng shāng
+油坊	yóu fáng
+油干火尽	yóu gān huǒ jìn
+油干灯尽	yóu gàn dēng jìn
+油干灯草尽	yóu gān dēng cǎo jìn
+油炸	yóu zhá
+油票儿	yóu piào er
+治丧	zhì sāng
+沼地	zhǎo dì
+沼泽地	zhǎo zé dì
+沾沾自好	zhān zhān zì hào
+泄沓	xiè tà
+泄露	xiè lòu
+泊位	bó wèi
+泊地	pō dì
+泊车	bó chē
+泌阳	bì yáng
+法不阿贵	fǎ bù ē guì
+法家拂士	fǎ jiā bì shì
+法帖	fǎ tiè
+法相	fǎ xiàng
+法轮常转	fǎ lún cháng zhuàn
+泛应曲当	fàn yīng qǔ dāng
+泡子	pāo zǐ
+泡桐	pāo tóng
+泡涨	pào zhàng
+泡货	pāo huò
+波属云委	bō zhǔ yún wěi
+波罗的海	bō luó dì hǎi
+波长	bō cháng
+波骇云属	bō hài yún zhǔ
+泣数行下	qì shù háng xià
+泥古	nì gǔ
+泥名失实	nì míng shī shí
+泥多佛大	ní duō fó dà
+泥子	nì zǐ
+泥而不滓	niè ér bù zǐ
+泪干肠断	lèi gān cháng duàn
+泯没	mǐn mò
+泰斗	tài dǒu
+泰来否往	tài lái pǐ wǎng
+泰来否极	tài lái pǐ jí
+泰极而否	tài jí ér pǐ
+泰然处之	tài rán chǔ zhī
+洁身自好	jié shēn zì hào
+洋为中用	yáng wéi zhōng yòng
+洋味儿	yáng wèi er
+洋洋纚纚	yáng yáng sǎ sǎ
+洋相	yáng xiàng
+洋行	yáng háng
+洒狗血	sǎ gǒu xiě
+洗发	xǐ fà
+洞鉴废兴	dòng jiàn fèi xīng
+津关险塞	jīn guān xiǎn sài
+洪炉燎发	hóng lú liáo fà
+活佛	huó fó
+活儿	huó er
+洼地	wā dì
+流天澈地	liú tiān chè dì
+流血	liú xiě
+流血漂卤	liú xuè piāo lǔ
+浅薄	qiǎn bó
+浇地	jiāo dì
+浇薄	jiāo bó
+浇风薄俗	jiāo fēng bó sú
+测度	cè duó
+测量	cè liáng
+济南	jǐ nán
+济宁	jǐ níng
+济济一堂	jǐ jǐ yī táng
+浑抡吞枣	hún lún tūn zǎo
+浑朴	hún piáo
+浑球儿	hún qiú er
+浒墅关	xǔ shù guān
+浓抹淡妆	nóng mò dàn zhuāng
+浩浩汤汤	hào hào shāng shāng
+浪头	làng tou
+浮收勒折	fú shōu lè shé
+浮栅	fú shān
+浮漂	fú piāo
+浮白载笔	fú bái zǎi bǐ
+浴佛	yù fó
+海参	hǎi shēn
+海参崴	hǎi shēn wēi
+海地	hǎi dì
+海水不可斗量	hǎi shuǐ bù kě dǒu liáng
+海水难量	hǎi shuǐ nán liáng
+海涵地负	hǎi hán dì fù
+海难	hǎi nàn
+浸没	jìn mò
+涓滴不剩	juān dī bú shèng
+涡河	guō hé
+涤地无类	dí dì wú lèi
+涨红	zhàng hóng
+涸思干虑	hé sī gān lǜ
+淋病	lìn bìng
+淡妆轻抹	dàn zhuāng qīng mò
+淡泊	dàn bó
+淡然处之	dàn rán chǔ zhī
+淡薄	dàn bó
+淤塞	yū sè
+淫词艳曲	yín cí yàn qǔ
+淮橘为枳	huái jú wéi zhǐ
+深为	shēn wéi
+深仇宿怨	shēn chóu xiǔ yuàn
+深切着明	shēn qiē zhe míng
+深切着白	shēn qiē zhe bái
+深厉浅揭	shēn lì qiǎn qì
+深山长谷	shēn shān cháng gǔ
+深恶痛嫉	shēn wù tòng jí
+深恶痛疾	shēn wù tòng jí
+深恶痛绝	shēn wù tòng jué
+深文周内	shēn wén zhōu nà
+深文曲折	shēn wén qǔ shé
+深更半夜	shēn gēng bàn yè
+深省	shēn xǐng
+深谷为陵	shēn gǔ wéi líng
+深长	shēn cháng
+混为一体	hùn wéi yì tǐ
+混为一谈	hùn wéi yī tán
+混凝纸浆	hùn níng zhǐ jiàng
+混合面儿	hùn hé miàn er
+混战一场	hùn zhàn yì chǎng
+混活	hún huó
+混混噩噩	hún hún è è
+混然一体	hún rán yī tǐ
+混球儿	hùn qiú er
+淹没	yān mò
+清辞丽曲	qīng cí lì qǔ
+清都绛阙	qīng dōu jiàng què
+清风劲节	qīng fēng jìng jié
+渊涓蠖濩	yuān juān huò hù
+渐仁摩义	jiān rén mó yì
+渐仁摩谊	jiān rén mó yì
+渐染	jiān rǎn
+渐洳	jiān rù
+渐渍	jiān zì
+渔阳鞞鼓	yú yáng pí gǔ
+温凊定省	wēn qìng dìng xǐng
+温席扇枕	wēn xí shān zhěn
+温枕扇席	wēn zhěn shān xí
+温衾扇枕	wēn qīn shān zhěn
+港味儿	gǎng wèi er
+游手好闲	yóu shǒu hào xián
+游说	yóu shuì
+湮没	yān mò
+湾泊	wān bó
+湿地	shī dì
+溃脓	huì nóng
+源地	yuán dì
+源远流长	yuán yuǎn liú cháng
+溘然长往	kè rán cháng wǎng
+溜子	liū zi
+溜溜转	liū liū zhuàn
+溢美溢恶	yì měi yì wù
+溥天率土	pǔ tiān shuài tǔ
+溴吡斯的明	xiù bǐ sī dì míng
+满处	mǎn chǔ
+滩地	tān dì
+滴溜儿	dī liù ér
+滴滴答答	dī dī dā dā
+滴答	dī dā
+漂儿	piāo ér
+漂染	piǎo rǎn
+漂母进饭	piāo mǔ jìn fàn
+漂泊	piāo bó
+漂洗	piǎo xǐ
+漂流	piāo liú
+漂浮	piāo fú
+漂海	piāo hǎi
+漂游	piāo yóu
+漂漂	piāo piāo
+漂白	piǎo bái
+漂砾	piāo lì
+漂移	piāo yí
+漂蓬断梗	piāo péng duàn gěng
+漂零蓬断	piāo líng péng duàn
+漏子	lòu zi
+漏尽更阑	lòu jìn gēng lán
+漏尽钟鸣	lòu jìn zhōng míng
+漏尽锺鸣	lòu jìn zhōng míng
+漏斗	lòu dǒu
+漢藏	hàn zàng
+漫地漫天	màn dì màn tiān
+漫天掩地	màn tiān yǎn dì
+漫天盖地	màn tiān gài dì
+漫长	màn cháng
+漯河	tà hé
+潦倒	liáo dǎo
+潦原浸天	lǎo yuán jìn tiān
+潮差	cháo chā
+澄沙	dèng shā
+澄结	dèng jié
+澜倒波随	lán dǎo bō suí
+澹台	tán tái
+澹泊寡欲	dàn bó guǎ yù
+激将	jī jiàng
+激薄停浇	jī bó tíng jiāo
+火尽灰冷	huǒ jìn huī lěng
+火尽薪传	huǒ jìn xīn chuán
+火急火燎	huǒ jí huǒ liǎo
+火星子	huǒ xīng zi
+火烧火燎	huǒ shāo huǒ liǎo
+火燵	huǒ tā
+火罐儿	huǒ guàn er
+火耕水种	huǒ gēng shuǐ zhòng
+灭景追风	miè yǐng zhuī fēng
+灭此朝食	miè cǐ zhāo shí
+灯尽油干	dēng jìn yóu gān
+灯晕	dēng yùn
+灶头	zào tou
+灾难	zāi nàn
+炉箅子	lú bì zi
+炒肝儿	chǎo gān er
+炫玉贾石	xuàn yù gǔ shí
+炫石为玉	xuàn shí wéi yù
+炮凤烹龙	páo fèng pēng lóng
+炮制	páo zhì
+炮子儿	pào zǐ er
+炮烙	páo luò
+炮筒子	pào tǒng zi
+炰鳖脍鲤	fǒu biē kuài lǐ
+炸丸子	zhá wán zǐ
+炸元宵	zhá yuán xiāo
+炸土豆条	zhá tǔ dòu tiáo
+炸油条	zhá yóu tiáo
+炸油饼	zhá yóu bǐng
+炸烹大虾	zhá pēng dà xiā
+炸糕	zhá gāo
+炸肉丸子	zhá ròu wán zi
+炸虾	zhá xiā
+炸酱	zhá jiàng
+炸鱼	zhá yú
+炸鸡蛋	zhá jī dàn
+点将	diǎn jiàng
+点指划脚	diǎn zhǐ huá jiǎo
+点着	diǎn zháo
+点石为金	diǎn shí wéi jīn
+点种	diǎn zhòng
+烘干	hōng gān
+烟斗	yān dǒu
+烟杆	yān gǎn
+烟熏火燎	yān xūn huǒ liǎo
+烟筒	yān tóng
+烫发	tàng fà
+热和	rè huo
+热地	rè dì
+热得快	rè de kuài
+烹调	pēng tiáo
+烹龙炮凤	pēng lóng páo fèng
+焕然一新	huàn rán yì xīn
+焙干	bèi gān
+焦唇干肺	jiāo chún gān fèi
+焦唇干舌	jiāo chún gān shé
+焦干	jiāo gān
+焮天铄地	xìn tiān shuò dì
+煎炸	jiān zhá
+煞星	shà xīng
+煞有介事	shà yǒu jiè shì
+煞白	shà bái
+煞神	shà shén
+煞费心机	shà fèi xīn jī
+煞费苦心	shà fèi kǔ xīn
+煤熏	méi xùn
+照应	zhào yìng
+照片	zhào piān
+照相	zhào xiàng
+照面儿	zhào miàn er
+煨干就湿	wēi gān jiù shī
+煨干避湿	wēi gān bì shī
+熏倒	xùn dǎo
+熏天赫地	xūn tiān hè dì
+熏着	xùn zháo
+熟地	shú dì
+熨帖	yù tiē
+熨斗	yùn dǒu
+熬更守夜	áo gēng shǒu yè
+熯天炽地	hàn tiān chì dì
+燎发摧枯	liǎo fà cuī kū
+燎如观火	liǎo rú guān huǒ
+燕京	yān jīng
+燕处危巢	yàn chǔ wēi cháo
+燕处焚巢	yàn chǔ fén cháo
+燕子	yàn zi
+燕安酖毒	yàn ān dān dú
+燕山	yān shān
+燕岱之石	yān dài zhī shí
+燕市悲歌	yān shì bēi gē
+燕昭好马	yān zhāo hǎo mǎ
+燕昭市骏	yān zhāo shì jùn
+燕歌赵舞	yān gē zhào wǔ
+燕石妄珍	yān shí wàng zhēn
+燕赵	yān zhào
+燕跃鹄踊	yàn yuè hú yǒng
+燕金募秀	yān jīn mù xiù
+燕雀处堂	yàn què chǔ táng
+燕雀处屋	yàn què chǔ wū
+燕雀安知鸿鹄之志	yàn què ān zhī hóng hú zhī zhì
+燕雀安知鸿鹄志	yàn què ān zhī hóng hú zhì
+燕驾越毂	yān jià yuè gū
+燕骏千金	yān jùn qiān jīn
+爪儿	zhuǎ ér
+爪子	zhuǎ zi
+爪尖儿	zhuǎ jiān er
+爱丽舍宫	ài lì shè gōng
+爱人好士	ài rén hào shì
+爱好	ài hào
+爱生恶死	ài shēng wù sǐ
+爵士乐	jué shì yuè
+父为子隐	fù wéi zǐ yǐn
+父债子还	fù zhài zǐ huán
+片儿	piān er
+片子	piān zi
+片文只事	piàn wén zhī shì
+片甲不还	piàn jiǎ bù huán
+片言只语	piàn yán zhī yǔ
+片词只句	piàn cí zhī jù
+片长末技	piàn cháng mò jì
+片长薄技	piàn cháng bó jì
+片鳞只甲	piàn lín zhī jiǎ
+牌儿	pái er
+牌子	pái zi
+牛不喝水强按头	niú bù hē shuǐ qiǎng àn tóu
+牛仔	niú zǎi
+牛圈	niú juàn
+牛头刨	niú tóu bào
+牛犊子	niú dú zi
+牛肚	niú dǔ
+牛蒡子	niú bàng zi
+牛鞅	niú yàng
+牟平	mù píng
+牢什古子	láo shí gǔ zi
+牧地	mù dì
+牧畜	mù xù
+物以希为贵	wù yǐ xī wéi guì
+物以稀为贵	wù yǐ xī wéi guì
+物尽其用	wù jìn qí yòng
+物稀为贵	wù xī wéi guì
+牵一发而动全身	qiān yī fà ér dòng quán shēn
+牵强	qiān qiǎng
+牵累	qiān lěi
+特地	tè dì
+特长	tè cháng
+犍为	qián wéi
+犯不着	fàn bù zháo
+犯得上	fàn děi shàng
+犯得着	fàn de zháo
+犯而不校	fàn ér bù jiào
+狂想曲	kuáng xiǎng qǔ
+狐藉虎威	hú jiè hǔ wēi
+狐裘尨茸	hú qiú méng róng
+狗续侯冠	gǒu xù hòu guàn
+狧穅及米	shì kāng jí mǐ
+独个儿	dú gè er
+独具只眼	dú jù zhī yǎn
+独处	dú chǔ
+独奏曲	dú zòu qǔ
+独辟蹊径	dú pì xī jìng
+狭长	xiá cháng
+狮子	shī zi
+狼号鬼哭	láng háo guǐ kū
+狼狈为奸	láng bèi wéi jiān
+狼艰狈蹶	láng jiān bèi juě
+狼飡虎咽	láng cān hǔ yān
+猛将	měng jiàng
+猜度	cāi duó
+猜着	cāi zháo
+猪倌儿	zhū guān er
+猪肚	zhū dǔ
+猪肚儿	zhū dǔ er
+猫鼠同处	māo shǔ tóng chǔ
+献血	xiàn xiě
+猴儿急	hóu er jí
+猴子	hóu zi
+獐子	zhāng zi
+率以为常	shuài yǐ wéi cháng
+率先	shuài xiān
+率兽食人	shuài shòu shí rén
+率军	shuài jūn
+率土同庆	shuài tǔ tóng qìng
+率土宅心	shuài tǔ zhái xīn
+率土归心	shuài tǔ guī xīn
+率尔	shuài ěr
+率性	shuài xìng
+率然	shuài rán
+率由旧则	shuài yóu jiù zé
+率由旧章	shuài yóu jiù zhāng
+率直	shuài zhí
+率真	shuài zhēn
+率队	shuài duì
+率领	shuài lǐng
+率马以骥	shuài mǎ yǐ jì
+玉佛	yù fó
+玉卮无当	yù zhī wú dàng
+玉尺量才	yù chǐ liáng cái
+玉米花儿	yù mǐ huā er
+王天下	wàng tiān xià
+王相	wáng xiàng
+王贡弹冠	wáng gòng dàn guàn
+玩儿不转	wán ér bù zhuàn
+环伺	huán sì
+环晕	huán yùn
+现地	xiàn dì
+珠宫贝阙	zhū gōng bèi què
+珠还合浦	zhū huán hé pǔ
+理发	lǐ fà
+琢磨	zhuó mó
+琴曲	qín qǔ
+琴瑟不调	qín sè bù tiáo
+瑗珲	yuàn huī
+瑟弄琴调	sè nòng qín tiáo
+瑟调琴弄	sè tiáo qín nòng
+瑶台银阙	yáo tái yín què
+璇霄丹阙	xuán xiāo dān què
+璧还	bì huán
+瓜子仁儿	guā zi rén er
+瓜子儿	guā zi er
+瓜蔓	guā wàn
+瓣儿	bàn er
+瓤子	ráng zi
+瓦刀	wà dāo
+瓦岗军	wǎ gāng jūn
+瓦窑堡	wǎ yáo bǔ
+瓦舍	wǎ shè
+瓮尽杯干	wèng jìn bēi gān
+瓶子	píng zi
+甑子	zèng zi
+甘为	gān wéi
+甘分随时	gān fèn suí shí
+甘处下流	gān chǔ xià liú
+甚为	shèn wéi
+甚么	shén me
+甚于	shén yú
+甚麼	shén me
+甜味儿	tián wèi er
+生发	shēng fà
+生地	shēng dì
+生灵涂地	shēng líng tú dì
+生角	shēng jué
+生还	shēng huán
+用人不当	yòng rén bú dàng
+用其所长	yòng qí suǒ cháng
+用力一搡	yòng lì yì sǎng
+用地	yòng dì
+用处	yòng chǔ
+用天因地	yòng tiān yīn dì
+用武之地	yòng wǔ zhī dì
+用水和面	yòng shuǐ huò miàn
+用词不当	yòng cí bú dàng
+田地	tián dì
+田父	tián fǔ
+田舍	tián shè
+由头	yóu tou
+由得	yóu de
+甲冠天下	jiǎ guàn tiān xià
+甲壳	jiǎ qiào
+申曲	shēn qǔ
+电刨	diàn bào
+电影片	diàn yǐng piān
+电荷	diàn hè
+电钻	diàn zuàn
+男仆	nán pú
+男儿有泪不轻弹	nán ér yǒu lèi bù qīng tán
+男孩儿	nán hái er
+甸子	diàn zi
+画卷	huà juàn
+画地为牢	huà dì wéi láo
+画地为狱	huà dì wéi yù
+画地作狱	huà dì zuò yù
+画地刻木	huà dì kè mù
+画地成图	huà dì chéng tú
+画地成牢	huà dì chéng láo
+画地而趋	huà dì ér qū
+画帖	huà tiè
+画片儿	huà piàn er
+画荻和丸	huà dí huò wán
+画蛇著足	huà shé zhuó zú
+画龙不成反为狗	huà lóng bù chéng fǎn wéi gǒu
+畅想曲	chàng xiǎng qǔ
+畅所欲为	chàng suǒ yù wéi
+留空	liú kòng
+留难	liú nàn
+畚斗	běn dǒu
+畜产	xù chǎn
+畜养	xù yǎng
+畜圈	chù juàn
+畜妻养子	xù qī yǎng zǐ
+畜牧	xù mù
+畜生	chù sheng
+番将	fān jiàng
+番禺	pān yú
+番窠倒臼	fān kē dǎo jiù
+番茄	fān qié
+疏不间亲	shū bù jiàn qīn
+疏勒	shū lè
+疑为	yí wéi
+疖子	jiē zi
+疙疙瘩瘩	gē gē dā dá
+疟子	yào zǐ
+疲沓	pí tà
+疲疲沓沓	pí pí tà tà
+疾不可为	jí bù kě wéi
+病假	bìng jià
+病革	bìng jí
+症瘕	zhēng jiǎ
+症结	zhēng jié
+痛恶	tòng wù
+痛深恶绝	tòng shēn wù jué
+痛自创艾	tòng zì chuāng yì
+痞子	pǐ zi
+痱子	fèi zi
+瘊子	hóu zi
+瘠薄	jí bó
+瘦猴儿	shòu hóu er
+瘦长	shòu cháng
+瘪三	biē sān
+瘸子	qué zi
+癖好	pǐ hào
+登场	dēng cháng
+登载	dēng zǎi
+白云亲舍	bái yún qīn shè
+白云观	bái yún guàn
+白兰地	bái lán dì
+白卷	bái juàn
+白发	bái fà
+白地	bái dì
+白术	bái zhú
+白玩儿	bái wán er
+白相	bái xiàng
+白眼儿狼	bái yǎn er láng
+白茬儿	bái chá er
+白衣卿相	bái yī qīng xiàng
+白袷蓝衫	bái jiá lán shān
+白首为郎	bái shǒu wéi láng
+百下百着	bǎi xià bǎi zháo
+百中百发	bǎi zhòng bǎi fā
+百了千当	bǎi liǎo qiān dāng
+百兽率舞	bǎi shòu shuài wǔ
+百发百中	bǎi fā bǎi zhòng
+百善孝为先	bǎi shàn xiào wéi xiān
+百堕俱举	bǎi huī jù jǔ
+百孔千创	bǎi kǒng qiān chuāng
+百废俱兴	bǎi fèi jù xīng
+百废具兴	bǎi fèi jù xīng
+百废待兴	bǎi fèi dài xīng
+百日咳	bǎi rì ké
+百舍重茧	bǎi shè chóng jiǎn
+百舍重趼	bǎi shè chóng jiǎn
+百载树人	bǎi zǎi shù rén
+的一确二	dí yī què èr
+的哥	dī gē
+的士	dī shì
+的当	dí dàng
+的确	dí què
+皎阳似火	jiǎo yáng shì huǒ
+皮包骨头	pí bāo gú tou
+皮相	pí xiàng
+皱眉头	zhòu méi tou
+盆地	pén dì
+盈千累万	yíng qiān lěi wàn
+盈篇累牍	yíng piān lěi dú
+盐分	yán fèn
+监利	jiàn lì
+监生	jiàn shēng
+盒子	hé zi
+盖头	gài tou
+盖子	gài zi
+盘儿菜	pán er cài
+盘子	pán zi
+盛器	chéng qì
+盛水不漏	chéng shuǐ bù lòu
+盛菜	chéng cài
+盛饭	chéng fàn
+目下十行	mù xià shí háng
+目不暇给	mù bù xiá jǐ
+目挑心招	mù tiǎo xīn zhāo
+目的	mù dì
+目的地	mù dì dì
+目眦尽裂	mù zì jìn liè
+目瞪舌彊	mù dèng shé jiāng
+直率	zhí shuài
+直筒子	zhí tǒng zi
+直言切谏	zhí yán qiē jiàn
+相与为一	xiāng yǔ wéi yī
+相中	xiāng zhòng
+相书	xiàng shū
+相位	xiàng wèi
+相依为命	xiāng yī wéi mìng
+相公	xiàng gōng
+相册	xiàng cè
+相切相磋	xiāng qiē xiāng cuō
+相国	xiàng guó
+相图	xiàng tú
+相士	xiàng shì
+相声	xiàng shēng
+相处	xiāng chǔ
+相女配夫	xiàng nǚ pèi fū
+相差不大	xiāng chā bú dà
+相差无几	xiāng chā wú jǐ
+相差甚远	xiāng chā shèn yuǎn
+相干	xiāng gān
+相应	xiāng yìng
+相得	xiāng de
+相时而动	xiàng shí ér dòng
+相术	xiàng shù
+相机	xiàng jī
+相機	xiàng jī
+相片	xiàng piān
+相片儿	xiàng piān er
+相率	xiāng shuài
+相称	xiāng chèn
+相纸	xiàng zhǐ
+相角	xiàng jiǎo
+相貌	xiàng mào
+相遗以水	xiāng wèi yǐ shuǐ
+相门有相	xiàng mén yǒu xiàng
+相间	xiāng jiàn
+相面	xiàng miàn
+相马	xiàng mǎ
+相鼠有皮	xiàng shǔ yǒu pí
+盹儿	dǔn er
+盼头	pàn tou
+省亲	xǐng qīn
+省墓	xǐng mù
+省察	xǐng chá
+省得	shěng de
+省悟	xǐng wù
+省视	xǐng shì
+眉头一皱	méi tou yí zhòu
+眉毛胡子一把抓	méi máo hú zi yī bǎ zhuā
+看中	kàn zhòng
+看头	kàn tou
+看头儿	kàn tou er
+看守	kān shǒu
+看家	kān jiā
+看得懂	kàn de dǒng
+看得清	kàn de qīng
+看得起	kàn de qǐ
+看护	kān hù
+看押	kān yā
+看样子	kàn yàng zi
+看相	kàn xiàng
+看管	kān guǎn
+看财奴	kān cái nú
+看门	kān mén
+看青	kān qīng
+真倔	zhēn juè
+真率	zhēn shuài
+真相	zhēn xiàng
+真菌界	zhēn jùn jiè
+眠花藉柳	mián huā jiè liǔ
+眸子	móu zi
+眼不见为净	yǎn bù jiàn wéi jìng
+眼晕	yǎn yùn
+眼眶子	yǎn kuàng zi
+眼见得	yǎn jiàn de
+着三不着两	zháo sān bù zháo liǎng
+着书立说	zhuó shū lì shuō
+着人先鞭	zhuó rén xiān biān
+着人办理	zhuó rén bàn lǐ
+着凉	zháo liáng
+着力	zhuó lì
+着墨	zhuó mò
+着忙	zháo máng
+着急	zháo jí
+着想	zhuó xiǎng
+着意	zhuó yì
+着慌	zháo huāng
+着手	zhuó shǒu
+着数	zhāo shù
+着法	zhāo fǎ
+着火	zháo huǒ
+着眼	zhuó yǎn
+着笔	zhuó bǐ
+着色	zhuó sè
+着落	zhuó luò
+着装	zhuó zhuāng
+着边	zhuó biān
+着迷	zháo mí
+着重	zhuó zhòng
+着陆	zhuó lù
+着风	zháo fēng
+着魔	zháo mó
+睡相	shuì xiàng
+睡着	shuì zháo
+睡觉	shuì jiào
+督率	dū shuài
+睹物兴情	dǔ wù xīng qíng
+瞎子	xiā zi
+瞎蒙	xiā mēng
+瞒哄	mán hǒng
+瞒天昧地	mán tiān mèi dì
+瞒天瞒地	mán tiān mán dì
+瞥一眼	piē yì yǎn
+瞧得起	qiáo de qǐ
+瞿然	jù rán
+矢尽兵穷	shǐ jìn bīng qióng
+知之为知之	zhī zhī wéi zhī zhī
+知了	zhī liǎo
+知其不可为而为之	zhī qí bù kě wéi ér wéi zhī
+知地知天	zhī dì zhī tiān
+知尽能索	zhī jìn néng suǒ
+知疼着热	zhī téng zháo rè
+知疼着痒	zhī téng zháo yǎng
+矫国更俗	jiǎo guó gēng sú
+矫情干誉	jiǎo qíng gān yù
+短中取长	duǎn zhōng qǔ cháng
+短发	duǎn fà
+短叹长吁	duǎn tàn cháng xū
+短见薄识	duǎn jiàn bó shí
+短长	duǎn cháng
+矮人观场	ǎi rén guān cháng
+矮子观场	ǎi zǐ guān cháng
+石头	shí tou
+石头子儿	shí tou zi er
+石子儿	shí zǐ er
+石室金匮	shí shì jīn guì
+石室金鐀	shí shì jīn guì
+石担	shí dàn
+石磨	shí mò
+矿芯	kuàng xìn
+矿难	kuàng nàn
+砚台	yàn tāi
+破愁为笑	pò chóu wéi xiào
+破涕为笑	pò tì wéi xiào
+破烂儿	pò làn er
+破相	pò xiàng
+破矩为圆	pò jǔ wéi yuán
+破觚为圜	pò gū wéi yuán
+硕望宿德	shuò wàng xiǔ dé
+确当	què dàng
+碇泊	dìng bó
+碌碡	liù zhóu
+碎末儿	suì mò er
+碑帖	bēi tiè
+碟子	dié zi
+碱地	jiǎn dì
+碱长花岗岩	jiǎn cháng huā gǎng yán
+碱面儿	jiǎn miàn er
+碾场	niǎn cháng
+碾坊	niǎn fáng
+磅礴	páng bó
+磨叨	mò dāo
+磨坊	mò fáng
+磨子	mò zǐ
+磨房	mò fáng
+磨烦	mò fán
+磨盘	mò pán
+磨砻镌切	mó lóng juān qiē
+磨米	mò mǐ
+磨难	mó nàn
+磨面	mò miàn
+礼为情貌	lǐ wéi qíng mào
+礼乐	lǐ yuè
+礼佛	lǐ fó
+礼坏乐崩	lǐ huài yuè bēng
+礼崩乐坏	lǐ bēng yuè huài
+礼帖	lǐ tiě
+礼让为国	lǐ ràng wéi guó
+祝咽祝哽	zhù yān zhù gěng
+神佛	shén fó
+神兵天将	shén bīng tiān jiàng
+神出鬼没	shén chū guǐ mò
+神号鬼哭	shén háo guǐ kū
+神哗鬼叫	shén huá guǐ jiào
+神差鬼使	shén chāi guǐ shǐ
+神曲	shén qǔ
+神武挂冠	shén wǔ guà guàn
+神霄绛阙	shén xiāo jiàng què
+神魂不定	shén hún bú dìng
+神龙失埶	shén lóng shī shì
+祸为福先	huò wéi fú xiān
+禀帖	bǐng tiě
+禁不住	jīn bú zhù
+禁不起	jīn bù qǐ
+禁受	jīn shòu
+禁地	jìn dì
+禁子	jìn zi
+禁得住	jīn de zhù
+禁得起	jīn de qǐ
+禅让	shàn ràng
+福为祸先	fú wéi huò xiān
+福为祸始	fú wéi huò shǐ
+福地	fú dì
+福孙荫子	fú sūn yìn zǐ
+福将	fú jiàng
+福相	fú xiàng
+离本徼末	lí běn yāo mò
+离本趣末	lí běn qū mò
+离间	lí jiàn
+离鸾别鹄	lí luán bié hú
+禾场	hé cháng
+秀出班行	xiù chū bān háng
+秀发	xiù fà
+私了	sī liǎo
+私处	sī chǔ
+秃发	tū fà
+秃瓢儿	tū piáo er
+秆儿	gǎn er
+秋实春华	qiū shí chūn huā
+秋行夏令	qiū xíng xià líng
+种下	zhòng xià
+种地	zhòng dì
+种子	zhǒng zi
+种树	zhòng shù
+种植	zhòng zhí
+种牛痘	zhòng niú dòu
+种瓜得瓜	zhòng guā dé guā
+种田	zhòng tián
+种痘	zhòng dòu
+种稻	zhòng dào
+种花	zhòng huā
+种草	zhòng cǎo
+种菜	zhòng cài
+种豆得豆	zhòng dòu dé dòu
+秘鲁	bì lǔ
+租借地	zū jiè dì
+租地	zū dì
+秤平斗满	chèng píng dǒu mǎn
+秤杆	chèng gǎn
+积岁累月	jī suì lěi yuè
+积年累岁	jī nián lěi suì
+积年累月	jī nián lěi yuè
+积德累仁	jī dé lěi rén
+积德累功	jī dé lěi gōng
+积德累善	jī dé lěi shàn
+积日累久	jī rì lěi jiǔ
+积日累岁	jī rì lěi suì
+积日累月	jī rì lěi yuè
+积时累日	jī shí lěi rì
+积素累旧	jī sù lěi jiù
+积累	jī lěi
+积谗糜骨	jī chán méi gǔ
+积铢累寸	jī zhū lěi cùn
+积露为波	jī lù wéi bō
+称为	chēng wéi
+称体裁衣	chèn tǐ cái yī
+称体载衣	chèn tǐ zài yī
+称家有无	chèn jiā yǒu wú
+称得上	chēng de shàng
+称德度功	chēng dé duó gōng
+称心	chèn xīn
+称愿	chèn yuàn
+称手	chèn shǒu
+称职	chèn zhí
+称身	chèn shēn
+称量	chēng liáng
+移孝为忠	yí xiào wéi zhōng
+移山倒海	yí shān dǎo hǎi
+移日卜夜	yí rì bǔ yè
+移星换斗	yí xīng huàn dǒu
+移的就箭	yí dì jiù jiàn
+移解	yí jiè
+稀薄	xī bó
+稍为	shāo wéi
+稍息	shào xī
+税卡	shuì qiǎ
+稗子面	bài zi miàn
+稚齿婑媠	zhì chǐ wǒ tuǒ
+稠糊	chóu hū
+稻子	dào zi
+稽首	qǐ shǒu
+稿子	gǎo zi
+穴居野处	xué jū yě chǔ
+穷尽	qióng jìn
+穷年累世	qióng nián lěi shì
+穷年累月	qióng nián lěi yuè
+穷形尽相	qióng xíng jìn xiàng
+穷骨头	qióng gú tou
+空位	kòng wèi
+空余	kòng yú
+空儿	kòng ér
+空出	kòng chū
+空地	kòng dì
+空子	kòng zi
+空房	kòng fáng
+空无一人	kōng wú yì rén
+空暇	kòng xiá
+空格	kòng gé
+空白	kòng bái
+空缺	kòng quē
+空腹便便	kōng fù pián pián
+空调	kōng tiáo
+空转	kōng zhuàn
+空闲	kòng xián
+空隙	kòng xì
+空难	kōng nàn
+空额	kòng é
+穿着打扮	chuān zhuó dǎ bàn
+穿红着绿	chuān hóng zhuó lǜ
+突地	tū dì
+窗明几净	chuāng míng jī jìng
+窗格子	chuāng gé zi
+窘相	jiǒng xiàng
+窝囊	wō nāng
+窝里反	wō li fǎn
+窥伺	kuī sì
+窥度	kuī duó
+窥间伺隙	kuī jiàn sì xì
+立传	lì zhuàn
+立地	lì dì
+立地成佛	lì dì chéng fó
+立足之地	lì zú zhī dì
+立锥之地	lì zhuī zhī dì
+站相	zhàn xiàng
+竞短争长	jìng duǎn zhēng cháng
+童仆	tóng pú
+童颜鹤发	tóng yán hè fà
+竭尽	jié jìn
+竭忠尽智	jié zhōng jìn zhì
+竭诚尽节	jié chéng jìn jié
+端量	duān liáng
+竹筒倒豆子	zhú tǒng dǎo dòu zi
+竹签儿	zhú qiān er
+竹篮打水	zhú lán dá shuǐ
+竹篮打水一场空	zhú lán dǎ shuǐ yī cháng kōng
+笆斗	bā dǒu
+笋干	sǔn gān
+笋干儿	sǔn gān er
+笔供	bǐ gòng
+笔头儿	bǐ tou er
+笔杆	bǐ gǎn
+第一名	dì yì míng
+第一次世界大战	dì yí cì shì jiè dà zhàn
+笼子	lóng zi
+笼络	lǒng luò
+笼统	lǒng tǒng
+笼罩	lǒng zhào
+笼鸟槛猿	lóng niǎo jiàn yuán
+等一下	děng yí xià
+筋斗	jīn dǒu
+筑舍道傍	zhù shè dào bàng
+答允	dā yǔn
+答卷	dá juàn
+答应	dā yìng
+答理	dā lǐ
+答腔	dā qiāng
+答讪	dā shàn
+策应	cè yìng
+筛子	shāi zi
+筷子	kuài zi
+签子	qiān zi
+简丝数米	jiǎn sī shǔ mǐ
+简朴	jiǎn piáo
+箍儿	gū er
+箕斗	jī dǒu
+管乐	guǎn yuè
+管儿灯	guǎn er dēng
+箪食壶浆	dān sì hú jiāng
+箪食壶酒	dān sì hú jiǔ
+箪食瓢饮	dān sì piáo yǐn
+箱子	xiāng zi
+箱笼	xiāng lǒng
+箸长碗短	zhù cháng wǎn duǎn
+篇什	piān shí
+篓子	lǒu zi
+篙头	gāo tou
+篮子	lán zi
+簪子	zān zi
+簸箕	bò jī
+簿子	bù zi
+籍没	jí mò
+籍茅	jiè máo
+粉坊	fěn fáng
+粉妆玉琢	fěn zhuāng yù zhuó
+粉装玉琢	fěn zhuāng yù zhuó
+粉雕玉琢	fěn diāo yù zhuó
+粘合剂	nián hé jì
+粘土	nián tǔ
+粘液	nián yè
+粘稠	nián chóu
+粘结	nián jié
+粟子	sù zi
+粪土不如	fèn tú bù rú
+粮尽援绝	liáng jìn yuán jué
+粮行	liáng háng
+粽子	zòng zi
+精子库	jīng zi kù
+精当	jīng dàng
+精神不振	jīng shén bú zhèn
+糊弄	hù nòng
+糊糊	hū hū
+糕干	gāo gān
+糖人儿	táng rén er
+糖块儿	táng kuài er
+糜子	méi zǐ
+糨糊	jiàng hù
+系好	jì hǎo
+系带	jì dài
+系泊	jì bó
+系紧	jì jǐn
+系绳	jì shéng
+系鞋带	jì xié dài
+素朴	sù piáo
+索还	suǒ huán
+紧跟不舍	jǐn gēn bú shè
+累世不仕	lěi shì bú shì
+累加	lěi jiā
+累卵	lěi luǎn
+累及	lěi jí
+累土聚沙	lěi tǔ jù shā
+累土至山	lěi tǔ zhì shān
+累块积苏	lěi kuài jī sū
+累屋重架	lěi wū chóng jià
+累建奇功	lěi jiàn qí gōng
+累教不改	lěi jiào bù gǎi
+累月经年	lěi yuè jīng nián
+累次	lěi cì
+累牍连篇	lěi dú lián piān
+累瓦结绳	lěi wǎ jié shéng
+累积	lěi jī
+累累	lěi lěi
+累苏积块	lěi sū jī kuài
+累计	lěi jì
+累赘	léi zhuì
+累足成步	lěi zú chéng bù
+红不棱登	hóng bù lēng dēng
+红参	hóng shēn
+红得发紫	hóng de fā zǐ
+红晕	hóng yùn
+红曲	hóng qǔ
+红模子	hóng mú zǐ
+红绳系足	hóng shéng jì zú
+纤夫	qiàn fū
+纤手	qiàn shǒu
+纤绳	qiàn shéng
+纤长	xiān cháng
+纥繨	gē da
+纪传体	jì zhuàn tǐ
+纪纲人论	jì gāng rén lún
+纯朴	chún piáo
+纰缪	pī miù
+纳降	nà xiáng
+纵曲枉直	zòng qǔ wǎng zhí
+纶巾	guān jīn
+纶音佛语	lún yīn fó yǔ
+纷至沓来	fēn zhì tà lái
+纸短情长	zhǐ duǎn qíng cháng
+练习曲	liàn xí qǔ
+练漂	liàn piāo
+组分	zǔ fèn
+组曲	zǔ qǔ
+细发	xì fà
+细嚼慢咽	xì jiáo màn yàn
+细菌域	xì jùn yù
+细菌炸弹	xì jùn zhà dàn
+细菌界	xì jùn jiè
+细长	xì cháng
+终了	zhōng liǎo
+绊倒	bàn dǎo
+绊儿	bàn er
+绍兴	shào xīng
+经传	jīng zhuàn
+经卷	jīng juàn
+经天纬地	jīng tiān wěi dì
+经年累月	jīng nián lěi yuè
+结发	jié fà
+结实	jiē shí
+结巴	jiē ba
+结扎	jié zā
+结结巴巴	jiē jiē bā bā
+给与	jǐ yǔ
+给予	jǐ yǔ
+给付	jǐ fù
+给体	jǐ tǐ
+给养	jǐ yǎng
+给水	jǐ shuǐ
+络子	lào zi
+络腮胡子	luò sāi hú zi
+绝倒	jué dǎo
+绝地	jué dì
+绝着	jué zhāo
+绝长继短	jué cháng jì duǎn
+绝长续短	jué cháng xù duǎn
+绝长补短	jué cháng bǔ duǎn
+绞尽脑汁	jiǎo jìn nǎo zhī
+统率	tǒng shuài
+绨袍之义	tì páo zhī yì
+绳子	shéng zi
+绳愆纠缪	shéng qiān jiū miù
+绵力薄材	mián lì bó cái
+绵里薄材	mián lǐ bó cái
+绷子	bēng zi
+绷脸	běng liǎn
+绿林	lù lín
+编校	biān jiào
+缝儿	fèng er
+缝制	féng zhì
+缝合	féng hé
+缝子	fèng zi
+缝扣子	féng kòu zi
+缝纫	féng rèn
+缝线	féng xiàn
+缝缀	féng zhuì
+缝缝连连	féng féng lián lián
+缝衣	féng yī
+缝补	féng bǔ
+缝被子	féng bèi zi
+缨子	yīng zi
+缩地补天	suō dì bǔ tiān
+缩砂	sù shā
+缪种流传	miù zhǒng liú chuán
+罄尽	qìng jìn
+罐头	guàn tou
+网子	wǎng zi
+罗刹	luó chà
+罗勒	luó lè
+罚没	fá mò
+罪行累累	zuì xíng lěi lèi
+置锥之地	zhì zhuī zhī dì
+罹难	lí nàn
+羊圈	yáng juàn
+羊肚	yáng dǔ
+羊肠九曲	yáng cháng jiǔ qǔ
+美地	měi dì
+美差	měi chāi
+美猴儿王	měi hóu er wáng
+羞人答答	xiū rén dā dā
+羞恶	xiū wù
+羞答答	xiū dā dā
+羞臊	xiū sào
+群居穴处	qún jū xué chǔ
+群氓	qún méng
+群雌粥粥	qún cí yù yù
+翘企	qiáo qǐ
+翘望	qiáo wàng
+翘棱	qiáo lēng
+翘楚	qiáo chǔ
+翘盼	qiáo pàn
+翘足引领	qiáo zú yǐn lǐng
+翘足而待	qiáo zú ér dài
+翘首	qiáo shǒu
+翻供	fān gòng
+翻倒	fān dǎo
+翻地	fān dì
+翻天作地	fān tiān zuò dì
+翻天覆地	fān tiān fù dì
+翻斗	fān dǒu
+翻本儿	fān běn er
+翻江倒海	fān jiāng dǎo hǎi
+翻箱倒柜	fān xiāng dǎo guì
+翻箱倒笼	fān xiāng dǎo lóng
+翻肠倒肚	fān cháng dǎo dù
+翻黄倒皁	fān huáng dǎo zào
+翻黄倒皂	fān huáng dǎo zào
+老头儿	lǎo tou er
+老子	lǎo zi
+老将	lǎo jiàng
+老少	lǎo shào
+老师宿儒	lǎo shī xiǔ rú
+老本儿	lǎo běn er
+老来少	lǎo lái shào
+老老少少	lǎo lǎo shào shào
+老而不死是为贼	lǎo ér bù sǐ shì wéi zéi
+老调重谈	lǎo diào chóng tán
+老骨头	lǎo gú tou
+考卷	kǎo juàn
+考量	kǎo liáng
+耍横	shuǎ hèng
+耕地	gēng dì
+耕种	gēng zhòng
+耗子	hào zi
+耗尽	hào jìn
+耙地	bà dì
+耙子	pá zi
+耥耙	tǎng bà
+耳掴子	ěr guāi zi
+耶和华	yē hé huá
+耶教	yē jiào
+耶稣	yē sū
+聋子	lóng zi
+联篇累牍	lián piān lěi dú
+聚米为山	jù mǐ wéi shān
+聚米为谷	jù mǐ wéi gǔ
+肆应	sì yìng
+肉包子打狗	ròu bāo zi dǎ gǒu
+肉干	ròu gān
+肉末儿	ròu mò er
+肉片儿	ròu piàn er
+肉薄骨并	ròu bó gǔ bìng
+肉馅儿	ròu xiàn er
+肋膜炎	lē mó yán
+肚丝	dǔ sī
+肚子	dǔ zi
+肚子痛	dù zi tòng
+肚子饿	dù zi è
+肚片	dǔ piàn
+肚脐眼儿	dù qí yǎn er
+肝心涂地	gān xīn tú dì
+肝胆涂地	gān dǎn tú dì
+肝脑涂地	gān nǎo tú dì
+肠子	cháng zi
+股分	gǔ fèn
+肮脏	āng zāng
+胁肩累足	xié jiān lěi zú
+胆大如斗	dǎn dà rú dǒu
+胆子	dǎn zi
+背债	bēi zhài
+背包	bēi bāo
+背地	bèi dì
+背子	bēi zi
+背带	bēi dài
+背搭子	bèi dā zi
+背曲腰弯	bèi qǔ yāo wān
+背曲腰躬	bèi qǔ yāo gōng
+背榜	bēi bǎng
+背筐	bēi kuāng
+背篓	bēi lǒu
+背负	bēi fù
+背黑锅	bēi hēi guō
+胎发	tāi fà
+胖子	pàng zi
+胜地	shèng dì
+胡作乱为	hú zuò luàn wéi
+胡作胡为	hú zuò hú wéi
+胡作非为	hú zuò fēi wéi
+胡同	hú tòng
+胡天胡地	hú tiān hú dì
+胡子拉碴	hú zǐ lā chā
+胡子茬儿	hú zi chá er
+胡椒面儿	hú jiāo miàn er
+胡行乱为	hú xíng luàn wéi
+胳膊拧不过大腿	gē bó nǐng bù guò dà tuǐ
+胳膊肘儿	gē bó zhǒu er
+胳臂	gē bei
+胶柱调瑟	jiāo zhù tiáo sè
+胶着	jiāo zhuó
+胸闷	xiōng mēn
+能不称官	néng bù chèn guān
+能者为师	néng zhě wéi shī
+能量不灭定律	néng liàng bú miè dìng lǜ
+脉脉	mò mò
+脏乱差	zāng luàn chà
+脏了	zāng le
+脏字儿	zāng zì er
+脏污狼藉	zāng wū láng jí
+脏活儿	zāng huó er
+脏稀稀	zāng xī xī
+脏衣服	zāng yī fú
+脏话	zāng huà
+脑勺儿	nǎo sháo er
+脑子	nǎo zi
+脑涨	nǎo zhàng
+脑袋瓜儿	nǎo dài guā er
+脖子	bó zi
+脖梗儿	bó gěng er
+脖颈	bó gěng
+脖颈子	bó gěng zi
+脚不沾地	jiǎo bù zhān dì
+脚不点地	jiǎo bù diǎn dì
+脚踏两只船	jiǎo tà liǎng zhī chuán
+脱发	tuō fà
+脸不红心不跳	liǎn bù hóng xīn bú tiào
+脾气很拗	pí qì hěn niù
+腊尽春回	là jìn chūn huí
+腌臜	ā zā
+腌臢	ā zā
+腮帮子	sāi bāng zi
+腰杆	yāo gǎn
+腰杆子	yāo gǎn zi
+腹地	fù dì
+腿肚子	tuǐ dù zi
+膀胱	páng guāng
+膏唇岐舌	gào chún qí shé
+膏唇贩舌	gào chún fàn shé
+膏场绣浍	gāo cháng xiù kuài
+膏子	gāo zi
+膏腴之地	gāo yú zhī dì
+膏车秣马	gào chē mò mǎ
+膻中	dàn zhōng
+臆度	yì duó
+臊子	sào zi
+臣仆	chén pú
+臧否	zāng pǐ
+自个儿	zì gě ér
+自传	zì zhuàn
+自供	zì gòng
+自分	zì fèn
+自各儿	zì gě ér
+自尽	zì jìn
+自怨自艾	zì yuàn zì yì
+自留地	zì liú dì
+自省	zì xǐng
+自禁	zì jīn
+自给	zì jǐ
+自转	zì zhuàn
+臭味儿	chòu wèi er
+臭味相投	xiù wèi xiāng tóu
+臭揍一顿	chòu zòu yí dùn
+至为	zhì wéi
+至当不易	zhì dàng bù yì
+至矣尽矣	zhì yǐ jìn yǐ
+舌头	shé tou
+舌苔	shé tāi
+舍亲	shè qīn
+舍得	shě de
+舍我其谁	shě wǒ qí shuí
+舍监	shè jiān
+舍短取长	shě duǎn qǔ cháng
+舍身为国	shě shēn wéi guó
+舍车保帅	shè jū bǎo shuài
+舞曲	wǔ qǔ
+般桓	pán huán
+般若	bō rě
+舰只	jiàn zhī
+船只	chuán zhī
+船夫曲	chuán fū qǔ
+良将	liáng jiàng
+良贾深藏	liáng gǔ shēn cáng
+色厉胆薄	sè lì dǎn bó
+色子	shǎi zǐ
+色晕	sè yùn
+色相	sè xiàng
+节假	jié jià
+节子	jiē zǐ
+节骨眼	jiē gǔ yǎn
+芋头	yù tou
+芒种	máng zhòng
+芜荑	wú yí
+芥蓝菜	gài lán cài
+芫花	yuán huā
+芯子	xìn zǐ
+花不棱登	huā bù lēng dēng
+花呢	huā ní
+花天酒地	huā tiān jiǔ dì
+花天锦地	huā tiān jǐn dì
+花岗石	huā gāng shí
+花攒锦簇	huā cuán jǐn cù
+花攒锦聚	huā cuán jǐn jù
+花朝月夕	huā zhāo yuè xī
+花朝月夜	huā zhāo yuè yè
+花生豆儿	huā shēng dòu er
+花簇锦攒	huā cù jǐn cuán
+花籽儿	huā zǐ er
+芽子	yá zi
+苌弘碧血	cháng hóng bì xiě
+苍劲	cāng jìng
+苍术	cāng zhú
+苍蝇见血	cāng yíng jiàn xiě
+苏州码子	sū zhōu mǎ zi
+苏打	sū dá
+苏长岩	sū cháng yán
+苕帚	tiáo zhǒu
+苗头	miáo tou
+苣卖菜	qǔ mài cài
+苣荬菜	qǔ mǎi cài
+若夫	ruò fú
+若干	ruò gān
+苦参	kǔ shēn
+苦处	kǔ chǔ
+苦尽甘来	kǔ jìn gān lái
+苦尽甜来	kǔ jìn tián lái
+苦差	kǔ chāi
+苦相	kǔ xiàng
+苦难	kǔ nàn
+苫布	shàn bù
+苫盖	shàn gài
+苫眼铺眉	shān yǎn pū méi
+英雄传	yīng xióng zhuàn
+范蠡	fàn lǐ
+茄子	qié zi
+茅塞顿开	máo sè dùn kāi
+茅舍	máo shè
+茔地	yíng dì
+茜茜公主	xī xī gōng zhǔ
+茶几	chá jī
+茶铛	chá chēng
+荆天棘地	jīng tiān jí dì
+荆棘塞途	jīng jí sè tú
+草台班子	cǎo tái bān zi
+草地	cǎo dì
+草底儿	cǎo dǐ er
+草率	cǎo shuài
+荒地	huāng dì
+荤粥	xūn zhōu
+荫凉	yìn liáng
+荫子封妻	yìn zǐ fēng qī
+荫庇	yìn bì
+药捻子	yào niǎn zi
+荷枪实弹	hè qiāng shí dàn
+荷载	hè zài
+荷重	hè zhòng
+荷锄	hè chú
+荸荠	bí qí
+莎草	suō cǎo
+莘庄	xīn zhuāng
+莞尔	wǎn ěr
+莞尔一笑	wǎn ěr yí xiào
+莞莞	wǎn wǎn
+莨绸	liáng chóu
+莫为已甚	mò wéi yǐ shèn
+莫予毒也	mò yú dú yě
+莫敢谁何	mò gǎn shuí hé
+莫此为甚	mò cǐ wéi shèn
+莫知所为	mò zhī suǒ wéi
+莲花落	lián huā lào
+获隽公车	huò jùn gōng chē
+菜团子	cài tuán zi
+菜帮子	cài bāng zi
+菲仪	fěi yí
+菲材	fěi cái
+菲礼	fěi lǐ
+菲薄	fěi bó
+菲食薄衣	fěi shí bó yī
+萍飘蓬转	píng piāo péng zhuàn
+萎靡	wěi mǐ
+落下	là xià
+落了	là le
+落价	lào jià
+落发	luò fà
+落地	luò dì
+落子	lào zi
+落得	luò de
+落拓	luò tuò
+落枕	lào zhěn
+落泊	luò bó
+落炕	lào kàng
+落色	lào shǎi
+落草为寇	luò cǎo wéi kòu
+落难	luò nàn
+葡萄干	pú táo gān
+葱白儿	cōng bái er
+蒙事	mēng shì
+蒙古人种	měng gǔ rén zhǒng
+蒙古包	měng gǔ bāo
+蒙古大夫	měng gǔ dài fū
+蒙古文	měng gǔ wén
+蒙古族	měng gǔ zú
+蒙古语	měng gǔ yǔ
+蒙哄	méng hǒng
+蒙头转向	mēng tóu zhuàn xiàng
+蒙得维的亚	méng de wéi de yà
+蒙着	mēng zháo
+蒙着锅儿	mēng zhe guō er
+蒙蒙亮	mēng mēng liàng
+蒙蒙黑	mēng mēng hēi
+蒙难	méng nàn
+蒙骗	mēng piàn
+蒸沙为饭	zhēng shā wéi fàn
+蒿子	hāo zi
+蓄发	xù fà
+蓍占	shī zhān
+蓦地	mò dì
+蔓儿	màn er
+蔚为壮观	wèi wéi zhuàng guān
+蔚为大观	wèi wéi dà guān
+蔚县	yù xiàn
+蔽塞	bì sè
+蔽日干云	bì rì gān yún
+蔽明塞聪	bì míng sè cōng
+蔽聪塞明	bì cōng sè míng
+蕃王	fān wáng
+蕃茄	fān qié
+蕴藉	yùn jiè
+薄产	bó chǎn
+薄利	bó lì
+薄命	bó mìng
+薄寒中人	bó hán zhòng rén
+薄幸	bó xìng
+薄弱	bó ruò
+薄待	bó dài
+薄情	bó qíng
+薄技	bó jì
+薄晓	bó xiǎo
+薄暮	bó mù
+薄物细故	bó wù xì gù
+薄田	bó tián
+薄荷	bò hé
+薄葬	bó zàng
+薄酒	bó jiǔ
+薄酬	bó chóu
+薄雾	bó wù
+薄面	bó miàn
+薪尽火传	xīn jìn huǒ chuán
+薮中荆曲	sǒu zhōng jīng qǔ
+薯莨	shǔ liáng
+薰天赫地	xūn tiān hè dì
+藉以	jiè yǐ
+藉口	jiè kǒu
+藉草枕块	jiè cǎo zhěn kuài
+藏人	zàng rén
+藏历	zàng lì
+藏府	zàng fǔ
+藏戏	zàng xì
+藏掖	cáng yè
+藏族	zàng zú
+藏獒	zàng áo
+藏红花	zàng hóng huā
+藏药	zàng yào
+藏蓝	zàng lán
+藏青	zàng qīng
+藏香	zàng xiāng
+藤子	téng zi
+藤蔓	téng wàn
+虎将	hǔ jiàng
+虎而冠	hǔ ér guàn
+虎跑	hǔ páo
+虚应故事	xū yìng gù shì
+虱处裈中	shī chǔ kūn zhōng
+虱子	shī zi
+虾兵蟹将	xiā bīng xiè jiàng
+虾子	xiā zi
+虾蟆	há má
+蚁拥蜂攒	yǐ yōng fēng cuán
+蚁聚蜂攒	yǐ jù fēng cuán
+蚁集蜂攒	yǐ jí fēng cuán
+蚂蚁啃骨头	mǎ yǐ kěn gú tou
+蚂蚱	mà zhà
+蚂螂	mā láng
+蚊子	wén zi
+蚌埠	bèng bù
+蚶子	hān zi
+蛇心佛口	shé xīn fó kǒu
+蛇蝎为心	shé xiē wéi xīn
+蛏子	chēng zi
+蛤粉	gé fěn
+蛤蚌	gé bàng
+蛤蚧	gé jiè
+蛤蜊	gé lí
+蛤蟆	há ma
+蛮横	mán hèng
+蛾子	é zi
+蜂扇蚁聚	fēng shān yǐ jù
+蜂攒蚁聚	fēng cuán yǐ jù
+蜂攒蚁集	fēng cuán yǐ jí
+蜚短流长	fēi duǎn liú cháng
+蜜供	mì gòng
+蜜罐儿	mì guàn er
+蜜里调油	mì lǐ tiáo yóu
+蝇攒蚁聚	yíng cuán yǐ jù
+蝇攒蚁附	yíng cuán yǐ fù
+蝉喘雷干	chán chuǎn léi gān
+蝍蛆	jí qū
+蝎子	xiē zi
+蝎蝎螫螫	xiē xiē zhē zhē
+融为一体	róng wéi yī tǐ
+螺丝起子	luó sī qǐ zi
+螺杆	luó gǎn
+蠡县	lǐ xiàn
+蠹居棊处	dù jū qí chǔ
+蠹居棋处	dù jū qí chǔ
+血晕	xiě yùn
+血流漂杵	xuè liú piāo chǔ
+血淋淋	xiě lín lín
+血糊糊	xiě hū hū
+血脉不畅	xuè mài bú chàng
+血豆腐	xiě dòu fǔ
+血道子	xiě dào zi
+行业	háng yè
+行东	háng dōng
+行为	xíng wéi
+行伍	háng wǔ
+行会	háng huì
+行侠好义	xíng xiá hào yì
+行列	háng liè
+行号	háng háo
+行号卧泣	xíng háo wò qì
+行号巷哭	xíng háo xiàng kū
+行头	xíng tou
+行家	háng jia
+行家里手	háng jiā lǐ shǒu
+行市	háng shì
+行帮	háng bāng
+行当	háng dāng
+行情	háng qíng
+行李卷儿	xíng lǐ juǎn er
+行栈	háng zhàn
+行款	háng kuǎn
+行行出状元	háng háng chū zhuàng yuán
+行行蛇蚓	háng háng shé yǐn
+行规	háng guī
+行话	háng huà
+行货	háng huò
+行贾	xíng gǔ
+行距	háng jù
+行辈	háng bèi
+行道	háng dào
+行都	xíng dū
+行长	háng zhǎng
+行间	háng jiān
+衒玉贾石	xuàn yù gǔ shí
+衡短论长	héng duǎn lùn cháng
+衡量	héng liáng
+衣单食薄	yī dān shí bó
+衣着	yī zhuó
+衣租食税	yì zū shí shuì
+衣绣昼行	yì xiù zhòu xíng
+衣被群生	yì bèi qún shēng
+衣轻乘肥	yì qīng chéng féi
+衣锦夜行	yì jǐn yè xíng
+衣锦昼行	yì jǐn zhòu xíng
+衣锦过乡	yì jǐn guò xiāng
+衣锦还乡	yì jǐn huán xiāng
+衣锦食肉	yì jǐn shí ròu
+补假	bǔ jià
+补天柱地	bǔ tiān zhù dì
+补种	bǔ zhòng
+补给	bǔ jǐ
+表徵	biǎo zhēng
+表率	biǎo shuài
+表蒙子	biǎo méng zi
+表里为奸	biǎo lǐ wéi jiān
+袅娜	niǎo nuó
+袅袅娜娜	niǎo niǎo nuó nuó
+袋子	dài zi
+袍子	páo zi
+袒裼裸裎	tǎn xī luǒ chéng
+袜子	wà zi
+被发左衽	pī fà zuǒ rèn
+被发文身	pī fà wén shēn
+被发缨冠	pī fà yīng guàn
+被子	bèi zi
+被山带河	pī shān dài hé
+被甲执兵	pī jiǎ zhí bīng
+被甲持兵	pī jiǎ chí bīng
+被甲据鞍	pī jiǎ jù ān
+被甲枕戈	pī jiǎ zhěn gē
+被褐怀玉	pī hè huái yù
+被褐怀珠	pī hè huái zhū
+被视为	bèi shì wéi
+被评为	bèi píng wéi
+被难	bèi nàn
+裁处	cái chǔ
+裁度	cái duó
+裁缝	cái féng
+裁长补短	cái cháng bǔ duǎn
+裂冠毁冕	liè guàn huǐ miǎn
+裂眦嚼齿	liè zì jiáo chǐ
+裂裳裹足	liè cháng guǒ zú
+装模作样	zhuāng mú zuò yàng
+裘弊金尽	qiú bì jīn jìn
+裙子	qún zi
+裤子	kù zi
+裨将	pí jiàng
+裳裳	cháng cháng
+裸裎袒裼	luǒ chéng tǎn xī
+褎然冠首	yòu rán guàn shǒu
+褚小怀大	zhǔ xiǎo huái dà
+褚小杯大	zhǔ xiǎo bēi dà
+褥子	rù zi
+褪去	tùn qù
+褪色	tuì shǎi
+褶子	zhě zi
+西乐	xī yuè
+西洋参	xī yáng shēn
+西藏	xī zàng
+要击	yāo jī
+要地	yào dì
+要塞	yào sài
+要子	yào zi
+要害之地	yào hài zhī dì
+要得	yào de
+要挟	yāo xié
+要求	yāo qiú
+要约	yāo yuē
+覆地翻天	fù dì fān tiān
+覆没	fù mò
+见义勇为	jiàn yì yǒng wéi
+见义当为	jiàn yì dāng wéi
+见义必为	jiàn yì bì wéi
+见义敢为	jiàn yì gǎn wéi
+见几而作	jiàn jī ér zuò
+见哭兴悲	jiàn kū xīng bēi
+见地	jiàn dì
+见幾而作	jiàn jī ér zuò
+见性成佛	jiàn xìng chéng fó
+见素抱朴	xiàn sù bào pǔ
+规天矩地	guī tiān jǔ dì
+规旋矩折	guī xuán jǔ shé
+规重矩叠	guī chóng jǔ dié
+视为儿戏	shì wéi ér xì
+视为寇雠	shì wéi kòu chóu
+视为畏途	shì wéi wèi tú
+视为知己	shì wéi zhī jǐ
+视微知著	shì wēi zhī zhuó
+觉得	jué de
+角力	jué lì
+角斗	jué dòu
+角色	jué sè
+角逐	jué zhú
+解元	jiè yuán
+解发佯狂	jiě fà yáng kuáng
+解差	jiè chāi
+解数	xiè shù
+解款	jiè kuǎn
+解池	xiè chí
+解法	xiè fǎ
+解衣槃磅	jiě yī pán páng
+解衣盘磅	jiě yī pán páng
+解调	jiě tiáo
+解送	jiè sòng
+触地号天	chù dì hào tiān
+触处机来	chù chǔ jī lái
+触物兴怀	chù wù xīng huái
+触类而长	chù lèi ér cháng
+言为心声	yán wéi xīn shēng
+言之过早	yán zhì guò zǎo
+言必有中	yán bì yǒu zhòng
+言颠语倒	yán diān yǔ dǎo
+詈夷为跖	lì yí wéi zhí
+詹言曲说	zhān yán qǔ shuō
+誉为	yù wéi
+謦欬	qǐng kài
+计日以俟	jì rì yǐ sì
+计日而俟	jì rì ér sì
+计穷虑尽	jì qióng lǜ jìn
+认为	rèn wéi
+认影为头	rèn yǐng wéi tóu
+认得	rèn de
+认贼为子	rèn zéi wéi zǐ
+认贼为父	rèn zéi wéi fù
+讥弹	jī tán
+讨便宜	tǎo pián yí
+讨还	tǎo huán
+记得	jì de
+记载	jì zǎi
+论处	lùn chǔ
+论短道长	lùn duǎn dào cháng
+论语	lún yǔ
+论长说短	lùn cháng shuō duǎn
+论长道短	lùn cháng dào duǎn
+论难	lùn nàn
+论黄数黑	lùn huáng shǔ hēi
+设心处虑	shè xīn chǔ lǜ
+设身处地	shè shēn chǔ dì
+诃佛诋巫	hē fó dǐ wū
+评传	píng zhuàn
+评卷	píng juàn
+评弹	píng tán
+识微知著	shí wēi zhī zhuó
+识时务者为俊杰	shí shí wù zhě wéi jùn jié
+识相	shí xiàng
+诈降	zhà xiáng
+词不逮意	cí bù dài yì
+词不逮理	cí bù dài lǐ
+词曲	cí qǔ
+词穷理尽	cí qióng lǐ jìn
+试卷	shì juàn
+试种	shì zhòng
+诗书发冢	shī shū fà zhǒng
+诗行	shī háng
+诘屈	jí qū
+诘屈磝碻	jí qū áo qiāo
+诘曲聱牙	jié qǔ áo yá
+诘朝	jí cháo
+诚朴	chéng piáo
+诛尽杀绝	zhū jìn shā jué
+话匣子	huà xiá zi
+话把儿	huà bà er
+话长说短	huà cháng shuō duǎn
+该着	gāi zháo
+详尽	xiáng jìn
+详星拜斗	xiáng xīng bài dǒu
+诪张为幻	zhōu zhāng wéi huàn
+诬良为盗	wū liáng wéi dào
+语塞	yǔ sè
+语短情长	yǔ duǎn qíng cháng
+语重心长	yǔ zhòng xīn cháng
+语长心重	yǔ cháng xīn zhòng
+误作非为	wù zuò fēi wéi
+误差	wù chā
+诱供	yòu gòng
+诱掖	yòu yè
+诱降	yòu xiáng
+诲人不惓	huì rén bù juàn
+说不着	shuō bù zháo
+说地谈天	shuō dì tán tiān
+说头儿	shuō tou er
+说得来	shuō de lái
+说来话长	shuō lái huà cháng
+说短论长	shuō duǎn lùn cháng
+说短道长	shuō duǎn dào cháng
+说长论短	shuō cháng lùn duǎn
+说长说短	shuō cháng shuō duǎn
+说长道短	shuō cháng dào duǎn
+请假	qǐng jià
+请将不如激将	qǐng jiàng bù rú jī jiàng
+请帖	qǐng tiě
+请降	qǐng xiáng
+诸葛	zhū gě
+课卷	kè juàn
+课嘴撩牙	kè zuǐ liáo yá
+谁个	shuí gè
+谁家	shuí jiā
+调三惑四	tiáo sān huò sì
+调三斡四	tiáo sān wò sì
+调三窝四	tiáo sān wō sì
+调丝品竹	tiáo sī pǐn zhú
+调人	tiáo rén
+调价	tiáo jià
+调侃	tiáo kǎn
+调停	tiáo tíng
+调光	tiáo guāng
+调兵遣将	diào bīng qiǎn jiàng
+调养	tiáo yǎng
+调准	tiáo zhǔn
+调制	tiáo zhì
+调剂	tiáo jì
+调匀	tiáo yún
+调协	tiáo xié
+调卷	diào juàn
+调合	tiáo hé
+调味	tiáo wèi
+调和	tiáo hé
+调唆	tiáo suō
+调唇弄舌	tiáo chún nòng shé
+调嘴学舌	tiáo zuǐ xué shé
+调嘴弄舌	tiáo zuǐ nòng shé
+调嘴调舌	tiáo zuǐ diào shé
+调墨弄笔	tiáo mò nòng bǐ
+调处	tiáo chǔ
+调子	diào zi
+调幅	tiáo fú
+调弄	tiáo nòng
+调息	tiáo xī
+调情	tiáo qíng
+调戏	tiáo xì
+调护	tiáo hù
+调控	tiáo kòng
+调摄	tiáo shè
+调教	tiáo jiào
+调整	tiáo zhěng
+调料	tiáo liào
+调朱傅粉	tiáo zhū fù fěn
+调朱弄粉	tiáo zhū nòng fěn
+调档	tiáo dàng
+调正	tiáo zhèng
+调治	tiáo zhì
+调温	tiáo wēn
+调焦	tiáo jiāo
+调理	tiáo lǐ
+调皮	tiáo pí
+调神畅情	tiáo shén chàng qíng
+调笑	tiáo xiào
+调级	tiáo jí
+调经	tiáo jīng
+调羹	tiáo gēng
+调脂弄粉	tiáo zhī nòng fěn
+调舌弄唇	tiáo shé nòng chún
+调良稳泛	tiáo liáng wěn fàn
+调色	tiáo sè
+调节	tiáo jié
+调解	tiáo jiě
+调词架讼	tiáo cí jià sòng
+调试	tiáo shì
+调调	tiáo diào
+调谐	tiáo xié
+调谑	tiáo xuè
+调资	tiáo zī
+调适	tiáo shì
+调音	tiáo yīn
+调频	tiáo pín
+调风变俗	tiáo fēng biàn sú
+调风弄月	tiáo fēng nòng yuè
+谈天论地	tán tiān lùn dì
+谈天说地	tán tiān shuō dì
+谈得来	tán de lái
+谈言微中	tán yán wēi zhòng
+谋为不轨	móu wéi bù guǐ
+谓予不信	wèi yú bù xìn
+谜一样	mí yí yàng
+谢天谢地	xiè tiān xiè dì
+谢帖	xiè tiě
+谩天昧地	mán tiān mèi dì
+谩天谩地	màn tiān màn dì
+谩辞哗说	màn cí huá shuō
+谭天说地	tán tiān shuō dì
+谭言微中	tán yán wēi zhòng
+谮下谩上	zèn xià mán shàng
+谱曲	pǔ qǔ
+谷地	gǔ dì
+谷坊	gǔ fáng
+谷壳儿	gǔ ké er
+豁亮	huò liàng
+豁人耳目	huò rén ěr mù
+豁免	huò miǎn
+豁子	huō zi
+豁拳	huá quán
+豁朗	huò lǎng
+豁然	huò rán
+豁达	huò dá
+豆泡	dòu pāo
+豆腐干	dòu fǔ gān
+豆花儿	dòu huā er
+豆角儿	dòu jué ér
+豆重榆瞑	dòu chóng yú míng
+豪横	háo hèng
+貉子	háo zi
+貌相	mào xiàng
+贝勒	bèi lè
+贝阙珠宫	bèi què zhū gōng
+贞松劲柏	zhēn sōng jìng bǎi
+贞观	zhēn guàn
+负地矜才	fù dì jīn cái
+负材矜地	fù cái jīn dì
+负气斗狠	fù qì dǒu hěn
+负荷	fù hè
+贡禹弹冠	gòng yǔ tán guān
+财会	cái kuài
+财殚力痡	cái dān lì pū
+责难	zé nàn
+败军之将	bài jūn zhī jiàng
+败则为贼	bài zé wéi zéi
+败将	bài jiàng
+质地	zhì dì
+质当	zhì dàng
+质朴	zhì piáo
+质的	zhì dì
+贪便宜	tān pián yí
+贪多嚼不烂	tān duō jiáo bù làn
+贪惏无餍	tān lín wú yàn
+贪玩儿	tān wán er
+贪生恶死	tān shēng wù sǐ
+贫嘴薄舌	pín zuǐ bó shé
+贱骨头	jiàn gú tou
+贲临	bì lín
+贴本儿	tiē běn er
+贸易逆差	mào yì nì chā
+贼骨头	zéi gú tou
+贾人	gǔ rén
+贾用	gǔ yòng
+贾祸	gǔ huò
+贾贸	gǔ mào
+贾马	gǔ mǎ
+赌长较短	dǔ cháng jiào duǎn
+赍志而没	jī zhì ér mò
+赍粮藉寇	jī liáng jiè kòu
+赎当	shú dàng
+赔还	péi huán
+赚头	zhuàn tou
+赚得	zuàn de
+赛璐玢	sài lù fēn
+赤地	chì dì
+赤绳系足	chì shéng jì zú
+赭衣塞路	zhě yī sè lù
+走为上着	zǒu wéi shàng zhāo
+走为上策	zǒu wéi shàng cè
+走为上计	zǒu wéi shàng jì
+走伏无地	zǒu fú wú dì
+赴难	fù nàn
+赶场	gǎn cháng
+赶尽杀绝	gǎn jìn shā jué
+赶得上	gǎn de shàng
+赶得及	gǎn de jí
+起偃为竖	qǐ yǎn wéi shù
+起哄	qǐ hòng
+起解	qǐ jiè
+趁水和泥	chèn shuǐ huò ní
+趁空	chèn kòng
+趁风使柁	chèn fēng shǐ duò
+超今冠古	chāo jīn guàn gǔ
+超长	chāo cháng
+趔趄	liè qiè
+趟地	tāng dì
+趟水	tāng shuǐ
+趿拉着鞋	tā la zhe xié
+跌倒	diē dǎo
+跌宕不羁	dié dàng bù jī
+跐着门槛	cǐ zhe mén kǎn
+跑堂儿	pǎo táng er
+跑码头	pǎo mǎ tou
+跑马卖解	pǎo mǎ mài xiè
+跗萼载韡	fū è zǎi wěi
+跛子	bǒ zi
+跟头	gēn tou
+跟差	gēn chāi
+跟斗	gēn dǒu
+跟班儿	gēn bān er
+跨院儿	kuà yuàn er
+跪倒	guì dǎo
+路卡	lù qiǎ
+路子	lù zi
+跳皮筋儿	tiào pí jīn er
+跳行	tiào háng
+跳踉	tiào liáng
+跼地籥天	jú dì yuè tiān
+跼天促地	jú tiān cù dì
+跼天蹐地	jú tiān jí dì
+踝子骨	huái zi gǔ
+踣地呼天	bó dì hū tiān
+踹一脚	chuài yì jiǎo
+蹄閒三寻	tí jiàn sān xún
+蹐地局天	jí dì jú tiān
+蹐地跼天	jí dì jú tiān
+蹑蹻担簦	niè jué dān dēng
+蹭蹬	cèng dèng
+身体发肤	shēn tǐ fà fū
+身分	shēn fèn
+身单力薄	shēn dān lì bó
+身后识方干	shēn hòu shí fāng gān
+身处险境	shēn chǔ xiǎn jìng
+身子	shēn zi
+身条儿	shēn tiáo er
+身长	shēn cháng
+躯壳	qū qiào
+躺倒	tǎng dǎo
+车削	chē xiāo
+车子	chē zi
+车行	chē háng
+车载斗量	chē zài dǒu liáng
+车载船装	chē zǎi chuán zhuāng
+车马炮	jū mǎ pào
+轧场	yà cháng
+轧机	zhá jī
+轧账	gá zhàng
+轧辊	zhá gǔn
+轧钢	zhá gāng
+轩鹤冠猴	xuān hè guàn hóu
+转为	zhuǎn wéi
+转危为安	zhuǎn wēi wéi ān
+转台	zhuàn tái
+转嗔为喜	zhuǎn chēn wéi xǐ
+转圈	zhuàn quān
+转圈子	zhuàn quān zi
+转子	zhuàn zǐ
+转弯子	zhuǎn wān zi
+转弯抹角	zhuǎn wān mò jiǎo
+转忧为喜	zhuǎn yōu wéi xǐ
+转悠	zhuàn yōu
+转悲为喜	zhuǎn bēi wéi xǐ
+转愁为喜	zhuǎn chóu wéi xǐ
+转文	zhuǎi wén
+转来转去	zhuàn lái zhuàn qù
+转椅	zhuàn yǐ
+转湾抹角	zhuǎn wān mò jiǎo
+转灾为福	zhuǎn zāi wéi fú
+转炉	zhuàn lú
+转盘	zhuàn pán
+转矩	zhuàn jǔ
+转磨	zhuàn mò
+转祸为福	zhuǎn huò wéi fú
+转筋	zhuàn jīn
+转行	zhuǎn háng
+转败为功	zhuǎn bài wéi gōng
+转败为成	zhuǎn bài wéi chéng
+转败为胜	zhuǎn bài wéi shèng
+转轮	zhuàn lún
+转轴	zhuàn zhóu
+转载	zhuǎn zǎi
+转速	zhuàn sù
+转门	zhuàn mén
+轮种	lún zhòng
+轮转	lún zhuàn
+软和	ruǎn huo
+软骨头	ruǎn gú tou
+轰天烈地	hōng tiān liè dì
+轰天裂地	hōng tiān liè dì
+轰隆	hōng lōng
+轴子	zhóu zi
+轸宿	zhěn xiù
+轻傜薄赋	qīng yáo bó fù
+轻口薄舌	qīng kǒu bó shé
+轻嘴薄舌	qīng zuǐ bó shé
+轻才好施	qīng cái hào shī
+轻率	qīng shuài
+轻薄	qīng bó
+轻财好义	qīng cái hào yì
+轻财好施	qīng cái hào shī
+载入史册	zǎi rù shǐ cè
+载荷	zài hè
+载驰载驱	zǎi chí zǎi qū
+轿子	jiào zi
+较为	jiào wéi
+较德焯勤	jiào dé zhuō qín
+较短比长	jiào duǎn bǐ cháng
+较短絜长	jiào duǎn xié cháng
+较短量长	jiào duǎn liáng cháng
+较长絜短	jiào cháng xié duǎn
+辅相	fǔ xiàng
+辈子	bèi zi
+辉长岩	huī cháng yán
+辉长玢岩	huī cháng bīn yán
+辉长闪长岩	huī cháng shǎn cháng yán
+辟举	bì jǔ
+辟书	bì shū
+辟召	bì zhào
+辟地	pì dì
+辟引	bì yǐn
+辟谷	bì gǔ
+辟邪	bì xié
+辩难	biàn nàn
+辫子	biàn zi
+辱没	rǔ mò
+边卡	biān qiǎ
+边地	biān dì
+边塞	biān sài
+达地知根	dá dì zhī gēn
+迁都	qiān dū
+迆逦	yǐ lǐ
+过为已甚	guò wéi yǐ shèn
+过五关斩六将	guò wǔ guān zhǎn liù jiàng
+过关斩将	guò guān zhǎn jiàng
+过分	guò fèn
+过家家	guō jiā jiā
+过当	guò dàng
+过得去	guò de qù
+过得硬	guò de yìng
+过都历块	guò dū lì kuài
+过长	guò cháng
+过门儿	guò mén er
+运转	yùn zhuàn
+返本还元	fǎn běn huán yuán
+返本还源	fǎn běn huán yuán
+返朴还淳	fǎn pǔ huán chún
+返朴还真	fǎn pǔ huán zhēn
+返还	fǎn huán
+还不错	hái bú cuò
+还乡	huán xiāng
+还书	huán shū
+还价	huán jià
+还俗	huán sú
+还债	huán zhài
+还元返本	huán yuán fǎn běn
+还击	huán jī
+还原	huán yuán
+还口	huán kǒu
+还君明珠	huán jūn míng zhū
+还嘴	huán zuǐ
+还席	huán xí
+还年却老	huán nián què lǎo
+还年卻老	huán nián què lǎo
+还年驻色	huán nián zhù sè
+还情	huán qíng
+还愿	huán yuàn
+还我河山	huán wǒ hé shān
+还手	huán shǒu
+还报	huán bào
+还本	huán běn
+还朴反古	huán pǔ fǎn gǔ
+还淳反古	huán chún fǎn gǔ
+还淳反朴	huán chún fǎn pǔ
+还淳反素	huán chún fǎn sù
+还淳返朴	huán chún fǎn pǔ
+还清	huán qīng
+还珠	huán zhū
+还礼	huán lǐ
+还童	huán tóng
+还算不错	hái suàn bú cuò
+还给	huán gěi
+还账	huán zhàng
+还贷	huán dài
+还醇返朴	huán chún fǎn pǔ
+还钱	huán qián
+还阳	huán yáng
+还魂	huán hún
+这个	zhè ge
+这么点儿	zhè me diǎn er
+进一步	jìn yí bù
+进壤广地	jìn rǎng guǎng dì
+进给	jìn jǐ
+进贤兴功	jìn xián xīng gōng
+进退中度	jìn tuì zhòng dù
+进退消长	jìn tuì xiāo cháng
+远不间亲	yuǎn bù jiàn qīn
+远地	yuǎn dì
+连中三元	lián zhòng sān yuán
+连更彻夜	lián gēng chè yè
+连更星夜	lián gēng xīng yè
+连更晓夜	lián gēng xiǎo yè
+连杆	lián gǎn
+连篇累牍	lián piān lěi dú
+连累	lián lěi
+连编累牍	lián biān lěi dú
+连翘	lián qiáo
+连街倒巷	lián jiē dǎo xiàng
+连车平斗	lián chē píng dǒu
+连载	lián zǎi
+迤逦	yǐ lǐ
+迫击	pǎi jī
+迭矩重规	dié jǔ chóng guī
+迷糊	mí hū
+迷迷糊糊	mí mí hū hū
+迹地	jì dì
+追趋逐耆	zhuī qū zhú shì
+追还	zhuī huán
+退还	tuì huán
+退避三舍	tuì bì sān shè
+送丧	sòng sāng
+送佛送到西天	sòng fó sòng dào xī tiān
+送还	sòng huán
+适如其分	shì rú qí fèn
+适应	shì yìng
+适当	shì dàng
+适情率意	shì qíng shuài yì
+逃奔	táo bèn
+逃难	táo nàn
+逆施倒行	nì shī dǎo xíng
+选曲	xuǎn qǔ
+逐物不还	zhú wù bù huán
+递兴递废	dì xīng dì fèi
+递解	dì jiè
+逗闷子	dòu mèn zi
+通天彻地	tōng tiān chè dì
+通天达地	tōng tiān dá dì
+通都大邑	tōng dū dà yì
+逦迤	lǐ yǐ
+逮捕	dài bǔ
+逼供	bī gòng
+逼良为娼	bī liáng wéi chāng
+逾分	yú fèn
+逾墙钻穴	yú qiáng zuàn xué
+逾墙钻蠙	yú qiáng zuàn pín
+遁世长往	dùn shì cháng wǎng
+遁迹黄冠	dùn jì huáng guàn
+遂迷不寤	suí mí bù wù
+遂迷不窹	suí mí bù wù
+遂非文过	suí fēi wén guò
+遇难	yù nàn
+遍地	biàn dì
+遒劲	qiú jìng
+道地	dào dì
+道尽涂殚	dào jìn tú dān
+道尽涂穷	dào jìn tú qióng
+道尽途殚	dào jìn tú dān
+道尽途穷	dào jìn tú qióng
+道藏	dào zàng
+道行	dào héng
+道观	dào guàn
+道道儿	dào dào er
+道道地地	dào dào dì dì
+道长争短	dào cháng zhēng duǎn
+道长论短	dào cháng lùn duǎn
+遗世忘累	yí shì wàng lěi
+遗传因子	yí chuán yīn zi
+遗使	wèi shǐ
+遗劳	wèi láo
+遗少	yí shào
+遗臭万载	yí chòu wàn zǎi
+遛早儿	liú zǎo er
+遣兵调将	qiǎn bīng diào jiàng
+遭难	zāo nàn
+遮地漫天	zhē dì màn tiān
+遮地盖天	zhē dì gài tiān
+遮天盖地	zhē tiān gài dì
+遮天迷地	zhē tiān mí dì
+避难	bì nàn
+邈处欿视	miǎo chǔ kǎn shì
+邋遢	lā tā
+那不勒斯	nà bù lè sī
+那个	nà ge
+那么点儿	nà me diǎn er
+那些	nèi xiē
+邦以民为本	bāng yǐ mín wéi běn
+邪不干正	xié bù gān zhèng
+邮差	yóu chāi
+邻舍	lín shè
+郢书燕说	yǐng shū yān shuō
+郦食其	lì yì jī
+部分	bù fèn
+部将	bù jiàng
+都中纸贵	dū zhōng zhǐ guì
+都会	dū huì
+都俞吁咈	dū yú xū fú
+都城	dū chéng
+都头异姓	dū tóu yì xìng
+都察院	dū chá yuàn
+都尉	dū wèi
+都市	dū shì
+都江堰	dū jiāng yàn
+都督	dū dū
+都统	dū tǒng
+鄙薄	bǐ bó
+酌处	zhuó chǔ
+配乐	pèi yuè
+配曲	pèi qǔ
+配称	pèi chèn
+配给	pèi jǐ
+配角	pèi jué
+配载	pèi zǎi
+酒吧	jiǔ bā
+酒地花天	jiǔ dì huā tiān
+酒晕	jiǔ yùn
+酒铛	jiǔ chēng
+酢浆草	cù jiāng cǎo
+酩酊	mǐng dǐng
+酬和	chóu hè
+酬应	chóu yìng
+酷肖	kù xiāo
+醇朴	chún piáo
+醉山颓倒	zuì shān tuí dǎo
+醒豁	xǐng huò
+采地	cài dì
+采血	cǎi xiě
+采邑	cài yì
+釉子	yòu zi
+释卷	shì juàn
+释迦牟尼	shì jiā mù ní
+里头	lǐ tou
+里子	lǐ zi
+里应外合	lǐ yìng wài hé
+里弄	lǐ lòng
+里挑外撅	lǐ tiǎo wài juē
+里脊肉	lǐ jí ròu
+重三叠四	chóng sān dié sì
+重三迭四	chóng sān dié sì
+重九	chóng jiǔ
+重作冯妇	chóng zuò féng fù
+重修	chóng xiū
+重光	chóng guāng
+重关击柝	chóng guān jī tuò
+重兴旗鼓	chóng xīng qí gǔ
+重出	chóng chū
+重创	zhòng chuāng
+重印	chóng yìn
+重叠	chóng dié
+重合	chóng hé
+重启	chóng qǐ
+重唱	chóng chàng
+重围	chóng wéi
+重圆	chóng yuán
+重圭叠组	chóng guī dié zǔ
+重地	zhòng dì
+重垣叠锁	chóng yuán dié suǒ
+重垣迭锁	chóng yuán dié suǒ
+重复	chóng fù
+重头	chóng tóu
+重奏	chóng zòu
+重婚	chóng hūn
+重孙	chóng sūn
+重审	chóng shěn
+重山复岭	chóng shān fù lǐng
+重山复水	chóng shān fù shuǐ
+重山峻岭	chóng shān jùn lǐng
+重岩叠嶂	chóng yán dié zhàng
+重岩迭障	chóng yán dié zhàng
+重峦叠嶂	chóng luán dié zhàng
+重峦叠巘	chóng luán dié yǎn
+重峦复嶂	chóng luán fù zhàng
+重峦迭嶂	chóng luán dié zhàng
+重峦迭巘	chóng luán dié yǎn
+重庆	chóng qìng
+重床叠屋	chóng chuáng dié wū
+重床叠架	chóng chuáng dié jià
+重床迭屋	chóng chuáng dié wū
+重床迭架	chóng chuáng dié jià
+重建	chóng jiàn
+重张	chóng zhāng
+重弹	chóng tán
+重影	chóng yǐng
+重手累足	chóng shǒu lěi zú
+重担	zhòng dàn
+重拍	chóng pāi
+重振旗鼓	chóng zhèn qí gǔ
+重提	chóng tí
+重播	chóng bō
+重操旧业	chóng cāo jiù yè
+重数	chóng shù
+重整旗鼓	chóng zhěng qí gǔ
+重新	chóng xīn
+重明继焰	chóng míng jì yàn
+重映	chóng yìng
+重沓	chóng tà
+重洋	chóng yáng
+重温	chóng wēn
+重演	chóng yǎn
+重熙累叶	chóng xī lěi yè
+重熙累洽	chóng xī lěi qià
+重熙累盛	chóng xī lěi shèng
+重熙累绩	chóng xī lěi jì
+重版	chóng bǎn
+重犯	chóng fàn
+重现	chóng xiàn
+重珪叠组	chóng guī dié zǔ
+重珪迭组	chóng guī dié zǔ
+重理旧业	chóng lǐ jiù yè
+重生	chóng shēng
+重申	chóng shēn
+重睹天日	chóng dǔ tiān rì
+重纰貤缪	chóng pī yí miù
+重纸累札	chóng zhǐ lěi zhá
+重组	chóng zǔ
+重聚	chóng jù
+重荷	zhòng hè
+重获	chóng huò
+重葩累藻	chóng pā lèi zǎo
+重行	chóng xíng
+重裀列鼎	chóng yīn liè dǐng
+重见天日	chóng jiàn tiān rì
+重规叠矩	chóng guī dié jǔ
+重规沓矩	chóng guī tà jǔ
+重规累矩	chóng guī lèi jǔ
+重规袭矩	chóng guī xí jǔ
+重规迭矩	chóng guī dié jǔ
+重译	chóng yì
+重读	chóng dú
+重起炉灶	chóng qǐ lú zào
+重足一迹	chóng zú yī jì
+重足屏息	chóng zú bǐng xī
+重足屏气	chóng zú bǐng qì
+重足累息	chóng zú lèi xī
+重足而立	chóng zú ér lì
+重蹈覆辙	chóng dǎo fù zhé
+重返	chóng fǎn
+重迭	chóng dié
+重述	chóng shù
+重迹屏气	chóng jì bǐng qì
+重选	chóng xuǎn
+重逢	chóng féng
+重重	chóng chóng
+重金袭汤	chóng jīn xí tāng
+重铬酸钾	chóng gè suān jiǎ
+重门击柝	chóng mén jī tuò
+重阳	chóng yáng
+重霄	chóng xiāo
+野乘	yě shèng
+量体温	liáng tǐ wēn
+量入为出	liàng rù wéi chū
+量具	liáng jù
+量力度德	liàng lì duó dé
+量力而为	liàng lì ér wéi
+量器	liáng qì
+量度	liáng dù
+量才而为	liàng cái ér wéi
+量杯	liáng bēi
+量瓶	liáng píng
+量程	liáng chéng
+量筒	liáng tǒng
+量血压	liáng xuè yā
+量规	liáng guī
+量角器	liáng jiǎo qì
+量计	liáng jì
+金光盖地	jīn guāng gài dì
+金刚钻	jīn gāng zuàn
+金匮石室	jīn guì shí shì
+金发	jīn fà
+金声掷地	jīn shēng zhì dì
+金尽裘弊	jīn jìn qiú bì
+金尽裘敝	jīn jìn qiú bì
+金曲	jīn qǔ
+金相	jīn xiàng
+金石为开	jīn shí wéi kāi
+金翅擘海	jīn chì bāi hǎi
+金蝉脱壳	jīn chán tuō qiào
+金阙	jīn què
+鉴影度形	jiàn yǐng duó xíng
+錾子	zàn zi
+钉书机	dìng shū jī
+钉书针	dìng shū zhēn
+钉住	dìng zhù
+钉子	dīng zi
+钉扣子	dìng kòu zi
+钉牢	dìng láo
+钉箱子	dìng xiāng zi
+钉耙	dīng pá
+钉钉子	dìng dīng zi
+钉钮扣	dìng niǔ kòu
+钉马掌	dìng mǎ zhǎng
+钓游之地	diào yóu zhī dì
+钜人长德	jù rén cháng dé
+钜细靡遗	jù xì mǐ yí
+钟鸣漏尽	zhōng míng lòu jìn
+钟鼎人家	zhōng dǐng rén jia
+钢镚儿	gāng bèng er
+钥匙	yào shi
+钦天监	qīn tiān jiàn
+钦差	qīn chāi
+钧天广乐	jūn tiān guǎng yuè
+钩子	gōu zi
+钱眼儿	qián yǎn er
+钻井船	zuàn jǐng chuán
+钻井队	zuàn jǐng duì
+钻具	zuàn jù
+钻冰取火	zuàn bīng qǔ huǒ
+钻台	zuàn tái
+钻坚仰高	zuàn jiān yǎng gāo
+钻坚研微	zuàn jiān yán wēi
+钻塔	zuàn tǎ
+钻天觅缝	zuàn tiān mì féng
+钻头	zuàn tóu
+钻山塞海	zuàn shān sāi hǎi
+钻床	zuàn chuáng
+钻心刺骨	zuàn xīn cì gǔ
+钻戒	zuàn jiè
+钻故纸堆	zuàn gù zhǐ duī
+钻机	zuàn jī
+钻杆	zuàn gǎn
+钻洞觅缝	zuàn dòng mì féng
+钻石	zuàn shí
+钻穴逾垣	zuàn xué yú yuán
+钻空	zuān kòng
+钻空子	zuān kòng zi
+钾长花岗岩	jiǎ cháng huā gǎng yán
+铁杆	tiě gǎn
+铁板钉钉	tiě bǎn dìng dīng
+铁树开华	tiě shù kāi huā
+铁椎	tiě chuí
+铁绰铜琶	tiě chāo tóng pá
+铁耙	tiě pá
+铄古切今	shuò gǔ qiē jīn
+铅山	yán shān
+铜模	tóng mú
+铜臭	tóng xiù
+铢两悉称	zhū liǎng xī chèn
+铢积寸累	zhū jī cùn lěi
+铢称寸量	zhū chēng cùn liáng
+铢量寸度	zhū liáng cùn duó
+铤鹿走险	dìng lù zǒu xiǎn
+铲子	chǎn zi
+银子	yín zi
+银行	yín háng
+银行行员	yín háng háng yuán
+银镪	yín qiǎng
+铸剑为犁	zhù jiàn wéi lí
+铺叙	pū xù
+铺垫	pū diàn
+铺天盖地	pū tiān gài dì
+铺子	pù zi
+铺展	pū zhǎn
+铺平	pū píng
+铺床	pū chuáng
+铺张	pū zhāng
+铺排	pū pái
+铺盖	pū gài
+铺盖卷儿	pū gài juǎn er
+铺眉苫眼	pū méi shàn yǎn
+铺眉蒙眼	pū méi méng yǎn
+铺砌	pū qì
+铺胸纳地	pū xiōng nà dì
+铺衬	pū chèn
+铺设	pū shè
+铺路	pū lù
+铺轨	pū guǐ
+铺锦列绣	pū jǐn liè xiù
+铺陈	pū chén
+链子	liàn zi
+链结	liàn jiē
+销假	xiāo jià
+锁头	suǒ tou
+锁钥	suǒ yuè
+锄地	chú dì
+锄头	chú tou
+锅子	guō zi
+错处	cuò chǔ
+锚地	máo dì
+锚泊	máo bó
+锤子	chuí zi
+锥处囊中	zhuī chǔ náng zhōng
+锦囊还矢	jǐn náng huán shǐ
+锦天绣地	jǐn tiān xiù dì
+锭子	dìng zi
+锻模	duàn mú
+镊子	niè zi
+镌脾琢肾	juān pí zhuó shèn
+镐京	hào jīng
+镚子	bèng zi
+镜子	jìng zi
+镫子	dèng zi
+镯子	zhuó zi
+长七短八	cháng qī duǎn bā
+长久	cháng jiǔ
+长乐	cháng lè
+长于	cháng yú
+长亭	cháng tíng
+长假	cháng jià
+长兴	cháng xīng
+长剑	cháng jiàn
+长卷	cháng juàn
+长发	cháng fà
+长句	cháng jù
+长号	cháng hào
+长叹	cháng tàn
+长吁短叹	cháng xū duǎn tàn
+长吁短气	cháng xū duǎn qì
+长吟	cháng yín
+长命	cháng mìng
+长啸	cháng xiào
+长嘘短叹	cháng xū duǎn tàn
+长圆	cháng yuán
+长坂	cháng bǎn
+长城	cháng chéng
+长处	cháng chù
+长夏	cháng xià
+长夜	cháng yè
+长天	cháng tiān
+长存	cháng cún
+长安	cháng ān
+长寿	cháng shòu
+长局	cháng jú
+长崎	cháng qí
+长川	cháng chuān
+长工	cháng gōng
+长年	cháng nián
+长年累月	cháng nián lěi yuè
+长庚	cháng gēng
+长度	cháng dù
+长廊	cháng láng
+长往远引	cháng wǎng yuǎn yǐn
+长征	cháng zhēng
+长念却虑	cháng niàn què lǜ
+长性	cháng xìng
+长恨歌	cháng hèn gē
+长恶不悛	cháng è bù quān
+长恶靡悛	cháng è mǐ quān
+长戟高门	cháng jǐ gāo mén
+长才广度	cháng cái guǎng dù
+长才短驭	cháng cái duǎn yù
+长拳	cháng quán
+长揖	cháng yī
+长斋	cháng zhāi
+长斋绣佛	cháng zhāi xiù fó
+长方	cháng fāng
+长明灯	cháng míng dēng
+长春	cháng chūn
+长期	cháng qī
+长机	cháng jī
+长材小试	cháng cái xiǎo shì
+长材茂学	cháng cái mào xué
+长条	cháng tiáo
+长枕大衾	cháng zhěn dà qīn
+长枕大被	cháng zhěn dà bèi
+长林丰草	cháng lín fēng cǎo
+长枪	cháng qiāng
+长款	cháng kuǎn
+长歌当哭	cháng gē dàng kū
+长此以往	cháng cǐ yǐ wǎng
+长毛	cháng máo
+长汀	cháng tīng
+长江	cháng jiāng
+长沙	cháng shā
+长河	cháng hé
+长治久安	cháng zhì jiǔ ān
+长法	cháng fǎ
+长波	cháng bō
+长活	cháng huó
+长流	cháng liú
+长物	cháng wù
+长生	cháng shēng
+长白山	cháng bái shān
+长目飞耳	cháng mù fēi ěr
+长相	zhǎng xiàng
+长眠	cháng mián
+长矛	cháng máo
+长短	cháng duǎn
+长石	cháng shí
+长程	cháng chéng
+长空	cháng kōng
+长笛	cháng dí
+长策	cháng cè
+长算远略	cháng suàn yuǎn lüè
+长篇	cháng piān
+长篇累牍	cháng piān lěi dú
+长线	cháng xiàn
+长绒棉	cháng róng mián
+长统	cháng tǒng
+长绳系日	cháng shéng jì rì
+长绳系景	cháng shéng xì jǐng
+长编	cháng biān
+长缨	cháng yīng
+长臂猿	cháng bì yuán
+长舌	cháng shé
+长英岩	cháng yīng yán
+长虑却顾	cháng lǜ què gù
+长虑后顾	cháng lǜ hòu gù
+长虑顾后	cháng lǜ gù hòu
+长虫	cháng chóng
+长虹	cháng hóng
+长蛇封豕	cháng shé fēng shǐ
+长蛇阵	cháng shé zhèn
+长街	cháng jiē
+长衣	cháng yī
+长衫	cháng shān
+长袍	cháng páo
+长袖	cháng xiù
+长袜	cháng wà
+长裤	cháng kù
+长褂	cháng guà
+长计远虑	cháng jì yuǎn lǜ
+长诗	cháng shī
+长话	cháng huà
+长调	cháng diào
+长谈	cháng tán
+长足	cháng zú
+长跑	cháng pǎo
+长跪	cháng guì
+长辔远御	cháng pèi yuǎn yù
+长辔远驭	cháng pèi yuǎn yù
+长辞	cháng cí
+长远	cháng yuǎn
+长途	cháng tú
+长逝	cháng shì
+长镜头	cháng jìng tóu
+长长	cháng cháng
+长门	cháng mén
+长队	cháng duì
+长随	cháng suí
+长青	cháng qīng
+长音	cháng yīn
+长项	cháng xiàng
+长颈鸟喙	cháng jǐng niǎo huì
+长颈鹿	cháng jǐng lù
+长风破浪	cháng fēng pò làng
+长驱	cháng qū
+长驾远驭	cháng jià yuǎn yù
+长鸣	cháng míng
+长鼓	cháng gǔ
+长龙	cháng lóng
+门单户薄	mén dān hù bó
+门将	mén jiàng
+门把	mén bà
+门斗	mén dǒu
+门殚户尽	mén dān hù jìn
+门脸儿	mén liǎn er
+闪长岩	shǎn cháng yán
+闪长玢岩	shǎn cháng bīn yán
+闭卷	bì juàn
+闭塞	bì sè
+闭明塞聪	bì míng sè cōng
+闭目塞听	bì mù sè tīng
+闭目塞耳	bì mù sè ěr
+闭门塞户	bì mén sè hù
+闭门塞窦	bì mén sè dòu
+问卜	wèn bǔ
+问长问短	wèn cháng wèn duǎn
+问难	wèn nàn
+闯将	chuǎng jiàng
+闲散	xián sǎn
+闲空	xián kòng
+闲言长语	xián yán cháng yǔ
+间不容发	jiān bù róng fà
+间不容息	jiàn bù róng xī
+间作	jiàn zuò
+间奏	jiàn zòu
+间奏曲	jiān zòu qǔ
+间或	jiàn huò
+间接	jiàn jiē
+间断	jiàn duàn
+间日	jiàn rì
+间杂	jiàn zá
+间歇	jiàn xiē
+间种	jiàn zhòng
+间色	jiàn sè
+间苗	jiàn miáo
+间见层出	jiàn xiàn céng chū
+间谍	jiàn dié
+间道	jiàn dào
+间隔	jiàn gé
+间隙	jiàn xì
+闷在家里	mēn zài jiā lǐ
+闷在心里	mēn zài xīn lǐ
+闷声	mēn shēng
+闷头	mēn tóu
+闷头儿	mèn tou er
+闷头儿干	mēn tóu er gàn
+闷子车	mèn zi chē
+闷得发慌	mèn de fā huāng
+闷气	mēn qì
+闷热	mēn rè
+闷罐子	mèn guàn zi
+闷锄	mēn chú
+闹乱子	nào luàn zi
+闹嚷	nào rāng
+闹嚷嚷	nào rāng rāng
+闹肚子	nào dù zi
+闻风而兴	wén fēng ér xīng
+闽侯	mǐn hòu
+阄儿	jiū er
+阅卷	yuè juàn
+阑干	lán gān
+阑风长雨	lán fēng cháng yǔ
+阔少	kuò shào
+阙一不可	què yī bù kě
+阙下	què xià
+防地	fáng dì
+阴差阳错	yīn chā yáng cuò
+阴干	yīn gān
+阴着儿	yīn zhāo ér
+阴错阳差	yīn cuò yáng chā
+阵地	zhèn dì
+阵子	zhèn zi
+阶地	jiē dì
+阻塞	zǔ sè
+阻难	zǔ nàn
+阿世取容	ē shì qǔ róng
+阿世媚俗	ē shì mèi sú
+阿世盗名	ē shì dào míng
+阿党比周	ē dǎng bǐ zhōu
+阿党相为	ē dǎng xiāng wéi
+阿其所好	ē qí suǒ hào
+阿弥陀佛	ē mí tuó fó
+阿意取容	ē yì qǔ róng
+阿房宫	ē páng gōng
+阿斗	ā dǒu
+阿时趋俗	ē shí qū sú
+阿的平	ā dì píng
+阿胶	ē jiāo
+阿谀	ē yú
+阿附	ē fù
+陂塘	bēi táng
+陂池	bēi chí
+陂湖禀量	bēi hú bǐng liáng
+陂艿	bēi rèng
+陂陀	pō tuó
+附和	fù hè
+附着	fù zhuó
+附识	fù zhì
+附载	fù zǎi
+际地蟠天	jì dì pán tiān
+陆万	liù wàn
+陆佰	liù bǎi
+陆圆	liù yuán
+陆地	lù dì
+陆拾	liù shí
+降伏	xiáng fú
+降妖捉怪	xiáng yāo zhuō guài
+降服	xiáng fú
+降顺	xiáng shùn
+降龙	xiáng lóng
+院子	yuàn zi
+除丧	chú sāng
+除害兴利	chú hài xīng lì
+除恶务尽	chú è wù jìn
+除患兴利	chú huàn xīng lì
+险地	xiǎn dì
+陪都	péi dū
+陵劲淬砺	líng jìng cuì lì
+隋珠弹雀	suí zhū tán què
+随地随时	suí dì suí shí
+随时随地	suí shí suí dì
+随珠弹雀	suí zhū tán què
+随行就市	suí háng jiù shì
+随风倒舵	suí fēng dǎo duò
+随风而靡	suí fēng ér mǐ
+隔扇	gé shān
+隔行	gé háng
+隙地	xì dì
+难为	nán wéi
+难乎为情	nán hū wéi qíng
+难乎为继	nán hū wéi jì
+难侨	nàn qiáo
+难倒	nán dǎo
+难兄难弟	nàn xiōng nàn dì
+难友	nàn yǒu
+难处	nán chǔ
+难属	nàn shǔ
+难更仆数	nán gēng pú shǔ
+难民	nàn mín
+难胞	nàn bāo
+雀子	qiāo zǐ
+雀屏中选	què píng zhòng xuǎn
+雁泊人户	yàn bó rén hù
+雁行	yàn háng
+雄劲	xióng jìng
+雅乐	yǎ yuè
+雅鲁藏布江	yǎ lǔ zàng bù jiāng
+集散地	jí sàn dì
+集腋为裘	jí yè wéi qiú
+雕琢	diāo zhuó
+雕章琢句	diāo zhāng zhuó jù
+雕肝琢肾	diāo gān zhuó shèn
+雕肝琢膂	diāo gān zhuó lǚ
+雕蚶镂蛤	diāo hān lòu gé
+雨珠儿	yǔ zhū er
+雨顺风调	yǔ shùn fēng tiáo
+雪地	xuě dì
+零散	líng sǎn
+零零散散	líng líng sǎn sǎn
+雾兴云涌	wù xīng yún yǒng
+震天动地	zhèn tiān dòng dì
+霍地	huò dì
+霓裳	ní cháng
+霜行草宿	shuāng xíng cǎo xiǔ
+露一手	lòu yī shǒu
+露丑	lòu chǒu
+露刃	lòu rèn
+露头	lòu tóu
+露富	lòu fù
+露底	lòu dǐ
+露怯	lòu qiè
+露白	lòu bái
+露相	lòu xiàng
+露脸	lòu liǎn
+露苗	lòu miáo
+露面	lòu miàn
+露风	lòu fēng
+露馅	lòu xiàn
+露马脚	lòu mǎ jiǎo
+青山一发	qīng shān yī fà
+青林黑塞	qīng lín hēi sài
+青灯古佛	qīng dēng gǔ fó
+青灯黄卷	qīng dēng huáng juàn
+青紫被体	qīng zǐ pī tǐ
+青藏高原	qīng zàng gāo yuán
+靓丽	liàng lì
+靓仔	liàng zǎi
+靓女	liàng nǚ
+非分	fēi fèn
+非得	fēi děi
+非难	fēi nàn
+靠得住	kào de zhù
+靠泊	kào bó
+靡丽	mǐ lì
+靡有孑遗	mǐ yǒu jié yí
+靡然从风	mǐ rán cóng fēng
+靡衣偷食	mǐ yī tōu shí
+靡衣媮食	mǐ yī tōu shí
+靡靡之乐	mǐ mǐ zhī yuè
+靡靡之音	mǐ mǐ zhī yīn
+面子	miàn zi
+面折庭争	miàn shé tíng zhēng
+面折廷诤	miàn shé tíng zhèng
+面相	miàn xiàng
+面糊	miàn hù
+靴子	xuē zi
+靶子	bǎ zi
+鞋子	xié zi
+鞋跟儿	xié gēn er
+鞍子	ān zi
+鞠为茂草	jū wéi mào cǎo
+鞫为茂草	jū wéi mào cǎo
+鞭子	biān zi
+鞭辟向里	biān bì xiàng lǐ
+鞭辟着里	biān bì zhuó lǐ
+鞭长不及	biān cháng bù jí
+鞭长莫及	biān cháng mò jí
+鞭长驾远	biān cháng jià yuǎn
+鞭鞘	biān shāo
+韬光俟奋	tāo guāng sì fèn
+音乐	yīn yuè
+顶呱呱	dǐng guā guā
+顶天踵地	dǐng tiān zhǒng dì
+顶踵尽捐	dǐng zhǒng jìn juān
+顺人应天	shùn rén yìng tiān
+顺便一提	shùn biàn yì tí
+顺天应人	shùn tiān yìng rén
+顺差	shùn chā
+顺应	shùn yìng
+须发	xū fà
+须子	xū zi
+顾景惭形	gù yǐng cán xíng
+顾曲周郎	gù qǔ zhōu láng
+顿学累功	dùn xué lěi gōng
+顿开茅塞	dùn kāi máo sè
+颀长	qí cháng
+颂声载道	sòng shēng zǎi dào
+预卜	yù bǔ
+预应力	yù yìng lì
+预防接种	yù fáng jiē zhòng
+领地	lǐng dì
+领导班子	lǐng dǎo bān zi
+颉颃	xié háng
+频数	pín shuò
+颠三倒四	diān sān dǎo sì
+颠乾倒坤	diān qián dǎo kūn
+颠倒	diān dǎo
+颠倒衣裳	diān dǎo yī cháng
+颠唇簸嘴	diān chún bò zuǐ
+颠来倒去	diān lái dǎo qù
+颠衣到裳	diān yī dào cháng
+颠颠倒倒	diān diān dǎo dǎo
+颠鸾倒凤	diān luán dǎo fèng
+颤栗	zhàn lì
+风头	fēng tou
+风尘仆仆	fēng chén pú pú
+风干	fēng gān
+风斗	fēng dǒu
+风磨	fēng mò
+风禾尽起	fēng hé jìn qǐ
+风调雨顺	fēng tiáo yǔ shùn
+风钻	fēng zuàn
+风镐	fēng hào
+风雨漂摇	fēng yǔ piāo yáo
+风靡	fēng mǐ
+风驰草靡	fēng chí cǎo mǐ
+飘泊	piāo bó
+飞地	fēi dì
+飞将数奇	fēi jiàng shù jī
+飞短流长	fēi duǎn liú cháng
+飞转	fēi zhuàn
+食不重味	shí bù chóng wèi
+食不重肉	shí bù chóng ròu
+食为民天	shí wéi mín tiān
+食母	sì mǔ
+食相	shí xiàng
+餐松啖柏	cān sōng dàn bó
+餔糟啜漓	bū zāo chuò lí
+餔糟啜醨	bū zāo chuò lí
+饔飧不给	yōng sūn bù jǐ
+饥冻交切	jī dòng jiāo qiē
+饥寒交切	jī hán jiāo qiē
+饮水啜菽	yǐn shuǐ chuò shū
+饮犊上流	yìn dú shàng liú
+饮马长江	yìn mǎ cháng jiāng
+饰非遂过	shì fēi suí guò
+饱和点	bǎo huó diǎn
+饶头	ráo tou
+饶舌调唇	ráo shé tiáo chún
+饸饹	hé le
+饺子	jiǎo zi
+饼干	bǐng gān
+饼铛	bǐng chēng
+饿莩载道	è piǎo zǎi dào
+饿莩遍野	è piǎo biàn yě
+馄饨皮儿	hún tún pí er
+馆子	guǎn zi
+馏分	liú fèn
+馒头	mán tou
+首善之地	shǒu shàn zhī dì
+首相	shǒu xiàng
+首都	shǒu dū
+香培玉琢	xiāng péi yù zhuó
+香干	xiāng gān
+香干儿	xiāng gān er
+马仔	mǎ zǎi
+马勒	mǎ lè
+马咽车阗	mǎ yān chē tián
+马圈	mǎ juàn
+马子	mǎ zi
+马尾	mǎ yǐ
+马扎	mǎ zhá
+马瘦毛长	mǎ shòu máo cháng
+驳倒	bó dǎo
+驴子	lǘ zi
+驻地	zhù dì
+骁将	xiāo jiàng
+骂天咒地	mà tiān zhòu dì
+骂天扯地	mà tiān chě dì
+骄儿騃女	jiāo ér sì nǚ
+骄横	jiāo hèng
+骈兴错出	pián xīng cuò chū
+骈肩累足	pián jiān lěi zú
+骈肩累迹	pián jiān lěi jì
+骑驴倒堕	qí lǘ dǎo duò
+骗子	piàn zi
+骠勇	piào yǒng
+骠骑	piào qí
+骡子	luó zi
+骨头	gǔ tou
+骨头架子	gú tou jià zi
+骨子	gǔ zi
+骨朵	gū duǒ
+骨朵儿	gū duǒ er
+骨殖	gǔ shi
+骨碌	gū lù
+骰子	tóu zi
+高个儿	gāo gè er
+高丽	gāo lí
+高丽参	gāo lí shēn
+高义薄云	gāo yì bó yún
+高句骊	gāo gōu lí
+高地	gāo dì
+高天厚地	gāo tiān hòu dì
+高情逸兴	gāo qíng yì xīng
+高挑	gāo tiǎo
+高着	gāo zhāo
+高跟儿	gāo gēn er
+高风劲节	gāo fēng jìng jié
+鬈发	quán fà
+鬓发	bìn fà
+鬻鸡为凤	yù jī wéi fèng
+鬼使神差	guǐ shǐ shén chāi
+鬼吒狼嚎	guǐ zhà láng háo
+鬼哭神号	guǐ kū shén háo
+魂不守舍	hún bù shǒu shè
+魂不着体	hún bù zhuó tǐ
+魂不著体	hún bù zhuó tǐ
+魂颠梦倒	hún diān mèng dǎo
+魂飞魄丧	hún fēi pò sāng
+魏阙	wèi què
+魔高一丈	mó gāo yí zhàng
+鱼丽于罶	yú lí yú liǔ
+鱼书雁帖	yú shū yàn tiě
+鱼游燋釜	yú yóu zhuó fǔ
+鱼漂	yú piāo
+鱼片儿	yú piàn er
+鱼米之地	yú mǐ zhī dì
+鱼肚	yú dǔ
+鲜为人知	xiǎn wéi rén zhī
+鲜廉寡耻	xiǎn lián guǎ chǐ
+鲜有	xiǎn yǒu
+鲜见	xiǎn jiàn
+鸟尽弓藏	niǎo jìn gōng cáng
+鸟闹	diǎo nào
+鸡皮鹤发	jī pí hè fà
+鸡肤鹤发	jī fū hè fà
+鸡血石	jī xiě shí
+鸢肩鹄颈	yuān jiān hú jǐng
+鸣鹤之应	míng hè zhī yìng
+鸭子	yā zi
+鸭绿江	yā lù jiāng
+鸽子	gē zi
+鸾停鹄峙	luán tíng hú zhì
+鸾凤和鸣	luán fèng hè míng
+鸾只凤单	luán zhī fèng dān
+鸾孤凤只	luán gū fèng zhī
+鸾漂凤泊	luán piāo fèng bó
+鸾颠凤倒	luán diān fèng dǎo
+鸾飘凤泊	luán piāo fèng bó
+鸾鹄停峙	luán hú tíng zhì
+鸿衣羽裳	hóng yī yǔ cháng
+鸿鹄将至	hóng hú jiāng zhì
+鹄峙鸾停	hú zhì luán tíng
+鹄峙鸾翔	hú zhì luán xiáng
+鹄的	gǔ dì
+鹤发松姿	hè fà sōng zī
+鹤发童颜	hè fà tóng yán
+鹤发鸡皮	hè fà jī pí
+鹤处鸡群	hè chǔ jī qún
+鹤短凫长	hè duǎn fú cháng
+鹤长凫短	hè cháng fú duǎn
+鹰觑鹘望	yīng qù hú wàng
+麇至沓来	qún zhì tà lái
+麟角凤觜	lín jiǎo fèng zuǐ
+麦茬儿	mài chá er
+麸子	fū zi
+黄冠草履	huáng guàn cǎo lǚ
+黄冠草服	huáng guàn cǎo fú
+黄冠野服	huáng guàn yě fú
+黄卷幼妇	huáng juàn yòu fù
+黄卷青灯	huáng juàn qīng dēng
+黄发儿齿	huáng fà ér chǐ
+黄发垂髫	huáng fà chuí tiáo
+黄埔	huáng pǔ
+黄干黑廋	huáng gān hēi sōu
+黄梁一梦	huáng liáng yí mèng
+黄钟长弃	huáng zhōng cháng qì
+黄雀伺蝉	huáng què sì chán
+黏皮着骨	nián pí zhuó gǔ
+黏着	nián zhuó
+黑匣子	hēi xiá zi
+黑发	hēi fà
+黑咕隆咚	hēi gū lōng dōng
+黑地	hēi dì
+黑天墨地	hēi tiān mò dì
+黑天摸地	hēi tiān mō dì
+黑更半夜	hēi gēng bàn yè
+黑白相间	hēi bái xiāng jiàn
+黾穴鸲巢	měng xué qú cháo
+鼋鸣鳖应	yuán míng biē yìng
+鼎折覆餗	dǐng shé fù sù
+鼎折餗覆	dǐng shé sù fù
+鼎铛有耳	dǐng chēng yǒu ěr
+鼎铛玉石	dǐng chēng yù shí
+鼓乐	gǔ yuè
+鼓囊囊	gǔ nāng nāng
+鼻咽癌	bí yān ái
+鼻塞	bí sè
+鼻子	bí zi
+鼻孔撩天	bí kǒng liáo tiān
+齿牙为猾	chǐ yá wéi huá
+齿牙为祸	chǐ yá wéi huò
+龙举云兴	lóng jǔ yún xīng
+龙兴云属	lóng xīng yún shǔ
+龙兴凤举	lóng xīng fèng jǔ
+龙楼凤阙	lóng lóu fèng què
+龙门刨	lóng mén bào
+龟兹	qiū cí
+龟裂	jūn liè

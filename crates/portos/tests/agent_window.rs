@@ -13,9 +13,11 @@
 //!   scaled; the bottom edge changes only the height and the framing.
 //!   Ctrl+= asks for a larger window.
 //! - At the smallest, default, widest and tallest sizes nothing overflows
-//!   (no scrollbars), the status pill, the window's buttons and grips are
-//!   inside the window, a long subtitle refits, and a surface with more
-//!   than fits scrolls inside its panel.
+//!   (no scrollbars), there is no status pill or dot, the window's buttons
+//!   and grips are inside the window, a long subtitle refits beside the call
+//!   button (left of it, on its row, never over it), a Japanese one with its
+//!   readings as ruby, and a surface with more than fits scrolls inside its
+//!   panel.
 //! - A VRM character (a generated model: a red head, a blue torso) is never
 //!   blank while the bottom edge, the corner grips (real mouse drags) and
 //!   the zoom keys resize the window, keeps its size as the bottom edge
@@ -158,9 +160,10 @@ fn resize(page: &mut Cdp, w: u32, h: u32) -> Value {
     })
 }
 
-/// What must hold at any size: no scrollbars, the pill, the window's
-/// buttons and grips inside the window, the call button in the bottom-right
-/// corner and off the grips, and a subtitle that fits it.
+/// What must hold at any size: no scrollbars, no status pill or dot, the
+/// window's buttons and grips inside the window, the call button in the
+/// bottom-right corner and off the grips, and a subtitle that fits, on the
+/// call button's row to its left, never over it.
 const LAYOUT: &str = r##"
 (() => {
   const problems = [];
@@ -175,7 +178,17 @@ const LAYOUT: &str = r##"
     const r = el.getBoundingClientRect();
     if (r.left < 0 || r.top < 0 || r.right > W || r.bottom > H) problems.push(`${name} is outside the window: ${JSON.stringify(r)}`);
   };
-  inside("the status pill", document.getElementById("status"));
+  // No status pill, badge or dot: the call button says where the call is.
+  if (document.getElementById("status")) problems.push("a status pill is on the page");
+  for (const el of document.querySelectorAll("body *")) {
+    const before = getComputedStyle(el, "::before");
+    const r = el.getBoundingClientRect();
+    const dot = (w, h, radius) => w > 0 && w <= 12 && Math.abs(w - h) < 1 && radius !== "0px";
+    if (before.content !== "none" && before.content !== "normal" && dot(parseFloat(before.width), parseFloat(before.height), before.borderRadius) && before.display !== "none") {
+      problems.push(`a status dot: ${el.tagName}#${el.id}.${el.className}::before`);
+    }
+    if (el.matches(".dot, .badge, [class*='status-dot']") && r.width > 0) problems.push(`a status badge: ${el.tagName}.${el.className}`);
+  }
   inside("the close button", document.querySelector("#droid-frame button.close"));
   inside("the minimize button", document.querySelector("#droid-frame button.minimize"));
   for (const g of document.querySelectorAll(".droid-grip")) inside(`the ${g.dataset.dir} grip`, g);
@@ -195,9 +208,24 @@ const LAYOUT: &str = r##"
   }
   const sub = document.getElementById("subtitle");
   inside("the subtitle", sub);
+  // On the call button's row, to its left: not above it, never over it,
+  // and centred on its middle while it is no taller than the button's row.
+  if (call && sub.textContent) {
+    const c = call.getBoundingClientRect(), s = sub.getBoundingClientRect();
+    if (s.right > c.left - 4) problems.push(`the subtitle is not left of the call button: ${JSON.stringify(s)} and ${JSON.stringify(c)}`);
+    if (s.bottom <= c.top || s.top >= c.bottom) problems.push(`the subtitle is not on the call button's row: ${JSON.stringify(s)} and ${JSON.stringify(c)}`);
+    if (s.left < c.right && c.left < s.right && s.top < c.bottom && c.top < s.bottom) problems.push("the subtitle overlaps the call button");
+    const middle = (r) => (r.top + r.bottom) / 2;
+    if (s.height <= 64 && Math.abs(middle(s) - middle(c)) > 1) problems.push(`the subtitle is not centred on the call button: ${middle(s)} vs ${middle(c)}`);
+    if (s.height > 64 && Math.abs(H - s.bottom - 8) > 1) problems.push(`a tall subtitle does not grow up from 8px above the bottom: ${JSON.stringify(s)}`);
+  }
   const size = parseFloat(getComputedStyle(sub).fontSize);
-  if (!(size >= 20 && size <= 30)) problems.push(`the subtitle's type is ${size}px`);
-  const fits = (sub.clientHeight - 16) / (size * 1.3);
+  // Between the title's size and 1.5 times it; down to the body's only
+  // where the line would not fit the window otherwise.
+  if (!(size >= 14 && size <= 30)) problems.push(`the subtitle's type is ${size}px`);
+  const row = size * (sub.classList.contains("ruby") ? 1.9 : 1.3);
+  if (size < 20 && sub.getBoundingClientRect().top > 8 + 2 * row) problems.push(`the subtitle's type is ${size}px with room above it`);
+  const fits = (sub.clientHeight - 16) / row;
   if (size > 20 && fits > 2.3) problems.push(`the subtitle takes ${fits.toFixed(1)} rows at ${size}px`);
   return problems;
 })()
@@ -212,7 +240,8 @@ fn check_layout(page: &mut Cdp, w: u32, h: u32) {
 /// Fails unless every piece of text the page shows is at a level of the
 /// desktop's type scale (`assets/brand/type.css`), 12px or more, in the UI
 /// face. The subtitle fits its own size between the title's and 1.5 times
-/// it (`LAYOUT` checks it).
+/// it, or down to the body's in a window too small for it (`LAYOUT` checks
+/// it).
 fn keeps_to_the_type_scale(page: &mut Cdp, at: &str) {
     let problems = browser::type_scale_problems(page, "#subtitle");
     assert!(problems.is_empty(), "{at}:\n{}", problems.join("\n"));
@@ -435,6 +464,44 @@ fn the_page_frames_the_character_at_any_size() {
     page.eval("document.getElementById('problem-dismiss').click(); true").unwrap();
     assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], true, "the x dismisses the card");
     assert_eq!(page.eval("document.activeElement.id").unwrap(), "call");
+
+    // A Japanese subtitle with the readings the worker finds for it (`POST
+    // /v1/readings`), drawn as the page draws it (captions.js): furigana as
+    // ruby above the kanji, none over the kana or digits, beside the call
+    // button at any size.
+    let draw = |page: &mut Cdp, line: &str| {
+        page.eval(&format!(
+            r#"(async () => {{
+              const text = {};
+              const t = new URLSearchParams(location.search).get("t");
+              const r = await fetch(`/v1/readings?t=${{t}}`, {{ method: "POST", body: text }});
+              const s = document.getElementById("subtitle");
+              DroidCaptions.renderLine(s, text, await r.json());
+              s.classList.add("shown");
+              dispatchEvent(new Event("resize"));
+              return {{ lang: s.lang, rt: Array.from(s.querySelectorAll("rt"), (rt) => rt.textContent) }};
+            }})()"#,
+            json!(line)
+        ))
+        .unwrap()
+    };
+    page.eval("document.activeElement.blur(); true").unwrap();
+    let drawn = draw(&mut page, "今日は家で寿司を食べます。東京タワーは333メートルです。");
+    assert_eq!(drawn, json!({"lang": "ja", "rt": ["きょう", "いえ", "すし", "た", "とうきょう"]}));
+    for (w, h) in [(360, 480), (240, 200), (900, 450), (240, 600)] {
+        resize(&mut page, w, h);
+        check_layout(&mut page, w, h);
+    }
+    browser::screenshot(&mut page, "subtitle-ruby-360x480", Some((360, 480)));
+    // A short one, one row centred on the call button.
+    assert_eq!(draw(&mut page, "今日は寿司です。")["rt"], json!(["きょう", "すし"]));
+    for (w, h) in [(360, 480), (240, 200)] {
+        resize(&mut page, w, h);
+        check_layout(&mut page, w, h);
+    }
+    resize(&mut page, 640, 480);
+    check_layout(&mut page, 640, 480);
+    browser::screenshot(&mut page, "subtitle-ruby-short-640x480", None);
 }
 
 /// The card's x, named Dismiss, sits at its top right, level with the

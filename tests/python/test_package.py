@@ -64,6 +64,10 @@ def run_package(*args):
     return code, out.getvalue(), err.getvalue()
 
 
+# The reading dictionaries' notices (third_party/portos-ruby-data).
+RUBY_NOTICES = ["IPADIC-COPYING", "NOTICE.md", "PHRASE-PINYIN-DATA-LICENSE", "SOURCES", "UNICODE-LICENSE"]
+
+
 @unittest.skipUnless(BUILT, "run `cargo build --workspace` first")
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -114,6 +118,8 @@ class PackageTests(unittest.TestCase):
             # So does the agent, with its avatar window beside its worker.
             expected += ["plugins/agent/config.schema.json", "plugins/agent/plugin.toml"]
             expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
+            # With the notices of the reading dictionaries the worker compiles in.
+            expected += [f"plugins/agent/licenses/{name}" for name in RUBY_NOTICES]
             # And the tray launcher, beside `portos`, with the agents' models.
             expected.append(f"portos-tray{exe}")
             expected += ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"]

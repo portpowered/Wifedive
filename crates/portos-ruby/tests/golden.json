@@ -1,0 +1,282 @@
+{
+ "about": "Golden caption lines for echo-ruby's Builtin annotator: the sentence, its language and its segments in the caption wire form. Phases 6 and 7 reuse them end to end.",
+ "cases": [
+  {
+   "name": "ja-t5",
+   "sentence": "今日は家で寿司を食べます",
+   "lang": "ja",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "今日",
+     "reading": "きょう"
+    },
+    {
+     "kind": "text",
+     "text": "は"
+    },
+    {
+     "kind": "ruby",
+     "text": "家",
+     "reading": "いえ"
+    },
+    {
+     "kind": "text",
+     "text": "で"
+    },
+    {
+     "kind": "ruby",
+     "text": "寿司",
+     "reading": "すし"
+    },
+    {
+     "kind": "text",
+     "text": "を"
+    },
+    {
+     "kind": "ruby",
+     "text": "食",
+     "reading": "た"
+    },
+    {
+     "kind": "text",
+     "text": "べます"
+    }
+   ]
+  },
+  {
+   "name": "ja-okurigana",
+   "sentence": "食べる",
+   "lang": "ja",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "食",
+     "reading": "た"
+    },
+    {
+     "kind": "text",
+     "text": "べる"
+    }
+   ]
+  },
+  {
+   "name": "ja-katakana-digits",
+   "sentence": "東京タワーは333メートルです。",
+   "lang": "ja",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "東京",
+     "reading": "とうきょう"
+    },
+    {
+     "kind": "text",
+     "text": "タワーは333メートルです。"
+    }
+   ]
+  },
+  {
+   "name": "zh-hans-t5",
+   "sentence": "我要去银行，然后走路回家",
+   "lang": "zh-hans",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "我",
+     "reading": "wǒ"
+    },
+    {
+     "kind": "ruby",
+     "text": "要",
+     "reading": "yào"
+    },
+    {
+     "kind": "ruby",
+     "text": "去",
+     "reading": "qù"
+    },
+    {
+     "kind": "ruby",
+     "text": "银",
+     "reading": "yín"
+    },
+    {
+     "kind": "ruby",
+     "text": "行",
+     "reading": "háng"
+    },
+    {
+     "kind": "text",
+     "text": "，"
+    },
+    {
+     "kind": "ruby",
+     "text": "然",
+     "reading": "rán"
+    },
+    {
+     "kind": "ruby",
+     "text": "后",
+     "reading": "hòu"
+    },
+    {
+     "kind": "ruby",
+     "text": "走",
+     "reading": "zǒu"
+    },
+    {
+     "kind": "ruby",
+     "text": "路",
+     "reading": "lù"
+    },
+    {
+     "kind": "ruby",
+     "text": "回",
+     "reading": "huí"
+    },
+    {
+     "kind": "ruby",
+     "text": "家",
+     "reading": "jiā"
+    }
+   ]
+  },
+  {
+   "name": "zh-hans-xing",
+   "sentence": "行走",
+   "lang": "zh-hans",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "行",
+     "reading": "xíng"
+    },
+    {
+     "kind": "ruby",
+     "text": "走",
+     "reading": "zǒu"
+    }
+   ]
+  },
+  {
+   "name": "zh-hant-bank",
+   "sentence": "我要去銀行",
+   "lang": "zh-hant",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "我",
+     "reading": "wǒ"
+    },
+    {
+     "kind": "ruby",
+     "text": "要",
+     "reading": "yào"
+    },
+    {
+     "kind": "ruby",
+     "text": "去",
+     "reading": "qù"
+    },
+    {
+     "kind": "ruby",
+     "text": "銀",
+     "reading": "yín"
+    },
+    {
+     "kind": "ruby",
+     "text": "行",
+     "reading": "háng"
+    }
+   ]
+  },
+  {
+   "name": "zh-mixed-latin",
+   "sentence": "我爱Rust！",
+   "lang": "zh-hans",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "我",
+     "reading": "wǒ"
+    },
+    {
+     "kind": "ruby",
+     "text": "爱",
+     "reading": "ài"
+    },
+    {
+     "kind": "text",
+     "text": "Rust！"
+    }
+   ]
+  },
+  {
+   "name": "ko-t5",
+   "sentence": "안녕하세요, 같이 갈까요?",
+   "lang": "ko",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "안녕하세요",
+     "reading": "annyeonghaseyo"
+    },
+    {
+     "kind": "text",
+     "text": ", "
+    },
+    {
+     "kind": "ruby",
+     "text": "같이",
+     "reading": "gachi"
+    },
+    {
+     "kind": "text",
+     "text": " "
+    },
+    {
+     "kind": "ruby",
+     "text": "갈까요",
+     "reading": "galkkayo"
+    },
+    {
+     "kind": "text",
+     "text": "?"
+    }
+   ]
+  },
+  {
+   "name": "ko-hanja",
+   "sentence": "韓國語를 공부해요",
+   "lang": "ko",
+   "segments": [
+    {
+     "kind": "ruby",
+     "text": "韓國語를",
+     "reading": "hangugeoreul"
+    },
+    {
+     "kind": "text",
+     "text": " "
+    },
+    {
+     "kind": "ruby",
+     "text": "공부해요",
+     "reading": "gongbuhaeyo"
+    }
+   ]
+  },
+  {
+   "name": "und-english",
+   "sentence": "Hello, world! It is 9:30.",
+   "lang": "und",
+   "segments": [
+    {
+     "kind": "text",
+     "text": "Hello, world! It is 9:30."
+    }
+   ]
+  }
+ ]
+}

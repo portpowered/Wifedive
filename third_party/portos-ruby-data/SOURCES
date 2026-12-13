@@ -1,0 +1,19 @@
+Data compiled into portos-ruby (crates/portos-ruby/data/, vendored from
+portos-echo's echo-ruby), generated from these sources by crates/portos-ruby/data/generate.py, which checks each against
+crates/portos-ruby/data/SHA256SUMS.
+
+ja.txt
+  mecab-ipadic 2.7.0-20070801 (ipadic.tar.gz), a derived word table: words
+  with kanji and the lowest-cost reading of each. Licence: IPADIC-COPYING,
+  the NAIST notice and the ICOT "NO WARRANTY" provisions, which must
+  accompany every copy, original or modified.
+
+zh-chars.txt, ko-hanja.txt
+  Unicode Han Database (Unihan) 18.0.0 (Unihan.zip): kMandarin, kHangul,
+  kSimplifiedVariant and kTraditionalVariant. Licence: UNICODE-LICENSE
+  (Unicode License v3, SPDX Unicode-3.0).
+
+zh-phrases.txt
+  phrase-pinyin-data 0.20.1 pinyin.txt (ppd-pinyin.txt), by mozillazg, from
+  hotoo/pinyin and python-pinyin: phrases read otherwise than their
+  characters' customary pinyin. Licence: PHRASE-PINYIN-DATA-LICENSE (MIT).

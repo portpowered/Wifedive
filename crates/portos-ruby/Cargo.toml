@@ -1,0 +1,14 @@
+[package]
+name = "portos-ruby"
+description = "Readings over CJK caption text (furigana, pinyin, romanization), vendored from portos-echo's echo-ruby."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

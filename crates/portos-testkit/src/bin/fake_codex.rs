@@ -54,7 +54,8 @@
 //!   script: each line word by word (`thread/realtime/transcript/delta`),
 //!   then whole (`.../done`), as Codex passes on what is said on the call.
 //! - With `CODEX_HOME/fake-long-reply`, a GPT-Live call (`v3`) plays
-//!   [`realtime::live_long_script`] instead: one long reply, word by word.
+//!   [`realtime::live_long_script`] instead: one long reply, word by word;
+//!   or, when the file has words, [`realtime::live_reply_script`] of them.
 //! - With `CODEX_HOME/fake-stock`, a realtime start on the Realtime API
 //!   (`version` `v2`) is refused as the stock Codex refuses it: started,
 //!   then `thread/realtime/error` with its message about AVAS.
@@ -201,8 +202,8 @@ fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
     // GPT-Live (`v3`) or the Realtime API (`v2`): each has its own events.
     let script = if params["version"] == "v2" {
         realtime::barge_in_script()
-    } else if home.join("fake-long-reply").exists() {
-        realtime::live_long_script()
+    } else if let Ok(words) = std::fs::read_to_string(home.join("fake-long-reply")) {
+        if words.trim().is_empty() { realtime::live_long_script() } else { realtime::live_reply_script(words.trim()) }
     } else {
         realtime::live_script()
     };

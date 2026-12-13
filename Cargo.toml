@@ -22,6 +22,7 @@ portos-cloud = { path = "crates/portos-cloud" }
 portos-media = { path = "crates/portos-media" }
 portos-testkit = { path = "crates/portos-testkit" }
 portos-agent = { path = "crates/portos-agent" }
+portos-ruby = { path = "crates/portos-ruby" }
 portos-ipc-security = { path = "crates/portos-ipc-security" }
 portos-windows-desktop = { path = "crates/portos-windows-desktop" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }

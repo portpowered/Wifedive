@@ -16,7 +16,8 @@
 
   Installs portos.exe, portosw.exe, the tray launcher portos-tray.exe and
   the bundled plugins (computer-use, the RTC receiver, and the agent with
-  its avatar window beside its worker), the agents' characters for the
+  its avatar window beside its worker and the licences of its readings'
+  dictionaries in licenses), the agents' characters for the
   tray's Choose agent... (agents\<id>\model.vrm, or a character pack's
   agents\<id>\character.json and its files, with their notices in
   agents\NOTICE.md), and:
@@ -73,6 +74,7 @@
             </Directory>
             <Directory Id="AgentFolder" Name="agent">
               <Directory Id="AgentBinFolder" Name="bin" />
+              <Directory Id="AgentLicensesFolder" Name="licenses" />
             </Directory>
           </Directory>
           <Directory Id="AgentsFolder" Name="agents">
@@ -198,6 +200,28 @@
         <File Id="portos_avatar.exe" Source="$(var.Stage)\plugins\agent\bin\portos-avatar.exe" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-avatar.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <!-- The licences of the readings' dictionaries the worker has built in
+           (third_party/portos-ruby-data). -->
+      <Component Directory="AgentLicensesFolder" Guid="CBB5CF7C-5885-48FD-B363-103041BBAD8C">
+        <File Id="agent.licenses.IPADIC_COPYING" Source="$(var.Stage)\plugins\agent\licenses\IPADIC-COPYING" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.IPADIC-COPYING" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentLicensesFolder" Guid="D023150F-3D04-4A81-A022-6A86B544BEC2">
+        <File Id="agent.licenses.NOTICE.md" Source="$(var.Stage)\plugins\agent\licenses\NOTICE.md" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.NOTICE.md" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentLicensesFolder" Guid="31AF40E2-BA12-4F59-AC30-F5BBC1916747">
+        <File Id="agent.licenses.PHRASE_PINYIN_DATA_LICENSE" Source="$(var.Stage)\plugins\agent\licenses\PHRASE-PINYIN-DATA-LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.PHRASE-PINYIN-DATA-LICENSE" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentLicensesFolder" Guid="9BAA39A6-121A-4B6A-AA99-FFFDB64AA2C5">
+        <File Id="agent.licenses.SOURCES" Source="$(var.Stage)\plugins\agent\licenses\SOURCES" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.SOURCES" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentLicensesFolder" Guid="8AD4425E-C64F-4D23-A0E9-F09F34447B39">
+        <File Id="agent.licenses.UNICODE_LICENSE" Source="$(var.Stage)\plugins\agent\licenses\UNICODE-LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.UNICODE-LICENSE" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 
@@ -251,6 +275,7 @@
       <RemoveFolder Id="RemoveAgentsShinoFolder" Directory="AgentsShinoFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentsFolder" Directory="AgentsFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentBinFolder" Directory="AgentBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentLicensesFolder" Directory="AgentLicensesFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentFolder" Directory="AgentFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverBinFolder" Directory="RtcReceiverBinFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverFolder" Directory="RtcReceiverFolder" On="uninstall" />

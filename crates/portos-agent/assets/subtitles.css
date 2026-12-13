@@ -1,20 +1,27 @@
 /* The droid's subtitles: what it says during a voice call, in time with its
-   voice (captions.js). Echo's caption strip: fixed at the bottom, centred,
-   as wide as its text; one line of at most two rows at a time. Built on the
-   Port OS tokens (/tokens.css) and the page's own droid surface
-   (avatar.css); the fallbacks are the same values. The type is 1.5 times
-   the type scale's title (/type.css), and avatar.js sets it smaller, down
-   to the title's size, for a line that needs more than two rows. */
+   voice (captions.js). Echo's caption strip, on the call button's row: to
+   the left of the button (avatar.css, 16px from the bottom-right corner),
+   never over it, centred in the room beside it and as wide as its text; one
+   line of at most two rows at a time. Built on the Port OS tokens
+   (/tokens.css) and the page's own droid surface (avatar.css); the
+   fallbacks are the same values. The type is 1.5 times the type scale's
+   title (/type.css), and avatar.js sets it smaller, down to the title's
+   size, for a line that needs more than two rows, and down to the body's
+   in a window too small for the line. Readings over Chinese, Japanese and
+   Korean (captions.js) are ruby above the text, half its size. */
 #subtitle {
   position: fixed;
-  left: var(--space-6, 24px);
-  right: var(--space-6, 24px);
-  /* Above the call button (avatar.css). */
-  bottom: calc(var(--space-4, 16px) + var(--droid-call-space, 0px));
+  left: var(--space-4, 16px);
+  /* Clear of the call button, with a gap. */
+  right: calc(var(--space-4, 16px) + var(--droid-call-size, 48px) + var(--space-2, 8px));
+  /* Centred on the button's middle (16 + 24 px up): its bottom there, moved
+     down by half its height, but never closer than 8px to the window's
+     bottom. A strip taller than the button's row grows upward from there. */
+  bottom: calc(var(--space-4, 16px) + var(--droid-call-size, 48px) / 2);
+  translate: 0 min(50%, calc(var(--space-4, 16px) + var(--droid-call-size, 48px) / 2 - var(--space-2, 8px)));
   z-index: 2;
   box-sizing: border-box;
   width: fit-content;
-  max-width: calc(100vw - 2 * var(--space-6, 24px));
   margin-inline: auto;
   padding: var(--space-2, 8px) var(--space-5, 20px);
   border-radius: var(--radius-2xl, 16px);
@@ -26,9 +33,33 @@
   line-height: 1.3;
   text-align: center;
   overflow-wrap: anywhere;
+  /* Rows of even length: no word left alone on the last. */
+  text-wrap: balance;
   pointer-events: none;
   opacity: 0;
   transition: opacity 150ms ease-out;
+}
+
+/* Readings over Chinese, Japanese and Korean words (captions.js
+   renderLine): furigana, pinyin or romanization, half the line's size, above
+   the word, as Echo's caption strip draws them. Rows with readings are
+   taller, so the readings never touch the row above (avatar.js fits the
+   type to that height). */
+#subtitle.ruby {
+  line-height: 1.9;
+}
+
+#subtitle ruby {
+  ruby-position: over;
+  ruby-align: center;
+}
+
+#subtitle rt {
+  font-size: 0.5em;
+  font-weight: var(--type-body-weight, 500);
+  line-height: 1;
+  color: var(--droid-muted, #a1a1aa);
+  letter-spacing: 0;
 }
 
 #subtitle:empty {
@@ -39,13 +70,11 @@
   opacity: 1;
 }
 
-/* A narrow window (its grips, resize.js): narrower margins, so the
-   longest line still fits above the call button. */
+/* A narrow window (its grips, resize.js): a narrower margin and padding,
+   so the longest line still fits beside the call button. */
 @media (max-width: 320px) {
   #subtitle {
     left: var(--space-2, 8px);
-    right: var(--space-2, 8px);
-    max-width: calc(100vw - 2 * var(--space-2, 8px));
     padding-inline: var(--space-3, 12px);
   }
 }

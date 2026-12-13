@@ -30,6 +30,10 @@ sha2.workspace = true
 # The wake word's spectrum (MFCC features for the enrolled-template matcher).
 # Already in Cargo.lock through the RTC receiver's resampler; pure Rust.
 rustfft = "6"
+# The subtitles' readings over Chinese, Japanese and Korean text, with their
+# dictionaries compiled in: portos-echo's echo-ruby, vendored (no new
+# third-party crates).
+portos-ruby.workspace = true
 # The Codex app-server client (child launcher, typed calls and events) shared
 # with Echo and the other Port OS harnesses, instead of a copy of our own.
 # A git dependency because portos-rs is not published; pinned to a commit.
