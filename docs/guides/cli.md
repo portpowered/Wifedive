@@ -240,6 +240,7 @@ MCP clients are refused computer use (exit code 8, or an MCP tool error) until `
 The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.
 - **Targets:** `list-applications`, `list-windows`, `observe`, `launch-application` and `focus-window`. Launching takes an allowed app ID, never a path or arguments.
+- **Opening:** `open` starts an installed application by the name a person would use (`app`, such as `chrome` or `notepad`), a web page in the default browser (`url`, `http://` or `https://` only), or a page in a named browser (both). The application it finds, the default browser included, must be allowed; otherwise it is refused with [`TARGET_NOT_ALLOWED`](../reference/errors.md#target_not_allowed), and one that is not installed with [`UNKNOWN_APPLICATION`](../reference/errors.md#unknown_application) (exit code 7). It never takes a path, a command line or another kind of link. The droid uses it for "open Chrome" and "open YouTube in Chrome".
 - **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
 - **Waiting:** `wait` (`durationMs` up to 10000). It fails if the session ends meanwhile. The plugin holds no lock while waiting, but the runtime runs messages to one route one at a time, so other messages to the computer wait until it ends.
 

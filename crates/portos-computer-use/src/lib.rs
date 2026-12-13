@@ -7,7 +7,10 @@
 //! epoch, and input (`click`, `type-text`, `press-key`) that is revalidated
 //! against the live window immediately before it is applied. A stale target
 //! is a typed error that requires a fresh observation; input is never
-//! retried.
+//! retried. `open` starts an installed application by the name a person
+//! would use, optionally with an `http`/`https` page: the backend reports
+//! which application that is, and the engine allows it only if the session
+//! does.
 //!
 //! The OS work sits behind [`ComputerBackend`]. This build has the
 //! deterministic [`FakeBackend`] and, on Windows, the native backend
@@ -50,12 +53,13 @@ pub use crate::remote::{RemoteBackend, serve_backend};
 
 pub const ROUTE_ID: &str = "computer";
 /// Every `computer-use` operation the engine implements.
-pub const OPERATIONS: [&str; 16] = [
+pub const OPERATIONS: [&str; 17] = [
     "start-session",
     "end-session",
     "list-applications",
     "list-windows",
     "launch-application",
+    "open",
     "focus-window",
     "observe",
     "click",
@@ -78,6 +82,10 @@ const MAX_WAIT_MS: u64 = 10_000;
 const MAX_DRAG_POINTS: usize = 64;
 /// The largest scroll per call, in lines, on either axis.
 const MAX_SCROLL: i32 = 100;
+/// The longest application name `open` takes.
+const MAX_APP_NAME: usize = 64;
+/// The longest URL `open` takes.
+const MAX_URL: usize = 2048;
 
 fn ns(interface: &str) -> String {
     format!("{CAPABILITY_PREFIX}{interface}")
@@ -350,6 +358,7 @@ impl<B: ComputerBackend> Engine<B> {
                 self.backend.launch(app).await.map_err(backend_error)?;
                 Ok(json!({"sessionId": sid, "appId": app, "status": "executed"}))
             }
+            "open" => self.open(body).await,
             "focus-window" => {
                 let (sid, s) = self.session(body).await?;
                 let (app, window) = Self::target(body, &s)?;
@@ -392,6 +401,10 @@ impl<B: ComputerBackend> Engine<B> {
             .and_then(Value::as_u64)
             .map_or(self.settings.session_ttl, |s| Duration::from_secs(s).min(self.settings.session_ttl));
         let mut sessions = self.sessions();
+        // Expired sessions nobody ended do not count against the limit. A
+        // session being used now is locked and kept; it expires on its own.
+        let now = Instant::now();
+        sessions.retain(|_, s| s.try_lock().map_or(true, |s| s.expires > now));
         if sessions.len() >= MAX_SESSIONS {
             return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
         }
@@ -407,6 +420,52 @@ impl<B: ComputerBackend> Engine<B> {
                 order: VecDeque::new(),
             })),
         );
+        Ok(out)
+    }
+
+    /// `open`: an installed application by name (`app`), a web page in the
+    /// default browser (`url`), or a page in a named browser (both). The
+    /// backend says which application that is; the session must allow it.
+    async fn open(&self, body: &Value) -> Result<Value, RpcError> {
+        let (sid, s) = self.session(body).await?;
+        let name = optional_str(body, "app")?;
+        let url = optional_str(body, "url")?;
+        if name.is_none() && url.is_none() {
+            return Err(RpcError::invalid_params("app or url is required"));
+        }
+        if let Some(name) = name {
+            check_app_name(name)?;
+        }
+        if let Some(url) = url {
+            check_url(url)?;
+        }
+        let found = match name {
+            Some(name) => self.backend.resolve_application(name).await,
+            None => self.backend.default_browser().await,
+        };
+        let app = found.map_err(|e| match e.kind {
+            BackendErrorKind::NotFound => fail(error_codes::NOT_FOUND, "UNKNOWN_APPLICATION", e.message),
+            // Finding the application changes nothing, so nothing is unknown.
+            BackendErrorKind::Failed => RpcError::new(error_codes::UNAVAILABLE, e.message),
+            _ => backend_error(e),
+        })?;
+        if !s.permits(&app.app_id) {
+            return Err(fail(
+                error_codes::DENIED,
+                "TARGET_NOT_ALLOWED",
+                format!("{} ({}) is not allowed in this session; add it to allowed_apps in the instance config", app.app_id, app.name),
+            ));
+        }
+        let _writer = self.input.lock().await;
+        self.backend.open(&app.app_id, url).await.map_err(|e| match e.kind {
+            // The system could not start it: nothing was opened.
+            BackendErrorKind::NotFound => fail(error_codes::NOT_FOUND, "UNKNOWN_APPLICATION", e.message),
+            _ => backend_error(e),
+        })?;
+        let mut out = json!({"sessionId": sid, "appId": app.app_id, "name": app.name, "status": "executed"});
+        if let Some(url) = url {
+            out["url"] = json!(url);
+        }
         Ok(out)
     }
 
@@ -544,6 +603,50 @@ impl<B: ComputerBackend> Engine<B> {
             return Err(backend_error(e));
         }
         Ok(json!({"sessionId": sid, "observationId": obs_id, "status": "executed"}))
+    }
+}
+
+/// An optional, non-empty string field.
+fn optional_str<'a>(body: &'a Value, key: &str) -> Result<Option<&'a str>, RpcError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(_) => Err(RpcError::invalid_params(format!("{key} must be a non-empty string"))),
+    }
+}
+
+/// An application's name, never a path, a command line or arguments.
+fn check_app_name(name: &str) -> Result<(), RpcError> {
+    let plain = name.chars().count() <= MAX_APP_NAME && name.chars().all(|c| !c.is_control() && !r#"\/:"*?<>|%&^;`$'"#.contains(c));
+    if plain && !name.trim().starts_with('-') {
+        Ok(())
+    } else {
+        Err(RpcError::invalid_params(format!(
+            "app must be an application's name, such as \"chrome\" or \"notepad.exe\", at most {MAX_APP_NAME} characters, not a path or command"
+        )))
+    }
+}
+
+/// An absolute `http` or `https` URL with a host, with no spaces, quotes or
+/// control characters (percent-encode them), so it reaches the browser as
+/// one argument and opens nothing else.
+fn check_url(url: &str) -> Result<(), RpcError> {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &url[8..]
+    } else if lower.starts_with("http://") {
+        &url[7..]
+    } else {
+        ""
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let clean = url.chars().all(|c| c.is_ascii_graphic() && !r#""<>\^`{|}"#.contains(c));
+    if url.len() <= MAX_URL && clean && !host.is_empty() && !host.starts_with('@') {
+        Ok(())
+    } else {
+        Err(RpcError::invalid_params(format!(
+            "url must be an http:// or https:// address with a host, at most {MAX_URL} characters, with spaces and quotes percent-encoded"
+        )))
     }
 }
 

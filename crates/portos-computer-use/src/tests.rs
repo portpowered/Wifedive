@@ -5,7 +5,7 @@
 mod in_process {
     use serde_json::{Value, json};
 
-    use crate::fake::{FIXTURE_APP, OTHER_APP};
+    use crate::fake::{BROWSER_APP, FIXTURE_APP, OTHER_APP};
     use crate::*;
 
     type TestBackend = FakeBackend;
@@ -20,7 +20,7 @@ mod in_process {
 mod over_helper_protocol {
     use serde_json::{Value, json};
 
-    use crate::fake::{FIXTURE_APP, OTHER_APP};
+    use crate::fake::{BROWSER_APP, FIXTURE_APP, OTHER_APP};
     use crate::*;
 
     type TestBackend = RemoteBackend;
@@ -43,7 +43,7 @@ mod helper_protocol {
     use serde_json::{Value, json};
 
     use crate::backend::{BackendErrorKind, Button, Input, Rect, ValidatedAction, WindowRef};
-    use crate::remote::helper_limits;
+    use crate::remote::{HELPER_PROTOCOL_VERSION, helper_limits};
     use crate::*;
 
     fn pipe() -> ((impl tokio::io::AsyncRead, impl tokio::io::AsyncWrite), (impl tokio::io::AsyncRead, impl tokio::io::AsyncWrite)) {
@@ -89,7 +89,7 @@ mod helper_protocol {
         fn request(&self, peer: Peer, method: String, _params: Value) -> BoxFuture<Result<Value, RpcError>> {
             Box::pin(async move {
                 if method == "backend/hello" {
-                    return Ok(json!({"protocolVersion": 1, "capabilities": FakeBackend::default().capabilities()}));
+                    return Ok(json!({"protocolVersion": HELPER_PROTOCOL_VERSION, "capabilities": FakeBackend::default().capabilities()}));
                 }
                 peer.close().await;
                 std::future::pending().await
@@ -109,17 +109,17 @@ mod helper_protocol {
     }
 
     /// A helper from a different protocol generation.
-    struct Future2;
-    impl Handler for Future2 {
+    struct NextGeneration;
+    impl Handler for NextGeneration {
         fn request(&self, _peer: Peer, _method: String, _params: Value) -> BoxFuture<Result<Value, RpcError>> {
-            Box::pin(async { Ok(json!({"protocolVersion": 2, "capabilities": {}})) })
+            Box::pin(async { Ok(json!({"protocolVersion": HELPER_PROTOCOL_VERSION + 1, "capabilities": {}})) })
         }
     }
 
     #[tokio::test]
     async fn a_helper_protocol_mismatch_is_refused() {
         let ((hr, hw), (wr, ww)) = pipe();
-        Peer::spawn(hr, hw, "helper", Arc::new(Future2), helper_limits());
+        Peer::spawn(hr, hw, "helper", Arc::new(NextGeneration), helper_limits());
         let err = RemoteBackend::connect_streams(wr, ww).await.err().unwrap();
         assert_eq!(err.kind, BackendErrorKind::Unsupported);
         assert!(err.message.contains("protocol"), "{}", err.message);

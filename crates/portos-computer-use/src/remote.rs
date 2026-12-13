@@ -16,7 +16,14 @@
 //! | `backend/observe` | `{windowId}` | observation (`png` is base64) |
 //! | `backend/capture-display` | — | observation |
 //! | `backend/act` | `{window, input}` | `{}` |
+//! | `backend/launch` | `{appId}` | `{}` |
+//! | `backend/resolve-application` | `{name}` | `{appId, name}` |
+//! | `backend/default-browser` | — | `{appId, name}` |
+//! | `backend/open` | `{appId, url}` (`url` may be null) | `{}` |
+//! | `backend/focus` | `{windowId}` | `{}` |
 //! | `backend/release-input` | — | `{}` |
+//!
+//! Version 2 added `resolve-application`, `default-browser` and `open`.
 //!
 //! Backend errors carry `data.reason`: `NOT_FOUND`, `UNSUPPORTED`,
 //! `PERMISSION` or `FAILED`. A lost connection is `FAILED`, which the engine
@@ -40,7 +47,7 @@ use crate::backend::{
     WindowRef,
 };
 
-pub const HELPER_PROTOCOL_VERSION: u32 = 1;
+pub const HELPER_PROTOCOL_VERSION: u32 = 2;
 
 /// Observations carry whole screenshots, so this link allows large frames.
 #[must_use]
@@ -185,6 +192,18 @@ impl ComputerBackend for RemoteBackend {
         self.call_unit("backend/launch", json!({"appId": app_id}), SLOW).await
     }
 
+    async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
+        self.call("backend/resolve-application", json!({"name": name}), QUICK).await
+    }
+
+    async fn default_browser(&self) -> BackendResult<AppRef> {
+        self.call("backend/default-browser", Value::Null, QUICK).await
+    }
+
+    async fn open(&self, app_id: &str, url: Option<&str>) -> BackendResult<()> {
+        self.call_unit("backend/open", json!({"appId": app_id, "url": url}), SLOW).await
+    }
+
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         self.call_unit("backend/focus", json!({"windowId": window_id}), QUICK).await
     }
@@ -233,6 +252,13 @@ impl<B: ComputerBackend> Handler for HelperHandler<B> {
                 }
                 "backend/launch" => {
                     b.launch(param(&params, "appId")?).await.map_err(to_rpc)?;
+                    Ok(json!({}))
+                }
+                "backend/resolve-application" => encode(&b.resolve_application(param(&params, "name")?).await.map_err(to_rpc)?),
+                "backend/default-browser" => encode(&b.default_browser().await.map_err(to_rpc)?),
+                "backend/open" => {
+                    let url = params.get("url").and_then(Value::as_str);
+                    b.open(param(&params, "appId")?, url).await.map_err(to_rpc)?;
                     Ok(json!({}))
                 }
                 "backend/focus" => {

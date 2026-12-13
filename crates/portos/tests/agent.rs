@@ -8,6 +8,8 @@
 //!   goes off. Once through the local API, once as Claude would, through
 //!   `portos mcp`.
 //! - Sessions end, and unknown ones are `NOT_FOUND`.
+//! - "Open Chrome" goes through computer use's `open` (the plugin with its
+//!   fake backend), not a shell command.
 //! - Another agent's session (Claude Code saying "your code just finished"
 //!   through `portos mcp`) brings the window forward with the reply.
 //! - `portos agent setup` and `doctor`.
@@ -274,6 +276,88 @@ fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
     assert_eq!(frame["state"], "speaking");
     // No show signal: the refused `show-avatar` never reached the droid.
     assert!(frame["show"].is_null(), "{frame}");
+}
+
+/// The computer-use plugin with its fake backend, allowing `allowed_apps`,
+/// and computer use offered to MCP clients (the droid's Codex is one).
+fn install_computer_use(th: &TestHome, allowed_apps: &str) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-computer-use/plugin");
+    let dir = th.home.plugin_dir("computer-use", "0.1.0");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), dir.join(f)).unwrap();
+    }
+    let exe = format!("portos-computer-use-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-computer-use-worker"), dir.join("bin").join(exe)).unwrap();
+    std::fs::write(
+        th.home.instances_dir().join("computer.toml"),
+        format!(
+            "schema_version = 1\n[instance]\nid = \"computer\"\nplugin = \"computer-use\"\nversion = \"0.1.0\"\n[config]\n\
+             backend = \"fake\"\nallowed_apps = {allowed_apps}\n"
+        ),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(th.home.config_file()).unwrap();
+    assert!(text.contains("allow_computer_use = false"), "{text}");
+    std::fs::write(th.home.config_file(), text.replace("allow_computer_use = false", "allow_computer_use = true")).unwrap();
+}
+
+/// "Open Chrome" (the owner's request that Codex once tried with a shell
+/// command, which Codex refused, then with a dozen clicks): the droid's
+/// instructions send it to computer use's `open`, which starts the
+/// browser by name, and a page in it, and refuses an application the
+/// owner has not allowed. The fake Codex records a shell command in
+/// `exec.log` instead of the `open` call when its instructions do not
+/// mention `computer-use/open`.
+#[test]
+fn opening_chrome_goes_through_computer_use_not_the_shell() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    install_computer_use(&th, "[\"chrome.exe\"]");
+    let h = th.path();
+    let _d = start_daemon(h);
+    wait_state(h, "idle");
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    let opened = |n: usize| {
+        wait_for(Duration::from_secs(30), &format!("open #{n}"), || {
+            let text = std::fs::read_to_string(codex.join("opened.jsonl")).unwrap_or_default();
+            let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            (lines.len() >= n).then(|| lines[n - 1].clone())
+        })
+    };
+    let ask = |words: &str| {
+        let o = control(h, "start-session", &json!({"initialText": words}));
+        assert!(o.status.success(), "{}", text(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["response"]["body"]["sessionId"].as_str().unwrap().to_owned()
+    };
+    let done = |session: String| {
+        let o = control(h, "end-session", &json!({"sessionId": session}));
+        assert!(o.status.success(), "{}", text(&o));
+        wait_state(h, "idle");
+    };
+
+    let s = ask("Open Chrome");
+    let r = opened(1);
+    assert_eq!(r["success"], true, "{r}");
+    assert_eq!(
+        (&r["body"]["appId"], &r["body"]["name"], &r["body"]["status"]),
+        (&json!("chrome.exe"), &json!("Google Chrome"), &json!("executed"))
+    );
+    done(s);
+
+    let s = ask("open https://www.youtube.com/ in chrome");
+    let r = opened(2);
+    assert_eq!((&r["body"]["appId"], &r["body"]["url"]), (&json!("chrome.exe"), &json!("https://www.youtube.com/")), "{r}");
+    done(s);
+
+    // Installed, but not in `allowed_apps`: refused, and the droid can say why.
+    let s = ask("open other-app");
+    let r = opened(3);
+    assert_eq!(r["success"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("allowed_apps"), "{r}");
+    done(s);
+
+    assert!(!codex.join("exec.log").exists(), "no shell command was used to open anything");
 }
 
 fn mcp_control(home: &Path, target: &str, message: &str, body: &Value) -> Value {

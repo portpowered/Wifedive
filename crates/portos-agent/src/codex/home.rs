@@ -82,12 +82,19 @@ pub fn agents_md(spec: &HomeSpec) -> String {
 /// is, its tools, and how to use them. The tray's Droid settings shows it.
 #[must_use]
 pub fn base_agents_md(spec: &HomeSpec) -> String {
-    let open = if cfg!(windows) {
-        "`start \"\" chrome` (or `start \"\" <url>`) in a shell"
+    // On Windows, Codex refuses shell commands that open web pages ("blocked
+    // by policy", even with full access), so the droid opens applications
+    // and pages with computer use. Elsewhere the shell stays the fallback
+    // while computer use has no native backend there.
+    let fallback = if cfg!(windows) {
+        " Never use a shell command or clicks on the desktop to open them: Codex refuses commands that open pages, and clicking \
+         is slow."
     } else if cfg!(target_os = "macos") {
-        "`open -a \"Google Chrome\"` (or `open <url>`) in a shell"
+        " If this computer has no computer-use route, or `open` answers UNSUPPORTED_OPERATION, run `open -a \"Google Chrome\"` \
+         (or `open <url>`) in a shell instead."
     } else {
-        "`xdg-open <url>` in a shell"
+        " If this computer has no computer-use route, or `open` answers UNSUPPORTED_OPERATION, run `xdg-open <url>` in a shell \
+         instead."
     };
     format!(
         "# You are {name}\n\n\
@@ -98,7 +105,12 @@ Say what you did, not how.\n\n\
 - **This computer and the devices on its network:** the `portos` MCP server. Find targets with `endpoint_query`, read them with \
 `endpoint_show`, act with `control` (for example `power/turn-off`). The computer itself is a device: its computer-use routes \
 observe the screen and click and type in applications.\n\
-- **Open applications and web pages:** {open}.\n\
+- **Open applications and web pages:** computer use's `open`. Find this computer's route once with `endpoint_query` \
+(interface `computer-use`), then `control` it with `computer-use/start-session` (body `{{}}`), then `computer-use/open` with \
+that `sessionId` and `app` (an application's name, such as `chrome` or `notepad`), `url` (a full `https://` address, opened in \
+the default browser), or both (the page in that browser), then `computer-use/end-session`. TARGET_NOT_ALLOWED means the \
+person has not allowed that application in Port OS (`allowed_apps` in the computer-use settings): tell them. \
+UNKNOWN_APPLICATION means it is not installed.{fallback}\n\
 - **Hand coding work to an agent:** run `codex exec --cd <repo> \"<task>\"` or `claude -p \"<task>\"` in the repository, in the \
 background when it will take a while, and tell the person you started it. Check on it later by reading its output.\n\
 - **Ask Claude what it has done:** run `claude -p --continue \"<question>\"` in the repository (the most recent Claude Code \
@@ -204,6 +216,14 @@ mod tests {
         assert!(md.contains("codex exec"));
         assert!(md.contains("claude -p --continue"));
         assert!(md.contains("assistant-session/start-session"));
+        // Apps and pages open through computer use, not the shell, which
+        // Codex refuses for pages on Windows.
+        assert!(md.contains("`computer-use/open`") && md.contains("`computer-use/start-session`"));
+        assert!(md.contains("TARGET_NOT_ALLOWED") && md.contains("UNKNOWN_APPLICATION"));
+        assert!(!md.contains("start \"\""), "no `start \"\" <url>` in a shell");
+        if cfg!(windows) {
+            assert!(md.contains("Never use a shell command"));
+        }
         assert!(md.starts_with("# You are Droid"));
         assert!(!md.contains("camera"));
         assert!(md.contains("## Hanging up") && md.contains("`end_call`"));

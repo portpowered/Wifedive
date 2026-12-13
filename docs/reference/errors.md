@@ -66,7 +66,7 @@ Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#c
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous), [`SESSION_NOT_FOUND`](#session_not_found).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`UNKNOWN_APPLICATION`](#unknown_application), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous), [`SESSION_NOT_FOUND`](#session_not_found).
 
 ### `INVALID_CONFIG`
 
@@ -99,6 +99,10 @@ Type `DENIED`. The session would allow no applications: the instance's `allowed_
 #### `TARGET_NOT_ALLOWED`
 
 Type `DENIED`. The application is not in this session's allowed list, or not in the instance's `allowed_apps`. Start a session that names it, after adding it to `allowed_apps` if needed.
+
+#### `UNKNOWN_APPLICATION`
+
+Type `NOT_FOUND`. `computer-use/open` could not find an installed application by that name, the computer has no default browser for a page, or the system could not start the application. Nothing was opened. On Windows a name is a program's file name with or without `.exe` (`chrome`, `notepad.exe`) or a common name such as `Google Chrome` or `Microsoft Edge`; the program must be registered under App Paths or on the search path.
 
 #### `PERMISSION_DENIED`
 

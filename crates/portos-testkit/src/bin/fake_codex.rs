@@ -23,8 +23,11 @@
 //!   tool with a kitchen-light card ([`kitchen_card`]) and appends the answer
 //!   to `CODEX_HOME/surfaces.jsonl` as `{"success", "text"}`. A turn that
 //!   starts with "Screen action" (a click on the card's button) runs the
-//!   `control` call its context names (`{"device", "message"}`). Any other
-//!   text is echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
+//!   `control` call its context names (`{"device", "message"}`). A turn
+//!   "open <app>", "open <url>" or "open <url> in <app>" opens it with
+//!   computer use's `open` when `CODEX_HOME/AGENTS.md` says to, and
+//!   otherwise appends the shell command it would have run to `exec.log`
+//!   ([`open_app`]). Any other text is echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
 //! - `thread/start` appends `<thread id> tools: <names>` (the client's
 //!   `dynamicTools`, or `none`) to `CODEX_HOME/threads.log`. On a thread with
 //!   a `camera` tool, a realtime start also calls it once, as the agent
@@ -143,8 +146,9 @@ fn portos_server(home: &Path) -> Result<(String, Vec<String>), String> {
     Ok((command, args))
 }
 
-/// Calls the `portos` MCP server's `control` tool once.
-fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
+/// Calls one of the `portos` MCP server's tools once and returns its
+/// structured result, or the tool error's text.
+fn mcp_tool(home: &Path, tool: &str, arguments: &Value) -> Result<Value, String> {
     let (command, args) = portos_server(home)?;
     let mut child = Command::new(&command)
         .args(&args)
@@ -160,8 +164,7 @@ fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake-codex", "version": "0"}}});
         send(&mut stdin, &init);
         send(&mut stdin, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "control", "arguments": {"target": target, "message": message}}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
         send(&mut stdin, &call);
         for line in BufReader::new(stdout).lines() {
             let line = line.map_err(|e| e.to_string())?;
@@ -173,7 +176,7 @@ fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
                 if v.pointer("/result/isError") == Some(&json!(true)) {
                     return Err(v.pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("tool error").to_owned());
                 }
-                return Ok(());
+                return Ok(v.pointer("/result/structuredContent").cloned().unwrap_or(Value::Null));
             }
         }
         Err("the MCP server closed".to_owned())
@@ -181,6 +184,61 @@ fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+/// Calls the `portos` MCP server's `control` tool once.
+fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
+    mcp_tool(home, "control", &json!({"target": target, "message": message})).map(drop)
+}
+
+/// `control` with a body; returns the response message's body.
+fn control_body(home: &Path, target: &str, message: &str, body: &Value) -> Result<Value, String> {
+    let r = mcp_tool(home, "control", &json!({"target": target, "message": message, "body": body}))?;
+    Ok(r.pointer("/response/body").cloned().unwrap_or(Value::Null))
+}
+
+/// An "open <app>" or "open <url> in <app>" turn, as the real agent does it
+/// when its `AGENTS.md` says to: computer use's `open` on this computer's
+/// route, inside a session. Without that instruction it would have used a
+/// shell, which it records in `exec.log` instead of running. Each `open`
+/// answer is appended to `opened.jsonl` as `{"success", "body", "error"}`.
+fn open_app(home: &Path, what: &str) -> String {
+    let told = std::fs::read_to_string(home.join("AGENTS.md")).unwrap_or_default();
+    if !told.contains("`computer-use/open`") {
+        append(home, "exec.log", &format!("start \"\" {what}"));
+        return format!("Ran: start \"\" {what}");
+    }
+    let (url, app) = match what.split_once(" in ") {
+        Some((url, app)) => (Some(url.trim()), app.trim()),
+        None if what.starts_with("http") => (Some(what), ""),
+        None => (None, what),
+    };
+    let result = (|| {
+        let routes = mcp_tool(home, "endpoint_query", &json!({"interface": "computer-use"}))?;
+        let route = routes.pointer("/routes/0/localRouteId").and_then(Value::as_str).ok_or("no computer-use route")?.to_owned();
+        let session = control_body(home, &route, "computer-use/start-session", &json!({}))?;
+        let sid = session["sessionId"].as_str().ok_or("no session")?.to_owned();
+        let mut body = json!({"sessionId": sid});
+        if !app.is_empty() {
+            body["app"] = json!(app);
+        }
+        if let Some(url) = url {
+            body["url"] = json!(url);
+        }
+        let opened = control_body(home, &route, "computer-use/open", &body);
+        let _ = control_body(home, &route, "computer-use/end-session", &json!({"sessionId": sid}));
+        opened
+    })();
+    match result {
+        Ok(body) => {
+            append(home, "opened.jsonl", &json!({"success": true, "body": body, "error": null}).to_string());
+            format!("Opened {}.", body["name"].as_str().unwrap_or("it"))
+        }
+        Err(e) => {
+            append(home, "opened.jsonl", &json!({"success": false, "body": null, "error": e}).to_string());
+            format!("Failed: {e}")
+        }
+    }
 }
 
 fn reply_to(home: &Path, text: &str) -> String {
@@ -191,6 +249,9 @@ fn reply_to(home: &Path, text: &str) -> String {
             Ok(()) => format!("Done: {name} is off."),
             Err(e) => format!("Failed: {e}"),
         };
+    }
+    if lower.starts_with("open ") {
+        return open_app(home, text.trim().trim_end_matches('.')[5..].trim());
     }
     format!("You said: {}", text.trim())
 }
