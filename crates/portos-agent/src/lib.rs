@@ -19,6 +19,7 @@ pub mod said;
 pub mod settings;
 pub mod surface;
 pub mod tray;
+pub mod voices;
 pub mod vrm;
 pub mod wake;
 pub mod window_size;

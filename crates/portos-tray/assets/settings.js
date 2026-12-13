@@ -31,16 +31,22 @@
     const mode = loaded.voice || "live";
     const voices = (loaded.voices && loaded.voices[mode === "realtime" ? "realtime" : "live"]) || [];
     option(select, "", mode === "realtime" ? "Default (marin)" : "Your ChatGPT account's voice");
+    // Every voice the droid's Codex lists (Japanese, Korean and the rest
+    // too), by name: Codex gives no language or description to show.
     for (const v of voices) option(select, v, v[0].toUpperCase() + v.slice(1));
     if (current && !voices.includes(current)) option(select, current, current);
     select.value = current || "";
     select.disabled = mode === "off";
+    const from =
+      loaded.voicesFrom === "fallback"
+        ? " Codex could not be asked for its voices, so these are Port OS's built-in ones."
+        : "";
     $("voice-note").textContent =
       mode === "off"
         ? "The droid has no voice now (voice = \"off\"): it answers in text."
         : mode === "realtime"
-          ? "Realtime API voices. Choosing an agent sets its voice too."
-          : "GPT-Live voices. Choosing an agent sets its voice too; your ChatGPT account's own voice is not changed.";
+          ? `The Realtime API voices your Codex lists. Choosing an agent sets its voice too.${from}`
+          : `The GPT-Live voices your Codex lists. Choosing an agent sets its voice too; your ChatGPT account's own voice is not changed.${from}`;
   }
 
   function fillModels(current) {

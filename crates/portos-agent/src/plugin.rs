@@ -28,6 +28,7 @@ use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::said::{Role, Said};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
 use crate::surface::{self, Surfaces};
+use crate::voices::{self, Catalogue};
 use crate::wake;
 
 /// The one route this plugin offers.
@@ -98,6 +99,10 @@ enum Cmd {
     /// Put a show signal in the next frame (`show-avatar`).
     Show {
         reply: oneshot::Sender<()>,
+    },
+    /// Ask Codex for its voices and keep them (`list-voices`).
+    ListVoices {
+        reply: oneshot::Sender<Result<Catalogue, RpcError>>,
     },
 }
 
@@ -240,6 +245,7 @@ impl Droid {
             call_up: false,
             calls_pending: 0,
             realtime_evidence: None,
+            data: None,
             said: 0,
             words: Said::default(),
             next_say: None,
@@ -289,6 +295,19 @@ impl Drop for Droid {
         self.task.abort();
         lock_window(&self.window).close();
     }
+}
+
+/// Asks `brain` for Codex's voices and keeps them in `data` ([`voices::FILE`]).
+async fn list_voices(brain: &CodexBrain, data: Option<PathBuf>) -> Result<Catalogue, RpcError> {
+    let catalogue = brain.list_voices().await?;
+    if let Some(data) = data {
+        let kept = catalogue.clone();
+        let written = tokio::task::spawn_blocking(move || voices::write(&data, &kept)).await;
+        if let Ok(Err(e)) = written {
+            eprintln!("agent: cannot keep codex's voices: {e}");
+        }
+    }
+    Ok(catalogue)
 }
 
 fn stopped() -> RpcError {
@@ -360,6 +379,9 @@ struct Actor {
     calls_pending: u32,
     /// The Codex and the data folder for [`crate::doctor::record_realtime`].
     realtime_evidence: Option<(PathBuf, PathBuf)>,
+    /// The instance's data folder, where Codex's voices are kept
+    /// ([`voices::FILE`]).
+    data: Option<PathBuf>,
     /// Replies said to come forward so far: the next one's [`Say::id`].
     said: u64,
     /// The call's transcript, read for the gestures the droid says it makes.
@@ -420,6 +442,7 @@ impl Actor {
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
         self.realtime_evidence = paths.codex_home.parent().map(|data| (paths.codex.clone(), data.to_owned()));
+        self.data = paths.codex_home.parent().map(Path::to_owned);
         self.tray = Some(crate::tray::Tray::beside(&paths.portos, &paths.portos_home));
         let camera = self.settings.sees().then(|| self.avatar.camera());
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
@@ -516,6 +539,17 @@ impl Actor {
                 self.apply(Vec::new(), None);
                 let _ = reply.send(());
             }
+            Cmd::ListVoices { reply } => match self.brain.clone() {
+                Some(brain) => {
+                    let data = self.data.clone();
+                    tokio::spawn(async move {
+                        let _ = reply.send(list_voices(&brain, data).await);
+                    });
+                }
+                None => {
+                    let _ = reply.send(Err(machine_error(MachineError::NotReady)));
+                }
+            },
         }
     }
 
@@ -720,9 +754,18 @@ impl Actor {
             }
             Done::Brain(Ok(brain)) => {
                 self.starting = None;
-                self.brain = Some(Arc::from(brain));
+                let brain: Arc<CodexBrain> = Arc::from(brain);
+                self.brain = Some(Arc::clone(&brain));
                 self.signed_in_early = false;
                 self.ask_login(done);
+                // The voices the settings window offers, as this Codex
+                // lists them; the built-in ones stand in when it cannot.
+                let data = self.data.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = list_voices(&brain, data).await {
+                        eprintln!("agent: codex did not list its voices ({}); the settings offer the built-in ones", e.message);
+                    }
+                });
             }
             Done::Brain(Err(e)) => {
                 self.starting = None;
@@ -1158,6 +1201,19 @@ impl Plugin for AgentPlugin {
                 droid.close_avatar();
                 None
             }
+            // Codex's voices, asked now and kept for `portos agent
+            // settings` (the settings window, when its list is stale).
+            "list-voices" => {
+                let catalogue = droid.list_voices().await?;
+                Some(Message {
+                    header: MessageHeader {
+                        namespace: h.namespace.clone(),
+                        name: "list-voices-response".into(),
+                        version: h.version.clone(),
+                    },
+                    body: serde_json::to_value(&catalogue).unwrap_or(Value::Null),
+                })
+            }
             other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {INTERFACE}/{other}"))),
         };
         Ok(DispatchResult { outcome: Outcome::Completed, response })
@@ -1203,6 +1259,14 @@ impl DroidHandle {
         let (reply, rx) = oneshot::channel();
         self.cmds.send(Cmd::Start { text, origin, reply }).await.map_err(|_| stopped())?;
         rx.await.map_err(|_| stopped())?.map_err(machine_error)
+    }
+
+    /// Asks Codex for its voices now and keeps them in the instance's data
+    /// folder ([`voices::FILE`]).
+    pub async fn list_voices(&self) -> Result<Catalogue, RpcError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmds.send(Cmd::ListVoices { reply }).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?
     }
 
     pub async fn end_session(&self, id: &str) -> Result<(), RpcError> {

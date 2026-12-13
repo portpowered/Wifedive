@@ -249,7 +249,8 @@ const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
 /// (`portos devices control`, the tray): Port OS Desktop's own additions to
 /// a canonical interface. Port OS Cloud never sends them, and MCP clients
 /// bring the droid forward with `start-session` instead.
-const LOCAL_ONLY_MESSAGES: &[(&str, &str)] = &[("assistant-session", "show-avatar"), ("assistant-session", "close-avatar")];
+const LOCAL_ONLY_MESSAGES: &[(&str, &str)] =
+    &[("assistant-session", "show-avatar"), ("assistant-session", "close-avatar"), ("assistant-session", "list-voices")];
 /// How long an `on-demand` instance runs without a command, unless its
 /// `lifecycle.idle_timeout_seconds` says otherwise.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(portos_config::model::DEFAULT_IDLE_TIMEOUT_SECONDS);

@@ -58,6 +58,7 @@ use tokio::time::Instant;
 use crate::avatar::{Camera, Gestures, LOOK_TIMEOUT, no_camera};
 use crate::settings::{Voice, typed};
 use crate::surface::{self, Surfaces};
+use crate::voices::{self, Catalogue};
 
 /// Each request to Codex, and the voice call's answer, must come within this.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -85,6 +86,10 @@ const STARTING_CLICK: Duration = Duration::from_secs(8);
 const SHUTDOWN_WITHIN: Duration = Duration::from_secs(5);
 /// Agent turns can run tools for a long time (a build, a hand-off).
 const TURN_TIMEOUT: Duration = Duration::from_mins(15);
+/// `thread/realtime/listVoices` must come within this: Codex answers it
+/// from a list it has, at once. A list not had in time is not a reason to
+/// restart Codex; the built-in one stands in.
+const VOICES_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest line read from Codex.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 /// Notifications Codex may send while a request waits for its reply.
@@ -364,6 +369,8 @@ enum Cmd {
     ForgetThread(String),
     /// The `live_instructions` setting, for the calls from now on.
     LiveInstructions(Option<String>),
+    /// Codex's voices (`thread/realtime/listVoices`).
+    ListVoices(Reply<Catalogue>),
 }
 
 fn not_found(program: &Path, why: &str) -> RpcError {
@@ -458,6 +465,8 @@ impl CodexBrain {
             alive: true,
             late: None,
             live_instructions: None,
+            voices: None,
+            voices_asked: false,
         };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child })
@@ -502,11 +511,25 @@ impl CodexBrain {
         self.ask(|tx| Cmd::Turn(text.to_owned(), tx)).await
     }
 
+    /// Codex's voices for each `voice` setting
+    /// (`thread/realtime/listVoices`), asked now. Kept for the calls from
+    /// now on.
+    ///
+    /// # Errors
+    /// Codex refused (an older Codex has no such method), did not answer
+    /// within [`VOICES_TIMEOUT`], or listed none.
+    pub async fn list_voices(&self) -> Result<Catalogue, RpcError> {
+        self.ask(Cmd::ListVoices).await
+    }
+
     /// Starts a realtime call with the page's SDP offer; returns the answer.
-    /// `speaker` is the voice it speaks in (the `voice_name` setting).
-    /// GPT-Live speaks in the `ChatGPT` account's voice unless the call
-    /// names one; the Realtime API takes `speaker` when it is one of its
-    /// voices ([`REALTIME_VOICES`]), otherwise `marin`.
+    /// `speaker` is the voice it speaks in (the `voice_name` setting),
+    /// passed to Codex as it is when Codex lists it. GPT-Live speaks in the
+    /// `ChatGPT` account's voice unless the call names one, and a voice
+    /// Codex's list does not have is left out, as Echo leaves it out, so
+    /// the call still starts; the Realtime API takes `speaker` when it is
+    /// one of its voices (Codex's list, or [`FALLBACK_REALTIME_VOICES`]
+    /// when Codex cannot be asked), otherwise `marin`.
     ///
     /// # Errors
     /// [`REALTIME_NEEDS_PATCHED_CODEX`] when the stock Codex refuses
@@ -741,6 +764,11 @@ struct Owner {
     late: Option<&'static str>,
     /// The `live_instructions` setting ([`CodexBrain::set_live_instructions`]).
     live_instructions: Option<String>,
+    /// Codex's voices, once it has listed them ([`Owner::list_voices`]).
+    voices: Option<Catalogue>,
+    /// Whether Codex was asked for its voices: one that refused is not
+    /// asked again before each call.
+    voices_asked: bool,
 }
 
 impl Owner {
@@ -838,6 +866,9 @@ impl Owner {
             }
             Cmd::NewThread => self.thread = None,
             Cmd::LiveInstructions(text) => self.live_instructions = text,
+            Cmd::ListVoices(reply) => {
+                let _ = reply.send(self.list_voices().await);
+            }
             Cmd::ForgetThread(thread) => {
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     self.thread = None;
@@ -853,6 +884,39 @@ impl Owner {
             self.late = Some(method);
         }
         r
+    }
+
+    /// `thread/realtime/listVoices`, answered within [`VOICES_TIMEOUT`]; the
+    /// list is kept for the calls from now on.
+    async fn list_voices(&mut self) -> Result<Catalogue, RpcError> {
+        const METHOD: &str = voices::METHOD;
+        self.voices_asked = true;
+        let id = self.io.begin_request(METHOD, &json!({})).map_err(|e| rpc_error(METHOD, e))?;
+        let Ok(reply) = tokio::time::timeout(VOICES_TIMEOUT.min(self.launch.deadlines.request), self.io.wait_reply_detailed(&id)).await
+        else {
+            self.io.cancel(&id);
+            return Err(rpc_error(METHOD, Error::Deadline));
+        };
+        let reply = reply.map_err(|e| match e.remote {
+            Some(remote) => refused(METHOD, &remote),
+            None => rpc_error(METHOD, e.error),
+        })?;
+        let catalogue = Catalogue::from_codex(&reply)
+            .ok_or_else(|| typed(error_codes::INTERNAL_ERROR, "CODEX_VOICES_UNEXPECTED", "codex listed no voices"))?;
+        self.voices = Some(catalogue.clone());
+        Ok(catalogue)
+    }
+
+    /// The voices a call may name: Codex's, asked once if they were not,
+    /// or `None` when Codex could not list them.
+    async fn known_voices(&mut self) -> Option<&Catalogue> {
+        if self.voices.is_none()
+            && !self.voices_asked
+            && let Err(e) = self.list_voices().await
+        {
+            eprintln!("agent: codex did not list its voices: {}", e.message);
+        }
+        self.voices.as_ref()
     }
 
     async fn signed_in(&mut self) -> Result<bool, RpcError> {
@@ -956,10 +1020,22 @@ impl Owner {
     async fn call(&mut self, thread: &str, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
         let start = if voice == Voice::Realtime {
             // The Realtime API on the Platform route: Echo's patch 0005.
-            let speaker = speaker.filter(|s| REALTIME_VOICES.contains(s)).unwrap_or("marin");
+            let known = self.known_voices().await;
+            let speaker =
+                speaker.filter(|s| known.map_or_else(|| FALLBACK_REALTIME_VOICES.contains(s), |c| c.realtime_has(s))).unwrap_or("marin");
             RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", speaker, "low")
         } else {
             RealtimeStart::new(thread, offer)
+        };
+        // GPT-Live: a voice Codex does not list is left out, so the
+        // account's voice speaks rather than the call failing. Without a
+        // list from Codex, the voice goes as it is.
+        let speaker = match (voice, &self.voices, speaker) {
+            (Voice::Live, Some(c), Some(s)) if !c.live_has(s) => {
+                eprintln!("agent: codex does not list the voice {s:?} for GPT-Live; the account's voice speaks");
+                None
+            }
+            _ => speaker,
         };
         let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
         let mut params = call_params(&start, voice, speaker, tools);
@@ -1263,9 +1339,10 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
     }
 }
 
-/// The Realtime API's (`v2`) voices, from Codex's `RealtimeVoice` list.
-/// GPT-Live (`v3`) has others; `marin` is in both.
-pub use crate::editable::REALTIME_VOICES;
+/// FALLBACK ONLY: the Realtime API's (`v2`) voices when Codex cannot list
+/// them ([`CodexBrain::list_voices`]). GPT-Live (`v3`) has others; `marin`
+/// is in both.
+pub use crate::editable::FALLBACK_REALTIME_VOICES;
 
 #[cfg(test)]
 pub(crate) mod tests;

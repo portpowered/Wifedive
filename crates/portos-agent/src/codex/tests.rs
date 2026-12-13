@@ -88,6 +88,61 @@ async fn a_call_speaks_in_the_chosen_voice() {
     brain.stop().await;
 }
 
+/// The voices Codex lists (`thread/realtime/listVoices`), the Japanese and
+/// Korean ones among them, are the voices a call may name: a chosen one goes
+/// to Codex as it is, on GPT-Live and on the Realtime API (a voice the
+/// built-in list does not have included), and a GPT-Live voice Codex does
+/// not list is left out so the account's voice speaks.
+#[tokio::test]
+async fn a_voice_codex_lists_goes_to_codex_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let listed = json!({"v2": ["marin", "cedar", "lumen"], "v3": ["juniper", "himari", "miko", "hanul", "haetsal"]});
+    std::fs::write(home.path().join("fake-voices"), listed.to_string()).unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+    let voices = brain.list_voices().await.unwrap();
+    assert_eq!(voices.source, crate::voices::Source::Codex);
+    assert_eq!(voices.live, ["juniper", "himari", "miko", "hanul", "haetsal"]);
+    assert_eq!(voices.realtime, ["marin", "cedar", "lumen"]);
+    for (voice, speaker) in [
+        (Voice::Live, Some("himari")),
+        (Voice::Live, Some("hanul")),
+        // A Realtime API voice is not GPT-Live's: left out, not refused.
+        (Voice::Live, Some("alloy")),
+        (Voice::Realtime, Some("lumen")),
+        (Voice::Realtime, Some("himari")),
+    ] {
+        assert_eq!(brain.call("v=0 offer", voice, speaker).await.unwrap(), "v=0 fake-answer");
+        brain.end_call().await;
+    }
+    let calls = lines(home.path(), "calls.log", 5).await;
+    assert_eq!(calls, ["v3 voice: himari", "v3 voice: hanul", "v3 voice: none", "v2 voice: lumen", "v2 voice: marin"]);
+    brain.stop().await;
+}
+
+/// A Codex without `thread/realtime/listVoices` (an older one): the list is
+/// refused with the typed error, the built-in Realtime API list stands in,
+/// and a GPT-Live voice goes to Codex as it is.
+#[tokio::test]
+async fn without_codexs_list_the_built_in_voices_stand_in() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-no-list-voices"), "").unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+    let e = brain.list_voices().await.unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::UNAVAILABLE, Some("CODEX_REFUSED")));
+    assert!(e.message.contains("thread/realtime/listVoices"), "{}", e.message);
+    for (voice, speaker) in [(Voice::Live, Some("himari")), (Voice::Realtime, Some("cedar")), (Voice::Realtime, Some("lumen"))] {
+        assert_eq!(brain.call("v=0 offer", voice, speaker).await.unwrap(), "v=0 fake-answer");
+        brain.end_call().await;
+    }
+    let calls = lines(home.path(), "calls.log", 3).await;
+    assert_eq!(calls, ["v3 voice: himari", "v2 voice: cedar", "v2 voice: marin"]);
+    let asked = requests(home.path()).into_iter().filter(|(_, m)| m == crate::voices::METHOD).count();
+    assert_eq!(asked, 1, "a Codex that refused is not asked again before each call");
+    brain.stop().await;
+}
+
 /// The `live_instructions` setting is GPT-Live's first developer item, before
 /// the droid's own rules, in each call from when it is set; the Realtime API
 /// gets none.

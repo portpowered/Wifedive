@@ -503,10 +503,35 @@ fn settings_from_the_cli_reach_the_droids_codex() {
     assert_eq!(v["limits"]["live_instructions"], 4000);
     assert!(v["codexBase"].as_str().unwrap().starts_with("# You are Droid"), "{v}");
     assert!(!v["codexBase"].as_str().unwrap().contains("pirate"), "the base is without the person's own");
+    // No droid running has asked Codex for its voices: the built-in ones.
+    assert_eq!(v["voicesFrom"], "fallback");
+    assert_eq!(v["voices"]["live"], json!(portos_agent::editable::FALLBACK_LIVE_VOICES));
+    assert_eq!(v["voices"]["realtime"], json!(portos_agent::editable::FALLBACK_REALTIME_VOICES));
 
     let codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let listed = json!({"v2": ["marin", "cedar"], "v3": ["juniper", "himari", "miko", "hanul", "haetsal"]});
+    std::fs::write(codex.join("fake-voices"), listed.to_string()).unwrap();
     let read = |file: &str| std::fs::read_to_string(codex.join(file)).unwrap_or_default();
     let _d = start_daemon(th.path());
+    // The droid asks its Codex for the voices as it starts; the settings
+    // offer every one it lists, the Japanese and Korean ones too.
+    let kept = th.home.instance_data_dir("agent").join(portos_agent::voices::FILE);
+    wait_for(Duration::from_secs(30), "the voices Codex lists", || kept.is_file().then_some(()));
+    let settings = || {
+        let o = run(th.path(), &["--json", "agent", "settings"]);
+        assert!(o.status.success(), "{}", text(&o));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let v = settings();
+    assert_eq!(v["voicesFrom"], "codex");
+    assert_eq!(v["voices"], json!({"live": ["juniper", "himari", "miko", "hanul", "haetsal"], "realtime": ["marin", "cedar"]}));
+    // A list gone stale is asked for again as the settings open.
+    std::fs::write(codex.join("fake-voices"), json!({"v2": ["marin"], "v3": ["himari", "leher"]}).to_string()).unwrap();
+    let mut stale: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    stale["fetchedAt"] = json!(0);
+    std::fs::write(&kept, stale.to_string()).unwrap();
+    assert_eq!(settings()["voices"]["live"], json!(["himari", "leher"]), "asked again");
     let agents = wait_for(Duration::from_secs(30), "AGENTS.md", || Some(read("AGENTS.md")).filter(|t| t.contains("pirate")));
     let (base, theirs) = agents.split_once("## Your person's own instructions").expect("the heading");
     assert!(base.starts_with("# You are Droid"));

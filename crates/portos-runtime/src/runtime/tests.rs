@@ -401,7 +401,7 @@ async fn local_only_messages_are_refused_to_mcp_and_cloud() {
     let e = env();
     e.th.add_mock_instance("lights", "");
     e.rt.reconcile(None).await.unwrap();
-    for name in ["show-avatar", "close-avatar"] {
+    for name in ["show-avatar", "close-avatar", "list-voices"] {
         let msg = || MessageRef::parse(&format!("assistant-session/{name}")).unwrap();
         for origin in [Origin::Mcp, Origin::Cloud] {
             let err = e.rt.dispatch("kitchen", msg(), json!({}), origin, None).await.unwrap_err();

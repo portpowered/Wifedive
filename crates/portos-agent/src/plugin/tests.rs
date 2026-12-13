@@ -766,3 +766,52 @@ async fn a_codex_that_never_initializes_is_tried_again_and_a_click_is_refused_in
     let e = droid.handle().start_session(None, Origin::User).await.unwrap_err();
     assert_eq!(reason(&e), Some("AGENT_NOT_READY"));
 }
+
+/// Waits until `check` passes, or fails after 10 s.
+async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// As Codex starts, the droid asks it for its voices and keeps them in its
+/// data folder, where `portos agent settings` reads them for the settings
+/// window: every voice Codex lists, the Japanese and Korean ones too.
+/// `list-voices` asks again.
+#[tokio::test]
+async fn the_droid_keeps_the_voices_codex_lists_for_the_settings() {
+    let listed = json!({"v2": ["marin", "cedar"], "v3": ["juniper", "himari", "miko", "hanul", "haetsal"]});
+    let (dir, droid) = live_droid(&[("fake-voices", &listed.to_string())]).await;
+    let kept = eventually("the voices kept", || voices::read(dir.path())).await;
+    let (shown, from) = kept.view();
+    assert_eq!(shown, json!({"live": ["juniper", "himari", "miko", "hanul", "haetsal"], "realtime": ["marin", "cedar"]}));
+    assert_eq!(from, "codex");
+
+    // Codex lists another voice later: asked again, it is kept.
+    let more = json!({"v2": ["marin"], "v3": ["juniper", "himari", "leher"]});
+    std::fs::write(dir.path().join("codex").join("fake-voices"), more.to_string()).unwrap();
+    let asked = droid.handle().list_voices().await.unwrap();
+    assert_eq!(asked.live, ["juniper", "himari", "leher"]);
+    assert_eq!(voices::read(dir.path()).unwrap().live, ["juniper", "himari", "leher"]);
+}
+
+/// A Codex that cannot list its voices (an older one): nothing is kept, the
+/// settings offer the built-in ones, and `list-voices` says why.
+#[tokio::test]
+async fn without_codexs_voices_the_settings_offer_the_built_in_ones() {
+    let (dir, droid) = live_droid(&[("fake-no-list-voices", "")]).await;
+    let codex = dir.path().join("codex");
+    eventually("the voices asked for", || crate::codex::tests::requests(&codex).iter().any(|(_, m)| m == voices::METHOD).then_some(()))
+        .await;
+    let e = droid.handle().list_voices().await.unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::UNAVAILABLE, Some("CODEX_REFUSED")));
+    assert_eq!(voices::read(dir.path()), None);
+    let fallback = voices::current(dir.path());
+    assert_eq!(fallback, Catalogue::fallback());
+    assert_eq!(fallback.view().1, "fallback");
+}

@@ -31,6 +31,10 @@
 //!   would when asked what it sees.
 //! - `thread/realtime/start` appends `<version> voice: <voice>` (`none`
 //!   when it names none) to `CODEX_HOME/calls.log`.
+//! - `thread/realtime/listVoices` answers the voices Codex 0.171 lists
+//!   ([`VOICES_0_171`]), or, with `CODEX_HOME/fake-voices` (holding JSON),
+//!   `{"voices": <that JSON>}`. With `CODEX_HOME/fake-no-list-voices` it is
+//!   refused as a Codex without the method refuses it.
 //! - Each `camera` answer is appended to `CODEX_HOME/camera.jsonl` as
 //!   `{"success", "image": {"mime", "bytes", "jpeg"} | null, "reason"}`
 //!   (the failure's `data.reason`), never the picture itself. Each `gesture`
@@ -107,6 +111,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use portos_testkit::realtime::{self, FakePeer};
 use serde_json::{Value, json};
+
+/// What Codex 0.171's `thread/realtime/listVoices` lists, as read from it.
+const VOICES_0_171: &str = r#"{
+    "v1": ["juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove"],
+    "v2": ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"],
+    "v3": ["juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove", "marin", "aube", "bubbie", "haetsal",
+           "hanul", "himari", "leher", "miko", "neer", "porto", "rindo", "rio", "rivage", "selva", "sonna", "tinta", "viola"],
+    "defaultV1": "cove", "defaultV2": "marin"}"#;
 
 fn send(out: &mut impl Write, v: &Value) {
     let _ = writeln!(out, "{v}");
@@ -694,6 +706,17 @@ fn main() {
                     call_camera(&mut out, &ask, &thread, "turn-look");
                     looks.insert(ask, None);
                 }
+            }
+            "thread/realtime/listVoices" if home.join("fake-no-list-voices").exists() => {
+                let message = "Invalid request: unknown variant `thread/realtime/listVoices`";
+                send(&mut out, &json!({"id": id, "error": {"code": -32600, "message": message}}));
+            }
+            "thread/realtime/listVoices" => {
+                let voices = std::fs::read_to_string(home.join("fake-voices"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .unwrap_or_else(|| serde_json::from_str(VOICES_0_171).unwrap_or(Value::Null));
+                send(&mut out, &json!({"id": id, "result": {"voices": voices}}));
             }
             "thread/realtime/stop" => {
                 voice_calls.current.fetch_add(1, Ordering::SeqCst);
