@@ -208,6 +208,17 @@ fn no_pending_link() -> RpcError {
     .with_data("reason", json!("NO_PENDING_LINK"))
 }
 
+/// The link was cancelled, replaced or shut down while its code was on its
+/// way to Port OS Cloud: the code may have been redeemed (and a device
+/// authorization made) with nothing stored here.
+fn link_interrupted() -> RpcError {
+    RpcError::new(
+        error_codes::OUTCOME_UNKNOWN,
+        "the sign-in was cancelled or replaced while Port OS Cloud was finishing it; it may or may not have completed: check `portos cloud status`, then sign in again",
+    )
+    .with_data("reason", json!("LINK_INTERRUPTED"))
+}
+
 fn state_mismatch() -> RpcError {
     RpcError::new(error_codes::DENIED, "the sign-in callback does not belong to this sign-in (its state does not match); sign in again")
         .with_data("reason", json!("STATE_MISMATCH"))
@@ -348,6 +359,13 @@ impl Linker {
                     *state = LinkState::Failed(e.clone());
                     return Err(e);
                 }
+                // Nothing waits (Port OS restarted, or the link was
+                // cancelled or finished): `cloud/status` says so too, so the
+                // window that started it can show why.
+                LinkState::Idle => {
+                    *state = LinkState::Failed(no_pending_link());
+                    return Err(no_pending_link());
+                }
                 other => {
                     *state = other;
                     return Err(no_pending_link());
@@ -378,15 +396,17 @@ impl Linker {
             let http = portos_cloud::HttpsClient::new()?;
             portos_cloud::exchange_code(&http, &endpoints, &link, &code).await
         };
+        // Once the code may have been sent, a cancel cannot say nothing
+        // happened: the token service may have redeemed it.
         let outcome = tokio::select! {
-            () = cancel.cancelled() => return Err(no_pending_link()),
+            () = cancel.cancelled() => return Err(link_interrupted()),
             r = redeemed => r,
         };
         let mut state = self.state.lock().await;
         // An unlink or a new link that replaced this one while the reply
         // was on its way wins: nothing is stored.
         if cancel.is_cancelled() {
-            return Err(no_pending_link());
+            return Err(link_interrupted());
         }
         let failure = outcome.as_ref().err().cloned();
         *state = finish(home, outcome.map(|reply| (reply, link.key.clone())), on_linked);

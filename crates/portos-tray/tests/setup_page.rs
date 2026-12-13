@@ -865,7 +865,12 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
     // The step, after Starting Port OS: one line, Sign in, and the small
     // other-device link. No skip.
     until(&mut page, "!document.getElementById('cloud-step').hidden", Duration::from_secs(30));
-    assert!(tray.commands.lock().unwrap().contains(&PageCommand::Cloud), "the page asks for the sign-in's state");
+    // The step shows as the page asks, so the question may still be on its way.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Cloud) {
+        assert!(Instant::now() < deadline, "the page asks for the sign-in's state");
+        std::thread::sleep(POLL);
+    }
     has_one_header(&mut page, "Port OS", "the sign-in step");
     assert_eq!(
         stepper(&mut page),
@@ -914,7 +919,7 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
 
     // Signed in in the browser: it comes back to Port OS, the daemon stores
     // the link and the window goes on to the agent by itself.
-    let (status, tab) = portos_testkit::sign_in_with_browser(&authorize).unwrap();
+    let (status, tab) = portos_testkit::sign_in_with_browser(&authorize).unwrap_or_else(|e| panic!("the browser at {authorize}: {e}"));
     assert_eq!(status, 200);
     assert!(tab.contains("You're signed in to Port OS"), "{tab}");
     until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));

@@ -84,6 +84,11 @@
       what: "The browser came back from a sign-in this computer didn't start, so Port OS ignored it.",
       fix: "Try again from this window.",
     },
+    LINK_INTERRUPTED: {
+      title: "The sign-in may not have finished",
+      what: "The sign-in was stopped while Port OS Cloud was finishing it.",
+      fix: "Try again. If this computer shows twice on the Port OS website, remove the older one.",
+    },
     NO_PENDING_LINK: {
       title: "The sign-in had already ended",
       what: "Port OS restarted or the sign-in was replaced before the browser came back.",

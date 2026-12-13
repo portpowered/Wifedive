@@ -38,6 +38,8 @@ struct SvcState {
     pairing: PairingState,
     /// Authorization codes the browser sign-in was given, by code.
     codes: BTreeMap<String, Code>,
+    /// A reply `/auth/token` gives instead of its own, when set.
+    token_reply: Option<HttpReply>,
 }
 
 /// An authorization code from `/oauth/authorize`: what redeeming it must match.
@@ -85,6 +87,7 @@ fn service(poll_script: &[&'static str]) -> Svc {
         offline: false,
         pairing: PairingState { reply: (200, true), ..PairingState::default() },
         codes: BTreeMap::new(),
+        token_reply: None,
     })))
 }
 
@@ -134,6 +137,11 @@ impl TokenService {
         }
         let form: BTreeMap<String, String> = form.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         s.requests.push((url.to_owned(), form.clone()));
+        if url == format!("{AUTH}/auth/token")
+            && let Some(r) = &s.token_reply
+        {
+            return Ok(HttpReply { status: r.status, body: r.body.clone() });
+        }
         // RFC 7009: the refresh token proves the right to revoke; no DPoP.
         if url == format!("{AUTH}/auth/revoke") {
             if dpop.is_some() || form.get("client_id").map(String::as_str) != Some(CLIENT_ID) {
@@ -1107,6 +1115,15 @@ async fn exchange_code_maps_token_errors() {
     // The code is spent: a second redeem, even with the right key.
     let e = exchange_code(&f.svc, &endpoints(), &link, &code).await.err().unwrap();
     assert_eq!((reason(&e), oauth(&e).as_str()), (("UNAVAILABLE", "CLOUD_REJECTED"), "invalid_grant"), "{e:?}");
+
+    // A reply that says nothing usable may follow a redeemed code: the
+    // outcome is unknown, never a refusal.
+    for (status, body) in [(503, &b"{\"error\":\"temporarily_unavailable\"}"[..]), (502, b"<html>bad gateway</html>"), (200, b"not json")] {
+        f.svc.state().token_reply = Some(HttpReply { status, body: body.to_vec() });
+        let e = exchange_code(&f.svc, &endpoints(), &link, "code-9").await.err().unwrap();
+        assert_eq!(reason(&e), ("OUTCOME_UNKNOWN", "CLOUD_UNREACHABLE"), "HTTP {status}: {e:?}");
+    }
+    f.svc.state().token_reply = None;
 
     f.svc.state().offline = true;
     let e = exchange_code(&f.svc, &endpoints(), &link, "code-9").await.err().unwrap();

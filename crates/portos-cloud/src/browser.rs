@@ -124,16 +124,27 @@ pub async fn exchange_code<H: Http>(http: &H, endpoints: &Endpoints, link: &Brow
     ];
     let url = endpoints.token();
     let proof = link.key.proof("POST", &url).map_err(RpcError::internal)?;
-    let reply = http.post_form(&url, &form, Some(&proof)).await.map_err(|e| {
+    let unknown = |what: String| {
         fail(
             error_codes::OUTCOME_UNKNOWN,
             "CLOUD_UNREACHABLE",
-            format!("no reply from Port OS Cloud while finishing the sign-in ({e}); it may or may not have completed: check `portos cloud status`, then sign in again"),
+            format!(
+                "{what} while finishing the sign-in; it may or may not have completed: check `portos cloud status`, then sign in again"
+            ),
         )
-    })?;
-    match crate::token_outcome(&reply)? {
-        TokenOutcome::Issued(reply) => Ok(reply),
-        TokenOutcome::Refused(e) => Err(rejected(&e)),
+    };
+    let reply = http.post_form(&url, &form, Some(&proof)).await.map_err(|e| unknown(format!("no reply from Port OS Cloud ({e})")))?;
+    // The code may have been spent and the device authorization made
+    // before a server error or an unreadable reply: only a refusal the
+    // token service explains (a 4xx) is sure to have redeemed nothing.
+    if reply.status >= 500 {
+        return Err(unknown(format!("Port OS Cloud answered HTTP {}", reply.status)));
+    }
+    match crate::token_outcome(&reply) {
+        Ok(TokenOutcome::Issued(reply)) => Ok(reply),
+        Ok(TokenOutcome::Refused(e)) => Err(rejected(&e)),
+        Err(_) if reply.status == 200 => Err(unknown("Port OS Cloud sent an unreadable reply".to_owned())),
+        Err(e) => Err(e),
     }
 }
 

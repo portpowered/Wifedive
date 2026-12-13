@@ -1010,7 +1010,7 @@ fn cloud_link_browser_signs_in_against_the_fake() {
     let url = sign_in.authorize_url();
     assert!(url.starts_with(&format!("{}/oauth/authorize?", service.url())), "{url}");
     assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{url}");
-    let (status, page) = portos_testkit::sign_in_with_browser(&url).unwrap();
+    let (status, page) = portos_testkit::sign_in_with_browser(&url).unwrap_or_else(|e| panic!("the browser at {url}: {e}"));
     assert_eq!(status, 200);
     assert!(page.contains("You're signed in to Port OS"), "{page}");
     let (code, out, err) = sign_in.finish();
@@ -1040,7 +1040,7 @@ fn cloud_link_browser_cancelled_in_the_browser() {
     service.set_authorize_error(Some("access_denied"));
     let mut sign_in = SignIn::start(h, &["--no-ephemeral"]);
     let url = sign_in.authorize_url();
-    let (_, page) = portos_testkit::sign_in_with_browser(&url).unwrap();
+    let (_, page) = portos_testkit::sign_in_with_browser(&url).unwrap_or_else(|e| panic!("the browser at {url}: {e}"));
     assert!(page.contains("Sign-in was cancelled"), "{page}");
     let (code, _, err) = sign_in.finish();
     assert_eq!(code, Some(8), "{err}");

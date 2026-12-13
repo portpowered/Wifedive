@@ -60,7 +60,7 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
-Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled), and [`CLOUD_UNREACHABLE`](#cloud_unreachable) when a browser sign-in's code was sent but no reply came (it may have been spent: check `portos cloud status`, then sign in again). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled), [`LINK_INTERRUPTED`](#link_interrupted), and [`CLOUD_UNREACHABLE`](#cloud_unreachable) when a browser sign-in's code was sent but no usable reply came (it may have been spent: check `portos cloud status`, then sign in again). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
@@ -222,7 +222,11 @@ Type `TIMEOUT`. The link code expired before it was approved, or the browser sig
 
 #### `NO_PENDING_LINK`
 
-Type `NOT_FOUND`. A browser sign-in's callback arrived, but no browser sign-in is waiting for it: Port OS restarted, or the sign-in was cancelled, replaced by another, or already finished. Nothing was redeemed. Sign in again.
+Type `NOT_FOUND`. A browser sign-in's callback arrived, but no browser sign-in is waiting for it: Port OS restarted, or the sign-in was cancelled, replaced by another, or already finished, before its code was sent to Port OS Cloud. This callback's code was not redeemed by Port OS (`cloud/status` shows this reason as `lastLinkError` when nothing else was waiting). Sign in again. A sign-in cancelled or replaced while its code was already on its way is [`LINK_INTERRUPTED`](#link_interrupted) instead.
+
+#### `LINK_INTERRUPTED`
+
+Type `OUTCOME_UNKNOWN`. The browser sign-in was cancelled, replaced by another sign-in (or a device code), unlinked or shut down while Port OS Cloud was redeeming its code. The code may have been redeemed and this computer authorized at Port OS Cloud, with nothing stored here. Check `portos cloud status`; if it is not linked, sign in again, and remove a stray entry for this computer on the Port OS website if one shows.
 
 #### `STATE_MISMATCH`
 
@@ -234,11 +238,11 @@ Type `DENIED`. Port OS Cloud no longer accepts this computer's link, for example
 
 #### `CLOUD_UNREACHABLE`
 
-Type `UNAVAILABLE`. No reply from Port OS Cloud: no network, a proxy or a firewall. The link is kept and used again once the network is back.
+Type `UNAVAILABLE`. No reply from Port OS Cloud: no network, a proxy or a firewall. The link is kept and used again once the network is back. While a browser sign-in's code is redeemed, no reply, a server error (HTTP 5xx) or an unreadable reply is type `OUTCOME_UNKNOWN` instead: the code may have been spent. Check `portos cloud status`, then sign in again.
 
 #### `CLOUD_REJECTED`
 
-Type `UNAVAILABLE`. Port OS Cloud refused the request or sent a reply the client cannot read. `data.oauthError` has the server's error code when there is one.
+Type `UNAVAILABLE`. Port OS Cloud refused the request or sent a reply the client cannot read (when a browser sign-in's code is redeemed, only a refusal Port OS Cloud explains, an HTTP 4xx; see [`CLOUD_UNREACHABLE`](#cloud_unreachable)). `data.oauthError` has the server's error code when there is one.
 
 #### `PAIRING_REFUSED`
 

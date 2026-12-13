@@ -28,10 +28,6 @@ use serde_json::{Value, json};
 
 use crate::portos::Portos;
 
-/// `portos`'s exit code for a `CONFLICT`: `cloud link` on a computer that is
-/// already linked (`ALREADY_LINKED`).
-const ALREADY_LINKED: i32 = 7;
-
 /// What `portos` runs for **Sign in**: the browser sign-in, with the
 /// daemon holding its key, that stops when its stdin (the tray) goes.
 pub const SIGN_IN: &[&str] = &["--no-ephemeral", "--json", "cloud", "link", "--browser", "--exit-with-stdin"];
@@ -111,17 +107,19 @@ pub fn device_link(portos: &dyn Portos) -> Value {
     if o.code == 0 {
         return cloud(&o.json());
     }
-    ended(o.code, &o.message(), || status(portos, false))
+    ended(&o.message(), || status(portos, false))
 }
 
-/// The step after a `portos cloud link` that did not succeed: already
-/// linked is signed in, a failure the daemon recorded is its typed error
-/// (`lastLinkError`: cancelled, expired, a wrong `state`, refused), and
-/// anything else is `SIGN_IN_FAILED` with what `portos` said.
-fn ended(code: i32, message: &str, look: impl FnOnce() -> Value) -> Value {
+/// The step after a `portos cloud link` that did not succeed, from what
+/// the daemon says (its exit code alone cannot tell already linked from a
+/// lost sign-in: both are 7): linked is signed in, a failure the daemon
+/// recorded is its typed error (`lastLinkError`: cancelled, expired, a
+/// wrong `state`, no sign-in waiting, refused), and anything else is
+/// `SIGN_IN_FAILED` with what `portos` said.
+fn ended(message: &str, look: impl FnOnce() -> Value) -> Value {
     let after = look();
     let state = &after["cloud"]["state"];
-    if code == ALREADY_LINKED || state == "linked" || state == "failed" {
+    if state == "linked" || state == "failed" {
         return after;
     }
     failed("SIGN_IN_FAILED", &format!("`portos cloud link` failed: {message}"))
@@ -171,7 +169,7 @@ impl SignIn {
                 return;
             }
             let linked = (code == 0).then(|| serde_json::from_str::<Value>(stdout.trim()).ok()).flatten();
-            report(linked.map_or_else(|| ended(code, &last, look), |v| cloud(&v)));
+            report(linked.map_or_else(|| ended(&last, look), |v| cloud(&v)));
         });
         Self { stdin, url, running, stopped }
     }
@@ -318,11 +316,15 @@ mod tests {
     #[test]
     fn child_failure_shows_the_typed_error() {
         let denied = || failed("LINK_DENIED", "the sign-in was cancelled in the browser");
-        assert_eq!(ended(8, "the sign-in was cancelled in the browser", denied), denied(), "the daemon's lastLinkError");
+        assert_eq!(ended("the sign-in was cancelled in the browser", denied), denied(), "the daemon's lastLinkError");
         let linked = || json!({"cloud": {"state": "linked", "connection": null}});
-        assert_eq!(ended(ALREADY_LINKED, "already linked", linked), linked());
+        assert_eq!(ended("already linked", linked), linked());
+        // A lost sign-in exits 7 like ALREADY_LINKED; only the daemon's
+        // status says which.
+        let lost = || failed("NO_PENDING_LINK", "no browser sign-in is waiting for this callback");
+        assert_eq!(ended("no browser sign-in is waiting", lost), lost(), "not signed in");
         let unlinked = || json!({"cloud": {"state": "unlinked"}});
-        assert_eq!(ended(1, "boom", unlinked), failed("SIGN_IN_FAILED", "`portos cloud link` failed: boom"));
+        assert_eq!(ended("boom", unlinked), failed("SIGN_IN_FAILED", "`portos cloud link` failed: boom"));
 
         // A real child that fails: `--no-ephemeral` and no daemon.
         let th = TestHome::new();

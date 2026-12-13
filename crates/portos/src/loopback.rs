@@ -71,23 +71,41 @@ impl Listener {
     }
 
     /// Waits up to `timeout` for `GET /callback` with a code or an error.
-    /// Other requests are answered 404 (or 400 for a `/callback` with
-    /// neither) and it goes on waiting.
+    /// Each connection is read on its own task, so an idle one (a browser's
+    /// preconnect, a silent local socket) never holds up the callback; the
+    /// first valid callback wins and the rest are dropped. Other requests
+    /// are answered 404 (or 400 for a `/callback` with neither) and it goes
+    /// on waiting.
     pub async fn wait(self, timeout: Duration) -> Result<Arrived, CallbackError> {
         let deadline = tokio::time::Instant::now() + timeout;
+        let (tx, mut arrived) = tokio::sync::mpsc::channel(1);
+        // Dropped with `wait`, which aborts the connections still open.
+        let mut connections = tokio::task::JoinSet::new();
         loop {
-            let (mut stream, _) = match tokio::time::timeout_at(deadline, self.inner.accept()).await {
-                Err(_) => return Err(CallbackError::Timeout),
-                Ok(Err(e)) => return Err(CallbackError::Io(e)),
-                Ok(Ok(accepted)) => accepted,
-            };
-            let Ok(Ok(target)) = tokio::time::timeout(READ_TIMEOUT, read_target(&mut stream)).await else { continue };
-            match target.as_deref().and_then(parse_callback) {
-                Some(Ok(callback)) => return Ok(Arrived { callback, stream }),
-                Some(Err(())) => respond(&mut stream, "400 Bad Request", "Not a sign-in callback.").await,
-                None => respond(&mut stream, "404 Not Found", "Not found.").await,
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => return Err(CallbackError::Timeout),
+                Some(a) = arrived.recv() => return Ok(a),
+                accepted = self.inner.accept() => {
+                    let (stream, _) = accepted.map_err(CallbackError::Io)?;
+                    connections.spawn(connection(stream, tx.clone()));
+                }
+                // Reap finished connections so the set does not grow.
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
             }
         }
+    }
+}
+
+/// One connection: a valid callback goes to `tx`, anything else is answered
+/// here.
+async fn connection(mut stream: TcpStream, tx: tokio::sync::mpsc::Sender<Arrived>) {
+    let Ok(Ok(target)) = tokio::time::timeout(READ_TIMEOUT, read_target(&mut stream)).await else { return };
+    match target.as_deref().and_then(parse_callback) {
+        Some(Ok(callback)) => {
+            let _ = tx.send(Arrived { callback, stream }).await;
+        }
+        Some(Err(())) => respond(&mut stream, "400 Bad Request", "Not a sign-in callback.").await,
+        None => respond(&mut stream, "404 Not Found", "Not found.").await,
     }
 }
 
@@ -253,6 +271,25 @@ mod tests {
         assert!(empty.starts_with("HTTP/1.1 400"), "{empty}");
         assert!(post.starts_with("HTTP/1.1 404"), "{post}");
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    }
+
+    /// An idle connection (a browser's preconnect, a silent local socket)
+    /// open first does not hold up the callback behind it.
+    #[tokio::test]
+    async fn listener_is_not_held_up_by_a_silent_connection() {
+        let listener = Listener::bind().await.unwrap();
+        let port = listener.port;
+        let silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let browser = tokio::spawn(async move { get(port, "/callback?code=c&state=s").await });
+        // Well under the 10 s a connection may take to send its request.
+        let arrived = tokio::time::timeout(Duration::from_secs(5), listener.wait(Duration::from_secs(30)))
+            .await
+            .expect("the callback waited for the silent connection")
+            .unwrap();
+        assert_eq!(arrived.callback, Callback::Code { code: "c".into(), state: "s".into() });
+        arrived.answer(Page::SignedIn).await;
+        assert!(browser.await.unwrap().starts_with("HTTP/1.1 200"));
+        drop(silent);
     }
 
     #[tokio::test]

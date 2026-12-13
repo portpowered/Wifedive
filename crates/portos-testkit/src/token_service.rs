@@ -44,6 +44,10 @@ struct State {
     authorize_error: Option<String>,
     /// Codes `/oauth/authorize` gave out, by code.
     codes: BTreeMap<String, Code>,
+    /// `/auth/token` waits while this is set, as a slow Port OS Cloud.
+    hold_token: bool,
+    /// A `/auth/token` request is waiting.
+    token_waiting: bool,
 }
 
 /// What redeeming an authorization code must match.
@@ -84,7 +88,7 @@ impl FakeTokenService {
                         break;
                     }
                     if let Ok(stream) = stream {
-                        let _ = serve(stream, &state, &url);
+                        let _ = serve(stream, &state, &url, &stop);
                     }
                 }
             })
@@ -160,6 +164,18 @@ api_url = \"{url}\"
     }
 
     /// The status `/auth/revoke` answers with (default 200).
+    /// While `hold` is true, `/auth/token` requests wait before they are
+    /// answered (and recorded), so a test can act while one is in flight.
+    pub fn hold_token(&self, hold: bool) {
+        lock(&self.state).hold_token = hold;
+    }
+
+    /// Whether a `/auth/token` request is waiting for [`Self::hold_token`].
+    #[must_use]
+    pub fn token_held(&self) -> bool {
+        lock(&self.state).token_waiting
+    }
+
     pub fn set_revoke_status(&self, status: u16) {
         lock(&self.state).revoke_status = Some(status);
     }
@@ -180,7 +196,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn serve(stream: TcpStream, state: &Mutex<State>, url: &str) -> std::io::Result<()> {
+fn serve(stream: TcpStream, state: &Mutex<State>, url: &str, stop: &AtomicBool) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -206,6 +222,13 @@ fn serve(stream: TcpStream, state: &Mutex<State>, url: &str) -> std::io::Result<
     let body = String::from_utf8_lossy(&body).into_owned();
     let json = path == "/messages" || path == EXCHANGES;
     let form = if json { BTreeMap::new() } else { parse_form(&body) };
+    if path == "/auth/token" && lock(state).hold_token {
+        lock(state).token_waiting = true;
+        while lock(state).hold_token && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        lock(state).token_waiting = false;
+    }
     let (status, reply, location) = if let Some(query) = path.strip_prefix("/oauth/authorize?") {
         let (status, location) = authorize(&parse_form(query), state);
         (status, json!({}), location)

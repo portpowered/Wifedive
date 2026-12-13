@@ -1864,6 +1864,8 @@ async fn complete_without_pending_link_is_typed() {
     let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
     let err = api.call("cloud/link/complete", json!({"code": "c", "state": "s"})).await.unwrap_err();
     assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")));
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(status["lastLinkError"]["data"]["reason"], "NO_PENDING_LINK", "the window that started it can show why: {status}");
 
     api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
     api.call("cloud/unlink", Value::Null).await.unwrap();
@@ -1875,6 +1877,37 @@ async fn complete_without_pending_link_is_typed() {
     {
         assert_eq!(api.call("cloud/link", bad.clone()).await.unwrap_err().code, portos_jsonrpc::error_codes::INVALID_PARAMS, "{bad}");
     }
+    e.rt.shutdown().await;
+}
+
+/// A new sign-in (or a cancel, an unlink, a device code) while the code is
+/// on its way to Port OS Cloud: the code may have been redeemed, so the
+/// callback's answer is `OUTCOME_UNKNOWN`, never "nothing was waiting".
+#[tokio::test]
+async fn link_replaced_during_redeem_is_outcome_unknown() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = Arc::new(LocalApi::new(e.rt.clone(), CancellationToken::new()));
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    service.hold_token(true);
+    let completing = {
+        let api = api.clone();
+        tokio::spawn(async move { api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !service.token_held() {
+        assert!(std::time::Instant::now() < deadline, "the redeem never reached the token service");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    api.call("cloud/link", json!({"mode": "browser", "redirectPort": 2})).await.unwrap();
+    let err = completing.await.unwrap().unwrap_err();
+    assert_eq!(reason_of(&err), (Some("OUTCOME_UNKNOWN"), json!("LINK_INTERRUPTED")), "{err:?}");
+    service.hold_token(false);
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!((status["linked"].clone(), status["mode"].clone()), (json!(false), json!("browser")), "the new sign-in waits: {status}");
     e.rt.shutdown().await;
 }
 
