@@ -650,6 +650,24 @@ fn voice_call_with(
     config: &str,
     fake_files: &[(&str, &str)],
 ) -> Option<Seen> {
+    let call = Call { voice, camera, text_reply, extra_js, config, fake_files };
+    voice_call_from(test, &call, &json!({}))
+}
+
+/// What [`voice_call_from`] runs.
+struct Call<'a> {
+    voice: Voice,
+    camera: bool,
+    text_reply: bool,
+    extra_js: &'a str,
+    config: &'a str,
+    fake_files: &'a [(&'a str, &'a str)],
+}
+
+/// [`voice_call_with`], the droid asleep until `start-session` with `body`
+/// (another agent's, with `initialText`, or Talk's, `{}`).
+fn voice_call_from(test: &str, call: &Call, body: &Value) -> Option<Seen> {
+    let Call { voice, camera, text_reply, extra_js, config, fake_files } = *call;
     let exe = browser::find_or_skip(test)?;
     let th = home_with_droid(voice.setting(), camera, config);
     let h = th.path();
@@ -677,7 +695,7 @@ fn voice_call_with(
         let p = page.eval("window.__probe || null").ok()?;
         p["frames"].as_array().is_some_and(|f| !f.is_empty()).then_some(())
     });
-    start_session(h, &json!({}));
+    start_session(h, body);
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let probe = loop {
@@ -718,18 +736,8 @@ fn voice_call_with(
     }
     let probe = page.eval("window.__probe").unwrap_or(probe);
 
-    let text_reply = text_reply.then(|| {
-        start_session(h, &json!({"initialText": "Your build passed"}));
-        wait_for(Duration::from_secs(20), "the text in the call", || match voice {
-            Voice::Live => Some(jsonl(&codex, "appended.jsonl")).filter(|a| a.len() >= 2),
-            Voice::Realtime => {
-                let text = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default();
-                let sent: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-                let from = sent.iter().position(|m| m["item"]["content"][0]["text"] == "Your build passed")?;
-                Some(sent[from..].to_vec()).filter(|s| s.len() >= 2)
-            }
-        })
-    });
+    let opening = body["initialText"].as_str();
+    let text_reply = (text_reply || (opening.is_some() && voice == Voice::Realtime)).then(|| text_in_call(h, &codex, voice, opening));
 
     let camera_answers = || -> Vec<Value> {
         let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
@@ -761,6 +769,24 @@ fn voice_call_with(
     drop(page);
     drop(browser);
     Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers, starts })
+}
+
+/// [`Seen::text_reply`]: another agent's text in the call that is up, sent
+/// now unless the session `opening` it already had it.
+fn text_in_call(h: &Path, codex: &Path, voice: Voice, opening: Option<&str>) -> Vec<Value> {
+    let text = opening.unwrap_or("Your build passed");
+    if opening.is_none() {
+        start_session(h, &json!({"initialText": text}));
+    }
+    wait_for(Duration::from_secs(20), "the text in the call", || match voice {
+        Voice::Live => Some(jsonl(codex, "appended.jsonl")).filter(|a| a.len() >= 2),
+        Voice::Realtime => {
+            let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default();
+            let sent: Vec<Value> = received.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let from = sent.iter().position(|m| m["item"]["content"][0]["text"] == text)?;
+            Some(sent[from..].to_vec()).filter(|s| s.len() >= 2)
+        }
+    })
 }
 
 /// The lines of a JSON-lines file in `dir`, parsed.
@@ -1034,6 +1060,37 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     let (w, h) = jpeg_size(&jpeg).expect("a JPEG frame header");
     assert!(w > 0 && h > 0 && w.max(h) <= 640, "{w}x{h}");
     eprintln!("camera frame: {w}x{h}, {} bytes of JPEG", jpeg.len());
+}
+
+/// Another agent's session with the droid asleep on the Realtime API: the
+/// page makes the call Talk makes, and once it is up and the droid quiet,
+/// sends the text on the call's channel as the user's and asks for the reply.
+#[test]
+fn realtime_another_agents_session_calls_and_sends_its_text() {
+    let call = Call { voice: Voice::Realtime, camera: false, text_reply: false, extra_js: "", config: "", fake_files: &[] };
+    let body = json!({"initialText": "Your build passed"});
+    let Some(seen) = voice_call_from("realtime_another_agents_session_calls_and_sends_its_text", &call, &body) else { return };
+    let sent = seen.text_reply.as_ref().unwrap();
+    let text = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Your build passed"}]});
+    assert_eq!(sent[..2], [json!({"type": "conversation.item.create", "item": text}), json!({"type": "response.create"})]);
+    assert_eq!(sent.iter().filter(|m| m["type"] == "conversation.item.create" && m["item"] == text).count(), 1, "sent once: {sent:?}");
+    assert_eq!(seen.starts.len(), 1, "one call: {:?}", seen.starts);
+}
+
+/// Another agent's session with the droid asleep on GPT-Live: the brain
+/// answers, then the page makes the call Talk makes, which opens with the
+/// text and the answer for GPT-Live to speak.
+#[test]
+fn live_another_agents_session_calls_with_the_answer() {
+    let call = Call { voice: Voice::Live, camera: false, text_reply: false, extra_js: "", config: "", fake_files: &[] };
+    let body = json!({"initialText": "Your build passed"});
+    let Some(seen) = voice_call_from("live_another_agents_session_calls_with_the_answer", &call, &body) else { return };
+    assert_eq!(seen.starts.len(), 1, "one call: {:?}", seen.starts);
+    let items = seen.starts[0]["initialItems"].as_array().unwrap();
+    let n = items.len();
+    assert_eq!(items[n - 2], json!({"role": "user", "text": "Your build passed"}));
+    let answer = items[n - 1]["text"].as_str().unwrap();
+    assert!(answer.starts_with(portos_agent::codex::OPENING_ANSWERED) && answer.ends_with("You said: Your build passed"), "{answer}");
 }
 
 /// Also a gesture while the droid speaks: it plays, and the voice goes on.

@@ -179,6 +179,43 @@ fn live_instructions_alone_start_the_items() {
     assert!(blank.get("initialItems").is_none());
 }
 
+/// Another agent's text and the brain's answer end a GPT-Live call's items,
+/// the answer bounded on a character boundary; other voices take none.
+#[test]
+fn an_opening_ends_the_live_items() {
+    let start = RealtimeStart::new("t", "v=0 offer");
+    let opening = Opening { text: "your build passed".into(), answer: "é".repeat(10_000) };
+    let mut live = call_params(&start, Voice::Live, None, (false, false, false));
+    with_live_instructions(&mut live, Voice::Live, Some("Be brief."));
+    with_opening(&mut live, Voice::Live, Some(&opening));
+    let items = live["initialItems"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], json!({"role": "developer", "text": "Be brief."}));
+    assert_eq!(items[1], json!({"role": "user", "text": "your build passed"}));
+    let answer = items[2]["text"].as_str().unwrap().strip_prefix(OPENING_ANSWERED).unwrap();
+    assert_eq!((items[2]["role"].as_str(), answer.len()), (Some("developer"), 16_384));
+    let mut realtime = call_params(&start, Voice::Realtime, None, (false, false, false));
+    with_opening(&mut realtime, Voice::Realtime, Some(&opening));
+    assert!(realtime.get("initialItems").is_none());
+}
+
+/// No call up: nothing to answer in, and Codex is not asked.
+#[tokio::test]
+async fn an_answer_with_no_call_up_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+    let opening = Opening { text: "hi".into(), answer: "hello".into() };
+    let e = brain.answer_in_call(opening.clone()).await.unwrap_err();
+    assert_eq!(reason(&e), Some("CALL_NOT_UP"));
+    // A thread with no call: Codex refuses, and the error says so.
+    brain.turn("hi").await.unwrap();
+    let e = brain.answer_in_call(opening).await.unwrap_err();
+    assert!(e.message.contains("thread/realtime/appendText"), "{}", e.message);
+    assert!(!home.path().join("appended.jsonl").exists());
+    brain.stop().await;
+}
+
 /// `voice = "realtime"` refused by the stock Codex: a typed error that says
 /// what to do; GPT-Live still calls.
 #[tokio::test]

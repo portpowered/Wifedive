@@ -25,6 +25,7 @@
     clippy::cast_precision_loss
 )]
 
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -269,13 +270,23 @@ fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
 
     let r = mcp_control(h, "Droid", "assistant-session/start-session", &json!({"initialText": "Tell me my code just finished"}));
     assert_eq!(r["isError"], false, "{r}");
-    let frame = page.next_where(|v| v["say"].is_object());
-    assert_eq!(frame["say"]["text"], "You said: Tell me my code just finished");
-    // `voice = "off"`: the window comes forward and shows it, silently.
-    assert_eq!(frame["say"]["aloud"], false);
+    // The window comes forward for it, once: the refused `show-avatar`s
+    // never reached the droid.
+    let (shown, said) = (RefCell::new(Value::Null), RefCell::new(Value::Null));
+    page.next_where(|v| {
+        if v["show"].is_number() {
+            *shown.borrow_mut() = v["show"].clone();
+        }
+        if v["say"].is_object() {
+            *said.borrow_mut() = v.clone();
+        }
+        !shown.borrow().is_null() && !said.borrow().is_null()
+    });
+    assert_eq!(shown.take(), json!(1));
+    let frame = said.take();
+    // `voice = "off"`: no call; the window shows the answer, silently.
+    assert_eq!(frame["say"], json!({"id": 1, "text": "You said: Tell me my code just finished"}));
     assert_eq!(frame["state"], "speaking");
-    // No show signal: the refused `show-avatar` never reached the droid.
-    assert!(frame["show"].is_null(), "{frame}");
 }
 
 /// The computer-use plugin with its fake backend, allowing `allowed_apps`,
