@@ -102,9 +102,15 @@ pub enum Command {
     OpenUrl(String),
     /// The Sign in to Port OS step's state again ([`crate::cloud::status`]).
     Cloud,
-    /// Sign in to Port OS: start the link, or get the one waiting, and open
-    /// its sign-in page ([`crate::cloud::link`]). The page names no address.
+    /// Sign in to Port OS: start the browser sign-in
+    /// ([`crate::cloud::SignIn`]), unless one runs. The page names no
+    /// address.
     CloudLink,
+    /// Open the running browser sign-in's page again (the daemon's address).
+    CloudReopen,
+    /// Sign in on another device: stop the browser sign-in and start a
+    /// device-code link ([`crate::cloud::device_link`]).
+    CloudDevice,
     /// Close the window: the setup is done.
     Done,
 }
@@ -124,6 +130,8 @@ impl Command {
             "open-url" => Self::OpenUrl(text("url")?),
             "cloud" => Self::Cloud,
             "cloud-link" => Self::CloudLink,
+            "cloud-reopen" => Self::CloudReopen,
+            "cloud-device" => Self::CloudDevice,
             "done" => Self::Done,
             _ => return None,
         })
@@ -236,6 +244,8 @@ mod tests {
         assert_eq!(Command::parse(r#"{"cmd":"camera"}"#), Some(Command::Camera(false)));
         assert_eq!(Command::parse(r#"{"cmd":"retry"}"#), Some(Command::Retry));
         assert_eq!(Command::parse(r#"{"cmd":"cloud"}"#), Some(Command::Cloud));
+        assert_eq!(Command::parse(r#"{"cmd":"cloud-reopen","url":"https://evil.example"}"#), Some(Command::CloudReopen));
+        assert_eq!(Command::parse(r#"{"cmd":"cloud-device"}"#), Some(Command::CloudDevice));
         assert_eq!(
             Command::parse(r#"{"cmd":"cloud-link","url":"https://evil.example"}"#),
             Some(Command::CloudLink),

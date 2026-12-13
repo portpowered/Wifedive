@@ -265,6 +265,8 @@ struct Tray {
     show_when_ready: bool,
     /// The setup window has seen this computer linked to Port OS Cloud.
     signed_in: bool,
+    /// The browser sign-in running, if any; dropping it stops its child.
+    sign_in: Option<cloud::SignIn>,
     /// Quitting: exit at this moment at the latest.
     quitting: Option<Instant>,
 }
@@ -386,21 +388,36 @@ impl Tray {
             Command::OpenDroid => self.show_droid(target),
             Command::OpenUrl(url) => open_url(&url),
             Command::Cloud => {
-                let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
-                std::thread::spawn(move || proxy.send(User::PageState(cloud::status(&cli).state)));
+                let (cli, proxy, running) =
+                    (self.cli.clone(), self.proxy.clone(), self.sign_in.as_ref().is_some_and(cloud::SignIn::running));
+                std::thread::spawn(move || proxy.send(User::PageState(cloud::status(&cli, running))));
             }
-            // The sign-in page is the daemon's answer, never the page's.
+            // The child opens the daemon's sign-in page; the page names none.
             Command::CloudLink => {
                 let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
-                std::thread::spawn(move || {
-                    let step = cloud::link(&cli);
-                    if let Some(url) = &step.sign_in_page {
-                        open_url(url);
-                    }
-                    proxy.send(User::PageState(step.state));
+                let started = cloud::SignIn::restart(&mut self.sign_in, || {
+                    let child = self.cli.spawn(cloud::SIGN_IN)?;
+                    Ok(cloud::SignIn::watch(child, move || cloud::status(&cli, true), move |state| proxy.send(User::PageState(state))))
                 });
+                if let Err(e) = started {
+                    self.page_state(&cloud::failed("SIGN_IN_FAILED", &format!("cannot run portos: {e}")));
+                }
+            }
+            Command::CloudReopen => self.reopen_sign_in(),
+            Command::CloudDevice => {
+                self.sign_in = None;
+                let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+                std::thread::spawn(move || proxy.send(User::PageState(cloud::device_link(&cli))));
             }
             Command::Done => self.close_setup(),
+        }
+    }
+
+    /// Opens the running browser sign-in's page again: the address its
+    /// child printed, the daemon's, if it is `https://`.
+    fn reopen_sign_in(&self) {
+        if let Some(url) = self.sign_in.as_ref().filter(|s| s.running()).and_then(cloud::SignIn::url) {
+            open_url(&url);
         }
     }
 
@@ -465,6 +482,7 @@ impl Tray {
     /// for at most [`QUIT_WAIT`]. A `--quit` (the installer's, which stops
     /// the daemon next) exits at once.
     fn quit(&mut self, flow: &mut ControlFlow, close_droid: bool) {
+        self.sign_in = None;
         self.setup = None;
         self.settings = None;
         self.icon = None;
@@ -673,6 +691,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         ready: false,
         show_when_ready: false,
         signed_in: false,
+        sign_in: None,
         quitting: None,
     };
     let mut first = open_setup_now;

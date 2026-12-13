@@ -109,7 +109,9 @@
         : cloudFailed
           ? `Sign in to Port OS: ${title("cloud-error")}`
           : signIn && cloud?.state === "linking"
-            ? "Sign in to Port OS: finish signing in in your browser."
+            ? cloud.mode === "device"
+              ? "Sign in to Port OS: enter the code on your other device."
+              : "Sign in to Port OS: finish signing in in your browser."
             : allDone
               ? "Port OS is ready."
               : `${label(at)}...`,
@@ -117,21 +119,27 @@
     followCloud(signIn);
   }
 
-  // Sign in to Port OS: Sign in opens the sign-in page (the tray opens the
-  // daemon's address, with the code in it); then the page says to finish in
-  // the browser, and the code is there small for another device. A failed
-  // sign-in is the error card, with Try again; there is no way around it.
+  // Sign in to Port OS: Sign in opens the browser sign-in (the tray runs
+  // it; the daemon has the address); the page says to finish in the
+  // browser, with Open the page again. Sign in on another device shows the
+  // daemon's code, small, with Copy. A failed sign-in is the error card,
+  // with Try again; there is no way around it.
   function renderCloud(signIn, cloudFailed) {
     $("cloud-step").hidden = !signIn || cloudFailed;
     const linking = cloud?.state === "linking";
-    $("cloud-text").textContent = linking
-      ? "Finish signing in in your browser. This window goes on by itself."
-      : "Sign in with your Port OS account to finish setting up this computer.";
-    $("cloud-sign-in").textContent = linking ? "Open the sign-in page again" : "Sign in";
+    const device = linking && cloud.mode === "device";
+    $("cloud-text").textContent = device
+      ? "Sign in on your phone or another computer. This window goes on by itself."
+      : linking
+        ? "Finish signing in in your browser. This window goes on by itself."
+        : "Sign in with your Port OS account to finish setting up this computer.";
+    $("cloud-sign-in").textContent = device ? "Sign in on this computer" : linking ? "Open the page again" : "Sign in";
     $("cloud-sign-in").className = linking ? "" : "primary";
     $("cloud-sign-in").disabled = cloud?.state === "starting";
-    $("cloud-waiting").hidden = !linking || !cloud.code;
-    if (linking) {
+    $("cloud-waiting").hidden = !device || !cloud.code;
+    $("cloud-device").hidden = device;
+    $("cloud-device").disabled = cloud?.state === "starting";
+    if (device) {
       $("cloud-code").textContent = cloud.code;
       $("cloud-page").textContent = String(cloud.page || "").replace(/^https?:\/\//, "");
     }
@@ -159,11 +167,23 @@
     }
   }
 
+  // Sign in, or Open the page again while the browser sign-in waits.
   function signIn() {
+    if (cloud?.state === "linking" && cloud.mode === "browser") {
+      send({ cmd: "cloud-reopen" });
+      return;
+    }
     cloudPressed = true;
     cloud = { state: "starting" };
     renderBoot();
     send({ cmd: "cloud-link" });
+  }
+
+  function signInElsewhere() {
+    cloudPressed = true;
+    cloud = { state: "starting" };
+    renderBoot();
+    send({ cmd: "cloud-device" });
   }
 
   // Tells a screen reader `text` (politely), once.
@@ -1090,6 +1110,7 @@
   };
   $("cloud-sign-in").onclick = signIn;
   $("cloud-retry").onclick = signIn;
+  $("cloud-device").onclick = signInElsewhere;
   $("cloud-copy").onclick = () => {
     navigator.clipboard?.writeText($("cloud-code").textContent).then(() => ($("cloud-copy").textContent = "Copied"), () => {});
   };

@@ -70,14 +70,24 @@
       fix: "Try again in a few minutes. If it keeps failing, check for an update to Port OS.",
     },
     LINK_DENIED: {
-      title: "Sign-in was declined",
-      what: "The sign-in was declined on the Port OS website.",
+      title: "Sign-in was cancelled",
+      what: "The sign-in was cancelled or declined on the Port OS website.",
       fix: "Try again, and approve this computer on the website.",
     },
     LINK_EXPIRED: {
       title: "The sign-in took too long",
-      what: "The sign-in wasn't approved in time.",
-      fix: "Try again, and approve this computer on the website within a few minutes.",
+      what: "The sign-in wasn't finished in time.",
+      fix: "Try again, and finish signing in within 10 minutes.",
+    },
+    STATE_MISMATCH: {
+      title: "Sign-in didn't match",
+      what: "The browser came back from a sign-in this computer didn't start, so Port OS ignored it.",
+      fix: "Try again from this window.",
+    },
+    NO_PENDING_LINK: {
+      title: "The sign-in had already ended",
+      what: "Port OS restarted or the sign-in was replaced before the browser came back.",
+      fix: "Try again.",
     },
     GRANT_REVOKED: {
       title: "This computer was signed out",
