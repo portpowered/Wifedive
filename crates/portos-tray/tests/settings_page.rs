@@ -306,10 +306,41 @@ fn clamps_the_quiet_time(page: &mut Cdp) {
     assert_eq!(eval(page, "document.getElementById('save').disabled"), false, "a voice was chosen");
 }
 
+/// The voices the droid's Codex listed, Japanese and Korean ones among
+/// them, kept as the droid keeps them.
+fn keep_codexs_voices(th: &TestHome) {
+    let listed = json!({"voices": {"v2": ["marin", "cedar"], "v3": ["juniper", "himari", "miko", "hanul", "haetsal"]}});
+    let catalogue = portos_agent::voices::Catalogue::from_codex(&listed).unwrap();
+    portos_agent::voices::write(&th.home.instance_data_dir("agent"), &catalogue).unwrap();
+}
+
+/// The Voice menu: the account's voice, then every voice Codex lists
+/// ([`keep_codexs_voices`]), in its order, each by its name.
+fn offers_every_voice_codex_lists(page: &mut Cdp) {
+    let voices = eval(page, "[...document.getElementById('voice_name').options].map((o) => [o.value, o.textContent])");
+    assert_eq!(
+        voices,
+        json!([
+            ["", "Your ChatGPT account's voice"],
+            ["juniper", "Juniper"],
+            ["himari", "Himari"],
+            ["miko", "Miko"],
+            ["hanul", "Hanul"],
+            ["haetsal", "Haetsal"]
+        ])
+    );
+    let note = eval(page, "document.getElementById('voice-note').textContent");
+    assert!(
+        note.as_str().unwrap().starts_with("The GPT-Live voices your Codex lists.") && !note.as_str().unwrap().contains("built-in"),
+        "{note}"
+    );
+}
+
 #[test]
 fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     let Some(exe) = browser::find_or_skip("the_settings_window_shows_refuses_and_saves_the_droids_settings") else { return };
     let th = home_with_droid();
+    keep_codexs_voices(&th);
     let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
     let tray = Arc::new(Tray { cli, home: th.home.clone(), agents: Agents::new(None), commands: Mutex::new(vec![]) });
     let server = Server::start(tray.clone());
@@ -324,8 +355,7 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     // model it was given, nothing else set, and Save off until a change.
     until(&mut page, "document.getElementById('form').getAttribute('aria-busy') === 'false'", Duration::from_secs(30));
     assert_eq!(eval(&mut page, "document.getElementById('character-name').textContent"), "Droid");
-    let voices = eval(&mut page, "[...document.getElementById('voice_name').options].map((o) => o.value)");
-    assert_eq!(voices, json!(["", "arbor", "aube", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"]));
+    offers_every_voice_codex_lists(&mut page);
     assert_eq!(eval(&mut page, "document.getElementById('model').value"), "gpt-test", "a model Codex does not list yet is kept");
     assert_eq!(eval(&mut page, "document.getElementById('live_instructions').value"), "");
     assert_eq!(eval(&mut page, "document.getElementById('live_instructions-count').textContent"), "0 / 4,000 characters");

@@ -304,7 +304,7 @@ Type `UNAVAILABLE`. The `codex app-server` process closed its output while the d
 
 #### `CODEX_REFUSED`
 
-Type `UNAVAILABLE`. Codex answered a request (such as reading the account, starting a thread or starting a turn) with an error, given in the message. Nothing was done. A Codex too old or too new for the plugin is the usual cause: update Codex and run `portos agent doctor`.
+Type `UNAVAILABLE`. Codex answered a request (such as reading the account, starting a thread, starting a turn or listing its voices for `list-voices`) with an error, given in the message. Nothing was done. A Codex too old or too new for the plugin is the usual cause: update Codex and run `portos agent doctor`.
 
 #### `CODEX_TIMEOUT`
 
@@ -321,6 +321,10 @@ Internal. Codex answered the ChatGPT sign-in request in a form the plugin does n
 #### `CODEX_THREAD_UNEXPECTED`
 
 Internal. Codex answered `thread/start` without a thread ID. Update Codex.
+
+#### `CODEX_VOICES_UNEXPECTED`
+
+Internal. Codex answered `thread/realtime/listVoices` (for `list-voices`, or as the droid starts) with no voices for GPT-Live or the Realtime API. Nothing is kept, and the Droid settings window offers Port OS's built-in voices. Update Codex.
 
 #### `TURN_FAILED`
 
@@ -376,7 +380,7 @@ Type `UNAVAILABLE`. The avatar page server could not listen on loopback, usually
 
 #### `LOCAL_ONLY`
 
-Type `DENIED`. `show-avatar` and `close-avatar` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
+Type `DENIED`. `show-avatar`, `close-avatar` and `list-voices` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray, `portos agent settings`). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
 
 #### `AVATAR_WINDOW_FAILED`
 

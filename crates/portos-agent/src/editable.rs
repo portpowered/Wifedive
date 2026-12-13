@@ -29,13 +29,20 @@ pub const SESSION_IDLE_MAX: u64 = 3600;
 /// `model_reasoning_effort` levels. Not every model has every level.
 pub const REASONING_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// GPT-Live's voices (`voice = "live"`), as Codex's
-/// `thread/realtime/listVoices` lists them for `v3`, and Vita's `aube`.
-pub const LIVE_VOICES: &[&str] = &["arbor", "aube", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"];
+/// FALLBACK ONLY. GPT-Live's voices (`voice = "live"`) when the droid's
+/// Codex cannot be asked for them. The droid asks Codex
+/// (`thread/realtime/listVoices`, its `v3` list) and offers what it lists
+/// (`portos_agent::voices`); this is that list as Codex 0.171 answers it.
+pub const FALLBACK_LIVE_VOICES: &[&str] = &[
+    "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove", "marin", "aube", "bubbie", "haetsal", "hanul",
+    "himari", "leher", "miko", "neer", "porto", "rindo", "rio", "rivage", "selva", "sonna", "tinta", "viola",
+];
 
-/// The Realtime API's voices (`voice = "realtime"`); another name falls
-/// back to `marin`.
-pub const REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
+/// FALLBACK ONLY. The Realtime API's voices (`voice = "realtime"`) when
+/// the droid's Codex cannot be asked for them (Codex's `v2` list, as 0.171
+/// answers it). A name in neither this nor Codex's list falls back to
+/// `marin`.
+pub const FALLBACK_REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
 
 /// What a setting's value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +105,9 @@ fn invalid(key: &str, reason: &'static str, message: impl Into<String>) -> Inval
     Invalid { key: key.to_owned(), reason, message: message.into() }
 }
 
-/// A voice name: lowercase letters, at most 32.
+/// A voice name: lowercase letters, at most 32. Only the shape is
+/// checked here, so any voice Codex lists (`himari`, `hanul`, ...) is taken;
+/// the droid checks the name against Codex's list when a call starts.
 #[must_use]
 pub fn is_voice_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase())
@@ -253,6 +262,6 @@ mod tests {
         assert_eq!(p["codex_reasoning_effort"]["enum"], json!(REASONING_EFFORTS));
         assert_eq!(p["session_idle_seconds"]["minimum"], SESSION_IDLE_MIN);
         assert_eq!(p["session_idle_seconds"]["maximum"], SESSION_IDLE_MAX);
-        assert!(LIVE_VOICES.iter().chain(REALTIME_VOICES).all(|v| is_voice_name(v)));
+        assert!(FALLBACK_LIVE_VOICES.iter().chain(FALLBACK_REALTIME_VOICES).all(|v| is_voice_name(v)));
     }
 }

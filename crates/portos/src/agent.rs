@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use portos_agent::doctor::{self, DoctorInput, PluginCheck};
+use portos_agent::voices;
 use portos_config::{Home, Trust, TrustState, read_plugin};
 use serde_json::{Map, Value, json};
 
@@ -32,10 +33,38 @@ pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), F
         }
         AgentCmd::Settings { cmd: None | Some(AgentSettingsCmd::Show) } => {
             let config = current_config(home)?.ok_or_else(no_droid)?;
+            if voices::current(&home.instance_data_dir(INSTANCE)).stale() {
+                refresh_voices(home).await;
+            }
             print_settings(&settings_view(home, &config), out);
             Ok(())
         }
         AgentCmd::Settings { cmd: Some(AgentSettingsCmd::Set { pairs }) } => set_settings(home, ne, &pairs, out).await,
+    }
+}
+
+/// The longest `portos agent settings` waits for the droid to list Codex's
+/// voices again: the settings window waits for it as it opens.
+const VOICES_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Asks the running droid (through the daemon, never a temporary runtime)
+/// for Codex's voices again: it asks Codex and keeps them in its data
+/// folder ([`voices::FILE`]). Without a daemon, a running droid or an answer
+/// in time, the list already kept, or the built-in one, is shown.
+async fn refresh_voices(home: &Home) {
+    let ask = async {
+        let client = Client::connect(home, true, Need::Nothing).await.ok()?;
+        let params = json!({
+            "target": format!("{INSTANCE}/{}", portos_agent::plugin::ROUTE_ID),
+            "message": "assistant-session/list-voices",
+            "timeoutMs": VOICES_WITHIN.as_millis(),
+        });
+        let r = client.call("message/dispatch", params).await;
+        client.close().await;
+        r.ok()
+    };
+    if tokio::time::timeout(VOICES_WITHIN + std::time::Duration::from_secs(1), ask).await.ok().flatten().is_none() {
+        tracing::debug!("the droid did not list codex's voices; showing the ones kept");
     }
 }
 
@@ -45,14 +74,17 @@ fn no_droid() -> Failure {
 
 /// `portos agent settings`: the settings people change
 /// ([`portos_agent::editable`]), each with its value (`null` when not set)
-/// and default; what the window offers for them; and the `AGENTS.md` the
-/// droid's Codex gets before the person's own instructions.
+/// and default; what the window offers for them (the voices as the droid's
+/// Codex lists them, [`voices`], or the built-in ones, with `voicesFrom`
+/// saying which); and the `AGENTS.md` the droid's Codex gets before the
+/// person's own instructions.
 fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
     use portos_agent::editable::{self, SETTINGS};
     let settings: Map<String, Value> =
         SETTINGS.iter().map(|s| (s.key.to_owned(), config.get(s.key).cloned().unwrap_or(Value::Null))).collect();
     let defaults: Map<String, Value> = SETTINGS.iter().map(|s| (s.key.to_owned(), editable::default(s.key))).collect();
     let voice = config.get("voice").and_then(Value::as_str).unwrap_or("live");
+    let (voice_list, voices_from) = voices::current(&home.instance_data_dir(INSTANCE)).view();
     let spec = portos_agent::codex::home::HomeSpec {
         portos: PathBuf::new(),
         portos_home: home.root().to_owned(),
@@ -73,7 +105,8 @@ fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
             "session_idle_seconds": [editable::SESSION_IDLE_MIN, editable::SESSION_IDLE_MAX],
         },
         "voice": voice,
-        "voices": {"live": editable::LIVE_VOICES, "realtime": editable::REALTIME_VOICES},
+        "voices": voice_list,
+        "voicesFrom": voices_from,
         "efforts": editable::REASONING_EFFORTS,
         "models": codex_models(&home.instance_data_dir(INSTANCE).join("codex").join("models_cache.json")),
         "codexBase": portos_agent::codex::home::base_agents_md(&spec),
