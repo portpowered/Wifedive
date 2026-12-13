@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64URL};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use sha2::Digest as _;
 use tokio::time::Instant;
 
 use super::*;
@@ -35,6 +36,19 @@ struct SvcState {
     revoke_unavailable: bool,
     offline: bool,
     pairing: PairingState,
+    /// Authorization codes the browser sign-in was given, by code.
+    codes: BTreeMap<String, Code>,
+    /// A reply `/auth/token` gives instead of its own, when set.
+    token_reply: Option<HttpReply>,
+}
+
+/// An authorization code from `/oauth/authorize`: what redeeming it must match.
+#[derive(Clone)]
+struct Code {
+    challenge: String,
+    jkt: String,
+    redirect_uri: String,
+    used: bool,
 }
 
 /// The auth link paired tokens carry.
@@ -72,6 +86,8 @@ fn service(poll_script: &[&'static str]) -> Svc {
         revoke_unavailable: false,
         offline: false,
         pairing: PairingState { reply: (200, true), ..PairingState::default() },
+        codes: BTreeMap::new(),
+        token_reply: None,
     })))
 }
 
@@ -121,6 +137,11 @@ impl TokenService {
         }
         let form: BTreeMap<String, String> = form.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         s.requests.push((url.to_owned(), form.clone()));
+        if url == format!("{AUTH}/auth/token")
+            && let Some(r) = &s.token_reply
+        {
+            return Ok(HttpReply { status: r.status, body: r.body.clone() });
+        }
         // RFC 7009: the refresh token proves the right to revoke; no DPoP.
         if url == format!("{AUTH}/auth/revoke") {
             if dpop.is_some() || form.get("client_id").map(String::as_str) != Some(CLIENT_ID) {
@@ -160,6 +181,9 @@ impl TokenService {
         if url != format!("{AUTH}/auth/token") {
             return Ok(reply(404, &json!({"error": "not_found"})));
         }
+        if form.get("grant_type").map(String::as_str) == Some("authorization_code") {
+            return Ok(s.redeem(&form, &jkt));
+        }
         if s.device_jkt.as_deref() != Some(jkt.as_str()) {
             return Ok(s.violation("token request with a key other than the authorized one".into()));
         }
@@ -183,7 +207,71 @@ impl TokenService {
     }
 }
 
+impl TokenService {
+    /// The browser on the consent page, approving: checks the authorize URL
+    /// and returns the code the callback would carry.
+    fn authorize(&self, url: &str) -> Result<String, String> {
+        let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+        if parsed.as_str().split('?').next() != Some(&format!("{AUTH}/oauth/authorize")) {
+            return Err(format!("authorize at {url}"));
+        }
+        let q: BTreeMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let want = [
+            ("response_type", "code"),
+            ("client_id", CLIENT_ID),
+            ("scope", "endpoint:read endpoint:write message:read message:send"),
+            ("resource", RESOURCE),
+            ("code_challenge_method", "S256"),
+        ];
+        for (k, v) in want {
+            if q.get(k).map(String::as_str) != Some(v) {
+                return Err(format!("{k} is {:?}", q.get(k)));
+            }
+        }
+        let redirect = q.get("redirect_uri").ok_or("no redirect_uri")?;
+        let port = redirect.strip_prefix("http://127.0.0.1:").and_then(|r| r.strip_suffix("/callback")).ok_or("not a loopback redirect")?;
+        port.parse::<u16>().map_err(|e| e.to_string())?;
+        let jkt = q.get("dpop_jkt").ok_or("no dpop_jkt")?;
+        if jkt.len() != 43 || !jkt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err(format!("dpop_jkt {jkt:?}"));
+        }
+        if q.get("state").is_none_or(|s| s.len() != 43) {
+            return Err("state".into());
+        }
+        let mut s = self.state();
+        let code = format!("code-{}", s.codes.len() + 1);
+        let challenge = q.get("code_challenge").cloned().ok_or("no code_challenge")?;
+        s.codes.insert(code.clone(), Code { challenge, jkt: jkt.clone(), redirect_uri: redirect.clone(), used: false });
+        Ok(code)
+    }
+}
+
 impl SvcState {
+    /// The authorization code grant for a DPoP-bound code: PKCE, the same
+    /// redirect, single use, and a proof from the key the code is bound to.
+    fn redeem(&mut self, form: &BTreeMap<String, String>, jkt: &str) -> HttpReply {
+        let Some(code) = form.get("code").and_then(|c| self.codes.get_mut(c)) else {
+            return reply(400, &json!({"error": "invalid_grant"}));
+        };
+        if code.used {
+            return reply(400, &json!({"error": "invalid_grant", "error_description": "code already used"}));
+        }
+        code.used = true;
+        let code = code.clone();
+        let verifier = form.get("code_verifier").map_or("", String::as_str);
+        if B64URL.encode(sha2::Sha256::digest(verifier.as_bytes())) != code.challenge {
+            return reply(400, &json!({"error": "invalid_grant", "error_description": "PKCE"}));
+        }
+        if form.get("redirect_uri") != Some(&code.redirect_uri) {
+            return self.violation(format!("redirect_uri {:?}", form.get("redirect_uri")));
+        }
+        if jkt != code.jkt {
+            return reply(400, &json!({"error": "invalid_dpop_proof"}));
+        }
+        self.device_jkt = Some(jkt.to_owned());
+        self.issue()
+    }
+
     fn violation(&mut self, v: String) -> HttpReply {
         self.violations.push(v);
         reply(400, &json!({"error": "invalid_request"}))
@@ -940,4 +1028,131 @@ fn the_stored_link_can_be_read_and_forgotten() {
     assert!(stored_status(&home).is_err());
     assert!(forget(&home).unwrap());
     assert!(!path.exists());
+}
+
+/// The browser sign-in's authorize URL carries every parameter of the wire
+/// contract: the device's client, scopes and resource, the loopback
+/// redirect, the S256 challenge of the verifier, `state`, and the key's
+/// thumbprint as `dpop_jkt`.
+#[test]
+fn authorize_url_has_every_wire_param() {
+    let link = BrowserLink::new(53_682, 1_000).unwrap();
+    let url = reqwest::Url::parse(&link.authorize_url(&endpoints())).unwrap();
+    assert_eq!(url.as_str().split('?').next(), Some("https://auth.test/oauth/authorize"));
+    let q: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+    let challenge = B64URL.encode(sha2::Sha256::digest(link.verifier.as_bytes()));
+    let want: BTreeMap<String, String> = [
+        ("response_type", "code"),
+        ("client_id", CLIENT_ID),
+        ("redirect_uri", "http://127.0.0.1:53682/callback"),
+        ("scope", "endpoint:read endpoint:write message:read message:send"),
+        ("resource", RESOURCE),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("state", link.state.as_str()),
+        ("dpop_jkt", link.key.thumbprint().as_str()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    assert_eq!(q, want);
+    for secret in [&link.verifier, &link.state] {
+        assert_eq!(secret.len(), 43, "32 random bytes, base64url");
+        assert!(secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    }
+    assert_eq!(link.key.thumbprint().len(), 43);
+    assert_eq!(link.expires_at(), 1_600);
+    let other = BrowserLink::new(53_682, 1_000).unwrap();
+    assert!(
+        other.verifier != link.verifier && other.state != link.state && other.key.thumbprint() != link.key.thumbprint(),
+        "fresh each time"
+    );
+    let shown = format!("{link:?}");
+    assert!(!shown.contains(&link.verifier) && !shown.contains(&link.state), "{shown}");
+}
+
+/// The code is redeemed with the verifier, the same redirect and resource,
+/// and a DPoP proof for `POST {auth}/auth/token` from the link's key.
+#[tokio::test]
+async fn exchange_code_sends_pkce_and_a_dpop_proof() {
+    let f = Fixture::new(&[]);
+    let link = BrowserLink::new(40_000, unix_now()).unwrap();
+    let code = f.svc.authorize(&link.authorize_url(&endpoints())).unwrap();
+    let reply = exchange_code(&f.svc, &endpoints(), &link, &code).await.unwrap();
+    assert_eq!(reply.access_token, "at-1");
+    f.assert_no_violations();
+    let (url, form) = f.svc.state().requests.last().cloned().unwrap();
+    assert_eq!(url, format!("{AUTH}/auth/token"));
+    let want: BTreeMap<String, String> = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", "http://127.0.0.1:40000/callback"),
+        ("client_id", CLIENT_ID),
+        ("code_verifier", link.verifier.as_str()),
+        ("resource", RESOURCE),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    assert_eq!(form, want);
+}
+
+/// Refusals are typed, with the OAuth error kept; no reply at all may have
+/// redeemed the code, so it is `OUTCOME_UNKNOWN`.
+#[tokio::test]
+async fn exchange_code_maps_token_errors() {
+    let oauth = |e: &RpcError| e.data.as_ref().and_then(|d| d["oauthError"].as_str()).unwrap_or("").to_owned();
+    let f = Fixture::new(&[]);
+    let link = BrowserLink::new(40_000, unix_now()).unwrap();
+    let code = f.svc.authorize(&link.authorize_url(&endpoints())).unwrap();
+
+    // Another key than the code is bound to.
+    let mut thief = link.clone();
+    thief.key = DpopKey::generate().unwrap();
+    let e = exchange_code(&f.svc, &endpoints(), &thief, &code).await.err().unwrap();
+    assert_eq!((reason(&e), oauth(&e).as_str()), (("UNAVAILABLE", "CLOUD_REJECTED"), "invalid_dpop_proof"), "{e:?}");
+
+    // The code is spent: a second redeem, even with the right key.
+    let e = exchange_code(&f.svc, &endpoints(), &link, &code).await.err().unwrap();
+    assert_eq!((reason(&e), oauth(&e).as_str()), (("UNAVAILABLE", "CLOUD_REJECTED"), "invalid_grant"), "{e:?}");
+
+    // A reply that says nothing usable may follow a redeemed code: the
+    // outcome is unknown, never a refusal.
+    for (status, body) in [(503, &b"{\"error\":\"temporarily_unavailable\"}"[..]), (502, b"<html>bad gateway</html>"), (200, b"not json")] {
+        f.svc.state().token_reply = Some(HttpReply { status, body: body.to_vec() });
+        let e = exchange_code(&f.svc, &endpoints(), &link, "code-9").await.err().unwrap();
+        assert_eq!(reason(&e), ("OUTCOME_UNKNOWN", "CLOUD_UNREACHABLE"), "HTTP {status}: {e:?}");
+    }
+    f.svc.state().token_reply = None;
+
+    f.svc.state().offline = true;
+    let e = exchange_code(&f.svc, &endpoints(), &link, "code-9").await.err().unwrap();
+    assert_eq!(reason(&e), ("OUTCOME_UNKNOWN", "CLOUD_UNREACHABLE"), "{e:?}");
+
+    assert_eq!(reason(&callback_error("access_denied", None)), ("DENIED", "LINK_DENIED"));
+    let e = callback_error("server_error", Some("down"));
+    assert_eq!((reason(&e), oauth(&e).as_str()), (("UNAVAILABLE", "CLOUD_REJECTED"), "server_error"));
+}
+
+/// A browser sign-in stores a grant bound to the link's key, which then
+/// refreshes and pairs like a device-code link.
+#[tokio::test]
+async fn link_with_code_saves_the_grant() {
+    let f = Fixture::new(&[]);
+    let tokens = f.tokens();
+    let link = BrowserLink::new(40_000, unix_now()).unwrap();
+    let code = f.svc.authorize(&link.authorize_url(&endpoints())).unwrap();
+    tokens.link_with_code(&link, &code).await.unwrap();
+    let stored = f.stored().unwrap();
+    assert_eq!(stored.key().unwrap().thumbprint(), link.key.thumbprint());
+    assert_eq!(stored.refresh_token.as_deref(), Some("rt-1"));
+    assert!(tokens.is_linked().await);
+    assert!(auth_link_of(&tokens.pair(&pairing()).await.unwrap()).is_some(), "pairs and refreshes with the link's key");
+    f.assert_no_violations();
+
+    // A refused code stores nothing.
+    let f = Fixture::new(&[]);
+    let e = f.tokens().link_with_code(&link, "no-such-code").await.unwrap_err();
+    assert_eq!(reason(&e), ("UNAVAILABLE", "CLOUD_REJECTED"));
+    assert!(f.stored().is_none());
 }

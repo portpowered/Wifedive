@@ -371,23 +371,7 @@ impl LocalApi {
         match method {
             // The stored link, and on a daemon or embedded app-server the
             // connection it holds.
-            "cloud/status" => {
-                let mut status = portos_cloud::stored_status(rt.home())?;
-                if let (Some(connection), Some(fields)) = (rt.connection().status(rt).await, status.as_object_mut())
-                    && fields.get("linked") == Some(&Value::Bool(true))
-                {
-                    fields.insert("connection".into(), json!(connection));
-                    if connection == "online" {
-                        fields.insert("state".into(), json!("linked-online"));
-                    }
-                }
-                if status["linked"] == false
-                    && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())
-                {
-                    fields.extend(extra.as_object().cloned().unwrap_or_default());
-                }
-                Ok(status)
-            }
+            "cloud/status" => self.cloud_status().await,
             "cloud/unlink" => {
                 // A link still waiting for approval is abandoned first, so
                 // it cannot store a grant after this returns.
@@ -422,23 +406,80 @@ impl LocalApi {
                 }
                 Ok(json!({"instance": p.instance, "publish": p.publish, "changed": changed}))
             }
-            // Returns the code at once; the runtime polls in the background,
-            // so this is for a daemon or an embedded app-server. The CLI's
-            // `portos cloud link` runs the flow itself.
+            // Device code (the default): returns the code at once; the
+            // runtime polls in the background, so this is for a daemon or an
+            // embedded app-server. Browser: returns the authorize URL; the
+            // caller runs the loopback listener and hands the callback to
+            // `cloud/link/complete`. `portos cloud link --device` without a
+            // daemon runs the device-code flow itself.
             "cloud/link" => {
-                let weak = std::sync::Arc::downgrade(rt);
+                let p: LinkParams = parse(params)?;
                 let device_client = rt.device_client().await?;
-                rt.linker()
-                    .start(rt.home(), &device_client, move || {
-                        if let Some(rt) = weak.upgrade() {
-                            tokio::spawn(async move { rt.connection().restart(&rt).await });
-                        }
-                    })
-                    .await
+                match (p.mode.as_deref(), p.redirect_port) {
+                    (None | Some("device"), None) => {
+                        let weak = std::sync::Arc::downgrade(rt);
+                        rt.linker().start(rt.home(), &device_client, move || restart_connection(&weak)).await
+                    }
+                    (Some("browser"), Some(port)) if port != 0 => rt.linker().start_browser(rt.home(), &device_client, port).await,
+                    (Some("browser"), _) => Err(RpcError::invalid_params("a browser link needs the listener's redirectPort (1-65535)")),
+                    (None | Some("device"), Some(_)) => Err(RpcError::invalid_params("redirectPort is only for mode \"browser\"")),
+                    (Some(other), _) => Err(RpcError::invalid_params(format!("mode must be \"device\" or \"browser\", not {other:?}"))),
+                }
+            }
+            // The browser link's callback, from the process that ran the
+            // listener: checks `state`, redeems the code, and answers with
+            // `cloud/status` once linked.
+            "cloud/link/complete" => {
+                let callback: crate::cloud::Callback = parse(params)?;
+                let device_client = rt.device_client().await?;
+                let weak = std::sync::Arc::downgrade(rt);
+                rt.linker().complete(rt.home(), &device_client, callback, move || restart_connection(&weak)).await?;
+                self.cloud_status().await
             }
             other => Err(RpcError::method_not_found(other)),
         }
     }
+}
+
+impl LocalApi {
+    /// `cloud/status`: the stored link, and on a daemon or embedded
+    /// app-server the connection it holds; while unlinked, the waiting link
+    /// or why the last one failed.
+    async fn cloud_status(&self) -> Result<Value, RpcError> {
+        let rt = &self.runtime;
+        let mut status = portos_cloud::stored_status(rt.home())?;
+        if let (Some(connection), Some(fields)) = (rt.connection().status(rt).await, status.as_object_mut())
+            && fields.get("linked") == Some(&Value::Bool(true))
+        {
+            fields.insert("connection".into(), json!(connection));
+            if connection == "online" {
+                fields.insert("state".into(), json!("linked-online"));
+            }
+        }
+        if status["linked"] == false
+            && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())
+        {
+            fields.extend(extra.as_object().cloned().unwrap_or_default());
+        }
+        Ok(status)
+    }
+}
+
+/// After a new link: the cloud connection starts again with it.
+fn restart_connection(weak: &std::sync::Weak<crate::Runtime>) {
+    if let Some(rt) = weak.upgrade() {
+        tokio::spawn(async move { rt.connection().restart(&rt).await });
+    }
+}
+
+/// `cloud/link` parameters.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinkParams {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    redirect_port: Option<u16>,
 }
 
 impl Handler for LocalApi {

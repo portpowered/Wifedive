@@ -1799,6 +1799,196 @@ async fn m13_a_runtime_link_that_cannot_start_is_the_last_link_error() {
     e.rt.shutdown().await;
 }
 
+/// The browser at the fake token service: opens the authorize URL (the
+/// fake approves at once) and returns the callback's query, as the
+/// loopback listener would get it.
+async fn approve_in_browser(authorize_url: &str) -> std::collections::BTreeMap<String, String> {
+    let url = authorize_url.to_owned();
+    let (status, location, _) = tokio::task::spawn_blocking(move || portos_testkit::http_get(&url)).await.unwrap().unwrap();
+    assert_eq!(status, 302, "the fake approves and redirects");
+    let location = location.unwrap();
+    let query = location.split_once('?').unwrap().1;
+    query.split('&').map(|p| p.split_once('=').unwrap()).map(|(k, v)| (k.to_owned(), v.replace("%2D", "-").replace("%5F", "_"))).collect()
+}
+
+fn reason_of(e: &RpcError) -> (Option<&str>, Value) {
+    (e.kind(), e.data.as_ref().map_or(Value::Null, |d| d["reason"].clone()))
+}
+
+/// The browser sign-in from the process that runs the listener:
+/// `cloud/link` in browser mode returns the authorize URL (the key, the
+/// verifier and `state` stay in the runtime), `cloud/status` shows it
+/// waiting, and `cloud/link/complete` with the callback redeems the code
+/// and stores the grant; the answer is `cloud/status`, linked.
+#[tokio::test]
+async fn browser_link_completes_and_links() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 41_234})).await.unwrap();
+    assert_eq!((v["state"].clone(), v["mode"].clone(), v["linked"].clone()), (json!("linking"), json!("browser"), json!(false)));
+    let url = v["authorizeUrl"].as_str().unwrap().to_owned();
+    assert!(url.starts_with(&format!("{}/oauth/authorize?", service.url())), "{url}");
+    assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback"), "{url}");
+    assert!(v["expiresAt"].as_u64().unwrap() >= portos_cloud::unix_now() + 590);
+    assert!(service.requests().is_empty(), "nothing is sent before the callback");
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!((status["mode"].clone(), status["authorizeUrl"].clone()), (json!("browser"), json!(url)));
+
+    let callback = approve_in_browser(&url).await;
+    let status = api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await.unwrap();
+    assert_eq!(status["linked"], true, "{status}");
+    assert!(!status.to_string().contains("at-test") && !status.to_string().contains("rt-test"));
+    assert!(e.th.home.private_dir().join("cloud").join("grant.json").exists());
+    let redeem = service.requests().into_iter().find(|r| r.path == "/auth/token").unwrap();
+    assert_eq!(redeem.form.get("grant_type").map(String::as_str), Some("authorization_code"));
+    assert!(redeem.dpop);
+
+    // The code was spent and the link is done: the same callback again has nothing to finish.
+    let err = api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")));
+    let err = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("CONFLICT"), json!("ALREADY_LINKED")));
+    e.rt.shutdown().await;
+}
+
+/// Review focus 2: a callback after Port OS restarted, or after the link
+/// was cancelled, is a typed error, not a panic.
+#[tokio::test]
+async fn complete_without_pending_link_is_typed() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let err = api.call("cloud/link/complete", json!({"code": "c", "state": "s"})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")));
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(status["lastLinkError"]["data"]["reason"], "NO_PENDING_LINK", "the window that started it can show why: {status}");
+
+    api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    api.call("cloud/unlink", Value::Null).await.unwrap();
+    let err = api.call("cloud/link/complete", json!({"code": "c", "state": "s"})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")), "unlink cancelled it");
+
+    for bad in
+        [json!({"mode": "browser"}), json!({"mode": "browser", "redirectPort": 0}), json!({"mode": "tv"}), json!({"redirectPort": 5})]
+    {
+        assert_eq!(api.call("cloud/link", bad.clone()).await.unwrap_err().code, portos_jsonrpc::error_codes::INVALID_PARAMS, "{bad}");
+    }
+    e.rt.shutdown().await;
+}
+
+/// A new sign-in (or a cancel, an unlink, a device code) while the code is
+/// on its way to Port OS Cloud: the code may have been redeemed, so the
+/// callback's answer is `OUTCOME_UNKNOWN`, never "nothing was waiting".
+#[tokio::test]
+async fn link_replaced_during_redeem_is_outcome_unknown() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = Arc::new(LocalApi::new(e.rt.clone(), CancellationToken::new()));
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    service.hold_token(true);
+    let completing = {
+        let api = api.clone();
+        tokio::spawn(async move { api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !service.token_held() {
+        assert!(std::time::Instant::now() < deadline, "the redeem never reached the token service");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    api.call("cloud/link", json!({"mode": "browser", "redirectPort": 2})).await.unwrap();
+    let err = completing.await.unwrap().unwrap_err();
+    assert_eq!(reason_of(&err), (Some("OUTCOME_UNKNOWN"), json!("LINK_INTERRUPTED")), "{err:?}");
+    service.hold_token(false);
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!((status["linked"].clone(), status["mode"].clone()), (json!(false), json!("browser")), "the new sign-in waits: {status}");
+    e.rt.shutdown().await;
+}
+
+/// A callback whose `state` is not this sign-in's is refused and ends the
+/// link, so a later right one cannot use it either; the code is never
+/// redeemed. A callback with an error (Cancel on the consent page) ends it
+/// too, as `LINK_DENIED`, and `cloud/status` says why.
+#[tokio::test]
+async fn complete_with_wrong_state_is_refused_and_clears_the_link() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    let err = api.call("cloud/link/complete", json!({"code": callback["code"], "state": "not-the-state"})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("DENIED"), json!("STATE_MISMATCH")));
+    let err = api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")), "the link is gone");
+    assert!(service.requests().iter().all(|r| r.path != "/auth/token"), "the code was never redeemed");
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!((status["state"].clone(), status["lastLinkError"]["data"]["reason"].clone()), (json!("unlinked"), json!("STATE_MISMATCH")));
+
+    service.set_authorize_error(Some("access_denied"));
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    assert_eq!(callback.get("error").map(String::as_str), Some("access_denied"));
+    let err = api.call("cloud/link/complete", json!({"error": "access_denied", "state": callback["state"]})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("DENIED"), json!("LINK_DENIED")));
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(status["lastLinkError"]["data"]["reason"], "LINK_DENIED");
+    assert!(!e.th.home.private_dir().join("cloud").join("grant.json").exists());
+    e.rt.shutdown().await;
+}
+
+/// A browser link older than 10 minutes is refused (`LINK_EXPIRED`), and
+/// `cloud/status` shows it expired rather than waiting.
+#[tokio::test]
+async fn complete_after_expiry_is_refused() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    e.rt.linker().age_browser_link(599).await;
+    assert_eq!(api.call("cloud/status", Value::Null).await.unwrap()["state"], "linking", "not yet");
+    e.rt.linker().age_browser_link(1).await;
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!((status["state"].clone(), status["lastLinkError"]["data"]["reason"].clone()), (json!("unlinked"), json!("LINK_EXPIRED")));
+    let err = api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("TIMEOUT"), json!("LINK_EXPIRED")));
+    assert!(service.requests().iter().all(|r| r.path != "/auth/token"));
+    e.rt.shutdown().await;
+}
+
+/// The device-code link is unchanged by the browser mode (`mode:
+/// "device"` is the same as no parameters), and starting one replaces a
+/// waiting browser link, as "sign in on another device" does.
+#[tokio::test]
+async fn device_link_still_works_unchanged() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    service.set_device_code_error(Some("authorization_pending"));
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let v = api.call("cloud/link", json!({"mode": "browser", "redirectPort": 1})).await.unwrap();
+    let callback = approve_in_browser(v["authorizeUrl"].as_str().unwrap()).await;
+    let v = api.call("cloud/link", json!({"mode": "device"})).await.unwrap();
+    assert_eq!((v["state"].clone(), v["mode"].clone(), v["userCode"].clone()), (json!("linking"), json!("device"), json!("TEST-CODE")));
+    assert_eq!(api.call("cloud/link", Value::Null).await.unwrap()["userCode"], "TEST-CODE", "the same waiting link");
+    let err = api.call("cloud/link/complete", json!({"code": callback["code"], "state": callback["state"]})).await.unwrap_err();
+    assert_eq!(reason_of(&err), (Some("NOT_FOUND"), json!("NO_PENDING_LINK")), "the device link replaced the browser one");
+    service.set_device_code_error(None);
+    cloud_status_until(&api, "the device link", |s| s["linked"] == true).await;
+    e.rt.shutdown().await;
+}
+
 #[test]
 fn routes_keep_each_hardware_mac_address_once_in_one_form() {
     let raw: Vec<String> = ["00-0e-58-A0-B1-C2", "00:00:00:00:00:00", "00:0e:58:a0:b1:c2", "09:00:00:00:00:71", "001a11000071"]

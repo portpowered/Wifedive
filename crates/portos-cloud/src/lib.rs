@@ -8,10 +8,13 @@
 //! `device_pubkey`, `scope` and `resource`, then the device-code grant and
 //! the refresh-token grant at `POST {auth}/auth/token`, each request with a
 //! fresh DPoP proof from the same key. Access tokens are plain Bearer.
+//! The browser sign-in ([`BrowserLink`]) gets the same tokens through the
+//! authorization code grant with PKCE and a DPoP-bound code.
 //!
 //! HTTP is injected ([`Http`]), so every rule here is tested against a
 //! scripted token service.
 
+mod browser;
 mod dpop;
 mod files;
 mod gateway;
@@ -32,6 +35,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+pub use browser::{BROWSER_LINK_TTL_SECS, BrowserLink, callback_error, exchange_code};
 pub use dpop::{DpopKey, thumbprint_of, unix_now};
 pub use gateway::{Client, Closed, ConnectError, Gateway, GatewaySession, LocalDispatch, Outbound, RemoteCommand, State};
 pub use grant::{FileGrantStore, Grant, GrantStore};
@@ -105,7 +109,8 @@ pub fn forget(home: &portos_config::Home) -> Result<bool, RpcError> {
 }
 
 /// The pre-registered public client for the desktop app
-/// (`port1/systems/zero`). Device-code and refresh grants only, no secret.
+/// (`port1/systems/zero`). Device-code, authorization-code (PKCE, loopback
+/// redirect, DPoP-bound code) and refresh grants, no secret.
 pub const CLIENT_ID: &str = "port1/systems/zero/oauth-clients/desktop";
 
 /// The device's scopes: what a linked computer needs to publish its
@@ -159,6 +164,12 @@ impl Endpoints {
     #[must_use]
     pub fn revoke(&self) -> String {
         format!("{}/auth/revoke", self.auth_base.trim_end_matches('/'))
+    }
+
+    /// The browser sign-in page: `GET {auth}/oauth/authorize`.
+    #[must_use]
+    pub fn authorize(&self) -> String {
+        format!("{}/oauth/authorize", self.auth_base.trim_end_matches('/'))
     }
 
     #[must_use]
@@ -286,6 +297,10 @@ async fn token_request<H: Http>(http: &H, endpoints: &Endpoints, key: &DpopKey, 
     let url = endpoints.token();
     let proof = key.proof("POST", &url).map_err(RpcError::internal)?;
     let reply = http.post_form(&url, form, Some(&proof)).await.map_err(|e| unreachable_cloud(&e))?;
+    token_outcome(&reply)
+}
+
+fn token_outcome(reply: &HttpReply) -> Result<TokenOutcome, RpcError> {
     if reply.status == 200 {
         return serde_json::from_slice(&reply.body)
             .map(TokenOutcome::Issued)
@@ -390,6 +405,19 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
         show(&auth);
         let reply = poll(&self.http, &self.endpoints, &key, &auth).await?;
         let grant = Grant::new(&reply, &key, unix_now());
+        let mut slot = self.grant.lock().await;
+        self.store.save(&grant)?;
+        *slot = Some(grant);
+        tracing::info!("linked to Port OS Cloud");
+        Ok(())
+    }
+
+    /// Finishes a browser sign-in: redeems the callback's `code` with the
+    /// link's verifier and key ([`exchange_code`]), then stores the grant,
+    /// bound to that key, as [`link`](Self::link) does.
+    pub async fn link_with_code(&self, link: &BrowserLink, code: &str) -> Result<(), RpcError> {
+        let reply = exchange_code(&self.http, &self.endpoints, link, code).await?;
+        let grant = Grant::new(&reply, &link.key, unix_now());
         let mut slot = self.grant.lock().await;
         self.store.save(&grant)?;
         *slot = Some(grant);

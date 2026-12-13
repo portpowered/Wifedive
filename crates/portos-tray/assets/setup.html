@@ -115,6 +115,7 @@
   .cloud-waiting .note { overflow-wrap: anywhere; }
   .cloud-waiting .nowrap { white-space: nowrap; }
   button.copy { padding: 0 var(--space-2); font: var(--type-caption); margin-left: var(--space-1); }
+  button.text { padding: 0; border: 0; background: none; font: var(--type-caption); color: inherit; text-decoration: underline; cursor: pointer; }
   /* A failed start: the error card (error-card.css, errors.js). */
 
   /* ---- Agents: the carousel ------------------------------------------ */
@@ -270,16 +271,17 @@
   <div class="error-card" id="boot-error" role="alert" hidden>
     <div class="error-card-actions"><button class="primary" id="boot-retry">Try again</button></div>
   </div>
-  <!-- Sign in to Port OS (setup only, required): Sign in opens the sign-in
-       page with the code in it; the window goes on by itself once linked.
-       The code is there small, for signing in on another device. -->
+  <!-- Sign in to Port OS (setup only, required): Sign in opens the browser
+       sign-in, which comes back to Port OS by itself; the window goes on
+       once linked. Sign in on another device shows a code, small. -->
   <div class="cloud-step" id="cloud-step" hidden>
     <p id="cloud-text">Sign in with your Port OS account to finish setting up this computer.</p>
     <div class="row"><button class="primary" id="cloud-sign-in">Sign in</button></div>
     <div class="cloud-waiting" id="cloud-waiting" hidden>
-      <p class="note">Or on another device, go to <span id="cloud-page"></span> and enter
+      <p class="note">On your other device, go to <span id="cloud-page"></span> and enter
         <span class="nowrap"><code class="cloud-code" id="cloud-code"></code> <button class="copy" id="cloud-copy" aria-label="Copy the code">Copy</button></span></p>
     </div>
+    <p class="note"><button class="text" id="cloud-device">Sign in on another device</button></p>
   </div>
   <div class="error-card" id="cloud-error" role="alert" hidden>
     <div class="error-card-actions"><button class="primary" id="cloud-retry">Try again</button></div>

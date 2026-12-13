@@ -906,8 +906,9 @@ fn cloud_status_and_unlink_use_the_stored_link() {
     assert!(!grant.exists());
 }
 
-/// M13: `portos cloud link` runs the device-code flow in the terminal: the
-/// code on stderr, the link state on stdout, never a token on either.
+/// M13: `portos cloud link --device` runs the device-code flow in the
+/// terminal: the code on stderr, the link state on stdout, never a token on
+/// either.
 #[test]
 fn m13_cloud_link_runs_the_device_code_flow() {
     let th = TestHome::new();
@@ -915,7 +916,7 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     service.configure(&th);
     let h = th.home.root();
 
-    let o = run(h, &["--json", "cloud", "link"]);
+    let o = run(h, &["--json", "cloud", "link", "--device"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["linked"], true);
@@ -930,10 +931,130 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     assert!(th.home.private_dir().join("cloud").join("grant.json").exists());
     assert_eq!(serde_json::from_slice::<Value>(&run(h, &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
 
-    let o = run(h, &["cloud", "link", "--no-browser"]);
+    let o = run(h, &["cloud", "link", "--device", "--no-browser"]);
     assert_eq!(o.status.code(), Some(7), "already linked: {}", stderr(&o));
     assert!(stderr(&o).contains("cloud unlink"));
     assert_eq!(service.requests().len(), 2, "a second link makes no request");
+}
+
+/// `portos cloud link --browser` running, with its stderr read line by line.
+struct SignIn {
+    child: Guard,
+    stderr: mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl SignIn {
+    fn start(home: &Path, args: &[&str]) -> Self {
+        let mut child = portos(home)
+            .args(["--json", "cloud", "link", "--browser"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, stderr) = mpsc::channel();
+        let pipe = child.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        Self { child: Guard(child), stderr, seen: Vec::new() }
+    }
+
+    /// The authorize URL it prints.
+    fn authorize_url(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = self.stderr.recv_timeout(left).unwrap_or_else(|_| panic!("no sign-in address; stderr: {:?}", self.seen));
+            self.seen.push(line.clone());
+            if let Some(url) = line.strip_prefix("To sign in to Port OS, open ") {
+                return url.to_owned();
+            }
+        }
+    }
+
+    /// Its exit code, stdout and the rest of stderr.
+    fn finish(mut self) -> (Option<i32>, String, String) {
+        let code = wait_exit(&mut self.child.0, Duration::from_secs(30));
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut self.child.0.stdout.take().unwrap(), &mut out).unwrap();
+        self.seen.extend(self.stderr.try_iter());
+        (
+            code,
+            out,
+            self.seen.join(
+                "
+",
+            ),
+        )
+    }
+}
+
+/// `portos cloud link` signs in through the browser: it listens once on
+/// `127.0.0.1`, prints the authorize URL (and opens it, given an https://
+/// address and a desktop), and once the browser comes back with a code the
+/// runtime redeems it and the tab says so. Here a temporary runtime holds
+/// the key, as no daemon runs; the fake token service approves at once.
+#[test]
+fn cloud_link_browser_signs_in_against_the_fake() {
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    let h = th.home.root();
+
+    let mut sign_in = SignIn::start(h, &[]);
+    let url = sign_in.authorize_url();
+    assert!(url.starts_with(&format!("{}/oauth/authorize?", service.url())), "{url}");
+    assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{url}");
+    let (status, page) = portos_testkit::sign_in_with_browser(&url).unwrap_or_else(|e| panic!("the browser at {url}: {e}"));
+    assert_eq!(status, 200);
+    assert!(page.contains("You're signed in to Port OS"), "{page}");
+    let (code, out, err) = sign_in.finish();
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["linked"], true, "{out}");
+    assert!(!err.contains("Opened"), "no browser for a plain http:// address: {err}");
+    for text in [&out, &err] {
+        assert!(!text.contains("at-test") && !text.contains("rt-test") && !text.contains("code-test"), "{text}");
+    }
+    let redeem = service.requests().into_iter().find(|r| r.path == "/auth/token").unwrap();
+    assert_eq!(redeem.form.get("grant_type").map(String::as_str), Some("authorization_code"));
+    assert_eq!(serde_json::from_slice::<Value>(&run(h, &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
+}
+
+/// Review focus 4: Cancel on the consent page. The tab says the sign-in
+/// was cancelled and the command fails with `LINK_DENIED` (exit 8); a
+/// daemon holds the link here, as for the tray, and `cloud status` says
+/// why. A parent that closes stdin stops a waiting sign-in.
+#[test]
+fn cloud_link_browser_cancelled_in_the_browser() {
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    let h = th.home.root();
+    let _daemon = start_daemon(h);
+
+    service.set_authorize_error(Some("access_denied"));
+    let mut sign_in = SignIn::start(h, &["--no-ephemeral"]);
+    let url = sign_in.authorize_url();
+    let (_, page) = portos_testkit::sign_in_with_browser(&url).unwrap_or_else(|e| panic!("the browser at {url}: {e}"));
+    assert!(page.contains("Sign-in was cancelled"), "{page}");
+    let (code, _, err) = sign_in.finish();
+    assert_eq!(code, Some(8), "{err}");
+    assert!(err.contains("cancelled in the browser"), "{err}");
+    let status: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).unwrap();
+    assert_eq!(status["lastLinkError"]["data"]["reason"], "LINK_DENIED", "{status}");
+
+    let mut sign_in = SignIn::start(h, &["--no-ephemeral", "--exit-with-stdin"]);
+    sign_in.authorize_url();
+    drop(sign_in.child.0.stdin.take());
+    let (code, _, err) = sign_in.finish();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("the sign-in was stopped"), "{err}");
+    assert!(service.requests().iter().all(|r| r.path != "/auth/token"), "nothing was redeemed");
 }
 
 /// M13 for the setup window: `portos cloud link --no-wait` asks the daemon
@@ -1084,7 +1205,7 @@ fn i07_without_a_network_local_control_works_and_the_cloud_degrades() {
     };
     set_device_client(&th, true, Some(&closed));
 
-    let o = run(h, &["cloud", "link", "--no-browser"]);
+    let o = run(h, &["cloud", "link", "--device", "--no-browser"]);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(stderr(&o).contains("cannot reach Port OS Cloud"), "{}", stderr(&o));
     assert!(!th.home.private_dir().join("cloud").join("grant.json").exists());

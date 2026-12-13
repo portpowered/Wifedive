@@ -107,6 +107,14 @@ impl Cli {
     }
 }
 
+impl Cli {
+    /// Starts `portos` with `args` and every stdio piped, for a child the
+    /// tray watches as it runs ([`crate::cloud::SignIn`]).
+    pub fn spawn(&self, args: &[&str]) -> io::Result<std::process::Child> {
+        self.command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    }
+}
+
 impl Portos for Cli {
     fn run(&self, args: &[&str]) -> io::Result<Output> {
         let o = self.command().args(args).stdin(Stdio::null()).output()?;

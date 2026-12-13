@@ -22,4 +22,4 @@ pub use gateway::{FAKE_AUTH_LINK, FakeGateway, Upgrade as GatewayUpgrade, device
 pub use home::{TestHome, workspace_bin};
 pub use mock_light::MockLight;
 pub use spawner::InMemorySpawner;
-pub use token_service::{FakeTokenService, Request as TokenServiceRequest};
+pub use token_service::{FakeTokenService, Request as TokenServiceRequest, get as http_get, sign_in_with_browser};

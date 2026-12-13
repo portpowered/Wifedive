@@ -770,7 +770,7 @@ Usage: portos cloud [OPTIONS] <COMMAND>
 
 Commands:
   status     Show the Port OS Cloud link state
-  link       Link this installation to Port OS Cloud (device-code flow)
+  link       Link this installation to Port OS Cloud: sign in in the browser on a desktop, otherwise with a device code
   unlink     Unlink from Port OS Cloud
   publish    Share an instance's devices with Port OS Cloud (`[cloud] publish = true`)
   unpublish  Stop sharing an instance's devices with Port OS Cloud
@@ -800,16 +800,18 @@ Options:
 ## `portos cloud link`
 
 ```text
-Link this installation to Port OS Cloud (device-code flow)
+Link this installation to Port OS Cloud: sign in in the browser on a desktop, otherwise with a device code
 
 Usage: portos cloud link [OPTIONS]
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
-      --no-browser    Only print the link address; do not open it in a browser
+      --no-browser    Only print the sign-in address; do not open it in a browser
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
-      --no-wait       Ask the running daemon to start the link and print its code and address at once; the daemon waits for approval
+      --no-wait       Ask the running daemon to start a device-code link and print its code and address at once; the daemon waits for approval
+      --device        Sign in with a device code (for another device, SSH or no desktop) instead of the browser
       --json          Print machine-readable JSON
+      --browser       Sign in through the browser even without a desktop session detected
   -h, --help          Print help
 ```
 

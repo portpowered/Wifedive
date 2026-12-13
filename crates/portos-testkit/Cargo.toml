@@ -35,6 +35,8 @@ tempfile.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 base64.workspace = true
+# PKCE and DPoP thumbprints in the fake token service; already a workspace dependency.
+sha2.workspace = true
 # The fake realtime peer (`realtime`): the RTC receiver's WebRTC stack, so
 # not a new dependency.
 str0m.workspace = true

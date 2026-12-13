@@ -100,11 +100,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Logs { count } => crate::events::logs(&home, count, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
-        // The daemon runs the link and waits for approval (the setup window).
-        Command::Cloud(CloudCmd::Link { no_wait: true, .. }) => {
-            one_shot(&home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await
-        }
-        Command::Cloud(CloudCmd::Link { no_browser, .. }) => link(&home, out, no_browser).await,
+        Command::Cloud(link @ CloudCmd::Link { .. }) => cloud_link(&home, ne, out, link).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
         Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,
@@ -524,6 +520,99 @@ async fn link(home: &Home, out: Out, no_browser: bool) -> Result<(), Failure> {
     }
     out.value(&tokens.status().await);
     Ok(())
+}
+
+/// `portos cloud link`: the browser sign-in on a desktop (or with
+/// `--browser`), else the device code; `--no-wait` hands a device-code
+/// link to the daemon, which waits for approval.
+async fn cloud_link(home: &Home, ne: bool, out: Out, cmd: CloudCmd) -> Result<(), Failure> {
+    let CloudCmd::Link { no_browser, no_wait, device, browser, exit_with_stdin } = cmd else { return Ok(()) };
+    if no_wait {
+        one_shot(home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await
+    } else if device || !(browser || crate::browser::desktop_session()) {
+        link(home, out, no_browser).await
+    } else {
+        browser_link(home, ne, out, no_browser, exit_with_stdin).await
+    }
+}
+
+/// How long the browser sign-in waits for its callback.
+const BROWSER_SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The browser sign-in: this process runs the one-shot loopback listener
+/// and opens the browser; the runtime (the daemon, or a temporary one
+/// without a daemon) keeps the key, the PKCE verifier and `state`, checks
+/// the callback and redeems the code. The browser tab says how it ended.
+async fn browser_link(home: &Home, ne: bool, out: Out, no_browser: bool, exit_with_stdin: bool) -> Result<(), Failure> {
+    let listener = crate::loopback::Listener::bind().await?;
+    let client = Client::connect(home, ne, Need::Nothing).await?;
+    let result = browser_link_with(&client, listener, no_browser, exit_with_stdin).await;
+    client.close().await;
+    let status = result?;
+    let enabled = portos_config::load_config(home).map_or(true, |c| c.device_client.enabled);
+    if !enabled {
+        eprintln!("Linked. Port OS Cloud cannot reach your devices until you set [device_client] enabled = true in portos.toml.");
+    }
+    out.value(&status);
+    Ok(())
+}
+
+async fn browser_link_with(
+    client: &Client,
+    listener: crate::loopback::Listener,
+    no_browser: bool,
+    exit_with_stdin: bool,
+) -> Result<Value, Failure> {
+    use crate::loopback::{Callback, CallbackError, Page};
+    let link = client.call("cloud/link", json!({"mode": "browser", "redirectPort": listener.port})).await?;
+    let url = link["authorizeUrl"].as_str().unwrap_or_default().to_owned();
+    eprintln!("To sign in to Port OS, open {url}");
+    if crate::browser::open_sign_in(&url, no_browser) {
+        eprintln!("Opened the sign-in page in your browser.");
+    }
+    eprintln!("Waiting for you to finish signing in in the browser...");
+    let arrived = tokio::select! {
+        r = listener.wait(BROWSER_SIGN_IN_TIMEOUT) => r,
+        () = stdin_closed(), if exit_with_stdin => return Err(Failure::new(exit::FAILURE, "the sign-in was stopped")),
+    };
+    let arrived = match arrived {
+        Ok(arrived) => arrived,
+        Err(CallbackError::Timeout) => {
+            return Err(portos_jsonrpc::RpcError::new(
+                portos_jsonrpc::error_codes::TIMEOUT,
+                "the browser sign-in was not finished within 10 minutes; run `portos cloud link` again",
+            )
+            .with_data("reason", json!("LINK_EXPIRED"))
+            .into());
+        }
+        Err(CallbackError::Io(e)) => return Err(Failure::new(exit::FAILURE, format!("the sign-in listener failed: {e}"))),
+    };
+    let params = match &arrived.callback {
+        Callback::Code { code, state } => json!({"code": code, "state": state}),
+        Callback::Denied { error, description, state } => {
+            strip_nulls(json!({"error": error, "errorDescription": description, "state": state}))
+        }
+    };
+    let completed = client.call("cloud/link/complete", params).await;
+    let page = match &completed {
+        Ok(_) => Page::SignedIn,
+        Err(e) if e.data.as_ref().is_some_and(|d| d["reason"] == "LINK_DENIED") => Page::Cancelled,
+        Err(_) => Page::Failed,
+    };
+    arrived.answer(page).await;
+    Ok(completed?)
+}
+
+/// Resolves when stdin closes, which happens however a parent that holds
+/// it ends.
+async fn stdin_closed() {
+    let _ = tokio::task::spawn_blocking(|| {
+        use std::io::Read as _;
+        let mut buf = [0u8; 256];
+        let mut stdin = std::io::stdin();
+        while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+    })
+    .await;
 }
 
 /// A temporary runtime starts only the instance a target names, when it

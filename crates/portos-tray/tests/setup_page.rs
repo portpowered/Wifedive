@@ -98,9 +98,12 @@ struct Tray {
     files: Vec<(&'static str, &'static str, &'static str)>,
     /// The page state, when the test sets it rather than asking Port OS.
     state: Option<Value>,
-    /// The sign-in pages the tray would have opened in the browser
-    /// (`cloud::link`'s, from the daemon): recorded, not opened.
+    /// The sign-in pages the tray would have opened again in the browser
+    /// (Open the page again: the address the sign-in's child printed, the
+    /// daemon's): recorded, not opened.
     opened: Mutex<Vec<String>>,
+    /// The browser sign-in running, as the tray holds it.
+    sign_in: Mutex<Option<cloud::SignIn>>,
 }
 
 impl Tray {
@@ -115,11 +118,30 @@ impl Tray {
                 state
             }
             PageCommand::Choose(id) => page::choose(&self.cli, &self.home, &self.agents, &id, POLL),
-            PageCommand::Cloud => cloud::status(&self.cli).state,
+            PageCommand::Cloud => {
+                let running = self.sign_in.lock().unwrap().as_ref().is_some_and(cloud::SignIn::running);
+                cloud::status(&self.cli, running)
+            }
+            // As the tray does, except that the answer waits for the first
+            // report (the tray pushes it when it comes).
             PageCommand::CloudLink => {
-                let step = cloud::link(&self.cli);
-                self.opened.lock().unwrap().extend(step.sign_in_page);
-                step.state
+                let (tx, rx) = std::sync::mpsc::channel();
+                let cli = self.cli.clone();
+                cloud::SignIn::restart(&mut self.sign_in.lock().unwrap(), || {
+                    let child = self.cli.spawn(cloud::SIGN_IN)?;
+                    Ok(cloud::SignIn::watch(child, move || cloud::status(&cli, true), move |state| drop(tx.send(state))))
+                })
+                .unwrap();
+                rx.recv_timeout(Duration::from_secs(30)).unwrap()
+            }
+            PageCommand::CloudReopen => {
+                let url = self.sign_in.lock().unwrap().as_ref().and_then(cloud::SignIn::url);
+                self.opened.lock().unwrap().extend(url);
+                json!({})
+            }
+            PageCommand::CloudDevice => {
+                *self.sign_in.lock().unwrap() = None;
+                cloud::device_link(&self.cli)
             }
             _ => json!({}),
         }
@@ -340,6 +362,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
         files: vec![],
         state: None,
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray.clone());
 
@@ -457,6 +480,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
         files: vec![],
         state: None,
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
@@ -607,6 +631,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
         files: vec![],
         state: Some(state.clone()),
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
@@ -785,13 +810,29 @@ fn stepper(page: &mut Cdp) -> Value {
     )
 }
 
+/// The address the running sign-in's child printed (the daemon's), once
+/// it has (an ended one's does not count).
+fn sign_in_url(tray: &Tray) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(url) = tray.sign_in.lock().unwrap().as_ref().filter(|s| s.running()).and_then(cloud::SignIn::url) {
+            return url;
+        }
+        assert!(Instant::now() < deadline, "the sign-in printed no address");
+        std::thread::sleep(POLL);
+    }
+}
+
 /// Sign in to Port OS, against a real daemon and a loopback token service
 /// (never Port OS Cloud): the step comes after Port OS has started and is
-/// required; Sign in opens the daemon's sign-in page (the page names no
-/// address) and shows the code small; the window goes on by itself once
-/// the daemon has the link; already linked is done; a declined, expired or
-/// unreachable sign-in is the error card with Try again, and no way around.
+/// required; Sign in runs the browser sign-in (the page names no address)
+/// and says to finish in the browser, with Open the page again; the window
+/// goes on by itself once the daemon has the link; already linked is done;
+/// Cancel in the browser, an expired device code and an unreachable Port OS
+/// are the error card with Try again; Sign in on another device shows the
+/// code small.
 #[test]
+#[allow(clippy::too_many_lines)] // one story, read top to bottom
 fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
     let Some(exe) = browser::find_or_skip("sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked") else { return };
     let th = TestHome::new();
@@ -812,6 +853,7 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
         files: vec![],
         state: Some(json!({"boot": {"stage": "droid"}})),
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
@@ -820,32 +862,35 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
     let url = format!("http://127.0.0.1:{}/setup.html?view=setup", server.port);
     page.open_with(IPC, &url).unwrap();
 
-    // The step, after Starting Port OS: one line and Sign in. No skip.
+    // The step, after Starting Port OS: one line, Sign in, and the small
+    // other-device link. No skip.
     until(&mut page, "!document.getElementById('cloud-step').hidden", Duration::from_secs(30));
-    assert!(tray.commands.lock().unwrap().contains(&PageCommand::Cloud), "the page asks for the sign-in's state");
+    // The step shows as the page asks, so the question may still be on its way.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Cloud) {
+        assert!(Instant::now() < deadline, "the page asks for the sign-in's state");
+        std::thread::sleep(POLL);
+    }
     has_one_header(&mut page, "Port OS", "the sign-in step");
     assert_eq!(
         stepper(&mut page),
         json!([["Starting Port OS", "done"], ["Sign in to Port OS", "active"], ["Setting up your agent", ""], ["Ready", ""]])
     );
-    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Sign in"]));
+    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Sign in", "Sign in on another device"]));
     assert_eq!(text(&mut page, "document.getElementById('boot-live').textContent"), "Sign in to Port OS...");
     keeps_to_the_type_scale(&mut page, "the sign-in step");
     browser::screenshot(&mut page, "setup-signin", Some((520, 720)));
 
-    // Sign in: the tray opens the daemon's sign-in page (in the real tray
-    // only if it is https://; the loopback token service's is http), and
-    // the window says to finish in the browser, with the code small.
+    // Sign in: the browser sign-in starts (its child opens the daemon's
+    // page only if it is https://; the loopback token service's is http),
+    // and the window says to finish in the browser.
     click(&mut page, "cloud-sign-in");
-    until(&mut page, "document.getElementById('cloud-code').textContent === 'TEST-CODE'", Duration::from_secs(30));
-    assert_eq!(tray.opened.lock().unwrap().as_slice(), [format!("{}/device", service.url())]);
+    until(&mut page, "document.getElementById('cloud-sign-in').textContent === 'Open the page again'", Duration::from_secs(30));
     assert_eq!(
         text(&mut page, "document.getElementById('cloud-text').textContent"),
         "Finish signing in in your browser. This window goes on by itself."
     );
-    let page_text = service.url().trim_start_matches("http://").to_owned() + "/device";
-    assert_eq!(text(&mut page, "document.getElementById('cloud-page').textContent"), page_text.as_str());
-    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Open the sign-in page again", "Copy"]));
+    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Open the page again", "Sign in on another device"]));
     assert_eq!(
         text(&mut page, "document.getElementById('boot-live').textContent"),
         "Sign in to Port OS: finish signing in in your browser."
@@ -853,54 +898,95 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
     keeps_to_the_type_scale(&mut page, "the sign-in step, waiting");
     browser::screenshot(&mut page, "setup-signin-waiting", Some((520, 720)));
 
+    // Open the page again: the daemon's address, never one from the page;
+    // pressing it starts no second sign-in.
+    click(&mut page, "cloud-sign-in");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while tray.opened.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "Open the page again opened nothing");
+        std::thread::sleep(POLL);
+    }
+    let authorize = tray.opened.lock().unwrap()[0].clone();
+    assert!(authorize.starts_with(&format!("{}/oauth/authorize?", service.url())), "{authorize}");
+    let commands = tray.commands.lock().unwrap().clone();
+    assert_eq!(commands.iter().filter(|c| **c == PageCommand::CloudLink).count(), 1, "{commands:?}");
+    assert!(commands.contains(&PageCommand::CloudReopen));
+
     // Required: the droid is ready, but the setup waits for the sign-in.
     text(&mut page, "window.portosSetup({boot: {stage: 'ready'}})");
     assert_eq!(text(&mut page, "document.getElementById('view-boot').classList.contains('on')"), true);
     assert_eq!(stepper(&mut page)[1], json!(["Sign in to Port OS", "active"]));
 
-    // Approved on the website: the daemon stores the link and the window
-    // goes on to the agent by itself.
-    service.set_device_code_error(None);
+    // Signed in in the browser: it comes back to Port OS, the daemon stores
+    // the link and the window goes on to the agent by itself.
+    let (status, tab) = portos_testkit::sign_in_with_browser(&authorize).unwrap_or_else(|e| panic!("the browser at {authorize}: {e}"));
+    assert_eq!(status, 200);
+    assert!(tab.contains("You're signed in to Port OS"), "{tab}");
     until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
     assert_eq!(text(&mut page, "document.getElementById('title').textContent"), "Set up Port OS");
     assert_eq!(serde_json::from_slice::<Value>(&run(th.path(), &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
 
     // Already linked: the step is done (the droid is being set up again
-    // here), and Sign in is signed in too.
+    // here), and signing in on another device is signed in too.
     page.open_with(IPC, &url).unwrap();
     until(&mut page, "document.querySelector('#boot-steps li[data-stage=\"cloud\"]').className === 'done'", Duration::from_secs(30));
     assert_eq!(stepper(&mut page)[2], json!(["Setting up your agent", "active"]));
     assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
-    assert_eq!(cloud::link(&cli).state, json!({"cloud": {"state": "linked", "connection": "disabled"}}), "ALREADY_LINKED");
-    assert_eq!(tray.opened.lock().unwrap().len(), 1, "nothing more was opened");
+    assert_eq!(cloud::device_link(&cli), json!({"cloud": {"state": "linked", "connection": "disabled"}}), "ALREADY_LINKED");
 
-    // A sign-in that took too long, then one declined: the error card, with
-    // Try again alone.
+    // Cancel on the sign-in page: the tab says so, and the window shows
+    // the error card with Try again alone.
     assert!(run(th.path(), &["cloud", "unlink"]).status.success());
-    service.set_device_code_error(Some("expired_token"));
+    service.set_authorize_error(Some("access_denied"));
     page.open_with(IPC, &url).unwrap();
     until(&mut page, "!document.getElementById('cloud-step').hidden", Duration::from_secs(30));
     click(&mut page, "cloud-sign-in");
+    let (_, tab) = portos_testkit::sign_in_with_browser(&sign_in_url(&tray)).unwrap();
+    assert!(tab.contains("Sign-in was cancelled"), "{tab}");
     until(&mut page, "!document.getElementById('cloud-error').hidden", Duration::from_secs(30));
     let card = browser::error_card(&mut page, "#cloud-error");
-    assert_eq!((card["title"].clone(), card["code"].clone()), (json!("The sign-in took too long"), json!("LINK_EXPIRED")), "{card}");
+    assert_eq!((card["title"].clone(), card["code"].clone()), (json!("Sign-in was cancelled"), json!("LINK_DENIED")), "{card}");
     assert_eq!(buttons(&mut page, "cloud-error"), json!(["Details", "Try again"]), "no skip");
     assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
     assert_eq!(stepper(&mut page)[1], json!(["Sign in to Port OS", "failed"]));
-    assert_eq!(text(&mut page, "document.getElementById('boot-live').textContent"), "Sign in to Port OS: The sign-in took too long");
-    service.set_device_code_error(Some("access_denied"));
+    assert_eq!(text(&mut page, "document.getElementById('boot-live').textContent"), "Sign in to Port OS: Sign-in was cancelled");
+    keeps_to_the_type_scale(&mut page, "the sign-in step, cancelled");
+    browser::screenshot(&mut page, "setup-signin-cancelled", Some((520, 720)));
+
+    // Try again, then Sign in on another device: the browser sign-in
+    // stops, and the daemon's code is there small, with Copy.
+    service.set_authorize_error(None);
     click(&mut page, "cloud-retry");
+    until(&mut page, "document.getElementById('cloud-sign-in').textContent === 'Open the page again'", Duration::from_secs(30));
+    click(&mut page, "cloud-device");
+    until(&mut page, "document.getElementById('cloud-code').textContent === 'TEST-CODE'", Duration::from_secs(30));
+    assert_eq!(
+        text(&mut page, "document.getElementById('cloud-text').textContent"),
+        "Sign in on your phone or another computer. This window goes on by itself."
+    );
+    let page_text = service.url().trim_start_matches("http://").to_owned() + "/device";
+    assert_eq!(text(&mut page, "document.getElementById('cloud-page').textContent"), page_text.as_str());
+    assert_eq!(buttons(&mut page, "cloud-step"), json!(["Sign in on this computer", "Copy"]));
+    assert!(!tray.sign_in.lock().unwrap().as_ref().is_some_and(cloud::SignIn::running), "the browser sign-in stopped");
+    browser::screenshot(&mut page, "setup-signin-device", Some((520, 720)));
+
+    // The code expires before it is approved: the error card.
+    service.set_device_code_error(Some("expired_token"));
     until(
         &mut page,
-        "document.querySelector('#cloud-error .error-card-code code')?.textContent === 'LINK_DENIED'",
+        "document.querySelector('#cloud-error .error-card-code code')?.textContent === 'LINK_EXPIRED'",
         Duration::from_secs(30),
     );
-    assert_eq!(browser::error_card(&mut page, "#cloud-error")["title"], "Sign-in was declined");
+    assert_eq!(browser::error_card(&mut page, "#cloud-error")["title"], "The sign-in took too long");
 
-    // Port OS Cloud does not answer: the error card says to check the
-    // network, with Try again.
-    drop(service);
+    // Port OS Cloud stops answering after the browser came back: the code
+    // could not be redeemed, and the error card says to check the network.
     click(&mut page, "cloud-retry");
+    until(&mut page, "document.getElementById('cloud-sign-in').textContent === 'Open the page again'", Duration::from_secs(30));
+    let (_, location, _) = portos_testkit::http_get(&sign_in_url(&tray)).unwrap();
+    drop(service);
+    let (status, _, _) = portos_testkit::http_get(&location.unwrap()).unwrap();
+    assert_eq!(status, 200);
     until(
         &mut page,
         "document.querySelector('#cloud-error .error-card-code code')?.textContent === 'CLOUD_UNREACHABLE'",
@@ -909,7 +995,7 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
     assert_eq!(browser::error_card(&mut page, "#cloud-error")["title"], "Couldn't reach Port OS");
     keeps_to_the_type_scale(&mut page, "the sign-in step, failed");
     browser::screenshot(&mut page, "setup-signin-error", Some((520, 720)));
-    assert_eq!(tray.opened.lock().unwrap().len(), 3, "each started sign-in opened its page once");
+    *tray.sign_in.lock().unwrap() = None;
 }
 
 /// A VRM with a rim matcap, as the agents' models have: a VRM 0.x material
@@ -985,6 +1071,7 @@ fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
         files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
         state: Some(state),
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray);
     let dir = th.path().join("browser");
@@ -1092,6 +1179,7 @@ fn each_vrm_agent_rests_in_its_own_pose() {
         files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
         state: Some(state),
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray);
     let dir = th.path().join("browser");
@@ -1298,6 +1386,7 @@ fn claudia_s_poster_is_her_first_frame() {
         files: vec![],
         state: Some(state),
         opened: Mutex::new(vec![]),
+        sign_in: Mutex::new(None),
     });
     let server = Server::start(tray);
 

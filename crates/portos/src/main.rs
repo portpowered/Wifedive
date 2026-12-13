@@ -11,6 +11,7 @@ mod client;
 mod commands;
 mod events;
 mod exit;
+mod loopback;
 mod output;
 mod serve;
 mod service;
@@ -339,14 +340,23 @@ pub enum SecretsCmd {
 pub enum CloudCmd {
     /// Show the Port OS Cloud link state.
     Status,
-    /// Link this installation to Port OS Cloud (device-code flow).
+    /// Link this installation to Port OS Cloud: sign in in the browser on a desktop, otherwise with a device code.
     Link {
-        /// Only print the link address; do not open it in a browser.
+        /// Only print the sign-in address; do not open it in a browser.
         #[arg(long)]
         no_browser: bool,
-        /// Ask the running daemon to start the link and print its code and address at once; the daemon waits for approval.
-        #[arg(long)]
+        /// Ask the running daemon to start a device-code link and print its code and address at once; the daemon waits for approval.
+        #[arg(long, conflicts_with = "browser")]
         no_wait: bool,
+        /// Sign in with a device code (for another device, SSH or no desktop) instead of the browser.
+        #[arg(long, conflicts_with = "browser")]
+        device: bool,
+        /// Sign in through the browser even without a desktop session detected.
+        #[arg(long)]
+        browser: bool,
+        /// Stop the sign-in when stdin closes (for a parent such as the tray).
+        #[arg(long, hide = true)]
+        exit_with_stdin: bool,
     },
     /// Unlink from Port OS Cloud.
     Unlink,
