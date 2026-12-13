@@ -20,6 +20,10 @@
 // and the worker ends the session, also while the call still connects).
 // Short, quiet sounds, made here with Web Audio, say when a click wakes
 // the droid, when the call connects and when it ends or fails.
+// Another agent's session (`start-session`) is the one Talk opens: the
+// page plays Talk's sound and makes the call, and the voice answers the
+// agent's text in it (on the Realtime API, the page sends that text into
+// the call; on GPT-Live, the worker does).
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -738,6 +742,7 @@
           c.up = true;
           earcon("connect");
           renderStatus();
+          sendCallText();
         }
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
           if (!c.closed && !c.up) fail("the call's connection failed", c.session, "CALL_FAILED");
@@ -748,6 +753,7 @@
       for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
       c.channel = pc.createDataChannel("oai-events");
       c.channel.onmessage = (e) => realtimeEvent(c, e.data);
+      c.channel.onopen = () => sendCallText();
       // GPT-Live's rules, for the gestures and the camera, come with the
       // call's start (the worker's `thread/realtime/start`), not from here.
       await pc.setLocalDescription(await pc.createOffer());
@@ -839,6 +845,8 @@
     if (on) duckChime();
     if (on) c.again = setInterval(() => postSpeaking(true), SPEAKING_AGAIN_MS);
     postSpeaking(on);
+    // A text waiting for the droid to finish its reply goes now.
+    if (!on) sendCallText();
   }
 
   // The speaking flag goes to the worker one post at a time, in order. Each
@@ -1157,13 +1165,13 @@
     setSpeaking(c, loud);
   }
 
-  // ---- Replies to other agents ----------------------------------------------
+  // ---- Other agents' sessions ------------------------------------------------
 
-  // The reply to a session another agent started ("your code just
-  // finished"): bring the window forward (the native window listens for
-  // "show"; a browser tab has no window.ipc) and, when aloud, say it with the
-  // system's own voice, no network.
-  let said = 0; // the last reply said, by id
+  // The reply to a session another agent started with no voice (`voice =
+  // "off"; "your code just finished"): bring the window forward (the native
+  // window listens for "show"; a browser tab has no window.ipc) to show it.
+  // With a voice, the call says the reply.
+  let said = 0; // the last reply shown, by id
   function say(s) {
     if (!s || typeof s.id !== "number" || s.id <= said) return;
     said = s.id;
@@ -1172,20 +1180,49 @@
     } catch {
       /* no native window */
     }
-    if (!s.aloud || !("speechSynthesis" in window) || call) return;
-    const u = new SpeechSynthesisUtterance(String(s.text || ""));
-    let open = false;
-    u.onstart = () => postSpeaking(true);
-    u.onboundary = () => {
-      open = !open;
-      setMouth(open ? "open" : "half", open ? 0.5 : 0.2);
-    };
-    u.onend = u.onerror = () => {
-      setMouth("closed", 0);
-      postSpeaking(false);
-    };
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
+  }
+
+  // Another agent started a session: the sound a click on Talk makes.
+  let woken = 0;
+  function woke(n) {
+    if (typeof n !== "number" || n <= woken) return;
+    woken = n;
+    earcon("wake");
+  }
+
+  // Another agent's text for a Realtime API call (`voice = "realtime"`): once
+  // the session's call is up and the droid is not speaking, it goes on the
+  // call's `oai-events` channel as the user's item, then `response.create`
+  // (Codex's appendText asks for no reply), and the voice answers it. The
+  // worker hears it was sent (`/v1/call-text`) and stops sending it.
+  let callTextSent = 0; // the last text sent, by id
+  let callText = null; // {id, text, session}: waiting for the call
+  function setCallText(t, session) {
+    callText =
+      t && typeof t.id === "number" && t.id > callTextSent && session ? { id: t.id, text: String(t.text || ""), session } : null;
+    sendCallText();
+  }
+
+  function sendCallText() {
+    const c = call;
+    const t = callText;
+    if (!t || !c || c.closed || !c.up || c.speaking || c.session !== t.session) return;
+    if (!c.channel || c.channel.readyState !== "open") return;
+    callText = null;
+    callTextSent = t.id;
+    try {
+      c.channel.send(
+        JSON.stringify({
+          type: "conversation.item.create",
+          item: { type: "message", role: "user", content: [{ type: "input_text", text: t.text }] },
+        }),
+      );
+      c.channel.send(JSON.stringify({ type: "response.create" }));
+    } catch (err) {
+      console.warn("droid: the text did not go into the call:", err);
+      return;
+    }
+    post("/v1/call-text", String(t.id), "text/plain");
   }
 
   // ---- Coming forward ---------------------------------------------------------
@@ -1322,6 +1359,7 @@
   function apply(frame) {
     show(frame.show);
     say(frame.say);
+    woke(frame.wake);
     camera = frame.camera === true;
     cameraStills = camera && frame.camera_stills === true;
     setState(frame.state);
@@ -1357,6 +1395,7 @@
     starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();
+    setCallText(frame.call_text, session);
     renderProblem();
     renderStatus();
   }

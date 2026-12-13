@@ -22,8 +22,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
-use crate::codex::{BrainEvent, CodexBrain, Deadlines, Login, TURN_CANCELLED, home, may_start_later};
+use crate::avatar::{AvatarRequest, AvatarServer, CallText, Frame, Say};
+use crate::codex::{BrainEvent, CodexBrain, Deadlines, Login, Opening, TURN_CANCELLED, home, may_start_later};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::said::{Role, Said};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
@@ -251,6 +251,12 @@ impl Droid {
             next_say: None,
             shown: 0,
             next_show: None,
+            answer_in_call: None,
+            opening: None,
+            call_text: None,
+            call_texts: 0,
+            woken: 0,
+            next_wake: None,
             problems,
             status: status_tx,
             paused: paused_tx,
@@ -391,6 +397,19 @@ struct Actor {
     /// `show-avatar` messages so far: the next frame's [`Frame::show`].
     shown: u64,
     next_show: Option<u64>,
+    /// Another agent's text whose turn is running (`voice = "live"`): its
+    /// session and the text. The answer goes to the voice call.
+    answer_in_call: Option<(String, String)>,
+    /// What the session's next call opens with (`voice = "live"`): the
+    /// text and the answer, kept until the page makes its call.
+    opening: Option<(String, Opening)>,
+    /// Another agent's text for the page to send into the call (`voice =
+    /// "realtime"`, [`Frame::call_text`]), with its session.
+    call_text: Option<(String, CallText)>,
+    call_texts: u64,
+    /// Sessions other agents started: the next frame's [`Frame::wake`].
+    woken: u64,
+    next_wake: Option<u64>,
     problems: Vec<String>,
     status: watch::Sender<Status>,
     paused: watch::Sender<bool>,
@@ -525,9 +544,7 @@ impl Actor {
                     let _ = reply.send(Err(MachineError::NotReady));
                     return;
                 }
-                let r = self
-                    .try_handle(Event::StartSession { text, origin }, done)
-                    .map(|()| (self.machine.session().unwrap_or_default().to_owned(), self.machine.state().as_str().to_owned()));
+                let r = self.start(text, origin, done);
                 let _ = reply.send(r);
             }
             Cmd::End { id, reply } => {
@@ -551,6 +568,61 @@ impl Actor {
                 }
             },
         }
+    }
+
+    /// `start-session`. Another agent's session is the one a click on Talk
+    /// opens for the voice: with a voice, the page makes its call, and the
+    /// text goes into that call. On GPT-Live the brain answers the text
+    /// first (a turn), and the voice says the answer: as the call opens, or
+    /// into the call that is up. On the Realtime API the page sends the
+    /// text into the call, and the voice answers it. With `voice = "off"`
+    /// the text is a turn whose reply is shown.
+    fn start(&mut self, text: Option<String>, origin: Origin, done: &mpsc::Sender<Done>) -> Result<(String, String), MachineError> {
+        let voice = self.settings.voice;
+        let remote = origin == Origin::PortOs && voice != Voice::Off;
+        let asleep = self.machine.session().is_none();
+        // The last text is still waiting for its call.
+        if remote && text.is_some() && self.waiting_for_call() {
+            return Err(MachineError::Busy);
+        }
+        match (voice, text) {
+            (Voice::Realtime, Some(text)) if remote => {
+                self.try_handle(Event::Join(origin), done)?;
+                self.call_texts += 1;
+                let session = self.machine.session().unwrap_or_default().to_owned();
+                self.call_text = Some((session, CallText { id: self.call_texts, text }));
+                eprintln!("agent: another agent's text waits for the voice call");
+            }
+            (Voice::Live, Some(text)) if remote => {
+                self.try_handle(Event::StartSession { text: Some(text.clone()), origin }, done)?;
+                let session = self.machine.session().unwrap_or_default().to_owned();
+                self.answer_in_call = Some((session, text));
+            }
+            (_, text) => self.try_handle(Event::StartSession { text, origin }, done)?,
+        }
+        // The sound a click on Talk makes, for a session that opens.
+        if remote && asleep {
+            self.woken += 1;
+            self.next_wake = Some(self.woken);
+        }
+        self.apply(Vec::new(), None);
+        Ok((self.machine.session().unwrap_or_default().to_owned(), self.machine.state().as_str().to_owned()))
+    }
+
+    /// `/v1/call-text`: the page sent [`Actor::call_text`] into the call.
+    fn call_text_sent(&mut self, id: u64) {
+        if self.call_text.as_ref().is_some_and(|(_, t)| t.id == id) {
+            eprintln!("agent: the page sent another agent's text into the voice call");
+            self.call_text = None;
+        }
+        self.handle(Event::Activity);
+    }
+
+    /// Another agent's text is waiting for this session's call.
+    fn waiting_for_call(&self) -> bool {
+        let session = self.machine.session();
+        let this = |s: &String| Some(s.as_str()) == session;
+        self.opening.as_ref().is_some_and(|(s, _)| this(s)) || self.call_text.as_ref().is_some_and(|(s, _)| this(s))
     }
 
     fn request(&mut self, req: AvatarRequest, done: &mpsc::Sender<Done>) {
@@ -587,6 +659,7 @@ impl Actor {
                 });
             }
             AvatarRequest::Speaking(on) => self.handle(Event::Speaking(on)),
+            AvatarRequest::CallTextSent(id) => self.call_text_sent(id),
             AvatarRequest::Ended => {
                 // The peer going away does not end Codex's side of the call.
                 self.end_call();
@@ -621,6 +694,11 @@ impl Actor {
                 };
                 self.call_up = true;
                 self.words = Said::default();
+                let session = self.machine.session().map(str::to_owned);
+                let opening = self.opening.take().filter(|(s, _)| Some(s) == session.as_ref()).map(|(_, o)| o);
+                if opening.is_some() {
+                    eprintln!("agent: the call opens with the answer to another agent's text");
+                }
                 // Setting the call up is not the user being quiet: the
                 // session does not idle out while Codex answers, and its
                 // idle time counts from when they can talk. A slow window
@@ -632,7 +710,7 @@ impl Actor {
                 let done = done.clone();
                 let evidence = self.realtime_evidence.clone().filter(|_| voice == Voice::Realtime);
                 tokio::spawn(async move {
-                    let answer = brain.call(&sdp, voice, speaker.as_deref()).await;
+                    let answer = brain.call_opening(&sdp, voice, speaker.as_deref(), opening).await;
                     // The stock Codex refusing the Realtime API: the droid's
                     // status says so until the setting or Codex changes.
                     let mut problem = None;
@@ -793,14 +871,32 @@ impl Actor {
                 if self.machine.session() != Some(session.as_str()) {
                     return;
                 }
+                let in_call = self.answer_in_call.take().filter(|(s, _)| *s == session).map(|(_, text)| text);
                 match result {
+                    // Another agent's text on GPT-Live: the voice says the
+                    // answer, in the call that is up or as the call opens.
+                    Ok(reply) if let Some(text) = in_call => {
+                        let answer = if reply.trim().is_empty() { "Done.".to_owned() } else { reply };
+                        let opening = Opening { text, answer };
+                        match self.brain.clone().filter(|_| self.call_up) {
+                            Some(brain) => {
+                                eprintln!("agent: the answer to another agent's text goes into the voice call");
+                                tokio::spawn(async move {
+                                    if let Err(e) = brain.answer_in_call(opening).await {
+                                        eprintln!("agent: the answer did not reach the voice call: {}", e.message);
+                                    }
+                                });
+                            }
+                            None => self.opening = Some((session, opening)),
+                        }
+                        self.handle(Event::TurnHandedOff);
+                    }
                     Ok(reply) => {
                         // Another agent started this session: the user is
-                        // not looking, so come forward and say the reply.
+                        // not looking, so come forward and show the reply.
                         if self.machine.origin() == Some(Origin::PortOs) && !reply.trim().is_empty() {
                             self.said += 1;
-                            let aloud = self.settings.voice != Voice::Off;
-                            self.next_say = Some(Say { id: self.said, text: reply.clone(), aloud });
+                            self.next_say = Some(Say { id: self.said, text: reply.clone() });
                         }
                         self.handle(Event::TurnFinished(reply));
                     }
@@ -912,6 +1008,7 @@ impl Actor {
         // connects later does not say it again.
         self.frame.say = self.next_say.take();
         self.frame.show = self.next_show.take();
+        self.frame.wake = self.next_wake.take();
         for effect in effects {
             match effect {
                 Effect::Show(state) => {
@@ -951,6 +1048,19 @@ impl Actor {
     }
 
     fn publish(&mut self) {
+        // What waited for a session's call goes with the session.
+        let session = self.machine.session().map(str::to_owned);
+        let this = |s: &String| Some(s) == session.as_ref();
+        if !self.answer_in_call.as_ref().is_some_and(|(s, _)| this(s)) {
+            self.answer_in_call = None;
+        }
+        if !self.opening.as_ref().is_some_and(|(s, _)| this(s)) {
+            self.opening = None;
+        }
+        if !self.call_text.as_ref().is_some_and(|(s, _)| this(s)) {
+            self.call_text = None;
+        }
+        self.frame.call_text = self.call_text.as_ref().map(|(_, t)| t.clone());
         let state = self.machine.state();
         self.frame.state = state.as_str().to_owned();
         self.frame.session = self.machine.session().map(str::to_owned);
@@ -1174,6 +1284,11 @@ impl Plugin for AgentPlugin {
             "start-session" => {
                 let text = body.get("initialText").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
                 let (session, state) = droid.start_session(text, Origin::PortOs).await?;
+                // The droid's window opens, if it was closed, and comes
+                // forward, as `show-avatar` does: its page makes the call.
+                if let Err(e) = droid.show_avatar().await {
+                    eprintln!("agent: {}", e.message);
+                }
                 Some(Message {
                     header: MessageHeader {
                         namespace: h.namespace.clone(),

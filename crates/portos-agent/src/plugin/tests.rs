@@ -82,10 +82,11 @@ async fn start_without_codex_reports_error() {
     assert_eq!(reason(&e), Some("AGENT_NOT_READY"));
 }
 
+/// `voice = "off"`: another agent's text is a turn whose reply is shown.
 #[tokio::test]
-async fn start_session_with_text_publishes_reply_caption() {
-    let f = droid().await;
-    until(&f.droid, "idle", |s| s.state == "idle").await;
+async fn start_session_with_text_on_voice_off_publishes_reply_caption() {
+    let (dir, droid) = droid_on("off", &[], Deadlines::default()).await;
+    let f = Fixture { _dir: dir, droid };
     let (session, state) = f.droid.handle().start_session(Some("hello droid".into()), Origin::PortOs).await.unwrap();
     assert_eq!(state, "thinking");
     let s = until(&f.droid, "reply", |s| s.caption.as_deref() == Some("You said: hello droid")).await;
@@ -193,17 +194,16 @@ impl Events {
 }
 
 #[tokio::test]
-async fn a_session_another_agent_starts_comes_forward_and_says_the_reply() {
-    let f = droid().await;
-    until(&f.droid, "idle", |s| s.state == "idle").await;
-    let mut events = Events::open(f.droid.url().unwrap()).await;
-    let h = f.droid.handle();
+async fn a_session_another_agent_starts_on_voice_off_comes_forward_and_shows_the_reply() {
+    let (_dir, droid) = droid_on("off", &[], Deadlines::default()).await;
+    let mut events = Events::open(droid.url().unwrap()).await;
+    let h = droid.handle();
     h.start_session(Some("your code just finished".into()), Origin::PortOs).await.unwrap();
     let frame = events.next_where(|v| v["say"].is_object()).await;
-    assert_eq!(frame["say"]["id"], 1);
-    assert_eq!(frame["say"]["text"], "You said: your code just finished");
-    assert_eq!(frame["say"]["aloud"], true);
+    assert_eq!(frame["say"], json!({"id": 1, "text": "You said: your code just finished"}), "shown, never spoken by the page");
     assert_eq!(frame["state"], "speaking");
+    // No voice, no call: no sound for a call either.
+    assert!(frame["wake"].is_null() && frame["call_text"].is_null(), "{frame}");
     // Only that frame carries it: a page that connects later does not say
     // it again.
     let next = events.next_where(|_| true).await;
@@ -431,6 +431,12 @@ async fn live_droid(files: &[(&str, &str)]) -> (tempfile::TempDir, Droid) {
 
 /// [`live_droid`] with these deadlines for Codex.
 async fn live_droid_with(files: &[(&str, &str)], deadlines: Deadlines) -> (tempfile::TempDir, Droid) {
+    droid_on("live", files, deadlines).await
+}
+
+/// An idle droid on the fake Codex with this `voice` whose Codex home has
+/// `files` (name, contents).
+async fn droid_on(voice: &str, files: &[(&str, &str)], deadlines: Deadlines) -> (tempfile::TempDir, Droid) {
     let dir = tempfile::tempdir().unwrap();
     let codex_home = dir.path().join("codex");
     std::fs::create_dir_all(&codex_home).unwrap();
@@ -447,7 +453,7 @@ async fn live_droid_with(files: &[(&str, &str)], deadlines: Deadlines) -> (tempf
         character: Ok(None),
     };
     let settings =
-        Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();
+        Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": voice})).unwrap();
     let droid = Droid::start_with(settings, paths, None, deadlines).await.unwrap();
     until(&droid, "idle", |s| s.state == "idle").await;
     (dir, droid)
@@ -462,6 +468,114 @@ async fn click_and_call(droid: &Droid) -> String {
     let reply = page_post(droid, "/v1/call", b"v=0 offer").await;
     assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
     s.session.unwrap()
+}
+
+/// The lines of `file`, a JSON-lines file in the droid's Codex home, once
+/// it has `n` of them.
+async fn jsonl(dir: &tempfile::TempDir, file: &str, n: usize) -> Vec<Value> {
+    let path = dir.path().join("codex").join(file);
+    eventually(&format!("{n} lines in {file}"), || {
+        let lines: Vec<Value> =
+            std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        (lines.len() >= n).then_some(lines)
+    })
+    .await
+}
+
+/// Another agent's session on GPT-Live with the droid asleep: the session
+/// a click on Talk opens, with Talk's sound. The brain answers the text
+/// first; then the page makes its call, which opens with the text and the
+/// answer, and GPT-Live speaks the answer. No caption: the call says it.
+#[tokio::test]
+async fn live_start_session_answers_then_the_call_it_opens_says_the_answer() {
+    let (dir, droid) = live_droid(&[]).await;
+    let mut events = Events::open(droid.url().unwrap()).await;
+    let (session, state) = droid.handle().start_session(Some("your build passed".into()), Origin::PortOs).await.unwrap();
+    assert_eq!(state, "thinking", "the brain answers first");
+    let frame = events.next_where(|v| v["wake"].is_number()).await;
+    assert_eq!((&frame["wake"], &frame["session"]), (&json!(1), &json!(session)), "{frame}");
+    let s = until(&droid, "the session to listen for its call", |s| s.state == "listening").await;
+    assert_eq!((s.session.as_deref(), s.caption), (Some(session.as_str()), None));
+    // The page's call, as for a click.
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+    let start = jsonl(&dir, "realtime.jsonl", 1).await.remove(0);
+    let items = start["initialItems"].as_array().unwrap();
+    let n = items.len();
+    assert!(n >= 2, "{start}");
+    assert_eq!(items[n - 2], json!({"role": "user", "text": "your build passed"}));
+    assert_eq!(items[n - 1]["role"], "developer");
+    let answer = items[n - 1]["text"].as_str().unwrap();
+    assert!(answer.starts_with(crate::codex::OPENING_ANSWERED) && answer.ends_with("You said: your build passed"), "{answer}");
+    // Only that call opens with it.
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let again = jsonl(&dir, "realtime.jsonl", 2).await.remove(1);
+    assert!(!again["initialItems"].to_string().contains("your build passed"), "{again}");
+}
+
+/// Another agent's text with a GPT-Live call up: no second call; the
+/// brain answers, and the text and the answer go into that call
+/// (`appendText` as the user's, then `appendSpeech`, which the voice says).
+#[tokio::test]
+async fn live_start_session_in_a_call_that_is_up_says_the_answer_in_it() {
+    let (dir, droid) = live_droid(&[]).await;
+    let session = click_and_call(&droid).await;
+    let (joined, state) = droid.handle().start_session(Some("your build passed".into()), Origin::PortOs).await.unwrap();
+    assert_eq!((joined.as_str(), state.as_str()), (session.as_str(), "thinking"));
+    let appended = jsonl(&dir, "appended.jsonl", 2).await;
+    assert_eq!(
+        appended,
+        [
+            json!({"method": "thread/realtime/appendText", "thread": "thread-1", "role": "user", "text": "your build passed"}),
+            json!({"method": "thread/realtime/appendSpeech", "thread": "thread-1", "role": null, "text": "You said: your build passed"}),
+        ]
+    );
+    let s = until(&droid, "listening", |s| s.state == "listening").await;
+    assert_eq!((s.session.as_deref(), s.caption), (Some(session.as_str()), None));
+    let calls = std::fs::read_to_string(dir.path().join("codex").join("calls.log")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "no second call: {calls}");
+}
+
+/// A second text while the brain answers the first is busy, as before.
+#[tokio::test]
+async fn live_start_session_while_the_brain_answers_is_busy() {
+    let (_dir, droid) = live_droid(&[]).await;
+    let h = droid.handle();
+    let (_, state) = h.start_session(Some("hold on".into()), Origin::PortOs).await.unwrap();
+    assert_eq!(state, "thinking");
+    let e = h.start_session(Some("again".into()), Origin::PortOs).await.unwrap_err();
+    assert_eq!(reason(&e), Some("AGENT_BUSY"));
+}
+
+/// Another agent's session on the Realtime API: the session listens at
+/// once, for its call, and the text is in every frame until the page says
+/// it sent it into the call; another text meanwhile is busy. A session
+/// already open is joined, not replaced.
+#[tokio::test]
+async fn realtime_start_session_hands_the_text_to_the_page_for_its_call() {
+    let (_dir, droid) = droid_on("realtime", &[], Deadlines::default()).await;
+    let mut events = Events::open(droid.url().unwrap()).await;
+    let h = droid.handle();
+    let (session, state) = h.start_session(Some("your build passed".into()), Origin::PortOs).await.unwrap();
+    assert_eq!(state, "listening");
+    let frame = events.next_where(|v| v["call_text"].is_object()).await;
+    assert_eq!(frame["call_text"], json!({"id": 1, "text": "your build passed"}));
+    assert_eq!((&frame["session"], &frame["wake"]), (&json!(session), &json!(1)));
+    let e = h.start_session(Some("again".into()), Origin::PortOs).await.unwrap_err();
+    assert_eq!(reason(&e), Some("AGENT_BUSY"));
+    assert!(page_post(&droid, "/v1/call-text", b"x").await.starts_with("HTTP/1.1 400"));
+    assert!(page_post(&droid, "/v1/call-text", b"1").await.starts_with("HTTP/1.1 204"));
+    events.next_where(|v| v["call_text"].is_null()).await;
+    let (joined, state) = h.start_session(Some("and the tests".into()), Origin::PortOs).await.unwrap();
+    assert_eq!((joined.as_str(), state.as_str()), (session.as_str(), "listening"));
+    let frame = events.next_where(|v| v["call_text"].is_object()).await;
+    assert_eq!(frame["call_text"], json!({"id": 2, "text": "and the tests"}));
+    assert!(frame["wake"].is_null(), "a session already open makes no sound: {frame}");
+    // The session ends: its text goes with it.
+    h.end_session(&session).await.unwrap();
+    let frame = events.next_where(|v| v["state"] == "idle").await;
+    assert!(frame["call_text"].is_null(), "{frame}");
 }
 
 /// Codex loses the call on its side (its realtime connection is reset)

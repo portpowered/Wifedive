@@ -292,6 +292,8 @@ async fn events_stream_latest_frame() {
         starting: true,
         session: None,
         say: None,
+        call_text: None,
+        wake: None,
         show: None,
     });
     let mut events = Events::open(&server).await;
