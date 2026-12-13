@@ -195,6 +195,9 @@ pub enum AvatarRequest {
     /// `POST /v1/call-text`: the page sent [`Frame::call_text`] of this id
     /// into the call.
     CallTextSent(u64),
+    /// `POST /v1/call-up`: the call's connection is up (the page plays the
+    /// connect chime): the voice can be heard from now on.
+    CallUp,
     /// `POST /v1/ended` with the body `hang-up`: the user pressed End call.
     /// The session ends, whatever it is doing, as `end-session` ends it.
     HangUp,
@@ -581,6 +584,9 @@ enum Done {
     Close,
 }
 
+/// The page's commands to the worker: `POST` only, each an [`AvatarRequest`].
+const COMMANDS: &[&str] = &["/v1/wake", "/v1/speaking", "/v1/ended", "/v1/call", "/v1/call-text", "/v1/call-up"];
+
 async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done {
     if !shared.authorized(&head) {
         // The browser's own favicon probe carries no token: a quiet 404 rather
@@ -634,8 +640,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/v1/readings" => return readings_post(stream, &mut head).await,
         "/v1/tray" if !get && !post => http::status(stream, 405).await,
         "/v1/tray" => return tray(stream, shared, &mut head, post).await,
-        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" | "/v1/call-text" if !post => http::status(stream, 405).await,
-        "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" | "/v1/call-text" => return command(stream, shared, &mut head).await,
+        _ if COMMANDS.contains(&path.as_str()) && !post => http::status(stream, 405).await,
+        _ if COMMANDS.contains(&path.as_str()) => return command(stream, shared, &mut head).await,
         _ => {
             if let Some(look) = path.strip_prefix("/v1/look/") {
                 if !post {
@@ -997,6 +1003,7 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
             };
             AvatarRequest::CallTextSent(id)
         }
+        "/v1/call-up" => AvatarRequest::CallUp,
         "/v1/speaking" => match body.trim_ascii() {
             b"1" => AvatarRequest::Speaking(true),
             b"0" => AvatarRequest::Speaking(false),

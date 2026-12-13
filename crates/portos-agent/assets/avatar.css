@@ -27,8 +27,8 @@ body {
   --droid-muted: #a1a1aa;
   --droid-accent: var(--portos-brand-gold, #ffda36);
   --droid-hairline: #2e2e33;
-  /* The call button at the bottom right, and the room the bubble leaves
-     above it (the subtitles sit beside it: subtitles.css). */
+  /* The call button at the bottom right, and the room the bubble and the
+     subtitles (subtitles.css) leave beside it. */
   --droid-call-size: 48px;
   --droid-call-space: calc(var(--droid-call-size) + var(--space-2, 8px));
 }
@@ -311,11 +311,18 @@ body[data-gesture="thinking"] .eyes {
 
 /* ---- Speech bubble ------------------------------------------------------ */
 
+/* Beside the call button, on its row, as the subtitles are: clear of the
+   button with a gap, centred on the button's middle but never closer than
+   8px to the window's bottom; a taller bubble grows upward from there. */
 #bubble {
   position: fixed;
   left: var(--space-4, 16px);
-  right: var(--space-4, 16px);
-  bottom: calc(var(--space-4, 16px) + var(--droid-call-space));
+  right: calc(var(--space-4, 16px) + var(--droid-call-space));
+  bottom: calc(var(--space-4, 16px) + var(--droid-call-size) / 2);
+  translate: 0 min(50%, calc(var(--space-4, 16px) + var(--droid-call-size) / 2 - var(--space-2, 8px)));
+  box-sizing: border-box;
+  width: fit-content;
+  margin-inline: auto;
   max-height: 30vh;
   overflow: hidden;
   padding: var(--space-3, 12px) var(--space-5, 20px);

@@ -742,6 +742,7 @@
           c.up = true;
           earcon("connect");
           renderStatus();
+          post("/v1/call-up", "", "text/plain");
           sendCallText();
         }
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
