@@ -160,8 +160,16 @@
     }, ms);
   }
 
+  // `body.loading`: the character is loading, and the page says
+  // "Loading…" instead of showing the fallback eyes (avatar.css). Off once
+  // a character shows, or the eyes are the droid.
+  function loading(on) {
+    document.body.classList.toggle("loading", on);
+  }
+
   function showEyes(reason) {
     if (reason) console.warn("droid: character unavailable:", reason);
+    loading(false);
     const failed = character || mounting;
     character = mounting = undefined;
     posed = undefined;
@@ -189,6 +197,7 @@
   // at /v1/character/); the eyes stay until its first frame is drawn. One
   // that does not load or fails gives way to the VRM model or the eyes.
   async function mountCharacter() {
+    loading(true);
     let pending;
     let dead = false;
     const giveUp = (reason) => {
@@ -197,6 +206,7 @@
       if (!pending || was) {
         showEyes(reason);
         document.body.dataset.character = "failed";
+        loading(true);
         mountVrm();
       }
     };
@@ -213,6 +223,7 @@
           character = pending;
           mounting = undefined;
           document.body.classList.add("pack");
+          loading(false);
           document.body.dataset.character = "ready";
           character.level(Number(stage.style.getPropertyValue("--level")) || 0);
         },
@@ -250,7 +261,7 @@
   async function mountVrm() {
     try {
       const head = await fetch(url("/v1/model.vrm"), { method: "HEAD", cache: "no-store" });
-      if (!head.ok) return; // no model: the eyes are the droid
+      if (!head.ok) return loading(false); // no model: the eyes are the droid
       await loadScript(url("/vrm.js"));
       if (!window.echoVrm) return showEyes("no runtime");
       // The VRM character has no outline. VRoid's models give each MToon
@@ -276,6 +287,7 @@
           character = pending;
           mounting = undefined;
           document.body.classList.add("vrm");
+          loading(false);
           vrmFraming(true);
           character.mouth(shape);
           outline?.ready();

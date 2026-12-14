@@ -77,6 +77,10 @@ pub enum Event {
     Speaking(bool),
     /// Something happened in the call (speech, a transcript): not idle.
     Activity,
+    /// Codex started (`true`) or finished (`false`) work the call asked for
+    /// (a turn on the call's thread): the call does not idle out while it
+    /// runs, however quiet, for at most [`WORK_MAX`].
+    Working(bool),
     CallEnded,
     /// The agent hung up (its `end_call` tool): the session ends once its
     /// goodbye has played ([`HANG_UP_QUIET`], at most [`HANG_UP_WAIT`]).
@@ -113,6 +117,10 @@ struct Session {
 /// the droid in `speaking`.
 pub const VOICE_STALE: Duration = Duration::from_mins(2);
 
+/// The longest work the call asked for ([`Event::Working`]) keeps a quiet
+/// call up: a turn whose end never comes cannot keep it up for good.
+pub const WORK_MAX: Duration = Duration::from_mins(15);
+
 /// After the agent hangs up, how long the voice must have been quiet before
 /// the session ends: its goodbye is not cut off between two words.
 pub const HANG_UP_QUIET: Duration = Duration::from_secs(1);
@@ -145,12 +153,23 @@ pub struct Machine {
     voice_on: bool,
     /// The agent hung up; the session ends once the voice is quiet.
     hang_up: Option<HangUp>,
+    /// Codex is doing work the call asked for ([`Event::Working`]).
+    working: bool,
 }
 
 impl Machine {
     #[must_use]
     pub fn new(idle_after: Duration) -> Self {
-        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_on: false, hang_up: None }
+        Self {
+            state: State::Idle,
+            session: None,
+            idle_after,
+            hold: Duration::ZERO,
+            next: 0,
+            voice_on: false,
+            hang_up: None,
+            working: false,
+        }
     }
 
     #[must_use]
@@ -210,6 +229,12 @@ impl Machine {
         }
     }
 
+    /// [`Event::Working`].
+    fn working(&mut self, on: bool, now: Instant) {
+        self.working = on && self.session.is_some();
+        self.touch(now);
+    }
+
     fn touch(&mut self, now: Instant) {
         if let Some(s) = &mut self.session {
             s.since = now;
@@ -238,7 +263,7 @@ impl Machine {
                 self.touch(now);
                 self.go(State::Listening, out);
             }
-            (State::Listening, Some(t)) if t >= self.idle_after => self.close(out),
+            (State::Listening, Some(t)) if t >= self.idle_after && (!self.working || t >= WORK_MAX) => self.close(out),
             _ => {}
         }
     }
@@ -328,6 +353,7 @@ impl Machine {
                 }
             }
             Event::Activity => self.touch(now),
+            Event::Working(on) => self.working(on, now),
             Event::CallEnded => {
                 if self.session.is_some() && self.state != State::Thinking {
                     self.session = None;
@@ -349,6 +375,8 @@ impl Machine {
             }
             Event::Tick => self.tick(now, &mut out),
         }
+        // Work belongs to its call: a call that ended takes it along.
+        self.working &= self.session.is_some();
         Ok(out)
     }
 }
@@ -396,6 +424,32 @@ mod tests {
         assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), []);
         m.handle(Event::HangUp, t).unwrap();
         assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+    }
+
+    /// A quiet call stays up while Codex works on what it asked for, and
+    /// idles out as usual once the work ends; never for more than `WORK_MAX`.
+    #[test]
+    fn a_call_does_not_idle_out_while_codex_works() {
+        let (mut m, t) = m();
+        let s = |n| t + Duration::from_secs(n);
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Working(true), s(5)).unwrap();
+        assert_eq!(m.handle(Event::Tick, s(5) + IDLE * 4).unwrap(), [], "working: the call stays");
+        assert_eq!(m.session(), Some("s-1"));
+        // The work ends: the idle time counts from then.
+        m.handle(Event::Working(false), s(200)).unwrap();
+        assert_eq!(m.handle(Event::Tick, s(199) + IDLE).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, s(200) + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+
+        // Work whose end never comes keeps a quiet call up for `WORK_MAX`.
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Working(true), t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + WORK_MAX.saturating_sub(Duration::from_secs(1))).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, t + WORK_MAX).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+
+        // A new call does not inherit the work of the last one.
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
     }
 
     #[test]

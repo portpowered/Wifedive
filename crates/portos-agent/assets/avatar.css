@@ -75,6 +75,35 @@ body.pack .eyes {
   display: none;
 }
 
+/* While the character loads (body.loading, avatar.js) the page says so
+   instead of showing the fallback eyes, which are the droid only when
+   there is no character to show. Hidden, not taken out: a gesture or a
+   state meanwhile still runs on them, and shows if they turn out to be
+   the droid. */
+body.loading .eyes {
+  visibility: hidden;
+}
+
+#loading {
+  display: none;
+}
+
+body.loading #loading {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  translate: -50% -50%;
+  padding: var(--space-3, 12px) var(--space-5, 20px);
+  border-radius: var(--radius-2xl, 16px);
+  background: var(--droid-surface);
+  color: var(--droid-text);
+  font: var(--type-heading);
+  box-shadow: var(--shadow-floating);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .eyes {
   position: absolute;
   left: 0;

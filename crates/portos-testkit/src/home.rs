@@ -170,6 +170,7 @@ pub const MOCK_SCHEMA: &str = r#"{
     "lights": {"type": "array", "items": {"type": "object", "required": ["id", "name"],
       "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}},
     "fail_start": {"type": "boolean"},
+    "start_delay_ms": {"type": "integer", "minimum": 0},
     "exit_on_dispatch": {"type": "boolean"},
     "dispatch_delay_ms": {"type": "integer", "minimum": 0},
     "event_on_dispatch": {"type": "string"},

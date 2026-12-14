@@ -24,13 +24,13 @@
     --content: 640px;
     --gutter: max(var(--space-6), calc((100% - var(--content)) / 2));
   }
-  header { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-6) var(--gutter) var(--space-4); }
-  .mark { width: 40px; height: 40px; flex: none; }
+  /* The window's title bar names the page and shows the icon; the page
+     repeats neither. Its h1 is for screen readers only. */
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* Type: the levels of type.css (display, title, heading, body, label, caption). */
-  h1 { font: var(--type-title); letter-spacing: var(--type-title-tracking); margin: 0; }
   main {
     flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-    padding: 0 var(--gutter) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4);
+    padding: var(--space-6) var(--gutter) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4);
   }
   section {
     display: flex; flex-direction: column;
@@ -149,10 +149,7 @@
 </style>
 </head>
 <body>
-<header>
-  <img class="mark" src="portos.svg" alt="">
-  <h1>Droid settings</h1>
-</header>
+<h1 class="sr-only">Droid settings</h1>
 
 <main id="form" aria-busy="true">
   <!-- Loading or saving failed: the error card (error-card.css, errors.js). -->

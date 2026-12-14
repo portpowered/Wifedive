@@ -267,6 +267,7 @@ impl Droid {
             held: Vec::new(),
             starting_click: deadlines.starting_click,
             starter: None,
+            start_codex: None,
         };
         actor.handle(Event::SetupNeeded("Starting Codex".into()));
         let task = tokio::spawn(actor.run(paths, deadlines, cmds, requests, wakes));
@@ -429,6 +430,8 @@ struct Actor {
     starting_click: Duration,
     /// The task starting Codex; stopped with the droid.
     starter: Option<AbortOnDrop>,
+    /// Starts Codex again (a new [`Actor::starter`]) after it stopped.
+    start_codex: Option<Box<dyn Fn() -> AbortOnDrop + Send>>,
 }
 
 /// A task stopped when this is dropped.
@@ -476,46 +479,58 @@ impl Actor {
         // 5, then every 30 seconds, until one starts. Each attempt waits
         // longer for it (20, 40, then 60 seconds), so one slower to start
         // than the first allows is not killed again and again.
+        // A Codex that stops later (it did not answer, and a fresh one did
+        // not start in time) is started again the same way.
         let live_instructions = self.settings.live_instructions.clone();
-        let starter = tokio::spawn(async move {
-            let mut attempt = 1;
-            loop {
-                eprintln!("agent: starting codex (attempt {attempt})");
-                let (camera, gestures, surfaces) = (camera.clone(), gestures.clone(), surfaces.clone());
-                let brain = CodexBrain::start_attempt(
-                    &paths.codex,
-                    &paths.codex_home,
-                    events_tx.clone(),
-                    camera,
-                    gestures,
-                    surfaces,
-                    hang_up,
-                    deadlines,
-                    attempt,
-                )
-                .await;
-                match brain {
-                    Err(e) if may_start_later(&e) => {
-                        let wait = deadlines.start_backoff(attempt);
-                        eprintln!("agent: codex did not start (attempt {attempt}): {}; trying again in {} ms", e.message, wait.as_millis());
-                        attempt += 1;
-                        if start.send(Done::Starting { attempt, why: e.message }).await.is_err() {
+        let start_codex = move || {
+            let (paths, events_tx, start) = (paths.clone(), events_tx.clone(), start.clone());
+            let (camera, gestures, surfaces, live_instructions) =
+                (camera.clone(), gestures.clone(), surfaces.clone(), live_instructions.clone());
+            AbortOnDrop(tokio::spawn(async move {
+                let mut attempt = 1;
+                loop {
+                    eprintln!("agent: starting codex (attempt {attempt})");
+                    let (camera, gestures, surfaces) = (camera.clone(), gestures.clone(), surfaces.clone());
+                    let brain = CodexBrain::start_attempt(
+                        &paths.codex,
+                        &paths.codex_home,
+                        events_tx.clone(),
+                        camera,
+                        gestures,
+                        surfaces,
+                        hang_up,
+                        deadlines,
+                        attempt,
+                    )
+                    .await;
+                    match brain {
+                        Err(e) if may_start_later(&e) => {
+                            let wait = deadlines.start_backoff(attempt);
+                            eprintln!(
+                                "agent: codex did not start (attempt {attempt}): {}; trying again in {} ms",
+                                e.message,
+                                wait.as_millis()
+                            );
+                            attempt += 1;
+                            if start.send(Done::Starting { attempt, why: e.message }).await.is_err() {
+                                return;
+                            }
+                            tokio::time::sleep(wait).await;
+                        }
+                        brain => {
+                            if let Ok(brain) = &brain {
+                                eprintln!("agent: codex started (attempt {attempt})");
+                                brain.set_live_instructions(live_instructions).await;
+                            }
+                            let _ = start.send(Done::Brain(brain.map(Box::new))).await;
                             return;
                         }
-                        tokio::time::sleep(wait).await;
-                    }
-                    brain => {
-                        if let Ok(brain) = &brain {
-                            eprintln!("agent: codex started (attempt {attempt})");
-                            brain.set_live_instructions(live_instructions).await;
-                        }
-                        let _ = start.send(Done::Brain(brain.map(Box::new))).await;
-                        return;
                     }
                 }
-            }
-        });
-        self.starter = Some(AbortOnDrop(starter));
+            }))
+        };
+        self.starter = Some(start_codex());
+        self.start_codex = Some(Box::new(start_codex));
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -761,6 +776,7 @@ impl Actor {
                 }
                 self.handle(Event::Activity);
             }
+            BrainEvent::Working(on) => self.handle(Event::Working(on)),
             BrainEvent::TranscriptDelta { role, text } => {
                 if let Some(role) = Role::from_codex(&role) {
                     let play = self.words.delta(role, &text);
@@ -808,12 +824,21 @@ impl Actor {
                 eprintln!("agent: the droid hangs up");
                 self.handle(Event::HangUp);
             }
+            // The call or turn going on fails; Codex is started again, as
+            // when the droid starts, and the droid is ready once it is.
             BrainEvent::Exited(why) => {
+                eprintln!("agent: codex stopped ({why}); starting it again");
                 self.brain = None;
                 self.call_up = false;
                 self.call_connected = false;
-                self.problems.push(format!("Codex stopped: {why}"));
                 self.fail(Some(CODEX_EXITED.to_owned()), "Codex stopped".into());
+                if let Some(start_codex) = &self.start_codex {
+                    self.starting = Some((1, Some(format!("Codex stopped: {why}"))));
+                    self.starter = Some(start_codex());
+                    self.handle(Event::SetupNeeded("Starting Codex again".into()));
+                } else {
+                    self.problems.push(format!("Codex stopped: {why}"));
+                }
             }
         }
     }

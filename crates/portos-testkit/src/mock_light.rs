@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 /// State persists in the instance data directory, like a real plugin.
 ///
 /// Config: `lights = [{id, name}]` (default: living-room, kitchen),
-/// `fail_start`, `exit_on_dispatch` (simulates a crash mid-command),
+/// `fail_start`, `start_delay_ms` (a plugin slow to start), `exit_on_dispatch` (simulates a crash mid-command),
 /// `dispatch_delay_ms`, `event_on_dispatch` (an `interface/event` name the
 /// light publishes with `message/publish` after each command; a refusal
 /// fails the command). While a file `unhealthy` exists in the data
@@ -77,6 +77,10 @@ impl Plugin for MockLight {
         let cfg = &params.config;
         if cfg.get("fail_start").and_then(Value::as_bool) == Some(true) {
             return Err(RpcError::new(error_codes::INVALID_CONFIG, "fail_start requested by test config"));
+        }
+        // A plugin slow to start, as one that looks for devices first.
+        if let Some(ms) = cfg.get("start_delay_ms").and_then(Value::as_u64) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
         let lights: Vec<(String, String)> = match cfg.get("lights").and_then(Value::as_array) {
             Some(list) => {

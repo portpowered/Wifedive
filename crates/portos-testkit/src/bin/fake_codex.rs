@@ -616,6 +616,14 @@ fn main() {
                     send(&mut out, &completed);
                 }
             }
+            // The account's models, as Codex lists them: `fake-models.json`
+            // when the test writes one.
+            "model/list" => {
+                let data = std::fs::read_to_string(home.join("fake-models.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(
+                    || json!([{"model": "gpt-hidden", "hidden": true, "isDefault": false}, {"model": "gpt-listed-default", "hidden": false, "isDefault": true}]),
+                );
+                send(&mut out, &json!({"id": id, "result": {"data": data}}));
+            }
             "thread/start" => {
                 threads += 1;
                 let thread = format!("thread-{threads}");
@@ -629,12 +637,17 @@ fn main() {
                     &format!("{thread} tools: {}", if names.is_empty() { "none".to_owned() } else { names.join(",") }),
                 );
                 tools.insert(thread.clone(), names);
+                append(&home, "thread-models.log", params.get("model").and_then(Value::as_str).unwrap_or("none"));
                 send(&mut out, &json!({"id": id, "result": {"thread": {"id": thread}}}));
             }
             "turn/start" => {
                 turns += 1;
                 let turn = format!("turn-{turns}");
                 send(&mut out, &json!({"id": id, "result": {"turn": {"id": turn, "status": "inProgress"}}}));
+                send(
+                    &mut out,
+                    &json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn, "status": "inProgress"}}}),
+                );
                 let text = params.pointer("/input/0/text").and_then(Value::as_str).unwrap_or_default().to_owned();
                 if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
                     let _ = writeln!(log, "{text}");

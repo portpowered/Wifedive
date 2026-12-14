@@ -891,6 +891,37 @@ async fn a_codex_that_never_initializes_is_tried_again_and_a_click_is_refused_in
     assert_eq!(reason(&e), Some("AGENT_NOT_READY"));
 }
 
+/// A Codex that stops answering once it has started, when a fresh one does
+/// not start in time either (on the user's machine under heavy load: the
+/// call's `thread/start` went unanswered, the restart did not initialize
+/// within 20 s, and the droid stayed degraded until it was restarted by
+/// hand): the droid starts Codex again by itself and is ready once it is.
+#[tokio::test]
+async fn a_codex_that_stops_after_it_started_is_started_again() {
+    let deadlines = Deadlines { thread_start: Duration::from_millis(500), ..starting(Duration::from_secs(8)) };
+    let (dir, droid) = starting_droid(&[], deadlines).await;
+    let home = dir.path().join("codex");
+    eventually("Codex to start", || crate::codex::tests::requests(&home).iter().any(|(_, m)| m == "account/read").then_some(())).await;
+    until(&droid, "the droid to be ready", |s| s.state == "idle").await;
+    std::fs::write(home.join("fake-hang-thread-start"), "1").unwrap();
+    std::fs::write(home.join("fake-hang-initialize"), "1").unwrap();
+
+    let e = droid.handle().start_session(Some("hello".into()), Origin::User).await;
+    let s = until_within(&droid, Duration::from_secs(30), "Codex started again", |s| s.state == "idle").await;
+    assert_eq!(s.problem, None, "healthy again after {e:?}");
+    let requests = crate::codex::tests::requests(&home);
+    let started = requests.iter().filter(|(_, m)| m == "initialize").count();
+    assert_eq!(started, 3, "the first Codex, the restart that hung, and the one started again: {requests:?}");
+    for (pid, child) in crate::codex::tests::hung(&home, 2).await {
+        crate::codex::tests::gone(pid, "a Codex given up on").await;
+        crate::codex::tests::gone(child, "its child").await;
+    }
+    let reply = page_post(&droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+}
+
 /// Waits until `check` passes, or fails after 10 s.
 async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
