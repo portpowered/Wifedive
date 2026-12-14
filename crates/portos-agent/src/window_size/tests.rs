@@ -150,3 +150,25 @@ fn the_size_is_remembered() {
         assert_eq!(load(&folder), None, "{bad}");
     }
 }
+
+#[test]
+fn the_spot_is_remembered_beside_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("webview");
+    assert!(!opened_before(&folder), "the first open");
+    assert_eq!(load_position(&folder), None, "not moved yet");
+    save(&folder, size(381.0, 382.0)).unwrap();
+    assert!(opened_before(&folder));
+    assert_eq!(load_position(&folder), None, "a size is not a spot");
+    save_position(&folder, (-1200, 300)).unwrap();
+    assert_eq!(load_position(&folder), Some((-1200, 300)));
+    assert_eq!(load(&folder), Some(size(381.0, 382.0)), "the size stays");
+    save(&folder, size(420.0, 610.0)).unwrap();
+    assert_eq!(load_position(&folder), Some((-1200, 300)), "the spot stays");
+    // A size saved before spots were kept is read as it was.
+    std::fs::write(folder.join(STATE_FILE), r#"{"width":381.0,"height":382.0}"#).unwrap();
+    assert_eq!((load(&folder), load_position(&folder)), (Some(size(381.0, 382.0)), None));
+    std::fs::write(folder.join(STATE_FILE), "not json").unwrap();
+    save_position(&folder, (10, 20)).unwrap();
+    assert_eq!((load(&folder), load_position(&folder)), (None, Some((10, 20))), "a broken file starts over");
+}

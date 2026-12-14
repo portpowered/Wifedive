@@ -16,6 +16,9 @@
 //! Grips in its bottom corners scale it and one on its bottom edge frames
 //! the character (`assets/resize.js`, sizes in `portos_agent::window_size`);
 //! the size is kept in `window.json` in the data folder.
+//! It opens in the middle of the screen the first time ever, in the
+//! bottom-right corner after that, and where you left it once you have
+//! moved it (`portos_agent::window_place`; the spot is kept beside the size).
 //! The page reports its memory every 30 seconds; the window logs it, trims
 //! or reloads the page when it grows too large, and reloads it when the
 //! reports stop (its renderer crashed). See `portos_agent::memory`.
@@ -66,9 +69,10 @@ mod window {
     use std::time::{Duration, Instant};
 
     use portos_agent::memory::{Action, Guard, Limits, Report};
+    use portos_agent::window_place::{self, Rect, Start};
     use portos_agent::window_size::{self, Bounds, Request, Size};
     use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-    use tao::event::{Event, WindowEvent};
+    use tao::event::{Event, StartCause, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::monitor::MonitorHandle;
     use tao::window::{Window, WindowBuilder};
@@ -100,6 +104,9 @@ mod window {
 
     /// How often the window checks on the page's memory.
     const TICK: Duration = Duration::from_secs(30);
+    /// A moved window's spot is saved once it has stayed put this long (a
+    /// drag moves it many times).
+    const SETTLE: Duration = Duration::from_millis(500);
 
     /// What a message from the page asks for.
     fn message(body: &str) -> Option<User> {
@@ -120,6 +127,129 @@ mod window {
         let m = monitor?;
         let s = m.size().to_logical::<f64>(m.scale_factor());
         Some(Size { width: s.width, height: s.height })
+    }
+
+    /// A monitor's whole area in physical pixels.
+    fn area(m: &MonitorHandle) -> Rect {
+        let (at, size) = (m.position(), m.size());
+        let len = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        Rect { left: at.x, top: at.y, width: len(size.width), height: len(size.height) }
+    }
+
+    /// The work area of the monitor that shows `point`: without the
+    /// taskbar on Windows; the whole monitor elsewhere.
+    fn work_area(monitor: &MonitorHandle, point: (i32, i32)) -> Rect {
+        #[cfg(windows)]
+        if let Some(w) = portos_windows_desktop::work_area_at(point.0, point.1) {
+            let len = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+            return Rect { left: w.left, top: w.top, width: len(w.width), height: len(w.height) };
+        }
+        let _ = point;
+        area(monitor)
+    }
+
+    /// Where the window opens, `start` its logical size (see
+    /// `window_place`): your spot when a monitor still shows it, else the
+    /// middle of the main monitor the first time ever, else its corner.
+    /// `None` with no monitor known: the system places it.
+    fn opening_spot(
+        monitors: &[MonitorHandle],
+        primary: Option<MonitorHandle>,
+        start: Size,
+        data: &std::path::Path,
+    ) -> Option<PhysicalPosition<i32>> {
+        let physical = |m: &MonitorHandle| {
+            let s: PhysicalSize<u32> = LogicalSize::new(start.width, start.height).to_physical(m.scale_factor());
+            (i32::try_from(s.width).unwrap_or(i32::MAX), i32::try_from(s.height).unwrap_or(i32::MAX))
+        };
+        if let Some(at) = window_size::load_position(data) {
+            for m in monitors {
+                let size = physical(m);
+                let middle = window_place::middle(at, size);
+                if area(m).contains(middle) {
+                    let (x, y) = window_place::within(at, size, work_area(m, middle));
+                    return Some(PhysicalPosition::new(x, y));
+                }
+            }
+        }
+        let m = primary.or_else(|| monitors.first().cloned())?;
+        let whole = area(&m);
+        let work = work_area(&m, (whole.left + whole.width / 2, whole.top + whole.height / 2));
+        let how = if window_size::opened_before(data) { Start::Corner } else { Start::Centre };
+        let (x, y) = window_place::place(physical(&m), work, how, m.scale_factor());
+        Some(PhysicalPosition::new(x, y))
+    }
+
+    /// Opens the window: the size it had last time, within the monitor it
+    /// opens on, where `opening_spot` says.
+    fn open_window(event_loop: &tao::event_loop::EventLoop<User>, data: &std::path::Path) -> Result<Window, String> {
+        let start = window_size::restore(window_size::load(data), &Bounds::new(logical(event_loop.primary_monitor())));
+        let monitors: Vec<MonitorHandle> = event_loop.available_monitors().collect();
+        let spot = opening_spot(&monitors, event_loop.primary_monitor(), start, data);
+        // Not resizable by the OS: its edges would fight the transparent,
+        // borderless window. The page's grips resize it (`resize.js`).
+        let builder = WindowBuilder::new()
+            .with_title("Droid")
+            .with_inner_size(LogicalSize::new(start.width, start.height))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top(true)
+            .with_resizable(false);
+        let window = match spot {
+            // Hidden until it is in place: the spot is for the page (the
+            // window's inside), and the system's frame around it, invisible
+            // borders included, is only known once the window is made.
+            Some(at) => {
+                let window = builder.with_visible(false).with_position(at).build(event_loop).map_err(|e| e.to_string())?;
+                if let (Ok(outer), Ok(inner)) = (window.outer_position(), window.inner_position()) {
+                    window.set_outer_position(PhysicalPosition::new(at.x - (inner.x - outer.x), at.y - (inner.y - outer.y)));
+                }
+                window.set_visible(true);
+                window
+            }
+            None => builder.build(event_loop).map_err(|e| e.to_string())?,
+        };
+        // From now on it has opened before: the next open is in the corner.
+        if !window_size::opened_before(data) {
+            let _ = window_size::save(data, start);
+        }
+        Ok(window)
+    }
+
+    /// The window's spot as you move it.
+    #[derive(Default)]
+    struct Spot {
+        /// Whether you have moved it (its strip): only then is its spot
+        /// kept, so the corner (or the middle, the first time) is not.
+        by_you: bool,
+        /// A moved spot waiting to be saved, and when.
+        unsaved: Option<(PhysicalPosition<i32>, Instant)>,
+    }
+
+    impl Spot {
+        /// The window moved to `at`: the event loop's wait while the spot
+        /// settles, if it is yours.
+        fn moved(&mut self, at: PhysicalPosition<i32>) -> Option<ControlFlow> {
+            if !self.by_you {
+                return None;
+            }
+            let due = Instant::now() + SETTLE;
+            self.unsaved = Some((at, due));
+            Some(ControlFlow::WaitUntil(due))
+        }
+
+        /// Saves a settled spot (any, when `now`); the event loop's wait.
+        fn flush(&mut self, dir: &std::path::Path, now: bool) -> ControlFlow {
+            match self.unsaved {
+                Some((at, due)) if now || Instant::now() >= due => {
+                    let _ = window_size::save_position(dir, (at.x, at.y));
+                    self.unsaved = None;
+                    ControlFlow::Wait
+                }
+                Some((_, due)) => ControlFlow::WaitUntil(due),
+                None => ControlFlow::Wait,
+            }
+        }
     }
 
     /// The window's size in logical pixels.
@@ -145,19 +275,7 @@ mod window {
                 }
             }
         });
-        // The size it had last time, within the monitor it opens on.
-        let start = window_size::restore(window_size::load(&data), &Bounds::new(logical(event_loop.primary_monitor())));
-        // Not resizable by the OS: its edges would fight the transparent,
-        // borderless window. The page's grips resize it (`resize.js`).
-        let window = WindowBuilder::new()
-            .with_title("Droid")
-            .with_inner_size(LogicalSize::new(start.width, start.height))
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top(true)
-            .with_resizable(false)
-            .build(&event_loop)
-            .map_err(|e| e.to_string())?;
+        let window = open_window(&event_loop, &data)?;
         let state_dir = data.clone();
         let mut context = WebContext::new(Some(data));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -190,15 +308,24 @@ mod window {
         let mut ratios = None;
         let mut size = inner(&window);
         let mut guard = Guard::new(Limits::default());
+        let mut spot = Spot::default();
         event_loop.run(move |event, _, flow| {
-            *flow = ControlFlow::Wait;
+            *flow = spot.flush(&state_dir, matches!(event, Event::LoopDestroyed));
             match event {
+                Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {}
+                // The page's spot, not the frame's: the one it opens at.
+                Event::WindowEvent { event: WindowEvent::Moved(at), .. } => {
+                    if let Some(f) = spot.moved(window.inner_position().unwrap_or(at)) {
+                        *flow = f;
+                    }
+                }
                 Event::UserEvent(User::Memory(report)) => act(&webview, guard.report(Instant::now(), report, renderer_bytes())),
                 Event::UserEvent(User::Tick) => {
                     let showing = window.is_visible() && !window.is_minimized();
                     act(&webview, guard.tick(Instant::now(), renderer_bytes(), showing));
                 }
                 Event::UserEvent(User::Drag) => {
+                    spot.by_you = true;
                     let _ = window.drag_window();
                 }
                 Event::UserEvent(User::Size(request)) => {

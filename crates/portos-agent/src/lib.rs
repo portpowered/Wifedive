@@ -23,4 +23,5 @@ pub mod tray;
 pub mod voices;
 pub mod vrm;
 pub mod wake;
+pub mod window_place;
 pub mod window_size;

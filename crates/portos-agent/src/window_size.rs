@@ -244,15 +244,63 @@ pub fn load(dir: &Path) -> Option<Size> {
     serde_json::from_str::<Size>(&text).ok().filter(|s| s.valid())
 }
 
-/// Remembers `size` in `dir` (written beside it, then moved into place, so
-/// a crash leaves the old one).
+/// Remembers `size` in `dir`, keeping the spot saved there.
 ///
 /// # Errors
 /// The folder cannot be written.
 pub fn save(dir: &Path, size: Size) -> std::io::Result<()> {
+    update(dir, |state| {
+        state.insert("width".into(), size.width.into());
+        state.insert("height".into(), size.height.into());
+    })
+}
+
+/// Where you left the window (its top-left, in physical screen pixels;
+/// `window_place`), if you have moved it.
+#[must_use]
+pub fn load_position(dir: &Path) -> Option<(i32, i32)> {
+    #[derive(Deserialize)]
+    struct At {
+        x: i32,
+        y: i32,
+    }
+    let text = std::fs::read_to_string(dir.join(STATE_FILE)).ok()?;
+    serde_json::from_str::<At>(&text).ok().map(|a| (a.x, a.y))
+}
+
+/// Remembers where you left the window, keeping the size saved there.
+///
+/// # Errors
+/// The folder cannot be written.
+pub fn save_position(dir: &Path, (x, y): (i32, i32)) -> std::io::Result<()> {
+    update(dir, |state| {
+        state.insert("x".into(), x.into());
+        state.insert("y".into(), y.into());
+    })
+}
+
+/// Whether the window has ever opened with `dir` (its state file is there).
+#[must_use]
+pub fn opened_before(dir: &Path) -> bool {
+    dir.join(STATE_FILE).exists()
+}
+
+/// Changes the saved state (an object; one that is not, or none, starts
+/// empty), written beside it, then moved into place, so a crash leaves
+/// the old one.
+fn update(dir: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
+    let mut state = std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    change(&mut state);
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{STATE_FILE}.new"));
-    std::fs::write(&tmp, serde_json::to_vec(&size).map_err(std::io::Error::other)?)?;
+    std::fs::write(&tmp, serde_json::to_vec(&state).map_err(std::io::Error::other)?)?;
     std::fs::rename(&tmp, dir.join(STATE_FILE))
 }
 
