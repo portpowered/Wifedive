@@ -7,6 +7,7 @@ SHA-256, into a cache that already holds them: packaging with
 downloads nothing. Not a test module itself (parallel.py runs test*.py).
 """
 
+import gzip
 import hashlib
 import io
 import sys
@@ -27,13 +28,14 @@ def stand_in(program: str, platform_name: str) -> bytes:
 
 
 def archive(member: str, data: bytes) -> bytes:
-    """A .tar.gz holding one executable file, as Codex's release assets do."""
+    """A .tar.gz holding one executable file, as Codex's release assets do.
+    The same bytes every time: gzip's header time is fixed, not now."""
     raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w:gz") as t:
+    with tarfile.open(fileobj=raw, mode="w") as t:
         info = tarfile.TarInfo(member)
         info.size, info.mode = len(data), 0o755
         t.addfile(info, io.BytesIO(data))
-    return raw.getvalue()
+    return gzip.compress(raw.getvalue(), mtime=0)
 
 
 def assets() -> dict:

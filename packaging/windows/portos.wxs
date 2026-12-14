@@ -57,7 +57,7 @@
     <!-- A pre-release and its release share major.minor.patch, so the
          same version upgrades too. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Port OS is already installed." />
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="$(var.Compression)" />
     <Icon Id="PortOS.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="PortOS.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://portoperatingsystem.com" />

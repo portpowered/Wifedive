@@ -250,7 +250,11 @@ class StagerTests(unittest.TestCase):
         cmd = package_msi.wix_command(staged, "1.2.3-rc.1", "Example Inc.", Path("o.msi"))
         self.assertEqual(cmd[:4], ["wix", "build", "-arch", "x64"])
         defines = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-d"]
-        self.assertEqual(defines, [f"Stage={staged}", f"Icon={package_msi.ICON}", "Version=1.2.3", "Manufacturer=Example Inc."])
+        self.assertEqual(defines, [f"Stage={staged}", f"Icon={package_msi.ICON}", "Version=1.2.3", "Manufacturer=Example Inc.", "Compression=mszip"])
+        cmd = package_msi.wix_command(staged, "1.2.3", "Example Inc.", Path("o.msi"), "none")
+        self.assertIn("Compression=none", cmd)
+        with self.assertRaises(ValueError):
+            package_msi.wix_command(staged, "1.2.3", "Example Inc.", Path("o.msi"), "max")
         self.assertTrue(package_msi.ICON.is_file())
         self.assertEqual(cmd[-2:], ["o.msi", str(package_msi.WXS)])
         for bad in ("", " ", "Two\nLines"):
@@ -437,7 +441,9 @@ class InstallTests(unittest.TestCase):
             time.sleep(0.2)
 
     def second_msi(self):
-        code, stdout, err = run("--profile", "release", "--out", str(self.tmp / "upgrade"), "--manufacturer", "Test")
+        # Uncompressed: only this test installs it, and compressing Codex
+        # again would cost minutes.
+        code, stdout, err = run("--profile", "release", "--out", str(self.tmp / "upgrade"), "--manufacturer", "Test", "--compression", "none")
         self.assertEqual(code, 0, err)
         return Path(stdout.strip())
 

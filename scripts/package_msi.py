@@ -76,13 +76,26 @@ def stage(build: Path, work: Path, agents: Path = package.AGENTS, codex_cache: P
     for path, source in contents(build, agents, codex_cache, codex_pin):
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(source if isinstance(source, bytes) else source.read_bytes())
+        if isinstance(source, bytes):
+            target.write_bytes(source)
+        else:
+            shutil.copyfile(source, target)
     return work
 
 
-def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> list:
+# The cabinet's compression. mszip, not LZX `high`: with the agent's Codex
+# (about 450 MB) `high` took the release runner 2 min 40 s per MSI, mszip a
+# fraction of that, for a somewhat larger MSI. `none` is for throwaway test
+# builds.
+COMPRESSION = ("none", "low", "medium", "high", "mszip")
+DEFAULT_COMPRESSION = "mszip"
+
+
+def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path, compression: str = DEFAULT_COMPRESSION) -> list:
     if not manufacturer.strip() or any(ord(c) < 32 for c in manufacturer):
         raise ValueError("--manufacturer must be a non-empty single line")
+    if compression not in COMPRESSION:
+        raise ValueError(f"--compression must be one of {', '.join(COMPRESSION)}")
     return [
         "wix",
         "build",
@@ -96,6 +109,8 @@ def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> 
         f"Version={msi_version(version)}",
         "-d",
         f"Manufacturer={manufacturer}",
+        "-d",
+        f"Compression={compression}",
         # No .wixpdb (debug data) beside the MSI in dist.
         "-pdbtype",
         "none",
@@ -115,6 +130,9 @@ def main(argv=None) -> int:
         "--manufacturer", default=os.environ.get("PORTOS_MSI_MANUFACTURER"), help="the publisher (default $PORTOS_MSI_MANUFACTURER)"
     )
     parser.add_argument("--stage-only", action="store_true", help="stage the files, then stop")
+    parser.add_argument(
+        "--compression", choices=COMPRESSION, default=DEFAULT_COMPRESSION, help=f"the cabinet's compression (default {DEFAULT_COMPRESSION})"
+    )
     parser.add_argument("--agents", type=Path, default=package.AGENTS, help="the agents' catalog and models (default assets/agents)")
     parser.add_argument("--codex-cache", type=Path, help="where the pinned Codex is fetched to (default <target-dir>/codex)")
     parser.add_argument("--codex-pin", type=Path, help="another pin than codex.release (the tests' fixtures only)")
@@ -152,7 +170,7 @@ def main(argv=None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     msi = args.out / f"portos-{version}-{PLATFORM}.msi"
     try:
-        command = wix_command(staged, version, args.manufacturer, msi)
+        command = wix_command(staged, version, args.manufacturer, msi, args.compression)
     except ValueError as e:
         print(f"package_msi: {e}", file=sys.stderr)
         return 2
