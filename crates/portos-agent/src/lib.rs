@@ -10,6 +10,7 @@ pub mod agents;
 pub mod avatar;
 pub mod character;
 pub mod codex;
+pub mod codex_bundle;
 pub mod doctor;
 pub mod editable;
 pub mod gestures;

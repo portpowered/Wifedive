@@ -25,13 +25,17 @@ Layout (one top-level directory, named like the archive):
         config.schema.json
         bin/portos-rtc-receiver-worker[.exe]
     plugins/agent/                   Windows and macOS: the agent plugin, with
-        plugin.toml                  the avatar window beside its worker, where
-        config.schema.json           the worker looks for it
+        plugin.toml                  the avatar window and Codex beside its
+        config.schema.json           worker, where the worker looks for them
         bin/portos-agent-worker[.exe]
         bin/portos-avatar[.exe]
+        bin/codex[.exe]              the pinned Codex release (codex.release),
+        bin/codex-code-mode-host[.exe]  which the droid runs before any other
         licenses/                    the notices of the reading dictionaries
                                      compiled into the worker, from
                                      third_party/portos-ruby-data
+        licenses/codex/LICENSE       and Codex's licence and notice
+        licenses/codex/NOTICE
     agents/                          Windows and macOS: the agents' characters
         NOTICE.md                    for the tray's Choose agent... (their
         <id>/model.vrm               licences in NOTICE.md): VRM models, or
@@ -45,12 +49,21 @@ size and SHA-256 in ``assets/agents/agents.json``, and each pack's files the
 size and SHA-256 its ``character.json`` names; ``--agents DIR`` takes them,
 and that catalog, from another directory (the tests' fixtures).
 
+Codex is fetched at packaging time (scripts/codex_release.py): the assets
+codex.release pins for this platform are downloaded into ``--codex-cache``
+(default ``<target-dir>/codex``), or taken from there when an earlier run
+left them, and every one is checked against its SHA-256 in the pin before
+it is unpacked; packaging fails on any difference. ``--codex-pin`` reads
+another pin, for the tests' fixtures only (scripts/lint_codex_pin.py keeps
+it out of the workflows).
+
     python scripts/package.py --verify dist
 
 checks every file named in ``dist/SHA256SUMS`` and that every archive in
 ``dist`` is listed (exit 1 on any problem).
 
-Exit codes: 0 written (or verified), 1 a build output is missing (or
+Exit codes: 0 written (or verified), 1 a build output is missing, the
+pinned Codex could not be fetched or does not match its pin (or
 verification failed), 2 usage.
 """
 
@@ -67,6 +80,9 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_release  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
@@ -99,9 +115,10 @@ def bundled_plugins(platform_name: str):
     licence does not cover, and has no audio.
 
     The agent plugin ships on Windows and macOS too, with its avatar
-    window (`portos-avatar`, a native webview) beside the worker. On Linux
-    the avatar is a stub and the wake word has no microphone backend, so
-    the plugin could not do anything there yet."""
+    window (`portos-avatar`, a native webview) and the pinned Codex
+    (`codex_release.release_files`) beside the worker. On Linux the avatar
+    is a stub and the wake word has no microphone backend, so the plugin
+    could not do anything there yet."""
     plugins = [("computer-use", "portos-computer-use", ("portos-computer-use-worker",))]
     if platform_name.startswith(("windows-", "macos-")):
         plugins.append(("rtc-receiver", "portos-rtc-receiver", ("portos-rtc-receiver-worker",)))
@@ -109,10 +126,18 @@ def bundled_plugins(platform_name: str):
     return plugins
 
 
-def plugin_files(platform_name: str, build: Path, exe: str):
+def default_codex_cache(build: Path) -> Path:
+    """Where the pinned Codex is fetched to: `codex` beside the profile's
+    build directory (`target/codex`)."""
+    return build.parent / "codex"
+
+
+def plugin_files(platform_name: str, build: Path, exe: str, codex_cache: Path = None, codex_pin: Path = None):
     """(path, source file, executable) for every file of the plugins a
     release for `platform_name` bundles, each under `plugins/<ID>/`. The
-    archive and the installers all lay the plugins out this way."""
+    archive and the installers all lay the plugins out this way. The
+    agent's Codex files are in `codex_cache` (default
+    `default_codex_cache`) once `provision_codex` has fetched them."""
     files = []
     for plugin_id, crate, binaries in bundled_plugins(platform_name):
         plugin = REPO / "crates" / crate / "plugin"
@@ -124,7 +149,24 @@ def plugin_files(platform_name: str, build: Path, exe: str):
         notices = PLUGIN_NOTICES.get(plugin_id)
         if notices:
             files += [(f"plugins/{plugin_id}/licenses/{p.name}", p, False) for p in sorted(notices.iterdir()) if p.is_file()]
+        if plugin_id == "agent":
+            cache = codex_cache or default_codex_cache(build)
+            codex = codex_release.release_files(platform_name, cache, codex_pin or codex_release.PIN)
+            files += [(f"plugins/{plugin_id}/{path}", source, executable) for path, source, executable in codex]
     return files
+
+
+def provision_codex(platform_name: str, build: Path, codex_cache: Path = None, codex_pin: Path = None) -> list:
+    """Fetches and verifies the pinned Codex a release for `platform_name`
+    ships with the agent plugin (none without it). Returns the problems:
+    an invalid pin, a failed download or a digest that differs."""
+    if not any(plugin_id == "agent" for plugin_id, _, _ in bundled_plugins(platform_name)):
+        return []
+    try:
+        codex_release.provision(platform_name, codex_cache or default_codex_cache(build), codex_pin or codex_release.PIN)
+    except (codex_release.CodexError, OSError, tarfile.TarError) as e:
+        return [f"the pinned Codex: {e}"]
+    return []
 
 
 def agent_models(agents: Path = AGENTS, catalog: Path = None):
@@ -202,13 +244,13 @@ def agent_problems(agents: Path = AGENTS, catalog: Path = None) -> list:
     return problems
 
 
-def contents(build: Path, agents: Path = AGENTS):
+def contents(build: Path, agents: Path = AGENTS, codex_cache: Path = None, codex_pin: Path = None):
     """(archive path, source file, executable) for every file, sorted."""
     files = [
         (f"portos{EXE}", build / f"portos{EXE}", True),
         ("README.md", REPO / "README.md", False),
     ]
-    files += plugin_files(host_platform(), build, EXE)
+    files += plugin_files(host_platform(), build, EXE, codex_cache, codex_pin)
     if host_platform().startswith(("windows-", "macos-")):
         # The tray launcher: starts the daemon and opens the droid.
         files.append((f"portos-tray{EXE}", build / f"portos-tray{EXE}", True))
@@ -293,6 +335,8 @@ def main(argv=None) -> int:
     parser.add_argument("--platform", default=None, help=f"archive platform name (default this host; one of {', '.join(PLATFORMS)})")
     parser.add_argument("--verify", type=Path, metavar="DIR", help="only check DIR's archives against its SHA256SUMS; exit 1 on any problem")
     parser.add_argument("--agents", type=Path, default=AGENTS, help="the agents' catalog and models (default assets/agents)")
+    parser.add_argument("--codex-cache", type=Path, help="where the pinned Codex is fetched to (default <target-dir>/codex)")
+    parser.add_argument("--codex-pin", type=Path, help="another pin than codex.release (the tests' fixtures only)")
     args = parser.parse_args(argv)
 
     if args.verify is not None:
@@ -312,7 +356,13 @@ def main(argv=None) -> int:
         print(f"package: cannot package {name} on {host_platform()}; build and package on that system", file=sys.stderr)
         return 2
     build = args.target_dir / args.profile
-    files = contents(build, args.agents)
+    # Like the binaries, this host's: --platform only names the archive.
+    problems = provision_codex(host_platform(), build, args.codex_cache, args.codex_pin)
+    for problem in problems:
+        print(f"package: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    files = contents(build, args.agents, args.codex_cache, args.codex_pin)
     missing = [str(source) for _, source, _ in files if not source.is_file()]
     if missing:
         print(f"package: missing {', '.join(missing)}; run `cargo build --workspace{' --release' if args.profile == 'release' else ''}` first", file=sys.stderr)

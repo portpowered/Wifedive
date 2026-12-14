@@ -181,15 +181,19 @@ class WhatIsSigned(unittest.TestCase):
         self.assertEqual(signing.binaries("linux-amd64"), ["portos", "portos-computer-use-worker"])
         # The MSI's executables (its staged .exe files).
         msi = sorted(Path(path).name for path, _ in package_msi.contents(Path("build")) if path.endswith(".exe"))
-        self.assertEqual(msi, WINDOWS_EXES)
+        # The Codex beside the agent worker comes signed by OpenAI.
+        codex = signing.signed_by_publisher("windows-x64")
+        self.assertEqual(codex, ["codex-code-mode-host.exe", "codex.exe"])
+        self.assertEqual(signing.signed_by_publisher("linux-amd64"), [])
+        self.assertEqual(msi, sorted(WINDOWS_EXES + codex))
         # The PKG's executables are all signed (it leaves out only the tray).
         pkg = {Path(path).name for path, _, mode in package_pkg.contents(Path("build")) if mode == 0o755 and not path.endswith(".sh")}
-        self.assertEqual(pkg, set(MACOS_BINARIES) - {"portos-tray"})
+        self.assertEqual(pkg, set(MACOS_BINARIES) - {"portos-tray"} | set(signing.signed_by_publisher("macos-arm64")))
         # This host's archive: every executable in it.
         host = package.host_platform()
         if host in package.PLATFORMS:
             archive = sorted(Path(name).name for name, _, executable in package.contents(Path("build")) if executable)
-            self.assertEqual(archive, signing.binaries(host))
+            self.assertEqual(archive, sorted(signing.binaries(host) + signing.signed_by_publisher(host)))
 
     def test_stage_copies_them_and_refuses_a_missing_one(self):
         with tempfile.TemporaryDirectory() as tmp:

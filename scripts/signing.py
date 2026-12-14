@@ -87,6 +87,17 @@ def binaries(platform_name: str) -> list:
     return sorted(f"{name}{exe}" for name in names)
 
 
+def signed_by_publisher(platform_name: str) -> list:
+    """The file names of the other executables a release ships: the Codex
+    beside the agent worker, OpenAI's release binaries, which OpenAI has
+    already signed. Nothing here signs them again; `verify` checks their
+    signatures with every other executable in the archive."""
+    if not any(plugin == "agent" for plugin, _, _ in package.bundled_plugins(platform_name)):
+        return []
+    exe = ".exe" if platform_name.startswith("windows-") else ""
+    return sorted(f"{program}{exe}" for program in package.codex_release.PROGRAMS)
+
+
 def located(platform_name: str, directory: Path) -> list:
     paths = [directory.resolve() / name for name in binaries(platform_name)]
     missing = [str(p) for p in paths if not p.is_file()]

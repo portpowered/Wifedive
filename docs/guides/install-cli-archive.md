@@ -16,7 +16,7 @@ It holds one folder with the same name as the archive:
 | `portosw.exe` (Windows only) | Runs the daemon without a console window, for the logon task that `portos service install` creates |
 | `plugins/computer-use/` | The bundled computer-use plugin (`plugin.toml`, `config.schema.json` and `bin/portos-computer-use-worker`), ready for `portos plugin install --from` |
 | `plugins/rtc-receiver/` (Windows and macOS) | The [RTC receiver](rtc-receiver.md) plugin, laid out the same way |
-| `plugins/agent/` (Windows and macOS) | The agent plugin, laid out the same way, with its avatar window `bin/portos-avatar` beside its worker `bin/portos-agent-worker` |
+| `plugins/agent/` (Windows and macOS) | The agent plugin, laid out the same way, with its avatar window `bin/portos-avatar` beside its worker `bin/portos-agent-worker`, and the droid's own Codex: OpenAI's `bin/codex` and `bin/codex-code-mode-host` (the version pinned in `codex.release`), with Codex's licence and notice in `licenses/codex/`. Codex makes the archive about 135–155 MB larger to download and 340–450 MB larger unpacked |
 | `portos-tray` (Windows and macOS) | [The tray launcher](cli.md#the-tray-launcher-portos-tray) |
 | `agents/` (Windows and macOS) | The characters of the agents the tray offers: VRM models (`<id>/model.vrm`) and character packs (`<id>/character.json` and its files, such as Claudia's), and their licences in `NOTICE.md` |
 | `README.md` | The project README, and any `LICENSE` file the repository has |
@@ -32,7 +32,7 @@ cargo build --workspace --release
 python scripts/package.py
 ```
 
-This writes the archive to `dist/` and adds its line to `dist/SHA256SUMS`. `python scripts/package.py --verify dist` checks every archive in `dist` against that file.
+This writes the archive to `dist/` and adds its line to `dist/SHA256SUMS`. On Windows and macOS it first downloads the Codex release pinned in `codex.release` from GitHub, checks each file against the SHA-256 there, and keeps it in `target/codex/` for the next run (`--codex-cache <DIR>` puts it elsewhere); a download that does not match stops the build. `python scripts/package.py --verify dist` checks every archive in `dist` against that file.
 
 ## Check the archive
 

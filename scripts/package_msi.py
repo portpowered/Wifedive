@@ -10,13 +10,17 @@ comment at the top of the .wxs for what it installs and changes.
     python scripts/package_msi.py --profile release --manufacturer NAME
 
 Writes ``dist/portos-<version>-windows-x64.msi`` and adds its line to
-``dist/SHA256SUMS``. Like the archives it is unsigned: the release
+``dist/SHA256SUMS``. Like the archive, it installs the pinned Codex
+beside the agent's worker, fetched and verified at packaging time
+(``--codex-cache``, ``--codex-pin``: see scripts/package.py). Like the
+archives it is unsigned: the release
 workflow's signing job builds it again from Authenticode-signed
 executables and signs it (scripts/signing.py). ``--stage-only`` stops after staging,
 on any host, and prints the staging directory. The manufacturer (the
 publisher shown in Apps & features) is passed in, never assumed.
 
-Exit codes: 0 written, 1 a build output is missing or WiX failed, 2 usage
+Exit codes: 0 written, 1 a build output is missing, the pinned Codex
+could not be fetched or verified, or WiX failed, 2 usage
 (including no `wix` on PATH).
 """
 
@@ -50,8 +54,9 @@ def msi_version(version: str) -> str:
     return f"{major}.{minor}.{patch}"
 
 
-def contents(build: Path, agents: Path = package.AGENTS):
-    """(staged path, source file or bytes) for every file, sorted."""
+def contents(build: Path, agents: Path = package.AGENTS, codex_cache: Path = None, codex_pin: Path = None):
+    """(staged path, source file or bytes) for every file, sorted. The
+    agent's Codex comes from `codex_cache` (`package.provision_codex`)."""
     files = [
         ("portos.exe", build / "portos.exe"),
         ("portosw.exe", build / "portosw.exe"),
@@ -59,25 +64,38 @@ def contents(build: Path, agents: Path = package.AGENTS):
         ("portos.managed", b"msi\n"),
         ("README.md", REPO / "README.md"),
     ]
-    files += [(path, source) for path, source, _ in package.plugin_files(PLATFORM, build, ".exe")]
+    files += [(path, source) for path, source, _ in package.plugin_files(PLATFORM, build, ".exe", codex_cache, codex_pin)]
     # The agents' models for the tray's Choose agent..., and their notices.
     files += [(path, source) for path, source, _ in package.agent_files(PLATFORM, agents)]
     return sorted(files, key=lambda f: f[0])
 
 
-def stage(build: Path, work: Path, agents: Path = package.AGENTS) -> Path:
+def stage(build: Path, work: Path, agents: Path = package.AGENTS, codex_cache: Path = None, codex_pin: Path = None) -> Path:
     if work.exists():
         shutil.rmtree(work)
-    for path, source in contents(build, agents):
+    for path, source in contents(build, agents, codex_cache, codex_pin):
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(source if isinstance(source, bytes) else source.read_bytes())
+        if isinstance(source, bytes):
+            target.write_bytes(source)
+        else:
+            shutil.copyfile(source, target)
     return work
 
 
-def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> list:
+# The cabinet's compression. mszip, not LZX `high`: with the agent's Codex
+# (about 450 MB) `high` took the release runner 2 min 40 s per MSI, mszip a
+# fraction of that, for a somewhat larger MSI. `none` is for throwaway test
+# builds.
+COMPRESSION = ("none", "low", "medium", "high", "mszip")
+DEFAULT_COMPRESSION = "mszip"
+
+
+def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path, compression: str = DEFAULT_COMPRESSION) -> list:
     if not manufacturer.strip() or any(ord(c) < 32 for c in manufacturer):
         raise ValueError("--manufacturer must be a non-empty single line")
+    if compression not in COMPRESSION:
+        raise ValueError(f"--compression must be one of {', '.join(COMPRESSION)}")
     return [
         "wix",
         "build",
@@ -91,6 +109,8 @@ def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> 
         f"Version={msi_version(version)}",
         "-d",
         f"Manufacturer={manufacturer}",
+        "-d",
+        f"Compression={compression}",
         # No .wixpdb (debug data) beside the MSI in dist.
         "-pdbtype",
         "none",
@@ -110,7 +130,12 @@ def main(argv=None) -> int:
         "--manufacturer", default=os.environ.get("PORTOS_MSI_MANUFACTURER"), help="the publisher (default $PORTOS_MSI_MANUFACTURER)"
     )
     parser.add_argument("--stage-only", action="store_true", help="stage the files, then stop")
+    parser.add_argument(
+        "--compression", choices=COMPRESSION, default=DEFAULT_COMPRESSION, help=f"the cabinet's compression (default {DEFAULT_COMPRESSION})"
+    )
     parser.add_argument("--agents", type=Path, default=package.AGENTS, help="the agents' catalog and models (default assets/agents)")
+    parser.add_argument("--codex-cache", type=Path, help="where the pinned Codex is fetched to (default <target-dir>/codex)")
+    parser.add_argument("--codex-pin", type=Path, help="another pin than codex.release (the tests' fixtures only)")
     args = parser.parse_args(argv)
 
     if not args.stage_only:
@@ -121,7 +146,14 @@ def main(argv=None) -> int:
             print("package_msi: the WiX toolset (`wix`, v4 or later) is not on PATH; use --stage-only without it", file=sys.stderr)
             return 2
     build = args.target_dir / args.profile
-    missing = [str(source) for _, source in contents(build, args.agents) if not isinstance(source, bytes) and not source.is_file()]
+    problems = package.provision_codex(PLATFORM, build, args.codex_cache, args.codex_pin)
+    for problem in problems:
+        print(f"package_msi: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    missing = [
+        str(source) for _, source in contents(build, args.agents, args.codex_cache, args.codex_pin) if not isinstance(source, bytes) and not source.is_file()
+    ]
     if missing:
         print(f"package_msi: missing {', '.join(missing)}; run `cargo build --workspace --release` on Windows first", file=sys.stderr)
         return 1
@@ -130,7 +162,7 @@ def main(argv=None) -> int:
         print(f"package_msi: {problem}", file=sys.stderr)
     if problems:
         return 1
-    staged = stage(build, args.target_dir / "msi" / PLATFORM, args.agents)
+    staged = stage(build, args.target_dir / "msi" / PLATFORM, args.agents, args.codex_cache, args.codex_pin)
     if args.stage_only:
         print(staged)
         return 0
@@ -138,7 +170,7 @@ def main(argv=None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     msi = args.out / f"portos-{version}-{PLATFORM}.msi"
     try:
-        command = wix_command(staged, version, args.manufacturer, msi)
+        command = wix_command(staged, version, args.manufacturer, msi, args.compression)
     except ValueError as e:
         print(f"package_msi: {e}", file=sys.stderr)
         return 2

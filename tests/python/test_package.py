@@ -25,6 +25,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_fixture  # noqa: E402
 import package  # noqa: E402
 
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
@@ -74,9 +76,14 @@ class PackageTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.agents = fake_agents(self.tmp / "agents")
+        # A stand-in for the pinned Codex, already in its cache: nothing is downloaded.
+        self.codex = codex_fixture.codex_args(*codex_fixture.fake_release(self.tmp / "codex"))
+
+    def pack(self, out, *args):
+        return run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(out), "--agents", str(self.agents), *self.codex, *args)
 
     def build(self, out):
-        code, stdout, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(out), "--agents", str(self.agents))
+        code, stdout, err = self.pack(out)
         self.assertEqual(code, 0, err)
         archive = Path(stdout.strip())
         self.assertTrue(archive.is_file(), stdout)
@@ -120,6 +127,9 @@ class PackageTests(unittest.TestCase):
             expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
             # With the notices of the reading dictionaries the worker compiles in.
             expected += [f"plugins/agent/licenses/{name}" for name in RUBY_NOTICES]
+            # And the pinned Codex beside the worker, with its licence and notice.
+            expected += [f"plugins/agent/bin/codex{exe}", f"plugins/agent/bin/codex-code-mode-host{exe}"]
+            expected += ["plugins/agent/licenses/codex/LICENSE", "plugins/agent/licenses/codex/NOTICE"]
             # And the tray launcher, beside `portos`, with the agents' models.
             expected.append(f"portos-tray{exe}")
             expected += ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"]
@@ -133,20 +143,33 @@ class PackageTests(unittest.TestCase):
             model = root / "agents" / agent / "model.vrm"
             if model.exists():
                 self.assertEqual(model.read_bytes(), (self.agents / agent / "model.vrm").read_bytes())
+        codex = root / "plugins" / "agent" / "bin" / f"codex{exe}"
+        if codex.exists():
+            # Unpacked from the verified archive for this platform.
+            self.assertEqual(codex.read_bytes(), codex_fixture.stand_in("codex", package.host_platform()))
         if os.name != "nt":
             self.assertTrue(os.access(root / "portos", os.X_OK))
-            for name in WORKERS:
+            for name in WORKERS + (["codex", "codex-code-mode-host"] if codex.exists() else []):
                 self.assertTrue(any(os.access(p, os.X_OK) for p in root.glob(f"plugins/*/bin/{name}")), name)
 
     @unittest.skipIf(package.host_platform().startswith("linux-"), "Linux archives have no agents")
     def test_the_models_must_be_the_real_files(self):
         model = self.agents / "vita" / "model.vrm"
         model.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
-        code, _, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(self.tmp / "d"), "--agents", str(self.agents))
+        code, _, err = self.pack(self.tmp / "d")
         self.assertEqual((code, "git lfs pull" in err), (1, True), err)
         model.write_bytes(b"glTF something else")
-        code, _, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(self.tmp / "d"), "--agents", str(self.agents))
+        code, _, err = self.pack(self.tmp / "d")
         self.assertEqual((code, "SHA-256" in err), (1, True), err)
+
+    @unittest.skipIf(package.host_platform().startswith("linux-"), "Linux archives have no agent plugin, so no Codex")
+    def test_an_invalid_codex_pin_fails(self):
+        pin = Path(self.codex[1])
+        text = pin.read_text(encoding="utf-8")
+        pin.write_text(text.replace("[assets.linux-arm64]", "[assets.linux-other]"), encoding="utf-8")
+        code, _, err = self.pack(self.tmp / "d")
+        self.assertEqual((code, "invalid codex.release" in err), (1, True), err)
+        self.assertFalse((self.tmp / "d").exists(), "nothing is written")
 
     def test_a_character_packs_files_must_be_the_real_files(self):
         portrait = self.agents / "claudia" / "portrait.png"

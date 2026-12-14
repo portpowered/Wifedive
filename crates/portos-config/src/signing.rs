@@ -102,8 +102,10 @@ pub fn statement(dir: &Path) -> Result<String, String> {
     files.sort();
     let mut out = format!("{FORMAT}\n");
     for rel in files {
-        let bytes = std::fs::read(dir.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
-        let _ = writeln!(out, "{} {rel}", hex(&Sha256::digest(&bytes)));
+        // Streamed: the agent plugin ships Codex, a file of hundreds of MB.
+        let mut hasher = Sha256::new();
+        std::fs::File::open(dir.join(&rel)).and_then(|mut f| std::io::copy(&mut f, &mut hasher)).map_err(|e| format!("{rel}: {e}"))?;
+        let _ = writeln!(out, "{} {rel}", hex(&hasher.finalize()));
     }
     Ok(out)
 }

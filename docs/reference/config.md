@@ -81,7 +81,7 @@ The droid; see [the droid guide](../guides/agent-avatar.md). `portos agent setup
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | `"Droid"` | Display name of the `assistant` route, and the droid's name in its instructions. |
-| `codex_path` | string | beside the worker, then `PATH` | The Codex executable (`codex`, or `codex.exe`/`codex.cmd` on Windows). `portos agent setup --codex` sets it. |
+| `codex_path` | string | the Codex Port OS ships beside the worker, then `PATH` | The Codex executable (`codex`, or `codex.exe`/`codex.cmd` on Windows). `portos agent setup --codex` sets it. Set it to use another Codex, such as the patched one `voice = "realtime"` needs. |
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` executable the droid's Codex runs as its `portos` MCP server (`portos --home <home> mcp`). `portos agent setup` sets it to itself. |
 | `model` | string | the default of the models Codex lists for your account | The Codex model for agent turns. Unset, the droid asks Codex which models your account has and uses the one Codex marks as its default (the daemon log says which). |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | `live`: a GPT-Live (realtime v3) voice call; works with the stock Codex. `realtime`: the Realtime API (v2); needs the patched Codex. `off`: no voice call, captions only. |

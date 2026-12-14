@@ -1140,27 +1140,11 @@ impl Actor {
     }
 }
 
-/// Finds the Codex executable: the configured path, then one beside the
-/// worker, then `PATH`.
+/// Finds the Codex executable: the configured path, then the one Port OS
+/// ships beside the worker, then `PATH` ([`crate::codex_bundle::locate`]).
 #[must_use]
 pub fn find_codex(configured: Option<&Path>, beside: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = configured {
-        return Some(p.to_owned());
-    }
-    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] };
-    let dirs = beside
-        .map(Path::to_owned)
-        .into_iter()
-        .chain(std::env::var_os("PATH").map_or_else(Vec::new, |p| std::env::split_paths(&p).collect::<Vec<_>>()));
-    for dir in dirs {
-        for name in names {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    crate::codex_bundle::locate(configured, beside).map(|(path, _)| path)
 }
 
 fn exe(name: &str) -> String {

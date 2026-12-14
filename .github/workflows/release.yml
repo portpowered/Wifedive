@@ -27,6 +27,9 @@ on:
       - scripts/release-gates.json
       - scripts/signing.py
       - scripts/package*.py
+      # The Codex the agent plugin ships (scripts/codex_release.py fetches it).
+      - codex.release
+      - scripts/codex_release.py
       - scripts/sbom.py
       - packaging/macos/entitlements/**
       # The installer tests that only this workflow runs (the MSI install).

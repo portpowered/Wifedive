@@ -126,6 +126,19 @@ class SbomTests(unittest.TestCase):
         self.assertNotEqual(a["serialNumber"], b["serialNumber"])
         self.assertRegex(a["serialNumber"], r"^urn:uuid:[0-9a-f-]{36}$")
 
+    def test_the_codex_the_agent_ships_is_listed_with_its_assets(self):
+        pin = sbom.codex_release.pinned()
+        for platform_name in ("windows-x64", "macos-arm64", "macos-x64"):
+            codex = sbom.codex_component(platform_name)
+            self.assertEqual((codex["name"], codex["version"]), ("codex", pin["version"]))
+            self.assertEqual(codex["purl"], f"pkg:github/openai/codex@{pin['tag']}")
+            self.assertEqual(codex["licenses"], [{"expression": "Apache-2.0"}])
+            hashes = {r["url"].rsplit("/", 1)[1]: r["hashes"] for r in codex["externalReferences"]}
+            self.assertEqual(hashes, {name: [{"alg": "SHA-256", "content": d}] for name, d in pin["assets"][platform_name].items()})
+        # Linux ships no agent plugin, so no Codex.
+        bom = sbom.sbom(metadata(), sbom.lock_checksums(LOCK), "linux-amd64", "1.2.0", 0)
+        self.assertNotIn("codex", {c["name"] for c in bom["components"]})
+
     def test_windows_and_macos_ship_the_rtc_receiver_and_the_agent_too(self):
         with self.assertRaisesRegex(ValueError, "portos-rtc-receiver, portos-agent"):
             sbom.sbom(metadata(), {}, "windows-x64", "1.2.0", 0)
@@ -176,7 +189,8 @@ class SbomTests(unittest.TestCase):
         self.assertNotIn("file:", text)
         self.assertNotIn(str(REPO.as_posix()), text.replace("\\\\", "/"))
         self.assertEqual(bom["metadata"]["properties"][0], {"name": "portos:platform", "value": host})
-        registry = [c for c in bom["components"] if not c["name"].startswith("portos")]
+        self.assertEqual("codex" in names, not host.startswith("linux-"), "the agent's Codex ships on Windows and macOS")
+        registry = [c for c in bom["components"] if c["purl"].startswith("pkg:cargo/") and not c["name"].startswith("portos")]
         self.assertTrue(all(len(c["hashes"][0]["content"]) == 64 for c in registry), "every crates.io crate is pinned")
         self.assertEqual(sbom.package.verify(out), [])
         with contextlib.redirect_stderr(io.StringIO()):
