@@ -44,7 +44,7 @@ Images a device returns, such as a computer-use observation, reach the tool as M
 
 ## Daemon or not
 
-When a daemon is running for the home, `portos mcp` sends everything to it, so the tool sees the same devices and state as your other programs. Without one, `portos mcp` starts a temporary runtime for the length of the session and stops it, with its plugin workers, when the tool closes the connection. Run [the daemon or the service](run-as-daemon.md) if you use the tool often: plugins then start once, not per session.
+When a daemon is running for the home, `portos mcp` sends everything to it, so the tool sees the same devices and state as your other programs. Without one, `portos mcp` starts a temporary runtime for the length of the session and stops it, with its plugin workers, when the tool closes the connection. If the daemon starts while such a session is open (at login, or from the tray), the session hands Port OS's home over to it: it lets its calls finish, stops its runtime, and sends everything to the daemon from then on. Run [the daemon or the service](run-as-daemon.md) if you use the tool often: plugins then start once, not per session.
 
 ## Allow desktop control
 

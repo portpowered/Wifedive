@@ -161,7 +161,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos config validate` | Checks `portos.toml`, instances and plugins without changing anything. |
 | `portos config plan` | Shows what applying the configuration would start, replace or stop. |
 | `portos config apply` | Asks the running daemon to apply the configuration now. |
-| `portos daemon` | Runs the runtime in the foreground. |
+| `portos daemon` | Runs the runtime in the foreground. If a temporary runtime holds the home (`portos mcp` with no daemon, say), the daemon asks it for the home and waits up to a minute; another daemon that answers keeps the home (exit code 5). |
 | `portos stop` | Stops the daemon for this home. |
 | `portos app-server` | Serves the local API as JSON-RPC on stdio to a parent process. |
 | `portos mcp` | Serves devices to an MCP client on stdio. |
