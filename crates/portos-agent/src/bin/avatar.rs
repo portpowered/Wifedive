@@ -195,11 +195,20 @@ mod window {
             .with_transparent(true)
             .with_always_on_top(true)
             .with_resizable(false);
-        let builder = match spot {
-            Some(at) => builder.with_position(at),
-            None => builder,
+        let window = match spot {
+            // Hidden until it is in place: the spot is for the page (the
+            // window's inside), and the system's frame around it, invisible
+            // borders included, is only known once the window is made.
+            Some(at) => {
+                let window = builder.with_visible(false).with_position(at).build(event_loop).map_err(|e| e.to_string())?;
+                if let (Ok(outer), Ok(inner)) = (window.outer_position(), window.inner_position()) {
+                    window.set_outer_position(PhysicalPosition::new(at.x - (inner.x - outer.x), at.y - (inner.y - outer.y)));
+                }
+                window.set_visible(true);
+                window
+            }
+            None => builder.build(event_loop).map_err(|e| e.to_string())?,
         };
-        let window = builder.build(event_loop).map_err(|e| e.to_string())?;
         // From now on it has opened before: the next open is in the corner.
         if !window_size::opened_before(data) {
             let _ = window_size::save(data, start);
@@ -304,8 +313,9 @@ mod window {
             *flow = spot.flush(&state_dir, matches!(event, Event::LoopDestroyed));
             match event {
                 Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {}
+                // The page's spot, not the frame's: the one it opens at.
                 Event::WindowEvent { event: WindowEvent::Moved(at), .. } => {
-                    if let Some(f) = spot.moved(at) {
+                    if let Some(f) = spot.moved(window.inner_position().unwrap_or(at)) {
                         *flow = f;
                     }
                 }

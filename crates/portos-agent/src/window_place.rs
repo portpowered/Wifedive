@@ -1,4 +1,5 @@
-//! Where the droid window opens, in physical screen pixels:
+//! Where the droid window opens: where its page (the window's inside,
+//! without the system's frame) goes, in physical screen pixels:
 //!
 //! - The first time it ever opens (setup, with no `window.json` yet), in
 //!   the middle of the main monitor's work area, where you are looking.
