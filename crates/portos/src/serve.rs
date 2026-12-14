@@ -15,14 +15,56 @@ use crate::exit::{self, Failure};
 /// Takes ownership of a home for a long-running mode.
 fn own(home: &Home) -> Result<(HomeLock, Arc<Runtime>), Failure> {
     home.init()?;
-    let lock = HomeLock::try_acquire(home).map_err(|e| match e {
+    let lock = HomeLock::try_acquire(home).map_err(|e| lock_failure(&e))?;
+    Ok((lock, open(home)?))
+}
+
+fn open(home: &Home) -> Result<Arc<Runtime>, Failure> {
+    Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))
+}
+
+fn lock_failure(e: &LockError) -> Failure {
+    match e {
         LockError::Busy(h) => {
             Failure::new(exit::HOME_BUSY, format!("a Port OS runtime is already running for {h}; use `portos status` to reach it"))
         }
         e @ LockError::Io { .. } => Failure::new(exit::FAILURE, e.to_string()),
-    })?;
-    let runtime = Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
-    Ok((lock, runtime))
+    }
+}
+
+/// How long a starting daemon waits for a temporary runtime to give it the home.
+const HANDOVER_WAIT: Duration = Duration::from_mins(1);
+
+/// Takes ownership of a home for the daemon. A runtime that holds the home
+/// and does not answer is a temporary one (`portos mcp` with no daemon,
+/// which can run for days): the daemon asks it for the home and waits for
+/// it. Another daemon that answers keeps the home.
+async fn own_for_daemon(home: &Home) -> Result<(HomeLock, Arc<Runtime>), Failure> {
+    home.init()?;
+    let deadline = tokio::time::Instant::now() + HANDOVER_WAIT;
+    let mut request = None;
+    let lock = loop {
+        match HomeLock::try_acquire(home) {
+            Ok(lock) => break Ok(lock),
+            Err(LockError::Busy(_)) if tokio::time::Instant::now() < deadline => {
+                if matches!(ipc::connect(home).await, Ok(Some(_))) {
+                    break Err(lock_failure(&LockError::Busy(home.root().display().to_string())));
+                }
+                if request.is_none() {
+                    tracing::info!("another Port OS runtime holds the home; asking it to hand the home over");
+                    match HomeLock::request_handover(home) {
+                        Ok(r) => request = Some(r),
+                        Err(e) => break Err(Failure::new(exit::HOME_BUSY, format!("cannot ask for the home: {e}"))),
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => break Err(lock_failure(&e)),
+        }
+    };
+    drop(request);
+    let lock = lock?;
+    Ok((lock, open(home)?))
 }
 
 /// Starts configured instances. Invalid configuration is logged, not fatal:
@@ -74,7 +116,7 @@ pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
             "running under the Windows Service Control Manager arrives with the installer (M4); run `portos daemon` in a terminal for now",
         ));
     }
-    let (lock, runtime) = own(&home)?;
+    let (lock, runtime) = own_for_daemon(&home).await?;
     runtime.mark_serving();
     runtime.set_starting(true);
     let stop = CancellationToken::new();
@@ -192,21 +234,78 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The MCP session's client: `None` only while a handover failed.
+type Shared = Arc<tokio::sync::RwLock<Option<Client>>>;
+
 pub async fn mcp(home: Home, no_ephemeral: bool) -> Result<(), Failure> {
     home.init()?;
-    let client = Arc::new(Client::connect(&home, no_ephemeral, Need::All).await?);
-    tracing::info!(daemon = client.is_daemon(), "portos mcp serving on stdio");
+    let first = Client::connect(&home, no_ephemeral, Need::All).await?;
+    tracing::info!(daemon = first.is_daemon(), "portos mcp serving on stdio");
+    let client: Shared = Arc::new(tokio::sync::RwLock::new(Some(first)));
     let c = client.clone();
     let server = McpServer::new(backend(move |method, params| {
         let c = c.clone();
-        async move { c.call(&method, params).await }
+        async move {
+            match c.read().await.as_ref() {
+                Some(client) => client.call(&method, params).await,
+                None => Err(crate::client::daemon_stopped()),
+            }
+        }
     }));
+    let handover = tokio::spawn(hand_over_when_asked(home.clone(), client.clone()));
     let peer = server.serve(tokio::io::stdin(), tokio::io::stdout());
     tokio::select! {
         () = peer.closed() => {}
         () = terminate_signal() => {}
     }
+    handover.abort();
     peer.close().await;
-    client.close().await;
+    if let Some(client) = client.write().await.take() {
+        client.close().await;
+    }
     Ok(())
+}
+
+/// A session can run for days. While it holds the home with a temporary
+/// runtime, a daemon that starts asks for the home: the session lets its
+/// calls finish, stops its runtime, releases the home and talks to the
+/// daemon from then on.
+async fn hand_over_when_asked(home: Home, client: Shared) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let temporary = client.read().await.as_ref().is_some_and(|c| !c.is_daemon());
+        if !temporary || !HomeLock::handover_wanted(&home) {
+            continue;
+        }
+        let mut current = client.write().await;
+        tracing::info!("a Port OS daemon is starting; handing the home over to it");
+        if let Some(old) = current.take() {
+            old.close().await;
+        }
+        *current = after_handover(&home).await;
+        match current.as_ref() {
+            Some(c) if c.is_daemon() => tracing::info!("now using the Port OS daemon"),
+            Some(_) => tracing::warn!("the daemon did not start; serving with a temporary runtime again"),
+            None => tracing::warn!("the daemon did not start and the home could not be taken back"),
+        }
+    }
+}
+
+/// The daemon that asked for the home, once it answers; a temporary
+/// runtime again if it never does.
+async fn after_handover(home: &Home) -> Option<Client> {
+    let deadline = tokio::time::Instant::now() + HANDOVER_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(c)) = Client::connect_daemon(home).await {
+            return Some(c);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    match Client::connect(home, false, Need::All).await {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!("{}", e.message);
+            None
+        }
+    }
 }

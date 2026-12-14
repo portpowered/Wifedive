@@ -84,6 +84,11 @@ impl Client {
         Ok(Self::Ephemeral { runtime, api, _lock: lock })
     }
 
+    /// The daemon, if one answers now; never a temporary runtime.
+    pub async fn connect_daemon(home: &Home) -> Result<Option<Self>, Failure> {
+        Ok(daemon(home).await?.map(|peer| Self::daemon_client(home, peer)))
+    }
+
     fn daemon_client(home: &Home, peer: Peer) -> Self {
         Self::Daemon { home: home.clone(), peer: tokio::sync::Mutex::new(peer) }
     }
@@ -132,7 +137,7 @@ impl Client {
 
 /// The daemon this client used is gone and none answers now. Nothing was
 /// sent, so retrying is safe once a daemon runs again.
-fn daemon_stopped() -> RpcError {
+pub(crate) fn daemon_stopped() -> RpcError {
     RpcError::new(error_codes::UNAVAILABLE, "the Port OS daemon stopped; start it again with `portos daemon` (nothing was sent)")
         .with_data("reason", json!("DAEMON_STOPPED"))
 }

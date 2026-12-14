@@ -621,33 +621,17 @@ impl Runtime {
     /// reconcile lock.
     async fn apply(&self, desired: DesiredState, only: Option<&BTreeSet<String>>) -> ReconcileReport {
         let the_plan = plan(&desired, &self.observed().await, only);
+        // Stops first, one at a time; then the starts, replacements and
+        // keeps, each of a different instance, all at once: a plugin that
+        // looks for devices as it starts (AirPlay, Cast, IPP, Roku, Sonos)
+        // takes 3 to 4 seconds, and one after another they held the daemon's
+        // start, and the tray's, for some 20 seconds.
+        let (stops, others): (Vec<Action>, Vec<Action>) = the_plan.actions.into_iter().partition(|a| matches!(a, Action::Stop { .. }));
         let mut results = Vec::new();
-        for action in the_plan.actions {
-            let outcome = match &action {
-                Action::Start { instance } => self.start_instance(desired.instances[instance].clone(), true).await,
-                Action::Replace { instance } => {
-                    self.stop_instance(instance, false).await;
-                    self.start_instance(desired.instances[instance].clone(), true).await
-                }
-                Action::Stop { instance, .. } => {
-                    let removed = !desired.instances.contains_key(instance);
-                    self.stop_instance(instance, removed).await;
-                    // A removed instance's media goes with it.
-                    if removed && let Some(media) = &self.deps.media {
-                        media.forget_instance(instance);
-                    }
-                    if removed {
-                        let _ = std::fs::remove_file(self.route_cache(instance));
-                    }
-                    Ok(())
-                }
-                Action::Keep { instance } => {
-                    self.keep(&desired.instances[instance]).await;
-                    Ok(())
-                }
-            };
-            results.push(StepResult { action, ok: outcome.is_ok(), error: outcome.err() });
+        for action in stops {
+            results.push(self.step(&desired, action).await);
         }
+        results.extend(futures_util::future::join_all(others.into_iter().map(|action| self.step(&desired, action))).await);
         // An `on-demand` instance that is not running is listed from its
         // route cache, or, with none for this revision, started once to
         // learn its routes and stopped again when idle.
@@ -674,6 +658,34 @@ impl Runtime {
         });
         *self.last_desired.write().await = Some(desired);
         ReconcileReport { results }
+    }
+
+    /// One action of a reconcile.
+    async fn step(&self, desired: &DesiredState, action: Action) -> StepResult {
+        let outcome = match &action {
+            Action::Start { instance } => self.start_instance(desired.instances[instance].clone(), true).await,
+            Action::Replace { instance } => {
+                self.stop_instance(instance, false).await;
+                self.start_instance(desired.instances[instance].clone(), true).await
+            }
+            Action::Stop { instance, .. } => {
+                let removed = !desired.instances.contains_key(instance);
+                self.stop_instance(instance, removed).await;
+                // A removed instance's media goes with it.
+                if removed && let Some(media) = &self.deps.media {
+                    media.forget_instance(instance);
+                }
+                if removed {
+                    let _ = std::fs::remove_file(self.route_cache(instance));
+                }
+                Ok(())
+            }
+            Action::Keep { instance } => {
+                self.keep(&desired.instances[instance]).await;
+                Ok(())
+            }
+        };
+        StepResult { action, ok: outcome.is_ok(), error: outcome.err() }
     }
 
     async fn observed(&self) -> BTreeMap<String, ObservedInstance> {

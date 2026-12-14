@@ -194,7 +194,8 @@ mod window {
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(true)
-            .with_resizable(false);
+            .with_resizable(false)
+            .with_window_icon(super::window_icon());
         let window = match spot {
             // Hidden until it is in place: the spot is for the page (the
             // window's inside), and the system's frame around it, invisible
@@ -436,4 +437,17 @@ mod window {
         let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
         matches!(name, "127.0.0.1" | "localhost").then(|| format!("http://{host}/"))
     }
+}
+
+/// The Port OS icon, for Alt-Tab and the taskbar: the one the build script
+/// puts in `portos-avatar.exe` (group 1), not the system's blank one.
+#[cfg(windows)]
+fn window_icon() -> Option<tao::window::Icon> {
+    use tao::platform::windows::IconExtWindows;
+    tao::window::Icon::from_resource(1, None).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn window_icon() -> Option<tao::window::Icon> {
+    None
 }

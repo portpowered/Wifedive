@@ -62,7 +62,7 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
-    let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
+    let event = next_event(&mut rx).await;
     assert!(matches!(event, Some(BrainEvent::CallClosed { .. })), "{event:?}");
     brain.stop().await;
 }
@@ -262,7 +262,7 @@ async fn hanging_up_stops_a_running_turn() {
     let e = turn.await.unwrap().unwrap_err();
     assert_eq!(e.code, error_codes::OUTCOME_UNKNOWN);
     assert_eq!(reason(&e), Some(TURN_CANCELLED));
-    let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
+    let event = next_event(&mut rx).await;
     assert!(matches!(event, Some(BrainEvent::CallClosed { .. })), "{event:?}");
     logged(home.path(), "interrupted turn-1").await;
     // Codex is still there for the next turn.
@@ -277,7 +277,7 @@ async fn stopped_codex_is_reported() {
     let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     brain.turn("first").await.unwrap();
     brain.stop().await;
-    let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
+    let event = next_event(&mut rx).await;
     assert!(matches!(event, Some(BrainEvent::Exited(_))), "{event:?}");
     // Nothing is sent to a Codex that has exited, so nothing was done.
     let e = brain.turn("hi").await.unwrap_err();
@@ -302,6 +302,16 @@ async fn lines(home: &Path, file: &str, n: usize) -> Vec<String> {
     }
 }
 
+/// The next event other than a turn starting or ending.
+async fn next_event(rx: &mut mpsc::Receiver<BrainEvent>) -> Option<BrainEvent> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap() {
+            Some(BrainEvent::Working(_)) => {}
+            other => return other,
+        }
+    }
+}
+
 async fn avatar() -> crate::avatar::AvatarServer {
     let (tx, _rx) = mpsc::channel(8);
     crate::avatar::AvatarServer::start(0, None, None, None, tx).await.unwrap()
@@ -323,6 +333,54 @@ async fn the_camera_tool_comes_only_with_a_camera() {
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera"]);
+}
+
+/// With no `model` setting, threads run on the default of the models Codex
+/// lists for the account, not on Codex's own default, which the account
+/// may not have (every turn then failed: "open Chrome" did nothing). The
+/// `model` setting is Codex's to use; a list with no default gives its
+/// first shown model, and an empty one leaves the model to Codex.
+#[tokio::test]
+async fn threads_run_on_a_model_codex_lists_for_the_account() {
+    async fn thread_model(setup: impl FnOnce(&std::path::Path)) -> Vec<String> {
+        let home = tempfile::tempdir().unwrap();
+        setup(home.path());
+        let (tx, _rx) = mpsc::channel(8);
+        let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+        brain.turn("hi").await.unwrap();
+        brain.new_thread().await;
+        brain.turn("hi").await.unwrap();
+        brain.stop().await;
+        lines(home.path(), "thread-models.log", 2).await
+    }
+    assert_eq!(thread_model(|_| {}).await, ["gpt-listed-default", "gpt-listed-default"], "the listed default, not a hidden model");
+    let setting = |home: &std::path::Path| std::fs::write(home.join("config.toml"), "model = \"gpt-mine\"\n").unwrap();
+    assert_eq!(thread_model(setting).await, ["none", "none"], "the setting is Codex's to use");
+    let no_default = |home: &std::path::Path| {
+        let models = r#"[{"model": "gpt-hidden", "hidden": true}, {"model": "gpt-first"}, {"model": "gpt-second"}]"#;
+        std::fs::write(home.join("fake-models.json"), models).unwrap();
+    };
+    assert_eq!(thread_model(no_default).await, ["gpt-first", "gpt-first"]);
+    let none = |home: &std::path::Path| std::fs::write(home.join("fake-models.json"), "[]").unwrap();
+    assert_eq!(thread_model(none).await, ["none", "none"]);
+}
+
+/// Codex's turns are reported as they start and end: a call stays up while
+/// the work it handed Codex runs.
+#[tokio::test]
+async fn a_turn_is_reported_as_it_starts_and_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+    brain.turn("hi").await.unwrap();
+    brain.stop().await;
+    let mut working = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let BrainEvent::Working(on) = event {
+            working.push(on);
+        }
+    }
+    assert_eq!(working, [true, false]);
 }
 
 #[tokio::test]
@@ -587,9 +645,11 @@ async fn alive(pid: u32) -> bool {
     }
 }
 
-/// Waits until process `pid` has exited, or fails after 10 s.
+/// Waits until process `pid` has exited, or fails after 20 s: a leak still
+/// fails, and a loaded Windows runner, where `taskkill` and the process
+/// list lag, has time (10 s was once not enough in CI).
 pub(crate) async fn gone(pid: u32, what: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while alive(pid).await {
         assert!(tokio::time::Instant::now() < deadline, "{what} (pid {pid}) is still running");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -612,7 +672,8 @@ async fn a_codex_that_does_not_answer_thread_start_is_restarted_and_the_call_sta
 
     let [(old, its_child)] = hung(home.path(), 1).await[..] else { panic!("one hung Codex") };
     let requests = requests(home.path());
-    assert_eq!(asked(&requests, old), ["initialize", "account/read", "thread/start"]);
+    // The model is asked once: the new Codex's threads run on it too.
+    assert_eq!(asked(&requests, old), ["initialize", "account/read", "model/list", "thread/start"]);
     let new = requests.iter().find(|(_, m)| m == "thread/realtime/start").unwrap().0;
     assert_ne!(new, old);
     assert_eq!(asked(&requests, new), ["initialize", "thread/start", "thread/realtime/start"]);
@@ -622,7 +683,9 @@ async fn a_codex_that_does_not_answer_thread_start_is_restarted_and_the_call_sta
     // The fresh Codex goes on serving, and the droid was not told that
     // Codex stopped.
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
-    assert!(rx.try_recv().is_err(), "an event: {:?}", rx.try_recv());
+    while let Ok(event) = rx.try_recv() {
+        assert!(matches!(event, BrainEvent::Working(_)), "an event: {event:?}");
+    }
     brain.stop().await;
 }
 

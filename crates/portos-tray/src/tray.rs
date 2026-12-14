@@ -195,6 +195,21 @@ fn window_builder(title: &str, spec: page::Window) -> WindowBuilder {
         .with_minimizable(true)
         .with_maximizable(spec.maximizable)
         .with_closable(true)
+        .with_window_icon(window_icon())
+}
+
+/// The Port OS icon for a window's title bar and taskbar button: the one
+/// the build script puts in `portos-tray.exe` (group 1). Without it the
+/// window shows the system's blank one.
+#[cfg(windows)]
+fn window_icon() -> Option<tao::window::Icon> {
+    use tao::platform::windows::IconExtWindows;
+    tao::window::Icon::from_resource(1, None).ok()
+}
+
+#[cfg(not(windows))]
+fn window_icon() -> Option<tao::window::Icon> {
+    None
 }
 
 fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home, view: View) -> Result<Setup, String> {
@@ -223,6 +238,8 @@ struct SettingsWindow {
     window: Window,
     webview: WebView,
     _context: WebContext,
+    /// When it was asked for: its timings in `tray.log` count from here.
+    asked: Instant,
 }
 
 fn open_settings(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home) -> Result<SettingsWindow, String> {
@@ -237,7 +254,7 @@ fn open_settings(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &A
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(SettingsWindow { window, webview, _context: context })
+    Ok(SettingsWindow { window, webview, _context: context, asked: Instant::now() })
 }
 
 struct Tray {
@@ -267,6 +284,8 @@ struct Tray {
     signed_in: bool,
     /// Quitting: exit at this moment at the latest.
     quitting: Option<Instant>,
+    /// When the tray started.
+    started: Instant,
 }
 
 impl Tray {
@@ -410,19 +429,37 @@ impl Tray {
             open.window.set_focus();
             return;
         }
+        let asked = Instant::now();
         match open_settings(target, &self.proxy, &self.agents, &self.home) {
-            Ok(window) => self.settings = Some(window),
+            Ok(mut window) => {
+                window.asked = asked;
+                self.timing("the window is up", asked);
+                self.settings = Some(window);
+            }
             Err(e) => log(&self.home, &format!("cannot open the settings window: {e}")),
         }
     }
 
     /// The settings window's state, read again (on a worker thread).
     fn load_settings(&self) {
-        if self.settings.is_none() {
-            return;
-        }
+        let Some(open) = &self.settings else { return };
+        self.timing("its page asks for the settings", open.asked);
         let (cli, home, agents, proxy) = (self.cli.clone(), self.home.clone(), self.agents.clone(), self.proxy.clone());
-        std::thread::spawn(move || proxy.send(User::SettingsState(settings::load(&cli, &home, &agents))));
+        std::thread::spawn(move || {
+            let read = Instant::now();
+            let state = settings::load(&cli, &home, &agents);
+            log(&home, &format!("settings: reading them took {} ms", read.elapsed().as_millis()));
+            proxy.send(User::SettingsState(state));
+        });
+    }
+
+    /// One step of opening the settings window, in `tray.log`: how long
+    /// after it was asked for, and how long after the tray started (a slow
+    /// window right after a start is the tray, the daemon or the droid
+    /// still starting).
+    fn timing(&self, step: &str, asked: Instant) {
+        let (since, started) = (asked.elapsed().as_millis(), self.started.elapsed().as_millis());
+        log(&self.home, &format!("settings: {step} after {since} ms ({started} ms after the tray started)"));
     }
 
     fn settings_command(&mut self, body: &str, target: &EventLoopWindowTarget<User>) {
@@ -442,6 +479,7 @@ impl Tray {
     fn settings_state(&self, state: &Value) {
         if let Some(open) = &self.settings {
             let _ = open.webview.evaluate_script(&format!("window.portosSettings && window.portosSettings({state})"));
+            self.timing("it shows the settings", open.asked);
         }
     }
 
@@ -535,6 +573,7 @@ impl Tray {
             Event::UserEvent(User::Stage(stage)) => self.set_boot(page::starting(stage)),
             Event::UserEvent(User::Ready(report)) => {
                 self.ready = true;
+                log(&self.home, &format!("start: finished {} ms after the tray started", self.started.elapsed().as_millis()));
                 self.set_boot(page::started(&report));
                 if self.up() {
                     self.tooltip("Port OS");
@@ -674,6 +713,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         show_when_ready: false,
         signed_in: false,
         quitting: None,
+        started: Instant::now(),
     };
     let mut first = open_setup_now;
     let mut open_settings_now = request == instance::Request::Settings && !open_setup_now;

@@ -222,10 +222,14 @@ fn set(page: &mut Cdp, id: &str, value: &Value) {
 /// The page's layout: no subtitle or descriptions, ⓘ explanations, named
 /// controls, and rows of one height (Character and Voice among them).
 fn has_rows_and_no_descriptions(page: &mut Cdp) {
-    // The header is the title alone, and nothing describes a field in
-    // plain view: an ⓘ beside its name has the explanation, shown on hover
-    // and keyboard focus, and named for screen readers.
-    assert_eq!(eval(page, "document.querySelector('header').innerText.trim()"), "Droid settings");
+    // The title bar names the window and shows the icon: the page repeats
+    // neither, but still has its heading for screen readers. Nothing
+    // describes a field in plain view: an ⓘ beside its name has the
+    // explanation, shown on hover and keyboard focus, and named for screen
+    // readers.
+    assert_eq!(eval(page, "document.querySelectorAll('header, img').length"), 0, "no header or logo of its own");
+    assert_eq!(eval(page, "document.querySelector('h1').textContent"), "Droid settings");
+    assert_eq!(eval(page, "document.querySelector('h1').getBoundingClientRect().width <= 1"), true, "for screen readers only");
     let shown = eval(
         page,
         "[...document.querySelectorAll('main p, main .note, main .tip')].filter((el) => el.getClientRects().length).map((el) => el.textContent)",

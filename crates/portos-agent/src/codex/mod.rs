@@ -203,6 +203,9 @@ pub enum BrainEvent {
     /// The brain called `end_call` during a voice call: hang up once the
     /// goodbye has played.
     HangUp,
+    /// A turn started (`true`) or ended (`false`) on Codex: during a call,
+    /// the work the voice handed it.
+    Working(bool),
     /// Codex exited; the reason.
     Exited(String),
 }
@@ -470,6 +473,8 @@ impl CodexBrain {
             live_instructions: None,
             voices: None,
             voices_asked: false,
+            model: None,
+            model_chosen: false,
         };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child })
@@ -762,6 +767,9 @@ struct ThreadParams<'a> {
     base: ThreadStart<'a>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     dynamic_tools: Vec<Value>,
+    /// The model, when the droid picks it ([`Owner::thread_model`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 /// The `camera` tool's answer: the picture alone (see [`camera_tool`]), or
@@ -801,6 +809,11 @@ struct Owner {
     /// Whether Codex was asked for its voices: one that refused is not
     /// asked again before each call.
     voices_asked: bool,
+    /// The model the droid's threads run on ([`Owner::thread_model`]):
+    /// `None` leaves it to Codex.
+    model: Option<String>,
+    /// Whether [`Owner::model`] was chosen.
+    model_chosen: bool,
 }
 
 impl Owner {
@@ -1008,6 +1021,47 @@ impl Owner {
         Ok(id)
     }
 
+    /// The model a thread runs on, chosen once. The `model` setting (in
+    /// Codex's `config.toml`) when there is one: Codex uses it, so `None`.
+    /// Otherwise the default of the models Codex lists for the account
+    /// (`model/list`): a thread started with no model runs on Codex's own
+    /// default, which an account may not have (Codex 0.171's
+    /// `gpt-6.3-astra` with a `ChatGPT` account), and then every turn
+    /// fails. `None` too when Codex lists none.
+    async fn thread_model(&mut self) -> Option<String> {
+        if self.model_chosen {
+            return self.model.clone();
+        }
+        let configured = std::fs::read_to_string(self.launch.codex_home.join("config.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .is_some_and(|config| config.get("model").is_some_and(toml::Value::is_str));
+        let model = if configured { None } else { self.listed_default_model().await };
+        if let Some(model) = &model {
+            eprintln!("agent: codex threads run on {model}, Codex's default for this account");
+        }
+        self.model.clone_from(&model);
+        self.model_chosen = true;
+        model
+    }
+
+    /// The default of the models Codex lists (`model/list`), or the first
+    /// it shows; `None` when it lists none or does not answer.
+    async fn listed_default_model(&mut self) -> Option<String> {
+        const METHOD: &str = "model/list";
+        let id = self.io.begin_request(METHOD, &json!({})).ok()?;
+        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
+            self.io.cancel(&id);
+            eprintln!("agent: codex did not answer {METHOD} in time");
+            return None;
+        };
+        let reply = reply.ok()?;
+        let models = reply.get("data").and_then(Value::as_array)?;
+        let shown = || models.iter().filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true));
+        let pick = shown().find(|m| m.get("isDefault").and_then(Value::as_bool) == Some(true)).or_else(|| shown().next())?;
+        pick.get("model").or_else(|| pick.get("id")).and_then(Value::as_str).map(str::to_owned)
+    }
+
     /// `thread/start`, answered within [`Deadlines::thread_start`].
     async fn start_thread(&mut self) -> Result<String, RpcError> {
         const METHOD: &str = "thread/start";
@@ -1021,7 +1075,8 @@ impl Owner {
         if self.tools.hang_up {
             dynamic_tools.push(end_call_tool());
         }
-        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools };
+        let model = self.thread_model().await;
+        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools, model };
         let id = self.io.begin_request(METHOD, &params).map_err(|e| rpc_error(METHOD, e))?;
         let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
             self.io.cancel(&id);
@@ -1046,11 +1101,14 @@ impl Owner {
         // The IO is the turn's until it ends, so no tool answer could be
         // written before then: a tool call in a text turn is answered at once.
         let tools = &self.tools;
-        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| {
+        let done = client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| {
             aside(&forward, tools, false, io, message);
         })
-        .await
-        .map_err(|e| turn_error(e, started.elapsed()))
+        .await;
+        // The turn's own `turn/completed` is read by the turn, not here: its
+        // end is reported however it ended.
+        let _ = self.forward.send(BrainEvent::Working(false));
+        done.map_err(|e| turn_error(e, started.elapsed()))
     }
 
     /// [`CodexBrain::answer_in_call`]: `appendText` then `appendSpeech`, each
@@ -1375,7 +1433,7 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
         // The brain's own turns during a call: the kind of each step only.
         if method == "item/started" || method == "turn/completed" {
             let kind = params.pointer("/item/type").or_else(|| params.pointer("/turn/status")).and_then(Value::as_str).unwrap_or_default();
-            eprintln!("codex note: {method} {kind}");
+            eprintln!("codex note: {method} {kind}{}", why_turn_failed(params));
         }
         if let Some(event) = brain_event(&message) {
             let _ = forward.send(event);
@@ -1387,7 +1445,25 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
     client::refuse_requests(io, message);
 }
 
+/// Why a turn failed, for the daemon log: Codex's kind of error and its
+/// message (which names a model or a limit, not the account), or nothing.
+fn why_turn_failed(params: &Value) -> String {
+    let Some(error) = params.pointer("/turn/error").filter(|e| !e.is_null()) else { return String::new() };
+    let kind = error.get("codexErrorInfo").map_or_else(String::new, |k| k.as_str().map_or_else(|| k.to_string(), str::to_owned));
+    let message: String = error.get("message").and_then(Value::as_str).unwrap_or_default().chars().take(300).collect();
+    format!(" ({kind}: {message})")
+}
+
 fn brain_event(message: &Message) -> Option<BrainEvent> {
+    if let Message::Notification { method, .. } = message
+        && let Some(on) = match method.as_str() {
+            "turn/started" => Some(true),
+            "turn/completed" => Some(false),
+            _ => None,
+        }
+    {
+        return Some(BrainEvent::Working(on));
+    }
     // portos-codex reads only a transcript's `done`; its deltas are read here.
     if let Message::Notification { method, params, .. } = message
         && method == "thread/realtime/transcript/delta"

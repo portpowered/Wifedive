@@ -274,6 +274,22 @@ const GESTURE_PROBE: &str = r#"
     const body = document.body;
     const eyes = document.querySelector(".eyes");
     const stage = document.getElementById("stage");
+    // Until a character shows: whether the page said "Loading…" (from
+    // its first paint), and whether it ever showed the eyes instead, once
+    // its stylesheet is in.
+    const loadingEl = document.getElementById("loading");
+    g.loadingShown = body.classList.contains("loading") && !!loadingEl;
+    g.eyesWhileLoading = false;
+    const watchLoading = () => {
+      if (body.classList.contains("pack") || body.classList.contains("vrm") || body.dataset.character === "failed") return;
+      if (getComputedStyle(stage).position === "fixed") {
+        if (loadingEl && getComputedStyle(loadingEl).display !== "none") g.loadingShown = true;
+        const shown = getComputedStyle(eyes);
+        if (shown.display !== "none" && shown.visibility !== "hidden") g.eyesWhileLoading = true;
+      }
+      requestAnimationFrame(watchLoading);
+    };
+    requestAnimationFrame(watchLoading);
     let sampling = false;
     const sample = () => {
       if (!body.dataset.gesture) { sampling = false; return; }
@@ -334,7 +350,8 @@ const VOICE_LEVEL: &str = r#"
 /// a model is configured: it records what the page asks of the character,
 /// and fetches each emote's definition from the URL the page gives it, as
 /// the runtime does. The character shows (`ready`) only on
-/// `window.__vrmReady()`; until then the eyes show. As three.js does, it
+/// `window.__vrmReady()`; until then the eyes, hidden behind Loading…, take
+/// the gestures. As three.js does, it
 /// announces its scene to `__THREE_DEVTOOLS__` when made; the model's `MToon`
 /// materials (`window.__vrmMaterials`: a surface and its outline pass, with
 /// a rim) are added to it just before the first frame.
@@ -2167,6 +2184,10 @@ fn a_character_pack_shows_the_droids_states_and_gestures() {
     let c = wait_for(Duration::from_secs(30), "the pack", || page.eval(PACK_READY).ok().filter(|c| !c.is_null()));
     assert_eq!(c["frame"]["width"], 300, "it got its manifest: {c}");
     assert_eq!(page.eval("getComputedStyle(document.querySelector('.eyes')).display").unwrap(), "none", "the eyes are hidden");
+    // While it loaded the page said so, and never showed the eyes.
+    assert_eq!(page.eval("window.__gestures.loadingShown").unwrap(), true, "Loading… showed");
+    assert_eq!(page.eval("window.__gestures.eyesWhileLoading").unwrap(), false, "no eyes while the pack loaded");
+    assert_eq!(page.eval("getComputedStyle(document.getElementById('loading')).display").unwrap(), "none", "Loading… is gone");
     let last_state = |page: &mut browser::Cdp| page.eval("window.fakeCharacter.states.at(-1) || null").ok();
     wait_for(Duration::from_secs(10), "it to sleep", || (last_state(&mut page)?["animation"] == "Doze").then_some(()));
 
@@ -2225,6 +2246,7 @@ fn a_broken_character_pack_falls_back_to_the_eyes() {
     assert_eq!(page.eval("window.fakeCharacter.destroyed").unwrap(), true, "the pack was taken down");
     assert_eq!(page.eval("document.body.classList.contains('pack')").unwrap(), false);
     assert_eq!(page.eval("getComputedStyle(document.querySelector('.eyes')).display").unwrap(), "flex", "the eyes show");
+    assert_eq!(page.eval("getComputedStyle(document.getElementById('loading')).display").unwrap(), "none", "no Loading… left");
     assert_eq!(page.eval("document.querySelectorAll('.fake-character').length").unwrap(), 0);
 }
 

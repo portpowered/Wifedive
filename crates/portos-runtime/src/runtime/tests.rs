@@ -1102,6 +1102,25 @@ async fn an_on_demand_instance_stops_after_its_own_idle_time() {
     e.rt.shutdown().await;
 }
 
+/// Instances start at the same time: four plugins that each take a second
+/// to start (as the `AirPlay`, Cast, IPP and Sonos plugins look for devices for 3 to 4
+/// seconds) are all ready in about one second, not four. One after another
+/// they held the daemon's start, and the tray's, for some 20 seconds.
+#[tokio::test]
+async fn instances_start_at_the_same_time() {
+    let e = env();
+    for id in ["a", "b", "c", "d"] {
+        e.th.add_mock_instance(id, "[config]\nstart_delay_ms = 1000\n");
+    }
+    let started = std::time::Instant::now();
+    let report = e.rt.reconcile(None).await.unwrap();
+    let took = started.elapsed();
+    assert!(report.all_ok(), "{report:?}");
+    assert_eq!(e.rt.instances().await.iter().filter(|i| i.status == InstanceStatus::Ready).count(), 4);
+    assert!(took < std::time::Duration::from_millis(2500), "four 1-second starts took {took:?}");
+    e.rt.shutdown().await;
+}
+
 /// Pins the mock worker's digest in its manifest; returns the worker path.
 fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {
     let pdir = th.home.plugin_dir("mock-light", "0.1.0");

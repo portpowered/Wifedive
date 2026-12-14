@@ -10,7 +10,8 @@
 //!   killed mid-call (`OUTCOME_UNKNOWN`) or stopped (`UNAVAILABLE`,
 //!   `DAEMON_STOPPED`), and a restarted daemon picked up again.
 //! - Concurrency: several clients share one daemon; a client that hangs up
-//!   mid-call leaves no process behind, with or without a daemon.
+//!   mid-call leaves no process behind, with or without a daemon; a daemon
+//!   that starts while a session holds the home takes it over.
 //!
 //! `portos mcp` without a daemon (an ephemeral runtime) is also covered by
 //! `mcp_controls_devices_for_an_mcp_client` in `run_modes.rs`, and the
@@ -556,6 +557,37 @@ fn without_a_daemon_a_client_that_hangs_up_mid_call_leaves_nothing_behind() {
     until(Duration::from_secs(10), "the worker to exit", || (!alive(worker)).then_some(()));
     let o = portos(h).args(["devices", "show", "lights/living-room"]).output().unwrap();
     assert!(o.status.success(), "the home is free: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// An MCP session that began with no daemon holds the home with a temporary
+/// runtime, and can run for days. A daemon that starts meanwhile asks for the
+/// home: the session stops its runtime and worker, the daemon starts, and the
+/// session's calls go to the daemon from then on. Closing the session leaves
+/// the daemon running.
+#[test]
+fn a_daemon_that_starts_while_an_mcp_session_holds_the_home_takes_it_over() {
+    let th = home_with_lights("");
+    let h = th.path();
+    let mut m = Mcp::spawn_logging(h, "info", h);
+    m.initialize(LATEST);
+    assert_eq!(m.control("Kitchen", "power/turn-off")["isError"], false);
+    let temporary = until(Duration::from_secs(20), "the session's worker", || worker_pid(&th, "lights"));
+
+    let mut daemon = start_daemon(h);
+    until(Duration::from_secs(10), "the session's worker to exit", || (!alive(temporary)).then_some(()));
+    let served = worker_pid(&th, "lights").expect("the daemon's worker");
+    assert_ne!(served, temporary);
+    assert_eq!(m.control("Kitchen", "power/turn-on")["isError"], false);
+    assert_eq!(m.power("Kitchen"), "on");
+    assert!(m.log().contains("handing the home over"), "{}", m.log());
+    assert!(m.log().contains("now using the Port OS daemon"), "{}", m.log());
+    assert_eq!(worker_pid(&th, "lights"), Some(served), "the daemon's worker served the calls");
+
+    assert_eq!(m.close(), Some(0), "{}", m.log());
+    assert!(portos(h).args(["--no-ephemeral", "status"]).output().unwrap().status.success(), "the daemon keeps running");
+    assert!(portos(h).arg("stop").status().unwrap().success());
+    assert_eq!(daemon.exit_code(Duration::from_secs(20)), Some(0));
+    until(Duration::from_secs(10), "the daemon's worker to exit", || (!alive(served)).then_some(()));
 }
 
 /// L3, opt-in (`PORTOS_L3_CODEX=1`), local only: the real, stock Codex as
