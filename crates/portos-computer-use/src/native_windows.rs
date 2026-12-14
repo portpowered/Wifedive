@@ -168,6 +168,23 @@ const ALIASES: [(&str, &str); 14] = [
     ("visual studio code", "code"),
 ];
 
+/// Programs that only start another: Windows 11's `calc.exe` starts the
+/// Calculator app, whose windows belong to `calculatorapp.exe`. The app is
+/// known (and allowed) by the program its windows report, and started
+/// through the launcher, which is the one on the PATH.
+const LAUNCHERS: [(&str, &str); 1] = [("calculatorapp.exe", "calc.exe")];
+
+/// The program that starts `app_id`: its launcher, or itself.
+fn launcher_for(app_id: &str) -> &str {
+    LAUNCHERS.iter().find(|(app, _)| *app == app_id).map_or(app_id, |(_, launcher)| launcher)
+}
+
+/// The program whose windows `program` opens: the app a launcher starts,
+/// or itself.
+fn app_for(program: &str) -> &str {
+    LAUNCHERS.iter().find(|(_, launcher)| *launcher == program).map_or(program, |(app, _)| app)
+}
+
 /// The program file a person means by `name`: `chrome`, `Chrome.exe` and
 /// `Google Chrome` all mean `chrome.exe`. `None` when it cannot be a bare
 /// program name.
@@ -280,11 +297,24 @@ fn downscale(p: &Pixels, tw: u32, th: u32) -> Vec<u8> {
     out
 }
 
-/// A capture, scaled and encoded.
+/// The largest PNG the engine sends inline: its base64 limit, decoded.
+const MAX_PNG: usize = crate::MAX_INLINE_MEDIA / 4 * 3;
+/// Captures are not made narrower than this to fit `MAX_PNG`.
+const MIN_WIDTH: u32 = 320;
+
+/// A capture, scaled and encoded. A busy window (a web page full of
+/// pictures) can encode past what the engine sends inline even at
+/// `MAX_WIDTH`, so it is scaled down by a quarter until it fits, or down
+/// to `MIN_WIDTH`.
 fn encode(pixels: &Pixels) -> (u32, u32, Vec<u8>) {
-    let (tw, th) = fit(pixels.width, pixels.height);
-    let rgb = downscale(pixels, tw, th);
-    (tw, th, png_rgb(tw, th, &rgb))
+    let (mut tw, mut th) = fit(pixels.width, pixels.height);
+    loop {
+        let png = png_rgb(tw, th, &downscale(pixels, tw, th));
+        if png.len() <= MAX_PNG || tw <= MIN_WIDTH {
+            return (tw, th, png);
+        }
+        (tw, th) = ((tw * 3 / 4).max(MIN_WIDTH), (th * 3 / 4).max(1));
+    }
 }
 
 fn button(b: Button) -> win::Button {
@@ -518,7 +548,7 @@ impl ComputerBackend for WindowsBackend {
         // The Start menu entry this name was opened as; else the program
         // the Run dialog finds; else a Start menu entry with this program.
         let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
-        let program = app_id.to_owned();
+        let program = launcher_for(app_id).to_owned();
         let launched = blocking("launching", move || {
             if let Some(shell_id) = remembered {
                 return win::launch_start_app(&shell_id);
@@ -540,10 +570,10 @@ impl ComputerBackend for WindowsBackend {
         // an app the Start menu lists (store apps, per-user installs).
         let found = blocking("finding the application", move || -> io::Result<Option<(AppRef, Option<String>)>> {
             if let Some(program) = program
-                && let Some(path) = win::find_program(&program)
+                && let Some(path) = win::find_program(launcher_for(app_for(&program)))
             {
                 let name = win::program_name(&path).unwrap_or_else(|| app_name(&path));
-                return Ok(Some((AppRef { app_id: program, name }, None)));
+                return Ok(Some((AppRef { app_id: app_for(&program).to_owned(), name }, None)));
             }
             Ok(find_start_app(&said)?.map(|e| (AppRef { app_id: e.app_id, name: e.name }, Some(e.shell_id))))
         })
@@ -579,7 +609,7 @@ impl ComputerBackend for WindowsBackend {
         // The default browser opens the link through its registration, as
         // a click on it would; another browser gets it as its argument.
         let default = blocking("finding the default browser", win::default_browser).await?;
-        let program = (default.as_deref().and_then(self::app_id).as_deref() != Some(app_id)).then(|| app_id.to_owned());
+        let program = (default.as_deref().and_then(self::app_id).as_deref() != Some(app_id)).then(|| launcher_for(app_id).to_owned());
         let url = url.to_owned();
         blocking("opening the page", move || win::open_url(program.as_deref(), &url)).await?.map_err(|e| not_found(e.to_string()))
     }
@@ -648,6 +678,27 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_capture_is_scaled_down_until_it_fits_inline() {
+        // Noise barely compresses: 1280×800 of it is ~3 MB as PNG.
+        let mut seed = 0x2545_f491_u32;
+        let rgb = (0..1280 * 800 * 3)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed.to_le_bytes()[0]
+            })
+            .collect();
+        let (w, h, png) = encode(&Pixels { width: 1280, height: 800, rgb });
+        assert!(png.len() <= MAX_PNG, "{w}x{h} is {} bytes", png.len());
+        assert!((MIN_WIDTH..1280).contains(&w) && (h * 1280).abs_diff(w * 800) <= 1280 * 2, "{w}x{h} keeps the aspect ratio");
+        // A plain window is not shrunk.
+        let plain = Pixels { width: 1280, height: 800, rgb: vec![200; 1280 * 800 * 3] };
+        let (w, h, _) = encode(&plain);
+        assert_eq!((w, h), (1280, 800));
+    }
+
+    #[test]
     fn downscaling_averages_blocks() {
         // 4×2 → 2×1: each target pixel averages a 2×2 block.
         let rgb: Vec<u8> =
@@ -707,6 +758,9 @@ mod tests {
         ] {
             assert_eq!(program_for(name).as_deref(), Some(program), "{name}");
         }
+        // Calculator's windows are calculatorapp.exe's; calc.exe starts it.
+        assert_eq!((app_for("calc.exe"), launcher_for("calculatorapp.exe")), ("calculatorapp.exe", "calc.exe"));
+        assert_eq!((app_for("notepad.exe"), launcher_for("notepad.exe")), ("notepad.exe", "notepad.exe"));
         for bad in ["", ".exe", "google chrome canary", r"c:\x\chrome", "a&b", "cmd /c x"] {
             assert_eq!(program_for(bad), None, "{bad}");
         }
@@ -719,6 +773,11 @@ mod tests {
         let backend = WindowsBackend::new();
         let notepad = backend.resolve_application("Notepad").await;
         assert_eq!(notepad.map(|a| a.app_id), Ok("notepad.exe".to_owned()));
+        // Calculator is known by its windows' program, by either name.
+        for name in ["Calculator", "calculatorapp.exe"] {
+            let calc = backend.resolve_application(name).await;
+            assert_eq!(calc.map(|a| a.app_id), Ok("calculatorapp.exe".to_owned()), "{name}");
+        }
         let missing = backend.resolve_application("portos-no-such-program").await.unwrap_err();
         assert_eq!(missing.kind, BackendErrorKind::NotFound, "{missing:?}");
         // A machine may have no default browser (a CI runner); either way

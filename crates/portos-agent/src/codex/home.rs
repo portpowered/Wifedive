@@ -111,6 +111,12 @@ that `sessionId` and `app` (an application's name, such as `chrome` or `notepad`
 the default browser), or both (the page in that browser), then `computer-use/end-session`. TARGET_NOT_ALLOWED means the \
 person has not allowed that application in Port OS (`allowed_apps` in the computer-use settings): tell them. \
 UNKNOWN_APPLICATION means it is not installed.{fallback}\n\
+- **Look at and use an application's window:** in the same session, `computer-use/list-windows` with `appId` (such as \
+`chrome.exe`) gives its windows. `computer-use/observe` with `target` `{{\"appId\": ..., \"windowId\": ...}}` gives a \
+screenshot, its elements and an `observationId`. `click` (an `elementId`, or `position` `{{\"x\": ..., \"y\": ...}}` in the \
+screenshot's pixels), `type-text` (`text`) and `press-key` (`keys`, such as `[\"ctrl+l\"]`) take the same `target` and \
+that `observationId`: observe again after anything changes the window. In a browser, open the page's address with `open` \
+rather than typing it.\n\
 - **Hand coding work to an agent:** run `codex exec --cd <repo> \"<task>\"` or `claude -p \"<task>\"` in the repository, in the \
 background when it will take a while, and tell the person you started it. Check on it later by reading its output.\n\
 - **Ask Claude what it has done:** run `claude -p --continue \"<question>\"` in the repository (the most recent Claude Code \
