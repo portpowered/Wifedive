@@ -8,13 +8,15 @@ addresses; when absent, players are discovered), ``discovery_timeout_ms``,
 
 A player's native ID comes from its UDN (``RINCON_...``), so it survives the
 player changing its IP address or room name. Volume and mute are each
-player's own; play, pause, stop, next and previous go to the coordinator of
-the player's group, which is the one that plays for the whole group.
+player's own; play, pause, stop, next, previous and play-uri go to the
+coordinator of the player's group, which is the one that plays for the whole
+group.
 """
 
 import asyncio
 import re
 import sys
+import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import sonos_discovery
@@ -41,6 +43,13 @@ PLAYBACK = {"PLAYING": "PLAYING", "PAUSED_PLAYBACK": "PAUSED", "STOPPED": "STOPP
 # The UPnP fault a player answers a transport command with when it cannot do
 # it in its current state, such as pausing with nothing playing.
 TRANSITION_NOT_AVAILABLE = 701
+# How a player is told a URI is an endless MP3 stream: the scheme, then the
+# whole https:// URL. With the URL's own scheme left out
+# (x-rincon-mp3radio://host/path), a player fetches it over plain http.
+MP3_RADIO = "x-rincon-mp3radio://"
+# The audio types Sonos plays, by file extension. A fixed table rather than
+# mimetypes, which reads the system's (and differs between them).
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac", ".ogg": "audio/ogg", ".wav": "audio/wav"}
 
 
 class Device:
@@ -151,6 +160,42 @@ def number(body: Dict[str, Any], key: str, low: float, high: float) -> float:
 def body_of(msg: Dict[str, Any]) -> Dict[str, Any]:
     body = msg.get("body")
     return body if isinstance(body, dict) else {}
+
+
+def play_uri_request(body: Dict[str, Any]) -> Tuple[str, str, Optional[str]]:
+    """What a play-uri body asks a player for: the URI to load, its DIDL-Lite
+    metadata, and where to start (``H:MM:SS``), if not at the beginning. The
+    same rules as Google Cast's play-uri."""
+    uri = body.get("uri")
+    if not isinstance(uri, str) or not uri:
+        raise RpcError(INVALID_PARAMS, "uri is required")
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in uri):
+        raise RpcError(INVALID_PARAMS, "uri must not contain spaces or control characters")
+    parts = urllib.parse.urlsplit(uri)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RpcError(INVALID_PARAMS, "uri must be a public https:// address")
+    if parts.username or parts.password:
+        raise RpcError(INVALID_PARAMS, "uri must not carry credentials")
+    source = body.get("sourceType", "FILE")
+    if source not in ("FILE", "LIVE_STREAM"):
+        raise RpcError(INVALID_PARAMS, "sourceType must be FILE or LIVE_STREAM")
+    offset = body.get("offsetInMilliseconds", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise RpcError(INVALID_PARAMS, "offsetInMilliseconds must be a whole number of milliseconds, 0 or more")
+    if source == "LIVE_STREAM" and offset:
+        raise RpcError(INVALID_PARAMS, "a LIVE_STREAM plays from where it is now; offsetInMilliseconds must be 0")
+    title = body.get("title")
+    if not isinstance(title, str) or not title.strip():
+        name = urllib.parse.unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
+        title = name or parts.hostname
+    title = title.strip()[:200]
+    if source == "LIVE_STREAM":
+        return MP3_RADIO + uri, sonos_upnp.uri_metadata(uri, title, "audio/mpeg", live=True), None
+    extension = parts.path.rsplit("/", 1)[-1].rpartition(".")[2].lower()
+    mime = AUDIO_TYPES.get("." + extension, "audio/mpeg")
+    seconds = offset // 1000
+    seek = f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds else None
+    return uri, sonos_upnp.uri_metadata(uri, title, mime, live=False), seek
 
 
 class Sonos(Instance):
@@ -346,15 +391,24 @@ class Sonos(Instance):
             raise RpcError(INVALID_PARAMS, "mute must be true or false")
         await self.command(native, sonos_upnp.set_mute, mute)
 
-    async def transport(self, native: str, action: str) -> None:
-        """Sends a transport command to the coordinator of the player's
-        group, as the group is now, then reports every player in the group."""
+    async def grouped(self, native: str) -> Device:
+        """The player, placed in its group as the group is now, so a
+        transport command reaches the coordinator it has now."""
         device = await self.find(native)
         try:
             players = await self.call(sonos_upnp.zone_groups, device.host, device.port, self.timeout)
         except UpnpError as e:
             raise RpcError(UNAVAILABLE, f"{device.name}: {e.message}", reason="DEVICE_UNREACHABLE") from None
         self.place(device, players)
+        return device
+
+    async def report_group(self, native: str, device: Device) -> None:
+        await self.report([native] + [n for n, d in self.devices.items() if n != native and d.group == device.group])
+
+    async def transport(self, native: str, action: str) -> None:
+        """Sends a transport command to the coordinator of the player's
+        group, as the group is now, then reports every player in the group."""
+        device = await self.grouped(native)
         try:
             await self.call(sonos_upnp.transport, *device.transport_address(), self.timeout, action)
         except UpnpError as e:
@@ -365,7 +419,7 @@ class Sonos(Instance):
                 raise RpcError(CONFLICT, f"nothing is playing on {device.name} that can be {what}", reason="NO_MEDIA_SESSION") from None
             else:
                 raise command_error(device, e) from None
-        await self.report([native] + [n for n, d in self.devices.items() if n != native and d.group == device.group])
+        await self.report_group(native, device)
 
     @message("media-player/play")
     async def play(self, native, msg):
@@ -386,6 +440,18 @@ class Sonos(Instance):
     @message("media-player/previous")
     async def previous_track(self, native, msg):
         await self.transport(native, "Previous")
+
+    @message("media-player/play-uri")
+    async def play_uri(self, native, msg):
+        """Plays a URL on the player's group, in place of what it played.
+        The player fetches the URL itself."""
+        uri, metadata, seek = play_uri_request(body_of(msg))
+        device = await self.grouped(native)
+        try:
+            await self.call(sonos_upnp.play_uri, *device.transport_address(), self.timeout, uri, metadata, seek)
+        except UpnpError as e:
+            raise command_error(device, e) from None
+        await self.report_group(native, device)
 
 
 def command_error(device: Device, e: UpnpError) -> RpcError:

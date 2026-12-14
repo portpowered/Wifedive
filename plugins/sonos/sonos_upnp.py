@@ -299,3 +299,42 @@ def transport(host: str, port: int, timeout: float, action: str) -> None:
     if action not in TRANSPORT:
         raise ValueError(f"unknown transport action {action!r}")
     soap(host, port, timeout, AV_TRANSPORT, action, [("InstanceID", 0)] + TRANSPORT[action], command=True)
+
+
+def uri_metadata(uri: str, title: str, mime: str, live: bool) -> str:
+    """The DIDL-Lite a player takes with a URI: a music track with its
+    resource, or for a live stream a radio broadcast, as the Sonos app sends
+    for a station it does not know (``SA_RINCON65031_``)."""
+    if live:
+        item = (
+            f"<dc:title>{escape(title)}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
+            '<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON65031_</desc>'
+        )
+    else:
+        item = (
+            f'<res protocolInfo="http-get:*:{escape(mime)}:*">{escape(uri)}</res>'
+            f"<dc:title>{escape(title)}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+        )
+    return (
+        '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
+        'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+        f'<item id="-1" parentID="-1" restricted="true">{item}</item></DIDL-Lite>'
+    )
+
+
+def play_uri(host: str, port: int, timeout: float, uri: str, metadata: str, seek: Optional[str] = None) -> None:
+    """Loads a URI in place of what the group plays (SetAVTransportURI),
+    moves to ``seek`` (``H:MM:SS``) if given, and plays it. Send it to the
+    group's coordinator.
+
+    Once the URI is loaded the player has changed: a later step that fails
+    without a fault is then reported as sent, so its outcome is unknown."""
+    soap(host, port, timeout, AV_TRANSPORT, "SetAVTransportURI", [("InstanceID", 0), ("CurrentURI", uri), ("CurrentURIMetaData", metadata)], command=True)
+    try:
+        if seek is not None:
+            soap(host, port, timeout, AV_TRANSPORT, "Seek", [("InstanceID", 0), ("Unit", "REL_TIME"), ("Target", seek)], command=True)
+        soap(host, port, timeout, AV_TRANSPORT, "Play", [("InstanceID", 0)] + TRANSPORT["Play"], command=True)
+    except UpnpError as e:
+        if e.code is None and e.status is None:
+            e.sent = True
+        raise

@@ -210,7 +210,108 @@ class SonosTests(unittest.TestCase):
         ]:
             self.assertEqual(self.error(w.dispatch(n, ref, body))[0], "INVALID_PARAMS", (ref, body))
         self.assertEqual(living.commands, [])
-        self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", {"uri": "https://example.com/a.mp3"}))[0], "UNSUPPORTED")
+
+    def test_play_uri_loads_an_https_file_and_plays_it(self):
+        living = self.player(volume=40)
+        living.load("Something from the app", "PAUSED_PLAYBACK")
+        w, [n] = self.started(living)
+        for bad in (
+            {},
+            {"uri": ""},
+            {"uri": 7},
+            {"uri": "http://example.com/a.mp3"},
+            {"uri": "ftp://example.com/a.mp3"},
+            {"uri": "x-rincon-mp3radio://example.com/radio"},
+            {"uri": "https:///a.mp3"},
+            {"uri": "https://user:pw@example.com/a.mp3"},
+            {"uri": "https://example.com/a b.mp3"},
+            {"uri": "https://example.com/a.mp3\n"},
+            {"uri": "https://example.com/a.mp3", "sourceType": "TAPE"},
+            {"uri": "https://example.com/a.mp3", "offsetInMilliseconds": -1},
+            {"uri": "https://example.com/a.mp3", "offsetInMilliseconds": 1.5},
+            {"uri": "https://example.com/a.mp3", "offsetInMilliseconds": True},
+            {"uri": "https://example.com/radio", "sourceType": "LIVE_STREAM", "offsetInMilliseconds": 1000},
+        ):
+            self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", bad))[0], "INVALID_PARAMS", bad)
+        self.assertEqual(living.commands, [])
+        uri = "https://example.com/music/calm%20song.mp3?x=1&y=<2>"
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": uri, "title": "Calm & <quiet>"}))
+        (load, load_args), (play, play_args) = living.commands
+        self.assertEqual((load, play, play_args), ("SetAVTransportURI", "Play", {"InstanceID": "0", "Speed": "1"}))
+        self.assertEqual((load_args["InstanceID"], load_args["CurrentURI"]), ("0", uri))
+        meta = load_args["CurrentURIMetaData"]
+        self.assertIn("<upnp:class>object.item.audioItem.musicTrack</upnp:class>", meta)
+        self.assertIn('<res protocolInfo="http-get:*:audio/mpeg:*">https://example.com/music/calm%20song.mp3?x=1&amp;y=&lt;2&gt;</res>', meta)
+        self.assertIn("<dc:title>Calm &amp; &lt;quiet&gt;</dc:title>", meta)
+        self.assertEqual((living.state, living.uri, living.position), ("PLAYING", uri, "0:00:00"))
+        attrs = w.changed(n)
+        # The player reports the file's own name as playing.
+        self.assertEqual((attrs["playback-state"], attrs["now-playing"]), ({"value": "PLAYING"}, {"active": True, "name": "calm song.mp3"}))
+        # Without a title, the file's name; volume is left alone.
+        living.commands.clear()
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": "https://example.com/music/calm%20song.mp3", "sourceType": "FILE"}))
+        self.assertIn("<dc:title>calm song.mp3</dc:title>", living.commands[0][1]["CurrentURIMetaData"])
+        self.assertEqual([c for c, _ in living.commands], ["SetAVTransportURI", "Play"])
+        self.assertEqual(living.volume, 40)
+        w.notifications.clear()
+        self.ok(w.dispatch(n, "media-player/stop"))
+        self.assertEqual(w.changed(n)["playback-state"], {"value": "STOPPED"})
+
+    def test_play_uri_starts_at_an_offset(self):
+        living = self.player()
+        w, [n] = self.started(living)
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": "https://example.com/talk.m4a", "offsetInMilliseconds": 3_725_900}))
+        self.assertEqual([c for c, _ in living.commands], ["SetAVTransportURI", "Seek", "Play"])
+        self.assertIn('protocolInfo="http-get:*:audio/mp4:*"', living.commands[0][1]["CurrentURIMetaData"])
+        self.assertEqual(living.commands[1][1], {"InstanceID": "0", "Unit": "REL_TIME", "Target": "1:02:05"})
+        self.assertEqual((living.state, living.position), ("PLAYING", "1:02:05"))
+        # Under a second is the start.
+        living.commands.clear()
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": "https://example.com/talk.m4a", "offsetInMilliseconds": 999}))
+        self.assertEqual([c for c, _ in living.commands], ["SetAVTransportURI", "Play"])
+
+    def test_play_uri_plays_a_live_stream_as_radio_over_https(self):
+        living = self.player()
+        w, [n] = self.started(living)
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": "https://radio.example.com/calm-128-mp3", "sourceType": "LIVE_STREAM", "title": "Calm FM"}))
+        (_, load), (play, _) = living.commands
+        self.assertEqual(play, "Play")
+        # The whole https URL follows the radio scheme, so the player does not fall back to http.
+        self.assertEqual(load["CurrentURI"], "x-rincon-mp3radio://https://radio.example.com/calm-128-mp3")
+        self.assertIn("<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>", load["CurrentURIMetaData"])
+        self.assertNotIn("<res", load["CurrentURIMetaData"])
+        self.assertEqual(w.changed(n)["now-playing"], {"active": True, "name": "calm-128-mp3"})
+        # Without a title or a path, the host.
+        living.commands.clear()
+        self.ok(w.dispatch(n, "media-player/play-uri", {"uri": "https://radio.example.com/", "sourceType": "LIVE_STREAM"}))
+        self.assertIn("<dc:title>radio.example.com</dc:title>", living.commands[0][1]["CurrentURIMetaData"])
+
+    def test_play_uri_goes_to_the_group_coordinator(self):
+        home = Household()
+        living = self.player(uuid=LIVING, room="Living Room", household=home)
+        kitchen = self.player(uuid=KITCHEN, room="Kitchen", household=home)
+        home.group(kitchen, living)
+        w, _ = self.started(living, kitchen)
+        self.ok(w.dispatch(native(LIVING), "media-player/play-uri", {"uri": "https://example.com/both.mp3"}))
+        self.assertEqual(([c for c, _ in kitchen.commands], living.commands), (["SetAVTransportURI", "Play"], []))
+        self.assertEqual(w.changed(native(LIVING))["now-playing"], {"active": True, "name": "both.mp3"})
+        self.assertEqual(w.changed(native(KITCHEN))["now-playing"], {"active": True, "name": "both.mp3"})
+
+    def test_play_uri_refused_is_unavailable_and_a_lost_answer_outcome_unknown(self):
+        living = self.player()
+        w, [n] = self.started(living)
+        body = {"uri": "https://example.com/a.mp3"}
+        living.fault_next = 714
+        self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", body)), ("UNAVAILABLE", "UPNP_ERROR_714"))
+        self.assertEqual((living.title, living.state), (None, "STOPPED"))
+        living.drop_on = "SetAVTransportURI"
+        self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", body))[0], "OUTCOME_UNKNOWN")
+        # Loaded, then the answer to Play was lost: it may be playing.
+        living.drop_on = "Play"
+        self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", body))[0], "OUTCOME_UNKNOWN")
+        self.assertEqual([c for c, _ in living.commands], ["SetAVTransportURI", "SetAVTransportURI", "SetAVTransportURI", "Play"])
+        living.stop()
+        self.assertEqual(self.error(w.dispatch(n, "media-player/play-uri", body)), ("UNAVAILABLE", "DEVICE_UNREACHABLE"))
 
     def test_playback_started_elsewhere_and_transport_commands(self):
         living = self.player()
@@ -454,6 +555,27 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(sonos_upnp.parse_title(radio), "Artist - Song")
         for nothing in ["", "NOT_IMPLEMENTED", "<not xml", didl.replace("<dc:title>Lofi</dc:title>", "")]:
             self.assertIsNone(sonos_upnp.parse_title(nothing), nothing)
+
+    def test_play_uri_after_loading_is_never_retry_safe(self):
+        # The URI was loaded; Play could not even be sent. The player has
+        # changed, so this is reported as sent: OUTCOME_UNKNOWN, not "nothing was sent".
+        calls = []
+
+        def soap(host, port, timeout, service, action, args, command=False):
+            calls.append(action)
+            if action == "Play":
+                raise sonos_upnp.UpnpError("cannot reach the Sonos player")
+            return {}
+
+        real = sonos_upnp.soap
+        sonos_upnp.soap = soap
+        try:
+            with self.assertRaises(sonos_upnp.UpnpError) as caught:
+                sonos_upnp.play_uri("192.0.2.1", 1400, 1.0, "https://example.com/a.mp3", "", seek="0:00:05")
+        finally:
+            sonos_upnp.soap = real
+        self.assertEqual(calls, ["SetAVTransportURI", "Seek", "Play"])
+        self.assertTrue(caught.exception.sent)
 
     def test_xml_is_escaped_and_dtds_refused(self):
         envelope = sonos_upnp.envelope("urn:x", "SetThing", [("Name", "a<b & \"c\"")])
