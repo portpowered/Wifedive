@@ -11,6 +11,9 @@ them: normal dependencies only (not dev- or build-dependencies), each
 with its package URL, its declared license and the SHA-256 that
 Cargo.lock pins for registry crates. The Python SDK and the bundled
 Python plugins use the standard library only, so they add nothing.
+On Windows and macOS it also lists the Codex the agent plugin ships
+(``codex.release``), with the SHA-256 of each GitHub release asset it
+comes from.
 
 Local paths never appear: workspace crates are named by package URL
 only. The output is reproducible: sorted, the timestamp from
@@ -31,6 +34,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_release  # noqa: E402
 import package  # noqa: E402
 
 REPO = package.REPO
@@ -79,7 +83,31 @@ def purl(pkg: dict) -> str:
     return f"{base}?repository_url={quote(where, safe='')}"
 
 
-def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtime: int) -> dict:
+def codex_component(platform_name: str, pin: Path = codex_release.PIN) -> dict:
+    """The Codex beside the agent worker: OpenAI's release binaries, named
+    by the GitHub tag, with the pinned digest of each asset they come from."""
+    release = codex_release.pinned(pin)
+    ref = f"pkg:github/openai/codex@{quote(release['tag'])}"
+    assets = release["assets"][platform_name]
+    return {
+        "type": "application",
+        "bom-ref": ref,
+        "name": "codex",
+        "version": release["version"],
+        "purl": ref,
+        "licenses": [{"expression": "Apache-2.0"}],
+        "externalReferences": [
+            {
+                "type": "distribution",
+                "url": f"{codex_release.REPOSITORY}/releases/download/{release['tag']}/{name}",
+                "hashes": [{"alg": "SHA-256", "content": assets[name]}],
+            }
+            for name in sorted(assets)
+        ],
+    }
+
+
+def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtime: int, codex_pin: Path = codex_release.PIN) -> dict:
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     members = set(metadata["workspace_members"])
@@ -118,11 +146,14 @@ def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtim
         return c
 
     product = next(i for i in roots if packages[i]["name"] == names[0])
-    components = sorted((component(i) for i in reachable if i != product), key=lambda c: (c["name"], c["version"], c["purl"]))
-    dependencies = sorted(
-        ({"ref": purl(packages[i]), "dependsOn": sorted(purl(packages[d]) for d in normal_deps(i))} for i in reachable),
-        key=lambda d: d["ref"],
-    )
+    components = [component(i) for i in reachable if i != product]
+    dependencies = [{"ref": purl(packages[i]), "dependsOn": sorted(purl(packages[d]) for d in normal_deps(i))} for i in reachable]
+    if any(plugin == "agent" for plugin, _, _ in package.bundled_plugins(platform_name)):
+        codex = codex_component(platform_name, codex_pin)
+        components.append(codex)
+        dependencies.append({"ref": codex["bom-ref"], "dependsOn": []})
+    components.sort(key=lambda c: (c["name"], c["version"], c["purl"]))
+    dependencies.sort(key=lambda d: d["ref"])
     content = json.dumps([components, dependencies], sort_keys=True).encode()
     serial = uuid.uuid5(uuid.NAMESPACE_URL, f"https://portoperatingsystem.com/sbom/{platform_name}/{hashlib.sha256(content).hexdigest()}")
     return {

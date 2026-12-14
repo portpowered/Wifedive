@@ -5,14 +5,17 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::plugin::find_codex;
+use crate::codex_bundle::{self, Source};
+
+/// Where the Codex in use came from.
+pub use crate::codex_bundle::Source as CodexSource;
 
 /// Where to look.
 #[derive(Debug, Clone, Default)]
 pub struct DoctorInput {
     /// The instance's `codex_path`, if set.
     pub codex_path: Option<PathBuf>,
-    /// The folder of the agent worker (a bundled Codex sits beside it).
+    /// The folder of the agent worker, where Port OS ships its Codex.
     pub beside: Option<PathBuf>,
     /// Whether the agent instance file exists.
     pub instance: bool,
@@ -38,6 +41,9 @@ pub struct PluginCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CodexInfo {
     pub path: PathBuf,
+    /// Where it came from: `configured` (`codex_path`), `bundled` (shipped
+    /// beside the agent worker) or `path` (the first on `PATH`).
+    pub source: Source,
     /// `codex --version`'s version, when it ran.
     pub version: Option<String>,
     /// With `voice = "realtime"`: whether [`CODE_MODE_HOST`] is beside this
@@ -126,6 +132,9 @@ pub struct Doctor {
     /// Codex is found and runs: the droid can start.
     pub ready: bool,
     pub codex: Option<CodexInfo>,
+    /// The Codex version this Port OS ships beside the agent worker
+    /// (`codex.release`).
+    pub bundled_codex: Option<String>,
     /// `claude` on `PATH`, for handing work to Claude Code.
     pub claude: Option<PathBuf>,
     pub instance: bool,
@@ -139,8 +148,8 @@ pub struct Doctor {
 }
 
 /// How to get Codex.
-pub const INSTALL_CODEX: &str =
-    "Install Codex: `npm install -g @openai/codex` (see https://developers.openai.com/codex), then run `portos agent setup` again";
+pub const INSTALL_CODEX: &str = "Run `portos agent setup` from an installed Port OS: its agent plugin ships Codex beside its worker. Or \
+                                 set `codex_path` to a Codex you installed (see https://developers.openai.com/codex)";
 
 /// The version in `codex --version` output (`codex-cli 0.171.0`).
 #[must_use]
@@ -173,11 +182,13 @@ fn on_path(names: &[&str]) -> Option<PathBuf> {
 /// that may not load makes the droid not ready.
 #[must_use]
 pub fn run(input: &DoctorInput) -> Doctor {
-    let codex = find_codex(input.codex_path.as_deref(), input.beside.as_deref()).filter(|p| p.is_file()).map(|path| {
-        let version = version_of(&path).as_deref().and_then(parse_version);
-        let code_mode_host = input.realtime.then(|| has_code_mode_host(&path));
-        CodexInfo { path, version, code_mode_host }
-    });
+    let codex =
+        codex_bundle::locate(input.codex_path.as_deref(), input.beside.as_deref()).filter(|(p, _)| p.is_file()).map(|(path, source)| {
+            let version = version_of(&path).as_deref().and_then(parse_version);
+            let code_mode_host = input.realtime.then(|| has_code_mode_host(&path));
+            CodexInfo { path, source, version, code_mode_host }
+        });
+    let bundled_codex = codex_bundle::pinned_version().map(str::to_owned);
     let realtime = input.realtime.then(|| realtime_check(input.data.as_deref(), codex.as_ref().map(|c| c.path.as_path())));
     let claude = on_path(if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] });
     let mut advice = Vec::new();
@@ -188,6 +199,17 @@ pub fn run(input: &DoctorInput) -> Doctor {
         Some(c) if c.version.is_none() => {
             advice.push(format!("{} does not run (`codex --version` failed); reinstall Codex", c.path.display()));
         }
+        Some(c) if c.source == Source::Path => advice.push(format!(
+            "Using {} from PATH: Port OS ships its own Codex{} beside the agent worker; run `portos agent setup` from an installed Port OS \
+             to use it",
+            c.path.display(),
+            bundled_codex.as_deref().map_or_else(String::new, |v| format!(" {v}"))
+        )),
+        Some(c) if c.source == Source::Bundled && bundled_codex.is_some() && c.version != bundled_codex => advice.push(format!(
+            "The Codex beside the agent worker is {}, not the {} this Port OS ships; run `portos agent setup` to reinstall it",
+            c.version.as_deref().unwrap_or("unknown"),
+            bundled_codex.as_deref().unwrap_or_default()
+        )),
         Some(_) => {}
     }
     if let Some(why) = refusal {
@@ -210,7 +232,7 @@ pub fn run(input: &DoctorInput) -> Doctor {
     if claude.is_none() {
         advice.push("Optional: install Claude Code (`claude`) so the droid can hand work to it".to_owned());
     }
-    Doctor { ready, codex, claude, instance: input.instance, plugin: input.plugin.clone(), realtime, advice }
+    Doctor { ready, codex, bundled_codex, claude, instance: input.instance, plugin: input.plugin.clone(), realtime, advice }
 }
 
 #[cfg(test)]
@@ -291,6 +313,48 @@ mod tests {
         let d = run(&input(true));
         assert_eq!(d.codex.as_ref().unwrap().code_mode_host, Some(true));
         assert!(!about_host(&d), "{:?}", d.advice);
+    }
+
+    #[test]
+    fn the_bundled_codex_is_reported_with_the_version_port_os_ships() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join(if cfg!(windows) { "codex.cmd" } else { "codex" });
+        // A stand-in that answers `--version` with another release.
+        if cfg!(windows) {
+            std::fs::write(&codex, "@echo codex-cli 0.0.1\r\n").unwrap();
+        } else {
+            std::fs::write(&codex, "#!/bin/sh\necho codex-cli 0.0.1\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let d = run(&DoctorInput {
+            codex_path: None,
+            beside: Some(dir.path().to_owned()),
+            instance: true,
+            plugin: None,
+            realtime: false,
+            data: None,
+        });
+        let c = d.codex.as_ref().unwrap();
+        assert_eq!((c.path.as_path(), c.source, c.version.as_deref()), (codex.as_path(), Source::Bundled, Some("0.0.1")));
+        assert_eq!(d.bundled_codex.as_deref(), codex_bundle::pinned_version());
+        let advice = d.advice.iter().find(|a| a.starts_with("The Codex beside the agent worker is 0.0.1")).unwrap();
+        assert!(advice.contains(codex_bundle::pinned_version().unwrap()), "{advice}");
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!((json["codex"]["source"].as_str(), json["bundled_codex"].as_str()), (Some("bundled"), codex_bundle::pinned_version()));
+        // codex_path overrides it.
+        let d = run(&DoctorInput {
+            codex_path: Some(codex.clone()),
+            beside: Some(dir.path().to_owned()),
+            instance: true,
+            plugin: None,
+            realtime: false,
+            data: None,
+        });
+        assert_eq!(d.codex.unwrap().source, Source::Configured);
     }
 
     #[test]

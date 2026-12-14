@@ -401,12 +401,13 @@ fn mcp_control(home: &Path, target: &str, message: &str, body: &Value) -> Value 
 fn agent_setup_and_doctor() {
     let th = TestHome::new();
     let h = th.path();
-    // No Codex anywhere: the doctor says how to install it, and exits 69.
+    // No Codex anywhere: the doctor says how to get one, and exits 69.
     let o = portos(h).args(["--json", "agent", "doctor"]).env("PATH", "").output().unwrap();
     assert_eq!(o.status.code(), Some(69), "{}", text(&o));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["ready"], false);
-    assert!(v["advice"][0].as_str().unwrap().contains("Install Codex"));
+    assert_eq!(v["advice"][0], portos_agent::doctor::INSTALL_CODEX);
+    assert_eq!(v["bundled_codex"].as_str(), portos_agent::codex_bundle::pinned_version());
 
     // Setup installs the plugin, adds the instance, and the doctor passes.
     let rel = agent_release(h);
@@ -424,6 +425,7 @@ fn agent_setup_and_doctor() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["ready"], true);
     assert_eq!(v["codex"]["version"], "0.0.0-portos");
+    assert_eq!(v["codex"]["source"], "configured", "--codex sets codex_path");
     assert_eq!(v["instance"], true);
     assert!(v.get("realtime").is_none(), "{v}");
     // On `live` the stock Codex has what it needs: no code mode host check.

@@ -16,8 +16,9 @@
 
   Installs portos.exe, portosw.exe, the tray launcher portos-tray.exe and
   the bundled plugins (computer-use, the RTC receiver, and the agent with
-  its avatar window beside its worker and the licences of its readings'
-  dictionaries in licenses), the agents' characters for the
+  its avatar window and the pinned Codex (codex.release) beside its
+  worker, and the licences of its readings' dictionaries and of Codex in
+  licenses), the agents' characters for the
   tray's Choose agent... (agents\<id>\model.vrm, or a character pack's
   agents\<id>\character.json and its files, with their notices in
   agents\NOTICE.md), and:
@@ -74,7 +75,9 @@
             </Directory>
             <Directory Id="AgentFolder" Name="agent">
               <Directory Id="AgentBinFolder" Name="bin" />
-              <Directory Id="AgentLicensesFolder" Name="licenses" />
+              <Directory Id="AgentLicensesFolder" Name="licenses">
+                <Directory Id="AgentCodexLicensesFolder" Name="codex" />
+              </Directory>
             </Directory>
           </Directory>
           <Directory Id="AgentsFolder" Name="agents">
@@ -200,6 +203,25 @@
         <File Id="portos_avatar.exe" Source="$(var.Stage)\plugins\agent\bin\portos-avatar.exe" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-avatar.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <!-- The pinned Codex (codex.release), which the droid runs before any
+           Codex on PATH, and the code-mode host it runs from its folder.
+           scripts/package.py fetches and verifies them at packaging time. -->
+      <Component Directory="AgentBinFolder" Guid="3D7C4CBF-FBD2-4F56-8E58-103F6757DB76">
+        <File Id="agent.codex.exe" Source="$(var.Stage)\plugins\agent\bin\codex.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.codex.exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentBinFolder" Guid="2E737218-3975-47BA-A0DB-D3E1F796C128">
+        <File Id="agent.codex_code_mode_host.exe" Source="$(var.Stage)\plugins\agent\bin\codex-code-mode-host.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.codex-code-mode-host.exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentCodexLicensesFolder" Guid="3B9554CD-ABD8-45EE-8B9E-B315434757A7">
+        <File Id="agent.licenses.codex.LICENSE" Source="$(var.Stage)\plugins\agent\licenses\codex\LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.codex.LICENSE" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentCodexLicensesFolder" Guid="0DBC504B-162A-4F9E-8576-40F7DF0448E3">
+        <File Id="agent.licenses.codex.NOTICE" Source="$(var.Stage)\plugins\agent\licenses\codex\NOTICE" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.licenses.codex.NOTICE" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <!-- The licences of the readings' dictionaries the worker has built in
            (third_party/portos-ruby-data). -->
       <Component Directory="AgentLicensesFolder" Guid="CBB5CF7C-5885-48FD-B363-103041BBAD8C">
@@ -275,6 +297,7 @@
       <RemoveFolder Id="RemoveAgentsShinoFolder" Directory="AgentsShinoFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentsFolder" Directory="AgentsFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentBinFolder" Directory="AgentBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentCodexLicensesFolder" Directory="AgentCodexLicensesFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentLicensesFolder" Directory="AgentLicensesFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentFolder" Directory="AgentFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverBinFolder" Directory="RtcReceiverBinFolder" On="uninstall" />

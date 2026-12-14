@@ -23,6 +23,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_fixture  # noqa: E402
 import package_pkg  # noqa: E402
 
 MACOS = REPO / "packaging" / "macos"
@@ -51,9 +53,16 @@ class PkgTests(unittest.TestCase):
         (self.build / "portos").write_bytes(b"\xcf\xfa\xed\xfe portos\r\n")
         for worker in ("portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"):
             (self.build / worker).write_bytes(b"\xcf\xfa\xed\xfe " + worker.encode())
+        # A stand-in for the pinned Codex, already in its cache: nothing is downloaded.
+        self.pin, self.cache = codex_fixture.fake_release(self.tmp / "codex")
+        self.codex = codex_fixture.codex_args(self.pin, self.cache)
+
+    def stage(self, platform_name="macos-arm64"):
+        self.assertEqual(package_pkg.package.provision_codex(platform_name, self.build, self.cache, self.pin), [])
+        return package_pkg.stage(self.build, self.tmp / "work", platform_name, self.cache, self.pin)
 
     def test_the_payload_and_scripts_are_staged_with_their_modes(self):
-        root, scripts, modes = package_pkg.stage(self.build, self.tmp / "work")
+        root, scripts, modes = self.stage()
         files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
         self.assertEqual(
             files,
@@ -61,6 +70,8 @@ class PkgTests(unittest.TestCase):
                 "Library/LaunchDaemons/com.portoperatingsystem.portos.daemon.plist",
                 "usr/local/bin/portos",
                 "usr/local/lib/portos/managed",
+                "usr/local/lib/portos/plugins/agent/bin/codex",
+                "usr/local/lib/portos/plugins/agent/bin/codex-code-mode-host",
                 "usr/local/lib/portos/plugins/agent/bin/portos-agent-worker",
                 "usr/local/lib/portos/plugins/agent/bin/portos-avatar",
                 "usr/local/lib/portos/plugins/agent/config.schema.json",
@@ -69,6 +80,8 @@ class PkgTests(unittest.TestCase):
                 "usr/local/lib/portos/plugins/agent/licenses/PHRASE-PINYIN-DATA-LICENSE",
                 "usr/local/lib/portos/plugins/agent/licenses/SOURCES",
                 "usr/local/lib/portos/plugins/agent/licenses/UNICODE-LICENSE",
+                "usr/local/lib/portos/plugins/agent/licenses/codex/LICENSE",
+                "usr/local/lib/portos/plugins/agent/licenses/codex/NOTICE",
                 "usr/local/lib/portos/plugins/agent/plugin.toml",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
                 "usr/local/lib/portos/plugins/computer-use/config.schema.json",
@@ -87,6 +100,8 @@ class PkgTests(unittest.TestCase):
             executable,
             {
                 "usr/local/bin/portos",
+                "usr/local/lib/portos/plugins/agent/bin/codex",
+                "usr/local/lib/portos/plugins/agent/bin/codex-code-mode-host",
                 "usr/local/lib/portos/plugins/agent/bin/portos-agent-worker",
                 "usr/local/lib/portos/plugins/agent/bin/portos-avatar",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
@@ -105,10 +120,14 @@ class PkgTests(unittest.TestCase):
         for text in [scripts / "postinstall", scripts / "preinstall", root / "usr/local/lib/portos/uninstall.sh"]:
             self.assertNotIn(b"\r\n", text.read_bytes(), text)
         self.assertEqual((root / "usr/local/lib/portos/managed").read_text(), "pkg\n")
+        # Each architecture's package has that architecture's Codex.
+        codex = root / "usr/local/lib/portos/plugins/agent/bin/codex"
+        self.assertEqual(codex.read_bytes(), codex_fixture.stand_in("codex", "macos-arm64"))
         # Staging again starts clean.
         (root / "stale").write_text("x")
-        root, _, _ = package_pkg.stage(self.build, self.tmp / "work")
+        root, _, _ = self.stage("macos-x64")
         self.assertFalse((root / "stale").exists())
+        self.assertEqual(codex.read_bytes(), codex_fixture.stand_in("codex", "macos-x64"))
 
     def test_the_daemon_plist_scripts_and_uninstaller_agree(self):
         plist = plistlib.loads((MACOS / f"{package_pkg.LABEL}.plist").read_bytes())
@@ -180,18 +199,20 @@ class PkgTests(unittest.TestCase):
         with unittest.mock.patch("shutil.which", return_value=None):
             code, _, err = run("--platform", "macos-arm64", "--target-dir", target)
         self.assertEqual((code, "pkgbuild is not installed" in err), (2, True))
-        code, out, err = run("--platform", "macos-arm64", "--target-dir", target, "--stage-only")
+        code, out, err = run("--platform", "macos-arm64", "--target-dir", target, "--stage-only", *self.codex)
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(out.strip()), self.tmp / "target" / "pkg" / "macos-arm64")
         self.assertTrue((Path(out.strip()) / "root/usr/local/bin/portos").is_file())
         (self.build / "portos").unlink()
-        code, _, err = run("--platform", "macos-arm64", "--target-dir", target, "--stage-only")
+        code, _, err = run("--platform", "macos-arm64", "--target-dir", target, "--stage-only", *self.codex)
         self.assertEqual((code, "missing" in err), (1, True))
 
     @unittest.skipUnless(shutil.which("pkgbuild") and shutil.which("pkgutil"), "pkgbuild is macOS-only")
     def test_pkgbuild_builds_it(self):
         out = self.tmp / "dist"
-        code, stdout, err = run("--platform", package_pkg.PLATFORMS[0], "--target-dir", str(self.tmp / "target"), "--out", str(out), "--version", "1.2.3")
+        code, stdout, err = run(
+            "--platform", package_pkg.PLATFORMS[0], "--target-dir", str(self.tmp / "target"), "--out", str(out), "--version", "1.2.3", *self.codex
+        )
         self.assertEqual(code, 0, err)
         pkg = Path(stdout.strip())
         self.assertEqual(pkg.name, f"portos-1.2.3-{package_pkg.PLATFORMS[0]}.pkg")

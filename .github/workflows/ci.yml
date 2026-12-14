@@ -40,6 +40,8 @@ jobs:
       - run: rustup show active-toolchain
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # codex.release is valid and is the only place the Codex version is named.
+      - run: python3 scripts/lint_codex_pin.py
 
   # release.yml's rust-tests and python-tests gates are this job's results
   # for the commit (scripts/release.py ci-tests, by the names

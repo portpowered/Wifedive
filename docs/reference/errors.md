@@ -300,7 +300,7 @@ These come from the [agent plugin](../guides/agent-avatar.md) and `portos agent`
 
 #### `CODEX_NOT_FOUND`
 
-Type `UNAVAILABLE`. Codex could not be started: no file at `codex_path` (or none beside the worker or on `PATH`), or it failed to run. Install it (`npm install -g @openai/codex`) or set `codex_path`, then run `portos agent doctor`.
+Type `UNAVAILABLE`. Codex could not be started: no file at `codex_path` (or no Codex beside the worker, where Port OS ships one, or on `PATH`), or it failed to run. Run `portos agent setup` from an installed Port OS, which installs the agent plugin with its Codex, or set `codex_path`, then run `portos agent doctor`.
 
 #### `CODEX_EXITED`
 

@@ -1,0 +1,44 @@
+# The one Codex release Port OS Desktop ships with the agent plugin, beside its worker,
+# so the droid never depends on whatever Codex the user has installed.
+# scripts/codex_release.py is the only reader: scripts/package.py, package_msi.py and
+# package_pkg.py fetch the assets below at packaging time, check each against its SHA-256
+# and fail on any difference. The Rust doctor reads `tag` to report the version this
+# Port OS ships. scripts/lint_codex_pin.py checks that nothing else names a release.
+#
+# Bump: `python scripts/codex_bump.py check .`, then `python scripts/codex_bump.py write .`
+# (it rewrites `tag`, `commit` and every digest from GitHub's published digests), then
+# test the droid with the new release and open a pull request. Same release as
+# portos-echo's codex.release where possible: both use portos-rs's Codex client.
+#
+# Format: `key = "value"` lines and [section] headers only (Python 3.9 has no tomllib).
+repo = "https://github.com/openai/codex"
+tag = "rust-v0.175.0"
+commit = "e238de1bcd1053af0d24da373a37391f5dd4df63"
+license = "Apache-2.0"
+
+# SHA-256 of LICENSE and NOTICE at `commit`, shipped beside the binaries (Apache-2.0, section 4).
+[notices]
+"LICENSE" = "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+"NOTICE" = "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
+
+# The SHA-256 digests GitHub publishes for each platform's release assets of `tag`:
+# the Codex CLI (which runs `codex app-server`) and the code-mode host it runs beside it.
+[assets.windows-x64]
+"codex-x86_64-pc-windows-msvc.exe.tar.gz" = "3f598ed819977dcb4dfa03892623519f99a4a5d8e281ab66c9ceeba933fc5d5c"
+"codex-code-mode-host-x86_64-pc-windows-msvc.exe.tar.gz" = "1016b49af41d96fc2f45dbf4c440bdd739dcf905452d8c2e644260830825525a"
+
+[assets.macos-arm64]
+"codex-aarch64-apple-darwin.tar.gz" = "256570f8e2078e860bf28b03edd0f4494f30423a7ac87dfd6c4ea1263b263c3d"
+"codex-code-mode-host-aarch64-apple-darwin.tar.gz" = "1d2b513a71cfa7715684fd3902c973eb098d7088c42068149c54f017daae5453"
+
+[assets.macos-x64]
+"codex-x86_64-apple-darwin.tar.gz" = "35674209c472b04fb458ca4d02f46652b29de25d537cd7eea3cf21b8031e3356"
+"codex-code-mode-host-x86_64-apple-darwin.tar.gz" = "01edd20fb594117b548273a90fe1bd24e1b9e04ae4223890eba110ab3fd40f74"
+
+[assets.linux-amd64]
+"codex-x86_64-unknown-linux-musl.tar.gz" = "9ed2110b4f0a2792faa7ee5a6bec2c56c14204470affbdef0f03c4c184299c42"
+"codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz" = "be7a350db0abde72fe8a945f8939852b5ef4390dc3e12be0aaa7043f23bf2bca"
+
+[assets.linux-arm64]
+"codex-aarch64-unknown-linux-musl.tar.gz" = "c0a23098ae235cb4336e04fe86a19dc0ffc81bcbcc07f7c1cc5e39dc88e11bad"
+"codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz" = "04f160c7fe00678cbd307dee2287d30bfd04327a25fb6be945966c4bfa091611"

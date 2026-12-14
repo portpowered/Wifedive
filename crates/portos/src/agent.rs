@@ -310,7 +310,12 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
     match &d.codex {
         Some(c) => {
             let version = c.version.as_deref().unwrap_or("does not run");
-            println!("Codex:   {} {version}", c.path.display());
+            let source = match c.source {
+                doctor::CodexSource::Bundled => "bundled with Port OS",
+                doctor::CodexSource::Configured => "codex_path",
+                doctor::CodexSource::Path => "from PATH",
+            };
+            println!("Codex:   {} {version} ({source})", c.path.display());
         }
         None => println!("Codex:   not found"),
     }

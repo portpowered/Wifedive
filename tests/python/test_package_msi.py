@@ -39,6 +39,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_fixture  # noqa: E402
 import package_msi  # noqa: E402
 
 NS = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
@@ -210,6 +212,9 @@ class StagerTests(unittest.TestCase):
         self.build = self.tmp / "target" / "release"
         fake_build(self.build)
         self.agents = fake_agents(self.tmp / "agents")
+        # A stand-in for the pinned Codex, already in its cache: nothing is downloaded.
+        self.pin, self.cache = codex_fixture.fake_release(self.tmp / "codex")
+        self.codex = codex_fixture.codex_args(self.pin, self.cache)
 
     def test_msi_versions(self):
         self.assertEqual(package_msi.msi_version("1.2.3"), "1.2.3")
@@ -219,7 +224,8 @@ class StagerTests(unittest.TestCase):
                 package_msi.msi_version(bad)
 
     def test_the_files_are_staged_and_wix_gets_the_variables(self):
-        staged = package_msi.stage(self.build, self.tmp / "work", self.agents)
+        self.assertEqual(package_msi.package.provision_codex(package_msi.PLATFORM, self.build, self.cache, self.pin), [])
+        staged = package_msi.stage(self.build, self.tmp / "work", self.agents, self.cache, self.pin)
         self.assertEqual(
             sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()),
             [p for p, _ in package_msi.contents(self.build)],
@@ -234,10 +240,13 @@ class StagerTests(unittest.TestCase):
         self.assertEqual((staged / "portos-tray.exe").read_bytes(), b"MZ portos-tray.exe")
         # The agent's avatar window is installed beside its worker.
         agent = sorted(p.relative_to(staged).as_posix() for p in (staged / "plugins" / "agent").rglob("*") if p.is_file())
-        expected = ["bin/portos-agent-worker.exe", "bin/portos-avatar.exe", "config.schema.json"]
+        expected = ["bin/codex-code-mode-host.exe", "bin/codex.exe", "bin/portos-agent-worker.exe", "bin/portos-avatar.exe", "config.schema.json"]
         expected += [f"licenses/{name}" for name in ("IPADIC-COPYING", "NOTICE.md", "PHRASE-PINYIN-DATA-LICENSE", "SOURCES", "UNICODE-LICENSE")]
-        expected.append("plugin.toml")
+        expected += ["licenses/codex/LICENSE", "licenses/codex/NOTICE", "plugin.toml"]
         self.assertEqual(agent, ["plugins/agent/" + p for p in expected])
+        # The pinned Codex, unpacked from its verified archive, beside the worker.
+        codex = (staged / "plugins" / "agent" / "bin" / "codex.exe").read_bytes()
+        self.assertEqual(codex, codex_fixture.stand_in("codex", package_msi.PLATFORM))
         cmd = package_msi.wix_command(staged, "1.2.3-rc.1", "Example Inc.", Path("o.msi"))
         self.assertEqual(cmd[:4], ["wix", "build", "-arch", "x64"])
         defines = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-d"]
@@ -256,23 +265,37 @@ class StagerTests(unittest.TestCase):
         with unittest.mock.patch("shutil.which", return_value=None):
             code, _, err = run("--target-dir", target, "--manufacturer", "Example Inc.")
         self.assertEqual((code, "WiX toolset" in err), (2, True))
-        code, out, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
+        code, out, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents), *self.codex)
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(out.strip()), self.tmp / "target" / "msi" / "windows-x64")
         # A Git LFS pointer is not a model.
         model = self.agents / "shino" / "model.vrm"
         model.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
-        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
+        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents), *self.codex)
         self.assertEqual((code, "git lfs pull" in err), (1, True), err)
         (self.build / "portos-tray.exe").unlink()
-        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
+        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents), *self.codex)
         self.assertEqual((code, "portos-tray.exe" in err), (1, True))
+        # A pin that is not valid packages nothing.
+        self.pin.write_text(self.pin.read_text(encoding="utf-8").replace('tag = "', 'tag = "v'), encoding="utf-8")
+        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents), *self.codex)
+        self.assertEqual((code, "invalid codex.release" in err), (1, True), err)
 
     @unittest.skipUnless(shutil.which("wix"), "the WiX toolset is not installed")
     def test_wix_builds_it(self):
         out = self.tmp / "dist"
         code, stdout, err = run(
-            "--target-dir", str(self.tmp / "target"), "--out", str(out), "--version", "1.2.3", "--manufacturer", "Example Inc.", "--agents", str(self.agents)
+            "--target-dir",
+            str(self.tmp / "target"),
+            "--out",
+            str(out),
+            "--version",
+            "1.2.3",
+            "--manufacturer",
+            "Example Inc.",
+            "--agents",
+            str(self.agents),
+            *self.codex,
         )
         self.assertEqual(code, 0, err)
         msi = Path(stdout.strip())
@@ -348,6 +371,10 @@ class InstallTests(unittest.TestCase):
         # The agents' characters are installed whole, as agents.json (and a
         # pack's character.json) names them.
         self.assertEqual(package_msi.package.agent_problems(self.folder / "agents", package_msi.package.AGENTS / "agents.json"), [])
+        # The pinned Codex runs from beside the agent's worker.
+        codex = self.folder / "plugins" / "agent" / "bin" / "codex.exe"
+        version = subprocess.run([str(codex), "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(version.stdout.split()[-1:], [package_msi.package.codex_release.pinned()["version"]], version.stdout + version.stderr)
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
         self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 

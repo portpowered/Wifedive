@@ -19,7 +19,9 @@ Installs:
     /usr/local/bin/portos
     /usr/local/lib/portos/plugins/<ID>/           the bundled plugins (computer-use,
                                                   rtc-receiver, and agent with its
-                                                  avatar), for `portos plugin install --from`
+                                                  avatar and the pinned Codex, fetched
+                                                  and verified as scripts/package.py
+                                                  does), for `portos plugin install --from`
     /usr/local/lib/portos/managed                 `portos update` defers to the installer
     /usr/local/lib/portos/uninstall.sh            the package has no uninstaller of its own
     /usr/local/share/doc/portos/README.md
@@ -31,7 +33,8 @@ The scripts in ``packaging/macos/scripts`` create the _portos user and
 home and start the daemon; ``uninstall.sh`` keeps the home unless
 ``--purge``.
 
-Exit codes: 0 written, 1 a build output is missing or pkgbuild failed,
+Exit codes: 0 written, 1 a build output is missing, the pinned Codex
+could not be fetched or verified, or pkgbuild failed,
 2 usage (including no pkgbuild on this host).
 """
 
@@ -53,12 +56,14 @@ PLATFORMS = ("macos-arm64", "macos-x64")
 SCRIPTS = ("preinstall", "postinstall")
 
 
-def contents(build: Path):
+def contents(build: Path, platform_name: str = PLATFORMS[0], codex_cache: Path = None, codex_pin: Path = None):
     """(installed path, source file or bytes, mode) for every file, sorted.
     The plugins are the ones `package.bundled_plugins` names for macOS
-    (the same on both architectures)."""
+    (the same on both architectures), with the agent's Codex for
+    `platform_name`'s architecture from `codex_cache`
+    (`package.provision_codex`)."""
     lib = "usr/local/lib/portos"
-    plugins = package.plugin_files(PLATFORMS[0], build, "")
+    plugins = package.plugin_files(platform_name, build, "", codex_cache, codex_pin)
     files = [
         ("usr/local/bin/portos", build / "portos", 0o755),
         *((f"{lib}/{path}", source, 0o755 if executable else 0o644) for path, source, executable in plugins),
@@ -76,7 +81,7 @@ def _is_text(path: Path) -> bool:
     return path.suffix in (".sh", ".plist", ".toml", ".json", ".md")
 
 
-def stage(build: Path, work: Path) -> tuple:
+def stage(build: Path, work: Path, platform_name: str = PLATFORMS[0], codex_cache: Path = None, codex_pin: Path = None) -> tuple:
     """Writes work/root (the payload) and work/scripts. Returns (root,
     scripts, [(path, mode)]) — the modes are also set on disk where the
     file system keeps them."""
@@ -84,7 +89,7 @@ def stage(build: Path, work: Path) -> tuple:
         shutil.rmtree(work)
     root, scripts = work / "root", work / "scripts"
     modes = []
-    for path, source, mode in contents(build):
+    for path, source, mode in contents(build, platform_name, codex_cache, codex_pin):
         data = source if isinstance(source, bytes) else source.read_bytes()
         if not isinstance(source, bytes) and _is_text(source):
             data = data.replace(b"\r\n", b"\n")
@@ -129,6 +134,8 @@ def main(argv=None) -> int:
     parser.add_argument("--platform", default=None, help=f"one of {', '.join(PLATFORMS)} (default this host)")
     parser.add_argument("--version", help="the version to record (default: ask the built portos)")
     parser.add_argument("--stage-only", action="store_true", help="stage the payload and scripts, then stop")
+    parser.add_argument("--codex-cache", type=Path, help="where the pinned Codex is fetched to (default <target-dir>/codex)")
+    parser.add_argument("--codex-pin", type=Path, help="another pin than codex.release (the tests' fixtures only)")
     args = parser.parse_args(argv)
 
     name = args.platform or package.host_platform()
@@ -139,11 +146,17 @@ def main(argv=None) -> int:
         print("package_pkg: pkgbuild is not installed (it ships with macOS); use --stage-only elsewhere", file=sys.stderr)
         return 2
     build = args.target_dir / args.profile
-    missing = [str(source) for _, source, _ in contents(build) if not isinstance(source, bytes) and not source.is_file()]
+    problems = package.provision_codex(name, build, args.codex_cache, args.codex_pin)
+    for problem in problems:
+        print(f"package_pkg: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    files = contents(build, name, args.codex_cache, args.codex_pin)
+    missing = [str(source) for _, source, _ in files if not isinstance(source, bytes) and not source.is_file()]
     if missing:
         print(f"package_pkg: missing {', '.join(missing)}; run `cargo build --workspace --release` on macOS first", file=sys.stderr)
         return 1
-    root, scripts, _ = stage(build, args.target_dir / "pkg" / name)
+    root, scripts, _ = stage(build, args.target_dir / "pkg" / name, name, args.codex_cache, args.codex_pin)
     if args.stage_only:
         print(root.parent)
         return 0

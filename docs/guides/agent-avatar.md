@@ -8,19 +8,13 @@ The bundled `agent` plugin puts a small animated character, the droid, on your d
 
 ## 1. Set it up
 
-You need Port OS installed (see the [quick start](quick-start.md)) and Codex:
-
-```sh
-npm install -g @openai/codex
-```
-
-Then add the droid:
+You need Port OS installed (see the [quick start](quick-start.md)). You do not need to install Codex: on Windows and macOS the `agent` plugin ships its own copy, Codex 0.175.0 (`codex.exe` or `codex`, with `codex-code-mode-host`), beside its worker. Port OS pins that version and its SHA-256 in `codex.release` and fetches it from OpenAI's GitHub release when it is packaged, so the droid uses the Codex it was tested with whatever Codex you have installed. Add the droid:
 
 ```sh
 portos agent setup
 ```
 
-`setup` installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent` when `portos` is in `/usr/local/bin` on macOS; `--from <DIR>` names another release directory), creates the `agent` instance with `portos_path` set to this `portos`, and runs the doctor. On Windows and macOS a new droid is Claudia (the first agent installed with Port OS, see [section 3](#3-use-your-own-character)) with her voice; where her pack is not installed (Linux, a build from source) it is the eyes. Running `setup` again does not change the character. `--codex <FILE>` sets the Codex executable; otherwise the plugin looks beside its worker, then on `PATH`. A release that is already installed is not reinstalled unless you pass `--force`; running `setup` again only updates `portos_path` (and `codex_path`).
+`setup` installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent` when `portos` is in `/usr/local/bin` on macOS; `--from <DIR>` names another release directory), creates the `agent` instance with `portos_path` set to this `portos`, and runs the doctor. On Windows and macOS a new droid is Claudia (the first agent installed with Port OS, see [section 3](#3-use-your-own-character)) with her voice; where her pack is not installed (Linux, a build from source) it is the eyes. Running `setup` again does not change the character. `--codex <FILE>` sets the Codex executable (`codex_path`); otherwise the plugin uses the Codex beside its worker (the one Port OS ships), then the first on `PATH`. A Codex on your `PATH` is not used while the shipped one is there. A release that is already installed is not reinstalled unless you pass `--force`; running `setup` again only updates `portos_path` (and `codex_path`).
 
 The doctor checks that Codex is found and runs (`codex --version`), and whether `claude` is on `PATH`. Run it again at any time:
 
@@ -29,12 +23,12 @@ portos agent doctor
 ```
 
 ```text
-Codex:   C:\Users\me\AppData\Roaming\npm\codex.cmd 0.171.0
+Codex:   C:\Users\me\AppData\Local\PortOS\plugins\agent\0.7.0\bin\codex.exe 0.175.0 (bundled with Port OS)
 Claude:  C:\Users\me\.local\bin\claude.exe
 Droid:   set up
 ```
 
-When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version}, claude, instance, plugin: {version, trust, refusal?}, realtime?: {state, refusal?}, advice}`; a refused plugin release makes it not ready. `realtime` is there with `voice = "realtime"`: `works` or `refused` from the droid's last call on the Realtime API with this Codex (kept in `realtime-call.json` in the droid's data folder), else `unknown` until a call is tried. The patched Codex and the stock one have the same version, so nothing short of a call tells them apart; a refusal adds advice.
+The part in brackets says where that Codex came from: `bundled with Port OS`, `codex_path` or `from PATH`. When the droid uses a Codex from `PATH` (a build from source, or a release without the shipped Codex), the advice says so and names the version Port OS ships; when the shipped copy answers with another version, it says to run `portos agent setup` again. When no Codex is found it says to run `portos agent setup` from an installed Port OS or to set `codex_path`, and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, source, version}, bundled_codex, claude, instance, plugin: {version, trust, refusal?}, realtime?: {state, refusal?}, advice}`; a refused plugin release makes it not ready. `codex.source` is `bundled`, `configured` or `path`; `bundled_codex` is the Codex version this Port OS ships. `realtime` is there with `voice = "realtime"`: `works` or `refused` from the droid's last call on the Realtime API with this Codex (kept in `realtime-call.json` in the droid's data folder), else `unknown` until a call is tried. The patched Codex and the stock one have the same version, so nothing short of a call tells them apart; a refusal adds advice.
 
 The release is unsigned, but the copy bundled with your installation (the MSI, the packages or the archive) loads as it is, with no change to `config/portos.toml`: its files match the bundle beside `portos` (see [plugin signatures](cli.md#plugin-signatures)). `portos agent doctor` shows it as `bundled`. A release from a development build, or one installed with `--from` from elsewhere, loads only with this in `config/portos.toml`:
 
@@ -111,7 +105,7 @@ What you hear depends on `voice`:
 | `voice` | What it does |
 |---|---|
 | `live` (default) | A voice call with GPT-Live (Codex's realtime v3), in your ChatGPT account's voice. Works with the stock Codex. |
-| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005), with `codex-code-mode-host` (`.exe` on Windows) from the same build beside it, or code mode and the droid's brain tools fail; `portos agent doctor` says when it is missing, and whether the voice works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
+| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005), set with `codex_path` (the Codex Port OS ships is the stock one), with `codex-code-mode-host` (`.exe` on Windows) from the same build beside it, or code mode and the droid's brain tools fail; `portos agent doctor` says when it is missing, and whether the voice works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
 | `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
 
 The call runs in the window (WebRTC in the webview).
@@ -247,7 +241,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | `"Droid"` | The droid's name: the device's display name, and its name in `AGENTS.md`. |
-| `codex_path` | string | beside the worker, then `PATH` | The Codex executable. `setup --codex` sets it. |
+| `codex_path` | string | the Codex Port OS ships beside the worker, then `PATH` | The Codex executable. `setup --codex` sets it. |
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
 | `model` | string | the default of the models Codex lists for your account | The Codex model for agent turns. Unset, the droid asks Codex which models your account has and uses the one Codex marks as its default (the daemon log says which). |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |

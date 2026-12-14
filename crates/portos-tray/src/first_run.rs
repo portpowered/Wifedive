@@ -49,7 +49,11 @@ pub fn mark_done(home: &Home) -> std::io::Result<()> {
 /// too (its code, or `null`).
 #[must_use]
 pub fn codex_step(doctor: &Value, frame: Option<&Value>) -> Value {
-    let advice = doctor["advice"].as_str().unwrap_or("Install Codex: npm install -g @openai/codex");
+    // The doctor's advice is a list; its first entry says how to get Codex.
+    let advice = doctor["advice"]
+        .as_str()
+        .or_else(|| doctor["advice"][0].as_str())
+        .unwrap_or("Run `portos agent setup` from an installed Port OS: its agent plugin ships Codex beside its worker");
     if doctor["codex"]["path"].is_null() {
         return json!({"state": "missing", "message": advice, "login": null});
     }
