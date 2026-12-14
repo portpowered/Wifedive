@@ -18,7 +18,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
@@ -419,6 +420,27 @@ pub fn virtual_screen() -> ScreenRect {
     // SAFETY: as above.
     let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
     ScreenRect { left, top, width: u32::try_from(width).unwrap_or(0), height: u32::try_from(height).unwrap_or(0) }
+}
+
+/// The work area of the monitor that shows `(x, y)`: the monitor without
+/// the taskbar and other bars docked to its edges, in physical screen
+/// pixels. `None` when no monitor shows that point.
+#[must_use]
+pub fn work_area_at(x: i32, y: i32) -> Option<ScreenRect> {
+    // SAFETY: takes a point by value; no pointers.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return None;
+    }
+    let empty = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut info =
+        MONITORINFO { cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>()).ok()?, rcMonitor: empty, rcWork: empty, dwFlags: 0 };
+    // SAFETY: `monitor` came from `MonitorFromPoint` just now; `info` is a
+    // live MONITORINFO with its size set, written only for this call.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    ScreenRect::from_rect(info.rcWork)
 }
 
 /// Whether the input desktop is the user's (false while the session is
