@@ -3408,6 +3408,7 @@ dependencies = [
 name = "portos-windows-desktop"
 version = "0.7.0"
 dependencies = [
+ "windows 0.101.0",
  "windows-sys 0.61.2",
 ]
 
