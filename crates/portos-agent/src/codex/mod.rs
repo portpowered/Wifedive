@@ -375,6 +375,12 @@ enum Cmd {
     ForgetThread(String),
     /// The `live_instructions` setting, for the calls from now on.
     LiveInstructions(Option<String>),
+    /// Whether GPT-Live calls from now on are direct, and whether each line
+    /// heard brings the window in front ([`CodexBrain::set_direct`]).
+    Direct {
+        on: bool,
+        screen: bool,
+    },
     /// Codex's voices (`thread/realtime/listVoices`).
     ListVoices(Reply<Catalogue>),
 }
@@ -475,6 +481,17 @@ impl CodexBrain {
             voices_asked: false,
             model: None,
             model_chosen: false,
+            direct: false,
+            direct_call: None,
+            turn_running: false,
+            direct_screen: false,
+            screen_session: None,
+            turn: None,
+            turn_fresh: false,
+            replaced: None,
+            pending_line: None,
+            writing: Writing::default(),
+            lines: Lines::default(),
         };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child })
@@ -580,6 +597,18 @@ impl CodexBrain {
     /// rules; `None` for none.
     pub async fn set_live_instructions(&self, text: Option<String>) {
         let _ = self.cmds.send(Cmd::LiveInstructions(text)).await;
+    }
+
+    /// Makes GPT-Live calls from now on direct (the `direct_speech`
+    /// setting): the brain hears each line the user says, as a new turn
+    /// or, while one runs, as input it reads before its next step, without
+    /// stopping it; GPT-Live only listens, and speaks the brain's messages.
+    /// No hand-off from GPT-Live comes first. With `screen` (the
+    /// `direct_screen` setting), each line comes with the window in front
+    /// ([`Owner::front_window`]), so the brain answers "what is on my
+    /// screen?" in one step.
+    pub async fn set_direct(&self, on: bool, screen: bool) {
+        let _ = self.cmds.send(Cmd::Direct { on, screen }).await;
     }
 
     /// Ends the voice call, if one is up. A turn still running is
@@ -770,6 +799,22 @@ struct ThreadParams<'a> {
     /// The model, when the droid picks it ([`Owner::thread_model`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// The droid's own settings again ([`own_settings`]), as overrides:
+    /// Codex layers a project's `.codex/config.toml` over its home's, and
+    /// the droid's folder may hold the person's own (`~/.codex`).
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    config: serde_json::Map<String, Value>,
+}
+
+/// The settings the droid writes in its Codex home's `config.toml`
+/// ([`home::config_toml`]) that no other Codex config may change: the
+/// model, its effort and its service tier.
+fn own_settings(codex_home: &Path) -> serde_json::Map<String, Value> {
+    const KEYS: [&str; 3] = ["model", "model_reasoning_effort", "service_tier"];
+    let Some(config) = std::fs::read_to_string(codex_home.join("config.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok()) else {
+        return serde_json::Map::new();
+    };
+    KEYS.iter().filter_map(|k| Some(((*k).to_owned(), Value::String(config.get(*k)?.as_str()?.to_owned())))).collect()
 }
 
 /// The `camera` tool's answer: the picture alone (see [`camera_tool`]), or
@@ -788,6 +833,7 @@ fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
 }
 
 /// The task that owns Codex's IO.
+#[allow(clippy::struct_excessive_bools)] // independent states, not a mode
 struct Owner {
     io: CodexIo,
     launch: Launch,
@@ -814,6 +860,26 @@ struct Owner {
     model: Option<String>,
     /// Whether [`Owner::model`] was chosen.
     model_chosen: bool,
+    /// GPT-Live calls are direct ([`CodexBrain::set_direct`]).
+    direct: bool,
+    /// The thread of the direct call that is up, if one is.
+    direct_call: Option<String>,
+    /// A turn is running on Codex (`turn/started` until `turn/completed`).
+    turn_running: bool,
+    /// Each line heard on a direct call brings the window in front.
+    direct_screen: bool,
+    /// The computer-use session [`Owner::front_window`] observes in.
+    screen_session: Option<String>,
+    /// The turn running on Codex, and whether it has had no item yet.
+    turn: Option<String>,
+    turn_fresh: bool,
+    /// A hand-off's turn, interrupted, and the line to hear when it ends.
+    replaced: Option<String>,
+    pending_line: Option<String>,
+    /// The lines this direct call passed to the brain lately.
+    lines: Lines,
+    /// The brain's message being written, said a sentence at a time.
+    writing: Writing,
 }
 
 impl Owner {
@@ -840,7 +906,11 @@ impl Owner {
                 }
                 message = self.io.next_event(), if self.alive => {
                     if let Ok(message) = message {
+                        let heard = self.watch(&message);
                         aside(&self.forward, &self.tools, true, &mut self.io, message);
+                        if let Some((thread, heard)) = heard {
+                            self.hear(&thread, heard).await;
+                        }
                     } else {
                         self.alive = false;
                         let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
@@ -906,6 +976,7 @@ impl Owner {
                 let _ = reply.send(r);
             }
             Cmd::EndCall(reply) => {
+                self.direct_call = None;
                 if let Some(thread) = &self.thread {
                     const METHOD: &str = "thread/realtime/stop";
                     let r = client::stop_call(&mut self.io, thread).await.map_err(|e| client_error(METHOD, e));
@@ -915,6 +986,10 @@ impl Owner {
             }
             Cmd::NewThread => self.thread = None,
             Cmd::LiveInstructions(text) => self.live_instructions = text,
+            Cmd::Direct { on, screen } => {
+                self.direct = on;
+                self.direct_screen = on && screen;
+            }
             Cmd::ListVoices(reply) => {
                 let _ = reply.send(self.list_voices().await);
             }
@@ -1076,7 +1151,8 @@ impl Owner {
             dynamic_tools.push(end_call_tool());
         }
         let model = self.thread_model().await;
-        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools, model };
+        let config = own_settings(&self.launch.codex_home);
+        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools, model, config };
         let id = self.io.begin_request(METHOD, &params).map_err(|e| rpc_error(METHOD, e))?;
         let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
             self.io.cancel(&id);
@@ -1168,8 +1244,9 @@ impl Owner {
             }
             _ => speaker,
         };
+        let direct = self.direct && voice == Voice::Live;
         let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
-        let mut params = call_params(&start, voice, speaker, tools);
+        let mut params = if direct { direct_call_params(&start, speaker) } else { call_params(&start, voice, speaker, tools) };
         with_live_instructions(&mut params, voice, self.live_instructions.as_deref());
         with_opening(&mut params, voice, opening);
         let forward = self.forward.clone();
@@ -1177,10 +1254,354 @@ impl Owner {
         let within = self.launch.deadlines.request;
         let r = start_call(&mut self.io, &params, thread, within, |io, message| aside(&forward, tools, true, io, message)).await;
         if r.is_ok() {
-            eprintln!("codex note: thread/realtime/sdp");
+            eprintln!("codex note: thread/realtime/sdp{}", if direct { " (direct)" } else { "" });
         }
+        self.direct_call = (direct && r.is_ok()).then(|| thread.to_owned());
         r
     }
+
+    /// Keeps the state a direct call needs from Codex's `message`: whether
+    /// a turn runs, and whether the call is still up. During a direct call,
+    /// what the brain should hear or say: a line the user said, or a
+    /// message the brain wrote.
+    fn watch(&mut self, message: &Message) -> Option<(String, Heard)> {
+        let Message::Notification { method, params, .. } = message else { return None };
+        let turn_id = || params.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned);
+        let mut resumed = None;
+        match method.as_str() {
+            "turn/started" => {
+                self.turn_running = true;
+                self.turn = turn_id();
+                self.turn_fresh = true;
+            }
+            "turn/completed" => {
+                self.turn_running = false;
+                self.turn = None;
+                if self.replaced.is_some() && self.replaced == turn_id() {
+                    self.replaced = None;
+                    resumed = self.pending_line.take();
+                }
+            }
+            _ => {}
+        }
+        let thread = self.direct_call.clone()?;
+        if let Some(BrainEvent::CallClosed { thread: closed, .. }) = brain_event(message)
+            && closed == thread
+        {
+            self.direct_call = None;
+            self.replaced = None;
+            self.pending_line = None;
+            self.lines.clear();
+            self.writing = Writing::default();
+            return None;
+        }
+        if let Some(line) = resumed {
+            return Some((thread, Heard::User(line)));
+        }
+        if let Some(BrainEvent::Transcript { role, text }) = brain_event(message)
+            && role == "user"
+            && !text.trim().is_empty()
+        {
+            // GPT-Live handed this line over already, sooner.
+            return self.lines.first_time(&text, Source::Transcript).then_some((thread, Heard::User(text)));
+        }
+        if method == "item/agentMessage/delta"
+            && let (Some(item), Some(delta)) = (params.get("itemId").and_then(Value::as_str), params.get("delta").and_then(Value::as_str))
+        {
+            return self.writing.wrote(item, delta).map(|said| (thread, Heard::Brain(said)));
+        }
+        if method == "item/completed"
+            && params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage")
+            && let Some(text) = params.pointer("/item/text").and_then(Value::as_str)
+        {
+            let item = params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default();
+            return self.writing.done(item, text).map(|rest| (thread, Heard::Brain(rest)));
+        }
+        if method == "item/started" && params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage") {
+            let fresh = std::mem::take(&mut self.turn_fresh);
+            let line = params.pointer("/item/content/0/text").and_then(Value::as_str).and_then(delegated_line);
+            if let Some(line) = line {
+                eprintln!("codex note: GPT-Live handed a line to the brain during a direct call");
+                let first = self.lines.first_time(&line, Source::HandOff);
+                // A turn Codex started for the hand-off alone: it runs again
+                // with the window in front, or not at all when the line was
+                // heard already.
+                if let Some(turn) = self.turn.clone().filter(|_| fresh && (self.direct_screen || !first)) {
+                    return Some((thread, Heard::Replace { turn, line: first.then_some(line) }));
+                }
+            }
+        }
+        None
+    }
+
+    /// A direct call's [`Heard`]: the user's line goes to the brain, as a
+    /// new turn or, while one runs, as input it reads before its next step
+    /// (`thread/inject_items`, which does not stop the step); the brain's
+    /// message goes to GPT-Live to say (`thread/realtime/appendSpeech`).
+    async fn hear(&mut self, thread: &str, heard: Heard) {
+        if let Heard::Replace { turn, line } = heard {
+            if let Err(e) = self.append("turn/interrupt", &json!({"threadId": thread, "turnId": turn})).await {
+                eprintln!("codex note: direct turn/interrupt: {}", e.message);
+                return;
+            }
+            self.replaced = Some(turn);
+            self.pending_line = line;
+            return;
+        }
+        let seen = match &heard {
+            Heard::User(_) if self.direct_screen => self.front_window(thread).await,
+            _ => None,
+        };
+        let (method, params) = match &heard {
+            Heard::User(text) if self.turn_running => {
+                let mut content = vec![json!({"type": "input_text", "text": text})];
+                if let Some(seen) = &seen {
+                    content.push(json!({"type": "input_text", "text": seen.note}));
+                    content.push(json!({"type": "input_image", "image_url": seen.image}));
+                }
+                ("thread/inject_items", json!({"threadId": thread, "items": [{"type": "message", "role": "user", "content": content}]}))
+            }
+            Heard::User(text) => {
+                let mut input = vec![json!({"type": "text", "text": text})];
+                if let Some(seen) = &seen {
+                    input.push(json!({"type": "text", "text": seen.note}));
+                    input.push(json!({"type": "image", "url": seen.image}));
+                }
+                ("turn/start", json!({"threadId": thread, "input": input}))
+            }
+            Heard::Brain(text) => ("thread/realtime/appendSpeech", json!({"threadId": thread, "text": bounded(text)})),
+            Heard::Replace { .. } => return,
+        };
+        // A second line heard before Codex says the turn started joins it.
+        if method == "turn/start" {
+            self.turn_running = true;
+        }
+        let r = self.append(method, &params).await;
+        match self.noted(method, r) {
+            Ok(()) => eprintln!("codex note: direct {method}"),
+            Err(e) => {
+                eprintln!("agent: direct call: {method}: {}", e.message);
+                if method == "turn/start" {
+                    self.turn_running = false;
+                }
+            }
+        }
+    }
+}
+
+impl Owner {
+    /// The window in front, observed through Codex's own `portos` MCP
+    /// server (`mcpServer/tool/call`), so the computer-use plugin's
+    /// allowlist and consent apply as to any tool call of the brain's. One
+    /// session serves the call; an expired one is replaced once. `None`
+    /// when it cannot be had within [`SCREEN_TIMEOUT`] (nothing allowed in
+    /// front, no computer-use instance): the line goes on alone.
+    async fn front_window(&mut self, thread: &str) -> Option<Seen> {
+        let started = Instant::now();
+        for _ in 0..2 {
+            let session = if let Some(s) = self.screen_session.clone() {
+                s
+            } else {
+                let r = self.control(thread, "computer-use/start-session", json!({})).await?;
+                let s = find_str(&r.body, "sessionId")?.to_owned();
+                self.screen_session = Some(s.clone());
+                s
+            };
+            let r = self.control(thread, "computer-use/observe", json!({"sessionId": session, "include": ["image"]})).await?;
+            if r.error.contains("SESSION_EXPIRED") {
+                self.screen_session = None;
+                continue;
+            }
+            let (Some(image), Some(observation)) = (r.image, find_str(&r.body, "observationId")) else {
+                eprintln!("codex note: direct screen: no window ({})", r.error);
+                return None;
+            };
+            let target = find(&r.body, "target").map_or_default(Value::to_string);
+            let title = find_str(&r.body, "title").unwrap_or_default();
+            eprintln!("codex note: direct screen in {} ms", started.elapsed().as_millis());
+            return Some(Seen {
+                note: format!(
+                    "(The window in front as this was said, titled {title:?}, with computer-use sessionId {session:?}, \
+                     observationId {observation:?}, target {target}:)"
+                ),
+                image,
+            });
+        }
+        None
+    }
+
+    /// The `portos` MCP server's `control` tool, to the `computer` route.
+    async fn control(&mut self, thread: &str, message: &str, body: Value) -> Option<ToolAnswer> {
+        const METHOD: &str = "mcpServer/tool/call";
+        let params = json!({"threadId": thread, "server": "portos", "tool": "control",
+            "arguments": {"target": "computer", "message": message, "body": body}});
+        let id = self.io.begin_request(METHOD, &params).ok()?;
+        let Ok(reply) = tokio::time::timeout(SCREEN_TIMEOUT, self.io.wait_reply_detailed(&id)).await else {
+            self.io.cancel(&id);
+            eprintln!("codex note: direct screen: {message} timed out");
+            return None;
+        };
+        match reply {
+            Ok(v) => Some(ToolAnswer::from_mcp(&v)),
+            Err(e) => {
+                eprintln!("codex note: direct screen: {message}: {}", e.error);
+                None
+            }
+        }
+    }
+}
+
+/// How long [`Owner::front_window`] waits for each tool call.
+const SCREEN_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// The window in front, for the brain ([`Owner::front_window`]).
+struct Seen {
+    /// What the picture is, with the IDs to act on it.
+    note: String,
+    /// A `data:` URL.
+    image: String,
+}
+
+/// A `control` tool result: the route's answer, its image, and the error
+/// text of a failed call.
+#[derive(Debug, Default, PartialEq)]
+struct ToolAnswer {
+    body: Value,
+    image: Option<String>,
+    error: String,
+}
+
+impl ToolAnswer {
+    fn from_mcp(result: &Value) -> Self {
+        let mut answer = Self::default();
+        let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        for block in result.get("content").and_then(Value::as_array).into_iter().flatten() {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block.get("text").and_then(Value::as_str).unwrap_or_default();
+                    if failed {
+                        answer.error = text.chars().take(300).collect();
+                    } else if let Ok(v) = serde_json::from_str(text) {
+                        answer.body = v;
+                    }
+                }
+                Some("image") => {
+                    let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or("image/png");
+                    if let Some(data) = block.get("data").and_then(Value::as_str) {
+                        answer.image = Some(format!("data:{mime};base64,{data}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        answer
+    }
+}
+
+/// The first value under `key` anywhere in `v`.
+fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|x| find(x, key))),
+        Value::Array(a) => a.iter().find_map(|x| find(x, key)),
+        _ => None,
+    }
+}
+
+fn find_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    find(v, key).and_then(Value::as_str)
+}
+
+/// What a direct call passes on ([`Owner::watch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Heard {
+    /// A line the user said, for the brain.
+    User(String),
+    /// A message the brain wrote, for GPT-Live to say.
+    Brain(String),
+    /// A turn Codex started for a line GPT-Live handed over: it is
+    /// interrupted, and the line, if any, heard again when it ends.
+    Replace { turn: String, line: Option<String> },
+}
+
+/// Where a line the user said came from ([`Lines`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Source {
+    /// GPT-Live's transcript of the user (`thread/realtime/transcript/done`).
+    Transcript,
+    /// GPT-Live's hand-off of it (`<realtime_delegation>`), which often
+    /// comes seconds before the transcript.
+    HandOff,
+}
+
+/// The lines a direct call passed to the brain lately, so that the same
+/// line, coming once as a hand-off and once as a transcript, is heard once.
+#[derive(Default)]
+struct Lines(Vec<(String, Source, Instant)>);
+
+impl Lines {
+    /// How long a line waits for its other copy: GPT-Live may write the
+    /// user's transcript only after it has said the brain's answer, half a
+    /// minute or more after it handed the line over.
+    const PAIRED_WITHIN: Duration = Duration::from_secs(90);
+
+    /// Whether `line` is new: not the other copy of one heard lately (which
+    /// is then forgotten, so the user may say it again).
+    fn first_time(&mut self, line: &str, from: Source) -> bool {
+        let key = same_words(line);
+        self.0.retain(|(_, _, at)| at.elapsed() < Self::PAIRED_WITHIN);
+        if let Some(i) = self.0.iter().position(|(k, src, _)| *k == key && *src != from) {
+            self.0.remove(i);
+            return false;
+        }
+        self.0.push((key, from, Instant::now()));
+        true
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// `text` in lower case, words only, so two transcripts of a line match.
+fn same_words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
+/// The user's line in the message Codex makes of a GPT-Live hand-off
+/// (`<realtime_delegation><input>…</input>…`).
+fn delegated_line(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix("<realtime_delegation>")?;
+    let start = rest.find("<input>")? + "<input>".len();
+    let len = rest[start..].find("</input>")?;
+    let line = rest[start..start + len]
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    (!line.trim().is_empty()).then_some(line)
+}
+
+/// What GPT-Live is told on a direct call ([`CodexBrain::set_direct`]):
+/// it only listens and repeats. The brain hears the user without it and
+/// has every tool itself.
+pub const LIVE_DIRECT_RULE: &str = "You are only the ears and the mouth of an assistant on this computer. The backend hears everything the user says directly, at the same time as you, and does all the work and all the answering itself. So never delegate anything to the backend and never answer, greet, comment or fill silence yourself: when the user speaks, say nothing. When the backend gives you text to say, say exactly that text, word for word, and nothing else.";
+
+/// `thread/realtime/start`'s params for a direct call: GPT-Live gets
+/// [`LIVE_DIRECT_RULE`] instead of the hand-off rules, and Codex leaves the
+/// brain's answers to the droid (`clientManagedHandoffs`), which says them
+/// itself ([`Owner::hear`]).
+fn direct_call_params(start: &RealtimeStart<'_>, speaker: Option<&str>) -> Value {
+    let mut params = serde_json::to_value(start).unwrap_or_default();
+    if let Some(speaker) = speaker {
+        params["voice"] = json!(speaker);
+    }
+    params["initialItems"] = json!([{"role": "developer", "text": LIVE_DIRECT_RULE}]);
+    params["clientManagedHandoffs"] = json!(true);
+    // GPT-Live says nothing of its own when it hands work over ("let me
+    // check"): on a direct call the brain already has the line.
+    params["delegationAckFiller"] = json!(false);
+    params
 }
 
 /// What GPT-Live is told when the droid has the camera. GPT-Live cannot
@@ -1272,6 +1693,54 @@ pub struct Opening {
 /// answer in the history at call creation is.
 pub const OPENING_ANSWERED: &str = "The agent has already done the user's typed request above. Speak its answer to the user now \
 as your reply, briefly; do not delegate the request again. The agent's answer: ";
+
+/// The brain's message as it is written: each finished sentence is said at
+/// once, so the first one is heard before the message ends.
+#[derive(Default)]
+struct Writing {
+    item: String,
+    text: String,
+    /// How much of `text` was said.
+    said: usize,
+}
+
+impl Writing {
+    /// `delta` of message `item` was written: the sentences it finished.
+    fn wrote(&mut self, item: &str, delta: &str) -> Option<String> {
+        if self.item != item {
+            *self = Self { item: item.to_owned(), ..Self::default() };
+        }
+        self.text.push_str(delta);
+        let end = sentences_end(&self.text[self.said..])? + self.said;
+        let said = self.text[self.said..end].trim().to_owned();
+        self.said = end;
+        (!said.is_empty()).then_some(said)
+    }
+
+    /// Message `item` is done as `text`: what of it was not said yet.
+    fn done(&mut self, item: &str, text: &str) -> Option<String> {
+        let said = if self.item == item && text.starts_with(&self.text[..self.said]) { self.said } else { 0 };
+        *self = Self::default();
+        let rest = text[said..].trim();
+        (!rest.is_empty()).then(|| rest.to_owned())
+    }
+}
+
+/// Where the last finished sentence of `text` ends: after a `.`, `!`, `?`
+/// or `:` and the space that follows it, or after a line break. A full stop
+/// with no space after it yet (`3.5`, or a sentence still being written)
+/// is not an end.
+fn sentences_end(text: &str) -> Option<usize> {
+    let mut end = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let next = chars.peek().map(|&(_, n)| n);
+        if c == '\n' || (matches!(c, '.' | '!' | '?' | ':') && next.is_some_and(char::is_whitespace)) {
+            end = Some(i + c.len_utf8());
+        }
+    }
+    end
+}
 
 /// The answer's share of a GPT-Live item (Codex refuses an item past 8192
 /// tokens, about four bytes each).
@@ -1435,6 +1904,9 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
             let kind = params.pointer("/item/type").or_else(|| params.pointer("/turn/status")).and_then(Value::as_str).unwrap_or_default();
             eprintln!("codex note: {method} {kind}{}", why_turn_failed(params));
         }
+        if method == "item/completed" && params.pointer("/item/type").and_then(Value::as_str) == Some("mcpToolCall") {
+            eprintln!("codex note: tool {}", tool_outcome(&params["item"]));
+        }
         if let Some(event) = brain_event(&message) {
             let _ = forward.send(event);
         }
@@ -1443,6 +1915,22 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
         eprintln!("codex note: refused {method}");
     }
     client::refuse_requests(io, message);
+}
+
+/// A finished MCP tool call, for the daemon log: the Port OS message it
+/// sent, how it ended and, when it failed, why. Never the body or the
+/// answer, which can hold what the person typed or what is on the screen.
+fn tool_outcome(item: &Value) -> String {
+    let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let message = item.pointer("/arguments/message").and_then(Value::as_str).unwrap_or_default();
+    let status = item.get("status").and_then(Value::as_str).unwrap_or_default();
+    let failed = status == "failed" || item.get("result").and_then(|r| r.get("isError")).and_then(Value::as_bool) == Some(true);
+    let why = item
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| if failed { item.pointer("/result/content/0/text").and_then(Value::as_str) } else { None })
+        .map_or_else(String::new, |m| format!(": {}", m.chars().take(200).collect::<String>()));
+    format!("{tool} {message} {status}{why}")
 }
 
 /// Why a turn failed, for the daemon log: Codex's kind of error and its

@@ -97,6 +97,7 @@ Example observation result body (proposal; omit media details here because the c
   "sessionId": "sess-demo",
   "observationId": "obs-demo-1",
   "target": {"appId": "fixture-app", "windowId": "win-demo"},
+  "title": "Counter",
   "timeOfSample": "2026-12-02T20:00:00Z",
   "geometry": {"pixelWidth": 1440, "pixelHeight": 900, "coordinateSpace": "capture-pixels"},
   "elements": [{"elementId": "el-demo-1", "role": "button", "name": "Increment", "actions": ["press"]}]

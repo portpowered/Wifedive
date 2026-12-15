@@ -58,6 +58,10 @@ impl ComputerBackend for LocalBackend {
         each!(self, b => b.windows(app_id).await)
     }
 
+    async fn all_windows(&self) -> BackendResult<Vec<WindowRef>> {
+        each!(self, b => b.all_windows().await)
+    }
+
     async fn observe(&self, window_id: &str) -> BackendResult<NativeObservation> {
         each!(self, b => b.observe(window_id).await)
     }

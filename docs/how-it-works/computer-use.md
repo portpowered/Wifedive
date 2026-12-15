@@ -44,11 +44,14 @@ Windows has no per-application permission for screen capture or input: the nativ
 ## Observe, act, observe
 
 1. `list-applications` shows the applications the backend reports, limited to the session's allowed ones; `list-windows` shows an allowed application's windows.
-2. `observe` captures one window. The result has an `observationId`, the capture time, the size in `capture-pixels`, the accessibility elements (ID, role, name, actions and bounds) and the image. The engine remembers which window it was, the window's geometry epoch, the size, the elements and when it was taken. It keeps the newest 16 observations per session.
-3. Each input message names an `observationId`: `click`, `move-pointer`, `drag`, `scroll`, `type-text`, `press-key`, `perform-element-action` or `set-element-value`. Positions are pixels in that capture. A single left click on an element that offers `press` is sent as that accessibility action instead of a pointer click.
+2. `observe` captures one window: its `target`, or with none the allowed window in front. The result has an `observationId`, the window's `title`, the capture time, the size in `capture-pixels`, the accessibility elements (ID, role, name, actions and bounds) and the image. The engine remembers which window it was, the window's geometry epoch, the size, the elements and when it was taken. It keeps the newest 16 observations per session.
+3. Each input message names an `observationId` (its `target` may be left out: it is that observation's window): `click`, `move-pointer`, `drag`, `scroll`, `type-text`, `press-key`, `perform-element-action` or `set-element-value`. Positions are pixels in that capture. A single left click on an element that offers `press` is sent as that accessibility action instead of a pointer click.
 4. `"status": "executed"` means the input was applied, not that the application did what you wanted. Observe again to see what changed.
+5. An input message can observe for you: with `"observe": true` (or `{include?, responseFormat?, settleMs?}`, as `observe` takes them) its result also has `observation`, an `observe` result for the same window once it stops changing. Port OS captures it 80 ms after the input and every 80 ms after that until two captures in a row are the same, or `settleMs` (default 1500, at most 5000) has passed, and then sends the last one. That saves an agent a round trip per step. A bad option is refused before any input. If the capture fails after the input, the result has `observationError` instead, and the input still ran.
 
-`launch-application` and `focus-window` work only for allowed applications. Launching takes an application ID, never a path or arguments.
+`launch-application` and `focus-window` work only for allowed applications. Launching takes an application ID, never a path or arguments. `focus-window` takes `target: {appId, windowId}`, or `target: {appId}` alone for the application's first window, and the result names the window it focused. With `"observe"`, as an input takes it, its result also has `observation`: an agent can start work on an application in one call.
+
+Session IDs (`s` and six hex digits) and observation IDs (`o1`, `o2`, ... in each session) are short, since an agent writes them in every message.
 
 ## Opening applications and pages
 
@@ -100,7 +103,7 @@ If the helper is already gone when a message arrives, it fails with [`SESSION_UN
 
 ## Snapshots and media
 
-`observe` captures one window. `snapshot/get-snapshot` captures the whole display, and only when `allow_display_capture` is on. Images are PNG. `responseFormat` chooses how the image comes back:
+`observe` captures one window. `snapshot/get-snapshot` captures the whole display, and only when `allow_display_capture` is on. On Windows, images are JPEG, scaled to fit 1280×800. A capture that would still be over the inline limit is sent at a lower quality, and then at half the size until it fits. The observation's `width` and `height` are always the size sent, which positions refer to. The fake backend sends PNG. `responseFormat` chooses how the image comes back:
 
 - `BASE64`, the default: inline in the reply. At most 512 KiB of base64, so the reply fits the plugin protocol's 1 MiB line; a larger image fails with [`MEDIA_TOO_LARGE`](../reference/errors.md#media_too_large).
 - `URL`: the worker hands the image to the host's media store with [`media/create`](../reference/plugin-protocol.md#mediacreate) and [`media/commit`](../reference/plugin-protocol.md#mediacommit), and the reply carries a `portos-media:` URL. Local clients read it with `media/get` in the [local API](../reference/local-api.md#methods).

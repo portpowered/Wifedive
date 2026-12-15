@@ -82,6 +82,10 @@ pub enum Event {
     /// runs, however quiet, for at most [`WORK_MAX`].
     Working(bool),
     CallEnded,
+    /// The window's voice call is up: unless [`Machine::hang_up_when_quiet`],
+    /// the session does not idle out while it lasts. Only the user hanging
+    /// up, or the agent ([`Event::HangUp`]), ends it.
+    CallConnected,
     /// The agent hung up (its `end_call` tool): the session ends once its
     /// goodbye has played ([`HANG_UP_QUIET`], at most [`HANG_UP_WAIT`]).
     HangUp,
@@ -155,6 +159,11 @@ pub struct Machine {
     hang_up: Option<HangUp>,
     /// Codex is doing work the call asked for ([`Event::Working`]).
     working: bool,
+    /// The session whose voice call is up ([`Event::CallConnected`]).
+    call: Option<String>,
+    /// A quiet call ends after `idle_after`, as a session without one does
+    /// (the `hang_up_when_quiet` setting).
+    hang_up_when_quiet: bool,
 }
 
 impl Machine {
@@ -169,7 +178,17 @@ impl Machine {
             voice_on: false,
             hang_up: None,
             working: false,
+            call: None,
+            hang_up_when_quiet: false,
         }
+    }
+
+    /// Whether a quiet voice call ends after the idle time (`true`) or stays
+    /// up until someone hangs up (`false`, the default).
+    #[must_use]
+    pub fn hang_up_when_quiet(mut self, on: bool) -> Self {
+        self.hang_up_when_quiet = on;
+        self
     }
 
     #[must_use]
@@ -263,9 +282,23 @@ impl Machine {
                 self.touch(now);
                 self.go(State::Listening, out);
             }
-            (State::Listening, Some(t)) if t >= self.idle_after && (!self.working || t >= WORK_MAX) => self.close(out),
+            (State::Listening, Some(t))
+                if t >= self.idle_after && (!self.working || t >= WORK_MAX) && (self.hang_up_when_quiet || !self.in_call()) =>
+            {
+                self.close(out);
+            }
             _ => {}
         }
+    }
+
+    fn connected(&mut self, now: Instant) {
+        self.call = self.session.as_ref().map(|s| s.id.clone());
+        self.touch(now);
+    }
+
+    /// The session's voice call is up.
+    fn in_call(&self) -> bool {
+        self.call.is_some() && self.call.as_deref() == self.session()
     }
 
     /// The agent hung up and its goodbye is over (or has gone on too long).
@@ -353,6 +386,7 @@ impl Machine {
                 }
             }
             Event::Activity => self.touch(now),
+            Event::CallConnected => self.connected(now),
             Event::Working(on) => self.working(on, now),
             Event::CallEnded => {
                 if self.session.is_some() && self.state != State::Thinking {
@@ -424,6 +458,29 @@ mod tests {
         assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), []);
         m.handle(Event::HangUp, t).unwrap();
         assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+    }
+
+    /// A connected call stays up however quiet, until someone hangs up;
+    /// with `hang_up_when_quiet` it idles out. A session whose call is not
+    /// up yet still idles out.
+    #[test]
+    fn a_connected_call_stays_up_until_someone_hangs_up() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::CallConnected, t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + IDLE * 100).unwrap(), [], "a quiet call stays");
+        m.handle(Event::HangUp, t + IDLE * 100).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + IDLE * 100 + HANG_UP_QUIET).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+
+        // The next session has no call up yet: it idles out.
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+
+        let (m2, t) = self::m();
+        let mut m2 = m2.hang_up_when_quiet(true);
+        m2.handle(Event::Wake(Origin::User), t).unwrap();
+        m2.handle(Event::CallConnected, t).unwrap();
+        assert_eq!(m2.handle(Event::Tick, t + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
     }
 
     /// A quiet call stays up while Codex works on what it asked for, and

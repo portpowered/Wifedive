@@ -59,6 +59,12 @@
 //!   that transcript on, [`realtime::script::GESTURE_MS`] into the call's
 //!   script: each line word by word (`thread/realtime/transcript/delta`),
 //!   then whole (`.../done`), as Codex passes on what is said on the call.
+//! - With `CODEX_HOME/fake-direct-lines` (lines of words), a realtime start
+//!   passes each line on as the user's (`thread/realtime/transcript/done`)
+//!   right after its SDP, as a direct call's client hears them.
+//! - `thread/inject_items` appends each item's text to
+//!   `CODEX_HOME/injected.log`; while a "hold" turn runs, it then finishes
+//!   that turn with the message "Heard: <text>".
 //! - With `CODEX_HOME/fake-long-reply`, a GPT-Live call (`v3`) plays
 //!   [`realtime::live_long_script`] instead: one long reply, word by word;
 //!   or, when the file has words, [`realtime::live_reply_script`] of them.
@@ -704,6 +710,30 @@ fn main() {
                     &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
                 );
             }
+            "thread/inject_items" => {
+                send(&mut out, &json!({"id": id, "result": {}}));
+                let texts: Vec<String> = params["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.pointer("/content/0/text").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                for text in &texts {
+                    append(&home, "injected.log", text);
+                }
+                if let Some((thread, turn)) = held.take() {
+                    let said = format!("Heard: {}", texts.join(" "));
+                    send(
+                        &mut out,
+                        &json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 0,
+                        "item": {"type": "agentMessage", "id": "m1", "text": said}}}),
+                    );
+                    send(
+                        &mut out,
+                        &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
+                    );
+                }
+            }
             "turn/interrupt" => {
                 send(&mut out, &json!({"id": id, "result": {}}));
                 if let Some((thread, turn)) = held.take() {
@@ -720,11 +750,14 @@ fn main() {
                 let voice = params["voice"].as_str().unwrap_or("none");
                 append(&home, "calls.log", &format!("{} voice: {voice}", params["version"].as_str().unwrap_or("?")));
                 // What the call starts GPT-Live with (not the SDP).
-                let start = json!({
+                let mut start = json!({
                     "version": params["version"],
                     "initialItems": params["initialItems"],
                     "codexResponseHandoffMode": params["codexResponseHandoffMode"],
                 });
+                if !params["clientManagedHandoffs"].is_null() {
+                    start["clientManagedHandoffs"] = params["clientManagedHandoffs"].clone();
+                }
                 append(&home, "realtime.jsonl", &start.to_string());
                 send(&mut out, &json!({"id": id, "result": {}}));
                 if params["version"] == "v2" && home.join("fake-stock").exists() {
@@ -773,6 +806,12 @@ fn main() {
                 *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = call;
                 voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
                 send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
+                if let Ok(lines) = std::fs::read_to_string(home.join("fake-direct-lines")) {
+                    for words in lines.lines().filter(|l| !l.trim().is_empty()) {
+                        let params = json!({"threadId": thread, "role": "user", "text": words});
+                        send(&mut out, &json!({"method": "thread/realtime/transcript/done", "params": params}));
+                    }
+                }
                 if let Some(ms) = std::fs::read_to_string(home.join("fake-call-drop-ms")).ok().and_then(|t| t.trim().parse().ok()) {
                     drop_call(voice_calls.clone(), this_call, thread.clone(), ms);
                 }

@@ -130,7 +130,7 @@ Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system
 
 #### `MEDIA_TOO_LARGE`
 
-Type `UNSUPPORTED`. The image is larger than the inline limit, or than the 32 MiB a stored media object may be. Observe a smaller window, or request `URL` media.
+Type `UNSUPPORTED`. The image is larger than the inline limit, or than the 32 MiB a stored media object may be. The Windows backend shrinks its captures to fit the inline limit, so this comes from other backends. Observe a smaller window, or request `URL` media.
 
 ### Media
 
@@ -469,6 +469,10 @@ Type `INVALID_CONFIG`. `codex_instructions` is over 8,000 characters. From `port
 #### `REASONING_EFFORT_INVALID`
 
 Type `INVALID_CONFIG`. `codex_reasoning_effort` is not `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. From `portos agent settings set` it is type `INVALID_PARAMS` (exit code 2), with `data.key`.
+
+#### `SERVICE_TIER_INVALID`
+
+Type `INVALID_CONFIG`. `codex_service_tier` is not `default`, `priority`, `flex` or `ultrafast`.
 
 #### `MODEL_INVALID`
 

@@ -48,7 +48,7 @@ use crate::backend::{
     AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation,
     ValidatedAction, WindowRef,
 };
-use crate::encode::png_rgb;
+use crate::encode::{fit_image, shrink};
 
 /// Captures are scaled down to fit inside this.
 const MAX_WIDTH: u32 = 1280;
@@ -254,37 +254,13 @@ fn fit(width: u32, height: u32) -> (u32, u32) {
 /// Scales RGB pixels down by averaging the block of source pixels behind
 /// each target pixel.
 fn downscale(p: &Pixels, tw: u32, th: u32) -> Vec<u8> {
-    if (tw, th) == (p.width, p.height) {
-        return p.rgb.clone();
-    }
-    let (sw, sh) = (p.width as usize, p.height as usize);
-    let (tw, th) = (tw as usize, th as usize);
-    let mut out = Vec::with_capacity(tw * th * 3);
-    for ty in 0..th {
-        let (y0, y1) = (ty * sh / th, ((ty + 1) * sh / th).max(ty * sh / th + 1).min(sh));
-        for tx in 0..tw {
-            let (x0, x1) = (tx * sw / tw, ((tx + 1) * sw / tw).max(tx * sw / tw + 1).min(sw));
-            let mut sum = [0u64; 3];
-            for y in y0..y1 {
-                let row = &p.rgb[(y * sw + x0) * 3..(y * sw + x1) * 3];
-                for px in row.as_chunks::<3>().0 {
-                    for c in 0..3 {
-                        sum[c] += u64::from(px[c]);
-                    }
-                }
-            }
-            let n = ((y1 - y0) * (x1 - x0)).max(1) as u64;
-            out.extend(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)));
-        }
-    }
-    out
+    shrink(p.width, p.height, &p.rgb, tw, th)
 }
 
 /// A capture, scaled and encoded.
 fn encode(pixels: &Pixels) -> (u32, u32, Vec<u8>) {
     let (tw, th) = fit(pixels.width, pixels.height);
-    let rgb = downscale(pixels, tw, th);
-    (tw, th, png_rgb(tw, th, &rgb))
+    fit_image(tw, th, downscale(pixels, tw, th))
 }
 
 fn button(b: Button) -> win::Button {
@@ -441,10 +417,14 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn windows(&self, app_id: &str) -> BackendResult<Vec<WindowRef>> {
+        Ok(self.all_windows().await?.into_iter().filter(|w| w.app_id == app_id).collect())
+    }
+
+    /// In `EnumWindows`' order, which is the Z order: the window in front first.
+    async fn all_windows(&self) -> BackendResult<Vec<WindowRef>> {
         let screen = win::virtual_screen();
         Ok(Self::listed()?
             .into_iter()
-            .filter(|(_, id)| id == app_id)
             .map(|(w, id)| WindowRef { window_id: self.id_for(&w), app_id: id, title: w.title.clone(), epoch: epoch(w.rect, screen) })
             .collect())
     }
@@ -458,12 +438,12 @@ impl ComputerBackend for WindowsBackend {
         let handle = window.handle;
         let captured = blocking("capturing the window", move || {
             win::capture_window(handle).map(|(frame, pixels)| {
-                let (w, h, png) = encode(&pixels);
-                (frame, (w, h), png)
+                let (w, h, image) = encode(&pixels);
+                (frame, (w, h), image)
             })
         })
         .await?;
-        let (frame, scaled, png) = captured.map_err(|e| failed(format!("could not capture the window: {e}")))?;
+        let (frame, scaled, image) = captured.map_err(|e| failed(format!("could not capture the window: {e}")))?;
         let epoch = epoch(frame, win::virtual_screen());
         let capture = Capture { epoch, left: frame.left, top: frame.top, span: (frame.width, frame.height), scaled };
         self.with_state(|s| s.captures.insert(window_id.to_owned(), capture));
@@ -471,15 +451,15 @@ impl ComputerBackend for WindowsBackend {
             window: Some(WindowRef { window_id: window_id.to_owned(), app_id: app, title: window.title, epoch }),
             width: scaled.0,
             height: scaled.1,
-            png,
+            image,
             elements: vec![],
         })
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
         let captured = blocking("capturing the display", || win::capture_screen().map(|(_, pixels)| encode(&pixels))).await?;
-        let (width, height, png) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
-        Ok(NativeObservation { window: None, width, height, png, elements: vec![] })
+        let (width, height, image) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
+        Ok(NativeObservation { window: None, width, height, image, elements: vec![] })
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
@@ -797,7 +777,7 @@ mod tests {
             assert!(again.iter().any(|x| x.window_id == w.window_id), "{w:?} {again:?}");
             if let Ok(obs) = backend.observe(&w.window_id).await {
                 assert!(obs.width > 0 && obs.width <= MAX_WIDTH && obs.height <= MAX_HEIGHT);
-                assert_eq!(&obs.png[..8], b"\x89PNG\r\n\x1a\n");
+                assert_eq!(&obs.image[..3], b"\xFF\xD8\xFF");
                 assert_eq!(obs.window.as_ref().map(|x| &x.window_id), Some(&w.window_id));
                 return;
             }

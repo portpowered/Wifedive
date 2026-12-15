@@ -89,6 +89,103 @@ async fn observe_click_observe_loop() {
 }
 
 #[tokio::test]
+async fn input_can_return_the_settled_window() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let o1 = observe(&e, &sid).await;
+    let click = |obs: &Value, observe: Value| {
+        json!({"sessionId": sid, "observationId": obs["observationId"], "target": target(), "position": {"x": 20, "y": 20}, "observe": observe})
+    };
+
+    // The click and the window after it, in one message; its observation is
+    // a new one that the next input can use.
+    let r = e.computer_use("click", &click(&o1, json!(true))).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    let o2 = &r["observation"];
+    assert_ne!(o2["observationId"], o1["observationId"]);
+    assert_ne!(o2["image"]["data"], o1["image"]["data"], "the observation is taken after the click");
+    assert_eq!(o2["geometry"]["pixelWidth"], 160);
+    let r = e.computer_use("click", &click(o2, json!({"include": ["image"], "settleMs": 0}))).await.unwrap();
+    assert!(r["observation"]["image"]["data"].is_string());
+    assert!(r["observation"].get("elements").is_none(), "include is passed on");
+    assert_eq!(fake.with_state(|s| s.counter), 2);
+
+    // A bad option is refused before any input.
+    for bad in [json!("yes"), json!({"settleMs": 60_000}), json!({"responseFormat": "GIF"}), json!({"zoom": 2})] {
+        let err = e.computer_use("click", &click(o2, bad.clone())).await.unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_PARAMS, "{bad}");
+    }
+    assert_eq!(fake.with_state(|s| s.counter), 2);
+
+    // An observation that fails after the input does not hide that it ran.
+    let o3 = observe(&e, &sid).await;
+    let typed = json!({"sessionId": sid, "observationId": o3["observationId"], "target": target(), "text": "x",
+        "observe": {"responseFormat": "URL"}});
+    let r = e.computer_use("type-text", &typed).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    assert!(r.get("observation").is_none());
+    assert_eq!(r["observationError"]["data"]["reason"], "UNSUPPORTED_OPERATION");
+}
+
+#[tokio::test]
+async fn an_input_without_a_target_acts_on_its_observations_window() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    assert!(sid.len() <= 8, "short, for agents to write: {sid}");
+    let o1 = observe(&e, &sid).await;
+    assert!(o1["observationId"].as_str().is_some_and(|o| o.len() <= 8), "{}", o1["observationId"]);
+    let r = e
+        .computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "position": {"x": 20, "y": 20}, "observe": true}))
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "executed");
+    assert_eq!(r["observation"]["target"], target());
+    assert_eq!(fake.with_state(|s| s.counter), 1);
+    // Without a target, an unknown observation is still stale, and nothing runs.
+    let err = e.computer_use("click", &json!({"sessionId": sid, "observationId": "o99", "position": {"x": 1, "y": 1}})).await.unwrap_err();
+    assert_eq!(err.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str), Some("STALE_OBSERVATION"), "{err:?}");
+    assert_eq!(fake.with_state(|s| s.counter), 1);
+}
+
+#[tokio::test]
+async fn focusing_an_application_can_return_its_window() {
+    let (e, _fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let app = target()["appId"].clone();
+    let r = e.computer_use("focus-window", &json!({"sessionId": sid, "target": {"appId": app}, "observe": true})).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    assert_eq!(r["target"], target(), "the application's window");
+    let o = &r["observation"];
+    assert_eq!(o["target"], target());
+    // Its observation is one an input can use.
+    let click = json!({"sessionId": sid, "observationId": o["observationId"], "position": {"x": 5, "y": 5}});
+    assert_eq!(e.computer_use("click", &click).await.unwrap()["status"], "executed");
+    let r = e.computer_use("focus-window", &json!({"sessionId": sid, "target": target()})).await.unwrap();
+    assert!(r.get("observation").is_none());
+}
+
+#[tokio::test]
+async fn the_window_in_front_can_be_listed_and_observed_without_naming_it() {
+    let (e, _fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let r = e.computer_use("list-windows", &json!({"sessionId": sid})).await.unwrap();
+    assert_eq!(r["windows"][0]["windowId"], target()["windowId"], "{r}");
+    let o = e.computer_use("observe", &json!({"sessionId": sid, "include": ["image"]})).await.unwrap();
+    assert_eq!(o["target"], target());
+    assert!(o["image"]["data"].is_string());
+    let click = json!({"sessionId": sid, "observationId": o["observationId"], "position": {"x": 5, "y": 5}});
+    assert_eq!(e.computer_use("click", &click).await.unwrap()["status"], "executed");
+
+    // Windows of applications the session does not allow are neither listed nor observed.
+    let (e, _fake) = engine(json!({"backend": "fake", "allowed_apps": ["other.exe"]})).await;
+    let sid = session(&e).await;
+    let r = e.computer_use("list-windows", &json!({"sessionId": sid})).await.unwrap();
+    assert_eq!(r["windows"], json!([]));
+    let err = e.computer_use("observe", &json!({"sessionId": sid})).await.unwrap_err();
+    assert_eq!(reason(&err), "STALE_OBSERVATION", "{err:?}");
+}
+
+#[tokio::test]
 async fn stale_observations_are_rejected_and_nothing_is_applied() {
     let (e, fake) = engine(allowed()).await;
     let sid = session(&e).await;
