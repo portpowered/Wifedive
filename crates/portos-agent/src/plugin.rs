@@ -116,6 +116,8 @@ struct Window {
     wanted: bool,
     /// The window may open the camera (the `camera` setting).
     camera: bool,
+    /// What the window's microphone plays instead (`call_wav`).
+    call_wav: Option<PathBuf>,
     child: Option<std::process::Child>,
 }
 
@@ -137,7 +139,7 @@ impl Window {
         if !self.wanted || self.running() {
             return Ok(());
         }
-        let child = window_command(&self.program, &self.url, &self.data, self.camera).spawn().map_err(|e| {
+        let child = window_command(&self.program, &self.url, &self.data, self.camera, self.call_wav.as_deref()).spawn().map_err(|e| {
             typed(
                 error_codes::UNAVAILABLE,
                 "AVATAR_WINDOW_FAILED",
@@ -209,6 +211,7 @@ impl Droid {
             data: paths.avatar_data.clone(),
             wanted: settings.avatar == AvatarMode::Window,
             camera: settings.sees(),
+            call_wav: settings.call_wav.clone(),
             child: None,
         };
         // A window that does not open leaves the droid running: the tray's
@@ -234,7 +237,7 @@ impl Droid {
         let (status_tx, status) = watch::channel(Status::default());
         let (cmds_tx, cmds) = mpsc::channel(16);
         let mut actor = Actor {
-            machine: Machine::new(settings.session_idle),
+            machine: Machine::new(settings.session_idle).hang_up_when_quiet(settings.hang_up_when_quiet),
             frame: Frame::default(),
             settings,
             avatar,
@@ -333,18 +336,22 @@ fn machine_error(e: MachineError) -> RpcError {
 /// The command that starts the droid's window. Its webview keeps its data
 /// in `data`: without `--data`, `WebView2` would create its user data folder
 /// beside the executable, inside the installed plugin release. `camera`
-/// lets the webview open the camera.
+/// lets the webview open the camera. `call_wav` is a WAV file its
+/// microphone plays instead of the real one (`--call-wav`).
 ///
 /// Its stdin is a pipe this worker holds and never writes to: the window
 /// exits when it closes (`--exit-with-stdin`). The system closes it however
 /// this worker ends, killed outright included (by the daemon after its
 /// shutdown budget, or by the user), so the window and its webview never
 /// outlive the droid.
-fn window_command(program: &Path, url: &str, data: &Path, camera: bool) -> std::process::Command {
+fn window_command(program: &Path, url: &str, data: &Path, camera: bool, call_wav: Option<&Path>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.arg(url).arg("--data").arg(data).arg("--exit-with-stdin").stdin(std::process::Stdio::piped());
     if camera {
         command.arg("--camera");
+    }
+    if let Some(wav) = call_wav {
+        command.arg("--call-wav").arg(wav);
     }
     command
 }
@@ -482,6 +489,8 @@ impl Actor {
         // A Codex that stops later (it did not answer, and a fresh one did
         // not start in time) is started again the same way.
         let live_instructions = self.settings.live_instructions.clone();
+        let direct = self.settings.direct();
+        let direct_screen = self.settings.direct_screen;
         let start_codex = move || {
             let (paths, events_tx, start) = (paths.clone(), events_tx.clone(), start.clone());
             let (camera, gestures, surfaces, live_instructions) =
@@ -521,6 +530,7 @@ impl Actor {
                             if let Ok(brain) = &brain {
                                 eprintln!("agent: codex started (attempt {attempt})");
                                 brain.set_live_instructions(live_instructions).await;
+                                brain.set_direct(direct, direct_screen).await;
                             }
                             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
                             return;
@@ -966,6 +976,7 @@ impl Actor {
             return;
         }
         self.call_connected = true;
+        self.handle(Event::CallConnected);
         let session = self.machine.session().map(str::to_owned);
         if let Some(opening) = self.opening.take().filter(|(s, _)| Some(s) == session.as_ref()).map(|(_, o)| o) {
             self.say_in_call(opening);
@@ -1214,6 +1225,8 @@ impl AgentPlugin {
             camera: settings.sees(),
             voice: settings.voice != Voice::Off,
             effort: settings.reasoning_effort.clone(),
+            service_tier: settings.service_tier.clone(),
+            direct: settings.direct(),
             instructions: settings.codex_instructions.clone(),
         };
         if settings.camera && !settings.sees() {

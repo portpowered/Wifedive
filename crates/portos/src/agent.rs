@@ -94,6 +94,8 @@ fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
         camera: config.get("camera") == Some(&Value::Bool(true)) && voice != "off",
         voice: voice != "off",
         effort: None,
+        service_tier: None,
+        direct: config.get("direct_speech") == Some(&Value::Bool(true)) && voice == "live",
         instructions: None,
     };
     json!({

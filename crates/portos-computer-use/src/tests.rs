@@ -79,7 +79,7 @@ mod helper_protocol {
         assert_eq!(remote.capabilities().kind, "fake");
         let err = remote.windows("no-such-app").await.unwrap_err();
         assert_eq!(err.kind, BackendErrorKind::NotFound, "{err:?}");
-        let png = remote.observe("win-1").await.unwrap().png;
+        let png = remote.observe("win-1").await.unwrap().image;
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "image bytes survive base64");
     }
 

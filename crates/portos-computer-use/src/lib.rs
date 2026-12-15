@@ -46,7 +46,9 @@ use portos_plugin_sdk::{Context, Plugin};
 use serde_json::{Map, Value, json};
 
 pub use crate::backend::ComputerBackend;
-use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, Point, ValidatedAction, WindowRef};
+use crate::backend::{
+    BackendError, BackendErrorKind, BackendResult, Button, Element, Input, NativeObservation, Point, ValidatedAction, WindowRef,
+};
 pub use crate::fake::FakeBackend;
 pub use crate::local::LocalBackend;
 pub use crate::remote::{RemoteBackend, serve_backend};
@@ -74,14 +76,23 @@ pub const OPERATIONS: [&str; 17] = [
 ];
 const MAX_SESSIONS: usize = 4;
 const MAX_OBSERVATIONS_PER_SESSION: usize = 16;
-/// Inline base64 ceiling, below the plugin protocol's 1 MiB frame.
-const MAX_INLINE_MEDIA: usize = 512 * 1024;
+/// Inline base64 ceiling, below the plugin protocol's 1 MiB frame. Backends
+/// keep captures inside it ([`encode::fit_image`]).
+pub(crate) const MAX_INLINE_MEDIA: usize = 512 * 1024;
 const MAX_TEXT: usize = 10_000;
 /// The longest `wait` (contract §3: bounded, not a long blocking operation).
 const MAX_WAIT_MS: u64 = 10_000;
 const MAX_DRAG_POINTS: usize = 64;
 /// The largest scroll per call, in lines, on either axis.
 const MAX_SCROLL: i32 = 100;
+/// How long an input message's `observe` waits, by default, for the
+/// window to stop changing before it captures it anyway.
+const DEFAULT_SETTLE_MS: u64 = 1500;
+/// The longest `observe.settleMs` an input message takes.
+const MAX_SETTLE_MS: u64 = 5000;
+/// The pause before the first capture after input, and between captures
+/// while the window settles.
+const SETTLE_STEP: Duration = Duration::from_millis(80);
 /// The longest application name `open` takes.
 const MAX_APP_NAME: usize = 64;
 /// The longest URL `open` takes.
@@ -157,6 +168,8 @@ struct Session {
     expires: Instant,
     observations: HashMap<String, Binding>,
     order: VecDeque<String>,
+    /// Observations taken so far: the next one's ID is `o<taken + 1>`.
+    taken: u64,
 }
 
 impl Session {
@@ -267,7 +280,8 @@ impl<B: ComputerBackend> Engine<B> {
     /// A `MediaContent`: inline base64, or with `URL` a `portos-media:`
     /// object in the host's media store, which local clients read with
     /// `media/get`.
-    async fn media(&self, png: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+    async fn media(&self, image: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+        let mime = encode::image_mime(image);
         match format {
             None | Some("BASE64") => {}
             Some("URL") => {
@@ -278,7 +292,7 @@ impl<B: ComputerBackend> Engine<B> {
                         "URL media needs a host media store, which this host does not offer; request responseFormat BASE64",
                     ));
                 };
-                let object = host.store_media("image/png", png).await?;
+                let object = host.store_media(mime, image).await?;
                 return Ok(json!({
                     "mimeType": object.mime_type, "byteLength": object.byte_length, "url": object.url,
                     "sha256": object.sha256, "expiresAt": object.expires_at,
@@ -286,7 +300,7 @@ impl<B: ComputerBackend> Engine<B> {
             }
             Some(other) => return Err(RpcError::invalid_params(format!("unknown responseFormat {other:?}"))),
         }
-        let data = encode::base64(png);
+        let data = encode::base64(image);
         if data.len() > MAX_INLINE_MEDIA {
             return Err(fail(
                 error_codes::UNSUPPORTED,
@@ -294,7 +308,7 @@ impl<B: ComputerBackend> Engine<B> {
                 format!("image is {} bytes; the inline limit is {MAX_INLINE_MEDIA}", data.len()),
             ));
         }
-        Ok(json!({"mimeType": "image/png", "byteLength": png.len(), "data": data}))
+        Ok(json!({"mimeType": mime, "byteLength": image.len(), "data": data}))
     }
 
     /// `snapshot/get-snapshot`: the whole display, only when allowed.
@@ -308,7 +322,7 @@ impl<B: ComputerBackend> Engine<B> {
         }
         self.admit()?;
         let cap = self.backend.capture_display().await.map_err(backend_error)?;
-        let image = self.media(&cap.png, body.get("responseFormat").and_then(Value::as_str)).await?;
+        let image = self.media(&cap.image, body.get("responseFormat").and_then(Value::as_str)).await?;
         Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
     }
 
@@ -339,11 +353,16 @@ impl<B: ComputerBackend> Engine<B> {
             }
             "list-windows" => {
                 let (_, s) = self.session(body).await?;
-                let app = str_field(body, "appId")?;
-                if !s.permits(app) {
-                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
-                }
-                let windows = self.backend.windows(app).await.map_err(backend_error)?;
+                let windows = if body.get("appId").is_some() {
+                    let app = str_field(body, "appId")?;
+                    if !s.permits(app) {
+                        return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+                    }
+                    self.backend.windows(app).await.map_err(backend_error)?
+                } else {
+                    // Without `appId`: every allowed window, the one in front first.
+                    self.backend.all_windows().await.map_err(backend_error)?.into_iter().filter(|w| s.permits(&w.app_id)).collect()
+                };
                 let list: Vec<Value> =
                     windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
                 Ok(json!({"windows": list}))
@@ -359,15 +378,8 @@ impl<B: ComputerBackend> Engine<B> {
                 Ok(json!({"sessionId": sid, "appId": app, "status": "executed"}))
             }
             "open" => self.open(body).await,
-            "focus-window" => {
-                let (sid, s) = self.session(body).await?;
-                let (app, window) = Self::target(body, &s)?;
-                let _writer = self.input.lock().await;
-                let live = self.live_window(&app, &window).await?;
-                self.backend.focus(&live.window_id).await.map_err(backend_error)?;
-                Ok(json!({"sessionId": sid, "target": {"appId": app, "windowId": window}, "status": "executed"}))
-            }
-            "observe" => self.observe(body).await,
+            "focus-window" => self.focus(body).await,
+            "observe" => self.observe(&self.in_front(body).await?).await,
             "wait" => self.wait(body).await,
             "click" | "move-pointer" | "drag" | "scroll" | "type-text" | "press-key" | "perform-element-action" | "set-element-value" => {
                 self.act(name, body).await
@@ -408,7 +420,13 @@ impl<B: ComputerBackend> Engine<B> {
         if sessions.len() >= MAX_SESSIONS {
             return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
         }
-        let id = format!("sess-{}", uuid_like());
+        // Short IDs: an agent writes them in every message it sends.
+        let id = loop {
+            let id = format!("s{}", &uuid_like()[..6]);
+            if !sessions.contains_key(&id) {
+                break id;
+            }
+        };
         let list: Vec<&String> = allowed.iter().collect();
         let out = json!({"sessionId": id, "expiresInSeconds": ttl.as_secs(), "allowedApps": list});
         sessions.insert(
@@ -418,6 +436,7 @@ impl<B: ComputerBackend> Engine<B> {
                 expires: Instant::now() + ttl,
                 observations: HashMap::new(),
                 order: VecDeque::new(),
+                taken: 0,
             })),
         );
         Ok(out)
@@ -470,6 +489,12 @@ impl<B: ComputerBackend> Engine<B> {
     }
 
     async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
+        self.observe_settled(body, None).await
+    }
+
+    /// `observe`; with `settle`, of the window once it stops changing,
+    /// waiting at most that long ([`Engine::settled`]).
+    async fn observe_settled(&self, body: &Value, settle: Option<Duration>) -> Result<Value, RpcError> {
         let (sid, mut s) = self.session(body).await?;
         let (app, window) = Self::target(body, &s)?;
         self.live_window(&app, &window).await?;
@@ -477,13 +502,19 @@ impl<B: ComputerBackend> Engine<B> {
             .get("include")
             .and_then(Value::as_array)
             .map_or_else(|| vec!["image", "accessibility-tree"], |a| a.iter().filter_map(Value::as_str).collect());
-        let obs = self.backend.observe(&window).await.map_err(backend_error)?;
+        let obs = match settle {
+            None => self.backend.observe(&window).await,
+            Some(within) => self.settled(&window, within).await,
+        }
+        .map_err(backend_error)?;
         let bound = obs.window.clone().ok_or_else(|| RpcError::internal("backend returned no window for a window observation"))?;
-        let observation_id = format!("obs-{}", uuid_like());
+        s.taken += 1;
+        let observation_id = format!("o{}", s.taken);
         let mut out = json!({
             "sessionId": sid,
             "observationId": observation_id,
             "target": {"appId": app, "windowId": window},
+            "title": bound.title,
             "timeOfSample": encode::rfc3339(SystemTime::now()),
             "geometry": {"pixelWidth": obs.width, "pixelHeight": obs.height, "coordinateSpace": "capture-pixels"},
             "expiresInSeconds": self.settings.observation_ttl.as_secs(),
@@ -500,7 +531,7 @@ impl<B: ComputerBackend> Engine<B> {
             );
         }
         if include.contains(&"image") {
-            out["image"] = self.media(&obs.png, body.get("responseFormat").and_then(Value::as_str)).await?;
+            out["image"] = self.media(&obs.image, body.get("responseFormat").and_then(Value::as_str)).await?;
         }
         s.observations.insert(
             observation_id.clone(),
@@ -513,6 +544,27 @@ impl<B: ComputerBackend> Engine<B> {
             }
         }
         Ok(out)
+    }
+
+    /// The window once it has stopped changing: captured [`SETTLE_STEP`]
+    /// after the input and again every step until two captures in a row
+    /// are the same, or `within` has passed (then the last capture).
+    async fn settled(&self, window: &str, within: Duration) -> BackendResult<NativeObservation> {
+        let deadline = Instant::now() + within;
+        tokio::time::sleep(SETTLE_STEP.min(within)).await;
+        let mut last = self.backend.observe(window).await?;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(last);
+            }
+            tokio::time::sleep(SETTLE_STEP.min(left)).await;
+            let next = self.backend.observe(window).await?;
+            if (next.width, next.height) == (last.width, last.height) && next.image == last.image {
+                return Ok(next);
+            }
+            last = next;
+        }
     }
 
     /// A bounded pause. The session is not held while waiting, so other
@@ -529,7 +581,90 @@ impl<B: ComputerBackend> Engine<B> {
         Ok(json!({"sessionId": sid, "waitedMs": u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)}))
     }
 
+    /// An input message; with its `observe` option, the result also has
+    /// the window after the input, once it settles, as `observation` (an
+    /// `observe` result), or `observationError` when that capture failed:
+    /// the input was applied either way.
     async fn act(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
+        let body = &self.with_target(body).await?;
+        let after = observe_after(body)?;
+        let mut out = self.act_now(name, body).await?;
+        if let Some((observe, within)) = after {
+            match self.observe_settled(&observe, Some(within)).await {
+                Ok(observation) => out["observation"] = observation,
+                Err(e) => out["observationError"] = serde_json::to_value(&e).unwrap_or(Value::Null),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `focus-window`: brings the target's window to the front, or, when the
+    /// target names only `appId`, the application's first window. With
+    /// `observe`, the result has the window once it has stopped changing, as
+    /// an input's does ([`observe_after`]): an agent starts work in one step.
+    async fn focus(&self, body: &Value) -> Result<Value, RpcError> {
+        let after = observe_after(body)?;
+        let (sid, app, window) = {
+            let (sid, s) = self.session(body).await?;
+            let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
+            let app = str_field(t, "appId")?.to_owned();
+            if !s.permits(&app) {
+                return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+            }
+            let window = if let Some(w) = t.get("windowId").and_then(Value::as_str) {
+                w.to_owned()
+            } else {
+                let windows = self.backend.windows(&app).await.map_err(backend_error)?;
+                windows.into_iter().next().map(|w| w.window_id).ok_or_else(|| stale(&format!("{app} has no window open")))?
+            };
+            let _writer = self.input.lock().await;
+            let live = self.live_window(&app, &window).await?;
+            self.backend.focus(&live.window_id).await.map_err(backend_error)?;
+            (sid, app, window)
+        };
+        let target = json!({"appId": app, "windowId": window});
+        let mut out = json!({"sessionId": sid, "target": target, "status": "executed"});
+        if let Some((mut observe, within)) = after {
+            observe["target"] = target;
+            match self.observe_settled(&observe, Some(within)).await {
+                Ok(observation) => out["observation"] = observation,
+                Err(e) => out["observationError"] = serde_json::to_value(&e).unwrap_or(Value::Null),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `observe`'s body with its `target`: the one it names, or else the
+    /// allowed window in front, so that "what is on my screen?" is one call.
+    /// No allowed window is [`STALE_OBSERVATION`](stale): nothing to observe.
+    async fn in_front(&self, body: &Value) -> Result<Value, RpcError> {
+        if body.get("target").is_some() {
+            return Ok(body.clone());
+        }
+        let front = {
+            let (_, s) = self.session(body).await?;
+            let all = self.backend.all_windows().await.map_err(backend_error)?;
+            all.into_iter().find(|w| s.permits(&w.app_id)).ok_or_else(|| stale("no allowed window is open"))?
+        };
+        let mut body = body.clone();
+        body["target"] = json!({"appId": front.app_id, "windowId": front.window_id});
+        Ok(body)
+    }
+
+    /// An input's body with its `target`: the one it names, or else its
+    /// observation's window, which is the only one it may act on.
+    async fn with_target(&self, body: &Value) -> Result<Value, RpcError> {
+        if body.get("target").is_some() || body.get("observationId").is_none() {
+            return Ok(body.clone());
+        }
+        let (_, s) = self.session(body).await?;
+        let b = s.observations.get(str_field(body, "observationId")?).ok_or_else(|| stale("unknown observation"))?;
+        let mut body = body.clone();
+        body["target"] = json!({"appId": b.window.app_id, "windowId": b.window.window_id});
+        Ok(body)
+    }
+
+    async fn act_now(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
         let (sid, s) = self.session(body).await?;
         let (app, window) = Self::target(body, &s)?;
         let obs_id = str_field(body, "observationId")?;
@@ -604,6 +739,40 @@ impl<B: ComputerBackend> Engine<B> {
         }
         Ok(json!({"sessionId": sid, "observationId": obs_id, "status": "executed"}))
     }
+}
+
+/// An input message's `observe` option, checked before any input: `true`,
+/// or `{include?, responseFormat?, settleMs?}`. The `observe` message it
+/// asks for after the input, and how long to let the window settle.
+fn observe_after(body: &Value) -> Result<Option<(Value, Duration)>, RpcError> {
+    let options = match body.get("observe") {
+        None | Some(Value::Null | Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => Map::new(),
+        Some(Value::Object(o)) => o.clone(),
+        Some(_) => return Err(RpcError::invalid_params("observe must be true or {include?, responseFormat?, settleMs?}")),
+    };
+    if let Some(key) = options.keys().find(|k| !["include", "responseFormat", "settleMs"].contains(&k.as_str())) {
+        return Err(RpcError::invalid_params(format!("unknown observe option {key:?}")));
+    }
+    let settle = match options.get("settleMs") {
+        None => DEFAULT_SETTLE_MS,
+        Some(v) => v
+            .as_u64()
+            .filter(|ms| *ms <= MAX_SETTLE_MS)
+            .ok_or_else(|| RpcError::invalid_params(format!("observe.settleMs must be 0-{MAX_SETTLE_MS}")))?,
+    };
+    if let Some(format) = options.get("responseFormat")
+        && !matches!(format.as_str(), Some("BASE64" | "URL"))
+    {
+        return Err(RpcError::invalid_params(format!("unknown responseFormat {format}")));
+    }
+    let mut observe = json!({"sessionId": body.get("sessionId"), "target": body.get("target")});
+    for key in ["include", "responseFormat"] {
+        if let Some(v) = options.get(key) {
+            observe[key] = v.clone();
+        }
+    }
+    Ok(Some((observe, Duration::from_millis(settle))))
 }
 
 /// An optional, non-empty string field.

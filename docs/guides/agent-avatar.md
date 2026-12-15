@@ -61,7 +61,7 @@ The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home ever
 
 ## 2. Talk to it
 
-Say the wake word, click the character, or press **Talk**, the round green button with a phone in the bottom-right corner of the window. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
+Say the wake word, click the character, or press **Talk**, the round green button with a phone in the bottom-right corner of the window. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. Once the call is up it stays up, however quiet, until you hang up or say goodbye and the droid hangs up (`hang_up_when_quiet = true` ends a quiet call as below instead). A session without a call up ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
 
 The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`. The other way round, the window never outlives the droid: when the droid's worker stops, whether `portos stop`, a restart of the instance, or the worker or the daemon being killed outright, the window and its webview (`msedgewebview2.exe` on Windows) close with it. The worker starts `portos-avatar` with `--exit-with-stdin` and holds the other end of the window's stdin, which the system closes however the worker ends.
 
@@ -259,7 +259,8 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
 | `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` and the tray's Choose agent… set it. |
 | `character` | string | Claudia, for a new droid on Windows and macOS | The character pack's folder, drawn instead of `vrm`. `portos agent avatar --trust`, `portos agent setup` and the tray's Choose agent… set it. See [character packs](../reference/character-pack.md). |
-| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. Setting up the voice call counts as activity, and so does work the call asked Codex to do (opening an app, say), for up to 15 minutes. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session without a voice call up (or any session, with `hang_up_when_quiet`) waits without activity before it ends. Setting up the voice call counts as activity, and so does work the call asked Codex to do (opening an app, say), for up to 15 minutes. |
+| `hang_up_when_quiet` | bool | `false` | End a voice call after `session_idle_seconds` of quiet. Off, the call stays until you hang up or the droid does. |
 | `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
 
 For example, the droid with the wake word off and no voice, as an instance file:
@@ -292,7 +293,7 @@ The droid is a Port OS device: route `agent/assistant`, named after `name`, with
 
 `start-session` starts the session a click on **Talk** starts, for the `voice` you chose, and the text goes into it as your first words:
 
-- **The droid asleep (no session).** The droid's window opens if it was closed and comes forward (even if it was minimized), the page plays Talk's sound and makes Talk's call, with **Connecting…** and **End call** as for a click, and the session ends after `session_idle_seconds` of quiet as usual.
+- **The droid asleep (no session).** The droid's window opens if it was closed and comes forward (even if it was minimized), the page plays Talk's sound and makes Talk's call, with **Connecting…** and **End call** as for a click, and the call stays up until someone hangs up, as for a click.
   - `voice = "live"` (GPT-Live): the droid's Codex answers the text first, then the page makes the call, and as soon as it is up the text and that answer go into it (`thread/realtime/appendText`, then `thread/realtime/appendSpeech`), and GPT-Live says the answer, about a second after the connect chime. The reply's `state` is `thinking`.
   - `voice = "realtime"` (Realtime API): once the call is up, the page sends the text into it as your words and asks for a reply, and the voice answers it. The reply's `state` is `listening`.
   - `voice = "off"`: no call. The text is a turn, and its answer is shown as a caption. The reply's `state` is `thinking`.

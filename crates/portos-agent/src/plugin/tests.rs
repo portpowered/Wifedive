@@ -250,12 +250,20 @@ fn a_window_that_cannot_open_is_a_typed_error_and_none_is_not_opened() {
         data: dir.path().join("webview"),
         wanted: false,
         camera: false,
+        call_wav: None,
         child: None,
     };
     none.open().unwrap();
     assert!(!none.running());
-    let mut window =
-        Window { program, url: "http://127.0.0.1:1/".into(), data: dir.path().join("webview"), wanted: true, camera: false, child: None };
+    let mut window = Window {
+        program,
+        url: "http://127.0.0.1:1/".into(),
+        data: dir.path().join("webview"),
+        wanted: true,
+        camera: false,
+        call_wav: None,
+        child: None,
+    };
     let e = window.open().unwrap_err();
     assert_eq!(reason(&e), Some("AVATAR_WINDOW_FAILED"));
     assert_eq!(e.kind(), Some("UNAVAILABLE"));
@@ -267,12 +275,15 @@ fn the_window_is_given_its_webview_data_folder() {
     let data = Path::new("/h/instances/agent/data");
     assert_eq!(webview_data_dir(data), data.join("webview"));
     let args = |camera| {
-        let c = window_command(Path::new("portos-avatar"), "http://127.0.0.1:1/?t=x", &webview_data_dir(data), camera);
+        let c = window_command(Path::new("portos-avatar"), "http://127.0.0.1:1/?t=x", &webview_data_dir(data), camera, None);
         c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
     let folder = webview_data_dir(data).display().to_string();
     assert_eq!(args(false), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--exit-with-stdin"]);
     assert_eq!(args(true), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--exit-with-stdin", "--camera"]);
+    let c = window_command(Path::new("portos-avatar"), "http://x/", &webview_data_dir(data), false, Some(Path::new("/t/say.wav")));
+    let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(args[args.len() - 2..], ["--call-wav", "/t/say.wav"]);
 }
 
 /// The window a droid opens keeps its webview data under the instance's

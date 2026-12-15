@@ -61,6 +61,7 @@ pub enum AvatarMode {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one per on/off setting
 pub struct Settings {
     pub name: String,
     pub codex_path: Option<PathBuf>,
@@ -75,6 +76,9 @@ pub struct Settings {
     pub wake_threshold: f32,
     /// Read wake audio from this WAV file instead of the microphone.
     pub wake_wav: Option<PathBuf>,
+    /// The window's microphone plays this WAV file, once, instead of the
+    /// real one: for tests and demos of a voice call (`call_wav`).
+    pub call_wav: Option<PathBuf>,
     pub microphone_device: Option<String>,
     pub avatar: AvatarMode,
     /// The avatar server's port; 0 picks a free one.
@@ -104,7 +108,24 @@ pub struct Settings {
     /// Codex's reasoning effort (`codex_reasoning_effort`); `None` leaves it
     /// to Codex.
     pub reasoning_effort: Option<String>,
+    /// Codex's service tier (`codex_service_tier`), one of
+    /// [`SERVICE_TIERS`]; `None` leaves it to Codex.
+    pub service_tier: Option<String>,
+    /// During a GPT-Live call the brain hears what is said directly
+    /// (`direct_speech`): GPT-Live only listens and speaks the brain's
+    /// answers. See [`Settings::direct`].
+    pub direct_speech: bool,
+    /// On a direct call, each line the user says comes to the brain with
+    /// the window in front (`direct_screen`).
+    pub direct_screen: bool,
+    /// A quiet voice call ends after `session_idle` (`hang_up_when_quiet`);
+    /// by default it stays up until someone hangs up.
+    pub hang_up_when_quiet: bool,
 }
+
+/// The service tiers `codex_service_tier` takes: Codex's `service_tier`
+/// ids. `priority` is `ChatGPT`'s Fast mode; not every model has every tier.
+pub const SERVICE_TIERS: &[&str] = &["default", "priority", "flex", "ultrafast"];
 
 fn text(config: &Value, key: &str) -> Option<String> {
     config.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
@@ -120,6 +141,13 @@ impl Settings {
     #[must_use]
     pub fn sees(&self) -> bool {
         self.camera && self.voice != Voice::Off
+    }
+
+    /// The brain hears the call directly: `direct_speech` on a GPT-Live
+    /// call. The Realtime API (`voice = "realtime"`) answers itself.
+    #[must_use]
+    pub fn direct(&self) -> bool {
+        self.direct_speech && self.voice == Voice::Live
     }
 
     /// The page also sends the realtime model camera stills when the user
@@ -182,6 +210,15 @@ impl Settings {
         let live_instructions = checked_text(config, "live_instructions")?;
         let codex_instructions = checked_text(config, "codex_instructions")?;
         let reasoning_effort = checked_text(config, "codex_reasoning_effort")?;
+        let service_tier = text(config, "codex_service_tier");
+        if let Some(tier) = &service_tier
+            && !SERVICE_TIERS.contains(&tier.as_str())
+        {
+            return Err(invalid_config(
+                "SERVICE_TIER_INVALID",
+                format!("codex_service_tier {tier:?} is not one of {}", SERVICE_TIERS.join(", ")),
+            ));
+        }
         Ok(Self {
             name: text(config, "name").unwrap_or_else(|| "Droid".to_owned()),
             codex_path: path(config, "codex_path"),
@@ -193,6 +230,7 @@ impl Settings {
             wake_model,
             wake_threshold,
             wake_wav: path(config, "wake_wav"),
+            call_wav: path(config, "call_wav"),
             microphone_device: text(config, "microphone_device"),
             avatar,
             avatar_port,
@@ -205,6 +243,10 @@ impl Settings {
             live_instructions,
             codex_instructions,
             reasoning_effort,
+            service_tier,
+            direct_speech: config.get("direct_speech").and_then(Value::as_bool).unwrap_or(false),
+            direct_screen: config.get("direct_screen").and_then(Value::as_bool).unwrap_or(false),
+            hang_up_when_quiet: config.get("hang_up_when_quiet").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }

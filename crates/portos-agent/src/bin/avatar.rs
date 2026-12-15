@@ -29,17 +29,20 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(url) = args.next() else {
-        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera] [--exit-with-stdin]");
+        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera] [--call-wav <file>] [--exit-with-stdin]");
         return ExitCode::from(2);
     };
     let mut data = None;
     let mut camera = false;
+    let mut call_wav = None;
     let mut exit_with_stdin = false;
     while let Some(a) = args.next() {
         if a == "--data" {
             data = args.next().map(std::path::PathBuf::from);
         } else if a == "--camera" {
             camera = true;
+        } else if a == "--call-wav" {
+            call_wav = args.next();
         } else if a == "--exit-with-stdin" {
             exit_with_stdin = true;
         }
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
     // inside the installed plugin release. The worker always passes `--data`
     // (`<instance data>/webview`); started by hand, the user's temp folder.
     let data = data.unwrap_or_else(|| std::env::temp_dir().join("portos-avatar-webview"));
-    match window::run(&url, data, camera, exit_with_stdin) {
+    match window::run(&url, data, camera, call_wav.as_deref(), exit_with_stdin) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("portos-avatar: {e}");
@@ -259,7 +262,21 @@ mod window {
         Size { width: s.width, height: s.height }
     }
 
-    pub fn run(url: &str, data: PathBuf, camera: bool, exit_with_stdin: bool) -> Result<(), String> {
+    /// `WebView2`'s switches. A test call's voice (`call_wav`): Chromium's
+    /// fake microphone plays the file once (`%noloop`), then silence.
+    #[cfg(windows)]
+    fn browser_args(call_wav: Option<&str>) -> String {
+        match call_wav {
+            Some(wav) => format!(
+                "--autoplay-policy=no-user-gesture-required --use-fake-device-for-media-stream \
+                 --use-file-for-fake-audio-capture=\"{wav}%noloop\""
+            ),
+            None => "--autoplay-policy=no-user-gesture-required".to_owned(),
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(unused_variables))] // `call_wav` sets WebView2's switches
+    pub fn run(url: &str, data: PathBuf, camera: bool, call_wav: Option<&str>, exit_with_stdin: bool) -> Result<(), String> {
         let origin = page_origin(url).ok_or("the URL must be a loopback http URL")?;
         let event_loop = EventLoopBuilder::<User>::with_user_event().build();
         let proxy = event_loop.create_proxy();
@@ -300,7 +317,7 @@ mod window {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            builder.with_additional_browser_args("--autoplay-policy=no-user-gesture-required")
+            builder.with_additional_browser_args(browser_args(call_wav))
         };
         let webview = builder.build(&window).map_err(|e| e.to_string())?;
         // The character's shapes (from the page), and the window's size in

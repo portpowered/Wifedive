@@ -12,6 +12,7 @@
     "wake_model": {"type": "string"},
     "wake_threshold": {"type": "number", "minimum": 0, "maximum": 1},
     "wake_wav": {"type": "string"},
+    "call_wav": {"type": "string"},
     "microphone_device": {"type": "string"},
     "avatar": {"type": "string", "enum": ["window", "none"]},
     "avatar_port": {"type": "integer", "minimum": 0, "maximum": 65535},
@@ -23,6 +24,10 @@
     "sounds": {"type": "boolean"},
     "live_instructions": {"type": "string", "maxLength": 4000},
     "codex_instructions": {"type": "string", "maxLength": 8000},
-    "codex_reasoning_effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]}
+    "codex_reasoning_effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]},
+    "codex_service_tier": {"type": "string", "enum": ["default", "priority", "flex", "ultrafast"]},
+    "direct_speech": {"type": "boolean"},
+    "direct_screen": {"type": "boolean"},
+    "hang_up_when_quiet": {"type": "boolean"}
   }
 }

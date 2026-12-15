@@ -753,3 +753,95 @@ fn codex_is_started_again_after_1_2_5_then_every_30_seconds() {
     let waits: Vec<u64> = (1..=6).map(|n| d.start_backoff(n).as_secs()).collect();
     assert_eq!(waits, [1, 2, 5, 30, 30, 30]);
 }
+
+#[tokio::test]
+async fn a_direct_call_hears_the_user_without_stopping_the_brain_and_says_its_messages() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-direct-lines"), "hold the line\nand draw a clock\n").unwrap();
+    let (tx, _rx) = mpsc::channel(64);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
+    brain.set_direct(true, false).await;
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+    // The first line starts a turn; the second, heard while it runs, goes
+    // in without stopping it; the brain's message is said on the call.
+    let said = lines(home.path(), "appended.jsonl", 1).await;
+    let said: Value = serde_json::from_str(&said[0]).unwrap();
+    assert_eq!(said["method"], "thread/realtime/appendSpeech");
+    assert_eq!(said["text"], "Heard: and draw a clock");
+    assert_eq!(std::fs::read_to_string(home.path().join("turns.log")).unwrap().lines().collect::<Vec<_>>(), ["hold the line"]);
+    assert_eq!(std::fs::read_to_string(home.path().join("injected.log")).unwrap().lines().collect::<Vec<_>>(), ["and draw a clock"]);
+    let requests = std::fs::read_to_string(home.path().join("requests.log")).unwrap();
+    assert!(!requests.contains("turn/interrupt") && !requests.contains("turn/steer"), "nothing stops the brain: {requests}");
+    // GPT-Live is told only to listen and repeat, and Codex leaves the
+    // brain's answers to the droid.
+    let start: Value = serde_json::from_str(&lines(home.path(), "realtime.jsonl", 1).await[0]).unwrap();
+    assert_eq!(start["initialItems"], json!([{"role": "developer", "text": LIVE_DIRECT_RULE}]));
+    assert_eq!(start["clientManagedHandoffs"], true);
+    brain.stop().await;
+}
+
+#[tokio::test]
+async fn a_call_that_is_not_direct_leaves_the_users_lines_to_gpt_live() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-direct-lines"), "hold the line\n").unwrap();
+    let (tx, _rx) = mpsc::channel(64);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+    let start: Value = serde_json::from_str(&lines(home.path(), "realtime.jsonl", 1).await[0]).unwrap();
+    assert_ne!(start.get("clientManagedHandoffs"), Some(&json!(true)));
+    // Codex is still answering, and no line became a turn.
+    assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
+    assert_eq!(std::fs::read_to_string(home.path().join("turns.log")).unwrap().lines().collect::<Vec<_>>(), ["again"]);
+    brain.stop().await;
+}
+
+#[test]
+fn a_line_handed_over_and_transcribed_is_heard_once_whichever_comes_first() {
+    let mut lines = Lines::default();
+    assert!(lines.first_time("What's on my screen right now", Source::HandOff));
+    assert!(!lines.first_time(" what's on my screen, right now?", Source::Transcript));
+    // Said again: a new line.
+    assert!(lines.first_time("What's on my screen right now", Source::Transcript));
+    assert!(!lines.first_time("what's on my screen right now", Source::HandOff));
+    // Two transcripts of the same words are two lines.
+    assert!(lines.first_time("stop", Source::Transcript));
+    assert!(lines.first_time("stop", Source::Transcript));
+}
+
+#[test]
+fn the_users_line_is_read_from_a_hand_off() {
+    let text = "<realtime_delegation>\n  <input>Draw a cat &amp; a dog</input>\n  <transcript_delta>user: Draw a cat</transcript_delta>\n</realtime_delegation>";
+    assert_eq!(delegated_line(text).as_deref(), Some("Draw a cat & a dog"));
+    assert_eq!(delegated_line("Draw a cat"), None);
+    assert_eq!(delegated_line("<realtime_delegation><input> </input></realtime_delegation>"), None);
+}
+
+#[test]
+fn a_control_result_gives_its_body_and_image() {
+    let ok = json!({"content": [
+        {"type": "text", "text": "{\"response\":{\"body\":{\"sessionId\":\"s1\",\"observationId\":\"o2\"}}}"},
+        {"type": "image", "mimeType": "image/png", "data": "AAAA"}]});
+    let answer = ToolAnswer::from_mcp(&ok);
+    assert_eq!(find_str(&answer.body, "observationId"), Some("o2"));
+    assert_eq!(answer.image.as_deref(), Some("data:image/png;base64,AAAA"));
+    let failed = ToolAnswer::from_mcp(&json!({"isError": true, "content": [{"type": "text", "text": "SESSION_EXPIRED"}]}));
+    assert!(failed.error.contains("SESSION_EXPIRED") && failed.image.is_none());
+}
+
+/// The brain's message is said a sentence at a time as it is written: the
+/// first sentence goes as soon as it ends, the rest once the message is done.
+#[test]
+fn a_message_is_said_a_sentence_at_a_time() {
+    let mut w = Writing::default();
+    assert_eq!(w.wrote("m1", "It's mostly"), None);
+    assert_eq!(w.wrote("m1", " white, version 3.5"), None, "3.5 is not a sentence end");
+    assert_eq!(w.wrote("m1", "."), None, "a stop with nothing after it yet");
+    assert_eq!(w.wrote("m1", " I drew a"), Some("It's mostly white, version 3.5.".to_owned()));
+    assert_eq!(w.wrote("m1", " house! And"), Some("I drew a house!".to_owned()));
+    assert_eq!(w.done("m1", "It's mostly white, version 3.5. I drew a house! And a tree."), Some("And a tree.".to_owned()));
+    // A message whose deltas were missed is said whole when it is done.
+    assert_eq!(w.done("m2", "Done."), Some("Done.".to_owned()));
+    // Another message's deltas start afresh.
+    assert_eq!(w.wrote("m3", "Yes. "), Some("Yes.".to_owned()));
+    assert_eq!(w.done("m3", "Yes. "), None, "nothing left to say");
+}
