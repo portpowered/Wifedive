@@ -673,6 +673,8 @@ These come from the [Sonos plugin](../guides/sonos.md#troubleshooting). It also 
 
 When a Sonos player refuses a command with a UPnP fault, the reason is `UPNP_ERROR_` and the fault's code, such as `UPNP_ERROR_402` (invalid arguments), with type `UNAVAILABLE`; the player changed nothing. `UPNP_ERROR_701` (transition not available) comes with type `CONFLICT`: the player could not do that in its current state, for example `next` on a radio station. A player that answers with an HTTP error and no fault gives `HTTP_` and the status, such as `HTTP_503`, with type `UNAVAILABLE`.
 
+`play-uri` loads the URL first, then starts it. A fault on loading, such as `UPNP_ERROR_714` (illegal MIME type: the player does not take that kind of file or stream), changed nothing. A fault on starting comes after the URL was loaded: the player then holds the new URL, stopped, in place of what it had. When the player stopped answering at either step, the error is [`OUTCOME_UNKNOWN`](#outcome_unknown): it may be playing the URL.
+
 ### Roku
 
 These come from the [Roku plugin](../guides/roku.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (port 8060 does not answer, for example with **Control by mobile apps** Disabled; nothing was sent) and `NO_MEDIA_SESSION` (`play`, `pause`, `rewind` or `fast-forward` with nothing playing; nothing was sent), as described for Google Cast.

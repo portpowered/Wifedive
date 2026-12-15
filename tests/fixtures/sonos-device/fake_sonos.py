@@ -15,6 +15,8 @@ mirrored in the other.
 
 import html
 import http.server
+import re
+import urllib.parse
 import socket
 import socketserver
 import threading
@@ -133,11 +135,14 @@ class FakeSonos:
         self.muted = muted
         self.state = "STOPPED"
         self.title: Optional[str] = None  # the loaded track; None with nothing loaded
+        self.uri = ""  # the loaded URI, when it came from SetAVTransportURI
+        self.position = "0:00:00"
         self.track = 1
         self.invisible = False
         self.commands: List[Tuple[str, Dict[str, str]]] = []
         self.fault_next: Optional[int] = None  # answer the next changing action with this UPnP error
         self.drop_next = False  # close the connection instead of answering the next changing action
+        self.drop_on: Optional[str] = None  # the same, for the next changing action of this name
         self.requests = 0
         self.household.group(self)
         fake = self
@@ -222,8 +227,8 @@ class FakeSonos:
             if action not in READS:
                 with self.lock:
                     self.commands.append((action, args))
-                    if self.drop_next:
-                        self.drop_next = False
+                    if self.drop_next or self.drop_on == action:
+                        self.drop_next, self.drop_on = False, None
                         return 0, None
                     if self.fault_next is not None:
                         code, self.fault_next = self.fault_next, None
@@ -273,11 +278,29 @@ class FakeSonos:
                 return [("CurrentTransportState", self.state), ("CurrentTransportStatus", "OK"), ("CurrentSpeed", "1")]
             if action == "GetPositionInfo":
                 meta = DIDL.format(title=html.escape(self.title)) if self.title else ""
-                return [("Track", self.track), ("TrackDuration", "0:03:00"), ("TrackMetaData", meta), ("TrackURI", ""), ("RelTime", "0:00:12")]
+                return [("Track", self.track), ("TrackDuration", "0:03:00"), ("TrackMetaData", meta), ("TrackURI", self.uri), ("RelTime", self.position)]
         if self.household.coordinator_of(self) is not self:
             raise Fault(800)  # Transport commands go to the group's coordinator.
         with self.lock:
-            if action == "Play":
+            if action == "SetAVTransportURI":
+                uri, meta = args.get("CurrentURI", ""), args.get("CurrentURIMetaData", "")
+                # A stream URL must follow the radio scheme whole; a real
+                # player refuses x-rincon-mp3radio:https://... as a bad type.
+                if not uri or (uri.startswith("x-rincon-mp3radio:") and not uri.startswith("x-rincon-mp3radio://")):
+                    raise Fault(714)
+                minidom.parseString(meta)  # Malformed metadata is the plugin's bug: answered as a bad request.
+                # A real player then reports the file's or stream's own name
+                # as the track's title, not the title in the metadata.
+                name = urllib.parse.unquote(urllib.parse.urlsplit(uri.replace("x-rincon-mp3radio://", "")).path.rsplit("/", 1)[-1])
+                self.uri, self.title = uri, name or uri
+                self.state, self.track, self.position = "STOPPED", 1, "0:00:00"
+            elif action == "Seek":
+                if self.title is None:
+                    raise Fault(701)
+                if args.get("Unit") != "REL_TIME" or not re.fullmatch(r"\d+:\d\d:\d\d", args.get("Target", "")):
+                    raise Fault(711)
+                self.position = args["Target"]
+            elif action == "Play":
                 if args.get("Speed") != "1":
                     raise Fault(402)
                 if self.title is None:
