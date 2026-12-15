@@ -25,11 +25,16 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The Start menu's application list is only reachable through the shell's
+# COM interfaces, which windows-sys does not declare. Already in Cargo.lock
+# through portos-rtc-receiver (same version); no download.
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
 # be relaxed for one module. Everything else mirrors the workspace's lints.
-# `unsafe` is denied here too, except in the `windows` module, which allows
-# it explicitly; every `unsafe` block there must say why it is sound.
+# `unsafe` is denied here too, except in the `windows` and `start_apps`
+# modules, which allow it explicitly; every `unsafe` block there must say
+# why it is sound.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

@@ -26,7 +26,9 @@
 //! Not yet: the accessibility tree (UI Automation). Observations carry no
 //! elements, and element actions are not advertised. An application is
 //! identified by its executable's file name (`notepad.exe`), not yet by a
-//! verified identity (package family name or signature). A store app's
+//! verified identity (package family name or signature): for an app found
+//! in the Start menu, the program its shortcut or package manifest names
+//! (`systemsettings.exe` for Settings). A store app's
 //! frame, hosted by `ApplicationFrameHost.exe`, takes the app's own name
 //! (`calculatorapp.exe`) while its content is attached; a minimized or
 //! suspended one may list as `applicationframehost.exe`.
@@ -102,6 +104,9 @@ struct State {
     captures: HashMap<String, Capture>,
     /// A button a drag pressed and has not released yet.
     held: Option<win::Button>,
+    /// Application ID → the Start menu entry `resolve_application` found
+    /// it as, which `launch` opens.
+    start_menu: HashMap<String, String>,
 }
 
 /// The native Windows backend. Cloning shares state.
@@ -172,6 +177,58 @@ fn program_for(name: &str) -> Option<String> {
     let stem = ALIASES.iter().find(|(alias, _)| *alias == stem).map_or(stem, |(_, program)| program);
     let program = format!("{stem}.exe");
     launchable(&program).then_some(program)
+}
+
+/// How closely a name the Start menu shows matches the name a person
+/// said: 0 the same, 1 the same once a leading `Microsoft ` or `Windows `
+/// is left off either (`Teams` for `Microsoft Teams`). Case and spacing do
+/// not count.
+fn name_rank(said: &str, shown: &str) -> Option<u8> {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let short = |s: &str| {
+        let s = s.strip_prefix("microsoft ").or_else(|| s.strip_prefix("windows ")).unwrap_or(s);
+        s.to_owned()
+    };
+    let (said, shown) = (plain(said), plain(shown));
+    if said.is_empty() {
+        None
+    } else if said == shown {
+        Some(0)
+    } else if short(&said) == short(&shown) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// A Start menu entry that is a program: its application ID (the program
+/// file its windows have, such as `systemsettings.exe`), the name the
+/// Start menu shows, and the ID the shell opens it by.
+struct StartEntry {
+    app_id: String,
+    name: String,
+    shell_id: String,
+}
+
+fn start_entry(app: &win::StartApp) -> Option<StartEntry> {
+    let app_id = app.exe().as_deref().and_then(app_id).filter(|id| launchable(id))?;
+    Some(StartEntry { app_id, name: app.name.clone(), shell_id: app.id.clone() })
+}
+
+/// The Start menu entry a person means by `name`: the first one whose name
+/// matches best, else one whose program is the program `name` means
+/// (`ms-teams`, `systemsettings.exe`). Entries that are not programs (web
+/// links, documents, folders) are skipped. Reads the Start menu; starts
+/// nothing.
+fn find_start_app(name: &str) -> io::Result<Option<StartEntry>> {
+    let apps = win::start_apps()?;
+    let mut named: Vec<(u8, &win::StartApp)> = apps.iter().filter_map(|a| name_rank(name, &a.name).map(|rank| (rank, a))).collect();
+    named.sort_by_key(|(rank, _)| *rank);
+    if let Some(entry) = named.into_iter().find_map(|(_, a)| start_entry(a)) {
+        return Ok(Some(entry));
+    }
+    let Some(program) = program_for(name) else { return Ok(None) };
+    Ok(apps.iter().filter_map(start_entry).find(|e| e.app_id == program))
 }
 
 fn epoch(frame: ScreenRect, screen: ScreenRect) -> u64 {
@@ -458,17 +515,46 @@ impl ComputerBackend for WindowsBackend {
                 format!("{app_id:?} is not a program name this backend launches (like notepad.exe)"),
             ));
         }
+        // The Start menu entry this name was opened as; else the program
+        // the Run dialog finds; else a Start menu entry with this program.
+        let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
         let program = app_id.to_owned();
-        blocking("launching", move || win::launch(&program)).await?.map_err(|e| not_found(e.to_string()))
+        let launched = blocking("launching", move || {
+            if let Some(shell_id) = remembered {
+                return win::launch_start_app(&shell_id);
+            }
+            if win::find_program(&program).is_none()
+                && let Some(entry) = find_start_app(&program)?
+            {
+                return win::launch_start_app(&entry.shell_id);
+            }
+            win::launch(&program)
+        });
+        launched.await?.map_err(|e| not_found(e.to_string()))
     }
 
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
-        let unknown = || not_found(format!("no installed application is called {name:?}"));
-        let program = program_for(name).ok_or_else(unknown)?;
-        let p = program.clone();
-        let found = blocking("finding the application", move || win::find_program(&p).map(|path| (win::program_name(&path), path))).await?;
-        let (friendly, path) = found.ok_or_else(unknown)?;
-        Ok(AppRef { app_id: program, name: friendly.unwrap_or_else(|| app_name(&path)) })
+        let program = program_for(name);
+        let said = name.to_owned();
+        // A program the Run dialog finds (App Paths, the search path), else
+        // an app the Start menu lists (store apps, per-user installs).
+        let found = blocking("finding the application", move || -> io::Result<Option<(AppRef, Option<String>)>> {
+            if let Some(program) = program
+                && let Some(path) = win::find_program(&program)
+            {
+                let name = win::program_name(&path).unwrap_or_else(|| app_name(&path));
+                return Ok(Some((AppRef { app_id: program, name }, None)));
+            }
+            Ok(find_start_app(&said)?.map(|e| (AppRef { app_id: e.app_id, name: e.name }, Some(e.shell_id))))
+        })
+        .await?
+        .map_err(|e| failed(format!("could not read the Start menu: {e}")))?;
+        let (app, shell_id) = found.ok_or_else(|| not_found(format!("no installed application is called {name:?}")))?;
+        self.with_state(|s| match shell_id {
+            Some(id) => s.start_menu.insert(app.app_id.clone(), id),
+            None => s.start_menu.remove(&app.app_id),
+        });
+        Ok(app)
     }
 
     async fn default_browser(&self) -> BackendResult<AppRef> {
@@ -641,6 +727,41 @@ mod tests {
             Ok(b) => assert!(launchable(&b.app_id), "{b:?}"),
             Err(e) => assert_eq!(e.kind, BackendErrorKind::NotFound, "{e:?}"),
         }
+    }
+
+    #[test]
+    fn start_menu_names_match_the_way_people_say_them() {
+        assert_eq!(name_rank("Settings", "Settings"), Some(0));
+        assert_eq!(name_rank(" clock ", "Clock"), Some(0));
+        assert_eq!(name_rank("microsoft  teams", "Microsoft Teams"), Some(0));
+        assert_eq!(name_rank("Teams", "Microsoft Teams"), Some(1));
+        assert_eq!(name_rank("Windows Settings", "Settings"), Some(1));
+        assert_eq!(name_rank("Teams", "Microsoft Teams (personal)"), None);
+        assert_eq!(name_rank("Team", "Microsoft Teams"), None);
+        assert_eq!(name_rank("", "Microsoft"), None);
+        assert_eq!(name_rank("microsoft", "Microsoft Teams"), None);
+    }
+
+    /// Against this machine: finds Settings through the Start menu, as the
+    /// program its windows have, and remembers the entry to open. Starts
+    /// nothing. Skipped where the Start menu has no Settings (a server
+    /// without the desktop experience).
+    #[tokio::test]
+    async fn resolves_start_menu_apps_by_name() {
+        let listed = win::start_apps().unwrap_or_default();
+        let Some(settings) = listed.iter().find(|a| a.name == "Settings" && a.id.starts_with("windows.immersivecontrolpanel_")) else {
+            return;
+        };
+        let backend = WindowsBackend::new();
+        for name in ["Settings", "windows settings", "SystemSettings.exe"] {
+            let found = backend.resolve_application(name).await;
+            assert_eq!(found.map(|a| (a.app_id, a.name)), Ok(("systemsettings.exe".to_owned(), "Settings".to_owned())), "{name}");
+        }
+        let remembered = backend.with_state(|s| s.start_menu.get("systemsettings.exe").cloned());
+        assert_eq!(remembered.as_deref(), Some(settings.id.as_str()));
+        // A program on the search path is still the program, not an entry.
+        assert_eq!(backend.resolve_application("notepad").await.map(|a| a.app_id), Ok("notepad.exe".to_owned()));
+        assert!(backend.with_state(|s| !s.start_menu.contains_key("notepad.exe")));
     }
 
     #[test]

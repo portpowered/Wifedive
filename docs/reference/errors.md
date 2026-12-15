@@ -102,7 +102,7 @@ Type `DENIED`. The application is not in this session's allowed list, or not in 
 
 #### `UNKNOWN_APPLICATION`
 
-Type `NOT_FOUND`. `computer-use/open` could not find an installed application by that name, the computer has no default browser for a page, or the system could not start the application. Nothing was opened. On Windows a name is a program's file name with or without `.exe` (`chrome`, `notepad.exe`) or a common name such as `Google Chrome` or `Microsoft Edge`; the program must be registered under App Paths or on the search path.
+Type `NOT_FOUND`. `computer-use/open` could not find an installed application by that name, the computer has no default browser for a page, or the system could not start the application. Nothing was opened. On Windows a name is a program's file name with or without `.exe` (`chrome`, `notepad.exe`) or a common name such as `Google Chrome` or `Microsoft Edge`; the program must be registered under App Paths or on the search path, or the name must be an app in the Start menu (`Settings`, `Clock`, `Teams`).
 
 #### `PERMISSION_DENIED`
 

@@ -10,7 +10,10 @@
 //! by the computer-use plugin before it calls these. This crate does what
 //! it is told and reports what it sees.
 //!
-//! `unsafe` is allowed only in the `windows` module, where each block makes
+//! It also reads the Start menu's application list and opens its entries
+//! ([`start_apps`]), through the shell's COM interfaces.
+//!
+//! `unsafe` is allowed only in the `windows` and `start_apps` modules, where each block makes
 //! one call or pointer access and says why it is sound. On other systems
 //! only [`keys`] is built.
 
@@ -20,5 +23,11 @@ pub mod keys;
 #[allow(unsafe_code)]
 mod windows;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod start_apps;
+
+#[cfg(windows)]
+pub use start_apps::{StartApp, launch_start_app, manifest_executable, start_apps};
 #[cfg(windows)]
 pub use windows::*;
