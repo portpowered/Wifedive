@@ -61,7 +61,7 @@ portos agent setup --copy-codex-auth
 
 This copies `auth.json` from your Codex home (`CODEX_HOME`, or `~/.codex`) into the droid's, readable only by you.
 
-Wifedive setup uses the droid's sign-in card. Use the ChatGPT account that has Skydive access.
+Wifedive setup with the Skydive voice skips the sign-in when you are signed in to Codex already (`~/.codex/auth.json`, or `CODEX_HOME`): its calls use that sign-in. Otherwise setup uses the droid's sign-in card. Use the ChatGPT account that has Skydive access.
 If a code expires or you cancel, select **Check again** for a new code. If you choose **Refuse** on
 **Your screen**, finish setup and grant a screen later in Settings. With a grant, **Try it**
 opens the droid. Press **Talk** to start a real call and ask it to circle the clock. A new visible
