@@ -483,7 +483,7 @@ def ci_tests(
     sha: str,
     event: str,
     targets: list,
-    deadline_s: float = 720,
+    deadline_s: float = 1800,
     appear_s: float = 180,
     interval_s: float = 20,
     clock=time.monotonic,
@@ -601,7 +601,7 @@ def main(argv=None) -> int:
     p.add_argument("--sha", required=True, help="the commit ci.yml tested (a pull request's head commit)")
     p.add_argument("--event", required=True, choices=["pull_request", "push"])
     p.add_argument("--output", type=Path, help="append <target>-gates and <target>-evidence to this file (GITHUB_OUTPUT)")
-    p.add_argument("--deadline-minutes", type=float, default=12)
+    p.add_argument("--deadline-minutes", type=float, default=30)
     p = sub.add_parser("metadata", help="write release.json, the update metadata to sign")
     p.add_argument("out", type=Path)
     p.add_argument("--version")

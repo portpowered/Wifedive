@@ -1830,7 +1830,10 @@ fn live_the_call_button_talks_and_ends_the_call() {
     assert_eq!(names, ["Talk", "End call", "Talk"], "{b}");
     let shown = shown(&mut page);
     assert_eq!(shown.iter().filter(|s| *s == "Call ended").count(), 1, "{shown:?}");
-    assert!(std::fs::read_to_string(h.join("daemon.log")).unwrap().contains("agent: the user hung up"));
+    // The daemon writes its log line after the session ends, not before.
+    wait_for(Duration::from_secs(10), "the hang-up in the daemon log", || {
+        std::fs::read_to_string(h.join("daemon.log")).ok()?.contains("agent: the user hung up").then_some(())
+    });
     // One call: the hung-up session was not called again.
     assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 1);
 }

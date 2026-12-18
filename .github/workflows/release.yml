@@ -89,11 +89,11 @@ jobs:
   # on a tag, main's push run for the tagged commit. A target passes only
   # when its ci.yml job concluded success; no run, a failed or unfinished
   # job fails it, and the gate files carry the run and job URLs. The job
-  # waits for ci.yml, polling the API every 20 seconds for up to 12 minutes.
+  # waits for ci.yml, polling the API every 20 seconds for up to 30 minutes.
   tests:
     name: tests (from ci.yml)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read

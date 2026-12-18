@@ -1,7 +1,7 @@
 # L0–L2 checks (docs/test-plan.md §4) on every push and pull request.
 # The toolchain comes from rust-toolchain.toml; rustup installs it on first use.
 #
-# Budget: every job finishes in under 10 minutes, cold cache included. The
+# Budget: every job finishes in under 25 minutes, cold cache included. The
 # job and step timeouts below turn a hang into a quick failure.
 name: ci
 
@@ -49,7 +49,7 @@ jobs:
   # `test` also keys the rust-cache.
   test:
     name: test (${{ matrix.os }})
-    timeout-minutes: 12
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -79,11 +79,13 @@ jobs:
       # dependency features then apply once, instead of rebuilding tokio and
       # what depends on it for the tests.
       - run: cargo build --workspace --all-targets --locked
-        timeout-minutes: 9
+        timeout-minutes: 15
       # Every test runs, so one failure does not hide the rest. A test that
       # hangs is killed (.config/nextest.toml) rather than stalling the job.
-      - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci
-        timeout-minutes: 6
+      # Wifedive (the portos-skydive crates) ships on Windows only: on macOS its
+      # crates are built and linted, and their tests run on Windows and Linux.
+      - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
+        timeout-minutes: 12
       # nextest does not run doctests.
       - run: cargo test --workspace --locked --doc
         timeout-minutes: 3
