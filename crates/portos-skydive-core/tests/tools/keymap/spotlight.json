@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "spotlight",
+  "layers": [
+    "G1"
+  ],
+  "row": "hotkey spotlight",
+  "chord": "spotlight",
+  "translation": "spotlight",
+  "outcome": "translated"
+}

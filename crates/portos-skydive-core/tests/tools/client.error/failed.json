@@ -1,0 +1,37 @@
+{
+  "tool": "client.error",
+  "variant": "failed",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "computer.commands",
+      "batch_seq": 1,
+      "updates": [
+        {
+          "command_id": "example",
+          "op": "ready",
+          "command": {
+            "type": "computer.press",
+            "key": "fn"
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "type": "client.error",
+    "code": "command_failed",
+    "command_id": "example"
+  },
+  "outcome": "sent",
+  "command": true,
+  "answer": {
+    "command_id": "example",
+    "status": "failed",
+    "code": "execution_failed"
+  },
+  "held_modifiers": []
+}

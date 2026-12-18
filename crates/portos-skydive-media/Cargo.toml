@@ -1,0 +1,84 @@
+[package]
+name = "portos-skydive-media"
+description = "Skydive's video uplink on Windows: display capture, the frame scheduler, the H.264 encoder with the STIME SEI, and the session clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Owner-only WGC pixel probe for the overlay integration test.
+test-util = []
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Already in Cargo.lock (same version) through portos-rtc-receiver and
+# portos-windows-desktop; no download. COM and WinRT (Windows Graphics
+# Capture, Direct3D 11 and its video processor, Media Foundation), so
+# `windows`, not `windows-sys`.
+windows = { version = "0.101.0", features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_HiDpi",
+] }
+# `#[implement]` (the encoder's event callback) expands to paths in
+# `windows_core`; already in Cargo.lock at this version as `windows`' own
+# dependency, so this adds an edge, not a crate.
+windows-core = "0.101.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The live test decodes what it encoded with the repository's existing Media
+# Foundation decoder path. A workspace crate; nothing new is downloaded.
+portos-rtc-receiver = { path = "../portos-rtc-receiver" }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
+# be relaxed for one module. Everything else mirrors the workspace's lints.
+# `unsafe` is denied here too, except in the `clock::os`, `capture` and
+# `encode` modules (Windows only), which allow it explicitly; every `unsafe`
+# block there makes one call and says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

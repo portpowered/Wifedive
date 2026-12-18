@@ -1,0 +1,29 @@
+{
+  "tool": "computer.press",
+  "variant": "pagedown",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.press",
+        "key": "pagedown"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 34 down",
+    "key 34 up"
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "tool": "memory.history.page",
+  "variant": "tasks",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "u1",
+        "base_revision": 0,
+        "next_task_id": 5,
+        "upsert_tasks": [
+          {
+            "id": 1,
+            "state": "active"
+          },
+          {
+            "id": 2,
+            "state": "queued"
+          },
+          {
+            "id": 3,
+            "state": "done"
+          },
+          {
+            "id": 4,
+            "state": "queued"
+          }
+        ],
+        "upsert_items": [],
+        "upsert_files": [],
+        "delete_task_ids": [],
+        "delete_file_ids": []
+      }
+    },
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "u2",
+        "base_revision": 1,
+        "next_task_id": 5,
+        "upsert_tasks": [],
+        "upsert_items": [],
+        "upsert_files": [],
+        "delete_task_ids": [
+          4
+        ],
+        "delete_file_ids": []
+      }
+    },
+    {
+      "type": "memory.history.request",
+      "origin_revision": 2,
+      "page_index": 0,
+      "stream": "gzip-binary-v1"
+    }
+  ],
+  "expect": {
+    "type": "memory.history.page"
+  },
+  "outcome": "sent",
+  "pages": [
+    [
+      {
+        "id": 3,
+        "state": "done"
+      },
+      {
+        "id": 2,
+        "state": "queued"
+      },
+      {
+        "id": 1,
+        "state": "active"
+      }
+    ],
+    []
+  ]
+}

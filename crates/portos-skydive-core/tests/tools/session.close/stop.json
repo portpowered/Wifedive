@@ -1,0 +1,14 @@
+{
+  "tool": "session.close",
+  "variant": "stop",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "session.close"
+  },
+  "outcome": "sent",
+  "stop": true
+}

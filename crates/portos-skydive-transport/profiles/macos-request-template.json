@@ -1,0 +1,89 @@
+{
+  "session": {
+    "frame_telemetry": true,
+    "context": "Screen 1024\u00d7660, inspect 1376\u00d7890.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\"",
+    "history": {
+      "number": 91,
+      "resume": false,
+      "remaining_items": 0,
+      "retention_days": 30,
+      "id": "00000000-0000-4000-8000-000000000091"
+    },
+    "computer": {
+      "reasoning_effort": "xhigh",
+      "command_extensions": [
+        "confirm",
+        "hangup"
+      ],
+      "drawing": {
+        "supported": [
+          "ink",
+          "annotations.clear"
+        ]
+      },
+      "timing": {
+        "client_monotonic": true,
+        "sleep_mode": "relative",
+        "client_action_freshness": true
+      },
+      "inspect": true,
+      "previews": [
+        "label_text"
+      ],
+      "keyboard": {
+        "symbolic_hotkeys": [
+          "space_left",
+          "space_right"
+        ],
+        "keys": [
+          "f1",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "f6",
+          "f7",
+          "f8",
+          "f9",
+          "f10",
+          "f11",
+          "f12",
+          "f13",
+          "f14",
+          "f15",
+          "f16",
+          "f17",
+          "f18",
+          "f19",
+          "f20",
+          "help"
+        ]
+      },
+      "platform": "macos"
+    },
+    "dot_id": "00000000-0000-4000-8000-000000000001",
+    "input": [],
+    "type": "skydive",
+    "state_snapshot": {
+      "version": 1,
+      "revision": 100,
+      "next_task_id": 1,
+      "last_update_id": "00000000-0000-4000-8000-000000000000",
+      "tasks": [],
+      "files": [],
+      "deferred_tasks": {
+        "visible_count": 0,
+        "submission_ids": [],
+        "ids": [],
+        "wire_bytes": 0
+      },
+      "deferred_files": []
+    }
+  },
+  "transport": {
+    "type": "webrtc",
+    "instant_connect": true,
+    "dcid": 0,
+    "sdp": ""
+  }
+}

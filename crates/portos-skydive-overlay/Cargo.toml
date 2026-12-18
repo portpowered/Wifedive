@@ -1,0 +1,26 @@
+[package]
+name = "portos-skydive-overlay"
+description = "Skydive overlay (W13): the retained ink scene the model draws, and a pure renderer to premultiplied RGBA."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+# Both already in Cargo.lock (png 0.18 through portos-tray, serde_json through the workspace):
+# png encodes and decodes the render snapshots; serde_json reads the golden traces' ink commands.
+png = "0.18"
+serde_json.workspace = true
+# A workspace crate, not a new third-party one: the property tests drive wire commands through the
+# core's own decoder (`decode_text`) before the scene sees them.
+portos-skydive-core.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Rasterises the built-in Manrope face for `text1` (owner ruling 2026-12-17). Pure Rust, no
+# network, no system fonts; replaces the GDI text the window drew before.
+ab_glyph = "0.2.33"

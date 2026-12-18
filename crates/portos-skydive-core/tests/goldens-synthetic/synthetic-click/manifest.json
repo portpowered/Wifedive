@@ -1,0 +1,89 @@
+{
+  "scenario": "synthetic-click",
+  "title": "Synthetic: typed request, move and click",
+  "description": "SYNTHETIC. Hand-written trace, not a recording: a typed request is accepted, its task arrives, and a move and a left click succeed before the user closes the session.",
+  "tags": [
+    "synthetic"
+  ],
+  "known_gaps": [],
+  "recordings": {
+    "synthetic-click-1": {
+      "pair_kind": "synthetic",
+      "checks": [
+        {
+          "id": "input_text_sent",
+          "op": "count",
+          "signal": "client_out",
+          "type": "input.text.append",
+          "equals": 1
+        },
+        {
+          "id": "input_accepted_matched",
+          "op": "count",
+          "signal": "client_log",
+          "kind": "input_accepted_matched",
+          "equals": 1
+        },
+        {
+          "id": "task_request",
+          "op": "count",
+          "signal": "client_in",
+          "type": "memory.update",
+          "min": 1,
+          "where": {
+            "data.update.tasks[].id": 1,
+            "data.update.tasks[].request": "Click the green Start square."
+          }
+        },
+        {
+          "id": "ack_links",
+          "op": "ack_links",
+          "min_updates": 1,
+          "all": true
+        },
+        {
+          "id": "commands",
+          "op": "command_status_by_type",
+          "expect": {
+            "computer.move:succeeded": 1,
+            "computer.click:succeeded": 1
+          }
+        },
+        {
+          "id": "no_errors",
+          "op": "no_errors",
+          "max": 0
+        },
+        {
+          "id": "ordered",
+          "op": "ordered",
+          "steps": [
+            {
+              "signal": "client_out",
+              "type": "input.text.append",
+              "where": {
+                "data.text": "Click the green Start square."
+              }
+            },
+            {
+              "signal": "client_in",
+              "type": "input.accepted"
+            },
+            {
+              "signal": "client_in",
+              "type": "computer.commands"
+            },
+            {
+              "signal": "client_out",
+              "type": "computer.command.results"
+            },
+            {
+              "signal": "client_out",
+              "type": "session.close"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,49 @@
+[package]
+name = "portos-skydive-transport"
+description = "Skydive on Windows, wave-2 transport prototype: the recorded macOS identity (W1), POST /realtime/sd signalling (W2), Codex credentials (W3) and a str0m WebRTC transport (W4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[example]]
+name = "skydive-connect"
+path = "examples/skydive-connect.rs"
+
+[features]
+test-util = []
+
+[dependencies]
+portos-jsonrpc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+dirs.workspace = true
+tokio.workspace = true
+# One `info` line of connect timings (no ids, SDP or headers). Already in
+# Cargo.lock through str0m and the workspace.
+tracing.workspace = true
+# HTTPS POST of the SDP offer to chatgpt.com: rustls, OS trust store, no
+# OpenSSL. Already a workspace dependency; nothing new is downloaded.
+reqwest.workspace = true
+# WebRTC (ICE, DTLS-SRTP, SCTP data channel) as a sans-IO state machine.
+str0m.workspace = true
+# The worker's capped log filter (`log`): str0m and `is` stay at info whatever
+# RUST_LOG says. A workspace dependency already in Cargo.lock (the daemon
+# logs with it); was a dev-dependency here. Nothing new is downloaded.
+tracing-subscriber.workspace = true
+# Sets the session socket's receive buffer, which std cannot. Already in
+# Cargo.lock through tokio and portos-rtc-receiver; no download.
+socket2 = "0.6"
+
+[dev-dependencies]
+# The fake Skydive server (loopback peer and HTTP responder) lives in the testkit.
+portos-testkit = { workspace = true, features = ["skydive"] }
+tempfile.workspace = true
+
+# No `unsafe` anywhere in this crate (no FFI yet), so the workspace lints,
+# which forbid it, apply unchanged.
+[lints]
+workspace = true

@@ -604,10 +604,14 @@ pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> 
             path
         }
     };
+    // The statement already holds every file's digest, and is cached between starts.
+    let listed = if manifest.artifacts.is_empty() { String::new() } else { signing::statement(dir)? };
     for (rel, expected) in &manifest.artifacts {
         let path = contained_path(dir, rel)?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("artifact {rel}: {e}"))?;
-        let actual = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let actual = match listed.lines().find_map(|l| l.strip_suffix(rel.as_str()).and_then(|h| h.strip_suffix(' '))) {
+            Some(digest) => format!("sha256:{digest}"),
+            None => format!("sha256:{}", hex(&Sha256::digest(&std::fs::read(&path).map_err(|e| format!("artifact {rel}: {e}"))?))),
+        };
         if &actual != expected {
             return Err(format!("artifact {rel} digest mismatch: manifest {expected}, file {actual}"));
         }

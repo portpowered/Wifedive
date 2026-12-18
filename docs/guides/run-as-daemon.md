@@ -109,14 +109,18 @@ As with the Debian package, a per-user service from `portos service install` is 
 
 ## Logs
 
-| How it runs | Where the logs go |
+Every daemon writes `<home>/logs/daemon.log`, with rotated backups. The app-server writes `<home>/logs/app-server.log`.
+
+| How it runs | Where stderr also goes |
 |---|---|
 | In a terminal | The terminal (stderr) |
 | Linux user service | The journal: `journalctl --user -u portos` |
 | Linux system service (`.deb`) | The journal: `journalctl -u portos` |
 | macOS system daemon (`.pkg`) | `/Library/Logs/PortOS/daemon.log` |
-| macOS LaunchAgent | `<home>/logs/daemon.log` |
-| Windows logon task | `<home>\logs\daemon.log` |
+| macOS LaunchAgent | The daemon's rotating file is the log to read. |
+| Windows logon task | The daemon's rotating file is the log to read. |
+
+On macOS, the daemon detects older LaunchAgents that redirect stderr into `daemon.log` and writes each event once. The next `portos service install` or self-update saves the replacement definition before unloading and reloading the job. If writing the replacement fails, the existing job keeps running.
 
 Set the level with `log_level` under `[daemon]` in `config/portos.toml`, or with the `PORTOS_LOG` environment variable, as described in [the CLI guide](cli.md#logs).
 

@@ -1,4 +1,4 @@
-//! `portos-avatar <url> [--data <dir>] [--camera] [--exit-with-stdin]`: the
+//! `portos-avatar <url> [--data <dir>] [--camera] [--call-wav <file>] [--exit-with-stdin] [--wifedive]`: the
 //! droid's window. A small, frameless, transparent, always-on-top native
 //! webview (`WebView2` on Windows, `WKWebView` on macOS) that shows the
 //! avatar page the agent worker serves on loopback. The page holds the voice
@@ -22,6 +22,16 @@
 //! The page reports its memory every 30 seconds; the window logs it, trims
 //! or reloads the page when it grows too large, and reloads it when the
 //! reports stop (its renderer crashed). See `portos_agent::memory`.
+//! With `--wifedive` (`voice = "wifedive"`) the window is the face of a
+//! call that sees the screen: it shows in screen capture like any window
+//! (screen recorders such as OBS show it, and so does the model), never
+//! activates (`WS_EX_NOACTIVATE`), and
+//! after a click on Talk or End call it gives the keyboard back to the
+//! window that had it (`portos_agent::focus_back`). The input line
+//! (`assets/inputline.js`) is the exception: a press in its field makes the
+//! window take the keyboard and keep it while the user types; Enter hands it
+//! back, and any loss of activation, or Windows refusing it the keyboard,
+//! ends the typing (`portos_agent::focus_back::Handback`).
 
 use std::process::ExitCode;
 
@@ -29,26 +39,26 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(url) = args.next() else {
-        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera] [--exit-with-stdin]");
+        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera] [--call-wav <file>] [--exit-with-stdin] [--wifedive]");
         return ExitCode::from(2);
     };
     let mut data = None;
-    let mut camera = false;
-    let mut exit_with_stdin = false;
+    let mut flags = window::Flags::default();
     while let Some(a) = args.next() {
-        if a == "--data" {
-            data = args.next().map(std::path::PathBuf::from);
-        } else if a == "--camera" {
-            camera = true;
-        } else if a == "--exit-with-stdin" {
-            exit_with_stdin = true;
+        match a.as_str() {
+            "--data" => data = args.next().map(std::path::PathBuf::from),
+            "--camera" => flags.camera = true,
+            "--call-wav" => flags.call_wav = args.next(),
+            "--exit-with-stdin" => flags.exit_with_stdin = true,
+            "--wifedive" => flags.wifedive = true,
+            _ => {}
         }
     }
     // Never the webview's default, a folder beside this executable: that is
     // inside the installed plugin release. The worker always passes `--data`
     // (`<instance data>/webview`); started by hand, the user's temp folder.
     let data = data.unwrap_or_else(|| std::env::temp_dir().join("portos-avatar-webview"));
-    match window::run(&url, data, camera, exit_with_stdin) {
+    match window::run(&url, data, flags) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("portos-avatar: {e}");
@@ -65,14 +75,16 @@ fn main() -> ExitCode {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod window {
+    mod events;
+
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use portos_agent::memory::{Action, Guard, Limits, Report};
+    use portos_agent::focus_back::Steps;
+    use portos_agent::memory::{Action, Report};
     use portos_agent::window_place::{self, Rect, Start};
     use portos_agent::window_size::{self, Bounds, Request, Size};
     use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-    use tao::event::{Event, StartCause, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::monitor::MonitorHandle;
     use tao::window::{Window, WindowBuilder};
@@ -85,6 +97,18 @@ mod window {
     /// The window's grips and size shortcuts, added to the page as the frame
     /// is. Tested in `tests/window_resize.rs`.
     const RESIZE: &str = include_str!("../../assets/resize.js");
+
+    /// How the window was asked to behave.
+    #[derive(Default)]
+    pub struct Flags {
+        /// The webview may open the camera.
+        pub camera: bool,
+        pub call_wav: Option<String>,
+        /// The window ends when its stdin closes.
+        pub exit_with_stdin: bool,
+        /// Out of screen capture, and the keyboard always given back.
+        pub wifedive: bool,
+    }
 
     enum User {
         Drag,
@@ -100,6 +124,17 @@ mod window {
         Memory(Report),
         /// Time to check on the page's memory.
         Tick,
+        /// The input line (wifedive): a press in its field (`true`), or
+        /// done typing (`false`: Enter, Escape, leaving the field).
+        Typing(bool),
+        /// Another window came to the front (`false`), or this one did
+        /// (wifedive, from the foreground watch: tao does not report every
+        /// activation).
+        Front(bool),
+        #[cfg(windows)]
+        Hotkey(Option<portos_agent::hotkey::Target>),
+        #[cfg(windows)]
+        Press(portos_agent::hotkey::Target, portos_agent::avatar::ShortcutPress),
     }
 
     /// How often the window checks on the page's memory.
@@ -111,10 +146,14 @@ mod window {
     /// What a message from the page asks for.
     fn message(body: &str) -> Option<User> {
         Some(match body {
+            #[cfg(windows)]
+            s if s.starts_with("hotkey:") => User::Hotkey(serde_json::from_str(s.strip_prefix("hotkey:")?).ok()?),
             "drag" => User::Drag,
             "minimize" => User::Minimize,
             "close" => User::Close,
             "show" => User::Show,
+            "line:type" => User::Typing(true),
+            "line:done" => User::Typing(false),
             other => match Report::parse(other) {
                 Some(r) => User::Memory(r),
                 None => User::Size(Request::parse(other)?),
@@ -182,7 +221,7 @@ mod window {
 
     /// Opens the window: the size it had last time, within the monitor it
     /// opens on, where `opening_spot` says.
-    fn open_window(event_loop: &tao::event_loop::EventLoop<User>, data: &std::path::Path) -> Result<Window, String> {
+    fn open_window(event_loop: &tao::event_loop::EventLoop<User>, data: &std::path::Path, wifedive: bool) -> Result<Window, String> {
         let start = window_size::restore(window_size::load(data), &Bounds::new(logical(event_loop.primary_monitor())));
         let monitors: Vec<MonitorHandle> = event_loop.available_monitors().collect();
         let spot = opening_spot(&monitors, event_loop.primary_monitor(), start, data);
@@ -195,8 +234,18 @@ mod window {
             .with_transparent(true)
             .with_always_on_top(true)
             .with_resizable(false)
+            // wifedive: in screen capture like any window (the owner's call,
+            // 2026-12-17: screen recordings must show it, and the model may
+            // see it); never activated, not even as it opens.
+            .with_content_protection(false)
+            .with_focusable(!wifedive)
+            .with_focused(!wifedive)
             .with_window_icon(super::window_icon());
         let window = match spot {
+            // wifedive: shown as it is made, which does not activate it; a
+            // later `set_visible` would. So no frame correction: it opens
+            // off its spot by the invisible borders (a few pixels).
+            Some(at) if wifedive => builder.with_position(at).build(event_loop).map_err(|e| e.to_string())?,
             // Hidden until it is in place: the spot is for the page (the
             // window's inside), and the system's frame around it, invisible
             // borders included, is only known once the window is made.
@@ -259,7 +308,21 @@ mod window {
         Size { width: s.width, height: s.height }
     }
 
-    pub fn run(url: &str, data: PathBuf, camera: bool, exit_with_stdin: bool) -> Result<(), String> {
+    /// `WebView2`'s switches. A test call's voice (`call_wav`): Chromium's
+    /// fake microphone plays the file once (`%noloop`), then silence.
+    #[cfg(windows)]
+    fn browser_args(call_wav: Option<&str>) -> String {
+        match call_wav {
+            Some(wav) => format!(
+                "--autoplay-policy=no-user-gesture-required --use-fake-device-for-media-stream \
+                 --use-file-for-fake-audio-capture=\"{wav}%noloop\""
+            ),
+            None => "--autoplay-policy=no-user-gesture-required".to_owned(),
+        }
+    }
+
+    pub fn run(url: &str, data: PathBuf, flags: Flags) -> Result<(), String> {
+        let Flags { camera, exit_with_stdin, wifedive, .. } = flags;
         let origin = page_origin(url).ok_or("the URL must be a loopback http URL")?;
         let event_loop = EventLoopBuilder::<User>::with_user_event().build();
         let proxy = event_loop.create_proxy();
@@ -267,16 +330,8 @@ mod window {
             let lifeline = event_loop.create_proxy();
             std::thread::spawn(move || exit_when_stdin_closes(&lifeline));
         }
-        let clock = event_loop.create_proxy();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(TICK);
-                if clock.send_event(User::Tick).is_err() {
-                    break;
-                }
-            }
-        });
-        let window = open_window(&event_loop, &data)?;
+        start_clock(event_loop.create_proxy());
+        let window = open_window(&event_loop, &data, wifedive)?;
         let state_dir = data.clone();
         let mut context = WebContext::new(Some(data));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -300,71 +355,94 @@ mod window {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            builder.with_additional_browser_args("--autoplay-policy=no-user-gesture-required")
+            builder.with_additional_browser_args(browser_args(flags.call_wav.as_deref()))
         };
         let webview = builder.build(&window).map_err(|e| e.to_string())?;
-        // The character's shapes (from the page), and the window's size in
-        // logical pixels, kept as it changes so a move to a monitor with
-        // another scale keeps it.
-        let mut ratios = None;
-        let mut size = inner(&window);
-        let mut guard = Guard::new(Limits::default());
-        let mut spot = Spot::default();
-        event_loop.run(move |event, _, flow| {
-            *flow = spot.flush(&state_dir, matches!(event, Event::LoopDestroyed));
-            match event {
-                Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {}
-                // The page's spot, not the frame's: the one it opens at.
-                Event::WindowEvent { event: WindowEvent::Moved(at), .. } => {
-                    if let Some(f) = spot.moved(window.inner_position().unwrap_or(at)) {
-                        *flow = f;
-                    }
+        events::run(event_loop, window, webview, state_dir, wifedive)
+    }
+
+    /// A grip, Ctrl+scroll or the keyboard asked for `request`: resizes the
+    /// window within its monitor and the character's `ratios`, and keeps
+    /// its `size`.
+    fn sized(window: &Window, dir: &std::path::Path, request: Request, ratios: &mut Option<(f64, f64)>, size: &mut Size) {
+        if let Request::Ratios(r) = request {
+            *ratios = r;
+        }
+        let bounds = Bounds::new(logical(window.current_monitor())).with_ratios(*ratios);
+        let now = inner(window);
+        if let Some((new, anchor)) = window_size::apply(request, now, &bounds)
+            && new != now
+        {
+            resize(window, new, anchor);
+            *size = new;
+        }
+        if request.saves() {
+            let _ = window_size::save(dir, *size);
+        }
+    }
+
+    /// Carries out what the keyboard's state machine decided (wifedive):
+    /// whether the window may take the keyboard, taking it for the input
+    /// line (and telling the machine whether it did), ending the page's
+    /// typing, giving the keyboard back, and when to come back (`retry`).
+    fn keys(window: &Window, webview: &wry::WebView, keyboard: &mut keyboard::Keyboard, steps: Steps, retry: &mut Option<Instant>) {
+        if let Some(on) = steps.focusable {
+            window.set_focusable(on);
+        }
+        if steps.take {
+            // The window only: wry hands the keyboard on to the webview,
+            // and the page's field keeps it. Focusing the webview as well
+            // makes it lose the keyboard for a moment, which blurs the field.
+            window.set_focus();
+            let took = keyboard.took();
+            keys(window, webview, keyboard, took, retry);
+        }
+        if steps.blur_field {
+            let _ = webview.evaluate_script(BLUR_FIELD);
+        }
+        if steps.give_back {
+            keyboard.give_back();
+        }
+        if let Some(after) = steps.again {
+            let at = Instant::now() + after;
+            *retry = Some(retry.map_or(at, |r| r.min(at)));
+        }
+    }
+
+    /// Ends the page's typing: the input line's field lets go of the
+    /// keyboard (its `line:done` then changes nothing).
+    const BLUR_FIELD: &str = "document.getElementById('line-text')?.blur();";
+
+    /// `flow`, but waking by `at` at the latest.
+    fn sooner(flow: ControlFlow, at: Instant) -> ControlFlow {
+        match flow {
+            ControlFlow::Wait => ControlFlow::WaitUntil(at),
+            ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(at)),
+            other => other,
+        }
+    }
+
+    /// Sends [`User::Tick`] every [`TICK`] until the event loop is gone.
+    fn start_clock(clock: EventLoopProxy<User>) {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(TICK);
+                if clock.send_event(User::Tick).is_err() {
+                    break;
                 }
-                Event::UserEvent(User::Memory(report)) => act(&webview, guard.report(Instant::now(), report, renderer_bytes())),
-                Event::UserEvent(User::Tick) => {
-                    let showing = window.is_visible() && !window.is_minimized();
-                    act(&webview, guard.tick(Instant::now(), renderer_bytes(), showing));
-                }
-                Event::UserEvent(User::Drag) => {
-                    spot.by_you = true;
-                    let _ = window.drag_window();
-                }
-                Event::UserEvent(User::Size(request)) => {
-                    if let Request::Ratios(r) = request {
-                        ratios = r;
-                    }
-                    let bounds = Bounds::new(logical(window.current_monitor())).with_ratios(ratios);
-                    let now = inner(&window);
-                    if let Some((new, anchor)) = window_size::apply(request, now, &bounds)
-                        && new != now
-                    {
-                        resize(&window, new, anchor);
-                        size = new;
-                    }
-                    if request.saves() {
-                        let _ = window_size::save(&state_dir, size);
-                    }
-                }
-                Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => {
-                    let s = physical.to_logical::<f64>(window.scale_factor());
-                    if s.width > 0.0 && s.height > 0.0 {
-                        size = Size { width: s.width, height: s.height };
-                    }
-                }
-                // Dragged to a monitor with another scale: the same logical size.
-                Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size }, .. } => {
-                    *new_inner_size = LogicalSize::new(size.width, size.height).to_physical(scale_factor);
-                }
-                Event::UserEvent(User::Show) => {
-                    window.set_visible(true);
-                    window.set_minimized(false);
-                    window.set_focus();
-                }
-                Event::UserEvent(User::Minimize) => window.set_minimized(true),
-                Event::UserEvent(User::Close) | Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
-                _ => {}
             }
-        })
+        });
+    }
+
+    /// Brings the window forward, even if minimized, with the keyboard if
+    /// `focus`. With wifedive it does not keep the keyboard: should coming
+    /// forward activate it, the keyboard goes back (`Focused`).
+    fn show(window: &Window, focus: bool) {
+        window.set_visible(true);
+        window.set_minimized(false);
+        if focus {
+            window.set_focus();
+        }
     }
 
     /// Does what the memory guard decided. A page that cannot be reloaded
@@ -428,6 +506,119 @@ mod window {
             }
         }
         window.set_inner_size(size);
+    }
+
+    /// The keyboard with wifedive: the window notes the last other app's
+    /// window in front, and gives the keyboard back to it after the window
+    /// is activated ([`FocusBack`], [`Handback`]).
+    ///
+    /// [`FocusBack`]: portos_agent::focus_back::FocusBack
+    /// [`Handback`]: portos_agent::focus_back::Handback
+    mod keyboard {
+        #[cfg(windows)]
+        use portos_agent::focus_back::{FocusBack, Front};
+        use portos_agent::focus_back::{Handback, Steps};
+        #[cfg(windows)]
+        use portos_windows_desktop as desktop;
+
+        pub struct Keyboard {
+            #[cfg(windows)]
+            back: std::sync::Arc<std::sync::Mutex<FocusBack>>,
+            /// What to do on each event ([`Handback`]).
+            pub hand: Handback,
+            /// Stops watching the window in front when dropped.
+            #[cfg(windows)]
+            _watch: Option<desktop::ForegroundWatch>,
+        }
+
+        impl Keyboard {
+            /// Starts noting each other app's window as it comes to the front,
+            /// and telling `fronts` whether the window in front is ours.
+            #[cfg(windows)]
+            pub fn watch(fronts: impl Fn(bool) + Send + 'static) -> Self {
+                let back = std::sync::Arc::new(std::sync::Mutex::new(FocusBack::default()));
+                let seen = std::sync::Arc::clone(&back);
+                // Whose window it is (a process snapshot) before the lock.
+                let watch = desktop::watch_foreground(move |w| {
+                    let w = front(Some(w));
+                    lock(&seen).saw(w);
+                    fronts(w == Front::Ours);
+                })
+                .inspect_err(|e| eprintln!("portos-avatar: cannot watch the window in front: {e}"))
+                .ok();
+                // The one in front as the window opens is the first to go back to.
+                let first = front(desktop::foreground());
+                lock(&back).saw(first);
+                Self { back, hand: Handback::default(), _watch: watch }
+            }
+
+            /// Off Windows the window only stays out of captures, and the
+            /// input line types as in any window.
+            #[cfg(not(windows))]
+            pub fn watch(_fronts: impl Fn(bool) + Send + 'static) -> Self {
+                Self { hand: Handback::default() }
+            }
+
+            /// A later turn of the event loop.
+            pub fn turn(&mut self) -> Steps {
+                #[cfg(windows)]
+                let down = desktop::mouse_button_down();
+                #[cfg(not(windows))]
+                let down = false;
+                self.hand.turn(down)
+            }
+
+            /// After taking the keyboard for the input line: whether the
+            /// window has it ([`Handback::took`]).
+            pub fn took(&mut self) -> Steps {
+                #[cfg(windows)]
+                let ok = front(desktop::foreground()) == Front::Ours;
+                #[cfg(not(windows))]
+                let ok = true;
+                if !ok {
+                    eprintln!("portos-avatar: Windows did not give the window the keyboard for typing");
+                }
+                self.hand.took(ok)
+            }
+
+            /// Gives the keyboard to the last other app's window, if ours (or
+            /// nothing) has it. A minimized one is left down.
+            #[cfg(windows)]
+            pub fn give_back(&self) {
+                let now = front(desktop::foreground());
+                let Some(to) = lock(&self.back).target(now) else { return };
+                let to = desktop::WindowHandle(to);
+                if desktop::is_minimized(to) {
+                    return;
+                }
+                match desktop::give_focus(to) {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!("portos-avatar: Windows did not give the keyboard back"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => lock(&self.back).gone(to.0),
+                    Err(e) => eprintln!("portos-avatar: could not give the keyboard back: {e}"),
+                }
+            }
+
+            #[cfg(not(windows))]
+            pub fn give_back(&self) {}
+        }
+
+        #[cfg(windows)]
+        fn lock(back: &std::sync::Mutex<FocusBack>) -> std::sync::MutexGuard<'_, FocusBack> {
+            back.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// Whose window `window` is: this app's (the droid's window, or its
+        /// webview's, such as a popup) or another app's.
+        #[cfg(windows)]
+        fn front(window: Option<desktop::WindowHandle>) -> Front {
+            let own = std::process::id();
+            match window {
+                None => Front::Nothing,
+                Some(w) if desktop::window_pid(w).is_some_and(|pid| pid == own || desktop::descendants(own).contains(&pid)) => Front::Ours,
+                Some(w) => Front::Other(w.0),
+            }
+        }
     }
 
     /// `http://127.0.0.1:<port>` from the page URL; only loopback pages.

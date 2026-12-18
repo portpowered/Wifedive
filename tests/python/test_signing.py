@@ -39,6 +39,7 @@ WINDOWS_EXES = sorted(
         "portos-tray.exe",
         "portos-computer-use-worker.exe",
         "portos-rtc-receiver-worker.exe",
+        "portos-skydive-worker.exe",
         "portos-agent-worker.exe",
         "portos-avatar.exe",
     ]
@@ -69,8 +70,8 @@ def windows_dist(root: Path) -> Path:
             folder = "plugins/x/bin/" if "worker" in name or "avatar" in name else ""
             z.writestr(f"{top}/{folder}{name}", b"MZ" + name.encode())
         z.writestr(f"{top}/README.md", b"readme")
-    (dist / f"portos-{VERSION}-windows-x64.msi").write_bytes(b"msi")
-    for name in (f"portos-{VERSION}-windows-x64.zip", f"portos-{VERSION}-windows-x64.msi"):
+    (dist / f"portos-wifedive-{VERSION}-windows-x64.msi").write_bytes(b"msi")
+    for name in (f"portos-{VERSION}-windows-x64.zip", f"portos-wifedive-{VERSION}-windows-x64.msi"):
         package.record_checksum(dist / "SHA256SUMS", dist / name)
     return dist
 
@@ -257,19 +258,19 @@ class Verify(unittest.TestCase):
         fake = FakeWindows()
         record = signing.verify(dist, "windows-x64", run=fake)
         self.assertEqual(record["status"], "signed", record.get("reason"))
-        self.assertEqual(sorted(fake.seen), sorted(WINDOWS_EXES + [f"portos-{VERSION}-windows-x64.msi"]))
+        self.assertEqual(sorted(fake.seen), sorted(WINDOWS_EXES + [f"portos-wifedive-{VERSION}-windows-x64.msi"]))
         archive = record["artifacts"][f"portos-{VERSION}-windows-x64.zip"]
         self.assertTrue(archive["signed"])
         self.assertEqual(archive["sha256"], hashlib.sha256((dist / f"portos-{VERSION}-windows-x64.zip").read_bytes()).hexdigest())
         self.assertIn("Get-AuthenticodeSignature portos.exe: Valid, Authenticode, timestamped, signer CN=Port OS", archive["verification"])
-        self.assertTrue(record["artifacts"][f"portos-{VERSION}-windows-x64.msi"]["signed"])
+        self.assertTrue(record["artifacts"][f"portos-wifedive-{VERSION}-windows-x64.msi"]["signed"])
 
     def test_windows_an_unsigned_executable_fails_the_record(self):
         dist = windows_dist(self.root)
         record = signing.verify(dist, "windows-x64", run=FakeWindows(unsigned=["portosw.exe"]))
         self.assertEqual(record["status"], "failed")
         self.assertFalse(record["artifacts"][f"portos-{VERSION}-windows-x64.zip"]["signed"])
-        self.assertTrue(record["artifacts"][f"portos-{VERSION}-windows-x64.msi"]["signed"])
+        self.assertTrue(record["artifacts"][f"portos-wifedive-{VERSION}-windows-x64.msi"]["signed"])
         self.assertIn(f"portos-{VERSION}-windows-x64.zip is not signed", record["reason"])
 
     def test_windows_an_archive_without_an_executable_fails(self):
@@ -324,7 +325,7 @@ class Verify(unittest.TestCase):
 
     def test_a_missing_artifact_and_an_unknown_target_fail(self):
         dist = windows_dist(self.root)
-        (dist / f"portos-{VERSION}-windows-x64.msi").unlink()
+        (dist / f"portos-wifedive-{VERSION}-windows-x64.msi").unlink()
         (dist / "SHA256SUMS").write_text(
             "".join(line + "\n" for line in (dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if not line.endswith(".msi")),
             encoding="utf-8",
@@ -352,7 +353,7 @@ class Verify(unittest.TestCase):
 
     def test_rehash_and_artifact(self):
         dist = windows_dist(self.root)
-        msi = dist / f"portos-{VERSION}-windows-x64.msi"
+        msi = dist / f"portos-wifedive-{VERSION}-windows-x64.msi"
         msi.write_bytes(b"signed msi")
         self.assertIn(f"{msi.name} does not match its checksum", package.verify(dist))
         self.assertEqual(run_cli("rehash", str(dist), msi.name)[0], 0)

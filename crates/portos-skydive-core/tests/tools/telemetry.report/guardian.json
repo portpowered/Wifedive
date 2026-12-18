@@ -1,0 +1,23 @@
+{
+  "tool": "telemetry.report",
+  "variant": "guardian",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "computer.safety.started",
+      "check_id": "check"
+    },
+    {
+      "type": "computer.safety.finished",
+      "check_id": "check",
+      "outcome": "allowed"
+    }
+  ],
+  "expect": {
+    "type": "telemetry.report"
+  },
+  "outcome": "sent"
+}

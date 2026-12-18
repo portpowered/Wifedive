@@ -1,0 +1,36 @@
+{
+  "tool": "palette",
+  "variant": "grey",
+  "layers": [
+    "G1"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "pen",
+        "points": [
+          "50,50"
+        ],
+        "color": "grey",
+        "size": 10
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "pixel",
+  "rgba": [
+    128,
+    128,
+    128,
+    255
+  ]
+}

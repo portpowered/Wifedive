@@ -1,0 +1,297 @@
+//! W18: the session's clocks. This is the only module that reads a clock.
+//!
+//! [`MonoTime`] is the model-visible monotonic clock, in nanoseconds on the
+//! `QueryPerformanceCounter` base (the base Windows Graphics Capture stamps
+//! frames on). [`NtpMs`] is wall-clock time in milliseconds since the NTP
+//! epoch (1900), which the protocol uses for frame and command times.
+//! [`ClockMap`] ties the two together: it is sampled once per session, and
+//! every conversion afterwards is pure arithmetic, so a capture stamp and
+//! the core's view of it can never disagree (plan §4, invariant I8).
+
+/// Milliseconds from the NTP epoch (1900-01-01) to the Unix epoch.
+pub const NTP_UNIX_OFFSET_MS: u64 = 2_208_988_800_000;
+
+/// Nanoseconds in a millisecond.
+pub const NS_PER_MS: u64 = 1_000_000;
+/// Nanoseconds in a microsecond.
+const NS_PER_US: u64 = 1_000;
+/// Nanoseconds in a second.
+pub const NS_PER_S: u64 = 1_000_000_000;
+/// Nanoseconds in one 100 ns tick (the `WinRT` `TimeSpan`, FILETIME and Media Foundation unit).
+pub const NS_PER_TICK: u64 = 100;
+/// 100 ns ticks in a millisecond.
+pub const TICKS_PER_MS: u64 = NS_PER_MS / NS_PER_TICK;
+/// FILETIME (1601) to the Unix epoch (1970), in 100 ns ticks.
+const FILETIME_UNIX_OFFSET: u64 = 116_444_736_000_000_000;
+/// Clock readings `sample` brackets, keeping the tightest.
+#[cfg(windows)]
+const SAMPLES: usize = 5;
+/// The bits of a FILETIME's low half.
+#[cfg(windows)]
+const DWORD_BITS: u32 = 32;
+
+/// Monotonic time in nanoseconds (QPC base on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct MonoTime(pub u64);
+
+impl MonoTime {
+    #[must_use]
+    pub const fn from_ms(ms: u64) -> Self {
+        Self(ms.saturating_mul(NS_PER_MS))
+    }
+
+    /// From a `WinRT` `TimeSpan` on the QPC base (100 ns units), as Windows
+    /// Graphics Capture's `SystemRelativeTime` gives. Negative is zero.
+    #[must_use]
+    pub const fn from_100ns(ticks: i64) -> Self {
+        if ticks <= 0 { Self(0) } else { Self(ticks.cast_unsigned().saturating_mul(NS_PER_TICK)) }
+    }
+
+    /// In 100 ns units, the Media Foundation sample-time unit.
+    #[must_use]
+    pub const fn as_100ns(self) -> i64 {
+        let t = self.0 / NS_PER_TICK;
+        if t > i64::MAX.cast_unsigned() { i64::MAX } else { t.cast_signed() }
+    }
+
+    /// Whole microseconds, rounded half up (as the reference client rounds
+    /// its capture times for the STIME SEI).
+    #[must_use]
+    pub const fn as_us(self) -> u64 {
+        self.0 / NS_PER_US + if self.0 % NS_PER_US >= NS_PER_US / 2 { 1 } else { 0 }
+    }
+
+    /// Nanoseconds from `earlier` to `self`; zero if `earlier` is later.
+    #[must_use]
+    pub const fn since(self, earlier: MonoTime) -> u64 {
+        self.0.saturating_sub(earlier.0)
+    }
+
+    #[must_use]
+    pub const fn add_ns(self, ns: u64) -> Self {
+        Self(self.0.saturating_add(ns))
+    }
+
+    /// A capture mark's time: `self`, but at least 1 ms after the previous
+    /// mark, so encoder sample times (100 ns units) and the marks' NTP
+    /// milliseconds (floored) both strictly rise.
+    #[must_use]
+    pub const fn mark_after(self, previous: MonoTime) -> Self {
+        let floor = previous.add_ns(NS_PER_MS);
+        if self.0 < floor.0 { floor } else { self }
+    }
+}
+
+/// Wall-clock milliseconds since the NTP epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct NtpMs(pub u64);
+
+impl NtpMs {
+    #[must_use]
+    pub const fn from_unix_ms(ms: u64) -> Self {
+        Self(ms.saturating_add(NTP_UNIX_OFFSET_MS))
+    }
+}
+
+/// One sampled pairing of the two clocks: `mono0` and `ntp0` are the same
+/// instant. Sampled once per session ([`ClockMap::sample`] on Windows) and
+/// copied to every thread that stamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockMap {
+    pub mono0: MonoTime,
+    pub ntp0: NtpMs,
+}
+
+impl ClockMap {
+    /// The NTP time of a monotonic instant, floored to the millisecond.
+    #[must_use]
+    pub fn ntp_ms(&self, mono: MonoTime) -> NtpMs {
+        let delta = i128::from(mono.0) - i128::from(self.mono0.0);
+        // Floor, also for instants before `mono0`.
+        let delta_ms = delta.div_euclid(i128::from(NS_PER_MS));
+        let ntp = i128::from(self.ntp0.0) + delta_ms;
+        NtpMs(u64::try_from(ntp.max(0)).unwrap_or(u64::MAX))
+    }
+
+    /// The monotonic instant of an NTP time (the start of that millisecond),
+    /// as `wait` needs. Zero if it is before the monotonic clock's origin.
+    #[must_use]
+    pub fn mono(&self, ntp: NtpMs) -> MonoTime {
+        let delta_ms = i128::from(ntp.0) - i128::from(self.ntp0.0);
+        let mono = i128::from(self.mono0.0) + delta_ms * i128::from(NS_PER_MS);
+        MonoTime(u64::try_from(mono.max(0)).unwrap_or(u64::MAX))
+    }
+
+    /// Builds a map from one bracketed reading: monotonic `mono` and wall
+    /// time `unix_100ns` (100 ns units since 1970) taken at the same instant.
+    /// `mono0` is moved back by the sub-millisecond part of the wall time,
+    /// so `(mono0, ntp0)` is an exact pair and no rounding offset remains.
+    #[must_use]
+    pub fn from_reading(mono: MonoTime, unix_100ns: u64) -> Self {
+        let sub_ms_ns = (unix_100ns % TICKS_PER_MS) * NS_PER_TICK;
+        Self { mono0: MonoTime(mono.0.saturating_sub(sub_ms_ns)), ntp0: NtpMs::from_unix_ms(unix_100ns / TICKS_PER_MS) }
+    }
+}
+
+/// Ticks of a counter running at `freq` Hz, in nanoseconds, without
+/// overflow for any `u64` tick count.
+#[must_use]
+pub fn ticks_to_ns(ticks: u64, freq: u64) -> u64 {
+    if freq == 0 {
+        return 0;
+    }
+    let ns = u128::from(ticks) * u128::from(NS_PER_S) / u128::from(freq);
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+/// FILETIME (100 ns units since 1601) to 100 ns units since 1970.
+#[must_use]
+pub const fn filetime_to_unix_100ns(filetime: u64) -> u64 {
+    filetime.saturating_sub(FILETIME_UNIX_OFFSET)
+}
+
+#[cfg(windows)]
+pub use os::{now, sample, sleep_until};
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod os {
+    use std::sync::OnceLock;
+
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+
+    use super::{ClockMap, DWORD_BITS, MonoTime, SAMPLES, filetime_to_unix_100ns, ticks_to_ns};
+
+    fn frequency() -> u64 {
+        static FREQ: OnceLock<u64> = OnceLock::new();
+        *FREQ.get_or_init(|| {
+            let mut f = 0i64;
+            // SAFETY: `f` is a valid place for the frequency. It cannot fail
+            // on Windows XP and later.
+            let _ = unsafe { QueryPerformanceFrequency(&raw mut f) };
+            u64::try_from(f).unwrap_or(0)
+        })
+    }
+
+    fn qpc() -> u64 {
+        let mut t = 0i64;
+        // SAFETY: `t` is a valid place for the counter; cannot fail.
+        let _ = unsafe { QueryPerformanceCounter(&raw mut t) };
+        u64::try_from(t).unwrap_or(0)
+    }
+
+    /// Now on the monotonic clock.
+    #[must_use]
+    pub fn now() -> MonoTime {
+        MonoTime(ticks_to_ns(qpc(), frequency()))
+    }
+
+    /// Samples the session's [`ClockMap`]: the tightest of a few bracketed
+    /// readings of the counter around the precise system time.
+    #[must_use]
+    pub fn sample() -> ClockMap {
+        let mut best: Option<(u64, MonoTime, u64)> = None;
+        for _ in 0..SAMPLES {
+            let a = now();
+            // SAFETY: plain call with no arguments; cannot fail.
+            let ft = unsafe { GetSystemTimePreciseAsFileTime() };
+            let b = now();
+            let width = b.since(a);
+            let filetime = (u64::from(ft.dwHighDateTime) << DWORD_BITS) | u64::from(ft.dwLowDateTime);
+            let mid = MonoTime(a.0 + width / 2);
+            if best.is_none_or(|(w, _, _)| width < w) {
+                best = Some((width, mid, filetime_to_unix_100ns(filetime)));
+            }
+        }
+        let (_, mono, unix) = best.unwrap_or((0, now(), 0));
+        ClockMap::from_reading(mono, unix)
+    }
+
+    /// Waits until `deadline` on the monotonic clock (a high-resolution
+    /// timer wait; returns at once if it has passed).
+    pub fn sleep_until(deadline: MonoTime) {
+        let left = deadline.since(now());
+        if left > 0 {
+            std::thread::sleep(std::time::Duration::from_nanos(left));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_are_a_millisecond_apart_so_sample_and_ntp_times_rise() {
+        let map = ClockMap { mono0: MonoTime(5_000_000_000), ntp0: NtpMs(4_006_361_990_484) };
+        // Same instant, 1 ns and 100 ns later, sub-millisecond, and earlier.
+        let candidates = [5_000_000_000, 5_000_000_000, 5_000_000_001, 5_000_000_100, 5_000_400_000, 4_999_000_000, 5_100_000_000];
+        let mut last = MonoTime(0);
+        let mut marks = Vec::new();
+        for c in candidates {
+            last = MonoTime(c).mark_after(last);
+            marks.push(last);
+        }
+        assert_eq!(marks[0], MonoTime(5_000_000_000));
+        assert_eq!(marks[1], MonoTime(5_001_000_000));
+        assert_eq!(marks[6], MonoTime(5_100_000_000), "a later time is kept as it is");
+        for w in marks.windows(2) {
+            assert!(w[1].as_100ns() > w[0].as_100ns());
+            assert!(map.ntp_ms(w[1]) > map.ntp_ms(w[0]));
+        }
+    }
+
+    #[test]
+    fn ntp_and_mono_convert_both_ways_through_the_map() {
+        let map = ClockMap { mono0: MonoTime(5_000_000_000), ntp0: NtpMs(4_006_361_990_484) };
+        assert_eq!(map.ntp_ms(MonoTime(5_000_000_000)), NtpMs(4_006_361_990_484));
+        assert_eq!(map.ntp_ms(MonoTime(5_033_333_333)), NtpMs(4_006_361_990_517));
+        assert_eq!(map.ntp_ms(MonoTime(5_000_999_999)), NtpMs(4_006_361_990_484));
+        // Before mono0 it floors too: 0.5 ms earlier is the previous millisecond.
+        assert_eq!(map.ntp_ms(MonoTime(4_999_500_000)), NtpMs(4_006_361_990_483));
+        assert_eq!(map.mono(NtpMs(4_006_361_990_517)), MonoTime(5_033_000_000));
+        assert_eq!(map.ntp_ms(map.mono(NtpMs(4_006_361_990_000))), NtpMs(4_006_361_990_000));
+        assert_eq!(map.mono(NtpMs(0)), MonoTime(0));
+    }
+
+    #[test]
+    fn a_reading_becomes_an_exact_pair() {
+        // A wall time 0.4567 ms past a millisecond, in Unix 100 ns units.
+        let unix_100ns = 17_818_272_001_234_567;
+        let map = ClockMap::from_reading(MonoTime(10_000_000_000), unix_100ns);
+        assert_eq!(map.ntp0, NtpMs(1_781_827_200_123 + NTP_UNIX_OFFSET_MS));
+        // The 0.4567 ms past the millisecond moved mono0 back.
+        assert_eq!(map.mono0, MonoTime(10_000_000_000 - 456_700));
+        assert_eq!(map.ntp_ms(MonoTime(10_000_000_000)), map.ntp0);
+        assert_eq!(map.ntp_ms(MonoTime(10_000_543_300)), NtpMs(map.ntp0.0 + 1));
+    }
+
+    #[test]
+    fn counter_and_filetime_conversions() {
+        assert_eq!(ticks_to_ns(10_000_000, 10_000_000), 1_000_000_000);
+        assert_eq!(ticks_to_ns(3, 3_000_000), 1000);
+        assert_eq!(ticks_to_ns(u64::MAX, 1), u64::MAX);
+        assert_eq!(ticks_to_ns(5, 0), 0);
+        assert_eq!(filetime_to_unix_100ns(116_444_736_000_000_000), 0);
+        assert_eq!(MonoTime::from_100ns(123), MonoTime(12_300));
+        assert_eq!(MonoTime::from_100ns(-1), MonoTime(0));
+        assert_eq!(MonoTime(12_345_678).as_100ns(), 123_456);
+        assert_eq!(MonoTime(1_499).as_us(), 1);
+        assert_eq!(MonoTime(1_500).as_us(), 2);
+        assert_eq!(MonoTime::from_ms(3), MonoTime(3_000_000));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_live_clock_is_monotonic_and_maps_to_now() {
+        let map = sample();
+        let a = now();
+        let b = now();
+        assert!(b >= a);
+        let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let ntp_now = map.ntp_ms(now());
+        let expected = u64::try_from(unix_ms).unwrap_or(0) + NTP_UNIX_OFFSET_MS;
+        assert!(ntp_now.0.abs_diff(expected) < 50, "{ntp_now:?} vs {expected}");
+    }
+}

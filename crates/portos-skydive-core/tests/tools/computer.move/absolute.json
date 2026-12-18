@@ -1,0 +1,33 @@
+{
+  "tool": "computer.move",
+  "variant": "absolute",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 10
+        },
+        "y": {
+          "absolute": 20
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "move 10 20"
+  ]
+}

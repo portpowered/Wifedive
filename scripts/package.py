@@ -24,6 +24,10 @@ Layout (one top-level directory, named like the archive):
         plugin.toml                  plugin, laid out the same way
         config.schema.json
         bin/portos-rtc-receiver-worker[.exe]
+    plugins/wifedive/                Windows only: the Wifedive plugin (a
+        plugin.toml                  realtime computer-use call; it captures
+        config.schema.json           the display with Windows Graphics Capture)
+        bin/portos-skydive-worker.exe
     plugins/agent/                   Windows and macOS: the agent plugin, with
         plugin.toml                  the avatar window and Codex beside its
         config.schema.json           worker, where the worker looks for them
@@ -118,11 +122,16 @@ def bundled_plugins(platform_name: str):
     window (`portos-avatar`, a native webview) and the pinned Codex
     (`codex_release.release_files`) beside the worker. On Linux the avatar
     is a stub and the wake word has no microphone backend, so the plugin
-    could not do anything there yet."""
+    could not do anything there yet.
+
+    The Wifedive plugin ships on Windows only: it captures the display with
+    Windows Graphics Capture."""
     plugins = [("computer-use", "portos-computer-use", ("portos-computer-use-worker",))]
     if platform_name.startswith(("windows-", "macos-")):
         plugins.append(("rtc-receiver", "portos-rtc-receiver", ("portos-rtc-receiver-worker",)))
         plugins.append(("agent", "portos-agent", ("portos-agent-worker", "portos-avatar")))
+    if platform_name.startswith("windows-"):
+        plugins.append(("wifedive", "portos-skydive", ("portos-skydive-worker",)))
     return plugins
 
 

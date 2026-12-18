@@ -138,6 +138,13 @@ impl Home {
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
     }
+
+    /// Receipt for a release copied by the tray, or `None` for an unsafe version path.
+    #[must_use]
+    pub fn wifedive_bundle_receipt(&self, version: &str) -> Option<PathBuf> {
+        (!version.is_empty() && !version.starts_with('.') && crate::load::is_safe_component(version))
+            .then(|| self.state_dir().join("bundled-wifedive").join(version))
+    }
     #[must_use]
     pub fn lock_file(&self) -> PathBuf {
         self.state_dir().join("portos.lock")
@@ -166,10 +173,11 @@ impl Home {
             self.private_dir(),
             self.state_dir(),
             self.cache_dir(),
-            self.logs_dir(),
         ] {
             std::fs::create_dir_all(dir)?;
         }
+        // Diagnostics are optional. The log writer reports a failure when serving.
+        let _ = std::fs::create_dir_all(self.logs_dir());
         let file = self.config_file();
         if file.exists() {
             return Ok(false);

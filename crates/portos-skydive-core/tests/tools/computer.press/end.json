@@ -1,0 +1,29 @@
+{
+  "tool": "computer.press",
+  "variant": "end",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.press",
+        "key": "end"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 35 down",
+    "key 35 up"
+  ]
+}

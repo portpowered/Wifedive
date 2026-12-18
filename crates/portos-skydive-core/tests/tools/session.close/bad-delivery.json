@@ -1,0 +1,18 @@
+{
+  "tool": "session.close",
+  "variant": "bad-delivery",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "input.accepted",
+      "delivery": "bad"
+    }
+  ],
+  "expect": {
+    "type": "session.close"
+  },
+  "outcome": "protocol_error"
+}

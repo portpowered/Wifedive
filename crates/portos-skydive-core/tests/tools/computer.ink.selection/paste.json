@@ -1,0 +1,80 @@
+{
+  "tool": "computer.ink.selection",
+  "variant": "paste",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.ink",
+        "tool": "pen",
+        "points": [
+          "50,50"
+        ]
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step1",
+      "command": {
+        "type": "computer.ink",
+        "tool": "selection",
+        "points": [
+          "40,40",
+          "60,60"
+        ],
+        "gesture": "outline"
+      },
+      "answer": {
+        "command_id": "step1",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step2",
+      "command": {
+        "type": "computer.ink",
+        "tool": "selection",
+        "points": [],
+        "gesture": "copy"
+      },
+      "answer": {
+        "command_id": "step2",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "selection",
+        "points": [
+          "75,75"
+        ],
+        "gesture": "paste"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "accepted"
+}

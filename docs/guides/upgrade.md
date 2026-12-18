@@ -132,7 +132,7 @@ Once the package comes from an APT repository, `sudo apt upgrade portos` does th
 sudo installer -pkg portos-<version>-macos-<arch>.pkg -target /
 ```
 
-**Windows installer (MSI).** Run the newer `portos-<version>-windows-x64.msi`. It quits the tray, stops the daemon and replaces the older one; the tray starts again afterwards, and start at sign-in stays off if you turned it off.
+**Windows installer (MSI).** Run the newer `portos-wifedive-<version>-windows-x64.msi`. It quits the tray, stops the daemon and replaces the older one; the tray starts again afterwards, and start at sign-in stays off if you turned it off.
 
 **Homebrew.** Run `brew upgrade portos`. If you use the per-user service, run `portos service install` again afterwards so it points at the new binary.
 

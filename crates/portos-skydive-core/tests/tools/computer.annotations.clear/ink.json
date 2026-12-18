@@ -1,0 +1,42 @@
+{
+  "tool": "computer.annotations.clear",
+  "variant": "ink",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.ink",
+        "tool": "pen",
+        "points": [
+          "50,50"
+        ]
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.annotations.clear"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "empty"
+}

@@ -106,3 +106,14 @@ fn computer_use_settings_are_documented() {
     assert!(keys.len() >= 6, "{keys:?}");
     assert_documented("computer-use [config]", &keys);
 }
+
+#[test]
+fn wifedive_settings_are_documented() {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-skydive/plugin/config.schema.json")).unwrap(),
+    )
+    .unwrap();
+    let keys: Vec<String> = schema["properties"].as_object().unwrap().keys().cloned().collect();
+    assert!(keys.len() >= 11, "{keys:?}");
+    assert_documented("wifedive [config]", &keys);
+}

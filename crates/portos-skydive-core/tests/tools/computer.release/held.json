@@ -1,0 +1,43 @@
+{
+  "tool": "computer.release",
+  "variant": "held",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hold",
+        "key": "shift"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.release"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 16 down",
+    "key 16 up"
+  ]
+}

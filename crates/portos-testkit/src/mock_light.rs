@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine as _;
 use portos_domain::protocol::{
     AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InstanceStartParams, RoutesEnumerateResult,
 };
@@ -81,6 +82,17 @@ impl Plugin for MockLight {
         // A plugin slow to start, as one that looks for devices first.
         if let Some(ms) = cfg.get("start_delay_ms").and_then(Value::as_u64) {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        if !self.in_process && cfg["echo_secret"].as_bool() == Some(true) {
+            let credential = ctx.secret("diagnostic-key").await?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&credential);
+            let url = credential.bytes().fold(String::new(), |mut out, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{byte:02X}");
+                out
+            });
+            eprintln!("{}oversized tail token={credential}", "x".repeat(9_000));
+            eprintln!("mock diagnostic credential={credential} base64={b64} url={url}");
         }
         let lights: Vec<(String, String)> = match cfg.get("lights").and_then(Value::as_array) {
             Some(list) => {

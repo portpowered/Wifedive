@@ -11,6 +11,7 @@
 //! - [`save_last_known_good`]: the last accepted configuration, for a start
 //!   with a bad edit.
 
+mod dev_trust;
 mod edit;
 mod home;
 mod instances;
@@ -21,19 +22,30 @@ mod plan;
 mod releases;
 mod schema;
 pub mod signing;
+pub mod statement_cache;
 mod write;
 
+pub use dev_trust::{DevTrustError, enable_dev_plugin_trust};
 pub use edit::{set_instance_enabled, set_instance_publish};
 pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};
-pub use instances::{InstanceEditError, create_instance, delete_instance, update_instance_config};
+pub use instances::{
+    InstanceEditError, create_instance, default_droid_voice, delete_instance, find_instance, merge_instance_config, patch_instance_config,
+    repin_instance, update_instance_config,
+};
 pub use known_good::{last_known_good_dir, load_last_known_good, save_last_known_good};
 pub use load::{
     ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Launch, Trust, TrustState, artifact_digest, bundled_plugin,
     bundled_plugin_dirs, bundled_plugin_dirs_beside, find_system_python, load_config, load_snapshot, read_plugin,
 };
+/// The product's name as a person sees it on Windows: the Start-menu shortcut,
+/// the tray's tooltip and windows, and the messages that name the app.
+/// `Port OS` alone stays the platform's name (and `Port OS Cloud` the service's).
+pub const PRODUCT_NAME: &str = "Port OS Wifedive";
+
 pub use plan::{Action, ObservedInstance, Plan, plan};
 pub use releases::{
-    InstallPluginError, InstalledRelease, RemovePluginError, install_plugin, installed_plugins, plugin_versions, remove_plugin,
+    InstallPluginError, InstalledRelease, RemovePluginError, install_plugin, installed_plugins, plugin_versions, refresh_plugin_copy,
+    remove_plugin,
 };
 pub use schema::validate_against_schema;
 pub use signing::SignatureStatus;

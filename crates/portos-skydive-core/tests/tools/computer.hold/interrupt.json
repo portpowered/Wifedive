@@ -1,0 +1,28 @@
+{
+  "tool": "computer.hold",
+  "variant": "interrupt",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "physical": "keyboard"
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.hold",
+        "key": "cmd"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "interrupted",
+        "code": "user_input"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

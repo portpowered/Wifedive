@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Golden Scroll</title>
+<style>
+html,body{margin:0;font-family:Arial,sans-serif;background:#f4f1ea;color:#222;scroll-behavior:auto}
+section{height:900px;border-bottom:4px solid #888;box-sizing:border-box;padding:24px 40px}
+#sections section:nth-child(-n+3){height:25vh}
+h2{font-size:44px;margin:0 0 12px}
+p{font-size:20px;color:#555;margin:0}
+</style></head><body>
+<div id="sections"></div>
+<script>
+// Task 38's scroll page: tall numbered sections, and the page's own log of where it settled.
+const box=document.getElementById('sections');
+for(let i=1;i<=40;i++){const s=document.createElement('section');s.innerHTML='<h2>Section '+i+'</h2><p>Scroll down to the next section.</p>';box.appendChild(s);}
+function log(ev){fetch('/log',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({app:'scroll',at:Date.now()},ev))}).catch(()=>{});}
+window.scrollTo(0,0);
+const target=box.children[3].querySelector('h2');
+const targetY=()=>target.getBoundingClientRect().top+document.scrollingElement.scrollTop;
+const scrollY=()=>document.scrollingElement.scrollTop;
+log({event:'ready',y:scrollY(),target_y:targetY(),dpr:window.devicePixelRatio});
+let timer=null;
+let wheelSeq=0;
+// Wheel input at a boundary can leave the offset unchanged and never fire a scroll event.
+// Wait for quiet from both events before reporting the position.
+function measureAfterQuiet(){
+  clearTimeout(timer);
+  timer=setTimeout(()=>{
+    const y=scrollY(), target_y=targetY();
+    const nearTop=Math.abs(target_y-y)<=Math.min(100,0.08*window.innerHeight);
+    log({event:'settled',wheel_seq:wheelSeq,y:y,target_y:target_y,section:nearTop?4:null});
+  },250);
+}
+window.addEventListener('wheel',e=>{
+  if(!e.isTrusted)return;
+  log({event:'wheel',wheel_seq:++wheelSeq});
+  measureAfterQuiet();
+},{passive:true});
+window.addEventListener('scroll',measureAfterQuiet,{passive:true});
+window.addEventListener('keydown',e=>{log({event:'key',key:e.key});});
+</script></body></html>

@@ -95,116 +95,7 @@ const VOICE_PAUSE_MS: f64 = 120.0;
 /// then tell that the page acted as it handled an event, however long its
 /// thread took to get there or to lay the line out. `out` counts the
 /// speaking flags the page has sent that the worker has not yet answered.
-const PROBE: &str = r#"
-(() => {
-  const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [], out: 0 });
-  const now = () => performance.now();
-  const starts = ["output_audio_buffer.started", "output_transcript.added"];
-  let read = false;
-  // While the page's own `onmessage` runs: the index in `p.events` of the
-  // message it handles.
-  let handling = null;
-  // For a call that times out: the page's warnings, and how its call went.
-  const log = (window.__log = []);
-  for (const k of ["warn", "error"]) {
-    const f = console[k].bind(console);
-    console[k] = (...a) => { log.push({ at: now(), k, text: a.map(String).join(" ") }); f(...a); };
-  }
-  const fetchLog = window.fetch;
-  window.fetch = (u, o) => {
-    const r = fetchLog(u, o);
-    if (/^\/v1\/call(\?|$)/.test(String(u))) {
-      log.push({ at: now(), k: "call" });
-      r.then((res) => log.push({ at: now(), k: "call answered", text: String(res.status) }), (e) => log.push({ at: now(), k: "call failed", text: String(e) }));
-    }
-    return r;
-  };
-  const Pc = window.RTCPeerConnection;
-  const setRemote = Pc.prototype.setRemoteDescription;
-  Pc.prototype.setRemoteDescription = function (...a) {
-    log.push({ at: now(), k: "answer set" });
-    this.addEventListener("connectionstatechange", () => log.push({ at: now(), k: "pc", text: this.connectionState }));
-    this.addEventListener("iceconnectionstatechange", () => log.push({ at: now(), k: "ice", text: this.iceConnectionState }));
-    return setRemote.apply(this, a);
-  };
-  const md = navigator.mediaDevices;
-  const gum = md.getUserMedia.bind(md);
-  md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
-  const fetch0 = window.fetch;
-  window.fetch = (u, o) => {
-    if (!String(u).startsWith("/v1/speaking")) return fetch0(u, o);
-    p.speaking.push({ at: now(), on: String(o && o.body) === "1", event: handling });
-    p.out++;
-    const r = fetch0(u, o);
-    r.finally(() => p.out--).catch(() => undefined);
-    return r;
-  };
-  const channel = RTCPeerConnection.prototype.createDataChannel;
-  const onmessage = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, "onmessage");
-  RTCPeerConnection.prototype.createDataChannel = function (...args) {
-    const dc = channel.apply(this, args);
-    dc.addEventListener("open", () => log.push({ at: now(), k: "channel open" }));
-    dc.addEventListener("close", () => log.push({ at: now(), k: "channel closed" }));
-    // Runs before the page's `onmessage` (set later), for the same message.
-    let reading = null;
-    dc.addEventListener("message", (e) => {
-      reading = null;
-      try {
-        const type = JSON.parse(e.data).type;
-        reading = p.events.push({ at: now(), type }) - 1;
-        if (!read && starts.includes(type)) {
-          read = true;
-          dc.send(JSON.stringify({ type: "probe.read" }));
-        }
-      } catch {}
-    });
-    let handler = null;
-    Object.defineProperty(dc, "onmessage", {
-      configurable: true,
-      get: () => handler,
-      set(f) {
-        handler = f;
-        const tagged = function (e) {
-          handling = reading;
-          try {
-            return f.call(this, e);
-          } finally {
-            handling = null;
-          }
-        };
-        onmessage.set.call(dc, typeof f === "function" ? tagged : f);
-      },
-    });
-    return dc;
-  };
-  const Source = window.EventSource;
-  window.EventSource = function (...args) {
-    const s = new Source(...args);
-    s.addEventListener("message", (e) => {
-      try { p.frames.push({ at: now(), state: JSON.parse(e.data).state }); } catch {}
-    });
-    s.addEventListener("look", (e) => log.push({ at: now(), k: "look", text: e.data }));
-    return s;
-  };
-  // Each line as the page sets it on the strip: before the page lays it out
-  // (a mutation observer reads it only once the page's whole task is done).
-  document.addEventListener("DOMContentLoaded", () => {
-    const strip = document.getElementById("subtitle");
-    const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
-    let last = "";
-    Object.defineProperty(strip, "textContent", {
-      configurable: true,
-      get() { return content.get.call(this); },
-      set(v) {
-        const text = v == null ? "" : String(v);
-        if (text !== last) p.subtitles.push({ at: now(), text, event: handling });
-        last = text;
-        content.set.call(this, v);
-      },
-    });
-  });
-})();
-"#;
+const PROBE: &str = include_str!("agent_voice/probe.js");
 
 /// Holds the page's thread for 1.6 s when the first `speech_started`
 /// arrives, as a slow machine might: the server's cut is then read after
@@ -684,9 +575,9 @@ struct Call<'a> {
 /// [`voice_call_with`], the droid asleep until `start-session` with `body`
 /// (another agent's, with `initialText`, or Talk's, `{}`).
 fn voice_call_from(test: &str, call: &Call, body: &Value) -> Option<Seen> {
-    let Call { voice, camera, text_reply, extra_js, config, fake_files } = *call;
+    let Call { voice, extra_js, config, fake_files, .. } = *call;
     let exe = browser::find_or_skip(test)?;
-    let th = home_with_droid(voice.setting(), camera, config);
+    let th = home_with_droid(voice.setting(), call.camera, config);
     let h = th.path();
     let _daemon = start_daemon(h);
     wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
@@ -714,79 +605,11 @@ fn voice_call_from(test: &str, call: &Call, body: &Value) -> Option<Seen> {
     });
     start_session(h, body);
 
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let probe = loop {
-        let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
-        if p["events"].as_array().is_some_and(|e| e.iter().any(|e| e["type"] == voice.last_event())) {
-            break p;
-        }
-        if Instant::now() > deadline {
-            call_timed_out(&p, page.eval("window.__log || null").unwrap_or(Value::Null), h, &codex);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    // Back to listening once the droid stops talking: once the worker has
-    // every speaking flag the page sent (none `out`), it listens.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut seen = Vec::new();
-    loop {
-        let out = page.eval("window.__probe.out").unwrap_or(Value::Null);
-        let now = state(h);
-        if now == "listening" && out == 0 {
-            break;
-        }
-        if seen.last() != Some(&now) {
-            seen.push(now);
-        }
-        if Instant::now() > deadline {
-            let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
-            let log = page.eval("window.__log || null").unwrap_or(Value::Null);
-            panic!(
-                "timed out waiting for the droid to listen again: its states {seen:?}; the page's speaking flags {} ({} unanswered); \
-                 page log: {log}\ndaemon log:\n{}",
-                p["speaking"],
-                p["out"],
-                std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let probe = page.eval("window.__probe").unwrap_or(probe);
-
-    let opening = body["initialText"].as_str();
-    let text_reply = (text_reply || opening.is_some()).then(|| text_in_call(h, &codex, voice, opening));
-
-    let camera_answers = || -> Vec<Value> {
-        let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
-        text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
-    };
-    let camera = if camera {
-        wait_for(Duration::from_secs(15), "the camera tool's answer", || Some(camera_answers()).filter(|a| !a.is_empty()))
-    } else {
-        camera_answers()
-    };
-    let gesture_answers = if fake_files.iter().any(|(name, _)| *name == "fake-gesture-in-call") {
-        wait_for(Duration::from_secs(15), "the gesture tool's answer", || Some(jsonl(&codex, "gesture.jsonl")).filter(|a| !a.is_empty()))
-    } else {
-        jsonl(&codex, "gesture.jsonl")
-    };
-    let gestures = page.eval("window.__gestures").unwrap();
-    let threads = std::fs::read_to_string(codex.join("threads.log")).unwrap_or_default();
-    let starts = std::fs::read_to_string(codex.join("realtime.jsonl")).unwrap_or_default();
-    let starts = starts.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default().lines().map(str::to_owned).collect();
-    // A call on the Realtime API that Codex answered is what the doctor
-    // tells of `voice = "realtime"`; GPT-Live's calls tell nothing.
-    let evidence = th.home.instance_data_dir("agent").join(portos_agent::doctor::REALTIME_EVIDENCE);
-    let evidence: Option<Value> = std::fs::read_to_string(&evidence).ok().and_then(|t| serde_json::from_str(&t).ok());
-    match voice {
-        Voice::Realtime => assert_eq!(evidence.as_ref().map(|e| &e["works"]), Some(&Value::Bool(true)), "{evidence:?}"),
-        Voice::Live => assert_eq!(evidence, None),
-    }
-    drop(page);
-    drop(browser);
-    Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers, starts })
+    Some(observe::call(&mut page, &th, &codex, call, body))
 }
+
+#[path = "agent_voice/observe.rs"]
+mod observe;
 
 /// [`Seen::text_reply`]: another agent's text in the call that is up, sent
 /// now unless the session `opening` it already had it.
@@ -1048,36 +871,8 @@ fn the_tool_saw(seen: &Seen) {
     eprintln!("camera tool: a JPEG of {bytes} bytes");
 }
 
-#[test]
-fn realtime_subtitles_barge_in_and_a_camera_frame() {
-    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, true, "", None) else { return };
-    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
-    // Another agent's text during the call: the page sends it on the call's
-    // channel as the user's, and asks for the reply.
-    let sent = seen.text_reply.as_ref().unwrap();
-    let text = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Your build passed"}]});
-    assert_eq!(sent[..2], [json!({"type": "conversation.item.create", "item": text}), json!({"type": "response.create"})]);
-    check_false_trigger(&seen.probe);
-    // The camera was asked for, with the microphone, and the tool saw.
-    the_tool_saw(&seen);
-
-    // One frame, when the user started speaking: a JPEG of at most 640 px,
-    // in one message within the data channel's default limit.
-    let limit = realtime::DEFAULT_MESSAGE_MAX as usize;
-    assert!(seen.received.iter().all(|m| m.len() <= limit), "a message over {limit} bytes");
-    let frames = images(&seen.messages());
-    assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
-    assert!(notes(&seen.messages()).is_empty(), "a note was sent on the Realtime API");
-    // The Realtime API sees the frames itself: no GPT-Live rules.
-    camera_rule(&seen, false);
-    gesture_rule(&seen, false);
-    let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
-    let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
-    assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
-    let (w, h) = jpeg_size(&jpeg).expect("a JPEG frame header");
-    assert!(w > 0 && h > 0 && w.max(h) <= 640, "{w}x{h}");
-    eprintln!("camera frame: {w}x{h}, {} bytes of JPEG", jpeg.len());
-}
+#[path = "agent_voice/realtime_subtitles.rs"]
+mod realtime_subtitles;
 
 /// Another agent's session with the droid asleep on the Realtime API: the
 /// page makes the call Talk makes, and once it is up and the droid quiet,
@@ -1112,16 +907,6 @@ fn live_another_agents_session_calls_with_the_answer() {
             json!({"method": "thread/realtime/appendSpeech", "thread": "thread-1", "role": null, "text": "You said: Your build passed"}),
         ]
     );
-}
-
-/// Also a gesture while the droid speaks: it plays, and the voice goes on.
-#[test]
-fn realtime_subtitles_and_barge_in_without_the_camera_and_a_gesture() {
-    let test = "realtime_subtitles_and_barge_in_without_the_camera_and_a_gesture";
-    let Some(seen) = voice_call(test, Voice::Realtime, false, false, VOICE_LEVEL, Some("nod")) else { return };
-    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
-    no_video(&seen);
-    check_gesture_while_speaking(&seen, "nod");
 }
 
 /// A page that reads the cut late (a busy machine) shows the line that was
@@ -2045,7 +1830,10 @@ fn live_the_call_button_talks_and_ends_the_call() {
     assert_eq!(names, ["Talk", "End call", "Talk"], "{b}");
     let shown = shown(&mut page);
     assert_eq!(shown.iter().filter(|s| *s == "Call ended").count(), 1, "{shown:?}");
-    assert!(std::fs::read_to_string(h.join("daemon.log")).unwrap().contains("agent: the user hung up"));
+    // The daemon writes its log line after the session ends, not before.
+    wait_for(Duration::from_secs(10), "the hang-up in the daemon log", || {
+        std::fs::read_to_string(h.join("daemon.log")).ok()?.contains("agent: the user hung up").then_some(())
+    });
     // One call: the hung-up session was not called again.
     assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 1);
 }
@@ -2221,34 +2009,8 @@ fn a_character_pack_shows_the_droids_states_and_gestures() {
     assert_eq!(page.eval("window.fakeCharacter.destroyed").unwrap(), false);
 }
 
-/// A pack that fails as it loads (its look says so): the page drops it and
-/// shows the eyes, as with no character at all.
-#[test]
-fn a_broken_character_pack_falls_back_to_the_eyes() {
-    let Some(exe) = browser::find_or_skip("a_broken_character_pack_falls_back_to_the_eyes") else { return };
-    let th = home_with_droid("off", false, FIXTURE_CHARACTER);
-    let h = th.path();
-    // Broken, but still as its manifest says (so the droid serves it).
-    let pack = th.home.instance_data_dir("agent").join(portos_agent::character::DATA_DIR);
-    std::fs::write(pack.join("look.json"), r#"{"fail": "no art"}"#).unwrap();
-    let manifest =
-        portos_agent::character::manifest_for(&pack, "Broken", "character.js", &["character.js", "look.json"], &[("idle", "Rest")], &[]);
-    std::fs::write(pack.join("character.json"), manifest.to_string()).unwrap();
-    let _daemon = start_daemon(h);
-    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
-    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
-    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
-    let mut page = browser.page();
-    page.open_with(GESTURE_PROBE, url.trim()).unwrap();
-    wait_for(Duration::from_secs(30), "the page to give up on the pack", || {
-        (page.eval("document.body.dataset.character").ok()? == "failed").then_some(())
-    });
-    assert_eq!(page.eval("window.fakeCharacter.destroyed").unwrap(), true, "the pack was taken down");
-    assert_eq!(page.eval("document.body.classList.contains('pack')").unwrap(), false);
-    assert_eq!(page.eval("getComputedStyle(document.querySelector('.eyes')).display").unwrap(), "flex", "the eyes show");
-    assert_eq!(page.eval("getComputedStyle(document.getElementById('loading')).display").unwrap(), "none", "no Loading… left");
-    assert_eq!(page.eval("document.querySelectorAll('.fake-character').length").unwrap(), 0);
-}
+#[path = "agent_voice/broken_pack.rs"]
+mod broken_pack;
 
 /// A character pack's mouth follows the droid's voice: the level the page
 /// measures, frame by frame, while it speaks (as its `speaking` animation).

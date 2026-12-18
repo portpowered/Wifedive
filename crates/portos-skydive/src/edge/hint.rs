@@ -1,0 +1,107 @@
+//! Tells the frame pacer when the executor injects input that should change the screen (a button
+//! down, a key down, a character key or typed text), so a steady frame can wait for the composite
+//! that should first show it (`video_predict_refreshes`). Moves, ups and wheels are not noted.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_skydive_input::command::Button;
+use portos_skydive_input::coords::ScreenPx;
+use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
+use portos_skydive_media::pace::InputHint;
+use portos_windows_desktop::keys::Key;
+
+/// `inner`, noting the time of each input expected to change the screen just before it is sent.
+pub struct HintSink<S> {
+    inner: S,
+    hint: Arc<InputHint>,
+}
+
+impl<S> HintSink<S> {
+    pub fn new(inner: S, hint: Arc<InputHint>) -> Self {
+        Self { inner, hint }
+    }
+
+    fn note(&self) {
+        self.hint.note(crate::clock::now());
+    }
+}
+
+impl<S: InputSink> InputSink for HintSink<S> {
+    fn cursor(&mut self) -> Option<ScreenPx> {
+        self.inner.cursor()
+    }
+
+    fn move_to(&mut self, p: ScreenPx) -> Result<(), SinkError> {
+        self.inner.move_to(p)
+    }
+
+    fn button(&mut self, button: Button, down: bool) -> Result<(), SinkError> {
+        if down {
+            self.note();
+        }
+        self.inner.button(button, down)
+    }
+
+    fn wheel(&mut self, axis: Axis, delta: i32) -> Result<(), SinkError> {
+        self.inner.wheel(axis, delta)
+    }
+
+    fn key(&mut self, key: Key, down: bool) -> Result<(), SinkError> {
+        if down {
+            self.note();
+        }
+        self.inner.key(key, down)
+    }
+
+    fn char_key(&mut self, ch: char, phase: KeyPhase) -> Result<(), SinkError> {
+        if phase != KeyPhase::Up {
+            self.note();
+        }
+        self.inner.char_key(ch, phase)
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), SinkError> {
+        self.note();
+        self.inner.text(text)
+    }
+
+    fn pause(&mut self, d: Duration) {
+        self.inner.pause(d);
+    }
+
+    fn native_timing(&self) -> bool {
+        self.inner.native_timing()
+    }
+
+    fn take_ledger_time(&mut self) -> Duration {
+        self.inner.take_ledger_time()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use portos_skydive_input::fake::FakeSink;
+
+    use super::*;
+
+    #[test]
+    fn only_inputs_that_change_the_screen_are_noted() {
+        let hint = Arc::new(InputHint::default());
+        let (fake, _log) = FakeSink::new(ScreenPx { x: 0, y: 0 });
+        let mut sink = HintSink::new(fake, Arc::clone(&hint));
+        sink.move_to(ScreenPx { x: 1, y: 1 }).unwrap();
+        sink.button(Button::Left, false).unwrap();
+        sink.wheel(Axis::Vertical, 1).unwrap();
+        sink.char_key('a', KeyPhase::Up).unwrap();
+        assert_eq!(hint.take(), None);
+        let before = crate::clock::now();
+        sink.button(Button::Left, true).unwrap();
+        assert!(hint.take().is_some_and(|at| at >= before));
+        assert_eq!(hint.take(), None, "taken once");
+        sink.char_key('a', KeyPhase::Tap).unwrap();
+        assert!(hint.take().is_some());
+        sink.text("hi").unwrap();
+        assert!(hint.take().is_some());
+    }
+}

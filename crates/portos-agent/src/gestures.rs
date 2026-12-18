@@ -13,6 +13,9 @@
 
 use std::path::Path;
 
+/// The droid's reaction to an elevated desktop target (Wifedive CX C4).
+pub(crate) const SHAKE_HEAD: &str = "shake_head";
+
 /// A gesture name: as Echo's emote names, and as the page accepts.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
@@ -193,7 +196,7 @@ mod tests {
     use super::*;
 
     /// The names the page's eyes have an animation for (avatar.css).
-    pub const NAMES: [&str; 8] = ["wave", "nod", "shake_head", "thumbs_up", "happy", "sad", "surprised", "thinking"];
+    pub const NAMES: [&str; 8] = ["wave", "nod", SHAKE_HEAD, "thumbs_up", "happy", "sad", "surprised", "thinking"];
 
     #[test]
     fn every_builtin_parses_with_its_name_and_a_description() {

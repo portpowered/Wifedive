@@ -1,0 +1,67 @@
+{
+  "tool": "spotlight",
+  "variant": "printable",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "query": "focus"
+  },
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hotkey",
+        "name": "spotlight"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.press",
+        "character": "f"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "more",
+      "command": {
+        "type": "computer.text",
+        "text": "ocus"
+      },
+      "answer": {
+        "command_id": "more",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "end",
+      "command": {
+        "type": "computer.press",
+        "key": "enter"
+      },
+      "answer": {
+        "command_id": "end",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

@@ -12,18 +12,23 @@ use crate::exit::{self, Failure};
 use crate::output::Out;
 use crate::{AgentCmd, AgentSettingsCmd};
 
+mod usage;
+
 /// The droid's instance ID.
 pub const INSTANCE: &str = "agent";
 const PLUGIN: &str = "agent";
 
 pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), Failure> {
     match cmd {
+        AgentCmd::Usage => usage::run(home, out).await,
         AgentCmd::Doctor => {
             let d = doctor_for(home);
             print_doctor(&d, out);
             if d.ready { Ok(()) } else { Err(Failure::silent(exit::UNAVAILABLE)) }
         }
-        AgentCmd::Setup { from, codex, copy_codex_auth, force } => setup(home, ne, from, codex, copy_codex_auth, force, out).await,
+        AgentCmd::Setup { from, codex, copy_codex_auth, force, wifedive_default } => {
+            setup(home, ne, from, codex, SetupOptions { copy_auth: copy_codex_auth, force, wifedive_default }, out).await
+        }
         AgentCmd::Avatar { path, trust } => avatar(home, ne, &path, trust, out).await,
         AgentCmd::WakeEnroll { wavs } => {
             let model = portos_agent::wake::template::enroll(&wavs)?;
@@ -91,9 +96,12 @@ fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
         model: None,
         unattended: true,
         name: config.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("Droid").to_owned(),
-        camera: config.get("camera") == Some(&Value::Bool(true)) && voice != "off",
-        voice: voice != "off",
+        // Only a Codex voice call sees and speaks (not wifedive, not off).
+        camera: config.get("camera") == Some(&Value::Bool(true)) && matches!(voice, "live" | "realtime"),
+        voice: matches!(voice, "live" | "realtime"),
         effort: None,
+        service_tier: None,
+        direct: config.get("direct_speech") == Some(&Value::Bool(true)) && voice == "live",
         instructions: None,
     };
     json!({
@@ -235,15 +243,8 @@ async fn set_config(home: &Home, ne: bool, pairs: &[(&str, Value)], out: Out) ->
 
 /// Sets `pairs` and removes `remove` in the droid's `[config]`.
 async fn edit_config(home: &Home, ne: bool, pairs: &[(&str, Value)], remove: &[&str], out: Out) -> Result<(), Failure> {
-    let mut config =
-        current_config(home)?.ok_or_else(|| Failure::new(exit::TARGET, "there is no droid yet; run `portos agent setup` first"))?;
-    for k in remove {
-        config.remove(*k);
-    }
-    for (k, v) in pairs {
-        config.insert((*k).to_owned(), v.clone());
-    }
-    call(home, ne, "instances/update", json!({"instance": INSTANCE, "config": config}), out).await
+    let set: Map<String, Value> = pairs.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect();
+    call(home, ne, "instances/update", json!({"instance": INSTANCE, "set": set, "remove": remove}), out).await
 }
 
 async fn call(home: &Home, ne: bool, method: &str, params: Value, out: Out) -> Result<(), Failure> {
@@ -345,13 +346,18 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
     }
 }
 
+struct SetupOptions {
+    copy_auth: bool,
+    force: bool,
+    wifedive_default: bool,
+}
+
 async fn setup(
     home: &Home,
     ne: bool,
     from: Option<PathBuf>,
     codex: Option<PathBuf>,
-    copy_auth: bool,
-    force: bool,
+    options: SetupOptions,
     out: Out,
 ) -> Result<(), Failure> {
     home.init()?;
@@ -365,7 +371,7 @@ async fn setup(
     // without `allow_unsigned`.
     let installed = home.plugin_dir(PLUGIN, &version);
     remove_stray_webview_data(&installed);
-    if force || !installed.join("plugin.toml").is_file() || !same_release(&from, &installed) {
+    if options.force || !installed.join("plugin.toml").is_file() || !same_release(&from, &installed) {
         portos_config::install_plugin(home, &from, true).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
     }
     let portos = std::env::current_exe()?;
@@ -380,6 +386,9 @@ async fn setup(
         // No wake word until `portos agent wake-enroll` makes one, so the
         // droid starts (click the character to talk).
         config.insert("wake_engine".into(), json!("off"));
+        if options.wifedive_default {
+            config.insert("voice".into(), json!("wifedive"));
+        }
         // A new droid is the first agent Port OS ships (Claudia), when its
         // character is installed beside this portos; a development build
         // has none and keeps the droid's own face.
@@ -389,8 +398,11 @@ async fn setup(
         }
         let params = json!({"instance": INSTANCE, "plugin": PLUGIN, "version": version, "config": config});
         call(home, ne, "instances/create", params, out).await?;
+        if options.wifedive_default {
+            crate::wifedive::finish_voice_default(home)?;
+        }
     }
-    if copy_auth {
+    if options.copy_auth {
         copy_codex_auth(home)?;
     }
     let d = doctor_for(home);

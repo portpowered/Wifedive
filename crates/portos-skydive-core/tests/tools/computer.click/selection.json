@@ -1,0 +1,60 @@
+{
+  "tool": "computer.click",
+  "variant": "selection",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hold",
+        "key": "cmd"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": [
+        "cmd"
+      ]
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.click",
+        "button": "left"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": [
+        "cmd"
+      ]
+    },
+    {
+      "command_id": "step2",
+      "command": {
+        "type": "computer.release"
+      },
+      "answer": {
+        "command_id": "step2",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 17 down",
+    "button left down",
+    "button left up",
+    "key 17 up"
+  ]
+}

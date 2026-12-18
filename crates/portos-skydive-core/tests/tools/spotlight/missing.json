@@ -1,0 +1,54 @@
+{
+  "tool": "spotlight",
+  "variant": "missing",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "query": "missing"
+  },
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hotkey",
+        "name": "spotlight"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step1",
+      "command": {
+        "type": "computer.text",
+        "text": "missing"
+      },
+      "answer": {
+        "command_id": "step1",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.press",
+        "key": "enter"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "execution_failed"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

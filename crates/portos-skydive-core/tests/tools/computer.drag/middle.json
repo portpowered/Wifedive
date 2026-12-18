@@ -1,0 +1,41 @@
+{
+  "tool": "computer.drag",
+  "variant": "middle",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.drag",
+        "button": "middle"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step1",
+      "command": {
+        "type": "computer.release"
+      },
+      "answer": {
+        "command_id": "step1",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "button middle down",
+    "button middle up"
+  ]
+}

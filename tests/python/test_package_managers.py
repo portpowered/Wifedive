@@ -22,7 +22,7 @@ try:
 except ImportError:  # CI's plain Python has no PyYAML
     yaml = None
 
-BASE = "https://github.com/portpowered/portos-desktop/releases/download/v1.2.0"
+BASE = "https://github.com/portpowered/portos-wifedive/releases/download/v1.2.0"
 PLATFORMS = {"windows-x64": "zip", "macos-arm64": "tar.gz", "linux-amd64": "tar.gz", "linux-arm64": "tar.gz"}
 
 

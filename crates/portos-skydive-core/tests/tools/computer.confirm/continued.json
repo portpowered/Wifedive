@@ -1,0 +1,36 @@
+{
+  "tool": "computer.confirm",
+  "variant": "continued",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "tab": true
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.confirm",
+        "at": [
+          12,
+          20
+        ],
+        "action": "review",
+        "ms": 10000
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "output": {
+          "review": "continued"
+        },
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

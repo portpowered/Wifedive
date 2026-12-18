@@ -1,0 +1,28 @@
+{
+  "tool": "computer.wait",
+  "variant": "future",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "wait_after_ms": 250
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.wait",
+        "timestamp": "$deadline"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

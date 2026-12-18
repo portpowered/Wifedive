@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'">
+<title>Usage</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="error-card.css">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: var(--type-body); background: var(--color-background); color: var(--color-foreground); }
+  main { max-width: 580px; margin: auto; padding: var(--space-6); }
+  section, aside { border: 1px solid var(--color-hairline); border-radius: var(--radius-2xl);
+    padding: var(--space-5); background: var(--color-card); margin-bottom: var(--space-4); }
+  h1, h2 { font: var(--type-heading); margin: 0; }
+  p { margin: 0; }
+  .row { display: flex; gap: var(--space-2); align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+  .window { margin-top: var(--space-4); }
+  .value { font: var(--type-label); font-variant-numeric: tabular-nums; }
+  .reset, #none, #loading { font: var(--type-caption); color: var(--color-muted-foreground); }
+  #none, .warning { margin-top: var(--space-2); }
+  progress { appearance: none; display: block; border: 0; width: 100%; height: 9px; overflow: hidden;
+    border-radius: 9px; background: var(--color-muted); margin: var(--space-2) 0 var(--space-1); }
+  progress::-webkit-progress-bar { background: var(--color-muted); }
+  progress::-webkit-progress-value { background: var(--color-primary); border-radius: 9px; }
+  progress[value="100"]::-webkit-progress-value { background: var(--color-destructive); }
+  aside { background: var(--color-primary-subtle); border-color: var(--color-primary-muted); color: var(--color-primary-strong); }
+  button { font: var(--type-label); color: var(--color-primary-foreground); background: var(--color-primary);
+    border: 0; border-radius: var(--radius-lg); padding: var(--space-2) var(--space-4); cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 3px; }
+  .error-card button { align-self: flex-end; margin-top: var(--space-4); }
+</style>
+</head>
+<body>
+<main aria-live="polite">
+  <p id="loading" role="status">Checking plan usage…</p>
+  <div id="snapshot" hidden>
+    <section>
+      <h1>Plan usage</h1>
+      <div id="windows"></div>
+      <p id="none" hidden>Codex didn’t report a usage window.</p>
+    </section>
+    <section>
+      <div class="row"><h2>Credits</h2><span class="value" id="balance"></span></div>
+      <p class="warning" id="warnings" hidden></p>
+    </section>
+    <aside id="limit" role="alert" hidden></aside>
+  </div>
+  <div class="error-card" id="error" role="alert" hidden>
+    <h1 class="error-card-title">Plan usage is unavailable</h1>
+    <p class="error-card-text">Check that Codex is ready and sign in to ChatGPT in the droid window.</p>
+    <button id="sign-in" type="button">Sign in</button>
+  </div>
+</main>
+<script src="usage.js"></script>
+</body>
+</html>

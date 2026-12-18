@@ -2,13 +2,13 @@
 
 Install `portos`, link it to your Port OS account with a device code, and share a device with Port OS Cloud. It takes about ten minutes. The [getting-started guide](getting-started.md) covers the same ground in more depth, and [installing the archive](install-cli-archive.md) explains each install step.
 
-On Windows, the installer (`portos-<version>-windows-x64.msi`) is quicker: it installs everything and starts the tray, whose first window shows Port OS starting, then lets you choose your agent from a carousel (each says hello in its voice; click it to hear more), check Codex and decide about the camera. See [the tray launcher](cli.md#the-tray-launcher-portos-tray). The steps below are for the archive, and for linking to Port OS Cloud either way.
+On Windows, the installer (`portos-wifedive-<version>-windows-x64.msi`) is quicker: it installs everything and starts the tray, whose first window shows Port OS Wifedive starting, then lets you choose your agent from a carousel (each says hello in its voice; click it to hear more), check Codex and decide about the camera. See [the tray launcher](cli.md#the-tray-launcher-portos-tray). The steps below are for the archive, and for linking to Port OS Cloud either way.
 
 > **Status (pre-release).** Releases are unsigned pre-releases: macOS archives are not notarized and Windows binaries carry no Authenticode signature, so your system may warn you the first time you run them. The bundled plugins are unsigned too; they load because they come with `portos` (see [plugin signatures](cli.md#plugin-signatures)).
 
 ## 1. Download
 
-Open [the releases page](https://github.com/portpowered/portos-desktop/releases) and download two files from the newest release: `SHA256SUMS`, and the archive for your computer.
+Open [the releases page](https://github.com/portpowered/portos-wifedive/releases) and download two files from the newest release: `SHA256SUMS`, and the archive for your computer.
 
 | Computer | Archive |
 |---|---|
@@ -109,7 +109,7 @@ portos config validate
 portos devices list
 ```
 
-`portos devices list` shows `live/receiver`. For other devices, such as Philips Hue lights, Google Cast or Sonos speakers, see their guides in the [README](../../README.md#documentation).
+`portos devices list` shows `live/receiver`. For other devices, such as Philips Hue lights, Google Cast or Sonos speakers, see their guides in [this folder](./).
 
 ## 6. Share it with Port OS Cloud
 

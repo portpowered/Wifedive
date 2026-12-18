@@ -1,0 +1,21 @@
+{
+  "tool": "memory.attachment.unavailable",
+  "variant": "request",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.attachment.request",
+      "transfer_id": "transfer",
+      "attachment_id": "attachment"
+    }
+  ],
+  "expect": {
+    "type": "memory.attachment.unavailable",
+    "transfer_id": "transfer",
+    "attachment_id": "attachment"
+  },
+  "outcome": "sent"
+}

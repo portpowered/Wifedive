@@ -1,0 +1,16 @@
+{
+  "tool": "input.text.append",
+  "variant": "spoken_summary",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "input.text.append",
+    "text": "hello",
+    "source": "spoken_summary"
+  },
+  "outcome": "sent",
+  "say": "hello"
+}

@@ -1,0 +1,29 @@
+{
+  "tool": "computer.ink.selection",
+  "variant": "no-selection",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "selection",
+        "points": [],
+        "gesture": "copy"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "refused"
+}

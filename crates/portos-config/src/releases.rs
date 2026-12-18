@@ -148,7 +148,7 @@ pub struct InstalledRelease {
 /// release is moved aside first, so a failure never leaves a release that
 /// looks installed but is partly copied or partly deleted.
 pub fn install_plugin(home: &Home, from: &Path, force: bool) -> Result<InstalledRelease, InstallPluginError> {
-    let trust = Trust::of_home(home);
+    let mut trust = Trust::of_home(home);
     let invalid = |path: &Path| {
         let path = path.to_path_buf();
         move |reason: String| InstallPluginError::Invalid { path, reason }
@@ -163,7 +163,9 @@ pub fn install_plugin(home: &Home, from: &Path, force: bool) -> Result<Installed
     if dest.exists() && !force {
         return Err(InstallPluginError::Exists { id, version });
     }
-    home.init().map_err(io(home.root()))?;
+    if home.init().map_err(io(home.root()))? {
+        trust = Trust::of_home(home);
+    }
     let parent = dest.parent().unwrap_or(&dest).to_path_buf();
     std::fs::create_dir_all(&parent).map_err(io(&parent))?;
     // Copy beside the destination, then swap it in.
@@ -193,6 +195,25 @@ pub fn install_plugin(home: &Home, from: &Path, force: bool) -> Result<Installed
     let copied = InstalledPlugin { dir: dest.clone(), ..copied };
     let trust = trust.state(&copied);
     Ok(InstalledRelease { id, version, path: dest, signature: copied.signature, trust })
+}
+
+/// Replaces the home's copy of the release at `from`'s version when its
+/// files differ from `from`'s: an earlier build that kept the version
+/// number, left behind by an upgrade. True when it replaced the copy. A
+/// version the home does not hold is left alone. On Windows this fails,
+/// changing nothing, while a running worker holds a file in the copy.
+pub fn refresh_plugin_copy(home: &Home, from: &Path) -> Result<bool, InstallPluginError> {
+    let plugin = read_plugin(from, &[]).map_err(|reason| InstallPluginError::Invalid { path: from.to_path_buf(), reason })?;
+    let installed = home.plugin_dir(&plugin.manifest.plugin.id, &plugin.manifest.plugin.version);
+    if !installed.join("plugin.toml").is_file() {
+        return Ok(false);
+    }
+    let same = matches!((crate::signing::statement(from), crate::signing::statement(&installed)), (Ok(a), Ok(b)) if a == b);
+    if same {
+        return Ok(false);
+    }
+    install_plugin(home, from, true)?;
+    Ok(true)
 }
 
 /// Copies a release tree. Symbolic links are skipped: a plugin release is
@@ -302,6 +323,15 @@ mod tests {
         std::fs::write(src.join("plugin.toml"), manifest).unwrap();
         std::fs::write(src.join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX)), "x").unwrap();
         src
+    }
+
+    #[test]
+    fn an_install_that_initializes_the_home_reports_the_new_default_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().join("home"));
+        let source = release_source(dir.path(), "1.0.0");
+        let release = install_plugin(&home, &source, false).unwrap();
+        assert_eq!(release.trust, TrustState::AllowUnsigned);
     }
 
     #[test]

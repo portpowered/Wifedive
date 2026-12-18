@@ -1,0 +1,26 @@
+{
+  "tool": "session.close",
+  "variant": "missing-base",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "u1",
+        "next_task_id": 5,
+        "upsert_tasks": [],
+        "upsert_items": [],
+        "upsert_files": [],
+        "delete_task_ids": [],
+        "delete_file_ids": []
+      }
+    }
+  ],
+  "expect": {
+    "type": "session.close"
+  },
+  "outcome": "protocol_error"
+}

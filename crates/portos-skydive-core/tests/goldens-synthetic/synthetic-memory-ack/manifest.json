@@ -1,0 +1,52 @@
+{
+  "scenario": "synthetic-memory-ack",
+  "title": "Synthetic: memory updates and acknowledgements",
+  "description": "SYNTHETIC. Hand-written trace, not a recording: four memory updates (a new task, an item, a task change, a task delete), each acknowledged as committed at its base revision plus one.",
+  "tags": [
+    "synthetic"
+  ],
+  "known_gaps": [],
+  "recordings": {
+    "synthetic-memory-ack-1": {
+      "pair_kind": "synthetic",
+      "checks": [
+        {
+          "id": "updates_received",
+          "op": "count",
+          "signal": "client_in",
+          "type": "memory.update",
+          "equals": 4
+        },
+        {
+          "id": "acks_sent",
+          "op": "count",
+          "signal": "client_out",
+          "type": "memory.updated",
+          "equals": 4
+        },
+        {
+          "id": "ack_fields",
+          "op": "fields",
+          "signal": "client_out",
+          "type": "memory.updated",
+          "fields": [
+            "data.update_id",
+            "data.outcome",
+            "data.revision"
+          ]
+        },
+        {
+          "id": "ack_links",
+          "op": "ack_links",
+          "min_updates": 4,
+          "all": true
+        },
+        {
+          "id": "no_errors",
+          "op": "no_errors",
+          "max": 0
+        }
+      ]
+    }
+  }
+}

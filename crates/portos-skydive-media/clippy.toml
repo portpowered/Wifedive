@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+# Proper names that doc comments use as words. ".." keeps clippy's defaults.
+doc-valid-idents = ["DPoP", ".."]
+
+# Size limits (docs/skydive-windows-plan.md 6.2): functions at most 60 lines.
+too-many-lines-threshold = 60

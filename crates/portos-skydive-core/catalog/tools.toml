@@ -1,0 +1,326 @@
+# Windows plan §8. Each variant has one tests/tools/<id>/<variant>.json.
+# Specialized links are additional offline tests, checked by catalog_is_covered.
+# They do not count as JSON fixtures in the status matrix.
+# Statuses are required at each listed layer. G3 recordings belong to Task 40.
+
+[tools."client.error"]
+kind = "Event"
+variants = ["invalid", "failed"]
+statuses = ["sent"]
+layers = ["G0", "G2"]
+
+[tools."computer.angle"]
+kind = "Angle"
+variants = ["positive", "negative"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.annotations.clear"]
+kind = "AnnotationsClear"
+variants = ["empty", "ink"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.canvas.list"]
+kind = "CanvasList"
+variants = ["list"]
+statuses = ["failed/invalid_command"]
+layers = ["G0", "G2"]
+
+[tools."computer.click"]
+kind = "Click"
+variants = ["left", "right", "middle", "stale", "selection", "interrupt"]
+statuses = ["succeeded", "skipped/stale_context", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.command.results"]
+kind = "Event"
+variants = ["command", "review"]
+statuses = ["sent"]
+layers = ["G0", "G2"]
+
+[tools."computer.confirm"]
+kind = "Confirm"
+variants = ["elapsed", "cancelled", "continued"]
+statuses = ["succeeded", "interrupted/review_cancelled"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.confirm.cancel"]
+kind = "ConfirmCancel"
+variants = ["inactive", "active"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.drag"]
+kind = "Drag"
+variants = ["left", "right", "middle", "interrupt", "release-on-interrupt"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.draw"]
+kind = "Draw"
+variants = ["box", "rect", "line", "circle", "arc", "polyline", "label", "fill", "platter", "canvas"]
+statuses = ["failed/invalid_command"]
+layers = ["G0", "G2"]
+
+[tools."computer.hangup"]
+kind = "Hangup"
+variants = ["cleanup"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.hold"]
+kind = "Hold"
+variants = ["modifier", "key", "character", "interrupt"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.hotkey"]
+kind = "Hotkey"
+variants = ["spotlight", "space_left", "space_right", "unknown"]
+statuses = ["succeeded", "failed/invalid_command"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.bg"]
+kind = "Ink"
+variants = ["stale", "on", "off", "move", "down", "lift"]
+statuses = ["skipped/stale_context", "succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.erase"]
+kind = "Ink"
+variants = ["stroke", "bad-gesture"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.eraser"]
+kind = "Ink"
+variants = ["stroke", "bad-gesture"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen"]
+kind = "Ink"
+variants = ["stroke", "hold"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen2"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen3"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen4"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen5"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen6"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.pen7"]
+kind = "Ink"
+variants = ["stroke"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.selection"]
+kind = "Ink"
+variants = ["outline", "copy", "cut", "paste", "no-selection"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.ink.text1"]
+kind = "Ink"
+variants = ["label", "stale"]
+statuses = ["succeeded", "skipped/stale_context"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.input.nack"]
+specialized.cadence = "portos-skydive-core/src/systems/guard.rs::one_nack_per_newer_frame_with_the_same_since_and_the_newest_latest"
+specialized.cadence-g2 = "portos-skydive/tests/catalog/cadence.rs::simultaneous_scopes_each_nack_once_per_frame"
+specialized.suppression = "portos-skydive-core/src/systems/guard.rs::pending_lasts_until_a_frame_passes_with_no_new_event_then_nacks_stop"
+specialized.quiet = "portos-skydive-core/src/systems/guard.rs::quiet_periods_set_resume_at_to_the_later_of_the_scopes_that_end"
+specialized.held-modifiers = "portos-skydive-core/src/systems/guard.rs::each_pending_scope_sends_its_own_nack_per_frame_in_scope_order"
+specialized.drag = "portos-skydive/tests/guard.rs::a_held_button_keeps_all_pending_through_a_drag"
+specialized.shortcut = "portos-skydive/tests/guard.rs::the_registered_call_chord_never_nacks_but_other_chords_do"
+kind = "Event"
+variants = ["keyboard", "pointer", "all"]
+statuses = ["sent"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.inspect"]
+kind = "Inspect"
+variants = ["started", "pending", "timeout", "queue-full"]
+statuses = ["succeeded", "skipped/inspection_pending", "failed/inspection_timeout", "failed/execution_failed"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.invalid"]
+kind = "Invalid"
+variants = ["missing-button"]
+statuses = ["failed/invalid_command"]
+layers = ["G0", "G2"]
+
+[tools."computer.move"]
+kind = "Move"
+variants = ["absolute", "positive", "negative", "edge-1728", "edge-1920", "edge-2560", "edge-3840", "edge-3440", "edge-1280", "outside", "blocked", "stale", "interrupt"]
+statuses = ["succeeded", "failed/invalid_command", "failed/execution_failed", "skipped/stale_context", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.press"]
+kind = "Press"
+variants = ["backspace", "cmd", "ctrl", "delete", "down", "end", "enter", "escape", "fn", "home", "left", "option", "pagedown", "pageup", "right", "shift", "space", "tab", "up", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "interrupt"]
+statuses = ["succeeded", "failed/execution_failed", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.press.character"]
+kind = "Press"
+variants = ["ascii", "digit", "symbol", "unicode"]
+statuses = ["succeeded"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.release"]
+kind = "Release"
+variants = ["held", "empty", "interrupt"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.scroll"]
+kind = "Scroll"
+variants = ["up", "down", "horizontal", "both", "interrupt"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.sleep"]
+kind = "Sleep"
+variants = ["zero", "short", "interrupted", "cancelled"]
+statuses = ["succeeded", "interrupted/user_input", "cancelled_by_stop"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.stop"]
+kind = "Stop"
+variants = ["stop"]
+statuses = ["skipped/stale_context"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.task"]
+kind = "Task"
+variants = ["activate", "dismiss", "finish"]
+statuses = ["succeeded"]
+layers = ["G0", "G2"]
+
+[tools."computer.text"]
+kind = "Text"
+variants = ["ascii", "unicode", "emoji", "limit", "command", "interrupt"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."computer.unknown"]
+kind = "Unknown"
+variants = ["unknown"]
+statuses = ["failed/invalid_command"]
+layers = ["G0", "G2"]
+
+[tools."computer.wait"]
+kind = "Wait"
+variants = ["past", "future", "cancelled"]
+statuses = ["succeeded", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."input.text.append"]
+kind = "Event"
+variants = ["typed", "spoken_summary", "limit", "empty", "over-limit"]
+statuses = ["sent", "dropped"]
+layers = ["G0", "G2"]
+
+[tools."keymap"]
+kind = "Keymap"
+variants = [
+    "spotlight", "cmd+space", "space_left", "space_right", "cmd+c", "cmd+v",
+    "cmd+x", "cmd+z", "cmd+shift+z", "cmd+a", "cmd+s", "cmd+f",
+    "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+p", "cmd+comma",
+    "cmd+tab", "cmd+shift+tab", "cmd+q", "cmd+w", "cmd+m", "cmd+h",
+    "cmd+option+escape", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "cmd+shift+left",
+    "cmd+shift+right", "cmd+shift+up", "cmd+shift+down", "option+left", "option+right", "option+shift+left",
+    "option+shift+right", "cmd+backspace", "cmd+delete", "option+backspace", "option+delete", "fn+delete",
+    "option", "option+a", "ctrl", "ctrl+c", "cmd", "shift",
+    "delete", "forwarddelete", "backspace", "fn", "fn+a", "fn+left",
+    "fn+right", "fn+up", "fn+down", "fn+f5", "return", "enter",
+    "escape", "tab", "space", "home", "end", "pageup",
+    "pagedown", "left", "right", "up", "down", "hyper",
+    "hyper+a", "empty", "trailing-plus",
+]
+statuses = ["translated", "error"]
+layers = ["G1"]
+
+[tools."memory.attachment.unavailable"]
+kind = "Event"
+variants = ["request"]
+statuses = ["sent"]
+layers = ["G0", "G2"]
+
+[tools."memory.history.page"]
+specialized.chunked-history = "portos-skydive/tests/memory.rs::a_200_kib_history_request_round_trips_through_the_store_thread"
+kind = "Event"
+variants = ["binary", "tasks", "files", "items", "during-close"]
+statuses = ["sent", "suppressed"]
+layers = ["G0", "G1", "G2"]
+
+[tools."memory.updated"]
+specialized.chunked-core = "portos-skydive-core/tests/memory.rs::a_chunked_update_is_joined_by_the_job_written_and_acknowledged"
+specialized.chunked-store = "portos-skydive/tests/memory.rs::a_chunked_update_is_assembled_by_the_job_and_written_by_the_store"
+specialized.chunk-bounds = "portos-skydive-core/src/systems/memory/tests.rs::oversize_empty_and_out_of_range_chunks_are_refused"
+specialized.oversize = "portos-skydive-core/tests/memory.rs::oversize_and_empty_chunks_are_refused"
+specialized.missing-base = "portos-skydive-core/tests/memory.rs::missing_base_revision_is_refused"
+kind = "Event"
+variants = ["committed", "rejected", "duplicate"]
+statuses = ["committed", "no_ack"]
+layers = ["G0", "G1", "G2"]
+
+[tools."palette"]
+kind = "Ink"
+variants = ["black", "white", "red", "green", "blue", "yellow", "orange", "purple", "gray", "cyan", "primary", "secondary", "pink", "grey", "magenta", "brown", "hex"]
+statuses = ["succeeded"]
+layers = ["G1"]
+
+[tools."session.close"]
+kind = "Event"
+variants = ["stop", "bad-delivery", "missing-base"]
+statuses = ["sent", "protocol_error"]
+layers = ["G0", "G2"]
+
+[tools."spotlight"]
+specialized.idle-10s = "portos-skydive-input/src/spotlight.rs::edits_restart_ten_seconds_and_a_miss_lasts_one_second"
+kind = "Spotlight"
+variants = ["focus", "launch", "missing", "refused", "unknown-outcome", "backspace", "escape", "pointer", "physical", "printable", "other-hotkey"]
+statuses = ["succeeded", "failed/execution_failed", "interrupted/user_input"]
+layers = ["G0", "G1", "G2"]
+
+[tools."telemetry.report"]
+kind = "Event"
+variants = ["startup", "guardian", "command"]
+statuses = ["sent"]
+layers = ["G0", "G2"]
+
+[tools."tool.result.submit"]
+kind = "Event"
+variants = ["undeclared", "missing-call-id"]
+statuses = ["failed", "no_answer"]
+layers = ["G0", "G2"]

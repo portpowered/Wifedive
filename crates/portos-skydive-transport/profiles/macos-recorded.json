@@ -1,0 +1,18 @@
+{
+  "name": "macos-recorded",
+  "endpoint": "https://chatgpt.com/realtime/sd",
+  "headers": {
+    "accept": "*/*",
+    "accept-language": "en-GB,en;q=0.9",
+    "priority": "u=3",
+    "oai-client-version": "26.1213.1002518",
+    "user-agent": "Skydive/1.0 (macOS) SkydiveEvents/1"
+  },
+  "request_timeout_secs": 45,
+  "data_channel_id": 0,
+  "data_channel_label": "",
+  "screen": { "width": 1024, "height": 660 },
+  "inspect": { "width": 1376, "height": 890 },
+  "video": { "payload_type": 98, "rtx_payload_type": 99, "profile_level_id": "42e01f", "sps_profile_level_id": "42001f" },
+  "audio": { "payload_type": 111, "clock_rate": 48000, "channels": 2, "min_ptime": 10, "inband_fec": true }
+}

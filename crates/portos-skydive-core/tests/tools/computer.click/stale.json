@@ -1,0 +1,28 @@
+{
+  "tool": "computer.click",
+  "variant": "stale",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "stale": true
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.click",
+        "button": "left"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "skipped",
+        "code": "stale_context"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

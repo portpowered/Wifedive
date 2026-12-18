@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "hyper+a",
+  "layers": [
+    "G1"
+  ],
+  "row": "unknown modifier in a hotkey",
+  "chord": "hyper+a",
+  "translation": "error:unknown",
+  "outcome": "error"
+}

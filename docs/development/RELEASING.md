@@ -32,7 +32,7 @@ git push origin vX.Y.Z
 The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the same tag; fix the problem and release a new version instead. It:
 
 1. checks the tag and the changelog;
-2. records each target's `rust-tests` and `python-tests` gates from `ci.yml`'s `test (<os>)` job for the tagged commit, `main`'s push run, instead of running the tests again (`python scripts/release.py ci-tests`). A target passes only when its job concluded success; the gate files and `evidence.json` (`gateEvidence`) carry the run and job URLs. The `tests` job waits up to 12 minutes for that run to finish; a tag on a commit with no `ci` run on `main`, or one that failed or was cancelled, fails the release (re-run `ci` for the commit, or tag a commit that passed);
+2. records each target's `rust-tests` and `python-tests` gates from `ci.yml`'s `test (<os>)` job for the tagged commit, `main`'s push run, instead of running the tests again (`python scripts/release.py ci-tests`). A target passes only when its job concluded success; the gate files and `evidence.json` (`gateEvidence`) carry the run and job URLs. The `tests` job waits up to 30 minutes for that run to finish; a tag on a commit with no `ci` run on `main`, or one that failed or was cancelled, fails the release (re-run `ci` for the commit, or tag a commit that passed);
 3. on Windows, macOS and Linux runners, side by side, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each `package` gate's result;
 4. signs the Windows and macOS files in the `release-signing` environment, once its reviewers approve, when that environment has the signing secrets (step 4 below); without them it signs nothing;
 5. merges the targets' files (the signed ones where a signing job signed them) and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
@@ -55,7 +55,7 @@ Download the `evidence` artifact from the workflow run and check:
 - `gateEvidence` names, for every target's `rust-tests` and `python-tests`, a `ci.yml` run and job for the commit you tagged that concluded `success`;
 - `signing` says, for `windows-x64` and `macos-arm64`, `signed`, or why not (`not set up`, `skipped`, `failed: ...`);
 - each Windows and macOS archive, the MSI and the PKG has `signed` (and on macOS `notarized`, and for the PKG `stapled`) as you expect, with `verification`: what each check (Get-AuthenticodeSignature; codesign, spctl, notarytool, pkgutil, stapler) found on the exact bytes;
-- `release.prerelease`, and its `reasons`: whether the draft is a pre-release, and why;
+- `release.prerelease`, and its `reasons`: whether every file is signed, and why not (a record only: an app release is always published as a full release);
 - every entry under `notShipped` is something this release does not advertise (test plan R08); `notShipped.signing` lists each file that is still unsigned and is gone when none is;
 - `docs` has `releaseNotes`, `upgradeNotes` and `snapshot`, and you accept each `notWritten` entry for this release.
 
@@ -117,7 +117,7 @@ A tag runs once (step 2), so a release that was built unsigned is never signed a
 1. Set signing up as above.
 2. Prepare the next version (step 1), merge it and wait for `ci` on `main`.
 3. Push its tag. The run waits at the two signing jobs: open it and **Review deployments → release-signing → Approve and deploy**.
-4. Review the evidence (step 3): `signing` is `signed` for both, every Windows and macOS file is `signed` (`notarized`, `stapled`) with its `verification`, `notShipped` has no `signing`, and `release.prerelease` is `false`, so the draft is not marked a pre-release. The run's summary says the same.
+4. Review the evidence (step 3): `signing` is `signed` for both, every Windows and macOS file is `signed` (`notarized`, `stapled`) with its `verification`, `notShipped` has no `signing`, and `release.prerelease` is `false`. The run's summary says the same.
 5. If a signing job failed, the run fails and makes no draft. When the cause was passing (Apple's notary service, a timeout), **Re-run failed jobs** signs the same build again; otherwise fix it and release a new version.
 
 ### Not set up
@@ -128,9 +128,9 @@ A tag runs once (step 2), so a release that was built unsigned is never signed a
 ## 5. Approve and publish
 
 1. Record the approver in the release issue and in the archived evidence.
-2. Publish the draft. Publishing promotes the same files; never rebuild for promotion. Keep the draft's pre-release mark: the workflow sets it unless `evidence.json` says `"release": {"prerelease": false}`, and an unsigned release is only ever published as a pre-release.
+2. Publish the draft as a full release and the latest: `gh release edit <tag> --draft=false --prerelease=false --latest`. Publishing promotes the same files; never rebuild for promotion. The draft carries `portos-windows-x64.msi`, a fixed-name copy of the versioned MSI, so `https://github.com/portpowered/portos-desktop/releases/latest/download/portos-windows-x64.msi` (the website's download button; GitHub keeps it working after a repository rename) serves the new build as soon as it is published. Check that URL returns the new MSI. Never mark another release (a character pack) latest.
 3. Open the Homebrew tap and winget-pkgs pull requests from the `package-manager-manifests` artifact once the install tests pass. **Not set up:** the tap repository, the registered winget publisher identity and the signed APT repository.
-4. Update the website download page.
+4. The website needs no change for a new version: its button uses the `latest` link above. Change it only if the fixed asset name changes.
 
 ## 6. After the release
 

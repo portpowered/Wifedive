@@ -79,7 +79,7 @@ mod helper_protocol {
         assert_eq!(remote.capabilities().kind, "fake");
         let err = remote.windows("no-such-app").await.unwrap_err();
         assert_eq!(err.kind, BackendErrorKind::NotFound, "{err:?}");
-        let png = remote.observe("win-1").await.unwrap().png;
+        let png = remote.observe("win-1").await.unwrap().image;
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "image bytes survive base64");
     }
 
@@ -184,7 +184,7 @@ mod broker {
 
         let remote = worker(&broker, "alice").await.unwrap();
         assert_eq!(broker.sessions(), status(generation, true));
-        let e = Engine::new(remote, Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})));
+        let e = Engine::new(remote, Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
         let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].clone();
         let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
         let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();

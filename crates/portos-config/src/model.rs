@@ -18,12 +18,12 @@ name = "Port OS"
 log_level = "info"
 
 [plugins]
-# Only plugins signed by one of these keys load (`ed25519:<base64>`, as
-# printed by `portos plugin keygen`).
+# Trusted signing keys (`ed25519:<base64>`, as printed by `portos plugin keygen`).
 trusted_keys = []
-# Load unsigned plugins and plugins signed by other keys. Turn it on only
-# for development with plugins you built yourself.
-allow_unsigned = false
+# Load unsigned plugins and plugins signed by other keys. This is
+# on by default for now; turn it off to load only signed plugins.
+# Installed copies that match the bundle are always trusted.
+allow_unsigned = true
 
 [device_client]
 # Shipped by default; makes no network connection until `portos cloud link`.
@@ -81,14 +81,24 @@ fn default_log_level() -> String {
     "info".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginsSection {
-    #[serde(default)]
+    #[serde(default = "default_allow_unsigned")]
     pub allow_unsigned: bool,
     /// Public keys (`ed25519:<base64>`) whose signed plugins load.
     #[serde(default)]
     pub trusted_keys: Vec<String>,
+}
+
+const fn default_allow_unsigned() -> bool {
+    true
+}
+
+impl Default for PluginsSection {
+    fn default() -> Self {
+        Self { allow_unsigned: default_allow_unsigned(), trusted_keys: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -422,9 +432,17 @@ mod tests {
     fn default_config_parses() {
         let c: PortosConfig = toml::from_str(DEFAULT_PORTOS_TOML).unwrap();
         assert_eq!(c.schema_version, 1);
-        assert!(!c.plugins.allow_unsigned);
+        assert!(c.plugins.allow_unsigned);
         assert!(!c.mcp.allow_computer_use);
         assert_eq!(c.update.url, None, "no update channel is assumed");
+    }
+
+    #[test]
+    fn unsigned_plugins_default_to_allowed_and_an_explicit_false_is_kept() {
+        for (section, expected) in [("", true), ("[plugins]\n", true), ("[plugins]\nallow_unsigned = false\n", false)] {
+            let config: PortosConfig = toml::from_str(&format!("schema_version = 1\n{section}")).unwrap();
+            assert_eq!(config.plugins.allow_unsigned, expected);
+        }
     }
 
     #[test]

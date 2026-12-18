@@ -44,7 +44,7 @@ portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "2595a6
 codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "2595a60657ac3796358b6de67aada931abb9e00c" }
 
 [dev-dependencies]
-portos-testkit.workspace = true
+portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

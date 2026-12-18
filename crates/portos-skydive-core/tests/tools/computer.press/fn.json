@@ -1,0 +1,26 @@
+{
+  "tool": "computer.press",
+  "variant": "fn",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.press",
+        "key": "fn"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "execution_failed"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

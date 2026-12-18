@@ -21,20 +21,20 @@ The anchors on this page are stable: an error's entry is always at `errors.md#<t
 | [`UNSUPPORTED`](#unsupported) | -32009 | 1 |
 | [`CONFLICT`](#conflict) | -32010 | 7 |
 
-Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Some carry a `data.reason`, such as the IPP printer plugin's [`INVALID_DOCUMENT`](#invalid_document) and the droid's [`UNKNOWN_GESTURE`](#unknown_gesture). Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
+Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Some carry a `data.reason`, such as the IPP printer plugin's [`INVALID_DOCUMENT`](#invalid_document), the droid's [`UNKNOWN_GESTURE`](#unknown_gesture), and Skydive's [`TEXT_EMPTY`](#text_empty), [`TEXT_TOO_LONG`](#text_too_long), [`TEXT_REQUIRED`](#text_required), [`OWN_WINDOWS_INVALID`](#own_windows_invalid), [`TASKS_CURSOR_INVALID`](#tasks_cursor_invalid) and [`ANALYTICS_EVENT_INVALID`](#analytics_event_invalid) (these six also carry `data.type` `INVALID_PARAMS`). Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
 
 ### `UNAVAILABLE`
 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`SIGN_IN_FAILED`](#sign_in_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
+- Reasons: Skydive's [`NO_CREDENTIALS`](#no_credentials), [`CREDENTIALS_INVALID`](#credentials_invalid), [`SERVER_UNREACHABLE`](#server_unreachable), [`TRANSPORT`](#transport), [`STAGE_TIMEOUT`](#stage_timeout), [`SESSION_CREATED_MISMATCH`](#session_created_mismatch), [`SERVER_ERROR`](#server_error), [`SERVER_CLOSED`](#server_closed), [`SKYDIVE_CALL_ENDED`](#skydive_call_ended), [`SKYDIVE_NOT_INTERACTIVE`](#skydive_not_interactive), [`SKYDIVE_NOT_CONFIGURED`](#skydive_not_configured), [`SCREEN_CAPTURE_UNAVAILABLE`](#screen_capture_unavailable), [`OVERLAY_UNAVAILABLE`](#overlay_unavailable), [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](#skydive_overlay_teardown_failed), [`SECURE_DESKTOP`](#secure_desktop), [`SKYDIVE_SUSPENDED`](#skydive_suspended) and [`DATA_DIR_UNWRITABLE`](#data_dir_unwritable), then [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`USAGE_UNAVAILABLE`](#usage_unavailable), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`WIFEDIVE_NOT_AVAILABLE`](#wifedive_not_available), [`WIFEDIVE_UNREACHABLE`](#wifedive_unreachable), [`WIFEDIVE_CALL_FAILED`](#wifedive_call_failed), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`SIGN_IN_FAILED`](#sign_in_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`WIFEDIVE_SETUP_FAILED`](#wifedive_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
 
 ### `OVERLOADED`
 
 Too many requests are waiting on one worker, or too many computer-use sessions are open (four per instance). Nothing was done. Retry after a moment, or end a session you no longer need with `computer-use end-session`.
 
-Reasons: [`OUTBOX_FULL`](#outbox_full), [`MEDIA_QUOTA_EXCEEDED`](#media_quota_exceeded).
+Reasons: [`OUTBOX_FULL`](#outbox_full), [`MEDIA_QUOTA_EXCEEDED`](#media_quota_exceeded), and Skydive's [`SKYDIVE_BUSY`](#skydive_busy) (a refused offer with HTTP 429, or the call's full queue).
 
 ### `DENIED`
 
@@ -44,23 +44,27 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
+Reasons: Skydive's [`ENDPOINT_REFUSED`](#endpoint_refused) and [`SKYDIVE_NO_ACCESS`](#skydive_no_access) (HTTP 403), [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`OUTSIDE_GRANT`](#outside_grant), [`OWN_WINDOW`](#own_window), [`ELEVATED_TARGET`](#elevated_target), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
-Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout), [`CAMERA_TIMEOUT`](#camera_timeout), [`DAEMON_TIMEOUT`](#daemon_timeout).
+Reasons: Skydive's [`SKYDIVE_NOT_OPEN`](#skydive_not_open), [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout), [`CAMERA_TIMEOUT`](#camera_timeout), [`DAEMON_TIMEOUT`](#daemon_timeout).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
 A plugin worker or the desktop helper speaks a protocol version this `portos` does not support. Install a plugin release built for this version of Port OS, or update `portos`.
 
+The Skydive server can cause it too: [`OFFER_REJECTED`](#offer_rejected) with a 4xx status other than 401, 403, 426 or 429 (for example 400) means the app and the server disagree on the request, and [`SKYDIVE_CLIENT_OUTDATED`](#skydive_client_outdated) that the server no longer takes this version. Update `portos`.
+
 ### `OUTCOME_UNKNOWN`
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
-Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+If `portos instances update` loses its reply from the daemon, check the instance file before trying again. The change may already be on disk. For `portos instances restart`, check `portos instances list` before retrying. The restart may have succeeded. The CLI reports [`DAEMON_DISCONNECTED`](#daemon_disconnected) when the connection closes and [`DAEMON_REPLY_TIMEOUT`](#daemon_reply_timeout) when the reply deadline expires.
+
+Reasons: [`INSTANCE_CREATE_UNCONFIRMED`](#instance_create_unconfirmed), Skydive's [`OFFER_OUTCOME_UNKNOWN`](#offer_outcome_unknown), [`SKYDIVE_OUTCOME_UNKNOWN`](#skydive_outcome_unknown) and [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](#skydive_overlay_teardown_failed), [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled), [`WIFEDIVE_OUTCOME_UNKNOWN`](#wifedive_outcome_unknown). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
@@ -72,19 +76,19 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`UNKNOWN_APPLICATION`](#unknown
 
 `portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
 
-Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required), [`VRM_INVALID`](#vrm_invalid) and [`CHARACTER_INVALID`](#character_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved) and [`AGENT_NOT_SAVED`](#agent_not_saved).
+Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required), [`VRM_INVALID`](#vrm_invalid) and [`CHARACTER_INVALID`](#character_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved), [`AGENT_NOT_SAVED`](#agent_not_saved) and [`WIFEDIVE_NOT_SAVED`](#wifedive_not_saved).
 
 ### `UNSUPPORTED`
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`CHARACTER_UNSUPPORTED`](#character_unsupported), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
+Reasons: Skydive's [`TOO_LARGE`](#too_large), [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`CHARACTER_UNSUPPORTED`](#character_unsupported), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
 
 ### `CONFLICT`
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy).
+Reasons: Skydive's [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running), [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy), [`WIFEDIVE_REFUSED`](#wifedive_refused).
 
 ## Reasons
 
@@ -104,9 +108,39 @@ Type `DENIED`. The application is not in this session's allowed list, or not in 
 
 Type `NOT_FOUND`. `computer-use/open` could not find an installed application by that name, the computer has no default browser for a page, or the system could not start the application. Nothing was opened. On Windows a name is a program's file name with or without `.exe` (`chrome`, `notepad.exe`) or a common name such as `Google Chrome` or `Microsoft Edge`; the program must be registered under App Paths or on the search path, or the name must be an app in the Start menu (`Settings`, `Clock`, `Teams`).
 
+In Wifedive Spotlight a missing app retains `NOT_FOUND` / `UNKNOWN_APPLICATION` (exit 7).
+If the grant refuses a window, Spotlight keeps the `DENIED` reason (`OWN_WINDOW`, `ELEVATED_TARGET`
+or `OUTSIDE_GRANT`, exit 8) and never launches another app. A restore or activation request that
+Windows accepted but Wifedive could not verify within 500 ms, or an indeterminate launch, retains
+`OUTCOME_UNKNOWN` (exit 6). Check the desktop before retrying.
+
+For each failed resolution, the box shows **No results** for one second. Enter returns `failed`
+with code `execution_failed` to the model. The executor and local log retain the RPC type and
+reason without the query or window title. The exit codes describe the corresponding RPC errors.
+The call continues.
+
 #### `PERMISSION_DENIED`
 
 Type `DENIED`. The operating system has not granted screen capture or input control. The other cause is a full-display snapshot while `allow_display_capture` is off. The `screen-capture-permission` and `input-control-permission` attributes show what is granted.
+
+Wifedive Spotlight also uses this reason (exit 8) when Windows denies permission to bring a
+window forward or rejects a restore or focus request. Enter reports `failed` / `execution_failed`.
+
+#### `DISPLAY_GRANT_REQUIRED`
+
+Type `DENIED`, exit code 8. A whole-display session (the droid's Wifedive call) has no display to act on: the instance's `display_grant` is `"off"` (the default), or the granted monitor is not connected. Nothing was sent. The droid shows **Choose a screen**. Set `display_grant` in the computer-use instance's `[config]`. A Wifedive call refuses to start with it too when the Wifedive instance's `display` is `"off"` or not set (the default: setup skipped, or the screen step not finished); choose a screen in Droid settings (**Screen and microphone**, with the tick), or set `display` yourself (see [its settings](config.md#wifedive-plugin-settings-config) for what that grants). The same reason comes back for a step after the display session ended (lock, logoff, the grant turned off); that one is never shown as a card, because the call already ended, and a session that ended never resumes by itself. A Wifedive call whose display is disconnected while it runs ends with this reason (anything it held is let go first), and the droid shows **Choose a screen**. A display missing at one look only (a mode change, a driver reset) refuses steps meanwhile; missing at two looks in a row ends the call.
+
+#### `OUTSIDE_GRANT`
+
+Type `DENIED`, exit code 8. The point, or the window that keys would go to, is not on the granted monitor (or there is no such window). Nothing was sent. In a Wifedive call the step is answered `failed` to the model and the daemon's log names the reason; the call goes on.
+
+#### `OWN_WINDOW`
+
+Type `DENIED`, exit code 8. The input would have landed on a Port OS window (the droid, its popups and dialogs, any window of a Port OS process), which computer use never controls. Nothing was sent. In a Wifedive call these are the windows and processes the droid named in `start-call` (`own_windows`, `own_processes`).
+
+#### `ELEVATED_TARGET`
+
+Type `DENIED`, exit code 8. The target window belongs to a program running as administrator, so Windows would silently drop the input, or Port OS could not tell whether it does. Nothing was sent; the message names the program. Use it yourself, or run it normally. In a Wifedive call the step is answered `failed` to the model and the daemon's log names the program. The `refused` attribute counts the step with the fixed reason `ELEVATED_TARGET`, the droid shakes its head once, and the call continues.
 
 #### `SESSION_EXPIRED`
 
@@ -118,7 +152,7 @@ Type `UNAVAILABLE`. No interactive desktop session is reachable, usually because
 
 #### `STALE_OBSERVATION`
 
-Type `CONFLICT`. The window or element from your last observation is gone or has changed. Observe again and act on the new observation.
+Type `CONFLICT`. The window or element from your last observation is gone or has changed. On Windows a newer capture of the same window with different JPEG dimensions also invalidates the old coordinates. Observe again and act on the new observation.
 
 #### `UNSUPPORTED_OPERATION`
 
@@ -128,9 +162,13 @@ Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked f
 
 Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows only so far; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
 
+#### `OBSERVE_INVALID`
+
+Type `INVALID_PARAMS` (exit code 2). The `observe` option on an input or `focus-window` has an invalid shape, unknown key, unsupported `include` or `responseFormat`, or a `settleMs` outside 0–5000. Validation happens before the action.
+
 #### `MEDIA_TOO_LARGE`
 
-Type `UNSUPPORTED`. The image is larger than the inline limit, or than the 32 MiB a stored media object may be. Observe a smaller window, or request `URL` media.
+Type `UNSUPPORTED`. The image is larger than the inline limit, or than the 32 MiB a stored media object may be. The Windows backend shrinks its captures to fit the inline limit, so this comes from other backends. Observe a smaller window, or request `URL` media.
 
 ### Media
 
@@ -274,7 +312,19 @@ Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port
 
 Type `UNAVAILABLE`. `portos mcp` was using a daemon that has stopped since, and no daemon answers now. Nothing was sent. Start the daemon again (`portos daemon`, the tray, or the service); the same MCP session uses it from the next call, without restarting the MCP client. A command that was running when the daemon stopped gets [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
+#### `DAEMON_DISCONNECTED`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The daemon connection closed after the CLI sent an instance update, restart or device command. Check the instance or device state before trying again.
+
+#### `DAEMON_REPLY_TIMEOUT`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The daemon did not reply before the CLI's deadline for an instance update, restart or device command. Check the instance or device state before trying again.
+
 ### Instances
+
+#### `INSTANCE_EDIT_FAILED`
+
+Type `INTERNAL_ERROR` (exit code 1). Port OS could not lock or write the instance configuration or its settings state.
 
 #### `INSTANCE_DISABLED`
 
@@ -283,6 +333,10 @@ Type `CONFLICT`. `portos instances restart` (or the local API's `instances/resta
 #### `INSTANCE_EXISTS`
 
 Type `CONFLICT`. `portos instances create` (or `instances/create`) named an ID that an instance file already has, perhaps under another file name. Nothing was written. Pick another ID, or change the existing instance with `portos instances update`.
+
+#### `INSTANCE_CREATE_UNCONFIRMED`
+
+Type `OUTCOME_UNKNOWN` (exit code 6). The CLI sent an instance creation request and lost the reply or timed out. The instance file may already exist and the worker may be running. Check `portos instances list` before retrying.
 
 ### Plugins
 
@@ -297,6 +351,10 @@ Type `CONFLICT`. The local API's `plugins/install` found that version of the plu
 ### Agent (droid)
 
 These come from the [agent plugin](../guides/agent-avatar.md) and `portos agent`. Errors marked internal are JSON-RPC internal errors (-32603) with no `data.type`. Problems found while the droid starts, such as a missing Codex or microphone, do not stop the instance: the droid shows them in its window, and `portos instances list` shows the instance degraded with the message.
+
+#### `USAGE_UNAVAILABLE`
+
+Type `UNAVAILABLE`, exit code 1. The droid is starting, sign-in is incomplete, or Codex could not return a usable plan snapshot. Choose **Sign in** in Usage to check your account. Codex may require a ChatGPT login even with a saved API key. A service failure does not require a new device code. Retry `portos agent usage` without restarting the droid. If it persists, check `portos agent doctor`.
 
 #### `CODEX_NOT_FOUND`
 
@@ -316,7 +374,7 @@ Type `TIMEOUT`. Codex did not answer a request in time, such as starting (`initi
 
 #### `CODEX_LOST`
 
-Type `OUTCOME_UNKNOWN`. Codex stopped or stopped answering after a turn was sent. **The agent may have acted.** Check what it was asked to do before asking again.
+Type `OUTCOME_UNKNOWN`. Codex stopped or stopped answering after a turn was sent. This includes a direct spoken request sent as `turn/start` or added to a running turn with `thread/inject_items`. The droid does not resend it. For a direct request, the warning stays visible through automatic recovery until dismissed or a new session starts. **The agent may have acted.** Check what it was asked to do before asking again.
 
 #### `CODEX_LOGIN_UNEXPECTED`
 
@@ -362,6 +420,32 @@ Type `CONFLICT`. `start-session` arrived while the droid was still working on a 
 
 Type `UNAVAILABLE`. The droid is not set up yet: Codex is missing, still starting, or signed out. Its `state` is `setup` and its window says what is needed.
 
+#### `WIFEDIVE_NOT_AVAILABLE`
+
+Type `UNAVAILABLE`. The droid is set to `voice = "wifedive"`, and another agent sent it `start-session`. The droid's wifedive call is started from its own window (Talk, the character, the wake word or the input line), not for another agent. Nothing was started. Start a call with `portos wifedive start`, or send it words with `portos wifedive say <TEXT>`.
+
+#### `WIFEDIVE_REFUSED`
+
+Type `CONFLICT`. With `voice = "wifedive"`, the wifedive route refused what the droid sent it (`portos` exited 7): a call is already running (`start-call`), or no single wifedive instance is running. The message says which. Nothing was done. A click on Talk shows the card and leaves the droid asleep; the wake word, End call, Stop and the input line put the droid in the error state with the card for 8 seconds, or until you close it. Run `portos wifedive status` and `portos instances list`.
+
+#### `WIFEDIVE_UNREACHABLE`
+
+Type `UNAVAILABLE`. With `voice = "wifedive"`, the droid could not reach the wifedive route: it could not run its `portos` (`portos_path`), or no daemon is running (`portos` exited 4). Nothing was sent. Start Port OS, or run `portos agent setup` again to set `portos_path`. Shown as `WIFEDIVE_REFUSED` is.
+
+#### `WIFEDIVE_CALL_FAILED`
+
+Type `UNAVAILABLE`. With `voice = "wifedive"`, the wifedive route answered what the droid sent it with a failure (`portos` exited 1, or with another code), such as the computer being locked ([`SKYDIVE_NOT_INTERACTIVE`](#skydive_not_interactive)) or no sign-in ([`NO_CREDENTIALS`](#no_credentials)). The message has what `portos` said. Run `portos wifedive status`, then try again. Shown as `WIFEDIVE_REFUSED` is; typed text stays in the input line.
+
+A failure the person can act on keeps the route's own reason instead, with the same type and what `portos` said as the message (the droid reads the reason from the typed line `portos` prints with `PORTOS_ERROR_FORMAT=json`, see [exit codes](../guides/cli.md#exit-codes), never from the words): [`SKYDIVE_NO_ACCESS`](#skydive_no_access), [`SKYDIVE_BUSY`](#skydive_busy), [`SKYDIVE_CLIENT_OUTDATED`](#skydive_client_outdated), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`SCREEN_CAPTURE_UNAVAILABLE`](#screen_capture_unavailable), `AGENT_NOT_READY` (no sign-in, or the server refused it) and `CALL_FAILED` (the Skydive server can't be reached, or the connect timed out: offline, or a firewall or VPN in the way). A call that ends while the agent was acting adds that the last action may not have finished (Wifedive CX C1). A call the person did not end (it dropped, the server ended it, wifedive failed, a secure desktop stayed up, the display went away, the call's tasks and notes couldn't be saved) shows the card of its reason too ([`SKYDIVE_CONNECTION_LOST`](#skydive_connection_lost) and the rest), for 8 seconds or until you close it; then the droid sleeps. Wifedive CX §5 has each card's words.
+
+#### `WIFEDIVE_OUTCOME_UNKNOWN`
+
+Type `OUTCOME_UNKNOWN`. With `voice = "wifedive"`, what the droid sent the wifedive route may have reached it, but no answer came: `portos` exited 6, did not answer in time (10 s; `say`, which may wait for a call to open, 18 s) and was stopped, or printed what the droid could not read. A call may have started or ended, or text may have been said. The droid never sends it again by itself. Run `portos wifedive status` before you try again. Shown as `WIFEDIVE_REFUSED` is. When `portos` says why with [`OFFER_OUTCOME_UNKNOWN`](#offer_outcome_unknown) and `data.status` 503 (the server answered the call's offer with 503), the card is [`SKYDIVE_BUSY_UNSURE`](#skydive_busy_unsure) instead.
+
+#### `SKYDIVE_BUSY_UNSURE`
+
+Type `OUTCOME_UNKNOWN`. With `voice = "wifedive"`, the Skydive server answered the call's offer with 503 (`portos` exited 6 with [`OFFER_OUTCOME_UNKNOWN`](#offer_outcome_unknown) and `data.status` 503). The card says "OpenAI is busy", and that wifedive isn't sure the call started: the server may hold a session all the same (Wifedive CX B4). The droid never starts it again by itself. Wait a minute, run `portos wifedive status`, then try again. Shown as `WIFEDIVE_REFUSED` is.
+
 #### `AGENT_STOPPED`
 
 Type `UNAVAILABLE`. The droid stopped while the request was being handed to it. Nothing was done. Check `portos instances list`.
@@ -374,6 +458,39 @@ Type `NOT_FOUND`. `end-session` named a session that is not the droid's current 
 
 Invalid params (-32602, exit code 2). `end-session` needs a `sessionId` in its body.
 
+#### `DISPLAY_INVALID`
+
+Type `INVALID_CONFIG`. The Wifedive `display` setting is not `"off"`, `"primary"` or `"monitor:<name>"`, or the computer-use `display_grant` setting is not `"off"`, `"primary"` or `"monitor:<name>"`.
+
+#### `ENDPOINT_NOT_LOOPBACK`
+
+Type `INVALID_CONFIG`. The Wifedive `endpoint` setting is for tests and must name this computer (localhost or a loopback address). The instance does not start.
+
+#### `SETTING_TYPE`
+
+Type `INVALID_CONFIG`. A Wifedive setting has the wrong type. `display`, `auth_file` and `endpoint` are strings. `trace`, `analytics` and `record` are true or false. `hotkey` accepts strings and booleans. The quiet periods, `secure_desktop_wait_ms`, `context_bitrate_kbps`, `inspect_bitrate_kbps`, `video_base_fps`, `video_max_fps`, `video_predict_refreshes`, `input_step_ms`, `slow_action_threshold_ms`, `task_retention_days` and `done_tasks_max` are whole numbers. A non-boolean `record` in `start-call` or `say` returns `data.type = "INVALID_PARAMS"` with this reason (exit code 2).
+
+#### `QUIET_PERIOD_RANGE`
+
+Type `INVALID_CONFIG`. A Wifedive quiet period (`pointer_quiet_period_ms`, `keyboard_quiet_period_ms` or `click_quiet_period_ms`) is outside 0 to 10000 milliseconds.
+
+#### `SETTING_RANGE`
+
+Type `INVALID_CONFIG`. A Wifedive number setting is outside its range. The [config reference](config.md#wifedive-plugin-settings-config) gives the allowed values for each setting.
+
+- `secure_desktop_wait_ms` 1000 to 600000
+- `context_bitrate_kbps` and `inspect_bitrate_kbps` 100 to 100000
+- `video_base_fps` and `video_max_fps` 1 to 240
+- `video_predict_refreshes` 0 to 8
+- `input_step_ms` 1 to 100
+- `slow_action_threshold_ms` 0 to 600000
+- `task_retention_days` 1 to 365
+- `done_tasks_max` 0 to 1000
+
+#### `VIDEO_FPS_ORDER`
+
+Type `INVALID_CONFIG`. The Wifedive `video_base_fps` setting is higher than `video_max_fps`. The steady frame rate cannot be above the most frames a second; raise `video_max_fps` first or lower `video_base_fps`. The instance does not start.
+
 #### `NOT_STARTED`
 
 Type `UNAVAILABLE`. The droid's instance has not finished starting. Retry in a moment.
@@ -384,7 +501,11 @@ Type `UNAVAILABLE`. The avatar page server could not listen on loopback, usually
 
 #### `LOCAL_ONLY`
 
-Type `DENIED`. `show-avatar`, `close-avatar` and `list-voices` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray, `portos agent settings`). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
+Type `DENIED`, exit code 8. Wifedive's `delete-data` and `forget-history` are available only through the local API. Port OS Cloud and MCP requests are refused before dispatch.
+
+Type `DENIED`. `show-avatar`, `close-avatar`, `list-voices`, `sign-in` and `usage` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray, `portos agent settings`). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
+
+`wifedive/get-tasks` also uses this reason for MCP and Port OS Cloud requests. The task snapshot is available through the local API.
 
 #### `AVATAR_WINDOW_FAILED`
 
@@ -432,7 +553,7 @@ Type `DENIED`. The pack is a `script` pack: its code runs in the droid's window.
 
 #### `VOICE_INVALID`
 
-Type `INVALID_CONFIG`. `voice` is not `live`, `realtime` or `off`.
+Type `INVALID_CONFIG`, or `INVALID_PARAMS` when saving through `portos agent settings set`. `voice` must be `live`, `realtime`, `wifedive` or `off`.
 
 #### `VOICE_NAME_INVALID`
 
@@ -470,6 +591,10 @@ Type `INVALID_CONFIG`. `codex_instructions` is over 8,000 characters. From `port
 
 Type `INVALID_CONFIG`. `codex_reasoning_effort` is not `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. From `portos agent settings set` it is type `INVALID_PARAMS` (exit code 2), with `data.key`.
 
+#### `SERVICE_TIER_INVALID`
+
+Type `INVALID_CONFIG`. `codex_service_tier` is not `default`, `priority`, `flex` or `ultrafast`.
+
 #### `MODEL_INVALID`
 
 Type `INVALID_PARAMS` (exit code 2), with `data.key`. `portos agent settings set model=...` was given a name that is empty, over 64 characters, or has a space in it. Nothing is saved.
@@ -501,6 +626,8 @@ Type `INVALID_CONFIG`. The `wake_wav` file cannot be read as a WAV file. The dro
 #### `MICROPHONE_UNAVAILABLE`
 
 Type `UNAVAILABLE`. The microphone could not be opened: no input device, none whose name contains `microphone_device` (the message lists the devices), a sample format it cannot use, or a platform without microphone support. The droid starts without the wake word, degraded; clicking it still works. Check the system's microphone permission and `microphone_device`.
+
+In an open Wifedive call, `microphone` reporting `lost` or `absent` shows this code on a card while the call continues with typed input. When the microphone reports `live`, the card clears and voice input resumes.
 
 #### `NO_AVATAR_PAGE`
 
@@ -540,6 +667,26 @@ Type `CONFLICT` (exit code 7). `update-surface` or `close-surface` named a surfa
 
 Type `CONFLICT` (exit code 7). The updates to one surface would pass 1 MiB in all. Send the surface again with `show-surface`, which starts it afresh.
 
+### Wifedive development setup
+
+These reasons come from the local trust edit used by the [Windows development script](../guides/cli.md#try-wifedive-from-a-build).
+
+#### `DEV_TRUST_INVALID_CONFIG`
+
+Type `INVALID_CONFIG`, exit code 3. The base configuration or its plugin trust settings failed validation before the edit was installed. Run `portos --home <dev home> config validate` to diagnose the configuration locally.
+
+#### `DEV_TRUST_INVALID_HOME`
+
+Type `INVALID_CONFIG`, exit code 3. Validation of the updated development home failed and the original configuration was restored.
+
+#### `DEV_TRUST_IO`
+
+Type `UNAVAILABLE`, exit code 1. Locking or reading the configuration, writing the updated file, or managing the backup failed. Check the development home's permissions.
+
+#### `DEV_TRUST_RESTORE_FAILED`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The updated home failed validation and the original configuration could not be restored. The `.bak` file remains beside `portos.toml`, and the error message names its path.
+
 ### Tray launcher
 
 `portos-tray --check` prints these in its `error`, and the tray writes them to `logs/tray.log` in the home. See [the tray launcher](../guides/cli.md#the-tray-launcher-portos-tray).
@@ -568,13 +715,23 @@ Type `UNAVAILABLE`. The setup window's **Sign in to Port OS** step could not run
 
 Type `UNAVAILABLE`. There is no droid instance and `portos agent setup` failed, or the droid is needed for a setting and does not exist. Run `portos agent setup` in a terminal to see why. When the message says the agent plugin is not bundled, the installation is missing `plugins/agent` beside `portos`: reinstall Port OS. A missing Codex (exit code 69) is not this error: the setup page shows how to install Codex.
 
+Type `OUTCOME_UNKNOWN` when the tray cannot confirm whether the daemon created the droid. `portos-tray --check` exits 6. Once the daemon answers again, a tray retry checks for the existing instance before trying to create it.
+
 #### `DROID_UNREACHABLE`
 
 Type `UNAVAILABLE`. The droid did not take `show-avatar` (or `close-avatar`): its instance is stopped or degraded. `portos instances list` says why.
 
+#### `WIFEDIVE_SETUP_FAILED`
+
+Type `UNAVAILABLE` (exit code 1). The tray could not find or install the bundled Wifedive release, finish instance or voice setup, or confirm that the configured version is ready. **Try again** repeats the startup checks. Check `logs/daemon.log` for a worker startup failure. Reinstall Port OS if the bundle is missing or incomplete.
+
+The tray reports `OUTCOME_UNKNOWN` (exit code 6) if it loses the result of bundled provisioning or the daemon does not confirm a configuration apply.
+
 #### `CAMERA_NOT_SAVED`
 
 Type `INVALID_CONFIG`. The setup page could not save the droid's `camera` setting with `portos instances update agent`. The message has the reason; an agent plugin older than the setting refuses it.
+
+Type `OUTCOME_UNKNOWN` when the daemon may have saved the camera setting but did not confirm the edit.
 
 #### `DROID_NOT_STARTED`
 
@@ -595,6 +752,30 @@ Type `INVALID_CONFIG`. The Droid settings window could not save with `portos age
 #### `AGENT_NOT_SAVED`
 
 Type `INVALID_CONFIG`. The agents page could not save the droid's `vrm` and `voice_name` with `portos instances update agent`. The message has the reason; an agent plugin older than `voice_name` refuses it.
+
+Type `OUTCOME_UNKNOWN` when the daemon may have saved the character and voice name but did not confirm the edit.
+
+#### `WIFEDIVE_SETUP_BUSY`
+
+Type `OVERLOADED` (exit code 1). The tray's Wifedive setup queue is full. Setup refused the new request before starting it. Try again.
+
+#### `WIFEDIVE_SETUP_OUTCOME_UNKNOWN`
+
+Type `OUTCOME_UNKNOWN` (exit code 6). The tray lost the answer to a Wifedive setup save, or `portos-tray --quit` could not confirm setup command cleanup or tray exit. A termination failure, a wait failure, or a missed setup cleanup deadline can leave quit unconfirmed. Check the current setting before retrying the save.
+
+#### `WIFEDIVE_NOT_SAVED`
+
+Type `INVALID_CONFIG`. The setup window or Settings could not save a wifedive setting (the microphone, the display grant) with `portos instances update wifedive`, or the usage statistics choice with `portos wifedive analytics on|off`. The message has the reason; a wifedive plugin older than the setting refuses it. Nothing changed.
+
+Type `OUTCOME_UNKNOWN` when the daemon may have saved a Wifedive instance setting but did not confirm the edit.
+
+#### `WIFEDIVE_NOT_SET_UP`
+
+Type `UNAVAILABLE`. A wifedive step or setting was asked for, but there is no `wifedive` instance in the home. `portos instances list` shows the instances; install the wifedive plugin and add an instance of it.
+
+#### `DISPLAY_NOT_CONFIRMED`
+
+Type `INVALID_PARAMS`. The screen step asked to grant a display before **I understand that it can click and type anywhere on this display** was ticked. Nothing was saved: tick it, then **Next**. Revoking a grant (`display = "off"`) needs no tick.
 
 ### Philips Hue
 
@@ -686,3 +867,257 @@ Type `DENIED`. The Roku refused the command (HTTP 403) because its **Control by 
 #### `DEVICE_REFUSED`
 
 Type `UNAVAILABLE`. The Roku answered the request with an HTTP error other than 403 or 404; it did nothing.
+
+### Skydive
+
+During a call, the model receives `failed` with code `inspection_timeout` if the inspect encoder
+stalls or repeatedly omits SPS or PPS, the transport does not accept a self-contained still,
+or no fresh `computer.inspect.started` follows the write before the deadline. Capture retires
+the request and resumes live video. This Skydive command result causes no local JSON-RPC
+failure or a change to the CLI exit code.
+
+These come from the Skydive transport (the realtime session the droid's screen control runs over). A failure before the offer is sent (including `TRANSPORT` during local setup) is safe to retry, and so is `SKYDIVE_BUSY` from a refused offer (HTTP 429). A failure after the server may hold a session (`OFFER_OUTCOME_UNKNOWN`, `TRANSPORT` once the offer was accepted, `STAGE_TIMEOUT`, and the session reasons from `SESSION_CREATED_MISMATCH` to `SERVER_CLOSED`) is not: check before you connect again. No message contains a token, an account id or the server's free text.
+
+#### `NO_CREDENTIALS`
+
+Type `UNAVAILABLE`, exit code 1. There is no Codex sign-in to borrow (no `auth.json`). Nothing was sent. Sign in with Codex, then retry.
+
+#### `CREDENTIALS_INVALID`
+
+Type `UNAVAILABLE`, exit code 1. The Codex sign-in file exists but has no token or account id, or is not JSON. Nothing was sent. Sign in with Codex again.
+
+#### `UNAUTHORIZED`
+
+Type `DENIED`, exit code 8. The server answered 401 again after the sign-in was read again. Sign in with Codex again; do not retry in a loop.
+
+#### `TOO_LARGE`
+
+Type `UNSUPPORTED`, exit code 1. A local size limit (the offer SDP or the session body) was exceeded. Nothing was sent. This is a defect: report it.
+
+#### `ENDPOINT_REFUSED`
+
+Type `DENIED`, exit code 8. The offer would have gone somewhere credentials must not go (real credentials only to `https://chatgpt.com`). Nothing was sent. Remove the endpoint override.
+
+#### `SERVER_UNREACHABLE`
+
+Type `UNAVAILABLE`, exit code 1. The request never reached the server (DNS, connect or TLS). Safe to retry once the network is back.
+
+#### `OFFER_REJECTED`
+
+Type `INCOMPATIBLE_PROTOCOL`, exit code 1. The server answered and did not accept the offer, with a status that is none of the three below, such as 400: the app and the server disagree on the request. `data.status` has the HTTP status. Nothing was started; do not retry unchanged.
+
+A refused offer the person can act on has its own reason, with `data.status` too:
+
+- [`SKYDIVE_NO_ACCESS`](#skydive_no_access) for 403,
+- [`SKYDIVE_BUSY`](#skydive_busy) for 429,
+- [`SKYDIVE_CLIENT_OUTDATED`](#skydive_client_outdated) for 426, or for any status whose `error.code` is `client_outdated`, `unsupported_client_version` or `upgrade_required`.
+
+#### `SKYDIVE_NO_ACCESS`
+
+Type `DENIED`, exit code 8. The server refused the offer with 403: this ChatGPT account can't use Skydive. The droid's card says "This account can't use Skydive" (Wifedive CX A5). Nothing was started. Sign in with an account that has access; do not retry.
+
+#### `SKYDIVE_CLIENT_OUTDATED`
+
+Type `INCOMPATIBLE_PROTOCOL`, exit code 1. The server no longer takes calls from this version (HTTP 426, or an `error.code` that says so). The droid's card says "wifedive needs an update" (Wifedive CX B5). Nothing was started. Update Port OS.
+
+#### `OFFER_OUTCOME_UNKNOWN`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The offer was sent but no usable answer came back (a timeout, a reset, a 5xx, a 2xx that is not a usable 201). If the local call latency thread fails to start after the answer, this code also applies. The server may hold a session. Never retried: wait, then check before you connect again. When the failure was in the POST itself, `data.stage` is `POST` (before the response arrived) or `answer` (while its body was read). When the server answered with a 5xx, `data.status` has its HTTP status; the droid shows a 503 as [`SKYDIVE_BUSY_UNSURE`](#skydive_busy_unsure).
+
+#### `TRANSPORT`
+
+Type `UNAVAILABLE`, exit code 1. Local setup or the WebRTC side failed (socket, SDP, ICE or DTLS). Before the offer was sent it is safe to retry; after the server accepted the offer a session may exist, so it is not.
+
+#### `STAGE_TIMEOUT`
+
+Type `UNAVAILABLE`, exit code 1, with `data.stage` naming where the connect stopped (and `data.budget_ms` its limit): `ICE` or `DTLS` or `DC open` (8 s after the answer), or `session.created` (1.553 s after the data channel opened). The server accepted the offer, so a session may exist: not retry-safe, check before you connect again. A timeout at the POST or the answer is `OFFER_OUTCOME_UNKNOWN` instead, with `data.stage` `POST` or `answer`. For `session.created` the message is the reference client's: "Timed out waiting for Skydive session.created."
+
+#### `SESSION_CREATED_MISMATCH`
+
+Type `UNAVAILABLE`, exit code 1. The first event was not the `session.created` the app expects, or it did not match the answer (another session, a different revision or history).
+
+#### `SERVER_ERROR`
+
+Type `UNAVAILABLE`, exit code 1. The server sent an error event before `session.created`. The message names its type and code only; the server's text is withheld.
+
+#### `SERVER_CLOSED`
+
+Type `UNAVAILABLE`, exit code 1. The server closed the session before it started. The server's reason is withheld.
+
+#### `SKYDIVE_BUSY`
+
+For Wifedive's `delete-data` and `forget-history`, type `OVERLOADED`, exit code 1, means “End the call first”. Nothing was deleted. Wait for the call to finish before confirming deletion again.
+
+Type `OVERLOADED`, exit code 1. Either the server refused the offer with 429 (`data.status` is 429; the droid's card says "OpenAI is busy", Wifedive CX B4), or text for a running call was refused because the call's queue for the app's requests is full: the session is behind on this computer. Nothing was sent or started either way. Retry in a minute.
+
+A 503 when a call starts is [`OFFER_OUTCOME_UNKNOWN`](#offer_outcome_unknown) instead: the server may hold a session, so it is not retry-safe.
+
+#### `SKYDIVE_CALL_ENDED`
+
+Type `UNAVAILABLE`, exit code 1. Text for a call was refused because the call has ended (it was stopped, or the server closed it), or a call started for the text ended before it opened. Nothing was sent. Start a new call. When the server ended a call the person did not end, the droid's card says "Call ended" (Wifedive CX C3), with the message under Details. For a server reason this version knows, the route's `reason` and the message carry a fixed label: `server_idle_timeout`, `server_time_limit` or `server_policy`; any other reason is `server`. If the server rejects a history reply, the local log can show `server said protocol_error` while status shows `server`. The log accepts only a short code and omits free text.
+
+#### `SKYDIVE_CONNECTION_LOST`
+
+Type `UNAVAILABLE`, exit code 1. The connection dropped or timed out after the server's answer. Any key or button the call held was let go. The droid's card says "Call dropped" (Wifedive CX C1). Wifedive does not automatically reconnect. Check the network and the last action before starting a [new call](../guides/cli.md#wifedive-call-history).
+
+#### `SKYDIVE_PROTOCOL_ERROR`
+
+Type `UNAVAILABLE`, exit code 1. The call ended because a protocol rule broke, such as a request for an unavailable history revision or a page index outside its archive. Before opening a call, Wifedive checks that `session.created` matches the session in the answer and the history, revision and window requested. A mismatch ends the call before desktop commands can run. Any key or button the call held was let go. The droid's card says "Something went wrong" (Wifedive CX C2). Start a new call. If it happens again, report it.
+
+#### `SKYDIVE_CLIENT_OVERLOADED`
+
+Type `UNAVAILABLE`, exit code 1. A required queue or arena ran out of room and the call ended. Held keys and buttons are released. `portos wifedive status --json` reports `overflow.queue`, `overflow.capacity` and `overflow.fill`. For an arena, fill is the number of bytes in use when the allocation was refused.
+
+#### `SKYDIVE_STORE_UNREADABLE`
+
+- **Tasks and notes couldn't read the saved snapshot.** `get-tasks` returns type `UNAVAILABLE`, exit code 1. The Tasks and notes window shows **Your saved tasks couldn't be read**. The read leaves the file and call as they were.
+- **Saving failed during a call.** Type `UNAVAILABLE`, exit code 1. An unavailable or full store ends the call on the failed save. This includes updates that would exceed 8 MiB in the saved file or the next session request. The last good copy stays on disk. The droid's card says **Your tasks couldn't be saved**.
+- **The saved file couldn't be read when a call started.** If Wifedive can move the file to `state.json.unreadable-<n>`, the call starts fresh and continues. Its successful status includes `notice: "SKYDIVE_STORE_UNREADABLE"`, and the droid shows **Your saved tasks couldn't be read** once for that call. Files over 8 MiB and older snapshots too large to offer on the next call follow the same recovery path.
+- **The pruned history could not be saved before a call.** Type `UNAVAILABLE`, exit code 1. The call is refused before sending the offer. The previous saved file remains in place.
+- **The saved history number cannot advance.** Type `UNAVAILABLE`, exit code 1. The call is refused and the saved state stays on disk.
+
+#### `SKYDIVE_HISTORY_REFUSED`
+
+A notice, not an error: the call goes on. The server refused the saved history a call offered (it ended the call with `protocol_error` just after Wifedive sent the history), so Wifedive started the call again at once. The first retry offers the saved tasks and files without the earlier items, which are removed from the store. If the server refuses that too, the saved file is kept as `state.json.refused-<n>` in the store folder and the call starts fresh, as on a first install. The successful status includes `notice: "SKYDIVE_HISTORY_REFUSED"` for that call, and the droid shows **Starting without earlier history**: Skydive couldn't use this computer's earlier call history, so this call starts without it. Wifedive remembers the refusal in `store/history.refused`: later calls offer no saved items and need no retry, until **Forget history** or **Delete my data** removes it. A third refusal ends the call as any server close does. The server's own message is never shown or logged.
+
+#### `HOTKEY_IN_USE`
+
+Type `CONFLICT` (exit 7). Windows returned `ERROR_HOTKEY_ALREADY_REGISTERED` for the Wifedive chord. Droid Settings names the chord, for example “Ctrl+Alt+W is in use by another program”. A preflight conflict leaves the changes unsaved. If Windows refuses the shortcut after saving, the choice stays saved and the shortcut is inactive. The status read succeeds and carries this error under `hotkeyError`, with the Windows error code in `data.nativeCode`.
+
+#### `HOTKEY_INVALID`
+
+Type `INVALID_CONFIG` (exit 3). The Wifedive shortcut uses plain Tab, an unknown key, repeated modifiers, or more than one main key. Wifedive reserves plain Tab for reviews. Use the key names from the computer-use keymap.
+
+#### `HOTKEY_REGISTRATION_FAILED`
+
+Type `UNAVAILABLE` (exit 1). Windows could not set up the Wifedive shortcut. The status read succeeds and carries this error under `hotkeyError`, with the Windows result in `data.nativeCode`. A code of 0 means Windows supplied no error code.
+
+#### `SKYDIVE_ALREADY_RUNNING`
+
+Type `CONFLICT`, exit code 7. A call was asked to start while one is already running, starting, or closing but not yet ended. Nothing changed. End the call first, or say text into the running one (text into a closing call ends it and starts the next).
+
+#### `SKYDIVE_NOT_INTERACTIVE`
+
+Type `UNAVAILABLE`, exit code 1. A call cannot start because the user's desktop is not up: the computer is locked, at the sign-in screen or an administrator (UAC) prompt, the session is disconnected, or the worker does not run in the signed-in user's session. Nothing was sent. Unlock the computer, sign in, or answer the administrator prompt, then retry. A start while a call runs is [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running) first.
+
+#### `SKYDIVE_NOT_OPEN`
+
+Type `TIMEOUT`, exit code 1. Text started or waited for a call that neither opened nor ended within the connect's own limits (about 11.5 s). Nothing was said. The call may still be connecting: read its status before you retry.
+
+#### `SKYDIVE_DELETE_CONFIRM_REQUIRED`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. Wifedive kept all data because deletion was not confirmed. Review [what will be deleted](../guides/cli.md#delete-local-wifedive-data) or [what Forget history removes](../guides/cli.md#forget-wifedive-history) before passing `--yes` to `portos wifedive delete-data` or `portos wifedive forget-history` or sending `{"confirm":true}` to the worker.
+
+#### `SKYDIVE_DELETE_INCOMPLETE`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. Wifedive could not confirm deletion of the memory store for `forget-history` or all local data for `delete-data`. A writer may still be finishing, a file may be locked, or the log or statistics reset may have failed. Some data may already be gone. Check the files and **See what is sent** before trying again. Port OS never retries deletion automatically.
+
+#### `SKYDIVE_NOT_CONFIGURED`
+
+Type `UNAVAILABLE`, exit code 1. A call or deletion was requested before the Wifedive instance had its settings or required data directory. Nothing was sent or deleted. Retry once the instance is ready.
+
+#### `SKYDIVE_RECORDING_UNAVAILABLE`
+
+Type `UNAVAILABLE`, exit code 1. The requested local recording or diagnostic trace could not be
+opened in the instance data directory. The call did not send an offer.
+
+#### `SKYDIVE_RECORDING_SIZE_LIMIT`
+
+Notice type `UNAVAILABLE` in `recording.notice`. The 2 GiB recording limit was reached, so the
+worker finalized the files and continued the call.
+
+#### `SKYDIVE_RECORDING_WRITE_FAILED`
+
+Notice type `UNAVAILABLE` in `recording.notice`. A file write or finalization failed after recording
+started. The call continues and the files may be incomplete.
+
+#### `SCREEN_CAPTURE_UNAVAILABLE`
+
+Type `UNAVAILABLE`, exit code 1. A Wifedive call could not capture the screen: this computer has no display capture or H.264 encoder that works (a remote desktop session or a missing graphics driver can cause it), or the instance's `display` names a display by `monitor:<name>`, which this version cannot capture yet (that instance does not start). Nothing was sent. The daemon's log says which. Use `display = "primary"`, or update the graphics driver.
+
+#### `OVERLAY_UNAVAILABLE`
+
+Type `UNAVAILABLE`, exit code 1. Windows could not create the Wifedive overlay or its hover close button. The call was refused before the offer was sent. During an open call, ink that cannot be presented goes back to the model as `failed` with the Skydive command result code `execution_failed`. The same result covers copy or cut without a selection and paste without a previous copy or cut. The call stays open.
+
+#### `SKYDIVE_OVERLAY_TEARDOWN_FAILED`
+
+Windows could not confirm that the Wifedive overlay and its close button were hidden or destroyed. The worker
+exited to remove it and the call ended. The host returns type `UNAVAILABLE` (exit 1) for commands
+that cannot reach that worker, or type `OUTCOME_UNKNOWN` (exit 6) if the command may already have
+reached it. Both errors carry this reason.
+
+#### `SECURE_DESKTOP`
+
+Type `UNAVAILABLE`, exit code 1. A Wifedive call ended because a secure desktop (an administrator (UAC) prompt, the lock screen or the sign-in screen) stayed up for 30 s. When it came up, any key or button the call held was let go and the call was paused (`paused` is `true`; the agent's next desktop step waited, and was answered `failed` when the call ended); had the user's desktop come back within 30 s the call would have gone on (the step that waited is interrupted, since the pointer may have moved meanwhile, and the agent sends its next one). It does not resume: answer the prompt or unlock the computer, then start a new call.
+
+#### `SKYDIVE_SUSPENDED`
+
+Type `UNAVAILABLE`, exit code 1. A Wifedive call ended because the computer went to sleep. As at a screen lock, any key or button the call held was let go at once, before the computer slept, and the call ended (the droid goes back to sleep with no error card: you did it). It is the route's `reason` for that call, and the error of a `say` that was waiting for the call to open. Nothing reconnects when the computer wakes: start a new call.
+
+#### `DATA_DIR_UNWRITABLE`
+
+Type `UNAVAILABLE`, exit code 1. A Wifedive call on the real desktop was not started because the instance's data directory cannot be written (a call first writes and removes a small file there). The worker keeps the keys and buttons a call holds down in `skydive-held.json` in that directory, so a held key can be released after a crash; without it the call does not start. Nothing was sent. Check the directory's permissions and free space (`portos instances list` shows the instance), then start the call again.
+
+#### `ANALYTICS_EVENT_INVALID`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. A Wifedive usage statistics value is not one this version declares: a `record` message (`portos wifedive analytics record <EVENT>`) whose event, parameter or value is not in the table of [usage statistics](../guides/cli.md#usage-statistics), an event that is not JSON, or a `start-call` or `say` whose `trigger` is not `click`, `talk`, `wake_word`, `hotkey` or `cli`, or whose `analytics` is not true or false. Nothing was recorded, and no call was started. Parameters are a closed set, so free text is never sent.
+
+#### `OWN_WINDOWS_INVALID`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. A Wifedive `start-call` message's `own_windows` is not a list of window handles (integers) or its `own_processes` is not a list of process ids. Nothing was started and the last lists are kept.
+
+#### `SKYDIVE_OUTCOME_UNKNOWN`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The Wifedive worker failed while it ran `start-call`, `say` or `end-call`, so a call may have started, text may have been said, or the call may have ended. Read the call's state (`portos wifedive status`) before you retry.
+
+#### `TEXT_EMPTY`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. The text to say is empty. Nothing was sent and no call was started.
+
+#### `TASKS_CURSOR_INVALID`
+
+Wifedive could not resume the task snapshot. The cursor was malformed, already used, evicted or lost when the worker restarted. Start a new `get-tasks` read without a cursor. Type `INVALID_PARAMS`, exit code 2.
+
+#### `TEXT_REQUIRED`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. A Wifedive `say` message has no `text` string in its body (`{"text": "..."}`). Nothing was sent and no call was started. `portos wifedive say <TEXT>` always sends one.
+
+#### `TEXT_TOO_LONG`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. The text to say is longer than one request carries: `data.maxBytes` (8,192 bytes of UTF-8). Nothing was sent and no call was started. Say it in shorter parts.
+
+#### `LOG_UNWRITABLE`
+
+Type `UNAVAILABLE`. The daemon or app-server writes one typed warning to stderr when its log directory or file cannot be opened at startup and continues serving. A later write or rotation failure also emits a warning on stderr. The warning does not set a process exit code.
+
+#### `SERVICE_DEFINITION_UNWRITABLE`
+
+Type `UNAVAILABLE`, exit code 1. Port OS could not write the per-user service definition during installation or LaunchAgent migration. During migration, the registered job stays running if the replacement cannot be written.
+
+#### `CALL_HISTORY_UNREADABLE`
+
+Type `UNAVAILABLE`, exit code 1. `portos wifedive history` could not read the instance's `calls.jsonl` or parse a complete record. A missing file is empty history.
+
+#### `CALL_HISTORY_UNWRITABLE`
+
+Type `UNAVAILABLE`. The runtime log reports this error when the worker or its host cannot save call history. The call result is preserved.
+
+#### `WIFEDIVE_RECORDING_UNREADABLE`
+
+Type `UNAVAILABLE`, exit code 1. `portos wifedive timeline DIR` could not read `DIR/index.jsonl`. Check the path is a recording directory.
+
+#### `WIFEDIVE_TIMELINE_UNWRITABLE`
+
+Type `UNAVAILABLE`, exit code 1. `portos wifedive timeline` could not write its HTML page. Choose another place with `--out`.
+
+#### `INVALID_HISTORY_INSTANCE`
+
+Type `INVALID_PARAMS` (-32602), exit code 2. `portos wifedive history --instance NAME` requires a valid instance name.
+
+#### `CALL_LOOP_FAILED`
+
+Type `OUTCOME_UNKNOWN`. A Wifedive call's history records this error when the call loop failed to return its final report.
+
+#### `WORKER_CRASHED`
+
+Type `OUTCOME_UNKNOWN`. A Wifedive worker exited unexpectedly. History records `worker_crashed` with the process exit code or signal when available. A command that may have reached the worker still exits 6 if its outcome is unknown.

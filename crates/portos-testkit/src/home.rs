@@ -23,7 +23,7 @@ pub fn workspace_bin(name: &str) -> PathBuf {
     }
 }
 
-/// A temporary home. Unsigned plugins are allowed (test fixtures only).
+/// A temporary initialized home.
 pub struct TestHome {
     _dir: tempfile::TempDir,
     pub home: Home,
@@ -32,14 +32,10 @@ pub struct TestHome {
 impl TestHome {
     #[must_use]
     pub fn new() -> Self {
-        let th = Self::as_initialized();
-        let text = std::fs::read_to_string(th.home.config_file()).unwrap_or_else(|e| fail(&e));
-        std::fs::write(th.home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap_or_else(|e| fail(&e));
-        th
+        Self::as_initialized()
     }
 
-    /// A home exactly as `portos init` leaves it: unsigned plugins are not
-    /// allowed, as on a fresh installation.
+    /// A home exactly as `portos init` leaves it.
     #[must_use]
     pub fn as_initialized() -> Self {
         let dir = tempfile::tempdir().unwrap_or_else(|e| fail(&e));
@@ -172,6 +168,7 @@ pub const MOCK_SCHEMA: &str = r#"{
     "fail_start": {"type": "boolean"},
     "start_delay_ms": {"type": "integer", "minimum": 0},
     "exit_on_dispatch": {"type": "boolean"},
+    "echo_secret": {"type": "boolean"},
     "dispatch_delay_ms": {"type": "integer", "minimum": 0},
     "event_on_dispatch": {"type": "string"},
     "speaker": {"type": "boolean"}

@@ -1,0 +1,45 @@
+{
+  "tool": "computer.stop",
+  "variant": "stop",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "stale": true
+  },
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hold",
+        "key": "shift"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.stop"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "skipped",
+        "code": "stale_context"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 16 down",
+    "key 16 up"
+  ]
+}

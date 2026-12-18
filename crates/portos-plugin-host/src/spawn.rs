@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use portos_jsonrpc::{Limits, Peer};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{Child, Command};
 
 /// Everything needed to start one worker generation.
@@ -32,38 +32,6 @@ pub enum WorkerProcess {
     Child(Child),
     /// An in-process worker (tests). Closing the peer ends it.
     InMemory(Peer),
-}
-
-impl WorkerProcess {
-    /// Waits up to `timeout` for exit; kills on timeout. Returns the exit
-    /// code when known.
-    pub async fn wait_or_kill(&mut self, timeout: Duration) -> Option<i32> {
-        match self {
-            WorkerProcess::Child(child) => match tokio::time::timeout(timeout, child.wait()).await {
-                Ok(Ok(status)) => status.code(),
-                Ok(Err(_)) => None,
-                Err(_) => {
-                    tracing::warn!(pid = child.id(), "worker did not exit in time; killing");
-                    let _ = child.kill().await;
-                    None
-                }
-            },
-            WorkerProcess::InMemory(peer) => {
-                let _ = tokio::time::timeout(timeout, peer.closed()).await;
-                peer.close().await;
-                Some(0)
-            }
-        }
-    }
-
-    pub async fn kill(&mut self) {
-        match self {
-            WorkerProcess::Child(child) => {
-                let _ = child.kill().await;
-            }
-            WorkerProcess::InMemory(peer) => peer.close().await,
-        }
-    }
 }
 
 /// The streams and process for a freshly spawned worker.
@@ -152,22 +120,6 @@ impl Spawner for ProcessSpawner {
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| io::Error::other("worker stdin unavailable"))?;
         let stdout = child.stdout.take().ok_or_else(|| io::Error::other("worker stdout unavailable"))?;
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(forward_stderr(spec.instance_id.clone(), stderr));
-        }
         Ok(WorkerIo { reader: Box::new(stdout), writer: Box::new(stdin), process: WorkerProcess::Child(child) })
-    }
-}
-
-/// Forwards worker stderr to tracing, one bounded line at a time.
-async fn forward_stderr(instance: String, stderr: tokio::process::ChildStderr) {
-    const MAX_LINE: usize = 8 * 1024;
-    let mut reader = BufReader::new(stderr);
-    loop {
-        match portos_jsonrpc::read_frame(&mut reader, MAX_LINE).await {
-            Ok(Some(line)) => tracing::info!(target: "portos::worker", instance = %instance, "{line}"),
-            Ok(None) | Err(portos_jsonrpc::FrameError::Io(_)) => break,
-            Err(e) => tracing::info!(target: "portos::worker", instance = %instance, "(stderr line dropped: {e})"),
-        }
     }
 }

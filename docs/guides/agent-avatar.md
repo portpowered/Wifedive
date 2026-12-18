@@ -8,6 +8,8 @@ The bundled `agent` plugin puts a small animated character, the droid, on your d
 
 ## 1. Set it up
 
+For Wifedive from a local Windows build, use the [development setup script](cli.md#try-wifedive-from-a-build). It sets `voice = "wifedive"` in the development home's droid settings and opens setup. Rerunning it keeps the droid's other settings. Grant the display in **Your screen** before using **Talk**.
+
 You need Port OS installed (see the [quick start](quick-start.md)). You do not need to install Codex: on Windows and macOS the `agent` plugin ships its own copy, Codex 0.175.0 (`codex.exe` or `codex`, with `codex-code-mode-host`), beside its worker. Port OS pins that version and its SHA-256 in `codex.release` and fetches it from OpenAI's GitHub release when it is packaged, so the droid uses the Codex it was tested with whatever Codex you have installed. Add the droid:
 
 ```sh
@@ -39,6 +41,8 @@ allow_unsigned = true
 
 The droid runs inside the Port OS daemon, in your desktop session: run `portos daemon`, or `portos service install` to start it at login (see [running as a daemon](run-as-daemon.md)).
 
+In tray setup, choosing a character or changing the camera writes those settings individually, so a voice selection saved at the same time is preserved. When a bundled Wifedive worker is already running, it reads the droid's new Codex sign-in on the next call.
+
 `portos agent setup` creates the droid with the wake word off (`wake_engine = "off"`): click the character to talk. To wake it by voice, enroll a wake word (section 4):
 
 ```sh
@@ -57,15 +61,23 @@ portos agent setup --copy-codex-auth
 
 This copies `auth.json` from your Codex home (`CODEX_HOME`, or `~/.codex`) into the droid's, readable only by you.
 
+Wifedive setup uses the droid's sign-in card. Use the ChatGPT account that has Skydive access.
+If a code expires or you cancel, select **Check again** for a new code. If you choose **Refuse** on
+**Your screen**, finish setup and grant a screen later in Settings. With a grant, **Try it**
+opens the droid. Press **Talk** to start a real call and ask it to circle the clock. A new visible
+pen or highlighter stroke completes practice. Press **End call** when you're finished.
+
 The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home every time it starts, from the instance's settings; edit the instance, not those files. `AGENTS.md` tells the droid who it is and how to use its tools.
 
 ## 2. Talk to it
 
-Say the wake word, click the character, or press **Talk**, the round green button with a phone in the bottom-right corner of the window. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
+Say the wake word, click the character, or press **Talk**, the round green button with a phone in the bottom-right corner of the window. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. Once the call is up it stays up, however quiet, until you hang up or say goodbye and the droid hangs up (`hang_up_when_quiet = true` ends a quiet call as below instead). A session without a call up ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
 
-The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`. The other way round, the window never outlives the droid: when the droid's worker stops, whether `portos stop`, a restart of the instance, or the worker or the daemon being killed outright, the window and its webview (`msedgewebview2.exe` on Windows) close with it. The worker starts `portos-avatar` with `--exit-with-stdin` and holds the other end of the window's stdin, which the system closes however the worker ends.
+The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS Wifedive menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`. The other way round, the window never outlives the droid: when the droid's worker stops, whether `portos stop`, a restart of the instance, or the worker or the daemon being killed outright, the window and its webview (`msedgewebview2.exe` on Windows) close with it. The worker starts `portos-avatar` with `--exit-with-stdin` and holds the other end of the window's stdin, which the system closes however the worker ends.
 
-The **⋯** menu has the tray's actions: **Choose agent…** opens the tray's window at its agents, **Settings…** the tray's [Droid settings](#5-settings) window and **Setup…** the tray's setup, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--settings`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent, Settings and Setup need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS tray isn't installed here** or **The Port OS tray isn't running**. A tray that fails says why in the menu too.
+Choose **⋯ → Usage…** or **Usage…** in the tray to check your ChatGPT plan. Each bar shows the percentage used in one time window and when it resets. **Credits** shows your balance or **Unlimited** when Codex reports it. A warning explains when a limit may prevent a call. It stays until Codex confirms you can use that plan again, even if the percentage drops. Switching accounts clears the warning and loads the new plan. The window refreshes when you open it, every 60 seconds and when you return to it. It also shows live updates from a running Codex session. Wifedive closes its reader after each check. If usage is unavailable, **Sign in** opens the droid and checks your account. Follow the device-code instructions there if you’re signed out or Codex needs a ChatGPT login to read your plan, even if you already use an API key. A service error can interrupt the check. You can retry by returning to Usage or running `portos agent usage --json` without restarting the droid. The droid keeps the numbers in memory only.
+
+The **⋯** menu has the tray's actions: **Choose agent…** opens the tray's window at its agents (setup is there too), **Settings…** the tray's [Droid settings](#5-settings) window (the screen a Wifedive call may see is set there), **Usage…** shows your ChatGPT plan, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--settings`, `--usage`, `--tasks`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent, Settings, Usage and Tasks and notes need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS Wifedive tray isn't installed here** or **The Port OS Wifedive tray isn't running**. A tray that fails says why in the menu too.
 
 **The call button.** In the bottom-right corner of the window, a round button starts and ends calls. While the droid sleeps or waits it is green with a phone and is named **Talk**. From the click (or the wake word) until the session ends it is red with the phone turned down and is named **End call**. That includes **Connecting…**, so a call that is slow to connect can be cancelled. End call hangs up on the page, tells the worker (`POST /v1/ended` with `hang-up`), and the worker ends the session at once, even while the droid is thinking or speaking. The button then says **Call ended** and the droid goes back to sleep. The button is a real button: Tab reaches it, it shows a focus ring, Enter or Space presses it, and screen readers read its name. It does not drag the window, and it does not animate with **reduce motion** set. It is hidden while the droid sets up or signs in.
 
@@ -106,9 +118,93 @@ What you hear depends on `voice`:
 |---|---|
 | `live` (default) | A voice call with GPT-Live (Codex's realtime v3), in your ChatGPT account's voice. Works with the stock Codex. |
 | `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005), set with `codex_path` (the Codex Port OS ships is the stock one), with `codex-code-mode-host` (`.exe` on Windows) from the same build beside it, or code mode and the droid's brain tools fail; `portos agent doctor` says when it is missing, and whether the voice works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
+| `wifedive` | A call with wifedive, which sees your screen and acts on it ([wifedive](../wifedive-cx.md)). The droid's window is its face: asleep with no call, awake during one, with [the input line](#the-input-line-wifedive) under it. The window makes no call of its own, and the droid uses Codex for sign-in and plan usage. Calls start independently of the usage check. Talk, a click on the character and the wake word start the `wifedive` plugin's call, End call ends it, and the window shows where it is ([the wifedive call](#the-wifedive-call)). Needs the `wifedive` plugin installed and running. |
 | `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
 
-The call runs in the window (WebRTC in the webview).
+With `voice = "live"` and `direct_speech = true`, GPT-Live listens and speaks the answers that Codex writes. Enable `direct_screen` to send Codex a picture of the frontmost allowed window with each spoken request. The `computer` instance controls which windows it can see. Windows captures use JPEG.
+
+Ending a direct call clears pending speech and the screen session. The next call uses a fresh Codex thread, so a delayed answer stays with the old call. The droid discards Codex's raw diagnostic output to keep credentials and session IDs out of daemon logs.
+
+If Codex loses the reply to a spoken request, the droid reports [`CODEX_LOST`](../reference/errors.md#codex_lost). The warning stays visible across a Codex restart until you dismiss it or a new session starts. The droid never resends the request. Check whether the agent acted before asking again.
+
+With `voice = "wifedive"`, the Wifedive worker handles speech and the granted display. The droid keeps both direct settings for when you switch back to `live`.
+
+**The window with `voice = "wifedive"`.** wifedive sees the whole screen, so the droid's window keeps out of its way: it shows in screen capture like any other window (screenshots, screen recorders such as OBS and screen sharing show it, and so does the model), and it never keeps the keyboard. It does not take the keyboard as it opens, and whenever it does get it (a click anywhere on it: **Talk**, **End call**, the character, a card, the menu, a grip or the strip; or coming forward), it gives it back to the app you were in as soon as the click or drag is over (the window notes each other app's window as it comes to the front), so a game or a piano page you are playing keeps its keys. A minimized app stays minimized. The one time it keeps the keyboard is while you type in the input line (below): from your click in its field until Enter, Escape or a click elsewhere. Switching to another app while you type (Alt+Tab, a click) ends the typing: coming back to the droid later does not put the keyboard in the field again. The worker starts `portos-avatar` with `--wifedive` for this.
+
+The call's ink appears on the granted display and in the model's capture. Clicks pass through to
+the app below the ink, and the current app keeps focus. The ink clears when the display changes
+or the call ends.
+
+### The input line (wifedive)
+
+With `voice = "wifedive"` a light, rounded line runs the full width of the window under the character, for typing and talking to the call alike. It is the call's only control: there is no separate **Talk** button. Its microphone starts a call when there is none, as Talk does, and its **Stop** ends the call, as End call does. The call shortcut still starts and ends calls. With any other voice there is no line, and the window has the call button as before.
+
+| State | Left | Right |
+|---|---|---|
+| Ready (no call, or the microphone off) | the field, with a grey *Control computer* | an outline microphone: a click starts the call if there is none and turns the microphone on |
+| Listening (the microphone on) | the field; typing still works | four short level bars, then a round black **Stop** |
+| Typing (the field has text) | what you typed | as in the state underneath |
+
+- **Enter** sends what you typed into the call (starting one if there is none) and gives the keyboard back to the app you were in; the field is cleared once the text went. If it did not, the error card says why and your text stays in the field. A blank line sends nothing; **Escape** gives the keyboard back and keeps the text.
+- The field takes up to 1000 characters. From 900 on, a counter shows how many you have typed; at 1000 it turns red, and a key or paste that does not fit shakes the line.
+- **Stop** ends the call, as End call does (it releases any key or button the model holds and closes the session), clears the field and puts the microphone back.
+- The level bars move only with the microphone's level, at most 15 times a second, and sit still in silence.
+
+Enter and Stop reach the call; the microphone only switches the line to Listening in this version (no audio is sent, and the bars stay still). The page sends the line's commands to the worker as `POST /v1/say` (the text, at most 4096 bytes; 204 once it went into the call, 503 when it did not), `POST /v1/mic` (`on` or `off`) and `POST /v1/stop`.
+
+### The wifedive call
+
+To start fresh, end the call, then select **Droid settings → Screen and microphone → Forget history** beside **Record calls** and confirm. This clears saved tasks, notes and conversation history. Your recordings, traces, call list, settings and screen grant stay in place. Opening **Forget history** or **Delete my data** hides the previous action’s result. Each call also [drops expired items and prunes old completed tasks](cli.md#forget-wifedive-history).
+
+After ending a call, use **Droid settings → Screen and microphone → Delete my data** to [clear local Wifedive data](cli.md#delete-local-wifedive-data). The confirmation includes your screen, audio and text recordings. A result card lists what was removed, including any Wifedive entries in the droid's logs. If deletion is refused, the card explains why. This keeps your settings and the droid's shared ChatGPT sign-in.
+
+On Windows, open Droid settings and find **Talk or end call shortcut** under **Ease of use**. The shortcut starts off. Click it (or press Enter or Space on it) and it asks you to press the shortcut: press the combination you want, such as **Ctrl+Alt+W**, with at least one of Ctrl, Alt, Shift or Win (an F key may stand alone). It shows as keycaps and is saved at once. Escape cancels, and **Off** turns the shortcut off. Settings rejects **Tab** alone because it continues a visible review, and keeps the old shortcut when it refuses a combination. With the Wifedive window open, press the shortcut from any app to press **Talk**. Press it again to end the call, including while it connects. Holding the keys down does not repeat the action. Closing the window releases the shortcut. Settings keeps the Windows result current while it is open, including when you open the droid later.
+
+Settings shows the saved choice and whether Windows registered it. If another program already holds the shortcut, choose a different chord or release it in that program. Reopen the droid if the saved shortcut failed to register when the window was open. The call button remains available.
+
+With `voice = "wifedive"` the call is the `wifedive` plugin's (`portos wifedive`), and the droid's worker drives it through the local API with its `portos` (`portos_path`), as `portos devices control wifedive wifedive <MESSAGE>` does:
+
+| You | The droid sends |
+|---|---|
+| **Talk**, a click on the character, the wake word | `start-call`, with the droid's own windows (`own_windows`), which the call never captures as a target nor clicks |
+| **Enter** in the input line | `say` with the text (a call starts first when none runs, and the text waits up to about 11.5 s for it to open) |
+| **End call**, **Stop**, another agent's `end-session` with the call's `session-id` | `end-call` |
+
+Where the call is comes from the `wifedive` route's attributes (`callState`, `paused`, `busy`, `thinking`), which the worker follows with `portos events --type attributes --type instance`. It reads the call's status with `get-status` whenever that may have changed unseen: as the watch starts, after missed events (a `gap` line), and when the wifedive instance changes. When no wifedive instance answers (it stopped mid-call), the call is over and the droid sleeps. The character is awake during a call and asleep with none; the call button says where it is:
+
+| The route | The call button |
+|---|---|
+| `connecting` | End call: **Connecting…** |
+| `open` | End call: **Listening** |
+| `open`, `thinking` (the server accepted your request) | End call: **Thinking**, the character thinking |
+| `open`, `busy` (commands are running on the desktop) | End call: **Working**, the character thinking |
+| `open`, `paused` (you took the mouse) | End call: **Paused** |
+| `closing` | End call: **Call ended** |
+| `idle` | Talk, after **Call ended** for 2.5 s; asleep |
+
+**Thinking** starts when the server acknowledges typed text or creates a task from microphone speech. An acknowledgment for a request that already finished leaves the current call state alone. Thinking ends at the first command batch, when the task for that request finishes, when your mouse or keyboard interrupts the droid, on a server error, when the call starts closing, or after 30 seconds. **Paused** takes priority over **Working**, and **Working** takes priority over **Thinking**. Skydive sends no audio back, so **Speaking** does not show. Attribute changes can reach the window up to about half a second late, and changes that come and go within that time can show as one. The droid's own attributes (`state`, `session-id`) show the call while it is up, with a session ID of its own (`wifedive-1`, `wifedive-2`, …).
+
+If Wifedive tries to control an app running as administrator, the step is refused and the droid shakes its head once. Each shake finishes even if another gesture arrives or the call ends. The call continues and the daemon log names the app. If the next call fails to start, the droid does not repeat those shakes. You can use the app yourself or reopen it without administrator privileges. [Elevated target](../reference/errors.md#elevated_target)
+
+If the microphone disconnects or is unavailable during a Wifedive call, the droid shows **Couldn't use the microphone**. You can type and press Enter to continue the call. The card scrolls above the input line even at the shortest window height. Reconnecting the microphone or switching to a working one in Windows resumes voice input and clears the card. [Microphone unavailable](../reference/errors.md#microphone_unavailable)
+
+Open **⋯ → Tasks and notes** in the Wifedive droid to read the last saved active, queued and done tasks during or after a call. It opens its own window, like Usage, with the same Port OS styles: one card per task with its state, and each note under it. Choose a note's title to open and read it. The window shows plaintext notes and marks each encrypted note **Saved note unavailable on this device**. Wifedive cannot decrypt these notes. With no saved tasks it says **No saved tasks yet.** Choose the menu item again, or **Try again** after a failed read, to read the latest saved snapshot. If the snapshot is unreadable, the window shows **Your saved tasks couldn't be read**. It needs the tray, like the other windows, and the droid's **End call** button stays on the droid.
+
+If Wifedive starts fresh after keeping aside an unreadable saved file, the droid shows **Your saved tasks couldn't be read** once for that call. You can dismiss the card and keep talking, or use **End call**. A failed save during the call ends it with **Your tasks couldn't be saved**. Both use `SKYDIVE_STORE_UNREADABLE`. The first arrives in the status `notice` attribute, and the failed save is an `UNAVAILABLE` error. Ending a call releases held input and stops capture, audio and the connection even while a save is still finishing. [Wifedive store errors](../reference/errors.md#skydive_store_unreadable)
+
+If the call cannot start or end, the window says why: a click on Talk shows the card and the droid stays asleep; the wake word, End call, Stop and Enter put the droid in the error state with the card for 8 seconds, or until you close it. The codes are [`WIFEDIVE_REFUSED`](../reference/errors.md#wifedive_refused) (a call is already running, or no wifedive instance), [`WIFEDIVE_UNREACHABLE`](../reference/errors.md#wifedive_unreachable) (no daemon, or no `portos`), [`WIFEDIVE_CALL_FAILED`](../reference/errors.md#wifedive_call_failed) (such as the computer being locked) and [`WIFEDIVE_OUTCOME_UNKNOWN`](../reference/errors.md#wifedive_outcome_unknown) (no answer: run `portos wifedive status` before trying again). The computer going to sleep is not one of these: you did it. A call that sleep ends goes back to sleep with no card, even when text you pressed Enter on was still waiting for the call to open ([`SKYDIVE_SUSPENDED`](../reference/errors.md#skydive_suspended)); the text is not said, and the next Talk starts a new call. The `portos` commands are the worker's children and end with it; on Windows they are in a job that ends them however the worker ends, killed outright included (elsewhere, only when it exits).
+
+On Windows, install the MSI or unpack the archive and start the tray. When the tray creates the `wifedive` instance it can select the Wifedive voice for a droid whose voice has never been chosen. If you already chose a different voice or restored the default, you can opt in with `portos agent settings set voice=wifedive`. Sign in with the ChatGPT account that has Skydive access, then grant a display in **Your screen**.
+
+**Checking it by hand** (Windows):
+
+1. Start the tray from the installation and complete the Codex sign-in and screen grant. The bundled worker reads the droid's credential file when a call starts. `portos instances list` shows the instance running, and `portos wifedive status` shows the call `idle`.
+2. Open the droid from the tray. Its window opens asleep, with the input line.
+3. Click **Talk**. The character wakes, the button shows **End call** and **Connecting…**, then **Listening**; `portos wifedive status` shows the call `open`.
+4. Type a short request in the input line and press Enter: the field clears and the call takes the text (**Working** while it acts).
+5. Click **End call**. The button says **Call ended**, then **Talk**, and the character sleeps; `portos wifedive status` shows `idle` with `reason` `user_stop`.
+6. Click **Talk** again, then **Stop** in the input line: the call ends as in step 5.
+7. With the droid running, find its watch and the worker in PowerShell: `Get-CimInstance Win32_Process -Filter "Name='portos.exe'" | Where-Object CommandLine -like '*events --type attributes*' | Select-Object ProcessId, ParentProcessId`. `ProcessId` is the watch, `ParentProcessId` the worker (`portos-agent-worker.exe`). Kill the worker outright: `taskkill /F /PID <ParentProcessId>`. Then `Get-Process -Id <ProcessId>` finds no such process: the watch ended with the worker. (The daemon starts the droid again, with a new watch.)
 
 ### Resizing the window
 
@@ -138,7 +234,7 @@ Talk over the droid to interrupt it. When the realtime model cuts its reply off,
 
 ### The camera
 
-With `camera = true`, the droid can see you during a voice call (`voice = "live"` or `"realtime"`; with `voice = "off"` the camera stays off and the droid logs why). The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, or the computer has none, the call goes on with voice only and the window shows "Camera blocked".
+With `camera = true`, the droid can see you during a voice call (`voice = "live"` or `"realtime"`; with `voice = "off"` or `"wifedive"` the camera stays off and the droid logs why). The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, or the computer has none, the call goes on with voice only and the window shows "Camera blocked".
 
 - **Ask it what it sees.** During a call the droid's Codex brain has a `camera` tool. Ask "what colour is this?" or "what am I holding?" and the voice hands the question to the brain, which calls the tool: the window takes one still frame, a JPEG of at most 640 px and 64 KiB, and gives it to that turn. This works with the stock Codex on GPT-Live (`live`), which cannot take images itself: the droid starts the call telling GPT-Live that it has no vision and must hand every such question to the brain, and that until the answer comes it may say only that it is looking. The answer takes about 10 seconds. With no window open, or no camera, the tool answers with a typed error ([`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), [`NO_CAMERA`](../reference/errors.md#no_camera), [`CAMERA_TIMEOUT`](../reference/errors.md#camera_timeout)) and the droid says it cannot see. The tool is there only for the call's turns, not for text requests.
 - **On the Realtime API (`realtime`)** the realtime model also gets a frame each time you start speaking (at most once every 3 seconds), a JPEG that fits one message of the call's data channel, labelled as context, not a request. Only the two newest frames stay in the conversation; older ones are deleted from it.
@@ -147,7 +243,7 @@ Frames are kept in memory only: they are not stored or logged, on this computer 
 
 ### Gestures
 
-Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); a character pack plays the animation its manifest maps to it (none if it maps none); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a voice call, the voice model often answers in words ("Sure, waving now", "Hi there!") and does not pass the request on. So the droid also plays what it says it does:
+Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); a character pack plays the animation its manifest maps to it (none if it maps none); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. During a Wifedive refusal, other gestures wait until the head shakes finish. In a voice call, the voice model often answers in words ("Sure, waving now", "Hi there!") and does not pass the request on. So the droid also plays what it says it does:
 - It says it makes a gesture: `wave`, `waves` or `waving`; `nod`, `nods` or `nodding`; "shake my head"; "thumbs up".
 - Or you asked for one of those ("can you wave?", "nod if you agree") and its reply does not refuse ("I can't", "I won't"). The gesture plays when the reply's first phrase ends.
 
@@ -218,9 +314,11 @@ If the microphone cannot be opened, the droid still starts, without the wake wor
 
 The settings most people change are in the tray's **Droid settings…** window (also **Settings…** in the droid window's **⋯** menu), and in `portos agent settings`:
 
+- **Voice model** (first): **Talk to** Skydive or GPT Live (`voice`: `wifedive` or `live`; a droid set to `realtime` or `off` shows that too). Unset is GPT Live; Wifedive's setup picks Skydive. With Skydive the page hides GPT Live's own settings (the voice, its instructions, **Delegate agent**, the camera and the quiet time) and shows **Screen and microphone**; with GPT Live it is the other way round.
 - **Character & voice:** the character (its button opens Choose agent… to change it), the voice (`voice_name`), with ▶ for a sample of the voices the agents use, and **Voice agent instructions**: your persona and instructions for the live voice (`live_instructions`, up to 4,000 characters). GPT-Live hears them first, when each call starts; Port OS's own rules for gestures and the camera still follow them.
 - **Delegate agent:** **Delegate agent instructions**, more instructions for Codex, the droid's delegate agent (`codex_instructions`, up to 8,000 characters), added to the end of its `AGENTS.md` under "Your person's own instructions"; its model (`model`) and reasoning effort (`codex_reasoning_effort`). The window shows what Codex is told already, and lists the models the droid's Codex offers once it has signed in.
 - **Behaviour:** the camera (`camera`), the sounds when a call starts and ends (`sounds`), and how long a quiet conversation lasts (`session_idle_seconds`). The window puts the quiet time in its range (5 to 3600 seconds) when you leave the field or save; empty is the default, 30.
+- **Screen and microphone** (only with a `wifedive` instance and Skydive chosen; saved in that instance, which restarts): the screen the agent can see and use (`display`; Off, or the main display, the only one a call can use in this version; a new grant needs **I understand that it can click and type anywhere on this display** ticked), the microphone (`microphone`; Windows' default, or one by name), **Record calls on this computer** (`record`, off by default: each call's screen, microphone and Skydive's replies are kept in the instance's data folder for replay; nothing is uploaded), how many seconds an administrator prompt may pause a call (`secure_desktop_wait_ms`, 1 to 600, put in its range like the quiet time), and **Send anonymous usage statistics** (`analytics`), with **See exactly what is sent** ([usage statistics](cli.md#usage-statistics)). The other wifedive tuning keys stay in the instance's file ([reference](../reference/config.md#wifedive-plugin-settings-config)).
 
 **The voices offered** are the ones the droid's Codex lists (`thread/realtime/listVoices`): its GPT-Live (`v3`) voices with `voice = "live"`, Japanese, Korean and other languages' voices among them (Codex 0.171 lists 26, such as `himari`, `miko`, `hanul` and `leher`), and its Realtime API (`v2`) voices with `voice = "realtime"`. Codex gives only their names, so the menu shows each by its name. The droid asks Codex as Codex starts and keeps the list in its data folder (`voices.json`); when the window opens with a list older than 10 minutes, `portos agent settings` asks the running droid again (`list-voices`, waiting up to 4 seconds). When Codex cannot be asked (the droid is not running, or its Codex is too old for `listVoices`), the window offers Port OS's built-in lists, Codex 0.171's, and its ⓘ says so. A voice you choose goes to Codex as it is. On `live`, a voice Codex's list does not have is left out of the call, so your ChatGPT account's voice speaks rather than the call failing; on `realtime`, it falls back to `marin`.
 
@@ -244,7 +342,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `codex_path` | string | the Codex Port OS ships beside the worker, then `PATH` | The Codex executable. `setup --codex` sets it. |
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
 | `model` | string | the default of the models Codex lists for your account | The Codex model for agent turns. Unset, the droid asks Codex which models your account has and uses the one Codex marks as its default (the daemon log says which). |
-| `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
+| `voice` | `"live"`, `"realtime"`, `"wifedive"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). `wifedive` needs the `wifedive` plugin ([the wifedive call](#the-wifedive-call)). |
 | `voice_name` | string | the voice's own | The voice it speaks in, such as `juniper` or `himari` on `live` or `cedar` on `realtime`: any voice the droid's Codex lists (see [the voices offered](#5-settings)). The tray's Choose agent… sets it. Your ChatGPT account's voice is not changed. |
 | `live_instructions` | string, at most 4,000 characters | none | Your persona and instructions for the voice: the first thing GPT-Live is told on each call (`voice = "live"`), before Port OS's own rules, which stay. Not used on `realtime` or `off`. |
 | `codex_instructions` | string, at most 8,000 characters | none | More instructions for the droid's Codex brain, added to the end of its `AGENTS.md`. Where they disagree with how its tools work, the tools' rules win. |
@@ -259,7 +357,8 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
 | `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` and the tray's Choose agent… set it. |
 | `character` | string | Claudia, for a new droid on Windows and macOS | The character pack's folder, drawn instead of `vrm`. `portos agent avatar --trust`, `portos agent setup` and the tray's Choose agent… set it. See [character packs](../reference/character-pack.md). |
-| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. Setting up the voice call counts as activity, and so does work the call asked Codex to do (opening an app, say), for up to 15 minutes. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session without a voice call up (or any session, with `hang_up_when_quiet`) waits without activity before it ends. Setting up the voice call counts as activity, and so does work the call asked Codex to do (opening an app, say), for up to 15 minutes. |
+| `hang_up_when_quiet` | bool | `false` | End a voice call after `session_idle_seconds` of quiet. Off, the call stays until you hang up or the droid does. |
 | `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
 
 For example, the droid with the wake word off and no voice, as an instance file:
@@ -292,10 +391,11 @@ The droid is a Port OS device: route `agent/assistant`, named after `name`, with
 
 `start-session` starts the session a click on **Talk** starts, for the `voice` you chose, and the text goes into it as your first words:
 
-- **The droid asleep (no session).** The droid's window opens if it was closed and comes forward (even if it was minimized), the page plays Talk's sound and makes Talk's call, with **Connecting…** and **End call** as for a click, and the session ends after `session_idle_seconds` of quiet as usual.
+- **The droid asleep (no session).** The droid's window opens if it was closed and comes forward (even if it was minimized), the page plays Talk's sound and makes Talk's call, with **Connecting…** and **End call** as for a click, and the call stays up until someone hangs up, as for a click.
   - `voice = "live"` (GPT-Live): the droid's Codex answers the text first, then the page makes the call, and as soon as it is up the text and that answer go into it (`thread/realtime/appendText`, then `thread/realtime/appendSpeech`), and GPT-Live says the answer, about a second after the connect chime. The reply's `state` is `thinking`.
   - `voice = "realtime"` (Realtime API): once the call is up, the page sends the text into it as your words and asks for a reply, and the voice answers it. The reply's `state` is `listening`.
   - `voice = "off"`: no call. The text is a turn, and its answer is shown as a caption. The reply's `state` is `thinking`.
+  - `voice = "wifedive"`: refused with [`WIFEDIVE_NOT_AVAILABLE`](../reference/errors.md#wifedive_not_available) (type `UNAVAILABLE`, exit code 1 from `portos devices control`); nothing starts. Start the call with `portos wifedive start`, or send it text with `portos wifedive say <TEXT>`.
 - **A session already open** (the user's call, or another agent's): no second call. On GPT-Live the droid's Codex answers the text, then the text and the answer go into the call (`thread/realtime/appendText` as your words, then `thread/realtime/appendSpeech`), and GPT-Live says the answer. On the Realtime API the page sends the text into the call once the droid has finished what it is saying. The reply's `sessionId` is the open session's.
 - **No `initialText`**: the session alone, as a click on Talk starts it (`state` `listening`).
 
@@ -314,17 +414,19 @@ portos devices control Droid assistant-session start-session --body '{"initialTe
 portos devices control Droid assistant-session end-session --body '{"sessionId": "s-1"}'
 ```
 
+With `voice = "wifedive"`, `end-session` with the droid's `session-id` during a call (`wifedive-1`, …) ends the call (`end-call`).
+
 While the droid's Codex is answering a text (`state` `thinking`), or a text is still waiting for its call to connect, another `start-session` with `initialText` is refused with [`AGENT_BUSY`](../reference/errors.md#agent_busy) (exit code 7); it is not queued. While the droid is speaking in a call, a text is taken: on GPT-Live its answer goes into the call when the droid's Codex has it, and on the Realtime API the page sends it when the droid stops speaking.
 
 **The droid to Claude and Codex.** The droid's `AGENTS.md` tells it to hand coding work to `codex exec --cd <repo> "<task>"` or `claude -p "<task>"`, and to ask Claude what it has done with `claude -p --continue "<question>"` (or `--resume <session-id>`) in the repository. These are the `codex` and `claude` on its `PATH`; the doctor reports whether `claude` is there.
 
-**Showing and closing the window.** Three more messages on `assistant-session` are Port OS Desktop's own, for local clients such as the [tray launcher](cli.md#the-tray-launcher-portos-tray). From Port OS Cloud or an MCP client they are refused with [`LOCAL_ONLY`](../reference/errors.md#local_only). `show-avatar` opens the droid's window if it is closed and brings it to the front; `close-avatar` closes it (the instance keeps running, and the wake word still opens it). Neither takes a body or starts a session. `list-voices` asks the droid's Codex for its voices now, keeps them for the settings, and answers `list-voices-response` with `{live, realtime, source: "codex", fetchedAt}`; a Codex that cannot list them is [`CODEX_REFUSED`](../reference/errors.md#codex_refused), and a droid whose Codex has not started is [`AGENT_NOT_READY`](../reference/errors.md#agent_not_ready).
+**Local droid controls.** Five more messages on `assistant-session` are Port OS Desktop's own, for local clients such as the [tray launcher](cli.md#the-tray-launcher-portos-tray). From Port OS Cloud or an MCP client they are refused with [`LOCAL_ONLY`](../reference/errors.md#local_only). `show-avatar` opens the droid's window if it is closed and brings it to the front; `close-avatar` closes it (the instance keeps running, and the wake word still opens it). Neither takes a body or starts a session. `list-voices` asks the droid's Codex for its voices now, keeps them for the settings, and answers `list-voices-response` with `{live, realtime, source: "codex", fetchedAt}`; a Codex that cannot list them is [`CODEX_REFUSED`](../reference/errors.md#codex_refused), and a droid whose Codex has not started is [`AGENT_NOT_READY`](../reference/errors.md#agent_not_ready).
 
 ```sh
 portos devices control Droid assistant-session show-avatar
 ```
 
-If the window cannot start, `show-avatar` fails with [`AVATAR_WINDOW_FAILED`](../reference/errors.md#avatar_window_failed).
+`usage` returns the [plan snapshot](../reference/local-api.md#plan-usage). `sign-in` opens the droid and checks whether you need a new device code. If the window cannot start, `show-avatar` and `sign-in` fail with [`AVATAR_WINDOW_FAILED`](../reference/errors.md#avatar_window_failed).
 
 **Showing a card in the droid's window.** The route also has the canonical `generative-ui` interface 1.0, whose configuration says what the window draws (`catalogIds`, `maxPayloadBytes` 512 KiB, and a `display` of 360×480 at `TEN_FOOT`, the only viewing distance the interface has). `show-surface` replaces the card with a new one, `update-surface` changes it (components by id, or the data model at a JSON Pointer), `close-surface` takes it away, `get-surface` answers `get-surface-response` (the card's components, data model, `sequence` and `visible`) and `get-components` answers `get-components-response` (each component's properties as JSON Schema, and how it is drawn). The bodies are the interface's: `{"surfaceId", "a2ui": [A2UI 1.0 messages]}`.
 

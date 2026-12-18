@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "fn+a",
+  "layers": [
+    "G1"
+  ],
+  "row": "fn+a has no meaning",
+  "chord": "fn+a",
+  "translation": "error:fn",
+  "outcome": "error"
+}

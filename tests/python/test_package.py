@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -61,8 +62,9 @@ def fake_agents(into: Path) -> Path:
 
 def run_package(*args):
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = package.main(list(args))
+    with unittest.mock.patch("urllib.request.urlopen", side_effect=AssertionError("packaging tests must use cached Codex fixtures")):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = package.main(list(args))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -122,6 +124,10 @@ class PackageTests(unittest.TestCase):
             # The RTC receiver ships on Windows and macOS.
             expected += ["plugins/rtc-receiver/config.schema.json", "plugins/rtc-receiver/plugin.toml"]
             expected.append(f"plugins/rtc-receiver/bin/portos-rtc-receiver-worker{exe}")
+            # The Wifedive plugin ships on Windows only.
+            if package.host_platform().startswith("windows-"):
+                expected += ["plugins/wifedive/config.schema.json", "plugins/wifedive/plugin.toml"]
+                expected.append(f"plugins/wifedive/bin/portos-skydive-worker{exe}")
             # So does the agent, with its avatar window beside its worker.
             expected += ["plugins/agent/config.schema.json", "plugins/agent/plugin.toml"]
             expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
@@ -204,8 +210,6 @@ class PackageTests(unittest.TestCase):
 
         self.assertRegex(portos("--version"), r"^portos \d+\.\d+\.\d+")
         portos("init")
-        config = home / "config" / "portos.toml"
-        config.write_text(config.read_text(encoding="utf-8").replace("allow_unsigned = false", "allow_unsigned = true"), encoding="utf-8")
         portos("plugin", "install", "--from", str(root / "plugins" / "computer-use"))
         if not package.host_platform().startswith("linux-"):
             # What `portos agent setup` installs: the manifest must name
@@ -280,7 +284,8 @@ class UsageTests(unittest.TestCase):
 
     def test_missing_build_names_the_command(self):
         with tempfile.TemporaryDirectory() as empty:
-            code, _, err = run_package("--target-dir", empty, "--profile", "release", "--out", empty)
+            codex = codex_fixture.codex_args(*codex_fixture.fake_release(Path(empty) / "codex"))
+            code, _, err = run_package("--target-dir", empty, "--profile", "release", "--out", empty, *codex)
         self.assertEqual(code, 1)
         self.assertIn("cargo build --workspace --release", err)
 

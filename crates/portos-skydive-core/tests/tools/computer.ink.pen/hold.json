@@ -1,0 +1,48 @@
+{
+  "tool": "computer.ink.pen",
+  "variant": "hold",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "pen",
+        "points": [
+          "50,50"
+        ],
+        "gesture": "hold"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step1",
+      "command": {
+        "type": "computer.ink",
+        "tool": "pen",
+        "points": [
+          "50,50"
+        ],
+        "gesture": "lift"
+      },
+      "answer": {
+        "command_id": "step1",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "visible"
+}

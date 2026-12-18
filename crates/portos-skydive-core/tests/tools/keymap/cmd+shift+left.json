@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "cmd+shift+left",
+  "layers": [
+    "G1"
+  ],
+  "row": "cmd+shift+left (shift kept)",
+  "chord": "cmd+shift+left",
+  "translation": "Shift+Home",
+  "outcome": "translated"
+}

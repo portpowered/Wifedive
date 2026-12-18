@@ -35,6 +35,9 @@ use portos_agent::wake::wav;
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::{Value, json};
 
+#[path = "agent/usage.rs"]
+mod usage;
+
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
 const TARGET: &str = "agent/assistant";
 

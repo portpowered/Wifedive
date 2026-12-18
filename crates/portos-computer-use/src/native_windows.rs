@@ -12,9 +12,8 @@
 //! - A window is named by an opaque ID that this process assigned, never by
 //!   its handle. An ID is bound to the window's process too, so a handle that
 //!   Windows reuses for another program's window is a different window.
-//! - The geometry epoch is a hash of the window's frame and the virtual
-//!   screen: moving or resizing the window, or changing displays, makes
-//!   earlier observations stale.
+//! - The geometry epoch hashes the window frame, virtual screen and final
+//!   JPEG dimensions. A change in any of them invalidates earlier mappings.
 //! - Captures are scaled down to fit 1280×800. Capture pixels map back to
 //!   the screen through the frame and scale of the window's last
 //!   observation, which must have the same epoch as the action.
@@ -33,11 +32,13 @@
 //! (`calculatorapp.exe`) while its content is attached; a minimized or
 //! suspended one may list as `applicationframehost.exe`.
 
+mod application_lookup;
+
+use application_lookup::{ApplicationInventory, app_id, app_name, launchable, launcher_for};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ use crate::backend::{
     AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation,
     ValidatedAction, WindowRef,
 };
-use crate::encode::png_rgb;
+use crate::encode::{fit_image, shrink};
 
 /// Captures are scaled down to fit inside this.
 const MAX_WIDTH: u32 = 1280;
@@ -85,6 +86,19 @@ struct Capture {
 }
 
 impl Capture {
+    fn new(frame: ScreenRect, screen: ScreenRect, scaled: (u32, u32)) -> Self {
+        Self { epoch: epoch(frame, screen, scaled), left: frame.left, top: frame.top, span: (frame.width, frame.height), scaled }
+    }
+
+    /// Recheck the exact mapping copied from the cache. Another observation
+    /// can replace it between the engine's live-window check and this step.
+    fn plan(self, frame: ScreenRect, screen: ScreenRect, action: ValidatedAction) -> BackendResult<Step> {
+        if self.epoch != action.window.epoch || epoch(frame, screen, self.scaled) != action.window.epoch {
+            return Err(not_found("the window, displays or capture size changed since the observation"));
+        }
+        Step::plan(action.input, &self)
+    }
+
     /// The screen point at the centre of capture pixel (x, y).
     fn to_screen(self, x: u32, y: u32) -> (i32, i32) {
         let map = |v: u32, span: u32, scaled: u32| -> i32 {
@@ -113,6 +127,7 @@ struct State {
 #[derive(Clone, Default)]
 pub struct WindowsBackend {
     state: Arc<Mutex<State>>,
+    inventory: ApplicationInventory,
 }
 
 fn not_found(message: impl Into<String>) -> BackendError {
@@ -133,125 +148,11 @@ fn input_error(e: &io::Error) -> BackendError {
     }
 }
 
-/// The stable application ID for an executable: its file name, lowercase.
-fn app_id(exe: &Path) -> Option<String> {
-    Some(exe.file_name()?.to_string_lossy().to_lowercase())
-}
-
-fn app_name(exe: &Path) -> String {
-    exe.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
-}
-
-/// Only bare executable names are launched: no paths, no arguments.
-fn launchable(app_id: &str) -> bool {
-    app_id.len() <= 64
-        && app_id.strip_suffix(".exe").is_some_and(|stem| {
-            !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-        })
-}
-
-/// Names people use for programs whose file name differs.
-const ALIASES: [(&str, &str); 14] = [
-    ("google chrome", "chrome"),
-    ("microsoft edge", "msedge"),
-    ("edge", "msedge"),
-    ("mozilla firefox", "firefox"),
-    ("file explorer", "explorer"),
-    ("windows explorer", "explorer"),
-    ("calculator", "calc"),
-    ("paint", "mspaint"),
-    ("microsoft word", "winword"),
-    ("word", "winword"),
-    ("microsoft excel", "excel"),
-    ("microsoft powerpoint", "powerpnt"),
-    ("powerpoint", "powerpnt"),
-    ("visual studio code", "code"),
-];
-
-/// Programs that only start another: Windows 11's `calc.exe` starts the
-/// Calculator app, whose windows belong to `calculatorapp.exe`. The app is
-/// known (and allowed) by the program its windows report, and started
-/// through the launcher, which is the one on the PATH.
-const LAUNCHERS: [(&str, &str); 1] = [("calculatorapp.exe", "calc.exe")];
-
-/// The program that starts `app_id`: its launcher, or itself.
-fn launcher_for(app_id: &str) -> &str {
-    LAUNCHERS.iter().find(|(app, _)| *app == app_id).map_or(app_id, |(_, launcher)| launcher)
-}
-
-/// The program whose windows `program` opens: the app a launcher starts,
-/// or itself.
-fn app_for(program: &str) -> &str {
-    LAUNCHERS.iter().find(|(_, launcher)| *launcher == program).map_or(program, |(app, _)| app)
-}
-
-/// The program file a person means by `name`: `chrome`, `Chrome.exe` and
-/// `Google Chrome` all mean `chrome.exe`. `None` when it cannot be a bare
-/// program name.
-fn program_for(name: &str) -> Option<String> {
-    let lower = name.trim().to_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
-    let stem = ALIASES.iter().find(|(alias, _)| *alias == stem).map_or(stem, |(_, program)| program);
-    let program = format!("{stem}.exe");
-    launchable(&program).then_some(program)
-}
-
-/// How closely a name the Start menu shows matches the name a person
-/// said: 0 the same, 1 the same once a leading `Microsoft ` or `Windows `
-/// is left off either (`Teams` for `Microsoft Teams`). Case and spacing do
-/// not count.
-fn name_rank(said: &str, shown: &str) -> Option<u8> {
-    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let short = |s: &str| {
-        let s = s.strip_prefix("microsoft ").or_else(|| s.strip_prefix("windows ")).unwrap_or(s);
-        s.to_owned()
-    };
-    let (said, shown) = (plain(said), plain(shown));
-    if said.is_empty() {
-        None
-    } else if said == shown {
-        Some(0)
-    } else if short(&said) == short(&shown) {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-/// A Start menu entry that is a program: its application ID (the program
-/// file its windows have, such as `systemsettings.exe`), the name the
-/// Start menu shows, and the ID the shell opens it by.
-struct StartEntry {
-    app_id: String,
-    name: String,
-    shell_id: String,
-}
-
-fn start_entry(app: &win::StartApp) -> Option<StartEntry> {
-    let app_id = app.exe().as_deref().and_then(app_id).filter(|id| launchable(id))?;
-    Some(StartEntry { app_id, name: app.name.clone(), shell_id: app.id.clone() })
-}
-
-/// The Start menu entry a person means by `name`: the first one whose name
-/// matches best, else one whose program is the program `name` means
-/// (`ms-teams`, `systemsettings.exe`). Entries that are not programs (web
-/// links, documents, folders) are skipped. Reads the Start menu; starts
-/// nothing.
-fn find_start_app(name: &str) -> io::Result<Option<StartEntry>> {
-    let apps = win::start_apps()?;
-    let mut named: Vec<(u8, &win::StartApp)> = apps.iter().filter_map(|a| name_rank(name, &a.name).map(|rank| (rank, a))).collect();
-    named.sort_by_key(|(rank, _)| *rank);
-    if let Some(entry) = named.into_iter().find_map(|(_, a)| start_entry(a)) {
-        return Ok(Some(entry));
-    }
-    let Some(program) = program_for(name) else { return Ok(None) };
-    Ok(apps.iter().filter_map(start_entry).find(|e| e.app_id == program))
-}
-
-fn epoch(frame: ScreenRect, screen: ScreenRect) -> u64 {
+fn epoch(frame: ScreenRect, screen: ScreenRect, scaled: (u32, u32)) -> u64 {
     let mut h = DefaultHasher::new();
     (frame.left, frame.top, frame.width, frame.height).hash(&mut h);
     (screen.left, screen.top, screen.width, screen.height).hash(&mut h);
+    scaled.hash(&mut h);
     h.finish()
 }
 
@@ -271,50 +172,13 @@ fn fit(width: u32, height: u32) -> (u32, u32) {
 /// Scales RGB pixels down by averaging the block of source pixels behind
 /// each target pixel.
 fn downscale(p: &Pixels, tw: u32, th: u32) -> Vec<u8> {
-    if (tw, th) == (p.width, p.height) {
-        return p.rgb.clone();
-    }
-    let (sw, sh) = (p.width as usize, p.height as usize);
-    let (tw, th) = (tw as usize, th as usize);
-    let mut out = Vec::with_capacity(tw * th * 3);
-    for ty in 0..th {
-        let (y0, y1) = (ty * sh / th, ((ty + 1) * sh / th).max(ty * sh / th + 1).min(sh));
-        for tx in 0..tw {
-            let (x0, x1) = (tx * sw / tw, ((tx + 1) * sw / tw).max(tx * sw / tw + 1).min(sw));
-            let mut sum = [0u64; 3];
-            for y in y0..y1 {
-                let row = &p.rgb[(y * sw + x0) * 3..(y * sw + x1) * 3];
-                for px in row.as_chunks::<3>().0 {
-                    for c in 0..3 {
-                        sum[c] += u64::from(px[c]);
-                    }
-                }
-            }
-            let n = ((y1 - y0) * (x1 - x0)).max(1) as u64;
-            out.extend(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)));
-        }
-    }
-    out
+    shrink(p.width, p.height, &p.rgb, tw, th)
 }
 
-/// The largest PNG the engine sends inline: its base64 limit, decoded.
-const MAX_PNG: usize = crate::MAX_INLINE_MEDIA / 4 * 3;
-/// Captures are not made narrower than this to fit `MAX_PNG`.
-const MIN_WIDTH: u32 = 320;
-
-/// A capture, scaled and encoded. A busy window (a web page full of
-/// pictures) can encode past what the engine sends inline even at
-/// `MAX_WIDTH`, so it is scaled down by a quarter until it fits, or down
-/// to `MIN_WIDTH`.
+/// Scale to the display bounds, then fit the JPEG to the inline budget.
 fn encode(pixels: &Pixels) -> (u32, u32, Vec<u8>) {
-    let (mut tw, mut th) = fit(pixels.width, pixels.height);
-    loop {
-        let png = png_rgb(tw, th, &downscale(pixels, tw, th));
-        if png.len() <= MAX_PNG || tw <= MIN_WIDTH {
-            return (tw, th, png);
-        }
-        (tw, th) = ((tw * 3 / 4).max(MIN_WIDTH), (th * 3 / 4).max(1));
-    }
+    let (tw, th) = fit(pixels.width, pixels.height);
+    fit_image(tw, th, downscale(pixels, tw, th))
 }
 
 fn button(b: Button) -> win::Button {
@@ -471,11 +335,19 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn windows(&self, app_id: &str) -> BackendResult<Vec<WindowRef>> {
+        Ok(self.all_windows().await?.into_iter().filter(|w| w.app_id == app_id).collect())
+    }
+
+    /// In `EnumWindows`' order, which is the Z order: the window in front first.
+    async fn all_windows(&self) -> BackendResult<Vec<WindowRef>> {
         let screen = win::virtual_screen();
         Ok(Self::listed()?
             .into_iter()
-            .filter(|(_, id)| id == app_id)
-            .map(|(w, id)| WindowRef { window_id: self.id_for(&w), app_id: id, title: w.title.clone(), epoch: epoch(w.rect, screen) })
+            .map(|(w, id)| {
+                let window_id = self.id_for(&w);
+                let scaled = self.with_state(|s| s.captures.get(&window_id).map_or_default(|c| c.scaled));
+                WindowRef { window_id, app_id: id, title: w.title, epoch: epoch(w.rect, screen, scaled) }
+            })
             .collect())
     }
 
@@ -488,39 +360,34 @@ impl ComputerBackend for WindowsBackend {
         let handle = window.handle;
         let captured = blocking("capturing the window", move || {
             win::capture_window(handle).map(|(frame, pixels)| {
-                let (w, h, png) = encode(&pixels);
-                (frame, (w, h), png)
+                let (w, h, image) = encode(&pixels);
+                (frame, (w, h), image)
             })
         })
         .await?;
-        let (frame, scaled, png) = captured.map_err(|e| failed(format!("could not capture the window: {e}")))?;
-        let epoch = epoch(frame, win::virtual_screen());
-        let capture = Capture { epoch, left: frame.left, top: frame.top, span: (frame.width, frame.height), scaled };
+        let (frame, scaled, image) = captured.map_err(|e| failed(format!("could not capture the window: {e}")))?;
+        let capture = Capture::new(frame, win::virtual_screen(), scaled);
         self.with_state(|s| s.captures.insert(window_id.to_owned(), capture));
         Ok(NativeObservation {
-            window: Some(WindowRef { window_id: window_id.to_owned(), app_id: app, title: window.title, epoch }),
+            window: Some(WindowRef { window_id: window_id.to_owned(), app_id: app, title: window.title, epoch: capture.epoch }),
             width: scaled.0,
             height: scaled.1,
-            png,
+            image,
             elements: vec![],
         })
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
         let captured = blocking("capturing the display", || win::capture_screen().map(|(_, pixels)| encode(&pixels))).await?;
-        let (width, height, png) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
-        Ok(NativeObservation { window: None, width, height, png, elements: vec![] })
+        let (width, height, image) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
+        Ok(NativeObservation { window: None, width, height, image, elements: vec![] })
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
         let id = &action.window.window_id;
         let window = self.current(id)?;
         let capture = self.with_state(|s| s.captures.get(id).copied()).ok_or_else(|| not_found("observe the window first"))?;
-        let now = epoch(window.rect, win::virtual_screen());
-        if capture.epoch != action.window.epoch || now != action.window.epoch {
-            return Err(not_found("the window moved or the displays changed since the observation"));
-        }
-        let step = Step::plan(action.input, &capture)?;
+        let step = capture.plan(window.rect, win::virtual_screen(), action)?;
         let held = match &step {
             Step::Drag { button, .. } => Some(*button),
             _ => None,
@@ -549,12 +416,13 @@ impl ComputerBackend for WindowsBackend {
         // the Run dialog finds; else a Start menu entry with this program.
         let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
         let program = launcher_for(app_id).to_owned();
+        let inventory = self.inventory;
         let launched = blocking("launching", move || {
             if let Some(shell_id) = remembered {
                 return win::launch_start_app(&shell_id);
             }
-            if win::find_program(&program).is_none()
-                && let Some(entry) = find_start_app(&program)?
+            if (inventory.find_program)(&program).is_none()
+                && let Some(entry) = inventory.find_start_app(&program)?
             {
                 return win::launch_start_app(&entry.shell_id);
             }
@@ -564,21 +432,13 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
-        let program = program_for(name);
         let said = name.to_owned();
+        let inventory = self.inventory;
         // A program the Run dialog finds (App Paths, the search path), else
         // an app the Start menu lists (store apps, per-user installs).
-        let found = blocking("finding the application", move || -> io::Result<Option<(AppRef, Option<String>)>> {
-            if let Some(program) = program
-                && let Some(path) = win::find_program(launcher_for(app_for(&program)))
-            {
-                let name = win::program_name(&path).unwrap_or_else(|| app_name(&path));
-                return Ok(Some((AppRef { app_id: app_for(&program).to_owned(), name }, None)));
-            }
-            Ok(find_start_app(&said)?.map(|e| (AppRef { app_id: e.app_id, name: e.name }, Some(e.shell_id))))
-        })
-        .await?
-        .map_err(|e| failed(format!("could not read the Start menu: {e}")))?;
+        let found = blocking("finding the application", move || inventory.installed_app(&said))
+            .await?
+            .map_err(|e| failed(format!("could not read the Start menu: {e}")))?;
         let (app, shell_id) = found.ok_or_else(|| not_found(format!("no installed application is called {name:?}")))?;
         self.with_state(|s| match shell_id {
             Some(id) => s.start_menu.insert(app.app_id.clone(), id),
@@ -588,13 +448,14 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn default_browser(&self) -> BackendResult<AppRef> {
-        let path = blocking("finding the default browser", win::default_browser).await?;
+        let path = blocking("finding the default browser", self.inventory.default_browser).await?;
         let path = path.ok_or_else(|| not_found("Windows has no default browser for https links"))?;
         let app_id = app_id(&path)
             .filter(|id| launchable(id))
             .ok_or_else(|| not_found("the default browser is not a program this backend opens"))?;
         let p = path.clone();
-        let friendly = blocking("finding the default browser", move || win::program_name(&p)).await?;
+        let program_name = self.inventory.program_name;
+        let friendly = blocking("finding the default browser", move || program_name(&p)).await?;
         Ok(AppRef { app_id, name: friendly.unwrap_or_else(|| app_name(&path)) })
     }
 
@@ -608,7 +469,7 @@ impl ComputerBackend for WindowsBackend {
         }
         // The default browser opens the link through its registration, as
         // a click on it would; another browser gets it as its argument.
-        let default = blocking("finding the default browser", win::default_browser).await?;
+        let default = blocking("finding the default browser", self.inventory.default_browser).await?;
         let program = (default.as_deref().and_then(self::app_id).as_deref() != Some(app_id)).then(|| launcher_for(app_id).to_owned());
         let url = url.to_owned();
         blocking("opening the page", move || win::open_url(program.as_deref(), &url)).await?.map_err(|e| not_found(e.to_string()))
@@ -664,202 +525,4 @@ fn drag(path: &[(i32, i32)], button: win::Button) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backend::Point;
-
-    #[test]
-    fn captures_fit_the_limit_and_keep_their_shape() {
-        assert_eq!(fit(800, 600), (800, 600));
-        assert_eq!(fit(2560, 1600), (1280, 800));
-        assert_eq!(fit(3840, 1080), (1280, 360));
-        assert_eq!(fit(1000, 2000), (400, 800));
-        assert_eq!(fit(100_000, 1), (1280, 1));
-    }
-
-    #[test]
-    fn a_busy_capture_is_scaled_down_until_it_fits_inline() {
-        // Noise barely compresses: 1280×800 of it is ~3 MB as PNG.
-        let mut seed = 0x2545_f491_u32;
-        let rgb = (0..1280 * 800 * 3)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                seed.to_le_bytes()[0]
-            })
-            .collect();
-        let (w, h, png) = encode(&Pixels { width: 1280, height: 800, rgb });
-        assert!(png.len() <= MAX_PNG, "{w}x{h} is {} bytes", png.len());
-        assert!((MIN_WIDTH..1280).contains(&w) && (h * 1280).abs_diff(w * 800) <= 1280 * 2, "{w}x{h} keeps the aspect ratio");
-        // A plain window is not shrunk.
-        let plain = Pixels { width: 1280, height: 800, rgb: vec![200; 1280 * 800 * 3] };
-        let (w, h, _) = encode(&plain);
-        assert_eq!((w, h), (1280, 800));
-    }
-
-    #[test]
-    fn downscaling_averages_blocks() {
-        // 4×2 → 2×1: each target pixel averages a 2×2 block.
-        let rgb: Vec<u8> =
-            [[0, 0, 0], [100, 100, 100], [10, 20, 30], [30, 40, 50], [100, 100, 100], [200, 200, 200], [50, 60, 70], [70, 80, 90]].concat();
-        let p = Pixels { width: 4, height: 2, rgb };
-        assert_eq!(downscale(&p, 2, 1), vec![100, 100, 100, 40, 50, 60]);
-        assert_eq!(downscale(&p, 4, 2), p.rgb);
-    }
-
-    #[test]
-    fn capture_pixels_map_to_the_centre_of_their_screen_block() {
-        let c = Capture { epoch: 1, left: -1920, top: 100, span: (2560, 1600), scaled: (1280, 800) };
-        assert_eq!(c.to_screen(0, 0), (-1919, 101));
-        assert_eq!(c.to_screen(1279, 799), (-1920 + 2559, 100 + 1599));
-        let same = Capture { span: (640, 480), scaled: (640, 480), ..c };
-        assert_eq!(same.to_screen(10, 20), (-1910, 120));
-        // A DPI-scaled window's 2/3-size image spans its whole frame.
-        let dpi = Capture { span: (938, 619), scaled: (625, 412), ..c };
-        assert_eq!(dpi.to_screen(312, 370), (-1920 + 469, 100 + 556));
-    }
-
-    #[test]
-    fn steps_are_planned_in_screen_coordinates_before_anything_is_sent() {
-        let c = Capture { epoch: 1, left: 50, top: 60, span: (200, 100), scaled: (100, 50) };
-        let click = Step::plan(Input::Click { x: 10, y: 5, button: Button::Right, count: 2 }, &c);
-        assert_eq!(click, Ok(Step::Click { at: (71, 71), button: win::Button::Right, count: 2 }));
-        let drag = Step::plan(Input::Drag { path: vec![Point { x: 0, y: 0 }, Point { x: 99, y: 49 }], button: Button::Left }, &c);
-        assert_eq!(drag.as_ref().map(Step::points), Ok(vec![(51, 61), (249, 159)]));
-        let keys = Step::plan(Input::PressKeys(vec!["ctrl+a".into(), "Backspace".into()]), &c);
-        assert!(matches!(&keys, Ok(Step::Keys(k)) if k.len() == 2 && k[0].len() == 2), "{keys:?}");
-        assert!(keys.is_ok_and(|k| k.points().is_empty()));
-        let unknown = Step::plan(Input::PressKeys(vec!["ctrl+hyper".into()]), &c);
-        assert!(matches!(unknown, Err(e) if e.kind == BackendErrorKind::Unsupported && e.message.contains("hyper")));
-        let element = Step::plan(Input::ElementAction { element_id: "e".into(), action: "press".into() }, &c);
-        assert!(matches!(element, Err(e) if e.kind == BackendErrorKind::Unsupported));
-    }
-
-    #[test]
-    fn only_bare_program_names_are_launched() {
-        for ok in ["notepad.exe", "mspaint.exe", "my-app_2.0.exe"] {
-            assert!(launchable(ok), "{ok}");
-        }
-        for bad in ["", ".exe", "notepad", "Notepad.exe", r"c:\windows\notepad.exe", "../x.exe", "a b.exe", "cmd.exe /c x", "x.exe.lnk"] {
-            assert!(!launchable(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn names_people_use_become_program_files() {
-        for (name, program) in [
-            ("chrome", "chrome.exe"),
-            ("Chrome.EXE", "chrome.exe"),
-            (" Google Chrome ", "chrome.exe"),
-            ("Microsoft Edge", "msedge.exe"),
-            ("notepad", "notepad.exe"),
-            ("calculator", "calc.exe"),
-        ] {
-            assert_eq!(program_for(name).as_deref(), Some(program), "{name}");
-        }
-        // Calculator's windows are calculatorapp.exe's; calc.exe starts it.
-        assert_eq!((app_for("calc.exe"), launcher_for("calculatorapp.exe")), ("calculatorapp.exe", "calc.exe"));
-        assert_eq!((app_for("notepad.exe"), launcher_for("notepad.exe")), ("notepad.exe", "notepad.exe"));
-        for bad in ["", ".exe", "google chrome canary", r"c:\x\chrome", "a&b", "cmd /c x"] {
-            assert_eq!(program_for(bad), None, "{bad}");
-        }
-    }
-
-    /// Against this machine: finds Notepad by name and reports what it
-    /// cannot find. Starts nothing.
-    #[tokio::test]
-    async fn resolves_installed_programs_by_name() {
-        let backend = WindowsBackend::new();
-        let notepad = backend.resolve_application("Notepad").await;
-        assert_eq!(notepad.map(|a| a.app_id), Ok("notepad.exe".to_owned()));
-        // Calculator is known by its windows' program, by either name.
-        for name in ["Calculator", "calculatorapp.exe"] {
-            let calc = backend.resolve_application(name).await;
-            assert_eq!(calc.map(|a| a.app_id), Ok("calculatorapp.exe".to_owned()), "{name}");
-        }
-        let missing = backend.resolve_application("portos-no-such-program").await.unwrap_err();
-        assert_eq!(missing.kind, BackendErrorKind::NotFound, "{missing:?}");
-        // A machine may have no default browser (a CI runner); either way
-        // the answer is a launchable program or NotFound.
-        match backend.default_browser().await {
-            Ok(b) => assert!(launchable(&b.app_id), "{b:?}"),
-            Err(e) => assert_eq!(e.kind, BackendErrorKind::NotFound, "{e:?}"),
-        }
-    }
-
-    #[test]
-    fn start_menu_names_match_the_way_people_say_them() {
-        assert_eq!(name_rank("Settings", "Settings"), Some(0));
-        assert_eq!(name_rank(" clock ", "Clock"), Some(0));
-        assert_eq!(name_rank("microsoft  teams", "Microsoft Teams"), Some(0));
-        assert_eq!(name_rank("Teams", "Microsoft Teams"), Some(1));
-        assert_eq!(name_rank("Windows Settings", "Settings"), Some(1));
-        assert_eq!(name_rank("Teams", "Microsoft Teams (personal)"), None);
-        assert_eq!(name_rank("Team", "Microsoft Teams"), None);
-        assert_eq!(name_rank("", "Microsoft"), None);
-        assert_eq!(name_rank("microsoft", "Microsoft Teams"), None);
-    }
-
-    /// Against this machine: finds Settings through the Start menu, as the
-    /// program its windows have, and remembers the entry to open. Starts
-    /// nothing. Skipped where the Start menu has no Settings (a server
-    /// without the desktop experience).
-    #[tokio::test]
-    async fn resolves_start_menu_apps_by_name() {
-        let listed = win::start_apps().unwrap_or_default();
-        let Some(settings) = listed.iter().find(|a| a.name == "Settings" && a.id.starts_with("windows.immersivecontrolpanel_")) else {
-            return;
-        };
-        let backend = WindowsBackend::new();
-        for name in ["Settings", "windows settings", "SystemSettings.exe"] {
-            let found = backend.resolve_application(name).await;
-            assert_eq!(found.map(|a| (a.app_id, a.name)), Ok(("systemsettings.exe".to_owned(), "Settings".to_owned())), "{name}");
-        }
-        let remembered = backend.with_state(|s| s.start_menu.get("systemsettings.exe").cloned());
-        assert_eq!(remembered.as_deref(), Some(settings.id.as_str()));
-        // A program on the search path is still the program, not an entry.
-        assert_eq!(backend.resolve_application("notepad").await.map(|a| a.app_id), Ok("notepad.exe".to_owned()));
-        assert!(backend.with_state(|s| !s.start_menu.contains_key("notepad.exe")));
-    }
-
-    #[test]
-    fn epochs_change_with_geometry_and_displays() {
-        let frame = ScreenRect { left: 0, top: 0, width: 800, height: 600 };
-        let screen = ScreenRect { left: 0, top: 0, width: 1920, height: 1080 };
-        assert_eq!(epoch(frame, screen), epoch(frame, screen));
-        assert_ne!(epoch(frame, screen), epoch(ScreenRect { left: 1, ..frame }, screen));
-        assert_ne!(epoch(frame, screen), epoch(frame, ScreenRect { width: 3840, ..screen }));
-    }
-
-    #[test]
-    fn app_ids_are_lowercase_file_names() {
-        assert_eq!(app_id(Path::new(r"C:\Windows\System32\Notepad.EXE")).as_deref(), Some("notepad.exe"));
-        assert_eq!(app_name(Path::new(r"C:\Windows\System32\Notepad.EXE")), "Notepad");
-    }
-
-    /// Against this machine's real desktop: lists applications and windows
-    /// and observes one. Reads only; sends no input.
-    #[tokio::test]
-    async fn lists_and_observes_a_real_window() {
-        let backend = WindowsBackend::new();
-        if !backend.interactive_session_available() {
-            return;
-        }
-        let apps = backend.applications().await;
-        assert!(apps.is_ok(), "{apps:?}");
-        for app in apps.unwrap_or_default() {
-            let windows = backend.windows(&app.app_id).await.unwrap_or_default();
-            let Some(w) = windows.first() else { continue };
-            // The same window keeps its ID.
-            let again = backend.windows(&app.app_id).await.unwrap_or_default();
-            assert!(again.iter().any(|x| x.window_id == w.window_id), "{w:?} {again:?}");
-            if let Ok(obs) = backend.observe(&w.window_id).await {
-                assert!(obs.width > 0 && obs.width <= MAX_WIDTH && obs.height <= MAX_HEIGHT);
-                assert_eq!(&obs.png[..8], b"\x89PNG\r\n\x1a\n");
-                assert_eq!(obs.window.as_ref().map(|x| &x.window_id), Some(&w.window_id));
-                return;
-            }
-        }
-    }
-}
+mod tests;

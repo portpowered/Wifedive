@@ -1,0 +1,39 @@
+{
+  "tool": "memory.history.page",
+  "variant": "during-close",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "input.accepted",
+      "delivery": "bad"
+    },
+    {
+      "type": "memory.history.request",
+      "origin_revision": 0,
+      "page_index": 0,
+      "stream": "gzip-binary-v1"
+    },
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "change",
+        "base_revision": 0,
+        "next_task_id": 1,
+        "tasks": [],
+        "delete_task_ids": [],
+        "items": [],
+        "files": [],
+        "delete_file_ids": []
+      }
+    }
+  ],
+  "expect": {
+    "type": "memory.history.page"
+  },
+  "outcome": "suppressed",
+  "pages": []
+}

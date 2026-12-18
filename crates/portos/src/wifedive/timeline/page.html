@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wifedive timeline</title>
+<style>
+  body { font: 13px system-ui, sans-serif; margin: 16px; color: #1d1d1f; background: #fff; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 24px 0 2px; padding-top: 8px; border-top: 1px solid #e5e5ea; }
+  h3 { font-size: 13px; margin: 14px 0 4px; color: #3a3a3c; }
+  p.note, span.note { color: #6e6e73; margin: 2px 0 8px; }
+  code { font: 12px ui-monospace, monospace; }
+  table { border-collapse: collapse; margin: 4px 0 12px; }
+  th, td { padding: 3px 12px; text-align: right; border-bottom: 1px solid #e5e5ea; font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  section > table th:first-child { width: 300px; }
+  section > table th:not(:first-child) { width: 90px; }
+  #detail th:nth-child(2), #detail td:nth-child(2) { text-align: left; }
+  th.group { text-align: center; border-left: 1px solid #c7c7cc; }
+  .muted { color: #8e8e93; }
+  th { font-weight: 600; color: #3a3a3c; border-bottom-color: #c7c7cc; }
+  tbody tr:hover { background: #f5f5f7; }
+  #chart { border: 1px solid #d1d1d6; cursor: grab; user-select: none; display: block; width: 100%; }
+  #chart.drag { cursor: grabbing; }
+  #chart text { font-size: 11px; }
+  #tip { position: fixed; pointer-events: none; background: #1d1d1f; color: #fff; padding: 6px 8px; border-radius: 4px;
+         white-space: pre; font: 12px ui-monospace, monospace; display: none; z-index: 1; }
+  #wf-scroll { max-height: 480px; overflow-y: auto; border: 1px solid #d1d1d6; }
+  #wf-axis { position: sticky; top: 0; background: #fff; z-index: 1; border-bottom: 1px solid #e5e5ea; }
+  #wf-axis, #waterfall { display: block; width: 100%; cursor: grab; user-select: none; }
+  #waterfall text, #wf-axis text { font-size: 11px; }
+  .toolbar { margin: 4px 0; }
+  .toolbar button { font: inherit; padding: 2px 10px; }
+  .legend { margin: 4px 0; line-height: 1.8; }
+  .legend b { font-weight: 600; color: #3a3a3c; margin-right: 6px; }
+  .legend span { display: inline-block; margin-right: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: -1px; border-radius: 2px; }
+  #detail { margin-top: 8px; min-height: 24px; }
+  #detail table { margin: 4px 0; }
+  .grid { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  figure { margin: 0; }
+  figcaption { font-weight: 600; color: #3a3a3c; }
+  figcaption .n { font-weight: 400; color: #6e6e73; margin-left: 6px; }
+  svg.dist { display: block; }
+  svg.dist text { font-size: 10px; font-variant-numeric: tabular-nums; }
+  svg.dist text.axis { fill: #8e8e93; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<p class="note">Times on the recording's axis, from its start.</p>
+<section id="timeline">
+<h2>Timeline</h2>
+<div class="toolbar"><button id="reset" type="button">Show all</button>
+<span class="note">Wheel to zoom, drag to pan, hover for details, click an action or memory update for its stages.</span></div>
+<div class="legend" id="legend"></div>
+<svg id="chart" height="400"></svg>
+<div id="detail"><p class="note">Click an action or memory update to list its stages.</p></div>
+</section>
+<section id="waterfall-section">
+<h2>Commands: received → acted → visible</h2>
+<p class="note">One row per command in arrival order, on the same time axis (zoom and pan here or above). Muted: from the frame the server decided on to our receiving the command. Then our wait, input and answer, and result sent to visible (ink: presented on the overlay). Hover a bar for every stamp, click for the table.</p>
+<div id="wf-scroll"><svg id="wf-axis" height="22"></svg><svg id="waterfall"></svg></div>
+</section>
+<!--TIMELINE_REPORT-->
+<div id="tip"></div>
+<script>
+"use strict";
+const DATA = /*TIMELINE_DATA*/null;
+/*TIMELINE_SCRIPT*/
+</script>
+</body>
+</html>

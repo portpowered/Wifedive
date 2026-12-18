@@ -38,7 +38,7 @@ pub fn subscribe() -> (broadcast::Receiver<Value>, u64) {
 }
 
 /// Removes ANSI escape sequences (`ESC [ ... letter`).
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

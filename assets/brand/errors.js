@@ -33,24 +33,34 @@
   // says more (the first whose `when` matches the raw message wins).
   const KNOWN = {
     // ---- Starting Port OS (the tray) --------------------------------------
+    WIFEDIVE_SETUP_BUSY: {
+      title: "Wifedive setup is busy",
+      what: "There are settings still waiting to be saved.",
+      fix: "Try again.",
+    },
+    WIFEDIVE_SETUP_OUTCOME_UNKNOWN: {
+      title: "Couldn't confirm the save",
+      what: "Wifedive may have saved the setting.",
+      fix: "Check the current setting before trying again.",
+    },
     PORTOS_NOT_FOUND: {
-      title: "Couldn't start Port OS",
-      what: "Port OS couldn't find its own program (`portos`) next to the tray.",
-      fix: "Reinstall Port OS, then try again.",
+      title: "Couldn't start Port OS Wifedive",
+      what: "Port OS Wifedive couldn't find its own program (`portos`) next to the tray.",
+      fix: "Reinstall Port OS Wifedive, then try again.",
     },
     PORTOS_FAILED: {
-      title: "Couldn't start Port OS",
-      what: "Port OS couldn't run its own program (`portos`).",
+      title: "Couldn't start Port OS Wifedive",
+      what: "Port OS Wifedive couldn't run its own program (`portos`).",
       fix: "Try again. If it keeps failing, run `portos doctor` to see what's wrong.",
     },
     DAEMON_START_FAILED: {
-      title: "Couldn't start Port OS",
-      what: "Port OS's background service didn't start.",
+      title: "Couldn't start Port OS Wifedive",
+      what: "Port OS Wifedive's background service didn't start.",
       fix: "Try again. If it keeps failing, run `portos daemon` in a terminal to see why.",
     },
     DAEMON_TIMEOUT: {
-      title: "Port OS is taking too long",
-      what: "Port OS's background service didn't answer within 30 seconds.",
+      title: "Port OS Wifedive is taking too long",
+      what: "Port OS Wifedive's background service didn't answer within 30 seconds.",
       fix: `Try again. If it keeps happening, check ${LOG}.`,
     },
     // ---- Signing in to Port OS (the tray's setup) ---------------------------
@@ -86,13 +96,13 @@
     },
     DROID_SETUP_FAILED: {
       title: "Couldn't set up the droid",
-      what: "Port OS couldn't set up the droid.",
+      what: "Port OS Wifedive couldn't set up the droid.",
       fix: "Try again. If it keeps failing, run `portos agent setup` in a terminal to see why.",
       cases: [
         {
           when: /not bundled/i,
-          what: "Port OS couldn't find the droid's plugin that comes with it.",
-          fix: "Reinstall Port OS, then try again.",
+          what: "Port OS Wifedive couldn't find the droid's plugin that comes with it.",
+          fix: "Reinstall Port OS Wifedive, then try again.",
         },
         {
           when: /not set up|no droid yet/i,
@@ -103,8 +113,13 @@
     },
     DROID_NOT_STARTED: {
       title: "The droid didn't start",
-      what: "Port OS is running, but the droid didn't start.",
+      what: "Port OS Wifedive is running, but the droid didn't start.",
       fix: "Try again. If it keeps failing, check `logs\\instances\\agent.log` in the Port OS home, or run `portos instances list`.",
+    },
+    WIFEDIVE_SETUP_FAILED: {
+      title: "Couldn't set up wifedive",
+      what: "Port OS Wifedive couldn't prepare the bundled wifedive plugin and droid voice.",
+      fix: "Try again. If it keeps failing, close Port OS Wifedive, reinstall it, then start the tray again.",
     },
     DROID_UNREACHABLE: {
       title: "Couldn't reach the droid",
@@ -114,35 +129,140 @@
     // ---- Choosing an agent and saving settings (the tray) ---------------
     AGENT_UNKNOWN: {
       title: "Couldn't choose this agent",
-      what: "Port OS doesn't know this agent.",
+      what: "Port OS Wifedive doesn't know this agent.",
       fix: "Close this window and open Choose agent again.",
     },
     AGENT_NOT_INSTALLED: {
       title: "Couldn't choose this agent",
       what: "This agent's character isn't part of this installation.",
-      fix: "Choose another agent, or reinstall Port OS to get them all.",
+      fix: "Choose another agent, or reinstall Port OS Wifedive to get them all.",
     },
     AGENT_NOT_SAVED: {
       title: "Couldn't save your agent",
-      what: "Port OS couldn't save the droid's new character and voice.",
-      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take the change.",
+      what: "Port OS Wifedive couldn't save the droid's new character and voice.",
+      fix: "Try again. If it keeps failing, update Port OS Wifedive: an older droid can't take the change.",
     },
     CAMERA_NOT_SAVED: {
       title: "Couldn't save the camera setting",
-      what: "Port OS couldn't save whether the droid may use the camera.",
-      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take the change.",
+      what: "Port OS Wifedive couldn't save whether the droid may use the camera.",
+      fix: "Try again. If it keeps failing, update Port OS Wifedive: an older droid can't take the change.",
     },
     SETTINGS_NOT_SAVED: {
       title: "Couldn't save your settings",
-      what: "Port OS couldn't save the droid's settings. Your changes are still here.",
-      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take them.",
+      what: "Port OS Wifedive couldn't save the droid's settings. Your changes are still here.",
+      fix: "Try again. If it keeps failing, update Port OS Wifedive: an older droid can't take them.",
     },
     // ---- The droid and Codex --------------------------------------------
+    // ---- The wifedive call (`voice = "wifedive"`) --------------------------
+    // Another agent's `start-session`: the call is the Skydive worker's.
+    WIFEDIVE_NOT_AVAILABLE: {
+      title: "Couldn't start a call",
+      what: "Another agent can't start a wifedive call through the droid.",
+      fix: "Start it with `portos wifedive start`, or send it words with `portos wifedive say`.",
+    },
+    WIFEDIVE_REFUSED: {
+      title: "Couldn't start a call",
+      what: "wifedive refused: a call is already running, or the wifedive plugin isn't running.",
+      fix: "End the call that's running, or run `portos wifedive status` to see why, then try again.",
+    },
+    WIFEDIVE_UNREACHABLE: {
+      title: "Couldn't reach wifedive",
+      what: "The droid couldn't reach the wifedive call: Port OS Wifedive isn't running, or its `portos` is missing.",
+      fix: `Start Port OS Wifedive, then try again. If it keeps failing, check ${LOG}.`,
+    },
+    WIFEDIVE_CALL_FAILED: {
+      title: "The call failed",
+      what: "wifedive couldn't do it. Details says why: the computer may be locked, or you may need to sign in.",
+      fix: "Run `portos wifedive status` to see why, then try again.",
+    },
+    WIFEDIVE_OUTCOME_UNKNOWN: {
+      title: "Not sure the call got it",
+      what: "wifedive didn't answer in time, so the droid doesn't know whether it took the command.",
+      fix: "Run `portos wifedive status` to see where the call is before you try again.",
+    },
+    // The call's own cards (Wifedive CX §5): why a call couldn't start, or ended
+    // without you ending it. The droid sleeps again after a while.
+    SKYDIVE_NO_ACCESS: {
+      title: "This account can't use Skydive",
+      what: "OpenAI turned the call down for this ChatGPT account (HTTP 403).",
+      fix: "Sign in with an account that has Skydive, then try again.",
+    },
+    SKYDIVE_BUSY: {
+      title: "OpenAI is busy",
+      what: "OpenAI couldn't take the call just now.",
+      fix: "Try again in a minute.",
+    },
+    // A 503 to the offer: busy, and the call may have started anyway.
+    SKYDIVE_BUSY_UNSURE: {
+      title: "OpenAI is busy",
+      what: "OpenAI couldn't take the call just now, and wifedive isn't sure the call started.",
+      fix: "Run `portos wifedive status` to see whether a call is running, then try again in a minute.",
+    },
+    SKYDIVE_CLIENT_OUTDATED: {
+      title: "wifedive needs an update",
+      what: "OpenAI no longer takes calls from this version of wifedive.",
+      fix: "Update Port OS Wifedive, then try again.",
+    },
+    DISPLAY_GRANT_REQUIRED: {
+      title: "Choose a screen",
+      what: "wifedive needs a screen it may see and act on, and none is chosen.",
+      fix: "Choose one with Screen…, or in Droid settings under Screen and microphone, then try again.",
+      cases: [
+        {
+          when: /disconnected/i,
+          what: "The screen the call was acting on was disconnected, so the call ended.",
+          fix: "Connect it again, or choose another one with Screen…, then try again.",
+        },
+      ],
+    },
+    SCREEN_CAPTURE_UNAVAILABLE: {
+      title: "Can't see this screen",
+      what: "wifedive can't capture the screen on this computer.",
+      fix: `Check that the screen is on and not locked, then try again. If it keeps failing, check ${LOG}.`,
+    },
+    SKYDIVE_CONNECTION_LOST: {
+      title: "Call dropped",
+      what: "The connection was lost. Your keyboard and mouse were released.",
+      fix: "Check your network, then start a new call.",
+      cases: [
+        {
+          when: /may not have finished/i,
+          what: "The connection was lost while wifedive was doing something. Your keyboard and mouse were released, and the last action may not have finished.",
+          fix: "Check the screen, then start a new call.",
+        },
+      ],
+    },
+    SKYDIVE_PROTOCOL_ERROR: {
+      title: "Something went wrong",
+      what: "wifedive ended the call because of a problem on its side. Your keyboard and mouse were released.",
+      fix: `Start a new call. If it happens again, check ${LOG}.`,
+    },
+    SKYDIVE_CALL_ENDED: {
+      title: "Call ended",
+      what: "The server ended the call.",
+      fix: "Start a new call when you're ready.",
+    },
+    SECURE_DESKTOP: {
+      title: "Windows asked for your permission",
+      what: "An administrator prompt or the sign-in screen stayed up, so the call ended. wifedive can't see or answer those.",
+      fix: "Answer the prompt yourself, then start a new call.",
+    },
+    SKYDIVE_STORE_UNREADABLE: {
+      title: "Your tasks couldn't be saved",
+      what: "Saving the call's tasks and notes failed, so the call ended. The next call starts fresh.",
+      fix: `Start a new call. If it keeps happening, check ${LOG}.`,
+      notice: {
+        title: "Your saved tasks couldn't be read",
+        what: "This call started fresh. Your old copy was kept.",
+        fix: `If it keeps happening, check ${LOG}.`,
+      },
+    },
     AGENT_NOT_READY: {
       title: "The droid isn't ready",
       what: "The droid isn't set up yet: Codex is missing, starting or signed out.",
       fix: "Wait a few seconds, then try again.",
       cases: [
+
         {
           when: /sign in/i,
           what: "The droid needs you to sign in to ChatGPT first.",
@@ -163,7 +283,7 @@
     },
     CODEX_NOT_FOUND: {
       title: "Codex isn't installed",
-      what: "The droid thinks with Codex, and Port OS couldn't find or run it.",
+      what: "The droid thinks with Codex, and Port OS Wifedive couldn't find or run it.",
       fix: "Install Codex (`npm install -g @openai/codex`), then try again.",
     },
     CODEX_EXITED: {
@@ -173,7 +293,7 @@
     },
     CODEX_REFUSED: {
       title: "Codex refused",
-      what: "Codex answered with an error. A Codex too old or too new for Port OS is the usual cause.",
+      what: "Codex answered with an error. A Codex too old or too new for Port OS Wifedive is the usual cause.",
       fix: "Update Codex, then try again.",
     },
     CODEX_TIMEOUT: {
@@ -188,7 +308,7 @@
     },
     CODEX_LOGIN_UNEXPECTED: {
       title: "Couldn't sign in to ChatGPT",
-      what: "Codex answered the sign-in in a way Port OS doesn't understand.",
+      what: "Codex answered the sign-in in a way Port OS Wifedive doesn't understand.",
       fix: "Update Codex, then try again.",
     },
     TURN_FAILED: {
@@ -206,6 +326,17 @@
       what: "The voice call didn't start.",
       fix: "Try again. If it keeps failing, run `portos agent doctor` to see why.",
       cases: [
+        // Wifedive CX B2, B3: the Skydive server can't be reached, or its media can't.
+        {
+          when: /cannot reach the skydive server/i,
+          what: "You're offline, or OpenAI can't be reached.",
+          fix: "Check your network, then try again.",
+        },
+        {
+          when: /connect timed out at stage/i,
+          what: "A firewall or VPN may be blocking OpenAI's media servers.",
+          fix: "Try another network, or ask whoever runs the firewall or VPN to allow them, then try again.",
+        },
         { when: /connection failed/i, what: "The voice call's connection failed.", fix: "Check your network, then try again." },
         { when: /didn't answer|did not answer/i, what: "The droid didn't answer the call.", fix: "Try again." },
       ],
@@ -220,10 +351,25 @@
       what: "This Codex can't make the voice call the droid's settings ask for.",
       fix: "Choose another voice in Droid settings, or run `portos agent doctor` to see what's needed.",
     },
+    SKYDIVE_HISTORY_REFUSED: {
+      title: "Starting without earlier history",
+      what: "Skydive couldn't use this computer's earlier call history, so this call starts without it.",
+      fix: "Nothing to do. The call goes on.",
+      notice: {
+        title: "Starting without earlier history",
+        what: "Skydive couldn't use this computer's earlier call history, so this call starts without it.",
+        fix: "Nothing to do. The call goes on.",
+      },
+    },
     MICROPHONE_UNAVAILABLE: {
       title: "Couldn't use the microphone",
       what: "The microphone didn't open.",
       fix: "Check that a microphone is connected, then try again.",
+      notice: {
+        title: "Couldn't use the microphone",
+        what: "The call is continuing with text. You can still type.",
+        fix: "Reconnect your microphone or choose another one in Windows to resume voice input.",
+      },
       cases: [
         {
           when: /blocked/i,
@@ -244,7 +390,6 @@
     [/^codex is still starting/i, "AGENT_NOT_READY"],
     [/still working on the last request/i, "AGENT_BUSY"],
   ];
-
   function codeOf(error) {
     if (error.code) return String(error.code);
     const message = String(error.message || "");
@@ -259,7 +404,7 @@
     const code = codeOf(error);
     const message = String(error.message || "").trim();
     const entry = Object.prototype.hasOwnProperty.call(KNOWN, code) ? KNOWN[code] : null;
-    const base = entry || GENERIC;
+    const base = (error.notice && entry?.notice) || entry || GENERIC;
     const match = (entry && entry.cases && entry.cases.find((c) => c.when.test(message))) || {};
     return {
       code,

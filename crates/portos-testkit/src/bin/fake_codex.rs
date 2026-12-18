@@ -59,6 +59,12 @@
 //!   that transcript on, [`realtime::script::GESTURE_MS`] into the call's
 //!   script: each line word by word (`thread/realtime/transcript/delta`),
 //!   then whole (`.../done`), as Codex passes on what is said on the call.
+//! - With `CODEX_HOME/fake-direct-lines` (lines of words), a realtime start
+//!   passes each line on as the user's (`thread/realtime/transcript/done`)
+//!   right after its SDP, as a direct call's client hears them.
+//! - `thread/inject_items` appends each item's text to
+//!   `CODEX_HOME/injected.log`; while a "hold" turn runs, it then finishes
+//!   that turn with the message "Heard: <text>".
 //! - With `CODEX_HOME/fake-long-reply`, a GPT-Live call (`v3`) plays
 //!   [`realtime::live_long_script`] instead: one long reply, word by word;
 //!   or, when the file has words, [`realtime::live_reply_script`] of them.
@@ -108,7 +114,7 @@
 //! (which holds the test's output pipes on Windows) does not hold up the run
 //! for long.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -118,6 +124,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use portos_testkit::realtime::{self, FakePeer};
 use serde_json::{Value, json};
+
+#[path = "fake_codex/login.rs"]
+mod login;
+#[path = "fake_codex/server.rs"]
+mod server;
 
 /// What Codex 0.171's `thread/realtime/listVoices` lists, as read from it.
 const VOICES_0_171: &str = r#"{
@@ -265,7 +276,11 @@ fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
     let offer = params.pointer("/transport/sdp").and_then(Value::as_str).unwrap_or_default();
     // GPT-Live (`v3`) or the Realtime API (`v2`): each has its own events.
     let script = if params["version"] == "v2" {
-        realtime::barge_in_script()
+        if home.join("fake-gated-barge-in").is_file() {
+            realtime::gated_barge_in_script(home.join("fake-gesture-in-call").is_file())
+        } else {
+            realtime::barge_in_script()
+        }
     } else if let Ok(words) = std::fs::read_to_string(home.join("fake-long-reply")) {
         if words.trim().is_empty() { realtime::live_long_script() } else { realtime::live_reply_script(words.trim()) }
     } else {
@@ -515,7 +530,6 @@ fn hang(home: &Path, method: &str) -> bool {
     true
 }
 
-#[allow(clippy::too_many_lines)] // one scripted Codex, read top to bottom
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("codex-cli 0.0.0-portos");
@@ -529,300 +543,5 @@ fn main() {
         eprintln!("usage: portos-fake-codex app-server");
         std::process::exit(2);
     }
-    let home = codex_home();
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout();
-    let mut threads = 0u32;
-    let mut turns = 0u32;
-    // A "hold" turn waiting for `turn/interrupt`: its thread and id.
-    let mut held: Option<(Value, String)> = None;
-    let voice_calls = Calls::default();
-    // Each thread's `dynamicTools` names.
-    let mut tools: HashMap<String, Vec<String>> = HashMap::new();
-    // `camera` calls waiting for the client: request id -> the "look" turn
-    // to finish with the answer (thread, turn), if any.
-    let mut looks: HashMap<String, Option<(Value, String)>> = HashMap::new();
-    // `gesture` calls waiting for the client: request id -> the name, and
-    // the "gesture" turn to finish with the answer, if any.
-    let mut gestures: HashMap<String, (String, Option<(Value, String)>)> = HashMap::new();
-    // `show_surface` calls waiting for the client: request id -> the "show"
-    // turn to finish with the answer (thread, turn).
-    let mut shows: HashMap<String, (Value, String)> = HashMap::new();
-    // `end_call` calls waiting for the client: request id -> the "end_call"
-    // turn to finish with the answer, if any.
-    let mut ends: HashMap<String, Option<(Value, String)>> = HashMap::new();
-    let mut asked = 0u32;
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        // The client's answer to one of our requests.
-        let answer = if msg.get("method").is_none()
-            && let Some(id) = msg.get("id").and_then(Value::as_str)
-        {
-            if let Some(turn) = looks.remove(id) {
-                Some((camera_answered(&home, &msg), turn))
-            } else if let Some((name, turn)) = gestures.remove(id) {
-                Some((gesture_answered(&home, &name, &msg), turn))
-            } else if let Some(turn) = ends.remove(id) {
-                Some((end_call_answered(&home, &msg), turn))
-            } else {
-                shows.remove(id).map(|turn| (surface_answered(&home, &msg), Some(turn)))
-            }
-        } else {
-            None
-        };
-        if let Some((said, turn)) = answer {
-            if let Some((thread, turn)) = turn {
-                send(
-                    &mut out,
-                    &json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 0,
-                    "item": {"type": "agentMessage", "id": "m1", "text": said}}}),
-                );
-                send(
-                    &mut out,
-                    &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
-                );
-            }
-            continue;
-        }
-        let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let thread = params.get("threadId").cloned().unwrap_or(Value::Null);
-        append(&home, "requests.log", &format!("{} {method}", std::process::id()));
-        if hang(&home, method) {
-            continue;
-        }
-        match method {
-            "initialize" => {
-                let delay = std::fs::read_to_string(home.join("fake-initialize-delay-ms")).ok().and_then(|t| t.trim().parse().ok());
-                std::thread::sleep(std::time::Duration::from_millis(delay.unwrap_or(0)));
-                send(&mut out, &json!({"id": id, "result": {"userAgent": "portos-fake-codex/0"}}));
-            }
-            "account/read" => {
-                let account = if home.join("fake-signed-out").exists() { Value::Null } else { json!({"type": "apiKey"}) };
-                send(&mut out, &json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true}}));
-            }
-            "account/login/start" => {
-                let reply = json!({"id": id, "result": {"type": "chatgptDeviceCode", "loginId": "login-1",
-                    "verificationUrl": "https://auth.example.test/device", "userCode": "FAKE-CODE"}});
-                let completed = json!({"method": "account/login/completed", "params": {"loginId": "login-1", "success": true}});
-                let _ = std::fs::remove_file(home.join("fake-signed-out"));
-                // `fake-login-early`: the completion comes before the reply.
-                if home.join("fake-login-early").exists() {
-                    send(&mut out, &completed);
-                    send(&mut out, &reply);
-                } else {
-                    send(&mut out, &reply);
-                    send(&mut out, &completed);
-                }
-            }
-            // The account's models, as Codex lists them: `fake-models.json`
-            // when the test writes one.
-            "model/list" => {
-                let data = std::fs::read_to_string(home.join("fake-models.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(
-                    || json!([{"model": "gpt-hidden", "hidden": true, "isDefault": false}, {"model": "gpt-listed-default", "hidden": false, "isDefault": true}]),
-                );
-                send(&mut out, &json!({"id": id, "result": {"data": data}}));
-            }
-            "thread/start" => {
-                threads += 1;
-                let thread = format!("thread-{threads}");
-                let names: Vec<String> = params
-                    .get("dynamicTools")
-                    .and_then(Value::as_array)
-                    .map_or_else(Vec::new, |a| a.iter().filter_map(|t| t.get("name")?.as_str().map(str::to_owned)).collect());
-                append(
-                    &home,
-                    "threads.log",
-                    &format!("{thread} tools: {}", if names.is_empty() { "none".to_owned() } else { names.join(",") }),
-                );
-                tools.insert(thread.clone(), names);
-                append(&home, "thread-models.log", params.get("model").and_then(Value::as_str).unwrap_or("none"));
-                send(&mut out, &json!({"id": id, "result": {"thread": {"id": thread}}}));
-            }
-            "turn/start" => {
-                turns += 1;
-                let turn = format!("turn-{turns}");
-                send(&mut out, &json!({"id": id, "result": {"turn": {"id": turn, "status": "inProgress"}}}));
-                send(
-                    &mut out,
-                    &json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn, "status": "inProgress"}}}),
-                );
-                let text = params.pointer("/input/0/text").and_then(Value::as_str).unwrap_or_default().to_owned();
-                if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
-                    let _ = writeln!(log, "{text}");
-                }
-                if text.starts_with("hold") {
-                    held = Some((thread, turn));
-                    continue;
-                }
-                if text.starts_with("look") {
-                    asked += 1;
-                    let ask = format!("camera-{asked}");
-                    call_camera(&mut out, &ask, &thread, &turn);
-                    looks.insert(ask, Some((thread, turn)));
-                    continue;
-                }
-                if let Some(name) = text.strip_prefix("gesture ") {
-                    asked += 1;
-                    let ask = format!("gesture-{asked}");
-                    call_gesture(&mut out, &ask, &thread, &turn, name.trim());
-                    gestures.insert(ask, (name.trim().to_owned(), Some((thread, turn))));
-                    continue;
-                }
-                if text.trim() == "end_call" {
-                    asked += 1;
-                    let ask = format!("end-call-{asked}");
-                    call_tool(&mut out, &ask, &thread, &turn, "end_call", &json!({}));
-                    ends.insert(ask, Some((thread, turn)));
-                    continue;
-                }
-                if text.starts_with("show") {
-                    asked += 1;
-                    let ask = format!("surface-{asked}");
-                    send(
-                        &mut out,
-                        &json!({"id": ask, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn,
-                            "callId": format!("call-{ask}"), "tool": "show_surface", "arguments": kitchen_card()}}),
-                    );
-                    shows.insert(ask, (thread, turn));
-                    continue;
-                }
-                let reply = if text.starts_with("Screen action ") { screen_action(&home, &text) } else { reply_to(&home, &text) };
-                send(
-                    &mut out,
-                    &json!({"method": "item/agentMessage/delta",
-                    "params": {"threadId": thread, "turnId": turn, "itemId": "m1", "delta": reply}}),
-                );
-                send(
-                    &mut out,
-                    &json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 0,
-                    "item": {"type": "agentMessage", "id": "m1", "text": reply}}}),
-                );
-                send(
-                    &mut out,
-                    &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
-                );
-            }
-            "turn/interrupt" => {
-                send(&mut out, &json!({"id": id, "result": {}}));
-                if let Some((thread, turn)) = held.take() {
-                    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
-                        let _ = writeln!(log, "interrupted {turn}");
-                    }
-                    send(
-                        &mut out,
-                        &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "interrupted"}}}),
-                    );
-                }
-            }
-            "thread/realtime/start" => {
-                let voice = params["voice"].as_str().unwrap_or("none");
-                append(&home, "calls.log", &format!("{} voice: {voice}", params["version"].as_str().unwrap_or("?")));
-                // What the call starts GPT-Live with (not the SDP).
-                let start = json!({
-                    "version": params["version"],
-                    "initialItems": params["initialItems"],
-                    "codexResponseHandoffMode": params["codexResponseHandoffMode"],
-                });
-                append(&home, "realtime.jsonl", &start.to_string());
-                send(&mut out, &json!({"id": id, "result": {}}));
-                if params["version"] == "v2" && home.join("fake-stock").exists() {
-                    send(&mut out, &json!({"method": "thread/realtime/started", "params": {"threadId": thread}}));
-                    let message = "invalid request: AVAS realtime calls require realtime v1 or v3";
-                    send(&mut out, &json!({"method": "thread/realtime/error", "params": {"threadId": thread, "message": message}}));
-                    continue;
-                }
-                let key = thread.as_str().unwrap_or_default().to_owned();
-                if voice_calls.spoiled.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
-                    let message = "realtime history recovery required; reload the thread before continuing";
-                    send(&mut out, &json!({"method": "thread/realtime/error", "params": {"threadId": thread, "message": message}}));
-                    continue;
-                }
-                // One call at a time: a new one hangs the last up, and a
-                // call still up on this thread is closed first.
-                let this_call = voice_calls.current.fetch_add(1, Ordering::SeqCst) + 1;
-                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                if voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).remove(&key) {
-                    let params = json!({"threadId": thread, "reason": "transport_closed"});
-                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": params}));
-                }
-                // A slow answer: before the peer exists, whose ICE would
-                // otherwise give up on a page that has not had its answer.
-                if let Some(ms) = std::fs::read_to_string(home.join("fake-call-delay-ms")).ok().and_then(|t| t.trim().parse().ok()) {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
-                let (sdp, call) = answer_call(&home, &params);
-                // Asked to gesture: while the droid speaks, as the agent would.
-                if let (Some(peer), Ok(name)) = (&call, std::fs::read_to_string(home.join("fake-gesture-in-call"))) {
-                    asked += 1;
-                    let ask = format!("gesture-{asked}");
-                    gestures.insert(ask.clone(), (name.trim().to_owned(), None));
-                    tool_in_call(peer.opened(), ask, thread.clone(), "gesture", json!({"name": name.trim()}));
-                }
-                // Told goodbye: the agent hangs up, while the droid speaks.
-                if let Some(peer) = call.as_ref().filter(|_| home.join("fake-end-call-in-call").exists()) {
-                    asked += 1;
-                    let ask = format!("end-call-{asked}");
-                    ends.insert(ask.clone(), None);
-                    tool_in_call(peer.opened(), ask, thread.clone(), "end_call", json!({}));
-                }
-                if let (Some(peer), Ok(lines)) = (&call, std::fs::read_to_string(home.join("fake-transcript-in-call"))) {
-                    transcript_in_call(peer.opened(), thread.clone(), lines);
-                }
-                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = call;
-                voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
-                send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
-                if let Some(ms) = std::fs::read_to_string(home.join("fake-call-drop-ms")).ok().and_then(|t| t.trim().parse().ok()) {
-                    drop_call(voice_calls.clone(), this_call, thread.clone(), ms);
-                }
-                // Asked what it sees: the agent looks.
-                let sees = thread.as_str().and_then(|t| tools.get(t)).is_some_and(|names| names.iter().any(|n| n == "camera"));
-                if sees {
-                    asked += 1;
-                    let ask = format!("camera-{asked}");
-                    call_camera(&mut out, &ask, &thread, "turn-look");
-                    looks.insert(ask, None);
-                }
-            }
-            // Text and speech into the call that is up, as Codex 0.171 takes
-            // them; refused on a thread with no call, as Codex refuses them.
-            "thread/realtime/appendText" | "thread/realtime/appendSpeech" => {
-                let key = thread.as_str().unwrap_or_default();
-                if !voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).contains(key) {
-                    let message = "no active realtime conversation";
-                    send(&mut out, &json!({"id": id, "error": {"code": -32600, "message": message}}));
-                    continue;
-                }
-                let line = json!({"method": method, "thread": thread, "role": params["role"], "text": params["text"]});
-                append(&home, "appended.jsonl", &line.to_string());
-                send(&mut out, &json!({"id": id, "result": {}}));
-            }
-            "thread/realtime/listVoices" if home.join("fake-no-list-voices").exists() => {
-                let message = "Invalid request: unknown variant `thread/realtime/listVoices`";
-                send(&mut out, &json!({"id": id, "error": {"code": -32600, "message": message}}));
-            }
-            "thread/realtime/listVoices" => {
-                let voices = std::fs::read_to_string(home.join("fake-voices"))
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .unwrap_or_else(|| serde_json::from_str(VOICES_0_171).unwrap_or(Value::Null));
-                send(&mut out, &json!({"id": id, "result": {"voices": voices}}));
-            }
-            "thread/realtime/stop" => {
-                voice_calls.current.fetch_add(1, Ordering::SeqCst);
-                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                let key = thread.as_str().unwrap_or_default();
-                voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
-                send(&mut out, &json!({"id": id, "result": {}}));
-                if voice_calls.spoiled.lock().unwrap_or_else(PoisonError::into_inner).contains(key) {
-                    let params = json!({"threadId": thread, "reason": "history_recovery_required"});
-                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": params}));
-                } else {
-                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": {"threadId": thread}}));
-                }
-            }
-            other => send(&mut out, &json!({"id": id, "error": {"code": -32601, "message": format!("fake codex: no {other}")}})),
-        }
-    }
+    server::run(codex_home());
 }

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'">
+<title>Tasks and notes</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="error-card.css">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: var(--type-body); background: var(--color-background); color: var(--color-foreground); }
+  main { max-width: 580px; margin: auto; padding: var(--space-6); }
+  section { border: 1px solid var(--color-hairline); border-radius: var(--radius-2xl);
+    padding: var(--space-5); background: var(--color-card); margin-bottom: var(--space-4); }
+  h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+  h1 { font: var(--type-heading); }
+  h2 { font: var(--type-label); }
+  .row { display: flex; gap: var(--space-2); align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+  .state, #loading, #none { font: var(--type-caption); color: var(--color-muted-foreground); }
+  details { margin-top: var(--space-3); }
+  summary { font: var(--type-label); cursor: pointer; }
+  details p { margin-top: var(--space-2); white-space: pre-wrap; color: var(--color-muted-foreground); user-select: text; }
+  button { font: var(--type-label); color: var(--color-primary-foreground); background: var(--color-primary);
+    border: 0; border-radius: var(--radius-lg); padding: var(--space-2) var(--space-4); cursor: pointer; }
+  summary:focus-visible, button:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 3px; }
+  .error-card button { align-self: flex-end; margin-top: var(--space-4); }
+</style>
+</head>
+<body>
+<main aria-live="polite">
+  <p id="loading" role="status">Loading saved tasks…</p>
+  <p id="none" role="status" hidden>No saved tasks yet.</p>
+  <div id="tasks" hidden></div>
+  <div class="error-card" id="error" role="alert" hidden>
+    <h1 class="error-card-title" id="error-title"></h1>
+    <p class="error-card-text" id="error-text"></p>
+    <button id="retry" type="button">Try again</button>
+  </div>
+</main>
+<script src="tasks.js"></script>
+</body>
+</html>

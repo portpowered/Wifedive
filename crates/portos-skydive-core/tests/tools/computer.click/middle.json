@@ -1,0 +1,29 @@
+{
+  "tool": "computer.click",
+  "variant": "middle",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.click",
+        "button": "middle"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "button middle down",
+    "button middle up"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "tool": "computer.ink.bg",
+  "variant": "on",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "bg",
+        "points": [],
+        "gesture": "on",
+        "color": "yellow",
+        "speed": 1000,
+        "size": 6
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "accepted"
+}

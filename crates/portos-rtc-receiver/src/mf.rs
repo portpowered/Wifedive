@@ -14,8 +14,8 @@ use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264DecoderMFT, CODECAPI_AVLowLatencyMode, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
     MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::core::{GUID, IUnknown};
@@ -131,6 +131,15 @@ impl MfDecoder {
             }
         }
         Ok(self.drain(pixels)?.or(size))
+    }
+
+    /// Asks the decoder for the pictures it is still holding back (some Windows editions keep the
+    /// first one despite low latency) and converts the newest. The stream goes on after it.
+    #[allow(dead_code)] // `portos-skydive-media` includes this file for replay and never flushes
+    pub fn flush(&mut self, pixels: &mut Vec<u32>) -> Result<Option<(usize, usize)>, String> {
+        // SAFETY: plain COM call; the message takes no parameter.
+        unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }.map_err(|e| err("drain", &e))?;
+        self.drain(pixels)
     }
 
     fn input_sample(&mut self, data: &[u8]) -> Result<IMFSample, String> {

@@ -1,0 +1,460 @@
+//! The pacer against simulated displays: composites on a refresh grid (or an irregular one),
+//! pictures arriving a fixed delay after their composite, and a loop that wakes exactly when a
+//! picture arrives, an input is injected or the pacer says a frame is due.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    reason = "refresh periods and averages for the report, from exact test rates"
+)]
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+
+use super::*;
+
+const MS: u64 = NS_PER_MS;
+/// Composite to arrival here.
+const LAG: u64 = 1_200_000;
+
+fn hz(rate: f64) -> u64 {
+    (1e9 / rate).round() as u64
+}
+
+fn pacing(max_fps: u32, predict_refreshes: u32) -> Pacing {
+    Pacing { base_fps: DEFAULT_BASE_FPS, max_fps, predict_refreshes }
+}
+
+/// splitmix64: seeded, so every run sees the same sequences.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.next() % (hi - lo + 1)
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    at: MonoTime,
+    send: PacedFrame,
+}
+
+struct Sim {
+    pacer: FramePacer,
+    now: MonoTime,
+    /// `(composed, arrives)`, in arrival order.
+    arrivals: VecDeque<(MonoTime, MonoTime)>,
+    inputs: VecDeque<MonoTime>,
+    sent: Vec<Sent>,
+    /// `(composed, arrived)` of every picture delivered.
+    delivered: Vec<(MonoTime, MonoTime)>,
+    outcomes: Vec<Prediction>,
+}
+
+impl Sim {
+    fn new(pacing: Pacing) -> Self {
+        Self {
+            pacer: FramePacer::new(pacing),
+            now: MonoTime(0),
+            arrivals: VecDeque::new(),
+            inputs: VecDeque::new(),
+            sent: Vec::new(),
+            delivered: Vec::new(),
+            outcomes: Vec::new(),
+        }
+    }
+
+    fn change(&mut self, composed: u64) {
+        self.arrivals.push_back((MonoTime(composed), MonoTime(composed + LAG)));
+    }
+
+    fn input(&mut self, at: u64) {
+        self.inputs.push_back(MonoTime(at));
+    }
+
+    /// Wakes as the real loop would until `end`.
+    fn run(&mut self, end: u64) {
+        loop {
+            let due = self.pacer.next_due().map(|d| d.max(self.now));
+            let next = [self.arrivals.front().map(|a| a.1), self.inputs.front().copied(), due].into_iter().flatten().min();
+            let Some(next) = next.filter(|n| n.0 <= end) else { break };
+            self.now = next;
+            while self.inputs.front().is_some_and(|&i| i <= self.now) {
+                let at = self.inputs.pop_front().unwrap_or_default();
+                self.pacer.input(at);
+            }
+            while self.arrivals.front().is_some_and(|a| a.1 <= self.now) {
+                let (composed, arrives) = self.arrivals.pop_front().unwrap_or_default();
+                self.pacer.arrived(composed, arrives);
+                self.delivered.push((composed, arrives));
+            }
+            if let Some(send) = self.pacer.poll(self.now) {
+                assert!(send.source.0 <= self.now.0, "a picture from the future");
+                self.pacer.sent(send, self.now);
+                self.sent.push(Sent { at: self.now, send });
+            }
+            self.outcomes.extend(self.pacer.take_prediction());
+        }
+        self.now = MonoTime(end);
+    }
+
+    fn gaps(&self) -> impl Iterator<Item = (u64, &Sent)> {
+        self.sent.windows(2).map(|w| (w[1].at.since(w[0].at), &w[1]))
+    }
+
+    /// The time from each delivered picture's arrival to the first frame that shows it.
+    fn waits(&self) -> Vec<u64> {
+        self.delivered
+            .iter()
+            .filter_map(|&(composed, arrived)| self.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at.since(arrived)))
+            .collect()
+    }
+}
+
+/// The invariants every run keeps.
+fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
+    let longest = pacing.base_gap_ns() + LOCK_SLEW_NS.max(refresh.map_or(0, |t| t + t / OUTLIER_DIVISOR));
+    for (gap, s) in sim.gaps() {
+        assert!(gap >= pacing.min_gap_ns(), "{gap} ns between frames is above {} fps", pacing.max_fps);
+        assert!(gap <= longest, "{gap} ns without a frame ({:?})", s.send);
+        if !s.send.postponed {
+            assert!(gap <= pacing.base_gap_ns() + LOCK_SLEW_NS, "{gap} ns without a frame ({:?})", s.send);
+        }
+    }
+    // A change goes out on the wake it arrives unless it is inside the gap, and every frame
+    // carries the newest picture there is.
+    for s in &sim.sent {
+        let newest = sim.delivered.iter().filter(|d| d.1 <= s.at).map(|d| d.0).max();
+        assert_eq!(Some(s.send.source), newest, "a frame at {:?} is not the newest picture", s.at);
+    }
+    for &(composed, arrived) in &sim.delivered {
+        let before = sim.sent.iter().rev().find(|s| s.at < arrived);
+        if before.is_some_and(|b| arrived.since(b.at) >= pacing.min_gap_ns()) {
+            let shown = sim.sent.iter().find(|s| s.send.source >= composed);
+            assert_eq!(shown.map(|s| s.at), Some(arrived), "a change after the gap waited");
+        }
+    }
+}
+
+/// Changes on every `every`th composite of a `period` grid from `from` to `to`.
+fn grid(sim: &mut Sim, period: u64, phase: u64, every: u64, from: u64, to: u64) {
+    let mut c = phase;
+    let mut k = 0;
+    while c < to {
+        if c >= from && k % every == 0 {
+            sim.change(c);
+        }
+        c += period;
+        k += 1;
+    }
+}
+
+const RATES: [f64; 4] = [60.0, 75.0, 120.0, 144.0];
+const SECOND: u64 = NS_PER_S;
+
+#[test]
+fn the_settings_default_to_a_steady_30_fps_with_prediction_on() {
+    let p = Pacing::default();
+    assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 2));
+    assert_eq!(p.problem(), None);
+    assert_eq!(Pacing { base_fps: 60, max_fps: 30, ..p }.problem(), Some("video_base_fps must not be higher than video_max_fps"));
+    assert!(Pacing { max_fps: 0, ..p }.problem().is_some());
+    assert!(Pacing { max_fps: 241, ..p }.problem().is_some());
+    assert!(Pacing { predict_refreshes: 9, ..p }.problem().is_some());
+    assert_eq!(Pacing { predict_refreshes: 0, ..p }.problem(), None);
+}
+
+#[test]
+fn nothing_goes_out_before_the_first_picture_and_the_first_goes_out_at_once() {
+    let mut sim = Sim::new(Pacing::default());
+    sim.run(SECOND);
+    assert!(sim.sent.is_empty());
+    sim.change(SECOND + 3 * MS);
+    sim.run(SECOND + 5 * MS);
+    assert_eq!(sim.sent.len(), 1);
+    assert_eq!(sim.sent[0].at.0, SECOND + 3 * MS + LAG);
+    assert_eq!(sim.sent[0].send.reason, SendReason::Change);
+}
+
+#[test]
+fn a_still_screen_keeps_a_steady_stream_of_the_last_picture() {
+    for max in [30, 60] {
+        let pacing = pacing(max, 2);
+        let mut sim = Sim::new(pacing);
+        sim.change(5 * MS);
+        sim.run(2 * SECOND);
+        check(&sim, pacing, None);
+        assert!(sim.sent.iter().skip(1).all(|s| s.send.reason == SendReason::Steady && s.send.source.0 == 5 * MS));
+        // One picture says nothing of the refresh grid: the slots are exactly 1/30 s apart.
+        assert!(sim.gaps().all(|(gap, _)| gap == pacing.base_gap_ns()));
+        assert_eq!(sim.sent.len(), 60);
+    }
+}
+
+#[test]
+fn every_refresh_rate_keeps_the_rate_and_the_gap_and_sends_the_newest() {
+    for rate in RATES {
+        let t = hz(rate);
+        for max in [30, 60] {
+            for every in [1, 2, 3, 5] {
+                let pacing = pacing(max, 2);
+                let mut sim = Sim::new(pacing);
+                grid(&mut sim, t, 3 * MS, every, 0, SECOND);
+                sim.run(2 * SECOND);
+                check(&sim, pacing, Some(t));
+                // Changes every few refreshes cannot tell the grid from a multiple of it.
+                let estimate = sim.pacer.refresh_ns().unwrap_or_default();
+                let fits = estimate > 0 && {
+                    let k = (every * t + estimate / 2) / estimate;
+                    (k * estimate).abs_diff(every * t) < 1000 * k
+                };
+                assert!(fits, "{rate} Hz every {every}: {estimate}");
+                let changes = sim.sent.iter().filter(|s| s.send.reason == SendReason::Change).count();
+                assert!(changes > 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_burst_inside_the_gap_sends_only_its_newest_picture() {
+    let pacing = pacing(30, 2);
+    let mut sim = Sim::new(pacing);
+    sim.change(0);
+    sim.run(MS * 5);
+    let t = hz(144.0);
+    // Four composites inside the 33 ms gap.
+    for k in 1..=4 {
+        sim.change(k * t);
+    }
+    sim.run(100 * MS);
+    check(&sim, pacing, None);
+    assert_eq!(sim.sent[1].send.source.0, 4 * t);
+    assert_eq!(sim.sent[1].send.reason, SendReason::Change);
+    assert_eq!(sim.sent[1].at.since(sim.sent[0].at), pacing.base_gap_ns());
+}
+
+#[test]
+fn an_irregular_variable_refresh_keeps_the_invariants_without_a_lock() {
+    let mut rng = Rng(7);
+    for max in [30, 60] {
+        let pacing = pacing(max, 2);
+        let mut sim = Sim::new(pacing);
+        let mut c = 0;
+        while c < 3 * SECOND {
+            sim.change(c);
+            c += rng.range(7 * MS, 25 * MS);
+        }
+        for k in 1..40 {
+            sim.input(k * 70 * MS + rng.range(0, 10 * MS));
+        }
+        sim.run(4 * SECOND);
+        check(&sim, pacing, None);
+        assert!(sim.sent.iter().all(|s| !s.send.postponed), "no prediction on an irregular grid");
+    }
+}
+
+/// Learns a 60 Hz grid with changes on every composite for half a second, then the
+/// screen stills. Returns the simulation, the period and the end of the busy part.
+fn learned_60(predict: u32) -> (Sim, u64, u64) {
+    let t = hz(60.0);
+    let mut sim = Sim::new(pacing(30, predict));
+    grid(&mut sim, t, 2 * MS, 1, 0, SECOND / 2);
+    sim.run(SECOND / 2 + 100 * MS);
+    assert!(sim.pacer.refresh_ns().is_some());
+    (sim, t, SECOND / 2)
+}
+
+/// The composite `n` refreshes after the one at or before `at` on the learned grid.
+fn composite(at: u64, t: u64, n: u64) -> u64 {
+    let phase = 2 * MS;
+    (at - phase) / t * t + phase + n * t
+}
+
+/// An input injected so the next steady slot falls one refresh before its predicted composite.
+fn input_before_slot(sim: &mut Sim, t: u64) -> (u64, u64, u64) {
+    let slot = sim.pacer.next_due().unwrap_or_default().0;
+    // The slot follows the arrival of composite `c`; the input lands just before `c`, so its
+    // prediction (the next vsync, plus one) is the composite after.
+    let c = composite(slot - LAG, t, 0);
+    let input = c - MS;
+    sim.input(input);
+    (slot, input, c + t)
+}
+
+#[test]
+fn a_predicted_change_lands_on_a_postponed_slot() {
+    let (mut sim, t, _) = learned_60(2);
+    let (slot, input, predicted) = input_before_slot(&mut sim, t);
+    sim.change(predicted);
+    sim.run(slot + 200 * MS);
+    check(&sim, pacing(30, 2), Some(t));
+    let after = sim.sent.iter().find(|s| s.at.0 > input).copied().unwrap_or_else(|| panic!("no frame"));
+    assert_eq!(after.at.0, predicted + LAG, "the change went out the moment it arrived");
+    assert_eq!(after.send.reason, SendReason::Change);
+    assert!(after.at.0 > slot && after.at.0 - slot <= t, "the steady slot moved by under a refresh");
+    assert_eq!(sim.outcomes.len(), 1);
+    assert!(sim.outcomes[0].hit);
+    assert_eq!(sim.outcomes[0].offset_ns, Some(0));
+
+    // Without prediction the steady slot goes first and the change waits a refresh more.
+    let (mut sim, t, _) = learned_60(0);
+    let (slot, _, predicted) = input_before_slot(&mut sim, t);
+    sim.change(predicted);
+    sim.run(slot + 200 * MS);
+    let shown = sim.sent.iter().find(|s| s.send.source.0 == predicted).copied().unwrap_or_else(|| panic!("never sent"));
+    assert!(shown.at.since(MonoTime(predicted + LAG)) >= t - MS, "waited {} ns", shown.at.since(MonoTime(predicted + LAG)));
+    assert!(sim.outcomes.is_empty(), "prediction off records nothing");
+}
+
+#[test]
+fn a_slow_page_misses_and_the_slot_moves_only_once() {
+    let (mut sim, t, _) = learned_60(2);
+    let (slot, input, predicted) = input_before_slot(&mut sim, t);
+    // The page paints three refreshes late.
+    sim.change(predicted + 3 * t);
+    sim.run(slot + 300 * MS);
+    let pacing = pacing(30, 2);
+    check(&sim, pacing, Some(t));
+    let after: Vec<_> = sim.sent.iter().filter(|s| s.at.0 > input).collect();
+    assert!(after[0].send.postponed && after[0].send.reason == SendReason::Steady);
+    assert!(after[1..].iter().all(|s| !s.send.postponed), "one postponement per input");
+    assert_eq!(sim.outcomes.len(), 1);
+    assert!(!sim.outcomes[0].hit);
+    assert!(sim.outcomes[0].postponed);
+    assert_eq!(sim.outcomes[0].offset_ns, i64::try_from(3 * t).ok());
+}
+
+#[test]
+fn a_prediction_that_never_shows_expires_as_a_miss() {
+    let (mut sim, t, _) = learned_60(2);
+    let (slot, _, _) = input_before_slot(&mut sim, t);
+    sim.run(slot + SECOND);
+    assert_eq!(sim.outcomes.len(), 1);
+    assert!(!sim.outcomes[0].hit);
+    assert_eq!(sim.outcomes[0].offset_ns, None);
+    check(&sim, pacing(30, 2), Some(t));
+}
+
+#[test]
+fn back_to_back_inputs_postpone_at_most_once_each() {
+    let (mut sim, t, _) = learned_60(2);
+    let (slot, input, predicted) = input_before_slot(&mut sim, t);
+    // A second key press a refresh later, and then the first change.
+    sim.input(input + t);
+    sim.change(predicted + t);
+    sim.run(slot + 300 * MS);
+    let pacing = pacing(30, 2);
+    check(&sim, pacing, Some(t));
+    let postponed = sim.sent.iter().filter(|s| s.send.postponed).count();
+    assert!(postponed <= 2, "{postponed} postponements for two inputs");
+    assert_eq!(sim.outcomes.len(), 2, "the first input is superseded, the second resolved");
+    assert!(!sim.outcomes[0].hit);
+    assert!(sim.outcomes[1].hit);
+}
+
+#[test]
+fn a_change_never_waits_for_a_postponement() {
+    let (mut sim, t, _) = learned_60(2);
+    let (slot, _, _) = input_before_slot(&mut sim, t);
+    // Something else changes just before the steady slot: it goes out on that slot.
+    let other = composite(slot - LAG, t, 0);
+    sim.change(other);
+    sim.run(slot + 100 * MS);
+    let first = sim.sent.iter().find(|s| s.send.source.0 == other).copied().unwrap_or_else(|| panic!("never sent"));
+    assert!(!first.send.postponed);
+    assert!(first.at.0 <= slot);
+}
+
+#[test]
+fn prediction_keeps_the_rate_and_gap_invariants_over_random_runs() {
+    let mut rng = Rng(42);
+    for _ in 0..200 {
+        let variable = rng.chance(20);
+        let t = rng.range(hz(240.0), hz(30.0));
+        let max = [30, 30, 60, 120][usize::try_from(rng.range(0, 3)).unwrap_or(0)];
+        let predict = u32::try_from(rng.range(0, 4)).unwrap_or(2);
+        let pacing = Pacing { base_fps: 30, max_fps: max, predict_refreshes: predict };
+        let mut sim = Sim::new(pacing);
+        let busy = rng.range(10, 90);
+        let mut c = rng.range(0, t);
+        let end = 3 * SECOND;
+        while c < end {
+            if rng.chance(busy) {
+                sim.change(c);
+            }
+            c += if variable { rng.range(hz(144.0), hz(40.0)) } else { t * rng.range(1, 3) };
+        }
+        let mut at = rng.range(0, 50 * MS);
+        while at < end {
+            sim.input(at);
+            at += rng.range(5 * MS, 200 * MS);
+        }
+        sim.run(end + SECOND);
+        check(&sim, pacing, (!variable).then_some(t));
+        for o in &sim.outcomes {
+            if o.hit {
+                assert!(o.offset_ns.is_some_and(|d| d.unsigned_abs() <= t));
+            }
+        }
+    }
+}
+
+/// The average wait from a change's arrival to the frame that shows it, for changes at least
+/// 40 ms apart on random composites (typing, clicking): with 60 Hz and the default 30 fps, about
+/// half a refresh plus the arrival margin.
+fn average_wait(rate: f64, max: u32, seed: u64) -> f64 {
+    let t = hz(rate);
+    let pacing = pacing(max, 0);
+    let mut sim = Sim::new(pacing);
+    let mut rng = Rng(seed);
+    let apart = (40 * MS).div_ceil(t);
+    let mut c = 3 * MS;
+    let end = 30 * SECOND;
+    while c < end {
+        sim.change(c);
+        c += t * rng.range(apart, apart + 3);
+    }
+    sim.run(end + SECOND);
+    check(&sim, pacing, Some(t));
+    // Skip the first second while the grid is learned.
+    let waits: Vec<u64> = sim.waits().into_iter().skip(30).collect();
+    waits.iter().sum::<u64>() as f64 / waits.len() as f64 / 1e6
+}
+
+#[test]
+fn a_locked_slot_halves_the_wait_at_60_hz() {
+    let mut report = String::new();
+    for max in [30, 60] {
+        for rate in RATES {
+            let wait = average_wait(rate, max, 9);
+            let _ = writeln!(report, "max {max} fps, {rate} Hz: {wait:.1} ms");
+            // Locked, a change waits for the next slot that follows a composite: half the
+            // refreshes between slots, less one.
+            let slot = 1000.0 / f64::from(max);
+            let locked = (slot - 1000.0 / rate) / 2.0 + 1.0;
+            if max == 30 && rate == 60.0 {
+                assert!(wait < 10.0, "{rate} Hz waits {wait:.1} ms");
+            }
+            if (slot * rate / 1000.0).fract() == 0.0 {
+                assert!(wait <= locked, "{rate} Hz at {max} fps waits {wait:.1} ms, locked {locked:.1}");
+            }
+            assert!(wait < slot / 2.0 + 1.0, "{rate} Hz at {max} fps waits {wait:.1} ms");
+        }
+    }
+    eprintln!("{report}");
+}

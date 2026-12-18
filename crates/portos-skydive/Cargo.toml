@@ -1,0 +1,127 @@
+[package]
+name = "portos-skydive"
+description = "The Wifedive plugin: a realtime computer-use call on this computer (Skydive protocol), driven through `portos wifedive`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "portos_skydive"
+
+[[bin]]
+name = "portos-skydive-worker"
+path = "src/bin/portos-skydive-worker.rs"
+
+[features]
+# `edge::ManualClock`, a clock that moves only when a test moves it. The integration tests turn it
+# on through the dev-dependency on this crate below.
+test-util = ["portos-skydive-transport/test-util", "portos-skydive-media/test-util"]
+
+[dependencies]
+portos-skydive-core.workspace = true
+# Not a workspace dependency yet: only this crate and the tests use it.
+portos-skydive-media = { path = "../portos-skydive-media" }
+# The WebRTC transport the call runs on; for now its capped log filter, installed
+# first so str0m can never log ICE credentials (I13). A workspace crate.
+portos-skydive-transport = { path = "../portos-skydive-transport" }
+# The executor, keymap and coordinate mapper the input edge runs `Execute` on.
+portos-skydive-input = { path = "../portos-skydive-input" }
+portos-skydive-overlay = { path = "../portos-skydive-overlay" }
+# The display grant (`DisplaySelection`, `DisplayGrant`): the computer-use engine's policy, which
+# the executor asks before each step (wire Task 19). A workspace crate whose dependencies are all
+# already in this crate's graph; nothing is downloaded.
+portos-computer-use.workspace = true
+# The audio lanes (microphone or WAV up, speaker down, Opus) the session's audio edge runs. A
+# workspace crate; it adds nothing to Cargo.lock that is not there already.
+portos-skydive-audio = { path = "../portos-skydive-audio" }
+portos-plugin-sdk.workspace = true
+portos-jsonrpc.workspace = true
+# The plugin protocol types (`DispatchParams`, `WorkerRoute`, ...) that `Plugin` is written in.
+portos-domain.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# The worker's runtime for `run_stdio`, as every native worker has; the signalling thread runs
+# the POST on a current-thread one.
+tokio.workspace = true
+# Usage statistics (W21, plan §9.4): the Measurement Protocol POST, on the sender's own thread,
+# and the random `client_id` (a version 4 UUID). Both workspace dependencies already in this
+# crate's graph through the transport crate; nothing new is downloaded or added to Cargo.lock.
+reqwest.workspace = true
+uuid.workspace = true
+# The one `skydive connect:` timing line (times only, never an id, header or SDP). A workspace
+# dependency already in Cargo.lock; nothing new is downloaded.
+tracing.workspace = true
+# Keys on every platform, and on Windows whether the user's input desktop is up
+# (`worker::ThisDesktop`), the check computer use makes, and the worker's per-monitor DPI
+# awareness before a capture pipeline is built; its `unsafe` stays in that crate. A workspace
+# crate already in Cargo.lock; nothing is downloaded.
+portos-windows-desktop.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# `src/os.rs` (wire Task 19): the window under a point and its process's elevation, the foreground
+# window's monitor, the displays by device name, and session notifications (lock, logoff) on a
+# message-only window, and the store's atomic replace (MoveFileExW, Task 41). Already in Cargo.lock (0.61.2); no download. Features added here:
+# `Win32_System_RemoteDesktop` (WTSRegisterSessionNotification), `Win32_Security`
+# (TokenElevation) and `Win32_System_Power` (RegisterSuspendResumeNotification: sleep ends the
+# call, wave 3 Task 46); the rest are ones other workspace crates already enable.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# The owner-run window test reads one pixel from a local Windows Graphics Capture frame.
+portos-skydive-media = { path = "../portos-skydive-media", features = ["test-util"] }
+# `Key` for the fake sink's log in the input edge tests.
+portos-windows-desktop.workspace = true
+tempfile.workspace = true
+# The fake Skydive server (signalling and a str0m answerer on loopback) the session tests connect to.
+portos-testkit = { workspace = true, features = ["skydive"] }
+# The worker's capped log filter, installed as the worker installs it, for the leak scan.
+tracing-subscriber.workspace = true
+# The core's `sim` feature: tests read which inputs the schedule applied, in order.
+portos-skydive-core = { workspace = true, features = ["sim"] }
+# This crate with `test-util`, so the integration tests can drive the loop on `ManualClock`.
+portos-skydive = { workspace = true, features = ["test-util"] }
+# The audio crate's fake devices (`test-util`), for the session's microphone and speaker tests.
+portos-skydive-audio = { path = "../portos-skydive-audio", features = ["test-util"] }
+# `tests/g3_piano.rs` scores its trace with the core's golden check evaluator
+# (`portos-skydive-core/tests/support/checks.rs`), which reads manifests with `serde::de`. A workspace
+# dependency already in this crate's graph (through serde_json); nothing is downloaded.
+serde.workspace = true
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
+# test. `tests/alloc.rs` needs `unsafe impl GlobalAlloc` for the counting allocator (core spec 3.4:
+# the loop's job and store sinks allocate nothing), as `portos-skydive-core`'s `tests/budgets.rs`
+# does. `unsafe` is denied here; in `src/` only `os.rs` allows it. Everything else mirrors the
+# workspace's lints: KEEP THE LISTS BELOW IN SYNC with `[workspace.lints]` in the root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -1,0 +1,16 @@
+{
+  "tool": "input.text.append",
+  "variant": "typed",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "input.text.append",
+    "text": "hello",
+    "source": "typed"
+  },
+  "outcome": "sent",
+  "say": "hello"
+}

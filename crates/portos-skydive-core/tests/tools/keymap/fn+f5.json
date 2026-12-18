@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "fn+f5",
+  "layers": [
+    "G1"
+  ],
+  "row": "fn+f5",
+  "chord": "fn+f5",
+  "translation": "F5",
+  "outcome": "translated"
+}

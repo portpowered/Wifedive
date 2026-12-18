@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "escape",
+  "layers": [
+    "G1"
+  ],
+  "row": "escape",
+  "chord": "escape",
+  "translation": "Esc",
+  "outcome": "translated"
+}

@@ -36,7 +36,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-portos-testkit.workspace = true
+# `skydive`: the fake Skydive server and `TestHome::install_wifedive`, for the `portos wifedive` tests.
+portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
 
 [lints]

@@ -65,7 +65,8 @@ fn every_subcommand_is_in_the_cli_guide() {
 #[test]
 fn every_exit_code_is_in_the_cli_guide() {
     let guide = cli_guide();
-    let src = std::fs::read_to_string(repo().join("crates/portos/src/exit.rs")).unwrap();
+    let src =
+        ["exit.rs", "exit/rpc.rs"].map(|file| std::fs::read_to_string(repo().join("crates/portos/src").join(file)).unwrap()).join("\n");
     let codes: Vec<&str> = src
         .lines()
         .filter_map(|l| l.trim().strip_prefix("pub const "))
@@ -189,11 +190,12 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
         names.push(line.split('"').nth(1).unwrap().to_owned());
     }
     assert!(names.len() >= 10, "could not parse the error types: {names:?}");
-    // `fail(error_codes::X, "REASON", ...)` in the computer-use engine, the
-    // device client, the media store and `portos update`.
-    let mut engine = std::fs::read_to_string(root.join("crates/portos-computer-use/src/lib.rs")).unwrap();
-    engine.push_str(&std::fs::read_to_string(root.join("crates/portos/src/update.rs")).unwrap());
-    let mut dirs = vec![root.join("crates/portos-cloud/src"), root.join("crates/portos-media/src")];
+    // `fail(error_codes::X, "REASON", ...)` in the computer-use engine (all
+    // of it, the display grant included), the device client, the media
+    // store and `portos update`.
+    let mut engine = std::fs::read_to_string(root.join("crates/portos/src/update.rs")).unwrap();
+    let mut dirs =
+        vec![root.join("crates/portos-computer-use/src"), root.join("crates/portos-cloud/src"), root.join("crates/portos-media/src")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -223,6 +225,31 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
             }
         }
     }
+    // The Skydive transport: `reason: "REASON"` and `ALL_REASONS`.
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if !src.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("portos-skydive") || !src.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(src).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(path).unwrap();
+                for rest in source.split("reason: \"").skip(1) {
+                    names.push(rest.split('"').next().unwrap().to_owned());
+                }
+            }
+        }
+    }
+    let error_rs = std::fs::read_to_string(root.join("crates/portos-skydive-transport/src/error.rs")).unwrap();
+    let all = error_rs
+        .split("ALL_REASONS")
+        .nth(1)
+        .and_then(|r| r.split_once("= &["))
+        .and_then(|(_, r)| r.split_once("];"))
+        .expect("ALL_REASONS")
+        .0;
+    names.extend(all.split('"').skip(1).step_by(2).map(str::to_owned));
     // `reason="REASON"` in the Python plugins.
     let mut plugins = vec![];
     for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
@@ -372,6 +399,16 @@ fn install_plugin(th: &TestHome, plugin: &str) -> Result<(), String> {
             }
             let exe = format!("portos-rtc-receiver-worker{}", std::env::consts::EXE_SUFFIX);
             std::fs::copy(workspace_bin("portos-rtc-receiver-worker"), dir.join("bin").join(exe)).unwrap();
+        }
+        "wifedive" => {
+            let src = repo().join("crates/portos-skydive/plugin");
+            let dir = th.home.plugin_dir("wifedive", "0.1.0");
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            for f in ["plugin.toml", "config.schema.json"] {
+                std::fs::copy(src.join(f), dir.join(f)).unwrap();
+            }
+            let exe = format!("portos-skydive-worker{}", std::env::consts::EXE_SUFFIX);
+            std::fs::copy(workspace_bin("portos-skydive-worker"), dir.join("bin").join(exe)).unwrap();
         }
         "philips-hue" => {
             th.install_philips_hue();

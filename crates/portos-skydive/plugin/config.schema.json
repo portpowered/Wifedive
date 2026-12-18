@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "display": {"type": "string"},
+    "auth_file": {"type": "string"},
+    "endpoint": {"type": "string"},
+    "trace": {"type": "boolean"},
+    "task_retention_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7},
+    "done_tasks_max": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 50},
+    "record": {"type": "boolean", "default": false},
+    "performance_stats": {"type": "boolean", "default": false},
+    "microphone": {"type": "string", "maxLength": 256, "default": ""},
+    "hotkey": {"type": ["string", "boolean"], "default": "off"},
+    "analytics": {"type": "boolean", "default": true},
+    "analytics_endpoint": {"type": "string"},
+    "pointer_quiet_period_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "keyboard_quiet_period_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "click_quiet_period_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "pointer_deadzone_px": {"type": "integer", "minimum": 0, "maximum": 100, "default": 8},
+    "secure_desktop_wait_ms": {"type": "integer", "minimum": 1000, "maximum": 600000, "default": 30000},
+    "context_bitrate_kbps": {"type": "integer", "minimum": 100, "maximum": 100000, "default": 2000},
+    "inspect_bitrate_kbps": {"type": "integer", "minimum": 100, "maximum": 100000, "default": 20000},
+    "video_base_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
+    "video_max_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
+    "video_predict_refreshes": {"type": "integer", "minimum": 0, "maximum": 8, "default": 2},
+    "input_step_ms": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
+    "slow_action_threshold_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "default": 250}
+  }
+}

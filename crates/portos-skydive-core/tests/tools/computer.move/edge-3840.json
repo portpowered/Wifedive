@@ -1,0 +1,38 @@
+{
+  "tool": "computer.move",
+  "variant": "edge-3840",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "display": [
+      3840,
+      2160
+    ]
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 1151
+        },
+        "y": {
+          "absolute": 647
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "move 3836 2156"
+  ]
+}

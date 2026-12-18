@@ -1,0 +1,50 @@
+[package]
+name = "portos-skydive-core"
+description = "Sans-IO core of the Skydive realtime computer-use client: pure state machines, no I/O, no clock, no threads."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Virtual clock and fake edges for tests. Tests enable it.
+sim = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+# The crate itself with `sim`, so plain `cargo test`/`clippy --all-targets` build and lint the sim
+# and run the tests that use it.
+portos-skydive-core = { path = ".", features = ["sim"] }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
+# test. `tests/budgets.rs` needs `unsafe impl GlobalAlloc` for the counting allocator (spec 3.4), and
+# nothing else may use `unsafe`: it is denied here and `src/` has no `allow`. Everything else mirrors
+# the workspace's lints (the same lists as `portos-skydive-input`): KEEP THE LISTS BELOW IN SYNC with
+# `[workspace.lints]` in the root `Cargo.toml`. `src/lib.rs` has `#![forbid(unsafe_code)]`, so the
+# library stays free of `unsafe` whatever this says.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

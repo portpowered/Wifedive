@@ -1,0 +1,27 @@
+{
+  "tool": "computer.inspect",
+  "variant": "started",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "inspect": "started"
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.inspect"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

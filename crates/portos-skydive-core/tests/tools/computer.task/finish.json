@@ -1,0 +1,25 @@
+{
+  "tool": "computer.task",
+  "variant": "finish",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.task.finish",
+        "task_id": 1
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

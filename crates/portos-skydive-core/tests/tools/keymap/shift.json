@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "shift",
+  "layers": [
+    "G1"
+  ],
+  "row": "shift alone",
+  "chord": "shift",
+  "translation": "Shift",
+  "outcome": "translated"
+}

@@ -1,6 +1,69 @@
-//! Dependency-free encoders: PNG, base64 and RFC 3339 time.
+//! Dependency-free encoders: PNG, JPEG, base64 and RFC 3339 time.
 
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod jpeg;
+pub use jpeg::jpeg_rgb;
+
+/// JPEG quality for captures: text stays readable, a busy 1280Ã—800 window
+/// is about 100 KB.
+const CAPTURE_QUALITY: u8 = 80;
+
+/// The MIME type of PNG or JPEG bytes.
+#[must_use]
+pub fn image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { "image/jpeg" } else { "image/png" }
+}
+
+/// Encodes a capture as JPEG small enough to send inline: at the capture
+/// quality, else lower quality, else at half the size and again. Returns
+/// the size it was encoded at, which input coordinates refer to.
+#[must_use]
+pub fn fit_image(width: u32, height: u32, rgb: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    let fits = |bytes: &[u8]| bytes.len().div_ceil(3) * 4 <= crate::MAX_INLINE_MEDIA;
+    let (mut w, mut h, mut rgb) = (width, height, rgb);
+    loop {
+        for quality in [CAPTURE_QUALITY, 60, 40] {
+            let jpeg = jpeg_rgb(w, h, &rgb, quality);
+            if fits(&jpeg) || (w <= 64 && h <= 64) {
+                return (w, h, jpeg);
+            }
+        }
+        let (tw, th) = ((w / 2).max(1), (h / 2).max(1));
+        rgb = shrink(w, h, &rgb, tw, th);
+        (w, h) = (tw, th);
+    }
+}
+
+/// Scales RGB pixels from `sw`Ã—`sh` down to `tw`Ã—`th` by averaging the
+/// block of source pixels behind each target pixel.
+#[must_use]
+pub fn shrink(sw: u32, sh: u32, rgb: &[u8], tw: u32, th: u32) -> Vec<u8> {
+    if (tw, th) == (sw, sh) {
+        return rgb.to_vec();
+    }
+    let (sw, sh) = (sw as usize, sh as usize);
+    let (tw, th) = (tw as usize, th as usize);
+    let mut out = Vec::with_capacity(tw * th * 3);
+    for ty in 0..th {
+        let (y0, y1) = (ty * sh / th, ((ty + 1) * sh / th).max(ty * sh / th + 1).min(sh));
+        for tx in 0..tw {
+            let (x0, x1) = (tx * sw / tw, ((tx + 1) * sw / tw).max(tx * sw / tw + 1).min(sw));
+            let mut sum = [0u64; 3];
+            for y in y0..y1 {
+                let row = &rgb[(y * sw + x0) * 3..(y * sw + x1) * 3];
+                for px in row.as_chunks::<3>().0 {
+                    for c in 0..3 {
+                        sum[c] += u64::from(px[c]);
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)).max(1) as u64;
+            out.extend(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)));
+        }
+    }
+    out
+}
 
 fn crc32(chunks: &[&[u8]]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
@@ -114,7 +177,7 @@ impl BitWriter<'_> {
         self.put(code.reverse_bits() >> (32 - len), len);
     }
 
-    /// A literal/length symbol in the fixed Huffman code (RFC 1951 §3.2.6).
+    /// A literal/length symbol in the fixed Huffman code (RFC 1951 Â§3.2.6).
     fn symbol(&mut self, s: u32) {
         match s {
             0..=143 => self.code(0x30 + s, 8),
@@ -140,27 +203,26 @@ const DIST_BASE: [u32; 30] = [
 ];
 const DIST_EXTRA: [u32; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
+const WINDOW: usize = 32_768;
+const HASH_BITS: u32 = 15;
+const NONE: usize = usize::MAX;
+
+fn hash(data: &[u8], i: usize) -> usize {
+    (u32::from_le_bytes([data[i], data[i + 1], data[i + 2], 0]).wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
+}
+fn insert(data: &[u8], i: usize, head: &mut [usize], prev: &mut [usize]) {
+    if i + 2 < data.len() {
+        let h = hash(data, i);
+        prev[i % WINDOW] = head[h];
+        head[h] = i;
+    }
+}
+
 /// One final fixed-Huffman deflate block over `data`, with LZ77 matches
 /// found through a hash chain.
 fn deflate_fixed(data: &[u8], out: &mut Vec<u8>) {
-    const WINDOW: usize = 32_768;
-    const HASH_BITS: u32 = 15;
     const MAX_CHAIN: usize = 16;
-    /// A match this long is taken without looking further.
     const NICE: usize = 128;
-    const NONE: usize = usize::MAX;
-
-    fn hash(data: &[u8], i: usize) -> usize {
-        (u32::from_le_bytes([data[i], data[i + 1], data[i + 2], 0]).wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
-    }
-    fn insert(data: &[u8], i: usize, head: &mut [usize], prev: &mut [usize]) {
-        if i + 2 < data.len() {
-            let h = hash(data, i);
-            prev[i % WINDOW] = head[h];
-            head[h] = i;
-        }
-    }
-
     let mut w = BitWriter { out, acc: 0, n: 0 };
     w.put(1, 1); // final block
     w.put(1, 2); // fixed Huffman codes
@@ -256,6 +318,34 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// Noise is the worst case for JPEG: even this much comes back inside the
+    /// inline limit, smaller, and with the size it was encoded at.
+    #[test]
+    fn a_capture_always_fits_the_inline_limit() {
+        let mut seed = 1u32;
+        let noise: Vec<u8> = (0..2560 * 1600 * 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u8::try_from(seed >> 24).unwrap_or(0)
+            })
+            .collect();
+        let (w, h, jpeg) = fit_image(2560, 1600, noise);
+        assert!(base64(&jpeg).len() <= crate::MAX_INLINE_MEDIA, "{} bytes", jpeg.len());
+        assert!(w < 2560 && w * 1600 == h * 2560, "{w}x{h}");
+        assert_eq!(image_mime(&jpeg), "image/jpeg");
+
+        // An ordinary window keeps its size.
+        let (w, h, _) = fit_image(640, 400, vec![200u8; 640 * 400 * 3]);
+        assert_eq!((w, h), (640, 400));
+        assert_eq!(image_mime(&png_rgb(1, 1, &[0, 0, 0])), "image/png");
+    }
+
+    #[test]
+    fn shrinking_averages_each_block() {
+        assert_eq!(shrink(2, 1, &[0, 0, 0, 100, 50, 10], 1, 1), vec![50, 25, 5]);
+        assert_eq!(shrink(1, 1, &[1, 2, 3], 1, 1), vec![1, 2, 3]);
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {

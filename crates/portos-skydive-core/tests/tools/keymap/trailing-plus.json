@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "trailing-plus",
+  "layers": [
+    "G1"
+  ],
+  "row": "trailing plus",
+  "chord": "cmd+",
+  "translation": "error:unknown",
+  "outcome": "error"
+}

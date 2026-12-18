@@ -3,6 +3,7 @@
 //! changed file is checked exactly as an apply would check it before it is
 //! written, so these never leave an invalid file behind.
 
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -34,6 +35,15 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> InstanceEditError {
     move |source| InstanceEditError::Io { path, source }
 }
 
+pub(crate) fn edit_lock(home: &Home) -> Result<File, InstanceEditError> {
+    let dir = home.state_dir();
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let path = dir.join("instance-edit.lock");
+    let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(io(&path))?;
+    file.lock().map_err(io(&path))?;
+    Ok(file)
+}
+
 /// `[config]` as a TOML table: a JSON object, or `null` for none.
 fn config_table(config: &Value) -> Result<toml::Table, InstanceEditError> {
     match config {
@@ -49,6 +59,7 @@ fn config_table(config: &Value) -> Result<toml::Table, InstanceEditError> {
 /// Refused when any instance file already has the ID. Returns the file.
 pub fn create_instance(home: &Home, id: &str, plugin: &str, version: &str, config: &Value) -> Result<PathBuf, InstanceEditError> {
     portos_domain::validate_name("instance id", id).map_err(|e| InstanceEditError::InvalidName(e.to_string()))?;
+    let _lock = edit_lock(home)?;
     if let Some(file) = find_instance(home, id)? {
         return Err(InstanceEditError::Exists { id: id.to_owned(), file });
     }
@@ -74,15 +85,79 @@ pub fn create_instance(home: &Home, id: &str, plugin: &str, version: &str, confi
 /// Replaces the `[config]` of an instance's file, keeping the comments and
 /// layout of everything else. Returns the file and whether it changed.
 pub fn update_instance_config(home: &Home, id: &str, config: &Value) -> Result<(PathBuf, bool), InstanceEditError> {
+    edit_config(home, id, false, |_| config_table(config))
+}
+
+/// Updates the supplied top-level `[config]` keys, keeping all other values.
+pub fn merge_instance_config(home: &Home, id: &str, config: &Value) -> Result<(PathBuf, bool), InstanceEditError> {
+    patch_instance_config(home, id, config, &[])
+}
+
+const VOICE_RESET: &str = "tray-droid-voice-reset";
+
+/// Updates selected settings against the current file under the instance edit lock.
+pub fn patch_instance_config(home: &Home, id: &str, set: &Value, remove: &[String]) -> Result<(PathBuf, bool), InstanceEditError> {
+    let set = config_table(set)?;
+    let reset_voice = id == "agent" && remove.iter().any(|key| key == "voice") && !set.contains_key("voice");
+    edit_config(home, id, reset_voice, |mut current| {
+        for key in remove {
+            current.remove(key);
+        }
+        current.extend(set);
+        Ok(current)
+    })
+}
+
+/// Apply the tray's first-run voice default through the same validated settings writer.
+pub fn default_droid_voice(home: &Home) -> Result<bool, InstanceEditError> {
+    let applied = edit_config(home, "agent", false, |mut current| {
+        let marker = home.state_dir().join(VOICE_RESET);
+        if !marker.try_exists().map_err(io(&marker))? {
+            current.entry("voice").or_insert_with(|| "wifedive".into());
+        }
+        Ok(current)
+    });
+    match applied {
+        Ok((_, changed)) => Ok(changed),
+        Err(InstanceEditError::NotFound { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn edit_config(
+    home: &Home,
+    id: &str,
+    reset_voice: bool,
+    change: impl FnOnce(toml::Table) -> Result<toml::Table, InstanceEditError>,
+) -> Result<(PathBuf, bool), InstanceEditError> {
     portos_domain::validate_name("instance id", id).map_err(|e| InstanceEditError::InvalidName(e.to_string()))?;
+    let _lock = edit_lock(home)?;
     let file = find_instance(home, id)?.ok_or_else(|| InstanceEditError::NotFound { id: id.to_owned() })?;
     let text = std::fs::read_to_string(&file).map_err(io(&file))?;
     let current: toml::Table = toml::from_str(&text).map_err(|e| unreadable(id, &file, e.message().to_owned()))?;
-    let wanted = config_table(config)?;
-    if current.get("config").and_then(toml::Value::as_table).cloned().unwrap_or_default() == wanted {
+    let current = current.get("config").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let wanted = change(current.clone())?;
+    if current == wanted {
+        record_voice_reset(home, reset_voice)?;
         return Ok((file, false));
     }
-    let mut doc: DocumentMut = text.parse().map_err(|e| unreadable(id, &file, format!("{e}")))?;
+    let text = config_document(id, &file, &text, wanted)?;
+    crate::load::check_instance(home, &file, &text).map_err(InstanceEditError::Invalid)?;
+    record_voice_reset(home, reset_voice)?;
+    atomic_write(&file, text.as_bytes()).map_err(io(&file))?;
+    Ok((file, true))
+}
+
+fn record_voice_reset(home: &Home, reset: bool) -> Result<(), InstanceEditError> {
+    if reset {
+        let marker = home.state_dir().join(VOICE_RESET);
+        atomic_write(&marker, b"").map_err(io(&marker))?;
+    }
+    Ok(())
+}
+
+fn config_document(id: &str, file: &Path, text: &str, wanted: toml::Table) -> Result<String, InstanceEditError> {
+    let mut doc: DocumentMut = text.parse().map_err(|e| unreadable(id, file, format!("{e}")))?;
     // The new table, parsed back so it is written as an ordinary `[config]`.
     let mut wrapper = toml::Table::new();
     wrapper.insert("config".into(), wanted.into());
@@ -95,16 +170,14 @@ pub fn update_instance_config(home: &Home, id: &str, config: &Value) -> Result<(
     if let (Some(decor), Some(t)) = (decor, doc.get_mut("config").and_then(toml_edit::Item::as_table_mut)) {
         *t.decor_mut() = decor;
     }
-    let text = doc.to_string();
-    crate::load::check_instance(home, &file, &text).map_err(InstanceEditError::Invalid)?;
-    atomic_write(&file, text.as_bytes()).map_err(io(&file))?;
-    Ok((file, true))
+    Ok(doc.to_string())
 }
 
 /// Removes an instance's file. Its secrets and saved state are kept, so an
 /// instance created again with the same ID finds them. Returns the file.
 pub fn delete_instance(home: &Home, id: &str) -> Result<PathBuf, InstanceEditError> {
     portos_domain::validate_name("instance id", id).map_err(|e| InstanceEditError::InvalidName(e.to_string()))?;
+    let _lock = edit_lock(home)?;
     let file = find_instance(home, id)?.ok_or_else(|| InstanceEditError::NotFound { id: id.to_owned() })?;
     std::fs::remove_file(&file).map_err(io(&file))?;
     Ok(file)
@@ -114,9 +187,29 @@ fn unreadable(id: &str, file: &Path, reason: String) -> InstanceEditError {
     InstanceEditError::Unreadable { id: id.to_owned(), file: file.to_path_buf(), reason }
 }
 
+/// Changes the pin if it still names the expected release. Keeps the remaining instance file.
+pub fn repin_instance(home: &Home, id: &str, plugin: &str, from: &str, to: &str) -> Result<bool, InstanceEditError> {
+    let _lock = edit_lock(home)?;
+    let Some(file) = find_instance(home, id)? else { return Ok(false) };
+    let text = std::fs::read_to_string(&file).map_err(io(&file))?;
+    let mut doc: DocumentMut = text.parse().map_err(|e| unreadable(id, &file, format!("{e}")))?;
+    let Some(instance) = doc.get_mut("instance").and_then(toml_edit::Item::as_table_like_mut) else { return Ok(false) };
+    if instance.get("plugin").and_then(toml_edit::Item::as_str) != Some(plugin)
+        || instance.get("version").and_then(toml_edit::Item::as_str) != Some(from)
+        || from == to
+    {
+        return Ok(false);
+    }
+    instance.insert("version", toml_edit::value(to));
+    let text = doc.to_string();
+    crate::load::check_instance(home, &file, &text).map_err(InstanceEditError::Invalid)?;
+    atomic_write(&file, text.as_bytes()).map_err(io(&file))?;
+    Ok(true)
+}
+
 /// The instance file whose `[instance] id` is `id`, valid or not. A file
 /// that cannot be parsed might be it, so it stops the search.
-fn find_instance(home: &Home, id: &str) -> Result<Option<PathBuf>, InstanceEditError> {
+pub fn find_instance(home: &Home, id: &str) -> Result<Option<PathBuf>, InstanceEditError> {
     let mut issues = ConfigIssues::default();
     let files = crate::load::instance_files(&home.instances_dir(), &mut issues);
     if let Some(issue) = issues.0.first() {
@@ -146,8 +239,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::new(dir.path().join("home"));
         home.init().unwrap();
-        let cfg = std::fs::read_to_string(home.config_file()).unwrap().replace("allow_unsigned = false", "allow_unsigned = true");
-        std::fs::write(home.config_file(), cfg).unwrap();
         let release = home.plugin_dir("lamp", "1.0.0");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         std::fs::write(release.join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX)), b"bin").unwrap();
@@ -232,5 +323,41 @@ config_schema = \"config.schema.json\"
         std::fs::write(home.instances_dir().join("broken.toml"), "[instance\n").unwrap();
         assert!(matches!(delete_instance(&home, "desk"), Err(InstanceEditError::Unreadable { .. })));
         assert!(home.instances_dir().join("desk.toml").exists());
+    }
+
+    fn droid_home() -> (tempfile::TempDir, Home) {
+        let (dir, home) = home();
+        std::fs::write(
+            home.plugin_dir("lamp", "1.0.0").join("config.schema.json"),
+            r#"{"type":"object","additionalProperties":false,"properties":{"voice":{"type":"string"},"level":{"type":"integer"}}}"#,
+        )
+        .unwrap();
+        create_instance(&home, "agent", "lamp", "1.0.0", &json!({"level": 2})).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn a_concurrent_settings_save_wins_over_the_tray_default() {
+        let (_dir, home) = droid_home();
+        let go = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                go.wait();
+                default_droid_voice(&home).unwrap();
+            });
+            go.wait();
+            patch_instance_config(&home, "agent", &json!({"voice": "off", "level": 4}), &[]).unwrap();
+        });
+        assert_eq!(crate::load_snapshot(&home).unwrap().instances["agent"].config, json!({"voice": "off", "level": 4}));
+    }
+
+    #[test]
+    fn an_explicit_reset_before_provisioning_also_blocks_the_default() {
+        let (_dir, home) = droid_home();
+        assert!(!patch_instance_config(&home, "agent", &json!({}), &["voice".into()]).unwrap().1);
+        assert!(!default_droid_voice(&home).unwrap());
+        let marker = home.state_dir().join(VOICE_RESET);
+        assert_eq!(std::fs::read(marker).unwrap(), Vec::<u8>::new());
+        assert_eq!(crate::load_snapshot(&home).unwrap().instances["agent"].config, json!({"level": 2}));
     }
 }

@@ -171,18 +171,17 @@ impl Agents {
                 Problem::new(
                     "UNAVAILABLE",
                     "AGENT_NOT_INSTALLED",
-                    format!("{}'s character is not installed with this copy of Port OS", agent.name),
+                    format!("{}'s character is not installed with this copy of Port OS Wifedive", agent.name),
                 )
             })?),
         };
-        update_droid(portos, home, "AGENT_NOT_SAVED", |config| {
-            config.remove("vrm");
-            config.remove("character");
-            if let Some((key, path)) = &character {
-                config.insert((*key).into(), json!(path.display().to_string()));
-            }
-            config.insert("voice_name".into(), json!(agent.voice));
-        })?;
+        let mut set = json!({"voice_name": agent.voice});
+        let mut remove = vec!["vrm", "character"];
+        if let Some((key, path)) = &character {
+            set[*key] = json!(path.display().to_string());
+            remove.retain(|candidate| candidate != key);
+        }
+        update_droid(portos, home, "AGENT_NOT_SAVED", &set, &remove)?;
         Ok(agent)
     }
 
@@ -372,7 +371,8 @@ mod tests {
         agents.choose(&portos, &home, &with_model.id).unwrap();
         let config: Value = serde_json::from_str(&portos.0.borrow()[0][5]).unwrap();
         let path = agents.model_path(&with_model).unwrap();
-        assert_eq!(config, json!({"voice": "off", "vrm": path.display().to_string(), "voice_name": with_model.voice}));
+        assert_eq!(config, json!({"vrm": path.display().to_string(), "voice_name": with_model.voice}));
+        assert_eq!(portos.0.borrow()[0][6..], ["--remove", "character"]);
 
         let file = format!("[instance]\nid = \"agent\"\n\n[config]\nvrm = {}\n", toml::Value::String(path.display().to_string()));
         std::fs::write(home.instances_dir().join("agent.toml"), file).unwrap();
@@ -382,6 +382,7 @@ mod tests {
         agents.choose(&portos, &home, &face.id).unwrap();
         let config: Value = serde_json::from_str(&portos.0.borrow()[1][5]).unwrap();
         assert_eq!(config, json!({"voice_name": face.voice}), "the droid's face has no model");
+        assert_eq!(portos.0.borrow()[1][6..], ["--remove", "vrm", "--remove", "character"]);
 
         // A pack: its folder is the droid's `character`, and the VRM goes.
         let file = format!("[instance]\nid = \"agent\"\n\n[config]\nvrm = {}\n", toml::Value::String(path.display().to_string()));
@@ -390,6 +391,7 @@ mod tests {
         let config: Value = serde_json::from_str(&portos.0.borrow()[2][5]).unwrap();
         let pack_dir = agents.model_path(pack).unwrap().parent().unwrap().to_owned();
         assert_eq!(config, json!({"character": pack_dir.display().to_string(), "voice_name": pack.voice}));
+        assert_eq!(portos.0.borrow()[2][6..], ["--remove", "vrm"]);
         let file = format!(
             "[instance]\nid = \"agent\"\n\n[config]\ncharacter = {}\nvrm = {}\n",
             toml::Value::String(pack_dir.display().to_string()),

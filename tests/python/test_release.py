@@ -246,7 +246,7 @@ class CollectAndManifest(unittest.TestCase):
 
     def test_installers_are_recorded_by_kind_but_are_not_archives(self):
         windows, macos = self.sources[0], self.sources[1]
-        for directory, name in ((windows, "portos-1.2.0-windows-x64.msi"), (macos, "portos-1.2.0-macos-arm64.pkg")):
+        for directory, name in ((windows, "portos-wifedive-1.2.0-windows-x64.msi"), (macos, "portos-1.2.0-macos-arm64.pkg")):
             (directory / name).write_bytes(name.encode())
             self.assertIn(f"{name} is not listed in SHA256SUMS", release.package.verify(directory))
             release.package.record_checksum(directory / "SHA256SUMS", directory / name)
@@ -257,7 +257,7 @@ class CollectAndManifest(unittest.TestCase):
         evidence = self.manifest()
         self.assertTrue(evidence["passed"], evidence["problems"])
         kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
-        self.assertEqual(kinds["portos-1.2.0-windows-x64.msi"], ("msi", "windows-x64"))
+        self.assertEqual(kinds["portos-wifedive-1.2.0-windows-x64.msi"], ("msi", "windows-x64"))
         self.assertEqual(kinds["portos-1.2.0-macos-arm64.pkg"], ("pkg", "macos-arm64"))
         metadata = release.release_metadata(self.dist, "1.2.0", 30, now=0)
         self.assertEqual(metadata["archives"]["windows-x64"]["name"], "portos-1.2.0-windows-x64.zip")
@@ -384,7 +384,7 @@ class CollectAndManifest(unittest.TestCase):
 
     def with_installers(self):
         """The release as the package jobs leave it: archives, the MSI and the PKG."""
-        for directory, name in ((self.sources[0], "portos-1.2.0-windows-x64.msi"), (self.sources[1], "portos-1.2.0-macos-arm64.pkg")):
+        for directory, name in ((self.sources[0], "portos-wifedive-1.2.0-windows-x64.msi"), (self.sources[1], "portos-1.2.0-macos-arm64.pkg")):
             (directory / name).write_bytes(name.encode())
             release.package.record_checksum(directory / "SHA256SUMS", directory / name)
         release.collect(self.dist, self.sources)
@@ -398,7 +398,7 @@ class CollectAndManifest(unittest.TestCase):
         default = {"signed": True} if target == "windows-x64" else {"signed": True, "notarized": True}
         artifacts = {}
         for ext in kinds:
-            name = f"portos-1.2.0-{target}.{ext}"
+            name = f"portos-wifedive-1.2.0-{target}.{ext}" if ext == "msi" else f"portos-1.2.0-{target}.{ext}"
             entry = dict(default, stapled=True) if ext == "pkg" else dict(default)
             entry.update(props.get(ext, {}))
             entry["sha256"] = sha256 or hashlib.sha256((self.dist / name).read_bytes()).hexdigest()
@@ -449,8 +449,8 @@ class CollectAndManifest(unittest.TestCase):
         self.assertTrue(evidence["passed"], evidence["problems"])
         self.assertEqual(evidence["signing"], {"windows-x64": "signed", "macos-arm64": "signed"})
         found = {a["name"]: a for a in evidence["artifacts"]}
-        self.assertTrue(found["portos-1.2.0-windows-x64.msi"]["signed"])
-        self.assertFalse(found["portos-1.2.0-windows-x64.msi"]["notarized"])
+        self.assertTrue(found["portos-wifedive-1.2.0-windows-x64.msi"]["signed"])
+        self.assertFalse(found["portos-wifedive-1.2.0-windows-x64.msi"]["notarized"])
         pkg = found["portos-1.2.0-macos-arm64.pkg"]
         self.assertEqual((pkg["signed"], pkg["notarized"], pkg["stapled"]), (True, True, True))
         self.assertEqual(pkg["verification"], ["checked portos-1.2.0-macos-arm64.pkg"])
@@ -519,7 +519,7 @@ class CollectAndManifest(unittest.TestCase):
         lines = summary.read_text(encoding="utf-8").splitlines()
         self.assertIn("- signing windows-x64: signed", lines)
         self.assertIn("- signing macos-arm64: skipped: only a pushed tag signs", lines)
-        self.assertIn("- portos-1.2.0-windows-x64.msi: signed", lines)
+        self.assertIn("- portos-wifedive-1.2.0-windows-x64.msi: signed", lines)
         self.assertIn("- portos-1.2.0-macos-arm64.pkg: unsigned", lines)
         self.assertTrue(lines[-1].startswith("- draft as a pre-release: not every"))
         self.assertIn("release: signing windows-x64: signed", out)

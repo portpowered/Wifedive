@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wifedive response test</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; font:600 22px system-ui; color:#112233; background:#f7fafc }
+header { position:fixed; inset:0 0 auto; height:25vh; display:grid; grid-template-columns:3fr 2fr 3fr;
+  gap:3vw; align-items:center; padding:2vh 4vw; background:white; border-bottom:3px solid #112233 }
+button { font:inherit; border:2px solid #112233; border-radius:8px; padding:1em; background:white }
+#target { background:#0058ce; color:white; height:17vh }
+#marker { height:17vh; background:#ccd6df; border:4px solid #112233 }
+#marker.armed { background:#112233 }
+#marker.on { background:#22ee66 }
+nav { display:flex; gap:1vw; align-items:center; flex-wrap:wrap }
+main { height:1200vh; background:repeating-linear-gradient(#132337 0 7vh,#f9fbff 7vh 14vh,#132337 14vh 19vh,#f9fbff 19vh 27vh) }
+</style>
+<header>
+<button id="target">Blue button</button>
+<div id="marker" role="status" aria-label="Response marker"></div>
+<nav><button id="reset">Reset</button><button id="arm">Arm trial</button></nav>
+</header>
+<main aria-label="Striped document"></main>
+<script>
+const marker = document.querySelector('#marker');
+let armed = false;
+document.querySelector('#reset').onclick = () => {
+  armed = false;
+  window.scrollTo(0, 0);
+  marker.classList.remove('armed', 'on');
+  document.querySelector('#arm').textContent = 'Arm trial';
+};
+document.querySelector('#arm').onclick = event => {
+  marker.classList.add('armed');
+  armed = true;
+  event.target.textContent = 'Armed';
+};
+function respond() {
+  if (!armed) return;
+  armed = false;
+  marker.classList.add('on');
+}
+document.querySelector('#target').onclick = respond;
+window.addEventListener('scroll', () => { if (window.scrollY > 0) respond(); });
+</script>
+</html>

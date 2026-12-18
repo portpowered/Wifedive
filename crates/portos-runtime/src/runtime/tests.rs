@@ -319,6 +319,26 @@ async fn crash_is_outcome_unknown_then_restarts_with_backoff() {
     e.rt.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_typed_worker_exit_is_reported_by_later_dispatches() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let generation = e.rt.instances().await[0].generation_id.clone().unwrap();
+    // Trip the restart limit so the test observes the dead generation without racing backoff.
+    e.rt.records.write().await.get_mut("lights").unwrap().restarts = MAX_RESTARTS;
+    e.rt.on_event(WorkerEvent::Exited {
+        instance_id: "lights".into(),
+        generation_id: generation,
+        reason: Some(portos_plugin_host::WorkerExit::WifediveOverlayTeardown),
+    })
+    .await;
+    let error = e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(error.kind(), Some("UNAVAILABLE"));
+    assert_eq!(error.data.unwrap()["reason"], "SKYDIVE_OVERLAY_TEARDOWN_FAILED");
+    e.rt.shutdown().await;
+}
+
 #[test]
 fn restart_waits_double_up_to_30_s_with_jitter_in_the_upper_half() {
     let secs = |n, j| restart_delay(n, j).as_secs_f64();
@@ -338,7 +358,7 @@ async fn a_crash_loop_stops_restarting_until_the_configuration_is_applied() {
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
     let generation = e.rt.instances().await[0].generation_id.clone().unwrap();
     e.rt.records.write().await.get_mut("lights").unwrap().restarts = MAX_RESTARTS;
-    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: generation }).await;
+    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: generation, reason: None }).await;
     let info = e.rt.instances().await.remove(0);
     assert_eq!(info.status, InstanceStatus::Degraded);
     assert!(info.last_error.as_deref().unwrap().contains("10 times in a row"), "{info:?}");
@@ -401,8 +421,15 @@ async fn local_only_messages_are_refused_to_mcp_and_cloud() {
     let e = env();
     e.th.add_mock_instance("lights", "");
     e.rt.reconcile(None).await.unwrap();
-    for name in ["show-avatar", "close-avatar", "list-voices"] {
-        let msg = || MessageRef::parse(&format!("assistant-session/{name}")).unwrap();
+    for name in [
+        "assistant-session/show-avatar",
+        "assistant-session/close-avatar",
+        "assistant-session/list-voices",
+        "assistant-session/usage",
+        "assistant-session/sign-in",
+        "wifedive/delete-data",
+    ] {
+        let msg = || MessageRef::parse(name).unwrap();
         for origin in [Origin::Mcp, Origin::Cloud] {
             let err = e.rt.dispatch("kitchen", msg(), json!({}), origin, None).await.unwrap_err();
             assert_eq!(err.kind(), Some("DENIED"), "{name} from {origin:?}");
@@ -924,7 +951,7 @@ async fn f21_events_from_an_old_generation_are_ignored() {
     e.rt.on_event(change(&current, "kitchen")).await;
     assert_eq!(power(&e.rt, "kitchen").await, "off");
 
-    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: old }).await;
+    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: old, reason: None }).await;
     assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
     assert_eq!(e.spawner.spawns(), 2);
     e.rt.shutdown().await;
@@ -1102,24 +1129,7 @@ async fn an_on_demand_instance_stops_after_its_own_idle_time() {
     e.rt.shutdown().await;
 }
 
-/// Instances start at the same time: four plugins that each take a second
-/// to start (as the `AirPlay`, Cast, IPP and Sonos plugins look for devices for 3 to 4
-/// seconds) are all ready in about one second, not four. One after another
-/// they held the daemon's start, and the tray's, for some 20 seconds.
-#[tokio::test]
-async fn instances_start_at_the_same_time() {
-    let e = env();
-    for id in ["a", "b", "c", "d"] {
-        e.th.add_mock_instance(id, "[config]\nstart_delay_ms = 1000\n");
-    }
-    let started = std::time::Instant::now();
-    let report = e.rt.reconcile(None).await.unwrap();
-    let took = started.elapsed();
-    assert!(report.all_ok(), "{report:?}");
-    assert_eq!(e.rt.instances().await.iter().filter(|i| i.status == InstanceStatus::Ready).count(), 4);
-    assert!(took < std::time::Duration::from_millis(2500), "four 1-second starts took {took:?}");
-    e.rt.shutdown().await;
-}
+mod concurrent_start;
 
 /// Pins the mock worker's digest in its manifest; returns the worker path.
 fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {

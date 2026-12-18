@@ -235,7 +235,7 @@ name = "Living Room Computer"
 log_level = "info"
 [plugins]
 trusted_keys = []          # ed25519:<base64> keys whose plugin.sig is accepted
-allow_unsigned = false
+allow_unsigned = true # on by default for now; turn it off to load only signed plugins
 [runtimes.python]
 manager = "uv"
 default_version = "3.13"

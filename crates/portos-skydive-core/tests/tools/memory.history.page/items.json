@@ -1,0 +1,63 @@
+{
+  "tool": "memory.history.page",
+  "variant": "items",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "u1",
+        "base_revision": 0,
+        "next_task_id": 5,
+        "upsert_tasks": [],
+        "upsert_items": [
+          {
+            "id": "a",
+            "created": 1
+          },
+          {
+            "id": "c",
+            "created": 2
+          },
+          {
+            "id": "b",
+            "created": 1
+          }
+        ],
+        "upsert_files": [],
+        "delete_task_ids": [],
+        "delete_file_ids": []
+      }
+    },
+    {
+      "type": "memory.history.request",
+      "origin_revision": 1,
+      "page_index": 2,
+      "stream": "gzip-binary-v1"
+    }
+  ],
+  "expect": {
+    "type": "memory.history.page"
+  },
+  "outcome": "sent",
+  "pages": [
+    [
+      {
+        "id": "c",
+        "created": 2
+      },
+      {
+        "id": "b",
+        "created": 1
+      },
+      {
+        "id": "a",
+        "created": 1
+      }
+    ]
+  ]
+}

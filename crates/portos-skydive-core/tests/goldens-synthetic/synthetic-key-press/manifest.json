@@ -1,0 +1,52 @@
+{
+  "scenario": "synthetic-key-press",
+  "title": "Synthetic: key presses",
+  "description": "SYNTHETIC. Hand-written trace, not a recording: a character press and a named-key press both succeed.",
+  "tags": [
+    "synthetic"
+  ],
+  "known_gaps": [],
+  "recordings": {
+    "synthetic-key-press-1": {
+      "pair_kind": "synthetic",
+      "checks": [
+        {
+          "id": "input_text_sent",
+          "op": "count",
+          "signal": "client_out",
+          "type": "input.text.append",
+          "equals": 1
+        },
+        {
+          "id": "presses",
+          "op": "command_status_by_type",
+          "expect": {
+            "computer.press:succeeded": 2
+          }
+        },
+        {
+          "id": "results_sent",
+          "op": "count",
+          "signal": "client_out",
+          "type": "computer.command.results",
+          "equals": 2
+        },
+        {
+          "id": "result_fields",
+          "op": "fields",
+          "signal": "client_out",
+          "type": "computer.command.results",
+          "fields": [
+            "data.held_modifiers",
+            "data.results"
+          ]
+        },
+        {
+          "id": "no_errors",
+          "op": "no_errors",
+          "max": 0
+        }
+      ]
+    }
+  }
+}
