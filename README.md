@@ -6,7 +6,7 @@ SkyDive but Windows, with the same API and speed.
 
 ## How to install
 
-1. [Download the installer](https://github.com/portpowered/portos-wifedive/releases/latest/download/portos-windows-x64.msi)
+1. [Download the installer](https://github.com/portpowered/Wifedive/releases/latest/download/portos-windows-x64.msi)
 2. Run it
 3. Click the microphone
 
