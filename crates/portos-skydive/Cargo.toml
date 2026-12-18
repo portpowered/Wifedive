@@ -52,12 +52,13 @@ uuid.workspace = true
 # The one `skydive connect:` timing line (times only, never an id, header or SDP). A workspace
 # dependency already in Cargo.lock; nothing new is downloaded.
 tracing.workspace = true
-
-# Whether the user's input desktop is up (`worker::ThisDesktop`), the check computer use makes,
-# and the worker's per-monitor DPI awareness before a capture pipeline is built;
-# its `unsafe` stays in that crate. A workspace crate already in Cargo.lock; nothing is downloaded.
-[target.'cfg(windows)'.dependencies]
+# Keys on every platform, and on Windows whether the user's input desktop is up
+# (`worker::ThisDesktop`), the check computer use makes, and the worker's per-monitor DPI
+# awareness before a capture pipeline is built; its `unsafe` stays in that crate. A workspace
+# crate already in Cargo.lock; nothing is downloaded.
 portos-windows-desktop.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 # `src/os.rs` (wire Task 19): the window under a point and its process's elevation, the foreground
 # window's monitor, the displays by device name, and session notifications (lock, logoff) on a
 # message-only window, and the store's atomic replace (MoveFileExW, Task 41). Already in Cargo.lock (0.61.2); no download. Features added here:
