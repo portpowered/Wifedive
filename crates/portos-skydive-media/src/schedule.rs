@@ -250,6 +250,7 @@ impl<T: Copy, const N: usize> InflightMarks<T, N> {
     }
 
     /// Updates the oldest entry with that sample time, if it is still outstanding.
+    #[cfg_attr(not(windows), allow(dead_code))] // the encoder sink is Windows-only
     pub(crate) fn get_mut(&mut self, sample_time: i64) -> Option<&mut T> {
         let index = self.oldest(|t| t == sample_time)?;
         self.slots.get_mut(index)?.as_mut().map(|(_, _, value)| value)

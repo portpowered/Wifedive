@@ -24,8 +24,10 @@ pub const TICKS_PER_MS: u64 = NS_PER_MS / NS_PER_TICK;
 /// FILETIME (1601) to the Unix epoch (1970), in 100 ns ticks.
 const FILETIME_UNIX_OFFSET: u64 = 116_444_736_000_000_000;
 /// Clock readings `sample` brackets, keeping the tightest.
+#[cfg(windows)]
 const SAMPLES: usize = 5;
 /// The bits of a FILETIME's low half.
+#[cfg(windows)]
 const DWORD_BITS: u32 = 32;
 
 /// Monotonic time in nanoseconds (QPC base on Windows).

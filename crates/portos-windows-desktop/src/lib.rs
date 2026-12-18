@@ -30,7 +30,6 @@ mod windows;
 #[allow(unsafe_code)]
 mod start_apps;
 
-#[cfg(windows)]
 pub mod input_timing;
 
 #[cfg(windows)]

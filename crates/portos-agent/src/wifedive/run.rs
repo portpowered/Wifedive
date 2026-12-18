@@ -193,6 +193,7 @@ impl Job {
         Job {}
     }
 
+    #[cfg_attr(not(windows), allow(clippy::unused_self))] // the job object is Windows-only
     fn adopt(&self, child: &Child) {
         #[cfg(windows)]
         if let (Some(job), Some(process)) = (&self.job, child.raw_handle())
