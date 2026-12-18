@@ -265,6 +265,16 @@ impl Decoder {
         self.pixels.extend(self.rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)));
         Ok(Some(Picture { width, height, pixels: &self.pixels }))
     }
+
+    /// The picture the decoder is still holding back, if any: a decoder that keeps one returns
+    /// `None` from `decode` and gives it here. Only Windows' decoder can hold one.
+    pub fn flush(&mut self) -> Result<Option<Picture<'_>>, String> {
+        #[cfg(windows)]
+        if let Some((width, height)) = self.inner.flush(&mut self.pixels)? {
+            return Ok(Some(Picture { width, height, pixels: &self.pixels }));
+        }
+        Ok(None)
+    }
 }
 
 /// The NAL units of an Annex B stream, without their start codes (three

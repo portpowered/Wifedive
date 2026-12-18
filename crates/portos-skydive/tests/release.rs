@@ -138,10 +138,18 @@ fn end_call_releases_a_held_key() {
 fn a_server_close_releases_a_held_key() {
     let fake = FakeSkydive::start(hold_shift(vec![Step::Close]));
     let (deps, log, _) = deps_with_epoch(&fake);
-    let session = holding(&fake, deps, &log);
+    let session = Session::start(deps).unwrap();
+    wait_until("the call to open", || session.status().phase == Phase::Open);
+    session.say("hold shift".into(), TextSource::Typed).unwrap();
+    // The server closes as soon as the hold's result reaches it, which on a slow machine can be
+    // before this thread sees shift down: check the order of what reached the desktop instead.
     wait_until("the session to end by itself", || session.is_finished());
     let _ = session.join();
-    assert_eq!(shift_ups(&log), 1, "{:?}", log.input_events());
+    let events = log.input_events();
+    let down = events.iter().position(|e| *e == SinkEvent::Key(SHIFT, true)).expect("shift went down");
+    let up = events.iter().position(|e| *e == SinkEvent::Key(SHIFT, false)).expect("shift came up");
+    assert!(down < up, "{events:?}");
+    assert_eq!(shift_ups(&log), 1, "{events:?}");
 }
 
 #[test]

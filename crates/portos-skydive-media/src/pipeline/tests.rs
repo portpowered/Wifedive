@@ -60,8 +60,10 @@ fn one_decoder_switches_from_context_to_the_written_still_and_back() {
     assert_eq!(sps.profile_level_id()[2], INSPECT_LEVEL);
     let mut decoder = portos_rtc_receiver::Decoder::new().unwrap();
     for (au, size) in [(&context, (1024, 576)), (&still, (1504, 846)), (&context, (1024, 576))] {
-        let picture = decoder.decode(au).unwrap().unwrap();
-        assert_eq!((picture.width, picture.height), size);
+        let decoded = decoder.decode(au).unwrap().map(|p| (p.width, p.height));
+        // Some Windows editions hold the picture back until asked for it.
+        let decoded = decoded.or_else(|| decoder.flush().unwrap().map(|p| (p.width, p.height)));
+        assert_eq!(decoded, Some(size));
     }
 }
 

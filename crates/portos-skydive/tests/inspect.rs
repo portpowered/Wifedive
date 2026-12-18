@@ -156,8 +156,11 @@ fn the_acknowledged_still_matches_the_recorded_idr_and_latency_dimensions() {
     peer.shutdown();
     assert_eq!(result["status"], "succeeded");
     assert_eq!(report.latency.last_inspect_size, Some([1504, 846]));
-    let action = report.latency.slowest.iter().find(|a| a.inspect_size.is_some()).unwrap();
-    assert_eq!(action.inspect_size, report.latency.last_inspect_size);
+    // The inspect is among the slowest actions only when it took long enough to rank; where it is,
+    // it carries the same size.
+    for action in report.latency.slowest.iter().filter(|a| a.inspect_size.is_some()) {
+        assert_eq!(action.inspect_size, report.latency.last_inspect_size);
+    }
     let dir = fs::read_dir(home.path().join("recordings")).unwrap().next().unwrap().unwrap().path();
     let data = row(&dir.join("index.jsonl"), "video.h264");
     let trace = fs::read_dir(home.path().join("traces")).unwrap().next().unwrap().unwrap().path();
