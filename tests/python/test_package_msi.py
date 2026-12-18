@@ -451,7 +451,9 @@ class InstallTests(unittest.TestCase):
     def run_value(self):
         return reg_query(RUN_KEY, "PortOS")
 
-    def check_installed(self):
+    def check_installed(self, codex_runs=True):
+        """`codex_runs` is False after the upgrade: its MSI bundles the fake
+        Codex from tests/python/codex_fixture.py, which is not a program."""
         names = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
         self.assertEqual(names, [p for p, _ in package_msi.contents(Path("build"))])
         # The agents' characters are installed whole, as agents.json (and a
@@ -459,10 +461,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(package_msi.package.agent_problems(self.folder / "agents", package_msi.package.AGENTS / "agents.json"), [])
         # The pinned Codex runs from beside the agent's worker.
         codex = self.folder / "plugins" / "agent" / "bin" / "codex.exe"
-        version = subprocess.run([str(codex), "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        self.assertEqual(version.stdout.split()[-1:], [package_msi.package.codex_release.pinned()["version"]], version.stdout + version.stderr)
+        self.assertTrue(codex.is_file(), codex)
+        if codex_runs:
+            self.check_codex_runs(codex)
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
         self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
+
+    def check_codex_runs(self, codex):
+        version = subprocess.run([str(codex), "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(version.stdout.split()[-1:], [package_msi.package.codex_release.pinned()["version"]], version.stdout + version.stderr)
 
     def portos_json(self, home, *args):
         result = subprocess.run(
@@ -545,7 +552,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.tray("--start-at-sign-in", "off").returncode, 0)
         self.assertIsNone(self.run_value())
         self.install("upgrade", upgrade)
-        self.check_installed()
+        self.check_installed(codex_runs=False)
         self.assertIsNone(self.run_value(), "the upgrade turned start at sign-in back on")
 
         # Turned on from the tray again, it is removed by the uninstall.
