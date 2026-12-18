@@ -326,6 +326,27 @@ class CollectAndManifest(unittest.TestCase):
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
         self.assertFalse(evidence["passed"])
 
+    def test_a_waived_gate_is_recorded_as_waived_and_only_it_is_excused(self):
+        release.collect(self.dist, self.sources)
+        self.finish()
+        config = json.loads(release.GATES_FILE.read_text(encoding="utf-8"))
+        config["waived"] = {"_comment": "x", "macos-arm64": {"rust-tests": "runners down", "python-tests": "runners down"}}
+        config_file = self.root / "gates.json"
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        for target in self.targets:
+            self.write_gates(target)
+        # Waived tests that never ran pass the release; the gate reads "waived", never "pass".
+        (self.gates / "macos-arm64.json").write_text(json.dumps({"target": "macos-arm64", "gates": {"package": "pass"}}), encoding="utf-8")
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0", config_file=config_file, root=self.checkout)
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertEqual(evidence["gates"]["macos-arm64"], {"rust-tests": "waived", "python-tests": "waived", "package": "pass"})
+        self.assertEqual(evidence["waivedGates"], {"macos-arm64": {"rust-tests": "runners down", "python-tests": "runners down"}})
+        # A gate that is not waived still fails it.
+        self.write_gates("macos-arm64", package="fail", **{"rust-tests": "fail"})
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0", config_file=config_file, root=self.checkout)
+        self.assertEqual(evidence["problems"], ["macos-arm64: required gate package is fail"])
+        self.assertEqual(evidence["gates"]["macos-arm64"]["rust-tests"], "waived")
+
     def test_gate_evidence_is_recorded_per_target_and_gate(self):
         release.collect(self.dist, self.sources)
         self.finish()
