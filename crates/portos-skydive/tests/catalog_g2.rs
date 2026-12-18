@@ -56,13 +56,22 @@ fn scope_for(scope: &str) -> Scope {
     }
 }
 
-fn send_commands(peer: &FakeSkydive, c: &mut Value, script: &fake::Shared, hooks: &FakePhysical, surface: &FakeOverlay) {
+fn send_commands(
+    peer: &FakeSkydive,
+    opened: Option<u64>,
+    c: &mut Value,
+    script: &fake::Shared,
+    hooks: &FakePhysical,
+    surface: &FakeOverlay,
+) {
     // The initial IDR can precede the open handshake. Use an ordinary context
-    // frame for inspect so the first PLI cannot be mistaken for an inspect.
+    // frame for inspect so the first PLI cannot be mistaken for an inspect. Either is a frame
+    // whose mark the loop has (see `call::marked_stime`) and newer than the session's opening,
+    // or the command could be skipped as stale.
     let stamp = if c["desktop"]["inspect"].is_string() {
-        until(|| peer.video_frames().last().filter(|f| !f.idr)?.stime)
+        until(|| call::marked_stime(peer, true, opened))
     } else {
-        until(|| peer.seen().newest_stime)
+        until(|| call::marked_stime(peer, false, opened))
     };
     cases::resolve_wait(c, clock::now().0);
     peer.push(cases::batch(c, Some(stamp)));
@@ -93,7 +102,7 @@ fn send_commands(peer: &FakeSkydive, c: &mut Value, script: &fake::Shared, hooks
     cases::check_deadline(c, std::time::Duration::from_nanos(clock::now().0).as_secs_f64());
 }
 
-fn send_event(peer: &FakeSkydive, c: &Value, session: &SessionHandle) {
+fn send_event(peer: &FakeSkydive, opened: Option<u64>, c: &Value, session: &SessionHandle) {
     if c["variant"] == "during-close" {
         // Ordered channel: bad delivery initiates close, then request, then
         // a trailing update whose drop proves we reached the request in time.
@@ -112,7 +121,7 @@ fn send_event(peer: &FakeSkydive, c: &Value, session: &SessionHandle) {
     for msg in c["send"].as_array().unwrap() {
         let mut msg = msg.clone();
         if c["command"] == true {
-            msg["updates"][0]["input_video_capture_ntp_ms"] = peer.seen().newest_stime.unwrap().into();
+            msg["updates"][0]["input_video_capture_ntp_ms"] = until(|| call::marked_stime(peer, false, opened)).into();
         }
         peer.push(msg.clone());
         if c["pages"].is_array() && msg["type"] == "memory.update" {
@@ -196,14 +205,14 @@ fn run(c: &mut Value) {
         physical(&peer, &hooks, scope);
     }
     if c["steps"].is_array() {
-        send_commands(&peer, c, &script, &hooks, &surface);
+        send_commands(&peer, opened, c, &script, &hooks, &surface);
         if c["variant"] == "release-on-interrupt" {
             until(|| (log.sink.input_events().len() == 2).then_some(()));
         }
         until(|| g1::overlay_shows(c, &surface).then_some(()));
         g1::check_overlay(c, &surface);
     } else {
-        send_event(&peer, c, &session);
+        send_event(&peer, opened, c, &session);
     }
     let report = finish(&peer, c, session, &log);
     if c["outcome"] == "protocol_error" {

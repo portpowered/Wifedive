@@ -102,6 +102,13 @@ pub struct Seen {
     pub frames: Vec<VideoSeen>,
     /// The STIME of the newest frame that carried one (not capped like `frames`).
     pub newest_stime: Option<u64>,
+    /// The STIME of the newest frame a later one (with an STIME) has followed. A client's lane
+    /// sends a frame, then tells its loop of the frame's capture mark, then sends the next frame:
+    /// once the next one is here, the loop has this frame's mark before any command stamped with
+    /// it can reach the client. The newest frame's mark can still be on its way (on a loaded
+    /// machine the lane can wait tens of milliseconds between the two), and the client refuses a
+    /// command stamped with it as `stale_context`.
+    pub settled_stime: Option<u64>,
     /// The capture time each [`Step::SendFresh`](super::Step::SendFresh) or
     /// [`Step::SendStampedBeforeClient`](super::Step::SendStampedBeforeClient) batch was stamped with.
     pub stamped: Vec<u64>,
@@ -372,7 +379,8 @@ impl Call {
                     s.keyframe_nal_types.push(types);
                 }
                 let stime = nal::stime_ntp_ms(&d.data);
-                if stime.is_some() {
+                if stime.is_some() && stime != s.newest_stime {
+                    s.settled_stime = s.newest_stime;
                     s.newest_stime = stime;
                 }
                 if s.frames.len() < MAX_FRAMES {

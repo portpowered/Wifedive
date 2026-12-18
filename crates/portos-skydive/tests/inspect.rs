@@ -35,7 +35,9 @@ fn start(peer: &FakeSkydive, script: fake::Shared, record: Option<&Path>) -> (Se
     }
     let session = Session::start(deps).unwrap();
     until(|| session.status().opened.then_some(()));
-    let context = until(|| peer.video_frames().last().filter(|f| !f.idr)?.stime);
+    // A frame from after the opening, whose mark the loop has (see `call::marked_stime`).
+    let opened = peer.seen().newest_stime;
+    let context = until(|| call::marked_stime(peer, true, opened));
     request(peer, context);
     (session, context)
 }
@@ -103,7 +105,7 @@ fn persistent_missing_parameter_sets_time_out_without_starving_context_or_the_ne
     assert_eq!(session.status().media.inspects_sent, 0);
     let latest = peer.video_frames().last().unwrap().stime.unwrap();
     assert!(latest > before);
-    let context = until(|| peer.video_frames().last().filter(|f| !f.idr)?.stime.filter(|t| *t > latest));
+    let context = until(|| call::marked_stime(&peer, true, Some(latest)));
     {
         let mut s = fake::lock(&script);
         assert_eq!((s.refused_stills, s.builds), (2, 1));
@@ -201,10 +203,14 @@ fn a_matching_start_cannot_rescue_a_rejected_transport_write() {
         assert!(!session.status().ended, "session ended before opening");
         session.status().opened.then_some(())
     });
-    let stamp = {
+    // The peer sees no frames here, so stamp with the source's last frame. The lane tells the loop
+    // its mark before the source steps again: wait for that step, or the command can reach the
+    // loop before the mark and be skipped as stale.
+    let (stamp, seq) = {
         let source = fake::lock(&script);
-        source.clock.unwrap().ntp_ms(source.last_mono).0
+        (source.clock.unwrap().ntp_ms(source.last_mono).0, source.seq)
     };
+    until(|| (fake::lock(&script).seq > seq).then_some(()));
     request(&peer, stamp);
     let still = until(|| fake::lock(&script).inspect_stamp);
     until(|| (session.status().media.inspects_sent == 1).then_some(()));

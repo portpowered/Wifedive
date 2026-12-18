@@ -60,12 +60,14 @@ pub enum Step {
     SendForSubmission(Value),
     /// Send this `computer.commands` batch once a video frame with an STIME has arrived, every
     /// update stamped as the real server stamps it: `input_video_capture_ntp_ms` is the STIME of
-    /// the newest frame received when the batch is sent (the client judges freshness by it). Only
-    /// a frame that arrived after `session.created` went and after the last `AwaitClient` was met
-    /// counts: the real server's model acts on what it saw after the client spoke, never on the
-    /// frame that opened the session, which the client captured before its session was open (and
-    /// so dropped the mark of). On loopback the fake answers within a millisecond, so without this
-    /// that first frame could be the newest.
+    /// a recent frame (the client judges freshness by it). Only a frame that arrived after
+    /// `session.created` went and after the last `AwaitClient` was met counts: the real server's
+    /// model acts on what it saw after the client spoke, never on the frame that opened the
+    /// session, which the client captured before its session was open (and so dropped the mark
+    /// of). On loopback the fake answers within a millisecond, so without this that first frame
+    /// could be the newest. The frame is the newest one a later frame has followed
+    /// ([`Seen::settled_stime`]): the real server answers long after a frame's mark reached the
+    /// client's loop, while the fake could answer before the newest frame's mark had.
     SendFresh(Value),
     /// Send this `computer.commands` batch stamped with the newest STIME as the last
     /// `AwaitClient` was met: a frame from before the client's last message (a real server may
