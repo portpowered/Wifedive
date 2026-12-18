@@ -109,7 +109,7 @@ portos config validate
 portos devices list
 ```
 
-`portos devices list` shows `live/receiver`. For other devices, such as Philips Hue lights, Google Cast or Sonos speakers, see their guides in the [README](../../README.md#documentation).
+`portos devices list` shows `live/receiver`. For other devices, such as Philips Hue lights, Google Cast or Sonos speakers, see their guides in [this folder](./).
 
 ## 6. Share it with Port OS Cloud
 
