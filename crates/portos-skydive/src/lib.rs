@@ -9,6 +9,9 @@
 
 // Denied everywhere but `os`, the one module that calls Win32 (wire Task 19).
 #![deny(unsafe_code)]
+// The worker runs on Windows. Elsewhere the crate builds for its portable parts and tests, and the
+// Windows-only wiring leaves some helpers unused.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports, clippy::unused_self))]
 
 pub mod analytics;
 pub mod clock;
