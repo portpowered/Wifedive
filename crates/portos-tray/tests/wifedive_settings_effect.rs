@@ -183,6 +183,7 @@ fn each_setting_the_window_saves_is_what_the_next_call_uses() {
 }
 
 #[test]
+#[cfg(windows)] // the worker checks a shortcut with Windows' hotkey registrar
 fn settings_refuses_plain_tab_before_saving_any_changes() {
     let th = TestHome::new();
     let fake = FakeSkydive::start(Script::input_text());
