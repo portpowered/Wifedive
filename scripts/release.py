@@ -376,6 +376,11 @@ def apply_signing(artifacts: list, config: dict, version: str, records: dict, si
     return status, not_shipped, {"prerelease": bool(reasons), "reasons": reasons}, problems
 
 
+def waivers(config: dict) -> dict:
+    """release-gates.json's `waived`: {target: {gate: reason}}."""
+    return {t: g for t, g in config.get("waived", {}).items() if not t.startswith("_")}
+
+
 def manifest(
     out: Path,
     gates_dir: Path,
@@ -402,7 +407,7 @@ def manifest(
         results.setdefault(data["target"], {}).update(data["gates"])
         if data.get("evidence"):
             gate_evidence.setdefault(data["target"], {}).update(data["evidence"])
-    gates = {}
+    gates, waived = {}, {}
     for target in config["targets"]:
         if not any(a["target"] == target and a["kind"] == "archive" for a in artifacts):
             problems.append(f"no archive for {target}")
@@ -411,8 +416,12 @@ def manifest(
         gates[target] = {}
         for gate in config["gates"]:
             status = results.get(target, {}).get(gate, "missing")
+            reason = waivers(config).get(target, {}).get(gate)
+            if status != "pass" and reason:
+                status = "waived"
+                waived.setdefault(target, {})[gate] = reason
             gates[target][gate] = status
-            if status != "pass":
+            if status not in ("pass", "waived"):
                 problems.append(f"{target}: required gate {gate} is {status}")
     provenance_problems = check_provenance(out, commit) if (out / "SHA256SUMS").exists() else []
     problems.extend(provenance_problems)
@@ -425,6 +434,7 @@ def manifest(
         "artifacts": artifacts,
         "gates": gates,
         "gateEvidence": gate_evidence,
+        "waivedGates": waived,
         "gateDescriptions": config["gates"],
         "signing": signing,
         "notShipped": not_shipped,
@@ -640,7 +650,12 @@ def main(argv=None) -> int:
                 return 1
             print(f"release: every required gate passed; wrote {args.out / 'evidence.json'}")
         elif args.command == "ci-tests":
-            targets = json.loads(GATES_FILE.read_text(encoding="utf-8"))["targets"]
+            config = json.loads(GATES_FILE.read_text(encoding="utf-8"))
+            # A target whose test gates are all waived is not waited for: it records no gate.
+            skipped = [t for t in config["targets"] if all(g in waivers(config).get(t, {}) for g in CI_TEST_GATES)]
+            for target in skipped:
+                print(f"release: {target}: tests waived, not waiting for {CI_TEST_JOBS[target]}")
+            targets = [t for t in config["targets"] if t not in skipped]
             results = ci_tests(gh_api, args.repository, args.sha, args.event, targets, deadline_s=args.deadline_minutes * 60)
             lines = []
             for target, result in results.items():

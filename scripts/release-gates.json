@@ -6,6 +6,13 @@
     "python-tests": "SDK, Philips Hue plugin and archive install tests (tests/python, sdk/python/tests)",
     "package": "scripts/package.py built the archive, scripts/sbom.py its SBOM, and --verify matched SHA256SUMS"
   },
+  "waived": {
+    "_comment": "Gates a release goes without, per target, each with its reason. A waived gate is recorded as waived in the evidence, never as passing, and release.py ci-tests does not wait for its ci.yml job. Remove a waiver once the release it was for is out.",
+    "macos-arm64": {
+      "rust-tests": "0.8.0 only: Port OS Wifedive ships on Windows, and GitHub's macOS runners did not pick up main's ci run",
+      "python-tests": "0.8.0 only: Port OS Wifedive ships on Windows, and GitHub's macOS runners did not pick up main's ci run"
+    }
+  },
   "notShipped": {
     "desktop": "native computer-use backends on macOS and Linux (Windows ships its native backend)",
     "install": "installers: the SCM service and the app; installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
