@@ -1,0 +1,16 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+doc-valid-idents = ["DPoP", ".."]
+
+# The scene and the renderer are pure: the caller passes the time in and owns the window and its
+# thread (Task 31 and Task 34).
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::SystemTime::now",
+    "std::thread::sleep",
+    "std::thread::spawn",
+]
+
+# Size limits (docs/skydive-windows-plan.md 6.2): functions at most 60 lines.
+too-many-lines-threshold = 60

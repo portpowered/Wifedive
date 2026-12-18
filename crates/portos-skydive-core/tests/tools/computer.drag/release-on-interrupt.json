@@ -1,0 +1,44 @@
+{
+  "tool": "computer.drag",
+  "variant": "release-on-interrupt",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "interrupt_after": "case"
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.drag",
+        "button": "left"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "wait",
+      "command": {
+        "type": "computer.sleep",
+        "ms": 60000
+      },
+      "answer": {
+        "command_id": "wait",
+        "status": "interrupted",
+        "code": "user_input"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "button left down",
+    "button left up"
+  ]
+}

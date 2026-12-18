@@ -25,29 +25,35 @@
 //! Windows, and the consent prompt, session indicator and stop control of
 //! the computer-use contract.
 
+mod actions;
 pub mod backend;
 pub mod broker;
+pub mod call_history;
+mod plugin;
+pub use plugin::ComputerUsePlugin;
 pub mod encode;
 pub mod fake;
+pub mod grant;
 pub mod local;
 #[cfg(windows)]
 pub mod native_windows;
+mod open;
 pub mod remote;
 pub mod transport;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use portos_domain::protocol::{AttributesQueryParams, DispatchParams, DispatchResult, InstanceStartParams, Outcome, RoutesEnumerateResult};
-use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, Message, MessageHeader, WorkerRoute};
+use portos_domain::CAPABILITY_PREFIX;
 use portos_jsonrpc::{RpcError, error_codes};
-use portos_plugin_sdk::{Context, Plugin};
+use portos_plugin_sdk::Context;
 use serde_json::{Map, Value, json};
 
 pub use crate::backend::ComputerBackend;
-use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, Point, ValidatedAction, WindowRef};
+use crate::backend::{BackendError, BackendErrorKind, Element, WindowRef};
 pub use crate::fake::FakeBackend;
+pub use crate::grant::{DisplayGrant, DisplaySelection};
 pub use crate::local::LocalBackend;
 pub use crate::remote::{RemoteBackend, serve_backend};
 
@@ -74,14 +80,23 @@ pub const OPERATIONS: [&str; 17] = [
 ];
 const MAX_SESSIONS: usize = 4;
 const MAX_OBSERVATIONS_PER_SESSION: usize = 16;
-/// Inline base64 ceiling, below the plugin protocol's 1 MiB frame.
-const MAX_INLINE_MEDIA: usize = 512 * 1024;
+/// Inline base64 ceiling, below the plugin protocol's 1 MiB frame. Backends
+/// keep captures inside it ([`encode::fit_image`]).
+pub(crate) const MAX_INLINE_MEDIA: usize = 512 * 1024;
 const MAX_TEXT: usize = 10_000;
 /// The longest `wait` (contract §3: bounded, not a long blocking operation).
 const MAX_WAIT_MS: u64 = 10_000;
 const MAX_DRAG_POINTS: usize = 64;
 /// The largest scroll per call, in lines, on either axis.
 const MAX_SCROLL: i32 = 100;
+/// How long an input message's `observe` waits, by default, for the
+/// window to stop changing before it captures it anyway.
+const DEFAULT_SETTLE_MS: u64 = 1500;
+/// The longest `observe.settleMs` an input message takes.
+const MAX_SETTLE_MS: u64 = 5000;
+/// The pause before the first capture after input, and between captures
+/// while the window settles.
+const SETTLE_STEP: Duration = Duration::from_millis(80);
 /// The longest application name `open` takes.
 const MAX_APP_NAME: usize = 64;
 /// The longest URL `open` takes.
@@ -120,14 +135,18 @@ pub struct Settings {
     pub name: String,
     pub allowed_apps: BTreeSet<String>,
     pub allow_display_capture: bool,
+    /// `display_grant`: the whole-monitor grant a realtime worker uses
+    /// ([`grant`]). Off by default; app-allowlist sessions ignore it.
+    pub display_grant: DisplayGrant,
     pub session_ttl: Duration,
     pub observation_ttl: Duration,
 }
 
 impl Settings {
-    pub fn from_config(cfg: &Value) -> Self {
+    /// Fails only on an invalid `display_grant` (`INVALID_CONFIG`).
+    pub fn from_config(cfg: &Value) -> Result<Self, RpcError> {
         let secs = |k: &str, d: u64| Duration::from_secs(cfg.get(k).and_then(Value::as_u64).unwrap_or(d));
-        Self {
+        Ok(Self {
             backend: cfg.get("backend").and_then(Value::as_str).unwrap_or("native").to_owned(),
             name: cfg.get("name").and_then(Value::as_str).unwrap_or("This computer").to_owned(),
             allowed_apps: cfg
@@ -135,9 +154,10 @@ impl Settings {
                 .and_then(Value::as_array)
                 .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
             allow_display_capture: cfg.get("allow_display_capture").and_then(Value::as_bool) == Some(true),
+            display_grant: DisplayGrant::from_config(cfg)?,
             session_ttl: secs("session_ttl_seconds", 300),
             observation_ttl: secs("observation_ttl_seconds", 60),
-        }
+        })
     }
 }
 
@@ -157,6 +177,8 @@ struct Session {
     expires: Instant,
     observations: HashMap<String, Binding>,
     order: VecDeque<String>,
+    /// Observations taken so far: the next one's ID is `o<taken + 1>`.
+    taken: u64,
 }
 
 impl Session {
@@ -267,7 +289,8 @@ impl<B: ComputerBackend> Engine<B> {
     /// A `MediaContent`: inline base64, or with `URL` a `portos-media:`
     /// object in the host's media store, which local clients read with
     /// `media/get`.
-    async fn media(&self, png: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+    async fn media(&self, image: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+        let mime = encode::image_mime(image);
         match format {
             None | Some("BASE64") => {}
             Some("URL") => {
@@ -278,7 +301,7 @@ impl<B: ComputerBackend> Engine<B> {
                         "URL media needs a host media store, which this host does not offer; request responseFormat BASE64",
                     ));
                 };
-                let object = host.store_media("image/png", png).await?;
+                let object = host.store_media(mime, image).await?;
                 return Ok(json!({
                     "mimeType": object.mime_type, "byteLength": object.byte_length, "url": object.url,
                     "sha256": object.sha256, "expiresAt": object.expires_at,
@@ -286,7 +309,7 @@ impl<B: ComputerBackend> Engine<B> {
             }
             Some(other) => return Err(RpcError::invalid_params(format!("unknown responseFormat {other:?}"))),
         }
-        let data = encode::base64(png);
+        let data = encode::base64(image);
         if data.len() > MAX_INLINE_MEDIA {
             return Err(fail(
                 error_codes::UNSUPPORTED,
@@ -294,7 +317,7 @@ impl<B: ComputerBackend> Engine<B> {
                 format!("image is {} bytes; the inline limit is {MAX_INLINE_MEDIA}", data.len()),
             ));
         }
-        Ok(json!({"mimeType": "image/png", "byteLength": png.len(), "data": data}))
+        Ok(json!({"mimeType": mime, "byteLength": image.len(), "data": data}))
     }
 
     /// `snapshot/get-snapshot`: the whole display, only when allowed.
@@ -308,7 +331,7 @@ impl<B: ComputerBackend> Engine<B> {
         }
         self.admit()?;
         let cap = self.backend.capture_display().await.map_err(backend_error)?;
-        let image = self.media(&cap.png, body.get("responseFormat").and_then(Value::as_str)).await?;
+        let image = self.media(&cap.image, body.get("responseFormat").and_then(Value::as_str)).await?;
         Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
     }
 
@@ -330,24 +353,8 @@ impl<B: ComputerBackend> Engine<B> {
                 self.backend.release_input().await.map_err(backend_error)?;
                 Ok(json!({"sessionId": id, "ended": removed}))
             }
-            "list-applications" => {
-                let (_, s) = self.session(body).await?;
-                let apps = self.backend.applications().await.map_err(backend_error)?;
-                let list: Vec<Value> =
-                    apps.into_iter().filter(|a| s.permits(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
-                Ok(json!({"applications": list}))
-            }
-            "list-windows" => {
-                let (_, s) = self.session(body).await?;
-                let app = str_field(body, "appId")?;
-                if !s.permits(app) {
-                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
-                }
-                let windows = self.backend.windows(app).await.map_err(backend_error)?;
-                let list: Vec<Value> =
-                    windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
-                Ok(json!({"windows": list}))
-            }
+            "list-applications" => self.list_applications(body).await,
+            "list-windows" => self.list_windows(body).await,
             "launch-application" => {
                 let (sid, s) = self.session(body).await?;
                 let app = str_field(body, "appId")?;
@@ -359,21 +366,38 @@ impl<B: ComputerBackend> Engine<B> {
                 Ok(json!({"sessionId": sid, "appId": app, "status": "executed"}))
             }
             "open" => self.open(body).await,
-            "focus-window" => {
-                let (sid, s) = self.session(body).await?;
-                let (app, window) = Self::target(body, &s)?;
-                let _writer = self.input.lock().await;
-                let live = self.live_window(&app, &window).await?;
-                self.backend.focus(&live.window_id).await.map_err(backend_error)?;
-                Ok(json!({"sessionId": sid, "target": {"appId": app, "windowId": window}, "status": "executed"}))
-            }
-            "observe" => self.observe(body).await,
+            "focus-window" => self.focus(body).await,
+            "observe" => self.observe(&self.in_front(body).await?).await,
             "wait" => self.wait(body).await,
             "click" | "move-pointer" | "drag" | "scroll" | "type-text" | "press-key" | "perform-element-action" | "set-element-value" => {
                 self.act(name, body).await
             }
             other => Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{other}"))),
         }
+    }
+
+    async fn list_applications(&self, body: &Value) -> Result<Value, RpcError> {
+        let (_, s) = self.session(body).await?;
+        let apps = self.backend.applications().await.map_err(backend_error)?;
+        let list: Vec<Value> =
+            apps.into_iter().filter(|a| s.permits(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
+        Ok(json!({"applications": list}))
+    }
+
+    async fn list_windows(&self, body: &Value) -> Result<Value, RpcError> {
+        let (_, s) = self.session(body).await?;
+        let windows = if body.get("appId").is_some() {
+            let app = str_field(body, "appId")?;
+            if !s.permits(app) {
+                return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+            }
+            self.backend.windows(app).await.map_err(backend_error)?
+        } else {
+            // Without `appId`: every allowed window, the one in front first.
+            self.backend.all_windows().await.map_err(backend_error)?.into_iter().filter(|w| s.permits(&w.app_id)).collect()
+        };
+        let list: Vec<Value> = windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
+        Ok(json!({"windows": list}))
     }
 
     fn start_session(&self, body: &Value) -> Result<Value, RpcError> {
@@ -408,7 +432,13 @@ impl<B: ComputerBackend> Engine<B> {
         if sessions.len() >= MAX_SESSIONS {
             return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
         }
-        let id = format!("sess-{}", uuid_like());
+        // Short IDs: an agent writes them in every message it sends.
+        let id = loop {
+            let id = format!("s{}", &uuid_like()[..6]);
+            if !sessions.contains_key(&id) {
+                break id;
+            }
+        };
         let list: Vec<&String> = allowed.iter().collect();
         let out = json!({"sessionId": id, "expiresInSeconds": ttl.as_secs(), "allowedApps": list});
         sessions.insert(
@@ -418,306 +448,11 @@ impl<B: ComputerBackend> Engine<B> {
                 expires: Instant::now() + ttl,
                 observations: HashMap::new(),
                 order: VecDeque::new(),
+                taken: 0,
             })),
         );
         Ok(out)
     }
-
-    /// `open`: an installed application by name (`app`), a web page in the
-    /// default browser (`url`), or a page in a named browser (both). The
-    /// backend says which application that is; the session must allow it.
-    async fn open(&self, body: &Value) -> Result<Value, RpcError> {
-        let (sid, s) = self.session(body).await?;
-        let name = optional_str(body, "app")?;
-        let url = optional_str(body, "url")?;
-        if name.is_none() && url.is_none() {
-            return Err(RpcError::invalid_params("app or url is required"));
-        }
-        if let Some(name) = name {
-            check_app_name(name)?;
-        }
-        if let Some(url) = url {
-            check_url(url)?;
-        }
-        let found = match name {
-            Some(name) => self.backend.resolve_application(name).await,
-            None => self.backend.default_browser().await,
-        };
-        let app = found.map_err(|e| match e.kind {
-            BackendErrorKind::NotFound => fail(error_codes::NOT_FOUND, "UNKNOWN_APPLICATION", e.message),
-            // Finding the application changes nothing, so nothing is unknown.
-            BackendErrorKind::Failed => RpcError::new(error_codes::UNAVAILABLE, e.message),
-            _ => backend_error(e),
-        })?;
-        if !s.permits(&app.app_id) {
-            return Err(fail(
-                error_codes::DENIED,
-                "TARGET_NOT_ALLOWED",
-                format!("{} ({}) is not allowed in this session; add it to allowed_apps in the instance config", app.app_id, app.name),
-            ));
-        }
-        let _writer = self.input.lock().await;
-        self.backend.open(&app.app_id, url).await.map_err(|e| match e.kind {
-            // The system could not start it: nothing was opened.
-            BackendErrorKind::NotFound => fail(error_codes::NOT_FOUND, "UNKNOWN_APPLICATION", e.message),
-            _ => backend_error(e),
-        })?;
-        let mut out = json!({"sessionId": sid, "appId": app.app_id, "name": app.name, "status": "executed"});
-        if let Some(url) = url {
-            out["url"] = json!(url);
-        }
-        Ok(out)
-    }
-
-    async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
-        let (sid, mut s) = self.session(body).await?;
-        let (app, window) = Self::target(body, &s)?;
-        self.live_window(&app, &window).await?;
-        let include: Vec<&str> = body
-            .get("include")
-            .and_then(Value::as_array)
-            .map_or_else(|| vec!["image", "accessibility-tree"], |a| a.iter().filter_map(Value::as_str).collect());
-        let obs = self.backend.observe(&window).await.map_err(backend_error)?;
-        let bound = obs.window.clone().ok_or_else(|| RpcError::internal("backend returned no window for a window observation"))?;
-        let observation_id = format!("obs-{}", uuid_like());
-        let mut out = json!({
-            "sessionId": sid,
-            "observationId": observation_id,
-            "target": {"appId": app, "windowId": window},
-            "timeOfSample": encode::rfc3339(SystemTime::now()),
-            "geometry": {"pixelWidth": obs.width, "pixelHeight": obs.height, "coordinateSpace": "capture-pixels"},
-            "expiresInSeconds": self.settings.observation_ttl.as_secs(),
-        });
-        if include.contains(&"accessibility-tree") {
-            out["elements"] = json!(
-                obs.elements
-                    .iter()
-                    .map(|e| json!({
-                        "elementId": e.element_id, "role": e.role, "name": e.name, "actions": e.actions,
-                        "bounds": {"x": e.bounds.x, "y": e.bounds.y, "width": e.bounds.width, "height": e.bounds.height},
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if include.contains(&"image") {
-            out["image"] = self.media(&obs.png, body.get("responseFormat").and_then(Value::as_str)).await?;
-        }
-        s.observations.insert(
-            observation_id.clone(),
-            Binding { window: bound, width: obs.width, height: obs.height, elements: obs.elements, taken: Instant::now() },
-        );
-        s.order.push_back(observation_id);
-        while s.order.len() > MAX_OBSERVATIONS_PER_SESSION {
-            if let Some(old) = s.order.pop_front() {
-                s.observations.remove(&old);
-            }
-        }
-        Ok(out)
-    }
-
-    /// A bounded pause. The session is not held while waiting, so other
-    /// operations and `end-session` go ahead; a session that ended or
-    /// expired meanwhile is reported.
-    async fn wait(&self, body: &Value) -> Result<Value, RpcError> {
-        let ms = body.get("durationMs").and_then(Value::as_u64).filter(|ms| (1..=MAX_WAIT_MS).contains(ms));
-        let ms = ms.ok_or_else(|| RpcError::invalid_params(format!("durationMs must be 1-{MAX_WAIT_MS}")))?;
-        let (sid, s) = self.session(body).await?;
-        let waited = Duration::from_millis(ms).min(s.expires.saturating_duration_since(Instant::now()));
-        drop(s);
-        tokio::time::sleep(waited).await;
-        self.session(body).await?;
-        Ok(json!({"sessionId": sid, "waitedMs": u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)}))
-    }
-
-    async fn act(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
-        let (sid, s) = self.session(body).await?;
-        let (app, window) = Self::target(body, &s)?;
-        let obs_id = str_field(body, "observationId")?;
-        let b = s.observations.get(obs_id).ok_or_else(|| stale("unknown observation"))?;
-        if b.taken.elapsed() > self.settings.observation_ttl {
-            return Err(stale("the observation expired"));
-        }
-        if b.window.window_id != window || b.window.app_id != app {
-            return Err(RpcError::invalid_params("the observation is for a different target"));
-        }
-        let input = match name {
-            "click" => click_input(body, b)?,
-            "move-pointer" => {
-                let Point { x, y } = point(body.get("position"), b)?;
-                Input::MovePointer { x, y }
-            }
-            "drag" => drag_input(body, b)?,
-            "scroll" => scroll_input(body, b)?,
-            "perform-element-action" => {
-                let el = element(body, b)?;
-                let action = str_field(body, "action")?;
-                if action == "set-value" {
-                    return Err(RpcError::invalid_params("use computer-use/set-element-value to set a value"));
-                }
-                if !el.actions.iter().any(|a| a == action) {
-                    return Err(RpcError::invalid_params(format!(
-                        "element {} does not offer {action:?}; it offers {:?}",
-                        el.element_id, el.actions
-                    )));
-                }
-                Input::ElementAction { element_id: el.element_id.clone(), action: action.to_owned() }
-            }
-            "set-element-value" => {
-                let el = element(body, b)?;
-                if !el.actions.iter().any(|a| a == "set-value") {
-                    return Err(RpcError::invalid_params(format!("element {} is not editable", el.element_id)));
-                }
-                let value = str_field(body, "value")?;
-                if value.chars().count() > MAX_TEXT {
-                    return Err(RpcError::invalid_params(format!("value is longer than {MAX_TEXT} characters")));
-                }
-                Input::SetElementValue { element_id: el.element_id.clone(), value: value.to_owned() }
-            }
-            "type-text" => {
-                let text = str_field(body, "text")?;
-                if text.chars().count() > MAX_TEXT {
-                    return Err(RpcError::invalid_params(format!("text is longer than {MAX_TEXT} characters")));
-                }
-                Input::TypeText(text.to_owned())
-            }
-            _ => {
-                let keys: Vec<String> = body
-                    .get("keys")
-                    .and_then(Value::as_array)
-                    .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-                let ok = |k: &String| !k.is_empty() && k.len() <= 24 && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-_".contains(c));
-                if keys.is_empty() || keys.len() > 8 || !keys.iter().all(ok) {
-                    return Err(RpcError::invalid_params("keys must be 1-8 key names, e.g. [\"ctrl+a\"] or [\"Backspace\"]"));
-                }
-                Input::PressKeys(keys)
-            }
-        };
-        let _writer = self.input.lock().await;
-        // Revalidate against the live window immediately before acting.
-        let live = self.live_window(&app, &window).await?;
-        if live.epoch != b.window.epoch {
-            return Err(stale("the window moved or changed since the observation"));
-        }
-        if let Err(e) = self.backend.act(ValidatedAction { window: live, input }).await {
-            let _ = self.backend.release_input().await;
-            return Err(backend_error(e));
-        }
-        Ok(json!({"sessionId": sid, "observationId": obs_id, "status": "executed"}))
-    }
-}
-
-/// An optional, non-empty string field.
-fn optional_str<'a>(body: &'a Value, key: &str) -> Result<Option<&'a str>, RpcError> {
-    match body.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
-        Some(_) => Err(RpcError::invalid_params(format!("{key} must be a non-empty string"))),
-    }
-}
-
-/// An application's name, never a path, a command line or arguments.
-fn check_app_name(name: &str) -> Result<(), RpcError> {
-    let plain = name.chars().count() <= MAX_APP_NAME && name.chars().all(|c| !c.is_control() && !r#"\/:"*?<>|%&^;`$'"#.contains(c));
-    if plain && !name.trim().starts_with('-') {
-        Ok(())
-    } else {
-        Err(RpcError::invalid_params(format!(
-            "app must be an application's name, such as \"chrome\" or \"notepad.exe\", at most {MAX_APP_NAME} characters, not a path or command"
-        )))
-    }
-}
-
-/// An absolute `http` or `https` URL with a host, with no spaces, quotes or
-/// control characters (percent-encode them), so it reaches the browser as
-/// one argument and opens nothing else.
-fn check_url(url: &str) -> Result<(), RpcError> {
-    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let rest = if lower.starts_with("https://") {
-        &url[8..]
-    } else if lower.starts_with("http://") {
-        &url[7..]
-    } else {
-        ""
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let clean = url.chars().all(|c| c.is_ascii_graphic() && !r#""<>\^`{|}"#.contains(c));
-    if url.len() <= MAX_URL && clean && !host.is_empty() && !host.starts_with('@') {
-        Ok(())
-    } else {
-        Err(RpcError::invalid_params(format!(
-            "url must be an http:// or https:// address with a host, at most {MAX_URL} characters, with spaces and quotes percent-encoded"
-        )))
-    }
-}
-
-fn button(body: &Value) -> Result<Button, RpcError> {
-    match body.get("button").and_then(Value::as_str).unwrap_or("left") {
-        "left" => Ok(Button::Left),
-        "right" => Ok(Button::Right),
-        "middle" => Ok(Button::Middle),
-        other => Err(RpcError::invalid_params(format!("unknown button {other:?}"))),
-    }
-}
-
-/// The element `elementId` names, which must be in the observation.
-fn element<'a>(body: &Value, b: &'a Binding) -> Result<&'a Element, RpcError> {
-    let id = str_field(body, "elementId")?;
-    b.elements.iter().find(|e| e.element_id == id).ok_or_else(|| stale("the element is not in this observation"))
-}
-
-/// A position inside the observation's capture.
-fn point(p: Option<&Value>, b: &Binding) -> Result<Point, RpcError> {
-    let p = p.ok_or_else(|| RpcError::invalid_params("position is required"))?;
-    if p.get("space").and_then(Value::as_str).is_some_and(|s| s != "capture-pixels") {
-        return Err(RpcError::invalid_params("position.space must be \"capture-pixels\""));
-    }
-    let coord = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
-    match (coord("x"), coord("y")) {
-        (Some(x), Some(y)) if x < b.width && y < b.height => Ok(Point { x, y }),
-        _ => Err(RpcError::invalid_params(format!("position must be inside the {}x{} capture", b.width, b.height))),
-    }
-}
-
-fn click_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let button = button(body)?;
-    let count = u8::try_from(body.get("clickCount").and_then(Value::as_u64).unwrap_or(1)).ok().filter(|c| (1..=3).contains(c));
-    let count = count.ok_or_else(|| RpcError::invalid_params("clickCount must be 1, 2 or 3"))?;
-    if body.get("elementId").is_some() {
-        let el = element(body, b)?;
-        // Prefer semantic invocation when the element supports it.
-        if button == Button::Left && count == 1 && el.actions.iter().any(|a| a == "press") {
-            return Ok(Input::ElementAction { element_id: el.element_id.clone(), action: "press".into() });
-        }
-        let r = el.bounds;
-        return Ok(Input::Click { x: r.x + r.width / 2, y: r.y + r.height / 2, button, count });
-    }
-    let p = body.get("position").ok_or_else(|| RpcError::invalid_params("elementId or position is required"))?;
-    let Point { x, y } = point(Some(p), b)?;
-    Ok(Input::Click { x, y, button, count })
-}
-
-fn drag_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let path = body.get("path").and_then(Value::as_array).filter(|p| (2..=MAX_DRAG_POINTS).contains(&p.len()));
-    let path = path.ok_or_else(|| RpcError::invalid_params(format!("path must be 2-{MAX_DRAG_POINTS} positions")))?;
-    let path = path.iter().map(|p| point(Some(p), b)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Input::Drag { path, button: button(body)? })
-}
-
-fn scroll_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let Point { x, y } = point(body.get("position"), b)?;
-    let delta = |k: &str| match body.get(k) {
-        None => Ok(0),
-        Some(v) => v
-            .as_i64()
-            .and_then(|d| i32::try_from(d).ok())
-            .filter(|d| d.abs() <= MAX_SCROLL)
-            .ok_or_else(|| RpcError::invalid_params(format!("{k} must be a whole number of lines from -{MAX_SCROLL} to {MAX_SCROLL}"))),
-    };
-    let (dx, dy) = (delta("deltaX")?, delta("deltaY")?);
-    if dx == 0 && dy == 0 {
-        return Err(RpcError::invalid_params("deltaX or deltaY is required"));
-    }
-    Ok(Input::Scroll { x, y, dx, dy })
 }
 
 /// Opaque, unguessable-enough IDs without another dependency.
@@ -730,131 +465,6 @@ fn uuid_like() -> String {
     let mut h = RandomState::new().build_hasher();
     h.write_u64(a);
     format!("{a:016x}{:016x}", h.finish())
-}
-
-/// Makes the backend an instance's `backend` setting names.
-type MakeBackend<B> = Box<dyn Fn(&str) -> Option<B> + Send + Sync>;
-
-/// Where the plugin's backend comes from.
-enum Source<B> {
-    /// This backend, whatever the instance asks for must match it.
-    One(B),
-    /// The backend the instance's `backend` setting names, made at start.
-    Named { kinds: Vec<String>, make: MakeBackend<B> },
-}
-
-/// The plugin: one route, `computer`, with `snapshot` and `computer-use`.
-pub struct ComputerUsePlugin<B> {
-    source: Source<B>,
-    engine: RwLock<Option<(Arc<Engine<B>>, String)>>,
-}
-
-impl ComputerUsePlugin<LocalBackend> {
-    /// The plugin with whichever in-process backend the instance names
-    /// (`backend = "native"`, the default, or `"fake"`).
-    #[must_use]
-    pub fn local() -> Self {
-        Self::named(LocalBackend::KINDS.iter().map(|k| (*k).to_owned()).collect(), LocalBackend::named)
-    }
-}
-
-impl<B: ComputerBackend + Clone> ComputerUsePlugin<B> {
-    /// The plugin with this backend; an instance must name its kind.
-    pub fn new(backend: B) -> Self {
-        Self { source: Source::One(backend), engine: RwLock::new(None) }
-    }
-
-    /// The plugin with the backend `make` returns for the instance's
-    /// `backend` setting; `kinds` are the names it accepts.
-    pub fn named(kinds: Vec<String>, make: impl Fn(&str) -> Option<B> + Send + Sync + 'static) -> Self {
-        Self { source: Source::Named { kinds, make: Box::new(make) }, engine: RwLock::new(None) }
-    }
-
-    fn backend_for(&self, kind: &str) -> Result<B, RpcError> {
-        let (backend, available) = match &self.source {
-            Source::One(b) => {
-                let available = b.capabilities().kind;
-                ((available == kind).then(|| b.clone()), vec![available])
-            }
-            Source::Named { kinds, make } => (make(kind), kinds.clone()),
-        };
-        backend.ok_or_else(|| {
-            RpcError::new(
-                error_codes::UNSUPPORTED,
-                format!("backend {kind:?} is not available here (available: {}); see the computer-use guide", available.join(", ")),
-            )
-            .with_data("reason", json!("BACKEND_UNAVAILABLE"))
-        })
-    }
-
-    fn engine(&self) -> Result<(Arc<Engine<B>>, String), RpcError> {
-        let g = match self.engine.read() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.clone().ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, "not started"))
-    }
-}
-
-impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
-    async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
-        let settings = Settings::from_config(&params.config);
-        let backend = self.backend_for(&settings.backend)?;
-        let name = settings.name.clone();
-        let engine = Arc::new(Engine::new(backend, settings).with_host(ctx));
-        if let Ok(mut g) = self.engine.write() {
-            *g = Some((engine, name));
-        }
-        Ok(())
-    }
-
-    async fn routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
-        let (engine, name) = self.engine()?;
-        Ok(RoutesEnumerateResult {
-            revision: 1,
-            routes: vec![WorkerRoute {
-                native_id: ROUTE_ID.into(),
-                display_name: name,
-                interfaces: vec![
-                    InterfaceRef { name: ns("snapshot"), version: "1.0".into(), ..Default::default() },
-                    InterfaceRef { name: ns("computer-use"), version: "1.0".into(), ..Default::default() },
-                ],
-                availability: Availability::Ready,
-                attributes: engine.attributes(),
-                ontological_types: vec!["COMPUTER".into()],
-                manufacturer: None,
-                model: None,
-                mac_addresses: Vec::new(),
-            }],
-        })
-    }
-
-    async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
-        let (engine, _) = self.engine()?;
-        if params.local_route_id != ROUTE_ID {
-            return Err(RpcError::new(error_codes::NOT_FOUND, format!("no route {:?}", params.local_route_id)));
-        }
-        let h = &params.message.header;
-        let body = &params.message.body;
-        let (response_name, out) = if h.namespace == ns("snapshot") && h.name == "get-snapshot" {
-            ("get-snapshot-response".to_owned(), engine.get_snapshot(body).await?)
-        } else if h.namespace == ns("computer-use") {
-            (format!("{}-response", h.name), engine.computer_use(&h.name, body).await?)
-        } else {
-            return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {}/{}", h.namespace, h.name)));
-        };
-        Ok(DispatchResult {
-            outcome: Outcome::Completed,
-            response: Some(Message {
-                header: MessageHeader { namespace: h.namespace.clone(), name: response_name, version: h.version.clone() },
-                body: out,
-            }),
-        })
-    }
-
-    async fn query_attributes(&self, _params: AttributesQueryParams) -> Result<Map<String, Value>, RpcError> {
-        Ok(self.engine()?.0.attributes())
-    }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::zombie_processes)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use portos_testkit::{TestHome, workspace_bin};
@@ -111,36 +111,84 @@ impl Drop for Guard {
 
 fn until(within: Duration, what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + within;
-    while !f() {
+    until_deadline(deadline, what, |_| f());
+}
+
+fn until_deadline(deadline: Instant, what: &str, mut check: impl FnMut(Instant) -> bool) {
+    loop {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
+        if check(deadline) {
+            return;
+        }
+        park_until_poll(deadline);
     }
+}
+
+fn park_until_poll(deadline: Instant) {
+    std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
 }
 
 /// Starts a daemon and returns it with the PID in `pid_file` once it is
 /// running (a worker's, or the droid window's).
 fn daemon_with_worker(home: &Path, pid_file: &Path) -> (Guard, u32) {
     let child = portos(home).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let child = Guard(child);
-    until(Duration::from_secs(20), "the process to start", || pid_file.is_file());
-    let pid: u32 = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
+    let mut child = Guard(child);
+    let mut pid = None;
+    until_deadline(Instant::now() + Duration::from_secs(20), "the daemon and its worker to be ready", |deadline| {
+        assert!(child.0.try_wait().unwrap().is_none(), "the daemon exited during startup");
+        pid = fixture_pid(pid_file);
+        pid.is_some() && daemon_ready(home, deadline)
+    });
+    let pid = pid.unwrap();
     assert!(alive(pid), "process {pid} should be running");
     (child, pid)
 }
 
+fn fixture_pid(path: &Path) -> Option<u32> {
+    // A newly created file can be visible before the fixture writes its PID.
+    std::fs::read_to_string(path).ok()?.strip_suffix('\n')?.parse().ok()
+}
+
+fn daemon_ready(home: &Path, deadline: Instant) -> bool {
+    // A file lets the CLI finish even when the status exceeds a pipe's capacity.
+    let path = home.join("status-probe.json");
+    let stdout = std::fs::File::create(&path).unwrap();
+    let mut probe = Guard(
+        portos(home)
+            .args(["--no-ephemeral", "--json", "status"])
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_exit(&mut probe.0, deadline).is_some_and(|status| status.success())
+        && serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).is_ok_and(|v| v["starting"] == false)
+}
+
 fn exits_within(child: &mut Child, within: Duration) -> bool {
-    let deadline = Instant::now() + within;
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            return true;
+    wait_for_exit(child, Instant::now() + within).is_some()
+}
+
+fn wait_for_exit(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        park_until_poll(deadline);
     }
+    let _ = child.kill();
+    child.wait().unwrap();
+    None
+}
+
+#[test]
+fn a_readiness_probe_that_runs_past_its_deadline_is_killed_and_reaped() {
+    let th = TestHome::new();
+    let mut probe =
+        Guard(portos(th.path()).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    assert_eq!(wait_for_exit(&mut probe.0, Instant::now()), None);
+    assert!(probe.0.try_wait().unwrap().is_some());
 }
 
 #[test]
@@ -167,7 +215,7 @@ fn f23_one_shot_commands_leave_no_workers() {
     let (th, pid_file) = home_with_light();
     let out = portos(th.path()).args(["devices", "list"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let pid = fixture_pid(&pid_file).unwrap();
     until(Duration::from_secs(5), "the temporary runtime's worker to exit", || !alive(pid));
 }
 

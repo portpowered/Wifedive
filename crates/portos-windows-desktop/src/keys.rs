@@ -75,9 +75,109 @@ pub fn chord(text: &str) -> Result<Vec<Key>, String> {
     text.split('+').map(|name| virtual_key(name).ok_or_else(|| name.to_owned())).collect()
 }
 
+/// Windows hotkey modifier bits, with the corresponding low-level hook keys.
+pub const SHORTCUT_MODIFIERS: [(u8, [u8; 2]); 4] = [(1, [0xa4, 0xa5]), (2, [0xa2, 0xa3]), (4, [0xa0, 0xa1]), (8, [0x5b, 0x5c])];
+
+/// The default when the shortcut is explicitly enabled.
+pub const DEFAULT_SHORTCUT: &str = "ctrl+alt+w";
+
+/// Four pairs of modifiers and one main key, zero for an unused slot.
+pub const PRESS_KEYS: usize = 9;
+
+/// Physical keys that can belong to a shortcut, in press snapshot order.
+#[must_use]
+pub fn shortcut_keys([mask, main]: [u8; 2]) -> [u8; PRESS_KEYS] {
+    let mut keys = [0; PRESS_KEYS];
+    for (i, (bit, sides)) in SHORTCUT_MODIFIERS.into_iter().enumerate() {
+        if mask & bit != 0 {
+            keys[i * 2..i * 2 + 2].copy_from_slice(&sides);
+        }
+    }
+    keys[PRESS_KEYS - 1] = main;
+    keys
+}
+
+/// Physical keys still down from one confirmed shortcut. A release is final
+/// for this press even if the key is pressed again before the next reader.
+#[derive(Clone, Copy, Default)]
+pub struct HeldPress(u16);
+
+impl HeldPress {
+    #[must_use]
+    pub fn snapshot(binding: [u8; 2], down: impl Fn(u8) -> bool) -> Self {
+        let mut held = 0;
+        for (i, key) in shortcut_keys(binding).into_iter().enumerate() {
+            if key != 0 && down(key) {
+                held |= 1 << i;
+            }
+        }
+        Self(held)
+    }
+
+    pub fn release(&mut self, binding: [u8; 2], vk: u8) {
+        for (i, key) in shortcut_keys(binding).into_iter().enumerate() {
+            if key == vk {
+                self.0 &= !(1 << i);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn keys(self, binding: [u8; 2]) -> [u8; PRESS_KEYS] {
+        let keys = shortcut_keys(binding);
+        std::array::from_fn(|i| if self.0 & (1 << i) != 0 { keys[i] } else { 0 })
+    }
+
+    #[must_use]
+    pub const fn from_mask(mask: u16) -> Self {
+        Self(mask)
+    }
+
+    #[must_use]
+    pub const fn mask(self) -> u16 {
+        self.0
+    }
+}
+
+/// One Windows hotkey: `[modifier bits, virtual key]`. `RegisterHotKey` accepts one main key.
+pub fn shortcut(text: &str) -> Result<[u8; 2], String> {
+    let keys = chord(text.trim()).map_err(|_| "Use key names such as ctrl+alt+w.".to_owned())?;
+    let Some((main, modifiers)) = keys.split_last() else { return Err("Choose a shortcut key.".to_owned()) };
+    let bit = |vk| match vk {
+        0x12 => 1,
+        0x11 => 2,
+        0x10 => 4,
+        0x5b => 8,
+        _ => 0,
+    };
+    let mut mask = 0;
+    for modifier in modifiers {
+        let modifier = bit(modifier.vk);
+        if modifier == 0 || mask & modifier != 0 {
+            return Err("Use distinct modifiers followed by one shortcut key.".to_owned());
+        }
+        mask |= modifier;
+    }
+    let vk = u8::try_from(main.vk).map_err(|_| "Choose a shortcut key.".to_owned())?;
+    if bit(main.vk) != 0 {
+        return Err("End the shortcut with a key other than a modifier.".to_owned());
+    }
+    if mask == 0 && vk == 0x09 {
+        return Err("Tab alone is reserved for Wifedive reviews. Choose another shortcut.".to_owned());
+    }
+    Ok([mask, vk])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_call_shortcut_reserves_plain_tab() {
+        assert!(shortcut("  TaB ").is_err());
+        assert_eq!(shortcut("shift+tab"), Ok([4, 0x09]));
+        assert_eq!(chord("tab"), Ok(vec![key(0x09)]));
+    }
 
     #[test]
     fn names_map_to_virtual_keys() {

@@ -23,6 +23,10 @@ path = "src/bin/fake_window.rs"
 name = "portos-fake-tray"
 path = "src/bin/fake_tray.rs"
 
+[[bin]]
+name = "portos-fake-portos"
+path = "src/bin/fake_portos.rs"
+
 [dependencies]
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true
@@ -38,6 +42,14 @@ base64.workspace = true
 # The fake realtime peer (`realtime`): the RTC receiver's WebRTC stack, so
 # not a new dependency.
 str0m.workspace = true
+# The fake Skydive peer's UDP receive buffer, as the link sets its own (already in the tree via
+# portos-skydive-transport).
+socket2 = "0.6"
+
+[features]
+# The fake Skydive server (`skydive`): the realtime peer's WebRTC stack with
+# a scripted data-channel conversation. Nothing new is downloaded.
+skydive = []
 
 [dev-dependencies]
 portos-jsonrpc.workspace = true

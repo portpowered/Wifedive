@@ -1,0 +1,31 @@
+{
+  "tool": "computer.move",
+  "variant": "outside",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 9999
+        },
+        "y": {
+          "absolute": 3
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "invalid_command"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

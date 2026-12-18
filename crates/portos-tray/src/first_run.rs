@@ -3,7 +3,7 @@
 //! 1. Codex: installed (`portos agent doctor`) and signed in (the droid's
 //!    page frame: a `login` code while it signs in).
 //! 2. Microphone and camera: the droid's `camera` setting, off by default,
-//!    written with `portos instances update agent --config`.
+//!    written with `portos instances update agent --set`.
 //! 3. Done: writes the marker, so the page opens by itself only once.
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -40,7 +40,7 @@ pub fn needs_setup(home: &Home) -> bool {
 
 pub fn mark_done(home: &Home) -> std::io::Result<()> {
     std::fs::create_dir_all(home.state_dir())?;
-    std::fs::write(marker(home), "The Port OS setup page was finished. Delete this file to see it again at the next start.\n")
+    std::fs::write(marker(home), "The Port OS Wifedive setup page was finished. Delete this file to see it again at the next start.\n")
 }
 
 /// The Codex step from `portos agent doctor` and the droid's frame:
@@ -53,7 +53,7 @@ pub fn codex_step(doctor: &Value, frame: Option<&Value>) -> Value {
     let advice = doctor["advice"]
         .as_str()
         .or_else(|| doctor["advice"][0].as_str())
-        .unwrap_or("Run `portos agent setup` from an installed Port OS: its agent plugin ships Codex beside its worker");
+        .unwrap_or("Run `portos agent setup` from an installed Port OS Wifedive: its agent plugin ships Codex beside its worker");
     if doctor["codex"]["path"].is_null() {
         return json!({"state": "missing", "message": advice, "login": null});
     }
@@ -135,33 +135,28 @@ pub fn camera(home: &Home) -> bool {
 
 /// Sets the droid's `camera` setting, keeping the rest of its `[config]`.
 pub fn set_camera(portos: &dyn Portos, home: &Home, on: bool) -> Result<(), Problem> {
-    update_droid(portos, home, "CAMERA_NOT_SAVED", |config| {
-        config.insert("camera".into(), Value::Bool(on));
-    })
+    update_droid(portos, home, "CAMERA_NOT_SAVED", &json!({"camera": on}), &[])
 }
 
-/// Changes the droid's `[config]` with `change` and saves it with
-/// `portos instances update agent --config`, which restarts the droid with
-/// it. A refusal is an `INVALID_CONFIG` problem with `reason`
-/// (`CAMERA_NOT_SAVED`, `AGENT_NOT_SAVED`).
-pub fn update_droid(
-    portos: &dyn Portos,
-    home: &Home,
-    reason: &'static str,
-    change: impl FnOnce(&mut serde_json::Map<String, Value>),
-) -> Result<(), Problem> {
-    let mut config = droid_config(home).ok_or_else(|| Problem::new("UNAVAILABLE", "DROID_SETUP_FAILED", "the droid is not set up yet"))?;
-    change(&mut config);
-    let json = Value::Object(config).to_string();
-    let o = portos
-        .run(&["--json", "instances", "update", INSTANCE, "--config", &json])
-        .map_err(|e| Problem::new("UNAVAILABLE", "PORTOS_FAILED", format!("cannot run portos: {e}")))?;
+/// Patches the droid's settings through the instance edit lock.
+pub fn update_droid(portos: &dyn Portos, home: &Home, reason: &'static str, set: &Value, remove: &[&str]) -> Result<(), Problem> {
+    if droid_config(home).is_none() {
+        return Err(Problem::new("UNAVAILABLE", "DROID_SETUP_FAILED", "the droid is not set up yet"));
+    }
+    let json = set.to_string();
+    let mut args = vec!["--json", "instances", "update", INSTANCE, "--set", &json];
+    for key in remove {
+        args.extend(["--remove", key]);
+    }
+    let o = portos.run(&args).map_err(|e| Problem::new("UNAVAILABLE", "PORTOS_FAILED", format!("cannot run portos: {e}")))?;
     if o.code == 0 {
         return Ok(());
     }
-    let detail = if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() };
     let what = if reason == "CAMERA_NOT_SAVED" { "the camera setting" } else { "the agent" };
-    Err(Problem::new("INVALID_CONFIG", reason, format!("{what} was not saved: {detail}")))
+    if o.code == i32::from(crate::portos::OUTCOME_UNKNOWN) {
+        return Err(Problem::new("OUTCOME_UNKNOWN", reason, format!("The daemon did not confirm whether it saved {what}.")));
+    }
+    Err(Problem::new("INVALID_CONFIG", reason, format!("{what} was not saved: {}", o.message())))
 }
 
 /// Everything the setup page shows.
@@ -172,7 +167,10 @@ pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
         Some(d) => codex_step(d, frame.as_ref()),
         None => json!({"state": "error", "message": "portos agent doctor did not run.", "login": null}),
     };
-    json!({"codex": codex, "camera": camera(home), "droid": droid_config(home).is_some()})
+    let config = droid_config(home);
+    let skip_codex = config.as_ref().is_some_and(|config| config.get("voice").and_then(Value::as_str) == Some("wifedive"))
+        && home.instance_data_dir(INSTANCE).join("codex/auth.json").is_file();
+    json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "skipCodex": skip_codex})
 }
 
 #[cfg(test)]
@@ -226,6 +224,19 @@ mod tests {
         assert_eq!(codex_step(&found, Some(&error))["reason"], "CODEX_EXITED");
     }
 
+    #[test]
+    fn wifedive_setup_skips_codex_only_when_the_droids_file_exists() {
+        let (_dir, home) = home();
+        let portos = Recorder(RefCell::new(vec![]), 0);
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"wifedive\"\n").unwrap();
+        assert_eq!(page_state(&portos, &home)["skipCodex"], false);
+        let codex = home.instance_data_dir(INSTANCE).join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("auth.json"), b"{}").unwrap();
+        assert_eq!(page_state(&portos, &home)["skipCodex"], true);
+    }
+
     struct Recorder(RefCell<Vec<Vec<String>>>, i32);
 
     impl Portos for Recorder {
@@ -251,9 +262,9 @@ mod tests {
         assert!(!camera(&home));
         set_camera(&portos, &home, true).unwrap();
         let call = portos.0.borrow()[0].clone();
-        assert_eq!(call[..5], ["--json", "instances", "update", "agent", "--config"]);
+        assert_eq!(call[..5], ["--json", "instances", "update", "agent", "--set"]);
         let config: Value = serde_json::from_str(&call[5]).unwrap();
-        assert_eq!(config, json!({"voice": "off", "camera": true}));
+        assert_eq!(config, json!({"camera": true}));
 
         std::fs::write(instance_file(&home), format!("{file}camera = true\n")).unwrap();
         assert!(camera(&home));
@@ -263,5 +274,37 @@ mod tests {
         let p = set_camera(&refusing, &home, true).unwrap_err();
         assert_eq!((p.kind, p.reason), ("INVALID_CONFIG", "CAMERA_NOT_SAVED"));
         assert!(p.message.contains("unknown key `camera`"));
+    }
+
+    #[test]
+    fn a_voice_save_after_the_setup_read_survives_the_camera_patch() {
+        let th = portos_testkit::TestHome::new();
+        th.install_mock_light(&std::env::current_exe().unwrap());
+        let plugin = th.home.plugin_dir("mock-light", "0.1.0");
+        std::fs::write(
+            plugin.join("config.schema.json"),
+            r#"{"type":"object","properties":{"voice":{"type":"string"},"camera":{"type":"boolean"}}}"#,
+        )
+        .unwrap();
+        portos_config::create_instance(&th.home, INSTANCE, "mock-light", "0.1.0", &json!({"voice":"off"})).unwrap();
+        set_camera(&SaveVoiceFirst(&th.home), &th.home, true).unwrap();
+        assert_eq!(droid_config(&th.home).unwrap(), json!({"camera":true,"voice":"wifedive"}).as_object().unwrap().clone());
+    }
+
+    struct SaveVoiceFirst<'a>(&'a Home);
+
+    impl Portos for SaveVoiceFirst<'_> {
+        fn run(&self, args: &[&str]) -> std::io::Result<Output> {
+            // Setup has read the file and is about to submit its edit. Complete a settings
+            // save through the real locked writer before letting the setup edit reach it.
+            portos_config::patch_instance_config(self.0, INSTANCE, &json!({"voice":"wifedive"}), &[]).unwrap();
+            assert_eq!(args[..5], ["--json", "instances", "update", INSTANCE, "--set"]);
+            portos_config::patch_instance_config(self.0, INSTANCE, &serde_json::from_str(args[5]).unwrap(), &[]).unwrap();
+            Ok(Output::default())
+        }
+
+        fn start_daemon(&self) -> std::io::Result<()> {
+            unreachable!()
+        }
     }
 }

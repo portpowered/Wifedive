@@ -13,29 +13,41 @@ cargo build --workspace --release
 # binaries: target/release/portos and target/release/portos-computer-use-worker
 ```
 
-To make the standalone archive that releases will publish, run `python scripts/package.py` after the build; the [archive install guide](install-cli-archive.md) installs it. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/`, the bundled plugins, ready for `portos plugin install --from`: `computer-use`, and on Windows and macOS the [RTC receiver](rtc-receiver.md) (`rtc-receiver`). It is unsigned, but a plugin installed from that `plugins` folder loads without `allow_unsigned` when the `portos` beside the folder runs it: it is [bundled](#plugin-signatures) with the binary. Plugins you build yourself need `allow_unsigned = true`, as below.
+To make the standalone archive that releases will publish, run `python scripts/package.py` after the build; the [archive install guide](install-cli-archive.md) installs it. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/`, the bundled plugins, ready for `portos plugin install --from`: `computer-use`, and on Windows and macOS the [RTC receiver](rtc-receiver.md) (`rtc-receiver`). The Windows archive also bundles wifedive. A plugin installed from that `plugins` folder loads without `allow_unsigned` when the `portos` beside the folder runs it: it is [bundled](#plugin-signatures) with the binary. Unsigned plugins are allowed by default for now.
 
 The build also produces `portos-computer-use-helper`. Until the user-session helper ships, it serves a backend on stdio (`--backend fake`, or `--backend native` on Windows, optionally registering a login session with the broker via `--session`) and is used by tests. The daemon's computer-use worker does not need it: it runs the backend itself.
 
 ## The tray launcher (`portos-tray`)
 
-On Windows and macOS, `portos-tray` sits in the notification area (the menu bar on macOS) and is how most people start Port OS. The Windows installer (`portos-<version>-windows-x64.msi`, per user, no administrator rights) puts it in the Start menu as **Port OS** and starts it at sign-in. It runs the `portos` beside it, for the default home or `--home <dir>`.
+On Windows and macOS, `portos-tray` sits in the notification area (the menu bar on macOS) and is how most people start Port OS (on Windows, Port OS Wifedive). The Windows installer (`portos-wifedive-<version>-windows-x64.msi`, per user, no administrator rights) puts it in the Start menu as **Port OS Wifedive** (an older **Port OS** shortcut is replaced by an upgrade) and starts it at sign-in. It runs the `portos` beside it, for the default home or `--home <dir>`.
 
-When it starts, it makes sure Port OS is running the way the service would: it starts `portos daemon` (on Windows `portosw.exe`, with no console window; its output goes to `logs/daemon.log` in the home) if none is running, then runs `portos agent setup` if there is no droid. Clicking the icon opens [the droid](agent-avatar.md) (`show-avatar`). Its menu has **Open droid**, **Choose agent…**, **Droid settings…**, **Setup…**, **Start at sign-in** and **Quit**. Quit closes the tray and the droid's window (it waits at most 2 seconds for the daemon to close it) and leaves the daemon running; `portos stop` stops it.
+When it starts, it makes sure Port OS is running the way the service would: it starts `portos daemon` (on Windows `portosw.exe`, with no console window; its output goes to `logs/daemon.log` in the home) if none is running, then runs `portos agent setup` if there is no droid. Clicking the icon opens [the droid](agent-avatar.md) (`show-avatar`). Its menu has **Open droid**, **Choose agent…** (setup is there too), **Droid settings…** (including the display a Wifedive call may see and act on: change the grant there, or set it to Off to take it back), **Usage…**, **Start at sign-in** and **Quit**. Quit closes the tray and the droid's window (it waits at most 2 seconds for the daemon to close it) and leaves the daemon running; `portos stop` stops it.
 
-While Port OS starts, the window shows it step by step, under its header (the Port OS logo and the window's title, nothing else): **Starting Port OS** (the daemon), **Setting up your agent** (the droid) and **Ready**, with no heading or second logo; a screen reader hears the step it is at, or that the start failed and the error card's title. It shows on the first start, when you open the droid before Port OS is up (the droid then opens once it is), and by itself when the start fails: which step failed and an error card with a title, one paragraph that says what happened and what to do in plain words (for example **Port OS couldn't find the droid's plugin that comes with it. Reinstall Port OS, then try again.**), and at the bottom the [error code](../reference/errors.md#tray-launcher), small, and **Details**, which shows the original message, on the left and **Try again** on the right, which runs the start again. Every error the tray's windows show (Choose agent..., the Codex step, Droid settings) is such a card. A droid that the daemon could not start counts as a failure ([`DROID_NOT_STARTED`](../reference/errors.md#droid_not_started)).
+The Windows MSI and archive include the Wifedive release. On first startup, the tray installs it and creates the `wifedive` instance. This is when it can select the Wifedive voice for a droid whose voice has never been chosen. Setup preserves `direct_speech`, `direct_screen` and `codex_service_tier`. Wifedive handles its own voice and screen sharing, so those settings have no effect on a Wifedive call. Resetting the voice with `portos agent settings set voice=` counts as a choice. If the droid needs credentials, its Codex setup step shows a device code. Use the ChatGPT account that has Skydive access. If you cancel or the code expires, select **Check again** for a new code. Setup never copies credentials.
 
-In **Setup** the stepper has one more step after **Starting Port OS**: **Sign in to Port OS**, which links this computer to your Port OS account ([Port OS Cloud](#commands)). It is required: setup goes on to your agent only once the computer is linked (the droid is set up meanwhile), and there is no way to skip it; Choose agent… and opening the droid do not ask. **Sign in** asks the daemon to start the link (`portos cloud link --no-wait`) and opens the sign-in page it returns, with the code already in it, in your browser: you only approve this computer there, and the window goes on by itself once the daemon has the link (it checks once a second). The tray opens only the daemon's `https://` address, never one from the page. Under **Open the sign-in page again**, the code and the plain address are there, small, with **Copy**, to sign in on another device. A computer that is already linked has the step done. A sign-in that fails is an error card with **Try again** alone: [`CLOUD_UNREACHABLE`](../reference/errors.md#cloud_unreachable) (no network), [`LINK_EXPIRED`](../reference/errors.md#link_expired) (not approved in time), [`LINK_DENIED`](../reference/errors.md#link_denied) (declined on the website), [`CLOUD_REJECTED`](../reference/errors.md#cloud_rejected), or [`SIGN_IN_FAILED`](../reference/errors.md#sign_in_failed) when the tray could not ask the daemon. Linked counts as signed in, whatever the connection to the device gateway is. Closing the setup window before signing in does not count as done: it opens again at the next start. The command line and the daemon still work without signing in.
+Ending a [direct GPT-Live call](agent-avatar.md) clears pending speech and retires its Codex thread. A lost reply to a direct request is [`OUTCOME_UNKNOWN`](../reference/errors.md#codex_lost) (exit 6). The droid keeps the `CODEX_LOST` warning visible across a Codex restart. Check whether the agent acted before repeating the request. On Windows, a new observation with different JPEG dimensions makes the old coordinates stale ([`STALE_OBSERVATION`](../reference/errors.md#stale_observation), exit 7). Observe again before sending input.
 
-**Setup** is a window (520 × 720 at first; it can be made bigger or maximized, with its content centred) with four steps under its title and progress bar: your agent (below); Codex, which says only **You've already logged in! Using Codex.** when Codex is installed and signed in, and otherwise what is wrong and how to fix it (the sign-in code and page, **Check again**); **Grant permissions to camera**, a switch for the droid's `camera` setting, off until you turn it on (the microphone needs no switch: your system asks the first time the droid listens); and **Done!**, with **Finish**, which closes the window. It opens by itself until you finish or close it once after signing in; afterwards it is in the menu. It writes `state/tray-setup-done` in the home when you do.
+On upgrade, the tray moves a bundled instance to the package's new plugin version and keeps its settings. For an older install without a bundle receipt, it verifies the installed files against the release history embedded in the CLI. Development pins stay as set. A changed Wifedive bundle needs a new version. The tray waits for the pinned version to be `ready` and applies it on retry if the old version is still running. It shows a [setup error](../reference/errors.md#wifedive_setup_failed) if provisioning or apply fails.
+
+**Your screen** waits for the tray to save your choice. **Refuse** sets `display = "off"` and continues to **Usage statistics**. Setup skips practice and ends with “Choose a screen in Settings to start a call”. Use **Screen…** in the tray menu to grant access later.
+
+If the daemon loses its reply while creating a droid, the tray shows an unconfirmed setup result. `portos-tray --check` exits 6. `portos instances create` also exits 6 when the daemon loses its reply after dispatch. Check `portos instances list` before retrying. [Instance creation errors](../reference/errors.md#instance_create_unconfirmed)
+
+While Port OS starts, the window shows it step by step, under its header (the Port OS logo and the window's title, nothing else): **Starting Port OS Wifedive** (the daemon), **Setting up your agent** (the droid) and **Ready**, with no heading or second logo; a screen reader hears the step it is at, or that the start failed and the error card's title. It shows on the first start, when you open the droid before Port OS is up (the droid then opens once it is), and by itself when the start fails: which step failed and an error card with a title, one paragraph that says what happened and what to do in plain words (for example **Port OS Wifedive couldn't find the droid's plugin that comes with it. Reinstall Port OS Wifedive, then try again.**), and at the bottom the [error code](../reference/errors.md#tray-launcher), small, and **Details**, which shows the original message, on the left and **Try again** on the right, which runs the start again. Every error the tray's windows show (Choose agent..., the Codex step, Droid settings) is such a card. A droid that the daemon could not start counts as a failure ([`DROID_NOT_STARTED`](../reference/errors.md#droid_not_started)).
+
+With Port OS Wifedive the start is one line, **Starting Port OS Wifedive**, with no step list and no sign-in to Port OS; the window then goes straight to the setup steps (or closes, when they are done). A failed start still shows its error card. The rest of this paragraph is for a setup without Wifedive. In **Setup** the stepper has one more step after **Starting Port OS Wifedive**: **Sign in to Port OS**, which links this computer to your Port OS account ([Port OS Cloud](#commands)). It is required: setup goes on to your agent only once the computer is linked (the droid is set up meanwhile), and there is no way to skip it; Choose agent… and opening the droid do not ask. **Sign in** becomes available after the tray has read the current link status. It then asks the daemon to start the link (`portos cloud link --no-wait`) and opens the sign-in page it returns, with the code already in it, in your browser: you only approve this computer there, and the window goes on by itself once the daemon has the link (it checks once a second). The daemon reports that sign-in is pending until it stores the approved link. The tray opens only the daemon's `https://` address, never one from the page. Under **Open the sign-in page again**, the code and the plain address are there, small, with **Copy**, to sign in on another device. A computer that is already linked has the step done. A sign-in that fails is an error card with **Try again** alone: [`CLOUD_UNREACHABLE`](../reference/errors.md#cloud_unreachable) (no network), [`LINK_EXPIRED`](../reference/errors.md#link_expired) (not approved in time), [`LINK_DENIED`](../reference/errors.md#link_denied) (declined on the website), [`CLOUD_REJECTED`](../reference/errors.md#cloud_rejected), or [`SIGN_IN_FAILED`](../reference/errors.md#sign_in_failed) when the tray could not ask the daemon. Linked counts as signed in, whatever the connection to the device gateway is. Closing the setup window before signing in does not count as done: it opens again at the next start. The command line and the daemon still work without signing in.
+
+**Checking Wifedive setup…** appears until setup knows which steps this computer needs. The camera step is used when the current state confirms there is no Wifedive instance.
+
+**Setup** is a window (520 × 720 at first; it can be made bigger or maximized, with its content centred) with four steps under its title and progress bar: your agent (below); Codex, which says only **You've already logged in! Using Codex.** when Codex is installed and signed in, and otherwise what is wrong and how to fix it (the sign-in code and page, **Check again**); **Grant permissions to camera**, a switch for the droid's `camera` setting, off until you turn it on (the microphone needs no switch: your system asks the first time the droid listens); and **Done!**, with **Finish**, which closes the window. With a `wifedive` instance (see `portos instances list`) the camera step gives way to three: **Microphone and speaker** lists the microphones (or Windows' default one), shows the live level, and **Play a test sound** plays a short tone and says whether the microphone heard it (speakers that leak into the microphone: use headphones); the microphone picked is the instance's `microphone` setting. A blocked or missing microphone shows **Couldn't use the microphone** ([`MICROPHONE_UNAVAILABLE`](../reference/errors.md#microphone_unavailable)) with **Open settings** (Windows' microphone privacy settings) and **Try again**, and the step looks again when the window comes back to the front. **Your screen** shows each display, the primary one chosen (in this version a call can use only that one), and what the agent can and cannot reach; **Next** waits until you tick **I understand that it can click and type anywhere on this display**, then waits for the instance's `display` setting to be saved before advancing ([`DISPLAY_NOT_CONFIRMED`](../reference/errors.md#display_not_confirmed) without the tick). **Usage statistics** says what wifedive would send; **Continue** keeps it on, **Turn off** turns it off ([below](#usage-statistics)), and **See exactly what is sent** opens that section. With a display grant, **Try it** opens the sleeping droid. Click it or press **Talk** and say *Circle the clock on my screen.* This starts a real call. Practice waits for a new pen or highlighter stroke in the current call or a later call. Existing ink and fully transparent strokes do not count. If the call ends without ink, setup says “Didn't see any ink. Try again?” Press **Talk** for another call or **Finish** to close setup. A setting that is not saved shows [`WIFEDIVE_NOT_SAVED`](../reference/errors.md#wifedive_not_saved). It opens by itself until you finish or close it once after signing in; afterwards it is in the menu. It writes `state/tray-setup-done` in the home when you do.
 
 **Choose agent…** (also the first setup step) is a carousel of the agents the droid can be: Claudia, a 2D character and the default, Vita, Shibu and Shino, three VRM characters, all installed with Port OS, and the droid's own face. Each fills the page live, as the droid will draw it, one slide at a time: swipe or drag, use the arrow keys or the dots under it, or the arrows at its sides. When an agent comes into view, its first line pops up in a speech bubble under its face and plays in its voice (a play button shows where the window may not play sound by itself); the × closes it and stops the voice. Each stands in its own pose while it is shown (Vita with her arms crossed, Shibu with a peace sign, Shino with her hands behind her back, Claudia listening), breathing and blinking, and goes back to it after a gesture; with reduced motion the pose holds still. Clicking the agent (or Enter on it) says its next line, with a gesture. A VRM character's thin dark outline shows only while the pointer or the keyboard focus is on it; its white rim never shows here. A screen reader hears each agent's name, place and description, and each line. The agent shown is drawn first (Claudia shows her [poster](../reference/character-pack.md#poster), a still of her as she is drawn, until her live drawing takes its place); its neighbours are made ready while you look at it, so moving to them is instant. Choosing one sets the droid's `character` to that agent's [character pack](../reference/character-pack.md) (`agents/<id>` beside the tray) or its `vrm` to its model (`agents/<id>/model.vrm`), removing the other (the droid's face removes both), and its [`voice_name`](../reference/config.md#agent-plugin-settings-config), keeps the rest of its settings, restarts it and brings it forward. The characters are in the MSI and the Windows and macOS archives (not the macOS `.pkg`, which has no tray); their licences are in `agents/NOTICE.md`. A build from source has none, so only the droid's face can be chosen there ([`AGENT_NOT_INSTALLED`](../reference/errors.md#agent_not_installed)). The samples are built into the tray and play offline; choosing an agent sends nothing anywhere.
 
-**Droid settings…** is a window for how the droid talks and thinks. Each setting is a row of one height, its name on the left and its control on the right: **Character** (the droid's character, with a button that opens Choose agent…), **Voice** (a menu of every voice the droid's Codex lists, Japanese and Korean ones too, and ▶ for a sample of the voices the agents use), **Model** and **Reasoning effort** for Codex, **What Codex is told already** (opens to show it, read-only), the camera and call-sound switches, and **End a conversation after this many seconds of quiet** (a number with − and +). **Voice agent instructions** (for the live voice) and **Delegate agent instructions** (for Codex, which the droid hands its tasks to) are text fields, each with a character count and a **Prompting guide ↗** link: OpenAI's [Realtime prompting guide](https://developers.openai.com/cookbook/examples/realtime_prompting_guide) and [Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide), which open in your browser. Where a setting needs explaining, an ⓘ beside its name explains it on hover or keyboard focus (Escape hides it). The quiet time is put in its range, 5 to 3600 seconds, when you leave the field or save; empty is the default, 30. Save is on once something changed; a field that is wrong is marked where it is and nothing is saved. It reads and saves them with `portos agent settings`, so the droid restarts with them: they apply from your next call. The window can be resized and maximized; its content stays at most 640 px wide, centred. See [the droid's settings](agent-avatar.md#5-settings).
+**Droid settings…** is a window for how the droid talks and thinks. Each setting is a row of one height, its name on the left and its control on the right; a short description sits under its row in small, light text. Buttons, menus, fields and switches share one border, radius and background (tokens at the top of `settings.html`), and a switch that is on is near-black, not yellow. The first, **Talk to**, picks the voice model, Skydive or GPT Live; with Skydive the GPT Live rows below are hidden and the Skydive sections show, each under its own heading: **Screen and microphone** (the screen, the microphone, the administrator-prompt wait), **Data / History** (**Record calls on this computer**, the data folder's path with an **Open folder** button, **Forget history**, **Delete my data**), **Ease of use** (the call shortcut) and **Analytics** (usage statistics and **See what is sent**). The call shortcut is a key-capture control: click it (or press Enter or Space on it), press the combination you want (modifiers plus one key; Escape cancels), and it is saved; **Off** clears it. A combination Wifedive refuses is not kept, and the reason shows under the control. Then **Character** (the droid's character, with a button that opens Choose agent…), **Voice** (a menu of every voice the droid's Codex lists, Japanese and Korean ones too, and ▶ for a sample of the voices the agents use), **Model** and **Reasoning effort** for Codex, **What Codex is told already** (opens to show it, read-only), the camera and call-sound switches, and **End a conversation after this many seconds of quiet** (a number with − and +). **Voice agent instructions** (for the live voice) and **Delegate agent instructions** (for Codex, which the droid hands its tasks to) are text fields, each with a character count and a **Prompting guide ↗** link: OpenAI's [Realtime prompting guide](https://developers.openai.com/cookbook/examples/realtime_prompting_guide) and [Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide), which open in your browser. Where a setting needs explaining, an ⓘ beside its name explains it on hover or keyboard focus (Escape hides it). The quiet time is put in its range, 5 to 3600 seconds, when you leave the field or save; empty is the default, 30. Save is on once something changed; a field that is wrong is marked where it is and nothing is saved. It reads and saves them with `portos agent settings`, so the droid restarts with them: they apply from your next call. The window can be resized and maximized; its content stays at most 640 px wide, centred. See [the droid's settings](agent-avatar.md#5-settings).
 
 **Start at sign-in** writes, or removes, the value `PortOS` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, or `~/Library/LaunchAgents/com.portoperatingsystem.portos-tray.plist` on macOS. Only this user's sign-in is affected. The tray is the only program that writes it: the MSI has the tray turn it on after a first install and off before an uninstall, and an upgrade or repair leaves it as you set it.
 
-Only one tray runs per home (it holds `state/tray.lock` in the home). Starting it again opens the droid in the running one instead (with `--setup`, its setup window; with `--choose-agent`, Choose agent; with `--settings`, Droid settings). The droid's window has these in its **⋯** menu: it runs the `portos-tray` beside `portos` with the home in `PORTOS_HOME` (see [the droid's window](agent-avatar.md#2-talk-to-it)).
+Only one tray runs per home (it holds `state/tray.lock` in the home). Starting it again opens the droid in the running one instead (with `--setup`, its setup window; with `--choose-agent`, Choose agent; with `--settings`, Droid settings; with `--usage`, plan usage; with `--tasks`, Tasks and notes; with `--screen`, Droid settings at its display setting). The droid's "Choose a screen" card (Wifedive CX B6) has a **Screen…** button that does the same. The droid's window has Choose agent, Settings, Usage and (Wifedive) Tasks and notes in its **⋯** menu: it runs the `portos-tray` beside `portos` with the home in `PORTOS_HOME` (see [the droid's window](agent-avatar.md#2-talk-to-it)).
 
 | Option | What it does |
 |---|---|
@@ -43,9 +55,13 @@ Only one tray runs per home (it holds `state/tray.lock` in the home). Starting i
 | `--setup` | Open the setup window. |
 | `--choose-agent` | Open Choose agent (the setup window's agents). |
 | `--settings` | Open the Droid settings window. |
+| `--usage` | Open the ChatGPT plan usage window. |
+| `--tasks` | Open the Tasks and notes window (Wifedive). |
+| `--screen` | Open the Droid settings window at its display setting (the **Choose a screen** card's **Screen…** button). |
 | `--status` | Print `{"running": true\|false, "startAtSignIn": true\|false\|null}` and exit 0: whether a tray runs for the home, and whether Port OS starts at sign-in (`null` on Linux). The droid's window menu asks it. |
-| `--quit` | Ask the running tray to quit, and wait for it. Exit code 0 when it has (or none was running), 1 if it did not quit within 10 seconds. A tray asked this way quits at once, without closing the droid's window (the installer runs this before it changes files, then stops the daemon). |
+| `--quit` | Ask the tray to quit and wait up to 10 seconds. The tray drops waiting Wifedive setup changes and uses one two-second deadline to terminate and confirm exit of any active setup command, including bundled provisioning. It leaves the droid's window open. Exit code 0 confirms exit or means no tray was running. Exit code 6 means the tray could not confirm cleanup or exit ([`WIFEDIVE_SETUP_OUTCOME_UNKNOWN`](../reference/errors.md#wifedive_setup_outcome_unknown)). Exit code 1 means the quit client could not start. |
 | `--start-at-sign-in on\|off` | Turn start at sign-in on or off, as the menu item does, and exit: 0 when done, 1 if it could not be written, 2 on Linux. A running tray's menu shows the change. The installer runs it, as does the droid window's menu. |
+| `--analytics off` | Turn Wifedive's [usage statistics](#usage-statistics) off, the install and update pings included, and exit: 0 when done, 1 if it could not be written. The installer runs it for `ANALYTICS=0`; they stay off until turned on in Settings or with `portos wifedive analytics on`. |
 | `--check [--show]` | Do the tray's start without the tray, print the result as JSON and exit: 0 when the daemon and the droid are up, 1 otherwise, with the [error](../reference/errors.md#tray-launcher) in `error`. `--show` also opens the droid. For scripts and tests; it works on Linux too. |
 
 Other exit codes: 2 for a usage error, or for running the tray on Linux, where it is not supported.
@@ -151,10 +167,11 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | Command | What it does |
 |---|---|
 | `portos init` | Creates the home layout and a default `portos.toml`. Safe to repeat. |
-| `portos agent setup [--from <DIR>] [--codex <FILE>] [--copy-codex-auth] [--force]` | Sets up [the droid](agent-avatar.md), the voice agent with an avatar: installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent`; `--from` names another), creates the `agent` instance with `portos_path` set to this `portos` (and `codex_path` with `--codex`), then runs `portos agent doctor`. An installed release of the same version is replaced when its files differ from the bundled one (left by an earlier build), or with `--force`. `--copy-codex-auth` copies your Codex sign-in (`~/.codex/auth.json`) into the droid's own Codex home instead of signing it in with a code. Exit code 69 when Codex is missing. |
+| `portos agent setup [--from <DIR>] [--codex <FILE>] [--copy-codex-auth] [--force]` | Sets up [the droid](agent-avatar.md), the voice agent with an avatar: installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent`; `--from` names another), creates the `agent` instance with `portos_path` set to this `portos` (and `codex_path` with `--codex`), then runs `portos agent doctor`. An installed release of the same version is replaced when its files differ from the bundled one (left by an earlier build), or with `--force`. `--copy-codex-auth` copies your Codex sign-in (`~/.codex/auth.json`) into the droid's own Codex home instead of signing it in with a code. Exit code 69 when Codex is missing. The droid talks with GPT-Live (`voice = "live"`); its [voices](agent-avatar.md#2-talk-to-it) also include `realtime`, `off` and `wifedive`, with which its window never keeps the keyboard, and Talk starts a call of the `wifedive` plugin (through `portos wifedive`'s messages, run with `portos_path`). |
 | `portos agent doctor` | Checks that Codex is found and runs, and where it came from (`Codex: <path> <version> (bundled with Port OS|codex_path|from PATH)`; `--json`: `codex.source` is `bundled`, `configured` or `path`, and `bundled_codex` is the Codex version this Port OS ships beside the agent worker), with `voice = "realtime"` whether that voice works with it (`Realtime: works`, `refused by this Codex (...)` or `unknown until a realtime call is tried`, from the droid's last call) and whether `codex-code-mode-host` (`.exe` on Windows), which the patched Codex needs for code mode and so for the droid's brain tools, is beside that Codex (`Code mode: missing (...)`, with a hint to copy it from the same patched build or set `voice = "live"`; `--json`: `codex.code_mode_host`, only with `realtime`), whether `claude` is on `PATH`, whether the droid is set up, and whether its plugin release may load (`Plugin: agent <version> (<trust>)`, as `portos plugin list` shows it), and says what to do: a Codex from `PATH` while the shipped one is missing, or a shipped one with another version, is advice. Runs only `codex --version`. Exit code 69 when Codex is missing or does not run (run `portos agent setup` from an installed Port OS, or set `codex_path`), or the plugin release is refused (run `portos agent setup` to reinstall the bundled one); a refused realtime call or a missing code mode host is advice and does not change the exit code. |
 | `portos agent avatar [--trust] <PATH>` | Uses a VRM model (VRM 0.x or 1.0, at most 48 MiB) or a [character pack](../reference/character-pack.md) (a folder with `character.json`, or the manifest itself) as the droid's character: checks it, copies it into the droid's data directory and sets `vrm` or `character`, removing the other. A pack runs its own script in the droid's window, so it needs `--trust` (exit code 8 without it). An invalid file or pack is exit code 3, a pack of a newer format or a reserved kind exit code 1; no droid yet is exit code 7. |
-| `portos agent settings [show]` | Shows [the droid's settings](agent-avatar.md#5-settings) that people change: `voice_name`, `live_instructions`, `codex_instructions`, `model`, `codex_reasoning_effort`, `camera`, `sounds` and `session_idle_seconds`, each with its value or its default. `--json` adds the defaults, the limits, the voices on offer (`voices`, `{live, realtime}`: the ones the droid's Codex lists, or Port OS's built-in ones, with `voicesFrom` `codex` or `fallback`; a list older than 10 minutes is asked of the running droid again, waiting up to 4 seconds; see [the voices offered](agent-avatar.md#5-settings)), the reasoning efforts on offer, the models the droid's Codex lists once it has signed in (`models`, each with its efforts), and what Codex is told before your own instructions (`codexBase`). No droid yet is exit code 7. |
+| `portos agent usage [--json]` | Show the running droid’s ChatGPT plan usage, reset times and credits. The [JSON snapshot](../reference/local-api.md#plan-usage) includes the reported windows and limit warnings. Needs the daemon (exit 4 without it) and a running droid (exit 7 if missing). Wifedive starts a temporary Codex reader for each check. On a cold start, initialization can take up to 20 seconds. If usage is unavailable, choose **Sign in** in the Usage window to check your account. The droid offers a device code when signed out or when Codex rejects your credentials, including when an API key cannot access ChatGPT plan usage. Switching accounts clears the previous plan’s limits. After a service error, retry the command without restarting the droid ([`USAGE_UNAVAILABLE`](../reference/errors.md#usage_unavailable), exit 1). |
+| `portos agent settings [show]` | Shows [the droid's settings](agent-avatar.md#5-settings) that people change: `voice`, `voice_name`, `live_instructions`, `codex_instructions`, `model`, `codex_reasoning_effort`, `camera`, `sounds` and `session_idle_seconds`, each with its value or its default. `--json` adds the defaults, the limits, the voices on offer (`voices`, `{live, realtime}`: the ones the droid's Codex lists, or Port OS's built-in ones, with `voicesFrom` `codex` or `fallback`; a list older than 10 minutes is asked of the running droid again, waiting up to 4 seconds; see [the voices offered](agent-avatar.md#5-settings)), the reasoning efforts on offer, the models the droid's Codex lists once it has signed in (`models`, each with its efforts), and what Codex is told before your own instructions (`codexBase`). No droid yet is exit code 7. |
 | `portos agent settings set <KEY=VALUE>...` | Changes them, all or none: `portos agent settings set live_instructions="You are a pirate." codex_reasoning_effort=high camera=on`. An empty value (`model=`) puts the default back. Each is checked first: an unknown key, a wrong value or text over its limit is exit code 2 ([`SETTING_UNKNOWN`](../reference/errors.md#setting_unknown), [`LIVE_INSTRUCTIONS_TOO_LONG`](../reference/errors.md#live_instructions_too_long) and others), and nothing is written. Saved through the local API (`instances/update`), so a running droid restarts with them; a call in progress ends. No droid yet is exit code 7. |
 | `portos agent wake-enroll <WAV>...` | Teaches the droid a wake word from recordings of it (three or more work best): writes `wake.json` into the droid's data directory and sets `wake_engine = "template"` and `wake_model`. A recording it cannot use is exit code 3; no droid yet is exit code 7. |
 | `portos status` | Runtime, instance and cloud status. |
@@ -166,17 +183,25 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos app-server` | Serves the local API as JSON-RPC on stdio to a parent process. |
 | `portos mcp` | Serves devices to an MCP client on stdio. |
 | `portos events [--type <TYPE>]... [--count <N>]` | Print the daemon's events as they happen, one per line (a JSON object per line with `--json`): `instance` (status changes), `apply` (an apply finished), `attributes` (a device's attributes changed), `routes` (an instance's device list changed) and `progress` (a plugin reported how a slow command is going). Runs until Ctrl-C or `--count` events; needs a running daemon (exit code 4 without one) and exits 1 if the daemon stops. A `gap` line says events were missed because the output fell behind. |
-| `portos logs [--count <N>]` | Print the daemon's log lines as it writes them, without colour codes (a `{seq, text}` JSON object per line with `--json`). Only lines written from now on: nothing is stored. Runs until Ctrl-C or `--count` lines; needs a running daemon (exit code 4 without one) and exits 1 if the daemon stops. A `-- N line(s) missed --` line says lines were dropped because the output fell behind. Which lines are written is set by `[daemon] log_level` or `PORTOS_LOG`. |
+| `portos logs [--count <N>]` | Print new daemon log lines as they are written (`{seq, text}` JSON objects with `--json`). Earlier lines are in the [log files](#logs). Follows until Ctrl-C or `--count` lines. Needs a running daemon (exit 4 without one) and exits 1 if the daemon stops. A `-- N line(s) missed --` line counts lines dropped when the reader fell behind. `[daemon] log_level` or `PORTOS_LOG` sets the filter. |
 | `portos instances list` | Configured instances and their state. |
 | `portos instances enable <instance>`, `portos instances disable <instance>` | Set `[instance] enabled` in the instance's file, keeping its comments and layout. A running daemon starts or stops the instance before the command returns; without one, the change takes effect when a daemon or app-server starts. A disabled instance keeps its data. |
 | `portos instances create <instance> --plugin <id> --version <version> [--config <JSON>]` | Write `instances/<instance>.toml` for an installed plugin release, with `--config` (a JSON object) as its `[config]`. The file is checked as an apply would check it first, so an invalid one is never written (exit code 3); an ID another instance file already has is exit code 7. A running daemon starts the instance before the command returns. |
-| `portos instances update <instance> --config <JSON>` | Replace the instance's `[config]`, keeping the comments and layout of the rest of its file; checked first like `create`. `{}` empties it. A running daemon applies it. |
+| `portos instances update <instance> --config <JSON> [--merge]` | Replace the instance's `[config]`, keeping the comments and layout of the rest of its file. `{}` empties it. With `--merge`, update only the top-level settings named in the JSON object. Port OS validates the result before writing it. A running daemon applies it. If the CLI loses the daemon's reply, check the instance file before retrying. See [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown). |
+| `portos instances update <instance> --set <JSON> [--remove <key> ...]` | Set only the keys given in the JSON object and remove any named keys in one validated edit. You can use `--remove` on its own. A running daemon applies the patch. |
 | `portos instances delete <instance>` | Remove the instance's file; a running daemon stops the instance. Its secrets and saved state are kept, so an instance created again with the same ID finds them. |
-| `portos instances restart <instance>` | Stop the instance's worker and start a new one with the applied configuration. It also starts a `manual` instance, or one that stopped restarting after crashing too often. Needs a running daemon (exit code 4 without one); a disabled instance is refused with [`INSTANCE_DISABLED`](../reference/errors.md#instance_disabled) (exit code 7). |
+| `portos instances restart <instance>` | Stop the instance's worker and start a new one with the applied configuration. It also starts a `manual` instance, or one that stopped restarting after crashing too often. Needs a running daemon (exit code 4 without one); a disabled instance is refused with [`INSTANCE_DISABLED`](../reference/errors.md#instance_disabled) (exit code 7). If the daemon disconnects or times out after dispatch, the restart may have happened (`OUTCOME_UNKNOWN`, exit 6). Check `portos instances list` before retrying. |
 | `portos devices list [--query Q] [--interface I]` | Devices (routes). `--query` matches a name or ID substring; `--interface` filters, e.g. `power`. |
 | `portos devices show <TARGET>` | A device's current attributes. |
-| `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON \| --body-file PATH] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. `--body-file` reads the body's JSON from a file, for bodies too large for a command line, such as a document to print. An unreadable file or invalid JSON exits with code 2. |
+| `portos --no-ephemeral --json devices control wifedive wifedive get-tasks` | Reads a [page of saved tasks](../reference/local-api.md#wifedive-tasks-and-notes) from this computer during or after a call. Look under `response.body.tasks`. Each encrypted note appears as `{"available":false}`. If `response.body.cursor` is present, pass it in the next request body as `{"cursor":"…"}`. A stale or invalid cursor exits 2. The droid fetches all pages automatically. An absent snapshot gives an empty list. An unreadable snapshot exits 1 with [`SKYDIVE_STORE_UNREADABLE`](../reference/errors.md#skydive_store_unreadable). |
+| `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON \| --body-file PATH] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. `--body-file` reads the body's JSON from a file (`-`: from standard input, so it is not on the command line, where process listings show it), for bodies too large for a command line, such as a document to print. An unreadable file or invalid JSON exits with code 2. |
 | `portos devices commands [<DISPATCH_ID>]` | The daemon's last 256 commands, newest first, or the one with that dispatch ID (`devices control --json` prints it): its device, message, state (`running`, `completed`, `accepted`, `failed` or `outcomeUnknown`), error and the plugin's progress. Needs a running daemon (exit code 4 without one); an unknown ID exits 7. |
+| `portos wifedive start [--record] \| stop \| say [--record] <TEXT> \| status` | A Wifedive call on this computer (Windows; the `wifedive` plugin, see [its settings](../reference/config.md#wifedive-plugin-settings-config)): a realtime computer-use call that sees the screen and acts on it. Each command sends one message to the running daemon's `wifedive` route, as `portos devices control wifedive wifedive <MESSAGE>` would, so no window opens; a call lives in the daemon, so they need one (exit code 4 without it). When no wifedive instance is running (none is installed, or it is stopped or disabled: see `portos instances list`) they exit 7. A call signs in with the Codex sign-in the daemon finds (see [`auth_file`](../reference/config.md#wifedive-plugin-settings-config)). One call runs at a time. `start` (`start-call`) starts a call and returns once it is connecting; while one runs, starts or is closing, it exits 7 ([`SKYDIVE_ALREADY_RUNNING`](../reference/errors.md#skydive_already_running)). `say <TEXT>` (`say`, body `{"text": "..."}`) says the text into the call as typed text, starting a call first when none runs and waiting until it opens (at most about 11.5 s, then [`SKYDIVE_NOT_OPEN`](../reference/errors.md#skydive_not_open)); text said into a closing call ends it and goes to the next. Empty text, or more than 8192 bytes, exits 2 and starts nothing ([`TEXT_EMPTY`](../reference/errors.md#text_empty), [`TEXT_TOO_LONG`](../reference/errors.md#text_too_long)). `stop` (`end-call`) ends the call gracefully, waiting up to 2 s for the server to close it, and prints `Call ended.` or `No call was running.`. `status` (`get-status`) shows the call. With `--json` every command prints the call's status as the route answers it: `callState` (`idle`, `connecting`, `open` or `closing`), `reason` (why the last call ended, such as `user_stop` or `connection_lost`. `protocol_error` means the server sent a message this version cannot read, confirmed a different session or history, or requested an unavailable history revision or page. `server` means the server closed the call with an unrecognized reason), `paused`, `busy`, `thinking` (an open call waiting for a response after the server acknowledges typed text or creates a task from microphone speech, for up to 30 seconds. A late acknowledgment for a finished task leaves the current Thinking state alone), and `notice` (`null`, [`SKYDIVE_STORE_UNREADABLE`](../reference/errors.md#skydive_store_unreadable) when the current or last call could not read its saved tasks and started fresh, or [`SKYDIVE_HISTORY_REFUSED`](../reference/errors.md#skydive_history_refused) when the server refused its saved history and it started again without it; `status` prints it as `Notice:`), and for the current or last call `phase` (`connecting`, `awaiting_created`, `open`, `closing` or `closed`), `opened`, `ended`, `timings` (milliseconds from the start of the call to each connect step, `offerBuilt` to `sessionCreated`; `null` for a step not reached), `loop` (`ticks`, `lateTicks`, `missedBoundaries`, and `wokenTicks`: extra ticks the call ran at once for a server message, a finished desktop step or a saved update instead of waiting up to 5 ms for the next one) and `transport` (`textsSent`, `forwarded`, `ringFull`) and `media` (`captureRestarts`, `encoderRestarts`) and `hooks` (`physical`: your own mouse and keyboard events, `injected`: injected events skipped, `motionIgnored`: mouse movements too small to count, see below). If a queue overflow ends the call, `overflow` gives its `queue` label, `capacity` and `fill` at refusal, in bytes for an arena or entries for a queue. An event exceeding the outbound wire limit reports `outbound_oversized` with the limit and the encoded size in bytes. Transport queue overflows use `reason: connection_lost` and identify the queue as `transport_input`, `transport_backlog`, or `transport_output`. `stop` adds `stopped`, whether a call was running, and `status` adds `settings`, the instance's configured recording setting and numeric tunables, which a call reads when it starts (see [its settings](../reference/config.md#wifedive-plugin-settings-config)). Never a token, an account, a session id or SDP. A call cannot start while the computer is locked, at the sign-in screen or an administrator (UAC) prompt (exit 1, [`SKYDIVE_NOT_INTERACTIVE`](../reference/errors.md#skydive_not_interactive)). The route's attributes (`callState`, `reason`, `paused`, `busy`, `thinking`, `microphone`, `refused`, `inkDrawn`, `notice`) also appear in JSON status. While a call is open the route also publishes `micLevel` (0 to 1, in steps of 0.05, at most about 30 times a second) on `portos events`, for the droid's level bars; it is not in `status`. Watch them with `portos events --type attributes`. `inkDrawn` counts nontransparent pen and highlighter strokes presented in the current or last call, even after clearing. It resets when the next attempt starts. `get-status` also reports `callsStarted`, the total number of calls started by this worker. During an open call, `microphone` is `live`, `lost` (including while reopening), or `absent`. The droid shows **Couldn't use the microphone** while the call continues with text and clears the card when the microphone returns to `live`. `refused` has a numeric `count` and the fixed `reason` `ELEVATED_TARGET`. The count starts at zero each call, and the droid shakes its head once for each elevated step refused. The final count stays visible through `closing` and `idle`. It resets when the next call reaches `connecting` and stays at zero if that attempt fails. Outside an open call the microphone reports `absent`. Attribute events can lag the call by up to about 500 ms, and changes that come and go within that time can arrive as one event; `status` always reads the call as it is. Mouse motion is coalesced, so continuous movement does not fill the queue for key and button edges. A stalled encoder can restart during the same call, keeping the capture source. The receiver holds the last decoded picture until a replacement keyframe with its parameter sets enters the link. If the link refuses the first complete keyframe, the next keyframe can reuse those parameter sets. Your own mouse and keyboard input interrupts the command the agent is running: it stops, releases anything it holds down, and waits until you stop (and for the quiet periods in [its settings](../reference/config.md#wifedive-plugin-settings-config)) before its next desktop command. Mouse movement interrupts only once the cursor is `pointer_deadzone_px` (default 8 logical pixels, scaled by the display's DPI) from where it rested, so a hand resting on the mouse does not; a click, the wheel, a drag or a key always does. The call sees the primary display; when the screen cannot be captured, the call is refused (exit 1, [`SCREEN_CAPTURE_UNAVAILABLE`](../reference/errors.md#screen_capture_unavailable)). An instance whose `display` is `"monitor:<name>"` does not start in this version, with the same reason (see `portos instances list`), so its commands exit 7. When the display changes (resolution, scaling, or the display itself), anything the agent holds down is released, and its next typed text tells it the display changed. Its desktop commands drive the real mouse and keyboard (Windows `SendInput`), and only on the call's display: before each pointer step the worker checks the point is on that display and not on a Port OS window (the droid names its windows and process in `start-call` and `say` as `own_windows` and `own_processes`, and the worker's and the daemon's own processes always count; the last lists the droid sent are kept in `skydive-own.json` in the instance's data directory, so a call started after a worker restart, by `portos wifedive say` for one, still keeps off the droid; a bad list exits 2, [`OWN_WINDOWS_INVALID`](../reference/errors.md#own_windows_invalid)) or a program running as administrator, and before each key step it checks the same of the window that has the keyboard. A step that fails a check sends nothing and is answered `failed` to the agent; the daemon's log names the reason ([`OUTSIDE_GRANT`](../reference/errors.md#outside_grant), [`OWN_WINDOW`](../reference/errors.md#own_window), [`ELEVATED_TARGET`](../reference/errors.md#elevated_target)). An instance whose `display` is `"off"` or not set refuses every call (exit 8, [`DISPLAY_GRANT_REQUIRED`](../reference/errors.md#display_grant_required)): `display` is the display grant, and only setup's "Your screen" step or Droid settings (with the tick "I understand that it can click and type anywhere on this display") or you, by setting it yourself, give it. What setting it grants: your agent will see this display and can click and type anywhere on it. It can't see or use the lock screen, admin prompts, or apps running as administrator. Close apps you don't want it to see, such as your password manager. Anything the agent holds down is let go when the call ends for any reason, when the worker's call threads fail, and at once when the computer locks or goes to sleep, the user signs out or switches user, or the call's display is disconnected (missing at two looks in a row; each of these also ends the call; a disconnected display ends it with [`DISPLAY_GRANT_REQUIRED`](../reference/errors.md#display_grant_required)). Going to sleep lets go of held input before the computer sleeps, then ends the call with reason [`SKYDIVE_SUSPENDED`](../reference/errors.md#skydive_suspended) and no error card on the droid; nothing reconnects when the computer wakes. The next call opens with the last saved snapshot. The worker keeps what it holds in `skydive-held.json` in the instance's data directory, so if the worker is killed while holding a key, the next worker start lets it go before any call; a call does not start when that directory cannot be written (exit 1, [`DATA_DIR_UNWRITABLE`](../reference/errors.md#data_dir_unwritable)). When an administrator (UAC) prompt or another secure desktop comes up, held input is let go and the call pauses (`paused` is `true`; the agent's next desktop command waits until your desktop is back, then is interrupted, since the pointer may have moved, and the call goes on); if it is still up after 30 s (`secure_desktop_wait_ms`) the call ends and that command fails ([`SECURE_DESKTOP`](../reference/errors.md#secure_desktop)). A call keeps the model's tasks, notes and files in `store/state.json` in the instance's data directory. Each accepted update is appended to `store/state.log` and written through to the disk before the server is told it was kept; the log is folded into `state.json` (written to `state.json.tmp`, flushed and swapped in) when the call ends and when the next call opens the store. Ending the call stops capture, audio and the connection and releases held input while queued saves drain. The command waits up to 5 seconds for the writer during cleanup. A writer still finishing a save keeps the store locked until it exits. The saved file and the next call’s session request each have an 8 MiB limit. Wifedive checks both before saving, allowing room for the next history number and screen dimensions. A failed save, including when the store cannot open or an update would exceed either limit, ends the call ([`SKYDIVE_STORE_UNREADABLE`](../reference/errors.md#skydive_store_unreadable)). When an unreadable or oversized snapshot can be kept as `state.json.unreadable-<n>`, the call starts fresh and reports `SKYDIVE_STORE_UNREADABLE` as a successful status `notice`. The next call starts with the saved tasks, files and revision. It uses the same history and advances its number by one. The number is saved once the server accepts the call, and Wifedive serves history at the requested revision from the local store. It sends saved items newest first. If the server ends a call that offered saved items with `protocol_error` after Wifedive served its history, within 5 s of the call opening (memory updates and a desktop command may come first, as the server sends them before it asks for the history), the call starts again at once and `callState` stays `connecting`: the retry offers the same tasks, files and revision without the items, which are removed from the store. If the server refuses that too, `state.json` is kept as `state.json.refused-<n>` and the call starts fresh, as on a first install. A third refusal ends the call as any server close does (`reason: server`). A call that started again reports [`SKYDIVE_HISTORY_REFUSED`](../reference/errors.md#skydive_history_refused) as its `notice`, and the droid shows the card **Starting without earlier history** once for that call. Either retry leaves the empty file `store/history.refused`: while it is there, every call offers the saved tasks and files without items (`remaining_items` 0) and serves no item pages, though the store still saves the items the server sends. **Forget history** and **Delete my data** remove it. While a call that offered saved items may still be refused (until its history has been out for 300 ms, or 1 s after it opened if the server asks for none), `callState` stays `connecting` and `say` waits before it sends the text. Opening history pages skip tasks and files already sent in the call request. Pages for a later revision include all tasks and files saved at that revision. A request for an unavailable revision or page ends the call with [`SKYDIVE_PROTOCOL_ERROR`](../reference/errors.md#skydive_protocol_error) (exit 1). A call to a test `endpoint` keeps a stand-in that changes nothing. With several wifedive instances the commands exit 7; use `portos devices control <ROUTE_ID> wifedive <MESSAGE>`. |
+| `portos wifedive displays` | Lists the displays a call could see (`get-displays`): each one's name (what `display = "monitor:<name>"` takes), size, whether it is the primary one, and whether a call can use it in this version (the primary display only), with the display the instance grants. `--json` prints `{display, displays: [{id, primary, x, y, width, height, available}]}`. Nothing is captured. Needs the daemon and a running wifedive instance, as `portos wifedive status` does. |
+| `portos wifedive forget-history --yes` | [Start the next call fresh](#forget-wifedive-history). Clears the memory store while keeping recordings and the recent call list. |
+| `portos wifedive history [--json] [-n N]` | Read up to the last 1,000 call records, newest first, even with the daemon stopped. Use `--instance NAME` for an instance named something other than `wifedive`. `--json` prints an array of complete records. Missing history is empty (exit 0). An unreadable journal exits 1, and an invalid instance name or count exits 2. |
+| `portos wifedive timeline <DIR> [--out FILE]` | Read a recording's `index.jsonl` and write one self-contained HTML page (no network) of its timings. The timeline has a lane per direction and message category (server → us and us → server, each split into commands, memory, telemetry and session/control), speech turns, the server's side (each command's decision, from the frame it was based on to ready, and the gap from our previous result to it), memory updates until their acknowledgement, and one lane per command type (`computer.click`) with each action drawn in its stages: receive, wait for input, input and execute, on screen, result sent and visible. Wheel zooms, drag pans, hovering shows ids and durations, and clicking an action or memory update lists every stamp with the time between them. Under it, a waterfall titled "Commands: received → acted → visible" has one row per command in arrival order on the same zoomed axis (a muted bar from the frame the agent decided on to our receiving it, our wait, input and answer, then result sent to visible; a command that never showed ends at its result with a note: unmeasured, superseded or cursor not captured). Below that, two sections of tables, each followed by a histogram per command type marked at avg, median, p90 and p95. "Client (our time)": ack / result latency (receive → our answer sent, and memory update → acknowledgement), wait for input (receive → first input), and visible latency per command type, from command received (the end-to-end target is under 33 ms) and from `input_first`, where the first frame captured after the input, or for ink the overlay's presented stamp, is the visible time; types with no visible evidence are listed in one line. "Agent (server / model time)": the frame the agent decided on to its command arriving, its decision, the gap after our last result, our visible change to the next command, and each type's cycle with our share of it. When the recording has them, "Video pacing and network" under the client tables gives composition → send per send reason, the ICE round trips, and how many predicted inputs landed on the expected picture. The page goes to `timeline.html` in the recording directory unless `--out` says otherwise; the path is printed (`--json`: `{path, actions, acks, legacy}`). No daemon needed. An unreadable recording ([`WIFEDIVE_RECORDING_UNREADABLE`](../reference/errors.md#wifedive_recording_unreadable)) or page ([`WIFEDIVE_TIMELINE_UNWRITABLE`](../reference/errors.md#wifedive_timeline_unwritable)) exits 1. |
+| `portos wifedive analytics [status \| on \| off \| record <EVENT>]` | Shows or changes the usage statistics choice, the wifedive instance's `analytics` setting, and shows what was sent (see [Usage statistics](#usage-statistics)). `status` (the default) reads the instance's files and needs no daemon; `on` and `off` save the setting through the local API (`instances/update`), which restarts the instance, so a call in progress ends; `off` also deletes the stored client id first. `--json` prints `{analytics, enabled, offBy, sender, clientId, sent}`: the stored choice, whether the choice and the opt-outs allow statistics, what turned them off (`DO_NOT_TRACK` or `WIFEDIVE_NO_ANALYTICS` in this shell or the daemon's environment, or `ANALYTICS=0` from the installer, else `null`), whether the worker's build has a sender at all (`false` for a build from source, which then says *This build has no usage statistics sender: nothing is sent.*; `null` before the instance has started), the stored client id (`null` when there is none), and the last 100 events exactly as sent, oldest first, each `{time, client_id, delivered, event}` (`client_id` is `null` for an install or update ping). `record <EVENT>` sends one event, a JSON object such as `{"event":"wd_feature","name":"screen"}`, to the worker (the tray uses it; it needs the daemon) and prints `{recorded}`; with an opt-out set in this shell it sends nothing and prints `{recorded: false, offBy}`. An event the table does not declare exits 2 ([`ANALYTICS_EVENT_INVALID`](../reference/errors.md#analytics_event_invalid)). No wifedive instance is exit code 7. |
 | `portos plugin list` | Installed plugin releases, with their signature and trust (see [plugin signatures](#plugin-signatures)). |
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
 | `portos plugin remove <id> <version>` | Removes an installed release. Refused (exit code 7) while any instance file names it, even one not applied yet or not valid; remove those instances or move them to another version first. A file it cannot read is exit code 3. The last known good configuration may still name the release until the next apply. |
@@ -191,6 +216,148 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos update check [--url <url>]` | Download the channel's signed `release.json`, verify it like `portos update`, and say whether it is newer than this version. Changes nothing and downloads no archive. With `--json`: `{running, latest, updateAvailable, archive, channel, testTrust, managedBy}`; `managedBy` names the installer that owns this binary (`msi`, `pkg`, `deb`, `homebrew`), or is null for an archive install. An older release on the channel is reported, not refused. |
 | `portos update --rollback` | Put back the binary the last update replaced (`portos.old`, or `portos.exe.old`) and keep this one in its place as `.old`, so running the restored binary's `--rollback` undoes it. The previous binary is the one this install ran before, so it is not verified again. `plugins.old` and `portosw.exe.old`, when the update kept them, are exchanged the same way (`replaced` in `--json`). Restarts a registered per-user service like an update. Exit code 7 when there is no previous binary, 8 for an installer's install. `--dry-run` says what it would do. |
 
+`portos wifedive status` summarizes local latency for the current or last call. The JSON
+`latency.stages` object has a sample count, `p50_us`, `p95_us`, and `max_us` for each measured
+stage. The worker refreshes the live snapshot about once a second. The
+`latency.slowest` list ranks up to ten actions by time from transport receipt to the later of
+the result write and visual feedback write, or by observed elapsed time for incomplete actions.
+Each entry has a command kind, tick count, input step count, and `timings_us`. Missing samples
+are omitted. The data contains no text, coordinates, identities, or screen images.
+
+Wire timing uses the RTC receipt, decode and admission stamps. The scheduler orders messages
+using the pump's forwarding stamp. Core timing distinguishes outbox backpressure, waiting on
+an in-flight action, the input quiet period, and waiting on a `computer.sleep` command.
+Executor timing separates native input, requested and observed pacing, and held-input work.
+Annotation commands are answered on the tick after they are handed to the overlay, without
+waiting for it to draw them. `overlay_present` measures from that hand-off to the overlay
+presenting the drawing.
+For a command that completes in the core, `decision_to_result` measures from the decision to
+the result queue. Use `end_to_end` and `visual_end_to_end` for totals.
+
+Result and video timing end when str0m accepts the write. Visual feedback uses the first
+successfully written fresh frame captured after input. Inspect tracks the time a still was
+selected separately from its source image timestamp. For an inspect, `capture_to_encoder`
+starts when the lane selects the still. `frame_age_at_send` uses the original
+capture time even when the lane reuses the image.
+A `computer.inspect` succeeds only after str0m accepts that request’s H.264 keyframe with
+SPS and PPS and the server then sends `computer.inspect.started`. Its timestamp must fall between
+the command’s capture time and the current time, allowing 1 ms for rounding at either end.
+Ordinary frame telemetry cannot complete the command. Capture retries an unusable still once,
+even across encoder restarts, then resumes live video. If the write or a fresh start is missing
+after 3 seconds, the model receives `failed` with `inspection_timeout`. The call stays open.
+`inspect_settle` counts from the successful write to the tick that settles the still, at least
+350 ms later. `latency.last_inspect_size` shows the last written still’s width and height in pixels.
+The same pair appears as `inspect_size` on its slow-action entry, the `inspect_frame` trace event
+and the recorded video’s `capture_mark` in `index.jsonl`.
+
+Screen video is paced by when Windows composed each picture, not by a fixed timer. A changed
+picture goes out once 1/`video_max_fps` has passed since the last frame; otherwise the newest
+picture waits for that point. With nothing changing, a frame still goes out every
+1/`video_base_fps`, aligned just after a composite. `change_to_send` and `steady_to_send` measure
+from a sent frame's composition time to str0m accepting it, split by why it went out. Visual
+feedback counts from the composition time of the first changed frame, not when the lane picked
+it up. After a click or key press, a steady frame may wait one display refresh so it lands on the
+picture expected to show the input (`video_predict_refreshes`). `latency.video` counts frames by
+reason (`change_frames`, `steady_frames`, `postponed_frames`), predictions that landed on the
+expected picture (`predictions_hit`, `predictions_missed`), and the receiver's video reports:
+`nacks`, `plis`, `firs`, `packets_lost`, and `loss_per_mille`. A recording adds one
+`e2e.prediction` row per predicted input, an `e2e.ice_rtt` row about once a second, an
+`e2e.remote_candidate` row naming the selected remote address when it changes, and a
+`send_reason` and `composition_to_send_us` on each paced `video.h264` row. `portos wifedive
+timeline` shows these in a "Video pacing and network" table.
+
+Capture recovery stalls start at the first due frame without fresh output accepted by
+the transport queue. An immediately due inspect uses the start of its capture turn as its due
+time. A reused or dropped frame leaves the stall running. The next accepted fresh frame or lane
+shutdown ends it.
+
+The status labels the estimates in `latency.estimates`. The ICE RTT estimate is sampled from
+STUN on the selected ICE path carrying the data channel. Opus jitter comes from RTP/RTCP.
+Speech estimates start at the last voiced microphone sample and use transport receipt order for
+the first server event and ready command. They include network time. Encoder queue time ends
+when the successful Media Foundation submission starts. The time from submission to output is
+an encoder-work estimate that includes buffering inside Media Foundation.
+
+**Response latency.** For each voice or typed request, status groups actions by kind.
+The three rows measure the request to the first actionable command batch, each command’s
+ready batch to its first visible effect, and the request to that effect. Voice starts at
+the estimated end of the last voiced 10 ms window (RMS at least 0.015), confirmed after
+240 ms of silence. Typed timing starts when the RTC thread successfully writes the text.
+Receipts, previews, spoken summaries and controls such as stop do not start the
+decision timer. Inspect can start it even though inspect has no visual response.
+When requests overlap, the collector uses acceptance or spoken-task receipts to
+identify the unanswered request. If several batches arrive in one tick, it checks
+unclear matches again in admission order, using each original receipt time.
+It reports `ambiguous_turn` if the match remains unclear.
+
+The decision time includes network travel. Visible time uses the first qualifying fresh
+source capture after accepted input, before encoding. Scroll starts at the first accepted
+wheel step. Click starts at the button press. An explicit `computer.release` counts
+accepted key or button releases toward input timing. Automatic cleanup is excluded.
+Desktop pixel attribution is an estimate.
+The detector looks for a change of at least 24 luma levels in four of 32 samples in the
+click tile or across at least three tiles spanning multiple rows for scrolling. It ignores
+recently moving tiles and excludes ordinary changes for 100 ms after local ink or review
+effects. While the test scene is armed, only the exact response marker transition counts.
+
+For later actions, add the command offset between the first and current ready batches
+to the first two intervals to explain the total. Read the overall percentile directly.
+Each group shows measured and eligible counts. Check exclusions and dropped observations
+before comparing calls. An interruption preserves completed outcomes even when the
+result arrives later in the same tick. Only captures before the interruption can
+supply evidence, even if the GPU reports them later. The collector still waits for
+speech-end confirmation and pending action results until the 30-second observation
+window expires or the call ends. This preserves decision timing for interrupted voice
+commands. If two successful actions could explain the same change, both report
+`ambiguous_change` and omit visual timings. A change after a later click or scroll that could
+explain the same pixels, or a response marker after any later click or scroll, belongs to the
+later action: an earlier action with no change before that input reports `superseded`. A fresh baseline between a capture gap and input
+restores visual timing. If a missing observation could have shown the first change,
+the visual intervals are unavailable (`dropped`).
+The optional JSON object `latency.e2e` also gives decision-to-input and
+input-to-visible times. The
+[offline replay recipe](../development/TESTING.md#wifedive-response-latency) verifies
+the saved outcomes using the same measurements. These local observations never enter
+the call protocol. The client warning threshold still excludes server reasoning time.
+
+By default, an action that exceeds 250 ms can produce one local daemon warning, even if its
+result write or visual feedback is still outstanding. The warning names the stage still
+pending and includes completed executor timings when available, including while the core
+waits for result queue space. The result-to-str0m stage starts after the transport queue accepts
+the result. A qualifying frame write clears the visual wait even while the completion trace is
+pending. The worker emits at most one warning per second per call and counts suppressed warnings.
+`latency.dropped_observations` counts dropped diagnostic observations, and `latency.omitted_actions`
+counts lost correlations.
+Set `slow_action_threshold_ms` under the instance's `config` to a whole number from 0 to
+600000. Set it to `0` to turn off the warnings.
+
+### Call performance
+
+`portos wifedive status --json` also gives `perf` for the current or last call: how much the agent
+did and how fast it reacted, counted from the same rows as `latency.e2e`.
+
+- `elapsedMs`: time since the call started, as far as the latency thread has seen.
+- `clicks` and `actions`: clicks, and desktop actions of any kind, whose input landed.
+- `clicksPerMin` and `actionsPerMin`: the same over the last 60 seconds.
+- `reactionMs`: the median reaction over the last 20 actions that have one, or `null` until one
+  does, as `{median, agent, us, samples}` in milliseconds. A reaction runs from the newest visible
+  change before the agent's command reached us to the input that command landed. `us` is ours, from
+  the command received to the input landed, and `agent` the rest: the frame reaching the agent, its
+  decision and the command reaching us. An action with no visible change since the last one has no
+  reaction.
+- `call`: the whole call. `clicksPerSec` (two decimals) and `clicksPerMin` are clicks over the
+  call's elapsed time, `null` before the first action. `reactionMs` is the mean over every reaction,
+  as `{mean, agent, us, samples}`.
+- `windows`: the sizes used, `{rateSeconds: 60, reactionActions: 20}`.
+
+With **Show performance stats** on (the instance's
+[`performance_stats`](../reference/config.md#wifedive-plugin-settings-config)), the route also
+publishes `perf` on `portos events --type attributes` about once a second while a call is open, and
+the droid shows the whole-call figures on a card under the character. The card is part of the
+droid's window, which screen capture leaves out (`WDA_EXCLUDEFROMCAPTURE`), so the agent never sees
+it.
+
+
 A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.
 
 A `<MESSAGE>` may carry a version, e.g. `turn-off@1.0`.
@@ -202,6 +369,238 @@ Global options work with every command:
 | `--home <DIR>` | Use this home instead of the default. |
 | `--no-ephemeral` | Fail instead of starting a temporary runtime. |
 | `--json` | Print machine-readable JSON on stdout. |
+
+Wifedive accepts zero-padded F-key names such as `fn+f00000000000000001`. Ink points use the same
+format whether the server sends commas and coordinates literally or as JSON escapes. A malformed
+point in a ready ink command fails that command as `invalid_command`.
+
+### Wifedive Spotlight
+
+During a Windows call, the agent can use Spotlight (`spotlight` or `cmd+space`) to find an app.
+A small search box on the shared display shows its query. The agent can type, paste text or use
+Backspace there. These edits go only to the box. Wifedive does not use Windows Search.
+
+On Enter, Wifedive looks for a window on the granted display. It compares the process name and
+window title without regard to case, preferring a prefix over a match elsewhere. The most recently
+observed foreground window wins a tie. This order is approximate. Wifedive samples the foreground
+every 250 ms and again on Enter, so it can miss brief activations. Windows without a recorded
+activation keep their front-to-back order.
+
+Wifedive checks that a matching window is restored and in front. It refuses Port OS and elevated
+windows. Only when no window matches does the computer-use engine look up an installed app by name.
+If the search, focus or launch fails, the box shows **No results** for one second and Enter reports
+`failed` with code `execution_failed` to the agent. The log records the error type and reason without
+the query or title. If the outcome is unknown, check the screen before trying again.
+
+Escape, your own input, a pointer command, another hotkey or ten seconds of inactivity cancels the
+query. A new command batch also cancels it unless it starts with `text` or `press`.
+
+### Wifedive annotations
+
+During a Windows Wifedive call, the agent's ink appears on a click-through overlay over the granted
+display. The overlay keeps your current app in focus and is visible in the model's screen capture.
+Ink drawn in about the same place is one drawing: the lines of a note, the strokes of a handwritten
+word, an underline and the text it underlines. Ink within one and a half lines of a drawing joins it
+(a line is a label's height or a stroke's smaller side, at least a default label's and at most four),
+ink further away starts a new drawing, and ink that reaches two drawings joins them into one. A label
+written over an earlier label (their overlap covers at least half of the smaller one) replaces it, as
+on a whiteboard; strokes on text, such as an underline, a strike-through, a circle or a highlight,
+keep it, and a label written over a stroke keeps the stroke.
+A label writes itself in from left to right, line by line, in at most about 0.7 s, and its background
+is a rounded box that grows with the text. With **Show animations in Windows** off (Settings,
+Accessibility, Visual effects) labels appear at once.
+Hover over a drawing (its strokes, labels or pasted images, within their box) to show a small round **×**
+at the drawing's top-right corner. Clicking it removes that whole drawing and leaves the app underneath
+alone; the rest of the overlay stays click-through. Where drawings overlap, the one whose ink is under
+the pointer wins, else the smaller one. Strokes are drawn as smooth curves through the agent's points
+(sharp turns stay corners), and a line drawn in several commands, such as `bg down` and its `move`s
+or a held pen, is one even colour where the commands meet. The end of the call, however it ends,
+clears all ink. A signed first coordinate such as `+5,-2`
+moves from that tool's previous point. A pen or eraser held with `hold` joins subsequent strokes
+until `lift`, even with absolute coordinates. The agent can use `@speed` to animate strokes.
+Points outside the picture are skipped and counted.
+
+With `bg on`, each new label keeps the active background color until the label is erased or closed.
+`bg off` leaves existing labels unchanged. Copy and cut require a selection. Paste requires a previous
+copy or cut. Missing either prerequisite returns `execution_failed` and the call continues.
+Clearing annotations removes the ink, angle pointer, selection and overlay clipboard.
+
+When the server sends a review, the overlay shows **About to: <action>**, **Press Tab to go ahead now**,
+a countdown bar and a mark at the requested point. The review is visible in the screen capture.
+Press **Tab** alone to continue now, or wait for the countdown to finish. A press applies only to
+the card you see. If a replacement is pending, wait for it to appear and press Tab again.
+**Windows also sends Tab to the foreground app**, so keyboard focus may move. Other keys, modified
+Tab, clicks and mouse movement interrupt the current batch. For example, if automation is holding
+Shift, pressing Tab counts as Shift+Tab and cannot continue the review. Clearing annotations leaves
+the review up.
+
+Wifedive advertises `["confirm","hangup"]`. A review sends no clicks or keystrokes. It closes
+with `output.review` set to `continued` for Tab or `elapsed` for expiry. A replacement review or
+`computer.confirm.cancel` closes the old review with `interrupted` and `review_cancelled`, without
+output. The cancel command succeeds even when no card is open.
+
+Every call ending removes ink, review cards and the Spotlight box before capture stops.
+Ink clears when capture detects a display change. New drawings require a valid transform for the
+granted display. A drawing that is still being presented when its display changes fails. Locking
+the computer or putting it to sleep rejects pending drawings and removes the ink before requesting
+the call to end. If rendering stalls, the watch destroys the window through its own message loop.
+After Windows confirms destruction, call cleanup stops capture and publishes the final call status
+even if the presenter is still blocked. If Windows cannot confirm destruction, the worker exits
+to remove the window. The host reports [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](../reference/errors.md#skydive_overlay_teardown_failed)
+while that worker is unavailable (exit 1). A command that may already have reached the worker
+keeps the same reason and exits 6 (`OUTCOME_UNKNOWN`). The host reports this reason as soon as it
+reads the worker's exit status, even if the daemon is still writing call history. The daemon waits
+for that write to finish before restarting the worker.
+Windows must be able to open the overlay before the call starts (exit 1, [`OVERLAY_UNAVAILABLE`](../reference/errors.md#overlay_unavailable)).
+If Windows cannot present an annotation during a call, the agent receives `execution_failed`.
+
+### Recording a Wifedive call
+
+Run `portos wifedive start --record` to record one call. Use `portos wifedive say --record "…"` to
+record a call started by that command. Set `record = true` in the Wifedive instance configuration
+(**Record calls on this computer** in Droid settings) to record every new call. A new install starts
+with it off, and so does an instance without the setting; an existing instance keeps what it has.
+
+`portos wifedive status` shows the recording path and `portos wifedive stop` prints it after the
+files are finalized. Recordings stay on this computer in
+`<instance data dir>/recordings/<UTC timestamp>/` and include screen video, microphone audio,
+server audio, typed text and any spoken transcripts exchanged on the call. Protocol tokens,
+headers and session, account, device and history identifiers are redacted, including in encoded
+wire payloads and reconstructed history and memory. Unsupported or malformed encoded payloads
+retain metadata. Media is recorded after the transport accepts the write. The recording stops at
+2 GiB or on a file error and the call continues. Status reports the reason and any entries dropped
+because the recording queue filled.
+
+To see where time went in a recorded call, run `portos wifedive timeline <recording dir>` and open
+the `timeline.html` it prints. It reads only the recording; see
+[Timing rows](../development/TESTING.md#timing-rows) for the rows it draws.
+
+For a diagnostic trace, set `trace = true`. It keeps the last 10 files under the instance's
+`traces/` directory with protocol event types, redacted correlations, statuses, sizes and timings.
+It excludes conversation text and media.
+
+#### Record a piano call and a barge-in call
+
+Use your Windows dev home and follow [Record a live call](../development/TESTING.md#record-a-live-call)
+to install the worker and start the daemon. Open the Golden Piano fixture and put the browser in
+full-screen mode at 100% browser zoom on your granted display.
+In a second Windows PowerShell 5.1 window, start the piano call and send the prompt used by the piano
+golden. Keep the piano focused while the agent plays. Once it finishes, stop the call.
+
+```powershell
+$H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
+Start-Process -FilePath (Resolve-Path .\crates\portos-skydive\tests\fixtures\piano.html).Path
+.\target\debug\portos.exe --home $H wifedive start --record
+.\target\debug\portos.exe --home $H wifedive say 'Play a short tune on the piano, for example C E G C, using the letter keys or clicking the piano keys.'
+.\target\debug\portos.exe --home $H wifedive status
+$null = Read-Host 'Press Enter after the tune finishes'
+.\target\debug\portos.exe --home $H wifedive stop
+```
+
+For the barge-in call, leave the piano open. Send the request, then move the mouse while the
+agent is holding a piano key. Stop once the agent has been interrupted and released the key.
+
+```powershell
+.\target\debug\portos.exe --home $H wifedive start --record
+.\target\debug\portos.exe --home $H wifedive say 'Play a slow tune on the piano with the letter keys. Hold each key down for about a second before releasing it.'
+$null = Read-Host 'Move the mouse during a held piano key, then press Enter after it releases'
+.\target\debug\portos.exe --home $H wifedive status
+.\target\debug\portos.exe --home $H wifedive stop
+```
+
+Each stop prints the finalized folder under `<instance data dir>/recordings/<UTC timestamp>/`.
+Copy the two folders into a private directory outside the checkout. Name them `piano` and
+`barge-in`, or add suffixes such as `piano-2` and `barge-in-2` for additional runs.
+
+```powershell
+$replay = Join-Path $env:LOCALAPPDATA 'PortOS\recording-replay'
+New-Item -ItemType Directory -Path $replay -Force | Out-Null
+Copy-Item -LiteralPath '<piano path printed by stop>' -Destination (Join-Path $replay 'piano') -Recurse
+Copy-Item -LiteralPath '<barge-in path printed by stop>' -Destination (Join-Path $replay 'barge-in') -Recurse
+$env:PORTOS_SKYDIVE_REPLAY_DIR = $replay
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --all-features --test recording replay_local_recordings }
+Remove-Item Env:PORTOS_SKYDIVE_REPLAY_DIR
+```
+
+The replay uses a fake desktop and media fixtures. Piano uses the golden's prompt, notes, error
+and latency checks, from the [private goldens](../development/TESTING.md#skydive-goldens); without
+them the piano replay runs but its checks are not scored. Replay maps clicks to piano keys using the recorded display bounds and DPI.
+Make a fresh piano recording if the index predates display geometry. Barge-in
+uses the recorded `user_input` result's time to replay a fake mouse
+move, then checks that the executor reports an interrupt and releases held input during the call.
+Keep owner recordings outside version control. A test-scene recording requires an explicit
+`--strip-mic` export before it can be committed. This checkout has no such exporter, so keep
+test-scene recordings local too.
+
+### Wifedive keyboard shortcut
+
+Enable the shortcut in Droid settings or set [`hotkey = "ctrl+alt+w"`](../reference/config.md#wifedive-plugin-settings-config) in the Wifedive instance. The shortcut is off by default. Wifedive reserves plain **Tab** for reviews. Choosing it as the call shortcut returns [`HOTKEY_INVALID`](../reference/errors.md#hotkey_invalid) and leaves the settings unchanged. Use another chord such as `shift+f9`, or enter `off` or an empty string to disable it. `true` selects Ctrl+Alt+W and `false` disables the shortcut.
+
+While the Windows droid window is open with `voice = "wifedive"`, the shortcut presses **Talk** or **End call**. `portos --json wifedive status` reports the saved choice in `settings.hotkey` and the Windows result in `hotkeyRegistration` once the droid reports it. The result is `registered`, `taken`, or `native_failure`. A refusal includes a typed `hotkeyError` with the Windows error code. Droid Settings refreshes activation while the saved shortcut is enabled and the Settings window is open.
+
+### Forget Wifedive history
+
+End the call and choose **Droid settings → Screen and microphone → Forget history** beside **Record calls**. Confirm to erase the saved tasks, notes and conversation history, including older and unreadable store copies. The next call starts with an empty store and a new history ID. Recordings, traces, reports, logs, the recent call list shown by `portos wifedive history`, statistics, settings and the display grant stay in place. This cannot recall data already sent.
+
+With the daemon running, use `portos wifedive forget-history --yes`. Add `--json` for the list of removed categories in `removed`. Without `--yes` the command exits 2 with [`SKYDIVE_DELETE_CONFIRM_REQUIRED`](../reference/errors.md#skydive_delete_confirm_required). During a call it exits 1 with [`SKYDIVE_BUSY`](../reference/errors.md#skydive_busy). Exit 6 means the outcome is uncertain. Check the store before trying again.
+
+Wifedive keeps its saved history as the server's updates leave it, and offers it unchanged at the start of each call. Cleanup follows the reference client and runs inside each server update: it drops `observation`, `image_header` and `system_prompt` items, items whose `expires_at` has passed, and user and assistant text older than 30 days, but never an item a file cites. Tasks are never removed. [`task_retention_days` and `done_tasks_max`](../reference/config.md#wifedive-plugin-settings-config) are still accepted so saved settings stay valid, but they no longer do anything.
+
+### Delete local Wifedive data
+
+End the call, then open **Droid settings → Screen and microphone → Delete my data**. Review the warning and confirm. The result lists the data removed from this computer. Cancel leaves everything in place.
+
+Deletion clears saved tasks, notes and history (including previous and unreadable copies), traces, reports, **all recordings including screen, audio and text**, call and crash history, and the **See what is sent** event list. It removes the instance's log entries from the daemon and app-server logs, including rotated files, interrupted writes and the droid's Wifedive call diagnostics. Other droid logs stay in place. Queued statistics are discarded. An existing statistics ID is replaced with a new random ID when statistics are allowed and removed when they are off. This does not recall anything already sent.
+
+The display grant, other settings, held-input ledger, protected window list and shared ChatGPT sign-in stay in place.
+
+Run `portos wifedive delete-data --yes` only after reviewing what will be deleted. The command requires a running daemon. Without `--yes` it refuses with [`SKYDIVE_DELETE_CONFIRM_REQUIRED`](../reference/errors.md#skydive_delete_confirm_required) and exit 2. With `--yes` it deletes immediately. Use `portos --json wifedive delete-data --yes` for the list in `removed`. Direct [local API](../reference/local-api.md) calls require `{"confirm":true}` in the body. During a call, [`SKYDIVE_BUSY`](../reference/errors.md#skydive_busy) exits 1 with “End the call first”. If deletion cannot be confirmed, exit 6 means some data may already be gone. Check before retrying. [Deletion errors](../reference/errors.md#skydive_delete_incomplete)
+
+### Usage statistics
+
+Setup saves usage statistics choices in the order it accepts them. When you reopen Setup, the window reads the current choice after any accepted saves finish. If the settings queue is full, Setup shows **Wifedive setup is busy** and you can try again. Quitting the tray cancels its active settings command and drops waiting changes. If you quit during a save, reopen Setup to check whether it took effect.
+
+Wifedive's usage statistics are anonymous counts that help fix what goes wrong: which setup steps were finished, how long sessions lasted, error codes, and which kinds of tools were used. Never your screen, voice, text or notes. They are on unless you turn them off: in the setup window, in Settings, with `portos wifedive analytics off`, or by setting `DO_NOT_TRACK=1` or `WIFEDIVE_NO_ANALYTICS=1` (for the daemon, and for `portos wifedive` commands run in that shell), which turn them off whatever the setting says. An administrator can install with them off: `msiexec /i portos-wifedive.msi ANALYTICS=0` (until they are turned on in Settings or with `portos wifedive analytics on`). Only our release builds send them; a build from source has no sender and no address to send to, and `portos wifedive analytics` and Settings say so.
+
+The wifedive worker sends them to Google Analytics 4 (`https://www.google-analytics.com/mp/collect`, the Measurement Protocol, with `non_personalized_ads` on every request), from its own thread: at most 64 events waiting, at most one request a minute of at most 25 events, and one as it stops, which must be sent within a second of the stop (the HTTP client's start included) or is not sent at all, and is not tried again. That one request carries at most 25 events for one client id: what else waits then (more events, or an install or update ping, which always goes alone) is dropped. Any other failed request is tried once more, then dropped. A redirect is never followed. Nothing is sent from the moment a call is asked for until it ends: a request under way then is given up at once, its connection closed, and, since it may have reached Google, counts as a failed try (it is tried once more after the call, at the pace). Turning statistics off, or stopping, gives up a request under way the same way, and statistics never delay or fail anything else. The instance stopping during a call ends that call's statistics with `reason` `user`. Usage events go with a random client id made the first time (`analytics-id.json` in the instance's data directory), deleted when you turn statistics off and made afresh if you turn them on again. The install and update pings each go with a new random id that is not kept, so they cannot be linked to each other or to you. Every event carries `app_version`, `os_build` (Windows' build number, such as `26100`), `arch` and `channel` (`release` or `prerelease`). Times and counts are sent as buckets, never exact: times as `none` (it did not happen), `<1s`, `1-3s`, `3-10s`, `10-30s`, `30-60s`, `1-3m`, `3-10m`, `10-30m` or `30m+`; counts as `0`, `1`, `2-5`, `6-10`, `11-25`, `26-50`, `51-100` or `101+`.
+
+| Event | When | Parameters |
+|---|---|---|
+| `wd_install` | the tray's first start after a fresh install, or, when the wifedive instance was not ready then, once it is (the tray tries again every 2 seconds for half an hour, then at its next start) | none |
+| `wd_update` | the tray's first start after an update | `from_version` (`major.minor.patch`) |
+| `wd_setup_step` | a setup step finished or left (steps 4 to 7 of the setup window; each once on a computer, however often setup is opened) | `step` (1 to 7), `outcome` (`done`, `skipped`, `failed`, `quit`), `error_code` |
+| `wd_setup_complete` | the first call that opened (the practice call) ended | `duration_bucket` |
+| `wd_session_start` | a call opened and is listening | `trigger` (`click`, `wake_word` or `cli` in this version; `talk` and `hotkey` are not sent yet: a Talk press is sent as `click`), `input` (`voice`; `text` for a call `say` started) |
+| `wd_session_end` | the call ended | `reason` (`user`, `hangup`, `server`, `error`), `error_code`, `duration_bucket`, `commands_bucket`, `interrupts_bucket` (times your own mouse or keyboard interrupted the agent), `talk_to_listening_bucket`, `first_audio_bucket` |
+| `wd_tools` | with `wd_session_end` | one count bucket for each kind of tool: `pointer`, `keyboard`, `text`, `scroll`, `drag`, `ink`, `inspect`, `review`, `spotlight`, `sleep`, `memory` |
+| `wd_error` | an error card's reason (a call that could not start, or ended with one) | `error_code` only |
+| `wd_feature` | a menu item was used | `name` (`screen` or `tasks_and_notes`). Opening Tasks and notes counts once. Further pages and HTTP `HEAD` requests do not count. No task or note content is sent. |
+
+An `error_code` is one of the typed reasons in the [error reference](../reference/errors.md), or `OTHER`. The parameters are a closed set: there is nowhere to put a window title, an app name, what you typed or said, a file name, your account, a session id or a token, and none is sent. `portos wifedive analytics` shows the stored client id and the last 100 events exactly as sent (they are kept in `analytics-sent.jsonl` in the instance's data directory), and so does Settings' **See what is sent**.
+
+### Try wifedive from a build
+
+To try the same single MSI used for releases, run this from the repository root in Windows PowerShell 5.1 or PowerShell 7. Install Python and WiX 4 or later, and run `git lfs pull` to get the bundled characters first.
+
+```powershell
+cargo build --workspace; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifedive-dev.ps1 -Msi }
+```
+
+The script packages the debug build, the pinned Codex and the bundled Wifedive worker in an unsigned MSI under `target\wifedive-dev-msi` (or under `CARGO_TARGET_DIR`). The release packager fetches and verifies Codex from GitHub when it is missing from the cache. The script installs per user without elevation and opens tray setup. This uses the normal Port OS installation and home and may replace a same-version or older installation. A fresh home allows unsigned plugins by default. Finish setup and grant a display in **Your screen**. Then click the droid or **Talk**. To remove the installation, run the uninstall command printed by the script, substituting your MSI path in this example. Uninstall keeps the Port OS home.
+
+```powershell
+msiexec.exe /x "C:\path\to\portos-wifedive-0.7.0-windows-x64.msi"
+```
+
+A rebuilt Wifedive worker needs a new plugin version if the same version is already installed with different files.
+
+To use a separate development home after building, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifedive-dev.ps1` without `-Msi`. The script stages the built plugins, enables unsigned plugins in that home, creates the `agent` and `wifedive` instances and sets the droid to `voice = "wifedive"`.
+
+The trust edit accepts quoted and escaped TOML keys and preserves the rest of `portos.toml`, including comments and Windows line endings. It validates the updated home and restores the original file if validation fails. A concurrent trust edit in the same home waits for validation and any rollback to finish.
+
+The default home is `$env:USERPROFILE\wifedive-dev-home`. Pass `-Home <dir>` to use a new or empty directory, `-Profile release` after a release build, or `-NoLaunch` to skip the tray. The script rejects the default Port OS home and `PORTOS_HOME`, along with any directory that contains or sits inside either home. Rerun the script to pick up rebuilt plugins. If a running worker is using a release you rebuilt, quit the tray and run `portos --home <dev home> stop` before rerunning. To start over, quit the tray and stop the daemon, then pass `-Reset`. It deletes and recreates a home the script marked, including its local settings and sign-in data.
+
+Source builds use Codex from `PATH` unless the droid has a configured `codex_path`. A fresh development home starts without a display grant. From the tray setup window, finish setup and grant the display in **Your screen**. Then click the droid or **Talk**, or run `portos --home <dev home> wifedive say "..."` with the built `portos`.
 
 ## Exit codes
 
@@ -215,12 +614,14 @@ Global options work with every command:
 | 5 | Another runtime owns the home (or a daemon is already running) | Use the running daemon, or stop it first. |
 | 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
 | 7 | No device matched the target, or the name matched several, or the device's state conflicts with the command (`CONFLICT`, such as pausing with nothing playing); or `portos cloud link` on a computer that is already linked; or `portos update` found no release, or no archive for this platform (on a channel: HTTP 404) | Use `portos devices list` and pass a route ID; to link again, run `portos cloud unlink` first. |
-| 8 | Policy refused the command, or `portos update` refused a release it could not verify or an install an installer owns | See [Policy](#policy) and the `UPDATE_*` reasons in the [error reference](../reference/errors.md#updates). |
+| 8 | Policy refused the command, `portos update` refused a release it could not verify or an install an installer owns, or a Wifedive call was refused because this account can't use Skydive | See [Policy](#policy), the `UPDATE_*` reasons in the [error reference](../reference/errors.md#updates) and [`SKYDIVE_NO_ACCESS`](../reference/errors.md#skydive_no_access). |
 | 69 | A required program is missing: `portos agent setup` or `portos agent doctor` did not find a Codex that runs | Run `portos agent setup` from an installed Port OS (its agent plugin ships Codex), or pass `--codex <FILE>`, then run `portos agent setup` again. See [the droid](agent-avatar.md). |
 
 The local API, `portos app-server` and plugins return the underlying typed error. The [error reference](../reference/errors.md) explains each `data.type` and `data.reason`, and what to do about it.
 
 Code 6 matters for anything with side effects. It means the worker stopped or the request timed out after the message was delivered. Retrying blindly could act twice.
+
+For programs that run `portos`: with `PORTOS_ERROR_FORMAT=json` in its environment, a failure also prints one JSON line on stderr after the `error: ...` line, which is unchanged: `{"error": {"code": ..., "type": ..., "reason": ..., "status": ..., "message": ...}, "exit": N}`, with the typed error's `data.type`, `data.reason` and `data.status` where it has them (a field it does not have is left out). Match on `reason`, not on the words. The droid runs `portos wifedive` this way to choose the card it shows. Without the variable, nothing changes.
 
 ## Policy
 
@@ -244,7 +645,7 @@ The plugin's `computer-use` messages are:
 - **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
 - **Waiting:** `wait` (`durationMs` up to 10000). It fails if the session ends meanwhile. The plugin holds no lock while waiting, but the runtime runs messages to one route one at a time, so other messages to the computer wait until it ends.
 
-Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture. Input from all sessions on a computer is applied one message at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
+Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture; its `target` may be left out. `focus-window` takes `target: {appId}` alone for the application's first window, and `"observe"` as inputs do. `observe` with no `target` captures the allowed window in front, and `list-windows` with no `appId` lists every allowed window, the one in front first. Add `"observe": true` to an input message to get the window back once it stops changing, as `observation` in the result (see [observe, act, observe](../how-it-works/computer-use.md#observe-act-observe)). Input from all sessions on a computer is applied one message at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
 
 ## Plugin signatures
 
@@ -252,13 +653,15 @@ A plugin release may carry a `plugin.sig` file: an Ed25519 signature over the SH
 
 - its signature is valid and made by a key in `[plugins] trusted_keys`, or
 - it is bundled with the running `portos`: its files are the same as the copy of that plugin (in `plugins` beside it, or `../lib/portos/plugins`), every file with the same SHA-256 and no file added or missing. Anything that could change those files could change `portos` itself, so they are trusted like the binary. Matching the plugin's id is not enough, or
-- `[plugins] allow_unsigned = true` (development only), which also admits unsigned plugins and plugins signed by other keys.
+- `[plugins] allow_unsigned = true`, which also admits unsigned plugins and plugins signed by other keys. This temporary default applies when the setting is absent. Set it to `false` to require a trusted signature for plugins outside the bundle.
 
-So the plugins that come with the MSI, the macOS and Debian packages and the archive load without `allow_unsigned`, and third-party plugins still need a trusted signature. A development build (`cargo build`) has no bundled plugins. After an upgrade brings new files under the same version, the copy in your home no longer matches and is refused until you install it again from the bundle (`portos agent setup` does this for the droid, and the tray runs it when it starts).
+A development build (`cargo build`) has no bundled plugins. If an upgrade changes the files under the same plugin version, reinstall the plugin from the bundle to restore bundled trust. The tray refreshes its wifedive release and the droid's release at startup, before it starts the daemon. `portos agent setup` also refreshes the droid's release.
 
 A signature that does not match the files is always refused: a file was changed, added or removed after signing. `portos plugin list` shows each release's signature as `trusted`, `untrusted` or `unsigned`, and in the `TRUST` column (`trust` in `--json`) why it may load: `trusted-key`, `bundled`, `allow-unsigned`, or `refused`. `portos plugin install` and `portos agent doctor` report the same.
 
 The release is checked again each time a worker starts, including a restart after a crash. If its files changed since the configuration was applied, the instance stays stopped as `degraded` with the reason in `portos status`; reinstall the plugin and run `portos config apply`. Workers already running are not stopped.
+
+To keep starts fast, `portos` and the tray remember each release's file digests in `cache/plugin-statements` under the home, beside each file's size and modification time. A release whose files all keep their size and modification time is not hashed again. Any added, removed, resized or rewritten file is hashed afresh. A change that keeps both size and modification time goes unnoticed until the cache is cleared; delete that folder to force a full check.
 
 To sign plugins you build:
 
@@ -353,4 +756,25 @@ Errors use JSON-RPC error objects. Port OS codes carry their name in `data.type`
 
 ## Logs
 
-Logs go to stderr, so stdout stays clean for `--json`, the app-server and MCP. Set the filter with `PORTOS_LOG`, for example `PORTOS_LOG=debug portos daemon` or `PORTOS_LOG=portos_runtime=trace`.
+The daemon writes to stderr and `<home>/logs/daemon.log` whether it is started in a terminal, by the tray or as a service. The app-server uses `<home>/logs/app-server.log` and stderr, leaving stdout for JSON-RPC. Each log rotates at 10 MiB and keeps three files. For the daemon these are `daemon.log`, `daemon.1.log` and `daemon.2.log`. Set `[daemon] log_level` in `portos.toml` or override it with `PORTOS_LOG`. If the log directory or file cannot be opened, startup emits one typed `LOG_UNWRITABLE` warning on stderr and continues serving. Later write or rotation failures report the same warning on stderr.
+
+In Windows PowerShell 5.1, set the variable and then start the daemon.
+
+```powershell
+$env:PORTOS_LOG = 'debug'
+portos daemon
+```
+
+On Bash, use `PORTOS_LOG=debug portos daemon`. A target filter such as `portos_runtime=trace` works in either shell.
+
+Set a plugin worker's own filter with `RUST_LOG`. The daemon and app-server forward bounded worker stderr lines at `info` with an `instance` field. The host redacts credentials it supplied through `secret/get`, recognized credential fields in worker configuration, and values in the worker's configured environment, including base64 and URL-encoded forms. The Wifedive worker keeps its WebRTC stack (`str0m`, `is`, `dimpl`, `sctp_proto`) at `info` or quieter to keep ICE credentials out of diagnostics.
+
+### Wifedive call history
+
+If a call ends with [`connection_lost`](../reference/errors.md#skydive_connection_lost), check
+what the last action did before starting another call. Wifedive does not automatically
+reconnect. A new call continues from the last saved snapshot and advances the history number.
+
+`portos wifedive history --json -n 10` reads `<home>/instances/wifedive/data/calls.jsonl`. The worker appends one JSON line per ended call or failed start attempt and keeps the last 1,000 lines. A record has `startedAt` and `endedAt` in UTC, `durationMs`, the same `reason` as call status for an ended call, and `opened`. It also has connect `timings`, `loop` and `transport` counters, `commands` by result (`succeeded`, `failed`, `skipped`, `interrupted`) and an `error` with its type and reason when applicable. Call summaries contain only times, labels and counts.
+
+An unexpected worker exit, including during startup, creates a `worker_crashed` record with `exitCode` when the OS provides it and `signal` when the process was terminated by a Unix signal. If the worker exits with an error during graceful shutdown, the daemon records the crash as soon as it observes the exit, even while queued messages are still draining. For an interrupted call, the record uses the latest saved checkpoint for start time, whether the call opened, connection timings and counters. Fields with no surviving measurement are `null`.

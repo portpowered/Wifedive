@@ -3,7 +3,7 @@
 //!
 //! [`ensure`] is what the tray does when it starts: the daemon is running
 //! (started the way the per-user service starts it when it is not) and the
-//! droid's instance exists (`portos agent setup` when it does not).
+//! bundled wifedive and droid instances are set up.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,13 +12,20 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+pub(crate) mod bounded;
+pub(crate) use bounded::setup_outcome_unknown;
+pub use bounded::{BoundedCli, EXIT_OUTCOME_UNKNOWN, SetupStop};
+
 /// The droid's instance and route.
 pub const INSTANCE: &str = "agent";
 pub const ROUTE: &str = "agent/assistant";
 const INTERFACE: &str = "assistant-session";
+pub(crate) const WIFEDIVE_PROVISION_ARGS: &[&str] = &["--json", "wifedive", "setup-bundled"];
 
 /// `portos`'s exit code when `--no-ephemeral` finds no daemon.
 const NO_DAEMON: i32 = 4;
+/// The CLI exit code for a command whose outcome was not confirmed.
+pub const OUTCOME_UNKNOWN: u8 = 6;
 /// `portos agent setup`'s exit code when Codex is missing: the instance
 /// exists, and the setup page says to install Codex.
 const CODEX_MISSING: i32 = 69;
@@ -44,6 +51,14 @@ impl Output {
     pub(crate) fn message(&self) -> String {
         let text = if self.stderr.trim().is_empty() { &self.stdout } else { &self.stderr };
         text.trim().trim_start_matches("error: ").to_owned()
+    }
+
+    fn wifedive_setup_problem(&self) -> Option<Problem> {
+        self.stderr.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|line| {
+            let error = &line["error"];
+            (error["reason"] == WIFEDIVE_SETUP_FAILED)
+                .then(|| Problem::new("UNAVAILABLE", WIFEDIVE_SETUP_FAILED, error["message"].as_str().unwrap_or_default()))
+        })
     }
 }
 
@@ -97,19 +112,27 @@ fn quiet(command: &mut Command) -> &mut Command {
 }
 
 impl Cli {
-    fn command(&self) -> Command {
+    fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.exe);
         if let Some(home) = &self.home_arg {
             c.arg("--home").arg(home);
         }
         quiet(&mut c);
+        if args == WIFEDIVE_PROVISION_ARGS
+            || args.contains(&"--wifedive-default")
+            || args == crate::wifedive_settings::DELETE_ARGS
+            || args == crate::wifedive_settings::FORGET_ARGS
+        {
+            c.env("PORTOS_ERROR_FORMAT", "json");
+        }
         c
     }
 }
 
 impl Portos for Cli {
     fn run(&self, args: &[&str]) -> io::Result<Output> {
-        let o = self.command().args(args).stdin(Stdio::null()).output()?;
+        let mut command = self.command(args);
+        let o = command.args(args).stdin(Stdio::null()).output()?;
         Ok(Output {
             code: o.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -127,16 +150,9 @@ impl Portos for Cli {
             c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             c
         } else {
-            // launchd and systemd run `portos daemon --home` with its output
-            // in the log.
-            if let Some(dir) = log.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
-            let err = out.try_clone()?;
             let mut c = Command::new(&self.exe);
             c.arg("daemon").arg("--home").arg(&self.home);
-            c.stdin(Stdio::null()).stdout(out).stderr(err);
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             c
         };
         quiet(&mut command);
@@ -156,7 +172,7 @@ impl Portos for Cli {
 /// Why a step failed: a typed error like the local API's, with a `reason`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// `UNAVAILABLE` or `TIMEOUT`.
+    /// The JSON-RPC error type.
     pub kind: &'static str,
     pub reason: &'static str,
     pub message: String,
@@ -229,12 +245,12 @@ fn daemon_status(portos: &dyn Portos) -> Result<Option<bool>, Problem> {
 }
 
 /// The droid's instance from `portos instances list`, if there is one.
-fn droid_instance(portos: &dyn Portos) -> Result<Option<Value>, Problem> {
+fn instance(portos: &dyn Portos, id: &str) -> Result<Option<Value>, Problem> {
     let o = portos.run(&["--no-ephemeral", "--json", "instances", "list"]).map_err(|e| unavailable("PORTOS_FAILED", &e))?;
     if o.code != 0 {
         return Err(Problem::new("UNAVAILABLE", "PORTOS_FAILED", format!("`portos instances list` failed: {}", o.message())));
     }
-    Ok(o.json()["instances"].as_array().and_then(|list| list.iter().find(|i| i["id"] == INSTANCE).cloned()))
+    Ok(o.json()["instances"].as_array().and_then(|list| list.iter().find(|i| i["id"] == id).cloned()))
 }
 
 /// The step of the start that [`ensure_with`] is on, for the boot screen.
@@ -264,17 +280,72 @@ pub fn ensure(portos: &dyn Portos, poll: Duration) -> Report {
 
 /// [`ensure`], telling `stage` each step as it begins.
 pub fn ensure_with(portos: &dyn Portos, poll: Duration, stage: &mut dyn FnMut(Stage)) -> Report {
+    ensure_with_provisioning(portos, poll, stage, || portos.run(WIFEDIVE_PROVISION_ARGS))
+}
+
+/// [`ensure`], with bundled provisioning supplied by the tray's setup worker.
+pub fn ensure_with_provisioning(
+    portos: &dyn Portos,
+    poll: Duration,
+    stage: &mut dyn FnMut(Stage),
+    provision: impl FnOnce() -> io::Result<Output>,
+) -> Report {
     let mut report = Report::default();
-    if let Err(p) = ensure_steps(portos, poll, &mut report, stage) {
+    if let Err(p) = ensure_steps(portos, poll, &mut report, stage, provision) {
         report.problem = Some(p);
     }
     report
 }
 
-fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report, stage: &mut dyn FnMut(Stage)) -> Result<(), Problem> {
-    // The daemon.
+fn ensure_steps(
+    portos: &dyn Portos,
+    poll: Duration,
+    report: &mut Report,
+    stage: &mut dyn FnMut(Stage),
+    provision: impl FnOnce() -> io::Result<Output>,
+) -> Result<(), Problem> {
     stage(Stage::Daemon);
-    let starting = if let Some(starting) = daemon_status(portos)? {
+    let daemon = daemon_status(portos)?;
+    let wifedive = setup_wifedive(provision())?;
+    ensure_daemon(portos, poll, report, daemon)?;
+    if let Some(setup) = &wifedive {
+        ensure_wifedive(portos, setup, daemon.is_some())?;
+    }
+
+    stage(Stage::Droid);
+    if instance(portos, INSTANCE)?.is_some() {
+        report.droid = Some("existing");
+    } else {
+        let mut args = vec!["--json", "agent", "setup"];
+        if wifedive.is_some_and(|setup| setup.default_voice) {
+            args.push("--wifedive-default");
+        }
+        let o = portos.run(&args).map_err(|e| unavailable("DROID_SETUP_FAILED", &e))?;
+        if o.code == i32::from(OUTCOME_UNKNOWN) {
+            return Err(Problem::new("OUTCOME_UNKNOWN", "DROID_SETUP_FAILED", "The daemon did not confirm whether it set up the droid."));
+        }
+        if o.code != 0 && o.code != CODEX_MISSING {
+            if let Some(problem) = o.wifedive_setup_problem() {
+                return Err(problem);
+            }
+            return Err(Problem::new("UNAVAILABLE", "DROID_SETUP_FAILED", format!("`portos agent setup` failed: {}", o.message())));
+        }
+        report.droid = Some("created");
+    }
+    let mut last = None;
+    let _ = wait(DROID_WAIT, poll, || {
+        let found = instance(portos, INSTANCE).ok().flatten();
+        let settled = found.as_ref().is_some_and(|i| i["status"] != "starting");
+        last = found;
+        Ok(settled.then_some(()))
+    });
+    report.droid_status = last.as_ref().and_then(|i| i["status"].as_str()).map(str::to_owned);
+    report.droid_error = last.as_ref().and_then(|i| i["error"].as_str()).map(str::to_owned);
+    Ok(())
+}
+
+fn ensure_daemon(portos: &dyn Portos, poll: Duration, report: &mut Report, daemon: Option<bool>) -> Result<(), Problem> {
+    let starting = if let Some(starting) = daemon {
         report.daemon = Some("running");
         starting
     } else {
@@ -304,38 +375,80 @@ fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report, stage:
         }
     }
 
-    // The droid.
-    stage(Stage::Droid);
-    if droid_instance(portos)?.is_some() {
-        report.droid = Some("existing");
-    } else {
-        let o = portos.run(&["--json", "agent", "setup"]).map_err(|e| unavailable("DROID_SETUP_FAILED", &e))?;
-        if o.code != 0 && o.code != CODEX_MISSING {
-            return Err(Problem::new("UNAVAILABLE", "DROID_SETUP_FAILED", format!("`portos agent setup` failed: {}", o.message())));
-        }
-        report.droid = Some("created");
-    }
-    let mut last = None;
-    let _ = wait(DROID_WAIT, poll, || {
-        let found = droid_instance(portos).ok().flatten();
-        let settled = found.as_ref().is_some_and(|i| i["status"] != "starting");
-        last = found;
-        Ok(settled.then_some(()))
-    });
-    report.droid_status = last.as_ref().and_then(|i| i["status"].as_str()).map(str::to_owned);
-    report.droid_error = last.as_ref().and_then(|i| i["error"].as_str()).map(str::to_owned);
     Ok(())
+}
+
+const WIFEDIVE_SETUP_FAILED: &str = "WIFEDIVE_SETUP_FAILED";
+const WIFEDIVE: &str = "wifedive";
+
+struct WifediveSetup {
+    version: String,
+    changed: bool,
+    default_voice: bool,
+}
+
+fn setup_wifedive(output: io::Result<Output>) -> Result<Option<WifediveSetup>, Problem> {
+    let o = output.map_err(|e| unavailable(WIFEDIVE_SETUP_FAILED, &e))?;
+    if o.code == EXIT_OUTCOME_UNKNOWN {
+        return Err(Problem::new("OUTCOME_UNKNOWN", WIFEDIVE_SETUP_FAILED, "The CLI did not confirm whether it provisioned Wifedive."));
+    }
+    if o.code == 0 {
+        let state = o.json();
+        match (state["configured"].as_bool(), state["version"].as_str(), state["changed"].as_bool(), state["defaultVoice"].as_bool()) {
+            (Some(false), ..) => return Ok(None),
+            (Some(true), Some(version), Some(changed), Some(default_voice)) => {
+                return Ok(Some(WifediveSetup { version: version.to_owned(), changed, default_voice }));
+            }
+            _ => {}
+        }
+    }
+    Err(o.wifedive_setup_problem().unwrap_or_else(|| {
+        Problem::new("UNAVAILABLE", WIFEDIVE_SETUP_FAILED, "Could not prepare the bundled wifedive release and droid voice.")
+    }))
+}
+
+fn ensure_wifedive(portos: &dyn Portos, setup: &WifediveSetup, was_running: bool) -> Result<(), Problem> {
+    let ready = || {
+        instance(portos, WIFEDIVE)
+            .is_ok_and(|i| i.is_some_and(|i| i["status"] == "ready" && i["plugin"] == WIFEDIVE && i["version"] == setup.version))
+    };
+    if was_running && (setup.changed || !ready()) {
+        apply_wifedive(portos)?;
+    }
+    if ready() {
+        return Ok(());
+    }
+    Err(Problem::new("UNAVAILABLE", WIFEDIVE_SETUP_FAILED, "The wifedive instance is not ready. Check the daemon log."))
+}
+
+fn apply_wifedive(portos: &dyn Portos) -> Result<(), Problem> {
+    let o = portos.run(&["--no-ephemeral", "--json", "config", "apply"]).map_err(|e| unavailable(WIFEDIVE_SETUP_FAILED, &e))?;
+    if o.code == i32::from(OUTCOME_UNKNOWN) {
+        return Err(Problem::new(
+            "OUTCOME_UNKNOWN",
+            WIFEDIVE_SETUP_FAILED,
+            "The daemon did not confirm whether it applied wifedive setup.",
+        ));
+    }
+    if o.code == 0
+        && o.json()["results"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().filter(|step| step["instance"] == WIFEDIVE).all(|step| step["ok"] == true))
+    {
+        return Ok(());
+    }
+    Err(Problem::new("UNAVAILABLE", WIFEDIVE_SETUP_FAILED, "Could not apply the wifedive setup to the running daemon."))
 }
 
 /// Shows the droid once its instance has settled: after a config change,
 /// which restarts it, the new one answers. `poll` as in [`ensure`].
 pub fn show_droid_when_up(portos: &dyn Portos, poll: Duration) -> Result<(), Problem> {
-    let _ = wait(DROID_WAIT, poll, || Ok(droid_instance(portos).ok().flatten().filter(|i| i["status"] != "starting").map(|_| ())));
+    let _ = wait(DROID_WAIT, poll, || Ok(instance(portos, INSTANCE).ok().flatten().filter(|i| i["status"] != "starting").map(|_| ())));
     droid_message(portos, "show-avatar")
 }
 
 /// Sends one of the droid's Port OS Desktop messages (`show-avatar`,
-/// `close-avatar`) through the local API.
+/// `sign-in`, `close-avatar`) through the local API.
 pub fn droid_message(portos: &dyn Portos, message: &str) -> Result<(), Problem> {
     let o = portos
         .run(&["--no-ephemeral", "--json", "devices", "control", ROUTE, INTERFACE, message])
@@ -348,137 +461,4 @@ pub fn droid_message(portos: &dyn Portos, message: &str) -> Result<(), Problem> 
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-
-    use super::*;
-
-    /// A scripted `portos`: each command name answers from its own queue
-    /// (the last answer repeats), and every call is recorded.
-    #[derive(Default)]
-    struct Fake {
-        answers: RefCell<Vec<(&'static str, VecDeque<Output>)>>,
-        calls: RefCell<Vec<String>>,
-        starts: RefCell<usize>,
-        start_fails: bool,
-    }
-
-    fn out(code: i32, stdout: &str) -> Output {
-        Output { code, stdout: stdout.into(), stderr: String::new() }
-    }
-
-    impl Fake {
-        fn on(self, command: &'static str, answers: Vec<Output>) -> Self {
-            self.answers.borrow_mut().push((command, answers.into()));
-            self
-        }
-
-        fn called(&self, command: &str) -> usize {
-            self.calls.borrow().iter().filter(|c| c.contains(command)).count()
-        }
-    }
-
-    impl Portos for Fake {
-        fn run(&self, args: &[&str]) -> io::Result<Output> {
-            let line = args.join(" ");
-            self.calls.borrow_mut().push(line.clone());
-            let mut answers = self.answers.borrow_mut();
-            let (_, queue) =
-                answers.iter_mut().find(|(c, _)| line.contains(c)).ok_or_else(|| io::Error::other(format!("unexpected {line}")))?;
-            let answer = if queue.len() > 1 { queue.pop_front() } else { queue.front().cloned() };
-            answer.ok_or_else(|| io::Error::other("no answer"))
-        }
-
-        fn start_daemon(&self) -> io::Result<()> {
-            *self.starts.borrow_mut() += 1;
-            if self.start_fails { Err(io::Error::other("no portosw")) } else { Ok(()) }
-        }
-    }
-
-    const READY: &str = r#"{"starting": false, "daemon": true}"#;
-    const WITH_DROID: &str = r#"{"instances": [{"id": "agent", "status": "ready"}]}"#;
-
-    #[test]
-    fn a_running_daemon_and_droid_are_left_alone() {
-        let fake = Fake::default().on("status", vec![out(0, READY)]).on("instances list", vec![out(0, WITH_DROID)]);
-        let r = ensure(&fake, Duration::ZERO);
-        assert_eq!(r.problem, None);
-        assert_eq!((r.daemon, r.droid, r.droid_status.as_deref()), (Some("running"), Some("existing"), Some("ready")));
-        assert_eq!(*fake.starts.borrow(), 0);
-        assert_eq!(fake.called("agent setup"), 0);
-        assert_eq!(r.to_json()["ok"], true);
-    }
-
-    #[test]
-    fn no_daemon_starts_one_and_waits_for_it() {
-        let fake = Fake::default()
-            .on("status", vec![out(4, ""), out(4, ""), out(0, r#"{"starting": true}"#), out(0, READY)])
-            .on("instances list", vec![out(0, r#"{"instances": [{"id": "agent", "status": "starting"}]}"#), out(0, WITH_DROID)]);
-        let r = ensure(&fake, Duration::ZERO);
-        assert_eq!(r.problem, None, "{r:?}");
-        assert_eq!(r.daemon, Some("started"));
-        assert_eq!(*fake.starts.borrow(), 1);
-        assert_eq!(r.droid_status.as_deref(), Some("ready"), "waits for the droid to start");
-    }
-
-    #[test]
-    fn no_droid_runs_agent_setup_even_without_codex() {
-        let fake = Fake::default()
-            .on("status", vec![out(0, READY)])
-            .on("instances list", vec![out(0, r#"{"instances": []}"#), out(0, WITH_DROID)])
-            .on("agent setup", vec![out(69, "{}")]);
-        let r = ensure(&fake, Duration::ZERO);
-        assert_eq!(r.problem, None, "{r:?}");
-        assert_eq!(r.droid, Some("created"));
-        assert_eq!(fake.called("--json agent setup"), 1);
-    }
-
-    #[test]
-    fn the_start_reports_each_stage() {
-        let fake = Fake::default()
-            .on("status", vec![out(4, ""), out(0, READY)])
-            .on("instances list", vec![out(0, r#"{"instances": []}"#), out(0, WITH_DROID)])
-            .on("agent setup", vec![out(0, "{}")]);
-        let mut stages = vec![];
-        let r = ensure_with(&fake, Duration::ZERO, &mut |s| stages.push(s));
-        assert_eq!(r.problem, None, "{r:?}");
-        assert_eq!(stages, [Stage::Daemon, Stage::Droid]);
-
-        // A failed start stops at the stage that failed.
-        let fake = Fake { start_fails: true, ..Fake::default() }.on("status", vec![out(4, "")]);
-        let mut stages = vec![];
-        let r = ensure_with(&fake, Duration::ZERO, &mut |s| stages.push(s));
-        assert_eq!(r.problem.map(|p| p.reason), Some("DAEMON_START_FAILED"));
-        assert_eq!(stages, [Stage::Daemon]);
-    }
-
-    #[test]
-    fn failures_are_typed() {
-        let fake = Fake { start_fails: true, ..Fake::default() }.on("status", vec![out(4, "")]);
-        let r = ensure(&fake, Duration::ZERO);
-        assert_eq!(r.problem.as_ref().map(|p| p.reason), Some("DAEMON_START_FAILED"));
-        assert_eq!(r.to_json()["error"]["type"], "UNAVAILABLE");
-        assert_eq!(r.to_json()["ok"], false);
-
-        let fake = Fake::default()
-            .on("status", vec![out(0, READY)])
-            .on("instances list", vec![out(0, r#"{"instances": []}"#)])
-            .on("agent setup", vec![Output { code: 1, stdout: String::new(), stderr: "error: the agent plugin is not bundled".into() }]);
-        let p = ensure(&fake, Duration::ZERO).problem.unwrap();
-        assert_eq!(p.reason, "DROID_SETUP_FAILED");
-        assert!(p.message.ends_with("the agent plugin is not bundled"), "{}", p.message);
-
-        let fake = Fake::default().on("status", vec![out(1, "")]);
-        assert_eq!(ensure(&fake, Duration::ZERO).problem.map(|p| p.reason), Some("PORTOS_FAILED"));
-    }
-
-    #[test]
-    fn droid_messages_go_to_the_droids_route() {
-        let fake = Fake::default().on("devices control", vec![out(0, "{}")]);
-        droid_message(&fake, "show-avatar").unwrap();
-        assert_eq!(fake.calls.borrow()[0], "--no-ephemeral --json devices control agent/assistant assistant-session show-avatar");
-        let fake = Fake::default().on("devices control", vec![out(1, "")]);
-        assert_eq!(droid_message(&fake, "show-avatar").unwrap_err().reason, "DROID_UNREACHABLE");
-    }
-}
+mod tests;

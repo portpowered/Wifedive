@@ -10,9 +10,12 @@ use portos_jsonrpc::{BoxFuture, CallError, Handler, Peer, RpcError, error_codes}
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 
-use crate::spawn::{Spawner, WorkerIo, WorkerProcess, WorkerSpec};
+use crate::WorkerExit;
+use crate::spawn::{Spawner, WorkerIo, WorkerSpec};
+use crate::stderr::Redactor;
+use crate::supervisor::{ExitReport, InterruptibleWriter, OnCrash, Stop, Supervisor};
 
 /// Events a worker generation reports to the runtime.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,10 +36,11 @@ pub enum WorkerEvent {
         generation_id: String,
         progress: RequestProgress,
     },
-    /// The worker's protocol stream closed (exit, crash or stop).
+    /// The worker has been reaped (or an in-memory worker has closed).
     Exited {
         instance_id: String,
         generation_id: String,
+        reason: Option<WorkerExit>,
     },
 }
 
@@ -96,7 +100,7 @@ pub struct Worker {
     instance_id: String,
     generation_id: String,
     peer: Peer,
-    process: Mutex<WorkerProcess>,
+    process: Supervisor,
     init: InitializeResult,
     /// The answer to `plugin/describe`, when the worker gave one.
     description: Option<Value>,
@@ -131,6 +135,26 @@ impl Worker {
         events: mpsc::Sender<WorkerEvent>,
         services: HostServices,
     ) -> Result<(Worker, RoutesEnumerateResult), WorkerError> {
+        Self::attach_supervised(io, spec, generation_id, start, events, services, None::<fn(std::process::ExitStatus) -> BoxFuture<()>>)
+            .await
+    }
+
+    /// Attach a worker and observe unexpected process exits, even if its RPC stream has not closed.
+    /// The callback completes before the generation can be restarted.
+    pub async fn attach_supervised(
+        io: WorkerIo,
+        spec: WorkerSpec,
+        generation_id: String,
+        start: InstanceStartParams,
+        events: mpsc::Sender<WorkerEvent>,
+        services: HostServices,
+        on_crash: Option<impl FnOnce(std::process::ExitStatus) -> BoxFuture<()> + Send + 'static>,
+    ) -> Result<(Worker, RoutesEnumerateResult), WorkerError> {
+        let redactor = Arc::new(Redactor::default());
+        redactor.config(&start.config, &spec.allowed_secrets);
+        for (_, value) in &spec.env {
+            redactor.remember(value);
+        }
         let handler = Arc::new(HostHandler {
             instance_id: spec.instance_id.clone(),
             generation_id: generation_id.clone(),
@@ -139,33 +163,30 @@ impl Worker {
             secrets: services.secrets,
             media: services.media.clone(),
             publisher: services.events,
+            redactor: redactor.clone(),
         });
-        let peer = Peer::spawn(io.reader, io.writer, "host", handler, spec.limits);
-        tokio::spawn({
-            let peer = peer.clone();
-            let (instance_id, generation_id) = (spec.instance_id.clone(), generation_id.clone());
-            async move {
-                peer.closed().await;
-                let _ = events.send(WorkerEvent::Exited { instance_id, generation_id }).await;
-            }
-        });
-        let mut process = io.process;
+        let (writer, interrupt) = InterruptibleWriter::new(io.writer);
+        let peer = Peer::spawn(io.reader, writer, "host", handler, spec.limits);
+        let instance_id = spec.instance_id.clone();
+        let report = ExitReport {
+            instance_id: instance_id.clone(),
+            generation_id: generation_id.clone(),
+            wifedive: spec.plugin_id == "wifedive",
+            events,
+        };
+        let crash = on_crash.map(|f| Box::new(f) as OnCrash);
+        let process = Supervisor::start(io.process, peer.clone(), interrupt, spec.shutdown_timeout, report, redactor, crash);
         match handshake(&peer, &spec, &generation_id, start, services.media.is_some()).await {
-            Ok(Handshake { init, description, routes }) => Ok((
-                Worker {
-                    instance_id: spec.instance_id.clone(),
-                    generation_id,
-                    peer,
-                    process: Mutex::new(process),
-                    init,
-                    description,
-                    spec,
-                },
-                routes,
-            )),
+            Ok(Handshake { init, description, routes }) => {
+                Ok((Worker { instance_id, generation_id, peer, process, init, description, spec }, routes))
+            }
             Err(e) => {
-                peer.close().await;
-                process.kill().await;
+                if peer.is_closed() {
+                    // The supervisor already gives a closed protocol one shutdown budget to exit.
+                    process.wait_for_cleanup().await;
+                } else {
+                    process.stop(Stop::Kill).await;
+                }
                 Err(e)
             }
         }
@@ -194,12 +215,28 @@ impl Worker {
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        !self.peer.is_closed()
+        !self.peer.is_closed() && !self.is_reaped()
+    }
+
+    #[must_use]
+    pub fn is_reaped(&self) -> bool {
+        self.process.is_reaped()
+    }
+
+    /// Whether the exit event can be replayed, including completion of any crash callback.
+    #[must_use]
+    pub fn exit_ready(&self) -> bool {
+        self.process.exit_ready()
     }
 
     /// Resolves when the worker's protocol stream closes.
     pub async fn exited(&self) {
         self.peer.closed().await;
+    }
+
+    /// The typed failure, if available, of a worker whose protocol stream closed.
+    pub async fn exit_reason(&self) -> Option<WorkerExit> {
+        self.process.exit_reason().await
     }
 
     pub async fn enumerate_routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
@@ -212,7 +249,17 @@ impl Worker {
     pub async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
         let budget = Duration::from_millis(params.timeout_ms) + Duration::from_millis(500);
         let value = serde_json::to_value(&params).map_err(|e| RpcError::internal(e.to_string()))?;
-        let raw = self.peer.request(methods::MESSAGE_DISPATCH, value, Some(budget)).await.map_err(CallError::into_outcome_error)?;
+        let raw = match self.peer.request(methods::MESSAGE_DISPATCH, value, Some(budget)).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                let reason = if matches!(e, CallError::NotSent | CallError::Closed) { self.exit_reason().await } else { None };
+                let error = e.into_outcome_error();
+                return Err(match reason {
+                    Some(reason) => reason.annotate(error),
+                    None => error,
+                });
+            }
+        };
         decode(methods::MESSAGE_DISPATCH, raw)
     }
 
@@ -234,18 +281,18 @@ impl Worker {
     pub async fn stop(&self) {
         let budget = self.spec.shutdown_timeout;
         if !self.peer.is_closed() {
-            let _ = self.peer.request(methods::INSTANCE_STOP, json!(self.instance_ref()), Some(budget)).await;
+            if self.peer.request(methods::INSTANCE_STOP, json!(self.instance_ref()), Some(budget)).await.is_ok() {
+                self.process.acknowledge_stop();
+            }
             let _ = self.peer.request(methods::SHUTDOWN, Value::Null, Some(budget)).await;
         }
-        self.peer.close().await;
-        let code = self.process.lock().await.wait_or_kill(budget).await;
-        tracing::debug!(instance = %self.instance_id, generation = %self.generation_id, ?code, "worker stopped");
+        self.process.stop(Stop::Graceful).await;
+        tracing::debug!(instance = %self.instance_id, generation = %self.generation_id, "worker stopped");
     }
 
     /// Immediate kill, for revocation or a wedged worker.
     pub async fn kill(&self) {
-        self.peer.close().await;
-        self.process.lock().await.kill().await;
+        self.process.stop(Stop::Kill).await;
     }
 
     fn instance_ref(&self) -> InstanceRef {
@@ -337,6 +384,7 @@ struct HostHandler {
     secrets: Arc<dyn SecretResolver>,
     media: Option<Arc<dyn MediaHost>>,
     publisher: Option<Arc<dyn EventPublisher>>,
+    redactor: Arc<Redactor>,
 }
 
 impl HostHandler {
@@ -418,7 +466,10 @@ impl Handler for HostHandler {
                             format!("secret {:?} is not declared in the plugin manifest", p.name),
                         ));
                     }
-                    self.secrets.get(&p.instance_id, &p.name).map(|v| json!({ "value": v }))
+                    self.secrets.get(&p.instance_id, &p.name).map(|v| {
+                        self.redactor.remember(&v);
+                        json!({ "value": v })
+                    })
                 })
             }
             other => Err(RpcError::method_not_found(other)),
@@ -501,6 +552,7 @@ mod tests {
             secrets: Arc::new(EchoSecrets),
             media: None,
             publisher: None,
+            redactor: Arc::default(),
         }
     }
 

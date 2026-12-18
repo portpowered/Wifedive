@@ -1,0 +1,17 @@
+{
+  "tool": "input.text.append",
+  "variant": "empty",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "input.text.append",
+    "text": "after",
+    "source": "typed"
+  },
+  "outcome": "dropped",
+  "say": "",
+  "barrier": "after"
+}

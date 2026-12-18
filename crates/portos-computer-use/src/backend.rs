@@ -62,8 +62,9 @@ pub struct NativeObservation {
     pub window: Option<WindowRef>,
     pub width: u32,
     pub height: u32,
-    #[serde(with = "crate::remote::base64_bytes")]
-    pub png: Vec<u8>,
+    /// The capture as PNG or JPEG bytes; [`image_mime`](crate::encode::image_mime) tells which.
+    #[serde(with = "crate::remote::base64_bytes", alias = "png")]
+    pub image: Vec<u8>,
     pub elements: Vec<Element>,
 }
 
@@ -175,6 +176,17 @@ pub trait ComputerBackend: Send + Sync + 'static {
     }
     fn applications(&self) -> impl Future<Output = BackendResult<Vec<AppRef>>> + Send;
     fn windows(&self, app_id: &str) -> impl Future<Output = BackendResult<Vec<WindowRef>>> + Send;
+    /// Every application's windows, the one in front first where the backend
+    /// knows the order (a backend that does not lists them by application).
+    fn all_windows(&self) -> impl Future<Output = BackendResult<Vec<WindowRef>>> + Send {
+        async move {
+            let mut all = Vec::new();
+            for app in self.applications().await? {
+                all.extend(self.windows(&app.app_id).await?);
+            }
+            Ok(all)
+        }
+    }
     fn observe(&self, window_id: &str) -> impl Future<Output = BackendResult<NativeObservation>> + Send;
     /// Captures the whole display (`snapshot/get-snapshot`).
     fn capture_display(&self) -> impl Future<Output = BackendResult<NativeObservation>> + Send;

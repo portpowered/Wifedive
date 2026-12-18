@@ -117,6 +117,9 @@ pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
         ));
     }
     let (lock, runtime) = own_for_daemon(&home).await?;
+    // Before the wifedive worker starts: its environment is cleared, so the statistics opt-out
+    // of this one goes to it in a file.
+    crate::wifedive::store_opt_out(&home);
     runtime.mark_serving();
     runtime.set_starting(true);
     let stop = CancellationToken::new();
@@ -212,6 +215,7 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     }
     start(&runtime).await;
     runtime.hold_cloud_connection().await;
+    tracing::info!("portos app-server ready on stdio");
     let peer = Peer::spawn(
         tokio::io::stdin(),
         tokio::io::stdout(),

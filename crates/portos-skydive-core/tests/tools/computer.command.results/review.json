@@ -1,0 +1,43 @@
+{
+  "tool": "computer.command.results",
+  "variant": "review",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "computer.commands",
+      "batch_seq": 1,
+      "updates": [
+        {
+          "command_id": "example",
+          "op": "ready",
+          "command": {
+            "type": "computer.confirm",
+            "at": [
+              12,
+              20
+            ],
+            "action": "review",
+            "ms": 50
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "type": "computer.command.results"
+  },
+  "outcome": "sent",
+  "command": true,
+  "answer": {
+    "command_id": "example",
+    "status": "succeeded",
+    "timestamp": "$seconds",
+    "output": {
+      "review": "elapsed"
+    }
+  },
+  "held_modifiers": []
+}

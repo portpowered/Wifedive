@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "cmd+delete",
+  "layers": [
+    "G1"
+  ],
+  "row": "cmd+delete",
+  "chord": "cmd+delete",
+  "translation": "Shift+Home then Backspace",
+  "outcome": "translated"
+}

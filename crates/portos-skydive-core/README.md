@@ -1,0 +1,3 @@
+# portos-skydive-core
+
+The sans-IO core of the Rust Windows client for OpenAI's Skydive realtime computer-use service. It is a set of pure, bounded state machines driven by a scheduler: no I/O, no clock, no threads and no randomness live in `src/`, and `serde_json::Value` never leaves `src/wire/`. The worker that owns sockets, the clock and the desktop feeds it inputs and executes its effects. The design, state shapes and invariants are in `docs/skydive-core-spec.md`; the layout and lint wall are checked by `tests/architecture.rs`, the golden replay runs over the public synthetic traces in `tests/goldens-synthetic/` and, when present, the private recordings of real sessions that `PORTOS_SKYDIVE_GOLDENS` names (see `docs/development/TESTING.md`).

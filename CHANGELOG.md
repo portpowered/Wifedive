@@ -6,8 +6,96 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+The first public beta of Port OS Wifedive on Windows.
+
+- **Smoother video to the agent.** Frames are sent in step with the screen's own refreshes, at any
+  refresh rate, instead of on a fixed 33 ms clock. A changed screen reaches the agent sooner. New
+  settings: `video_base_fps` and `video_max_fps` (1–240, default 30) and `video_predict_refreshes`
+  (default 2, 0 turns prediction off). Status and recordings show the pacing, NACK/PLI and loss counts,
+  the connection round trip and the remote candidate type.
+- **A resting hand no longer interrupts the agent.** Mouse moves under `pointer_deadzone_px` (default 8
+  logical pixels, scaled by display DPI; 0 turns it off) are not counted as you taking over. Clicks, the
+  wheel, drags and keys always count. Status reports physical, injected and ignored events.
+- **Labels write themselves in.** The agent's text labels appear left to right on a rounded background
+  that grows with the text, and appear at once when Windows' **Show animations** is off.
+- **Performance stats under the droid.** Turn on **Show performance stats** in Droid settings, Ease of
+  use, to see clicks per second, clicks per minute and average reaction time during a call.
+  `portos wifedive status --json` reports the same in `perf`. Changing the setting restarts the worker
+  and ends a call in progress.
+- **The droid shows in screen recordings.** OBS and other capture tools now see the droid's window, as
+  they already saw the ink.
+- **Downloads.** Each release also carries `portos-windows-x64.msi`, a fixed-name copy of the installer,
+  so `releases/latest/download/portos-windows-x64.msi` always serves the newest build.
+
+- The Windows app is now Port OS Wifedive, and the repository is `portpowered/portos-wifedive` (the old
+  `portos-desktop` links redirect). The installer is `portos-wifedive-<version>-windows-x64.msi`; it
+  upgrades an existing install in place. The `portos` command, program names, the `%LOCALAPPDATA%\portos`
+  folder, plugin ids and the upgrade code keep their names.
+
+- The Windows app is called Port OS Wifedive: the installer's product name, the Start-menu shortcut
+  (the MSI also removes an old `Port OS.lnk`), the tray tooltip, the tray windows' titles and the
+  messages that name the app. The `portos` command, program names, folders, registry keys, the
+  upgrade code, Port OS Cloud and your Port OS account keep their names.
+- Port OS starts faster. Plugin file digests are cached between starts, so the 450 MB droid
+  release is not hashed on every launch. A release is hashed again only when a file's size or
+  modification time changes.
+- After an install, the tray now also replaces an outdated droid release of the same version,
+  so call controls and menus match the installed build.
+- When the Skydive server refuses a call's saved history, later calls start without earlier
+  items instead of failing the same way each time. Tasks, files and revision are kept.
+
+- Open **Usage…** in the droid menu or tray, or run `portos agent usage [--json]`, to check
+  ChatGPT plan usage, resets, credits and limit warnings. **Sign in** checks the account
+  and shows a device code when you need to reconnect. Refreshes keep newer live
+  updates and wait for Codex to confirm that a limit has cleared. You can retry
+  after a failed account check without restarting the droid. If Codex has only an
+  API key, **Sign in** can now start ChatGPT login. Switching accounts clears
+  the previous plan’s warning. Early updates no longer leave out reset times or credits.
+
+- Wifedive status groups request-to-decision, decision-to-visible and total response times by input source and action, with sample counts and exclusions. It separates overlapping submissions within a tick, ignores control batches for decision timing and tracks input timing for explicit releases. A fresh baseline before input restores visual timing after a capture gap. Interrupted voice commands retain decision timing after speech confirmation. Two actions that could explain the same change now report it as ambiguous even after an interruption.
+- Fixed a Wifedive history reply that could cause the server to close later calls with
+  `protocol_error`. Opening history pages skip tasks and files already sent in the call request.
+  Pages for a later revision include newly saved tasks and files. Saved items go newest first.
+  Existing saved history stays in place.
+- Wifedive now refuses to open a call if the server confirms a different session or history.
+- Wifedive now advertises review prompts. Press Tab alone to continue immediately or let the
+  countdown finish. Tab only continues the card on screen. Modifiers held by automation prevent
+  approval, and Settings reserves plain Tab for reviews. The foreground app also receives Tab
+  and may move focus.
+
+- Wifedive Spotlight now shows the agent's query on the shared display, brings a matching window
+  forward or opens an installed app by name. The query stays out of Windows Search and the focused app.
+  Enter reports a failure if the app is missing or Wifedive cannot confirm focus or launch.
+
+- Wifedive waits for a successful inspect keyframe write and a fresh server start before reporting success. An encoder that repeatedly omits parameter sets no longer blocks live video. Status, traces and recordings show the written picture’s dimensions.
+
+- Wifedive status shows per-stage call latency and the ten slowest actions, with separate scheduler waits, capture stalls and encoder timings. The local daemon log
+  records a rate-limited timing breakdown above the configured threshold (250 ms by default). Capture stalls include repeated or dropped frames and use the current turn for an immediately due inspect. Inspect preparation starts at still selection. Warnings distinguish a refused result enqueue from a pending str0m write and account for visual feedback already sent.
+
 ### Added
 
+- **Wifedive Tasks and notes.** Open the droid's **⋯** menu to read saved tasks and plaintext notes during or after a call. Encrypted notes appear as **Saved note unavailable on this device**. Large snapshots load in pages, and **End call** stays available in the panel.
+- **Configurable Wifedive shortcut on Windows.** Droid settings starts with **Ctrl+Alt+W** in the shortcut field and the shortcut off. When enabled, the shortcut starts or ends a call while the droid window is open. Settings keeps checking activation while it is open and shows whether Windows granted the shortcut, another app holds it, or Windows returned another error. Repeated presses can share a held modifier without interrupting the model.
+
+- **Ink in Windows Wifedive calls.** The model's annotations appear on the granted display and in its capture. Hover near painted pixels to close just that group. Labels keep their background colors. Missing selections or clipboard contents now produce a failed command result. Other clicks pass through to the app underneath. Ink supports signed relative points and timed strokes. Review cards and their countdown appear in the same capture. Ink clears when the display changes, the computer locks or sleeps, or the call ends.
+- **Wifedive is set up when the Windows tray starts.** The tray installs the bundled release and sets the first-run voice for a droid whose voice was never chosen. A bundle upgrade preserves instance settings and custom release pins. The tray checks that the worker is ready before showing setup. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).
+
+- **Try Wifedive from a Windows build.** `scripts/wifedive-dev.ps1` installs the built agent and Wifedive plugins in a separate home and opens tray setup. Reruns preserve the droid's other settings and pick up changed builds. The trust edit supports quoted and escaped TOML keys, preserves line endings, and waits for any other trust edit in the same home to finish. With `-Msi`, the script builds the same per-user installer as the release, installs the local build and opens tray setup. See [Try wifedive from a build](docs/guides/cli.md#try-wifedive-from-a-build).
+- **Thinking during wifedive calls.** The droid shows **End call: Thinking** after the server accepts a typed or microphone request and **End call: Working** while desktop commands run. Interrupting with the mouse or keyboard clears Thinking. The open call's status includes a `thinking` flag.
+- **Try Wifedive from a Windows build.** `scripts/wifedive-dev.ps1` installs the built agent and Wifedive plugins in a separate home and opens tray setup. Reruns preserve the droid's other settings and pick up changed builds. The trust edit supports quoted and escaped TOML keys, preserves line endings, and waits for any other trust edit in the same home to finish. See [Try wifedive from a build](docs/development/TESTING.md#try-wifedive-from-a-build).
+- `portos instances update --merge` changes selected instance settings and keeps the existing values for all other settings.
+- **Computer use: act and see in one message.** Every input message (`click`, `drag`, `scroll`, `type-text`, `press-key` and the element actions) takes `"observe": true`, or `{include?, responseFormat?, settleMs?}`, and its result then has `observation`: the window once it stops changing (two captures 80 ms apart match, or `settleMs`, default 1500, has passed). An agent needs one tool call per step instead of two. A capture that fails after the input is `observationError`, and the input still ran. The droid is told to use it. See [observe, act, observe](docs/how-it-works/computer-use.md#observe-act-observe).
+- **Droid: faster brain and direct speech (prototype).** `codex_service_tier` (`default`, `priority`, `flex` or `ultrafast`) sets Codex's `service_tier`; `priority` took a see-and-click step on `gpt-6.1-terra` from about 1.7 s to 1.2 s. With `direct_speech = true` on a GPT-Live call, the brain hears each line you say itself, as a new turn or, while it works, before its next step without being stopped; GPT-Live only listens and says the brain's messages. The droid's own `model`, effort and tier now win over a personal `~/.codex/config.toml` that Codex loads as a project layer. A wrong tier is the new [`SERVICE_TIER_INVALID`](docs/reference/errors.md#service_tier_invalid).
+- **Computer use: shorter steps.** Session and observation IDs are short (`s1a2b3c`, `o4`), an input with no `target` acts on its observation's window, and `focus-window` takes `target: {appId}` alone (the application's first window) and `"observe"`, so an agent starts work in one call. With the droid's new instructions, drawing six lines in Paint went from 20 steps to 11. `observe` with no `target` captures the allowed window in front, `list-windows` with no `appId` lists every allowed window (front first), and an observation names its window's `title`.
+- **Droid: "what's on my screen?" in about a second.** With `direct_screen = true` on a direct call, each line you say reaches the brain with a picture of the allowed window in front and the IDs to act on it, so it answers in one step instead of looking first: about 1.2 s from the end of the question, down from 2 to 4 s. When GPT-Live hands a line over before its transcript arrives (often by 2 to 6 s), the droid takes whichever comes first and drops the other, so each line is answered once; GPT-Live no longer says its own "let me check". The brain is told not to say what it is about to do, only answers and results.
+- **Droid: drawing by voice.** The droid draws a path with a pencil or the app's shape tools, uses one drag per segment with a line tool, and checks and fixes what it drew. A line GPT-Live hands over and then transcribes up to 90 seconds later is answered once.
+- **Droid: the first sentence is heard sooner.** On a direct call, each sentence of the brain's reply is spoken as soon as it is written, instead of after the whole reply.
+- **Droid: a gesture no longer delays the answer.** The droid was told to call `gesture` before answering. That cost a whole model step, about 2 seconds, before the first word. It now answers first and gestures in the same reply. On Terra, the first word of a reply with a gesture now comes after 0.9 s instead of 3.2 s.
+- **Computer use: captures are JPEG and always fit.** A busy window used to come out as a PNG over the 512 KiB inline limit. When that happened, `observe` failed and the droid could not see the screen. Windows captures are now JPEG, three to five times smaller, made by a built-in encoder with no new dependency. A capture still too big is sent at a lower quality, then smaller. `mimeType` says `image/jpeg`.
+- **Droid: a call stays up.** A voice call no longer ends after `session_idle_seconds` of quiet: it lasts until you hang up, or the droid does when you say goodbye. `hang_up_when_quiet = true` brings back the old behaviour. A session whose call is not up yet still ends after `session_idle_seconds`.
+- **Droid: `call_wav`.** On Windows, the droid window's microphone can play a WAV file during a call instead of the real microphone, for tests and demos of a voice call.
 - **Sign in to Port OS in setup.** The setup window has a required **Sign in to Port OS** step after Port OS starts: **Sign in** opens the Port OS sign-in page with the code already in it, you approve this computer, and the window goes on to your agent by itself. The code is shown small for signing in on another device. A failed sign-in (no network, too slow, declined) is an error card with **Try again**. A computer already linked skips the step. The command line and the daemon still work without signing in.
 - **Readings over Chinese, Japanese and Korean subtitles.** A subtitle line in Chinese, Japanese or Korean shows its reading above the text as ruby, as Echo does: furigana over kanji, pinyin with tone marks over Chinese characters, and romanization over hangul; none over kana or Latin text. The droid's worker reads the line from dictionaries built into it, with no network (Echo's `echo-ruby`, vendored as `crates/portos-ruby`; its data is from IPADIC, Unicode's Unihan and `phrase-pinyin-data`, whose licences ship in `plugins/agent/licenses/`), and the window asks it for each line (`POST /v1/readings`). The droid's plugin grows by about 1.9 MB. See [Subtitles](docs/guides/agent-avatar.md#subtitles).
 - **Computer use opens applications and web pages by name.** The new `computer-use/open` message starts an installed application by the name a person would use (`chrome`, `Google Chrome`, `notepad`), a web page in the default browser, or a page in a named browser, in one step and without observing or clicking. The application it finds, the default browser included, must be in the instance's `allowed_apps` ([`TARGET_NOT_ALLOWED`](docs/reference/errors.md#target_not_allowed) otherwise); one that is not installed is the new [`UNKNOWN_APPLICATION`](docs/reference/errors.md#unknown_application) (exit code 7). It takes only a name and an `http`/`https` address, never a path, a command line or another kind of link. On Windows it finds programs through App Paths and the search path. See [opening applications and pages](docs/how-it-works/computer-use.md#opening-applications-and-pages).
@@ -16,6 +104,13 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Changed
 
+- Droid settings opens with **Talk to**: Skydive or GPT Live (the droid's `voice`). With Skydive, GPT Live's own settings are hidden and the Skydive section shows, now with **Record calls on this computer** (wifedive's `record`).
+- Wifedive's on-screen text (`text1`) is drawn in Manrope semibold, plain in the command's colour (black by default) with no outline, the same on every computer. It replaces the Segoe UI GDI text.
+- The daemon log names the code the Skydive server gave when it ends a call (`server said …`), when it is a plain code.
+- With `voice = "wifedive"`, the droid's input line runs the full width of the window and is the only call control. Its microphone starts a call and its Stop ends one, so the separate green Talk button is gone. The droid's **⋯** menu and the tray menu no longer have **Screen…** or **Setup…**: the screen a call may see is set in Droid settings, and setup is part of Choose agent.
+
+- **Wifedive calls show when the microphone is unavailable.** The card leaves room to type even in a short window and clears when voice input resumes. The droid finishes one head shake for each refused step targeting an app running as administrator, even as the call ends. A failed start no longer repeats the previous call's head shakes.
+- **A Wifedive call ends when the server sends what it cannot read.** A message from the server with a required field missing or of the wrong type, an id over 64 bytes, a receipt not on the inference transport, or a memory update without the body the protocol requires now ends the call with `protocol_error` (**Something went wrong**), as an unknown message already did, instead of being skipped. A malformed command fails only itself (`invalid_command`), even when it is also stale, and a hotkey is accepted when it follows the keymap's grammar: a whole name or modifiers joined to one key (`cmd+space`, `cmd+left`), of any length; a name outside it, such as an `fn` chord with no meaning (`fn+a`), is an invalid command. A chord the keymap refuses as policy, such as force quit, is accepted and refused when it runs. A server close with any reason ends the call; one this version does not know, or longer than 64 bytes, shows as `server`. See [`portos wifedive`](docs/guides/cli.md#commands) and [the Skydive core spec](docs/skydive-core-spec.md).
 - **The droid ships its own Codex.** On Windows and macOS the agent plugin now carries OpenAI's Codex 0.175.0 (`codex` and `codex-code-mode-host`, with Codex's licence and notice) beside its worker, and the droid uses it ahead of any Codex on your `PATH`, so it runs the version Port OS was tested with and you no longer install Codex yourself. `codex_path` (`portos agent setup --codex`) still overrides it, for example with the patched Codex `voice = "realtime"` needs; the shipped one is the stock release. `portos agent doctor` says which Codex is in use (`(bundled with Port OS)`, `(codex_path)` or `(from PATH)`; `--json` adds `codex.source` and `bundled_codex`) and advises when it is not the shipped one. The version and the SHA-256 of every release asset are pinned in `codex.release`; packaging downloads them from GitHub and refuses any that differ, and `scripts/codex_bump.py` moves the pin. The download grows by about 155 MB on Windows and 133–144 MB on macOS (447 MB and 340–361 MB unpacked). The release SBOM lists Codex. See [Set it up](docs/guides/agent-avatar.md#1-set-it-up).
 - **The droid's window opens where you expect it.** The first time ever (setting Port OS up) it opens in the middle of the main screen; after that in the bottom-right corner, above the taskbar; and once you have moved it, where you left it, as long as a screen still shows that spot. Before, the system placed it. See [Resizing the window](docs/guides/agent-avatar.md#resizing-the-window).
 - **The droid's captions sit beside the call button.** Its captions and notes such as **Starting Codex** are now on the call button's row, to its left, as the subtitles are, instead of above it.
@@ -32,6 +127,28 @@ Each release also calls out every change to permissions, data retention, network
 - **Every error card says what went wrong and what to do.** The setup window's start, Choose agent..., the Codex step, Droid settings and the droid's own window show one card for a failure: a short title, **Code: X**, what happened and what to do in plain words, the original message under **Details**, and **Try again** at its bottom right (the droid's window adds **Dismiss**). For example, a Port OS without the droid's plugin now says **Couldn't set up the droid** / **Port OS couldn't find the droid's plugin that comes with it.** / **Reinstall Port OS, then try again.** instead of the `portos agent setup` command's words. A code the window does not know shows **Error** and **Something went wrong.**, with `portos doctor` and `logs\daemon.log` to look at. In the droid's window the card replaces the 8-second **Couldn't connect: …** pill and the microphone notices, and stays until you dismiss it or try again; the droid's error state gets it too, with the droid's code (the frame's new `reason`). The card is `assets/brand/error-card.css` and `errors.js`. See [the droid](docs/guides/agent-avatar.md#2-talk-to-it).
 
 ### Fixed
+
+- Tests that drive the avatar page in headless Chrome or Edge no longer play sound on the computer's speakers.
+- Direct GPT-Live calls discard late answers from earlier calls. If Codex disconnects after receiving a request, the droid keeps the `OUTCOME_UNKNOWN` warning visible through restart. Windows rejects clicks based on an outdated JPEG scale.
+- Installing a rebuilt Port OS package with the same Wifedive version no longer fails setup with WIFEDIVE_SETUP_FAILED. While no daemon runs, setup replaces the Wifedive copy it installed itself. A release in use, or one changed by hand, is still never replaced.
+
+- **Wifedive setup after an upgrade.** Installing a newer build over one with the same droid version no longer stops setup with **Could not set the droid's voice to wifedive**. Setup brings in the bundled droid release before it sets the voice, and leaves the voice for a later start if the droid is still running the old files.
+- Wifedive setup preserves both choices when microphone and display saves overlap. The screen step waits for its display grant to finish saving.
+- **Wifedive annotation shutdown.** A stalled presenter no longer delays call cleanup after Windows destroys its window. If Windows cannot confirm removal, the host reports `SKYDIVE_OVERLAY_TEARDOWN_FAILED` even when a slow call history write is still in progress.
+
+- Wifedive clears visible ink before ending a call on lock or sleep, even if the renderer stalls. Drawings still in progress when their display changes now fail.
+
+- Setup waits for the initial link status before enabling Port OS sign-in. It keeps following the link through approval until the daemon has stored it.
+- **Wifedive tolerates bursts of mouse motion and ready commands.** A stalled Media Foundation
+  encoder can reopen during the call while capture stays active. The receiver holds its last
+  decoded picture until the link accepts a new keyframe. If the link is full, the next keyframe
+  can reuse the parameter sets from the refused one. Transport bursts leave room for physical
+  input and capture reports. `portos wifedive status` shows encoder and capture restart counts and
+  gives the queue name, capacity and fill if a required queue overflow ends the call, even if the
+  transport disconnects in the same tick.
+- The Windows tray verifies the pinned Wifedive worker version on startup and recovers interrupted upgrades. Setup preserves concurrent droid voice edits and reports unconfirmed instance creation with exit code 6.
+- **Wifedive setup waits for the current configuration.** It shows a checking message until accepted saves finish and the current snapshot arrives, ignores outdated snapshots, and shows the right steps. Tray quit discards waiting changes and confirms any active setup command has exited before reporting success.
+- **Wifedive stops call resources while saved tasks finish writing.** Ending a call releases held input and stops capture, audio and the connection before waiting for queued saves. A stalled writer keeps exclusive access to the store until it exits.
 
 - **Computer use opens the apps the Start menu lists.** `computer-use/open` found only programs under App Paths or on the search path, so "open Settings", "open Teams", "set a timer in Clock" and "open Discord" failed with `UNKNOWN_APPLICATION` though they were installed. On Windows it now also looks the name up in the Start menu's apps, store apps and per-user installs included (`Teams` finds Microsoft Teams), and opens the one it finds as the Start menu does. The application ID is the program its windows have (`systemsettings.exe`, `time.exe`, `ms-teams.exe`, `discord.exe`), so that is the name to put in `allowed_apps`. Still only a name comes from the caller, never a path or arguments. See [opening by name](docs/how-it-works/computer-use.md#the-windows-backend).
 - **The droid can open Calculator.** "Open Calculator" was refused even with Calculator allowed: it was checked as `calc.exe`, the program that starts it, not `calculatorapp.exe`, the one its windows belong to. Now it is opened and allowed as `calculatorapp.exe`.
@@ -56,9 +173,60 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- **New installs no longer record calls.** The Wifedive instance a new install creates has `record = false`,
+  so **Record calls on this computer** starts off. An existing instance keeps its saved value, and
+  `portos wifedive start --record` still records one call. Nothing about screen, audio or call text
+  is saved on a new install until you turn recording on.
+
+- Plugin integrity checks at start now trust a cached digest while each file keeps its size and
+  modification time. Someone able to write the plugin folder could change a file without
+  changing either and go unnoticed until `cache/plugin-statements` is cleared. This trades
+  that check for start-up speed for now.
+- The droid checks plan usage through Codex in the background after startup or sign-in,
+  when a limit changes and when Usage refreshes. Wifedive closes its reader after each
+  check. The snapshot stays in memory and is available only to local clients. Cloud and
+  MCP clients cannot read it or start sign-in.
+
+- **Forget history** in Droid settings or `portos wifedive forget-history --yes` clears saved tasks,
+  notes and conversation history between calls. Recordings, traces, the call list and settings stay.
+  Wifedive now drops expired items at call start and keeps up to 50 unreferenced completed tasks
+  from the last seven days by default. Configure `task_retention_days` and `done_tasks_max` to change those limits.
+  Opening either deletion confirmation clears the previous action’s result.
+
+- Opt-in Wifedive recordings and traces now include local timing events, audio sample anchors, coarse change masks and action outcomes. These diagnostics stay on this computer.
+
+- Wifedive setup uses the droid's sign-in card and never copies credentials. You can refuse
+  screen access and finish setup without a call. With access granted, practice waits for a new
+  pen or highlighter stroke and ignores fully transparent ink.
+- If the daemon loses a restart reply, the CLI reports `OUTCOME_UNKNOWN` (exit 6). Check
+  `portos instances list` before repeating the restart.
+- The Wifedive task snapshot is readable through the local API. MCP and Cloud callers receive `LOCAL_ONLY`. With usage statistics enabled, opening the panel records the menu name `tasks_and_notes` once without task or note content. The droid rejects `HEAD /v1/tasks` without counting an opening or using up a page cursor.
+- The droid discards Codex stderr so credentials and session IDs in worker diagnostics stay out of daemon logs.
+- **Delete my data** in Droid settings clears local Wifedive call data, recordings, diagnostics and usage events after confirmation. The CLI requires `portos wifedive delete-data --yes`, and the worker checks confirmation before clearing anything. Deletion includes interrupted writes and the droid's Wifedive call diagnostics. It resets the statistics ID and keeps settings, input safety state and the shared ChatGPT sign-in.
+
+- Direct screen sharing is off by default. With `direct_speech` and `direct_screen` enabled, each spoken request on a GPT-Live call can send a picture of the frontmost allowed window to Codex. Selecting Wifedive preserves those settings and uses only the Wifedive display grant for the call.
+- **Local daemon logs and Wifedive call history.** The daemon and app-server write rotating logs in the Port OS home. `portos wifedive history` reads the last 1,000 local call summaries, including unexpected worker exits during startup or graceful shutdown, even when a worker pipe is stuck. Crash records recover the last saved call state and measurements. The runtime stays available when disk logging fails, and the host redacts known worker credentials from stderr. A macOS LaunchAgent keeps running if Port OS cannot save its replacement. [CLI guide](docs/guides/cli.md#logs)
+- The Windows tray uses the release history compiled into the CLI when upgrading older Wifedive bundles. A catalog placed beside the bundle cannot change a development pin.
+
+- **Wifedive uses the droid's ChatGPT sign-in.** Setup shows the existing Codex device-code flow when credentials are missing. The bundled worker reads the droid's private credential file when a call starts.
+- **Unsigned plugins are allowed by default for now.** This temporary default applies to new homes and homes that omit `allow_unsigned`. Written values stay in effect. See [plugin signatures](docs/guides/cli.md#plugin-signatures).
+
+- **Wifedive sends anonymous usage statistics, on by default.** Release builds of the wifedive plugin send counts to Google Analytics 4 (`www.google-analytics.com`, the Measurement Protocol, with `non_personalized_ads`): setup steps finished, how long calls lasted, error codes, which kinds of tools were used, and install and update pings. Never your screen, voice, text, notes, account or a session id; times and counts go as buckets, and the client id is random, kept in the instance's data folder and deleted when you turn statistics off. At most one request a minute, none from the moment a call is asked for until it ends, and the last 100 events sent are shown by `portos wifedive analytics` and Settings' **See what is sent**. To opt out: **Turn off** in the setup window or Settings, `portos wifedive analytics off`, `DO_NOT_TRACK=1` or `WIFEDIVE_NO_ANALYTICS=1` in the daemon's environment, or install with `msiexec /i portos.msi ANALYTICS=0`. A build from source has no sender and no address to send to. See [Usage statistics](docs/guides/cli.md#usage-statistics).
+- Inspect base64 payloads before saving Wifedive recordings, and keep metadata for unsupported payloads.
+
+- **Wifedive recording fidelity.** Replay uses original packet times and redacted history and memory payloads. Recordings include media accepted by the transport and retain complete entries after a write failure.
+- **Wifedive piano replay.** Recordings include the captured display's size, origin and DPI so clicks can be scored on the same layout used during the call.
+- **Opt-in Wifedive recordings.** `portos wifedive start --record` saves screen, audio and conversation text locally. Recording defaults to off and the call continues if the files reach 2 GiB. The existing `trace` setting saves protocol diagnostics without conversation text or media. See [Recording a Wifedive call](docs/guides/cli.md#recording-a-wifedive-call).
+- **Wifedive saves tasks, notes and files locally.** A saved revision is acknowledged after it reaches `store/state.json` in the instance's private data directory. New calls continue from the last saved snapshot. Wifedive checks that updates fit the next session request before saving them. History replies use the requested revision and split large legacy pages into JSON chunks. Unreadable snapshots are kept separately and the droid tells you when a call starts fresh.
 - **Packaging downloads Codex.** Building a Windows or macOS release now fetches the pinned Codex release assets from github.com and raw.githubusercontent.com and checks them against the SHA-256 in `codex.release`. Port OS itself makes no new network requests; the shipped Codex talks to OpenAI as an installed Codex did.
 - A Sonos player given a `play-uri` fetches that https URL itself, from wherever it is; the computer sends only the URL to the player, on the local network.
 - Computer use can now open web pages: `computer-use/open` with a `url` starts a browser with that `http`/`https` address as its only argument. It needs the browser in `allowed_apps`, as any application does, and, for local MCP clients such as the droid's Codex, `[mcp] allow_computer_use = true`. The desktop helper's protocol is now version 2; a worker and helper of different versions refuse each other, as before.
+
+### Upgrade notes
+
+- The installer upgrades Port OS 0.7.0 in place and keeps your home, settings and saved history.
+- The repository moved to `portpowered/portos-wifedive`; old `portos-desktop` links redirect.
+- The release is not code-signed yet, so Windows SmartScreen may warn before installing.
 
 ## [0.7.0] - 2026-12-12
 

@@ -27,7 +27,7 @@ async fn connect() -> (Child, Engine<RemoteBackend>) {
     let mut child = spawn(&["--backend", "fake"]);
     let (r, w) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let remote = RemoteBackend::connect_streams(r, w).await.unwrap();
-    let engine = Engine::new(remote, Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})));
+    let engine = Engine::new(remote, Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
     (child, engine)
 }
 
@@ -172,7 +172,7 @@ async fn a_helper_process_registers_with_the_broker_and_serves_the_attached_work
     let (_, link) = attach_worker(worker_end, "s1").await.unwrap();
     let (r, w) = tokio::io::split(link);
     let remote = RemoteBackend::connect_streams(r, w).await.unwrap();
-    let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})));
+    let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
     let sid = session(&e).await;
     let o = observe(&e, &sid).await;
     let button = element(&o, "Increment")["elementId"].clone();

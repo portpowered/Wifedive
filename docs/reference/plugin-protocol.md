@@ -24,6 +24,10 @@ The protocol version is `1`. The host refuses a worker that answers `initialize`
 
 A worker that exits while a command is running makes that command `OUTCOME_UNKNOWN`. The host restarts the worker with backoff, never replaying the command.
 
+Wifedive reserves worker process exit status 86 for a call that ends when Windows cannot confirm
+removal of its annotation window. The host reports `SKYDIVE_OVERLAY_TEARDOWN_FAILED` for that generation.
+In-flight commands retain `OUTCOME_UNKNOWN`.
+
 Every request and notification that names an instance must name the worker's own `instanceId`. Anything else is refused with `DENIED` (requests) or ignored (notifications).
 
 ## Methods

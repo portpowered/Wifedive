@@ -3,6 +3,10 @@
 //! The same handler serves the daemon's IPC listener, the embedded
 //! app-server on stdio, and one-shot ephemeral runs.
 
+mod instances;
+
+use instances::blocking;
+
 use std::sync::Arc;
 
 use portos_domain::{Message, MessageRef};
@@ -24,6 +28,7 @@ pub struct LocalApi {
     stop: CancellationToken,
     /// Live `events/subscribe` subscriptions, across all connections.
     subscriptions: Arc<Subscriptions>,
+    instance_edits: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// At most this many event subscriptions at once, across all connections.
@@ -47,7 +52,7 @@ impl Subscriptions {
 impl LocalApi {
     #[must_use]
     pub fn new(runtime: Arc<Runtime>, stop: CancellationToken) -> Self {
-        Self { runtime, stop, subscriptions: Arc::default() }
+        Self { runtime, stop, subscriptions: Arc::default(), instance_edits: Arc::default() }
     }
 
     /// `events/subscribe`: forwards the runtime's local events to `peer` as
@@ -163,33 +168,31 @@ impl LocalApi {
             m if m.starts_with("plugins/") => self.plugins(m, params).await,
             "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
             "instances/list" => Ok(json!({"instances": rt.instances().await})),
-            "instances/enable" | "instances/disable" => {
-                let p: InstanceParams = parse(params)?;
-                let enabled = method == "instances/enable";
-                let desired = rt.validate().await.map_err(config_error)?;
-                let instance = desired
-                    .instances
-                    .get(&p.instance)
-                    .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no instance {:?}", p.instance)))?;
-                let changed = portos_config::set_instance_enabled(&instance.file, enabled)
-                    .map_err(|e| RpcError::internal(format!("cannot update {}: {e}", instance.file.display())))?;
-                // A daemon or app-server applies it now; a one-shot command
-                // leaves it to the next runtime that starts.
-                let applied = changed && rt.is_serving();
-                if applied {
-                    rt.reconcile(None).await.map_err(config_error)?;
-                }
-                Ok(json!({"instance": p.instance, "enabled": enabled, "changed": changed, "applied": applied}))
-            }
+            "instances/enable" | "instances/disable" => self.set_instance_enabled(method == "instances/enable", params).await,
             "instances/create" | "instances/update" | "instances/delete" => self.edit_instance(method, params).await,
-            "instances/restart" => {
-                let p: InstanceParams = parse(params)?;
-                if !rt.is_serving() {
-                    return Err(RpcError::new(error_codes::UNAVAILABLE, "only a daemon or app-server restarts instances"));
-                }
-                rt.restart_instance(&p.instance).await?;
-                Ok(json!({"instance": p.instance}))
+            "instances/restart" => self.restart_instance(params).await,
+            "routes/list" | "endpoints/list" | "endpoints/query" | "endpoints/get" | "attributes/query" | "message/dispatch"
+            | "messages/status" => self.routes_and_messages(method, params).await,
+            m if m.starts_with("cloud/") => self.cloud(m, params).await,
+            // A media object a worker stored (`portos-media:<id>` in a
+            // `MediaContent` with `responseFormat: URL`).
+            "media/get" => {
+                let p: MediaGetParams = parse(params)?;
+                let store = rt.media().ok_or_else(|| RpcError::new(error_codes::UNSUPPORTED, "this runtime has no media store"))?.clone();
+                let (object, bytes) = tokio::task::spawn_blocking(move || store.get(&p.media_id))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("media store task failed: {e}")))??;
+                let mut v = serde_json::to_value(object).map_err(|e| RpcError::internal(e.to_string()))?;
+                v["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
+                Ok(v)
             }
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+
+    async fn routes_and_messages(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let rt = &self.runtime;
+        match method {
             "routes/list" | "endpoints/list" => Ok(json!({"routes": rt.routes().await})),
             "endpoints/query" => {
                 let q: QueryParams = parse(params)?;
@@ -218,19 +221,6 @@ impl LocalApi {
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
             "messages/status" => message_status(rt, params),
-            m if m.starts_with("cloud/") => self.cloud(m, params).await,
-            // A media object a worker stored (`portos-media:<id>` in a
-            // `MediaContent` with `responseFormat: URL`).
-            "media/get" => {
-                let p: MediaGetParams = parse(params)?;
-                let store = rt.media().ok_or_else(|| RpcError::new(error_codes::UNSUPPORTED, "this runtime has no media store"))?.clone();
-                let (object, bytes) = tokio::task::spawn_blocking(move || store.get(&p.media_id))
-                    .await
-                    .map_err(|e| RpcError::internal(format!("media store task failed: {e}")))??;
-                let mut v = serde_json::to_value(object).map_err(|e| RpcError::internal(e.to_string()))?;
-                v["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
-                Ok(v)
-            }
             other => Err(RpcError::method_not_found(other)),
         }
     }
@@ -260,39 +250,6 @@ impl LocalApi {
             }
         }
         json!({"ok": all_ok(&checks), "checks": checks})
-    }
-
-    /// `instances/create`, `instances/update` and `instances/delete`: the
-    /// instance file is checked as an apply would check it, then written or
-    /// removed. A daemon or app-server applies it before answering.
-    async fn edit_instance(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        use portos_config::{create_instance, delete_instance, update_instance_config};
-        let rt = &self.runtime;
-        let home = rt.home().clone();
-        let (instance, file, changed) = match method {
-            "instances/create" => {
-                let p: CreateInstanceParams = parse(params)?;
-                let id = p.instance.clone();
-                let file = blocking(move || create_instance(&home, &p.instance, &p.plugin, &p.version, &p.config)).await?;
-                (id, file, true)
-            }
-            "instances/update" => {
-                let p: UpdateInstanceParams = parse(params)?;
-                let id = p.instance.clone();
-                let (file, changed) = blocking(move || update_instance_config(&home, &p.instance, &p.config)).await?;
-                (id, file, changed)
-            }
-            _ => {
-                let p: InstanceParams = parse(params)?;
-                let id = p.instance.clone();
-                (id, blocking(move || delete_instance(&home, &p.instance)).await?, true)
-            }
-        };
-        let applied = changed && rt.is_serving();
-        if applied {
-            rt.reconcile(None).await.map_err(config_error)?;
-        }
-        Ok(json!({"instance": instance, "file": file.display().to_string(), "changed": changed, "applied": applied}))
     }
 
     /// The `plugins/*` methods: installed releases, read and removed from
@@ -372,7 +329,7 @@ impl LocalApi {
             // The stored link, and on a daemon or embedded app-server the
             // connection it holds.
             "cloud/status" => {
-                let mut status = portos_cloud::stored_status(rt.home())?;
+                let mut status = rt.linker().status_with_grant(rt.home()).await?;
                 if let (Some(connection), Some(fields)) = (rt.connection().status(rt).await, status.as_object_mut())
                     && fields.get("linked") == Some(&Value::Bool(true))
                 {
@@ -380,11 +337,6 @@ impl LocalApi {
                     if connection == "online" {
                         fields.insert("state".into(), json!("linked-online"));
                     }
-                }
-                if status["linked"] == false
-                    && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())
-                {
-                    fields.extend(extra.as_object().cloned().unwrap_or_default());
                 }
                 Ok(status)
             }
@@ -406,14 +358,15 @@ impl LocalApi {
                 Ok(json!({"linked": false, "wasLinked": u.was_linked, "revokedAtServer": u.revoked_at_server}))
             }
             "cloud/publication/update" => {
+                let _edit = self.instance_edits.lock().await;
                 let p: PublicationParams = parse(params)?;
                 let desired = rt.validate().await.map_err(config_error)?;
                 let instance = desired
                     .instances
                     .get(&p.instance)
                     .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no instance {:?}", p.instance)))?;
-                let changed = portos_config::set_instance_publish(&instance.file, p.publish)
-                    .map_err(|e| RpcError::internal(format!("cannot update {}: {e}", instance.file.display())))?;
+                let (home, file) = (rt.home().clone(), instance.file.clone());
+                let changed = blocking(move || portos_config::set_instance_publish(&home, &file, p.publish)).await?;
                 // A running daemon applies it now, so unpublishing takes
                 // effect before this returns; a one-shot has nothing running.
                 let running = rt.instances().await.iter().any(|i| i.id == p.instance);
@@ -468,30 +421,6 @@ fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
 }
 
-/// Runs an instance file edit off the async threads.
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, portos_config::InstanceEditError> + Send + 'static,
-) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| RpcError::internal(format!("instance file task failed: {e}")))?
-        .map_err(instance_edit_error)
-}
-
-/// An instance file was not written or removed; nothing was changed.
-fn instance_edit_error(e: portos_config::InstanceEditError) -> RpcError {
-    use portos_config::InstanceEditError as E;
-    match e {
-        E::InvalidName(_) | E::BadConfig(_) => RpcError::invalid_params(e.to_string()),
-        E::Exists { .. } => RpcError::new(error_codes::CONFLICT, e.to_string()).with_data("reason", json!("INSTANCE_EXISTS")),
-        E::NotFound { .. } => RpcError::new(error_codes::NOT_FOUND, e.to_string()),
-        E::Invalid(issues) => RpcError::new(error_codes::INVALID_CONFIG, "the instance would not be valid; nothing was changed")
-            .with_data("issues", issues_json(&issues)),
-        E::Unreadable { .. } => RpcError::new(error_codes::INVALID_CONFIG, e.to_string()),
-        E::Io { .. } => RpcError::internal(e.to_string()),
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubscribeParams {
@@ -509,23 +438,6 @@ struct LogSubscribeParams {}
 #[serde(deny_unknown_fields)]
 struct UnsubscribeParams {
     subscription: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateInstanceParams {
-    instance: String,
-    plugin: String,
-    version: String,
-    #[serde(default)]
-    config: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateInstanceParams {
-    instance: String,
-    config: Value,
 }
 
 /// A plugin release could not be listed or removed; nothing was changed.
@@ -573,12 +485,6 @@ struct InstallParams {
 struct ReleaseParams {
     plugin: String,
     version: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstanceParams {
-    instance: String,
 }
 
 #[derive(Deserialize)]

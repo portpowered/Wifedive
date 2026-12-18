@@ -1,0 +1,33 @@
+{
+  "tool": "computer.move",
+  "variant": "blocked",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "blocked": true
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 10
+        },
+        "y": {
+          "absolute": 20
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "execution_failed"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

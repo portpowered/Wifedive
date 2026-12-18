@@ -1,0 +1,33 @@
+{
+  "tool": "computer.ink.text1",
+  "variant": "label",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "text1",
+        "points": [
+          "50,50"
+        ],
+        "color": "blue",
+        "size": 16,
+        "text": "café 雪"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "visible"
+}

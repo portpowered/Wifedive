@@ -1,0 +1,115 @@
+
+/* ---- Performance panel (wifedive) ---------------------------------------- */
+
+/* The card under the character and its input line (perfpanel.js), while a
+   call is open with "Show performance stats" on: the droid's dark surface,
+   as wide as the line, at the bottom of the window. The line, the bubble
+   and the subtitles move up above it. */
+body {
+  --droid-perf-height: 112px;
+  --droid-perf-space: calc(var(--droid-perf-height) + var(--space-2, 8px));
+}
+
+#perf {
+  position: fixed;
+  left: var(--space-4, 16px);
+  right: var(--space-4, 16px);
+  bottom: var(--space-4, 16px);
+  z-index: 3;
+  box-sizing: border-box;
+  height: var(--droid-perf-height);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2, 8px) var(--space-4, 16px);
+  border-radius: var(--radius-2xl, 16px);
+  border: 1px solid var(--droid-hairline);
+  background: var(--droid-surface);
+  color: var(--droid-text);
+  box-shadow: var(--shadow-floating);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  -webkit-app-region: no-drag;
+}
+
+#perf[hidden],
+body.login #perf {
+  display: none;
+}
+
+.perf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--droid-hairline);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--droid-muted);
+}
+
+.perf-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--droid-text);
+}
+
+.perf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgb(34 197 94 / 0.25);
+}
+
+.perf-figures {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.perf-label {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--droid-muted);
+  white-space: nowrap;
+}
+
+.perf-number {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.perf-value {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 700;
+  color: var(--droid-text);
+}
+
+.perf-unit {
+  font-size: 11px;
+  color: var(--droid-muted);
+}
+
+.perf-foot {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--droid-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.has-perf #line {
+  bottom: calc(var(--space-4, 16px) + var(--droid-perf-space));
+}
+
+body.has-perf #bubble,
+body.has-perf #subtitle {
+  bottom: calc(var(--space-4, 16px) + var(--droid-perf-space) + var(--droid-call-size) + var(--space-2, 8px));
+  translate: none;
+}

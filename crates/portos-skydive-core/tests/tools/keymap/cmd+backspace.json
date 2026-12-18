@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "cmd+backspace",
+  "layers": [
+    "G1"
+  ],
+  "row": "cmd+backspace",
+  "chord": "cmd+backspace",
+  "translation": "Shift+Home then Backspace",
+  "outcome": "translated"
+}

@@ -28,6 +28,8 @@
      (error-card.css, errors.js), with a dismiss x (avatar.js). -->
 <div class="error-card compact" id="problem" role="alert" data-heading="h2" hidden>
   <div class="error-card-actions">
+    <!-- Choose a screen (Wifedive CX B6): the tray's Screen... -->
+    <button type="button" id="problem-screen" hidden>Screen…</button>
     <button type="button" class="primary" id="problem-retry">Try again</button>
   </div>
 </div>
@@ -37,11 +39,22 @@
   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.6 3.5h2.6l1.2 4.1-1.8 1.8c1 2.2 3.8 5 6 6l1.8-1.8 4.1 1.2v2.6c0 1.7-1.4 3.1-3.1 3.1C10.3 20.5 3.5 13.7 3.5 6.6c0-1.7 1.4-3.1 3.1-3.1z"/></svg>
 </button>
 <audio id="voice" autoplay></audio>
+<dialog id="tasks-panel" aria-labelledby="tasks-heading">
+  <header>
+    <h2 id="tasks-heading">Tasks and notes</h2>
+    <form method="dialog"><button autofocus type="submit" aria-label="Close Tasks and notes">Close</button></form>
+    <button type="button" id="tasks-end" hidden>End call</button>
+  </header>
+  <div id="tasks-scroll" tabindex="0" role="region" aria-label="Saved tasks">
+    <p id="tasks-status" role="status"></p>
+    <ul id="tasks-list"></ul>
+  </div>
+</dialog>
 <script>
 // Every request carries the page's token, so the stylesheets, font, icon and
 // scripts are added here with it rather than as static tags. The scripts run
-// in order: avatar.js uses errors.js and captions.js. a2ui.js draws the
-// droid's surface.
+// in order: avatar.js uses errors.js, captions.js, call-button.js, inputline.js and perfpanel.js
+// (the input line and the performance panel, with wifedive only). a2ui.js draws the droid's surface.
 (function () {
   var q = "?t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
   var icon = document.createElement("link");
@@ -59,7 +72,7 @@
     css.href = href;
     document.head.appendChild(css);
   });
-  ["/errors.js" + q, "/captions.js" + q, "/avatar.js" + q, "/a2ui.js" + q].forEach(function (src) {
+  ["/errors.js" + q, "/captions.js" + q, "/inputline.js" + q, "/perfpanel.js" + q, "/call-button.js" + q, "/avatar.js" + q, "/a2ui.js" + q].forEach(function (src) {
     var js = document.createElement("script");
     js.src = src;
     js.async = false;

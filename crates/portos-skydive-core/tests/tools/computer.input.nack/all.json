@@ -1,0 +1,15 @@
+{
+  "tool": "computer.input.nack",
+  "variant": "all",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "computer.input.nack"
+  },
+  "outcome": "sent",
+  "physical": "all"
+}

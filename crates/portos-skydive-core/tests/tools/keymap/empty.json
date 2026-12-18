@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "empty",
+  "layers": [
+    "G1"
+  ],
+  "row": "empty hotkey",
+  "chord": "",
+  "translation": "error:unknown",
+  "outcome": "error"
+}

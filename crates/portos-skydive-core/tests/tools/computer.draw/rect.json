@@ -1,0 +1,28 @@
+{
+  "tool": "computer.draw",
+  "variant": "rect",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.rect",
+        "points": [
+          "10,10",
+          "20,20"
+        ]
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "invalid_command"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

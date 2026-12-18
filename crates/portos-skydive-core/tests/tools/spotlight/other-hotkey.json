@@ -1,0 +1,46 @@
+{
+  "tool": "spotlight",
+  "variant": "other-hotkey",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.hotkey",
+        "name": "spotlight"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.hotkey",
+        "name": "space_right"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "key 17 down",
+    "key 91 down",
+    "key 39 down",
+    "key 39 up",
+    "key 91 up",
+    "key 17 up"
+  ]
+}

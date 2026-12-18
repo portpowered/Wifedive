@@ -32,7 +32,7 @@ fn fixture(allow_unsigned: bool) -> Fixture {
     let home = Home::new(dir.path());
     home.init().unwrap();
     let cfg = std::fs::read_to_string(home.config_file()).unwrap();
-    let cfg = cfg.replace("allow_unsigned = false", &format!("allow_unsigned = {allow_unsigned}"));
+    let cfg = cfg.replace("allow_unsigned = true", &format!("allow_unsigned = {allow_unsigned}"));
     std::fs::write(home.config_file(), cfg).unwrap();
     let pdir = home.plugin_dir("mock-light", "0.1.0");
     std::fs::create_dir_all(pdir.join("bin")).unwrap();
@@ -112,7 +112,7 @@ fn reports_every_problem() {
 }
 
 #[test]
-fn unsigned_plugins_need_opt_in() {
+fn unsigned_plugins_are_refused_when_the_home_turns_them_off() {
     let f = fixture(false);
     write_instance(&f, "a.toml", &instance("a", ""));
     let text = load_snapshot(&f.home).unwrap_err().to_string();

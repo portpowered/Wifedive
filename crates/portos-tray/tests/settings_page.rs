@@ -14,14 +14,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::Server;
 use portos_config::Home;
 use portos_testkit::browser::{self, Browser, Cdp};
 use portos_testkit::{TestHome, workspace_bin};
@@ -111,40 +113,9 @@ impl Tray {
     }
 }
 
-/// The page's server, on a loopback port; stops when dropped.
-struct Server {
-    port: u16,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Server {
-    fn start(tray: Arc<Tray>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
-        let thread = std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                let Ok(stream) = stream else { continue };
-                let tray = tray.clone();
-                std::thread::spawn(move || tray.respond(stream));
-            }
-        });
-        Self { port, stop, thread: Some(thread) }
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+impl common::Respond for Tray {
+    fn respond(&self, stream: TcpStream) {
+        Tray::respond(self, stream);
     }
 }
 
@@ -246,6 +217,7 @@ fn has_rows_and_no_descriptions(page: &mut Cdp) {
     assert_eq!(
         infos,
         json!([
+            ["About Voice model", true],
             ["About Voice", true],
             ["About Voice agent instructions", true],
             ["About Delegate agent instructions", true],
@@ -271,7 +243,7 @@ fn has_rows_and_no_descriptions(page: &mut Cdp) {
     // control on the right, the names in the toggles' type.
     let rows = eval(
         page,
-        "[...document.querySelectorAll('main section')].map((s) => [...s.querySelectorAll('.setting')].map((r) => { const b = r.getBoundingClientRect(); return [Math.round(b.height), Math.round(b.width)]; }))",
+        "[...document.querySelectorAll('main section:not([hidden])')].map((s) => [...s.querySelectorAll('.setting')].map((r) => { const b = r.getBoundingClientRect(); return [Math.round(b.height), Math.round(b.width)]; }))",
     );
     let rows: Vec<Vec<(u64, u64)>> = serde_json::from_value(rows).unwrap();
     let all: Vec<_> = rows.iter().flatten().collect();
@@ -294,6 +266,42 @@ fn has_rows_and_no_descriptions(page: &mut Cdp) {
     assert_eq!(voice, json!(["voice_name", "voice-play"]));
     let padding = eval(page, "parseFloat(getComputedStyle(document.getElementById('voice_name')).paddingRight)");
     assert!(padding.as_f64().unwrap() >= 32.0, "the caret's room: {padding}");
+}
+
+/// The voice model: an unset droid shows its default, GPT Live. Skydive hides GPT Live's own
+/// settings and is saved; so is GPT Live again.
+fn picks_the_voice_model(page: &mut Cdp, th: &TestHome) {
+    assert_eq!(eval(page, "document.getElementById('voice').value"), "live");
+    assert_eq!(
+        eval(page, "[...document.getElementById('voice').options].map((o) => [o.value, o.textContent])"),
+        json!([["wifedive", "Skydive"], ["live", "GPT Live"]])
+    );
+    set(page, "voice", &json!("wifedive"));
+    let shown = "['voice_name', 'live_instructions', 'model', 'camera', 'session_idle_seconds', 'sounds'].map((id) => document.getElementById(id).closest('.setting, .block').getClientRects().length > 0)";
+    assert_eq!(eval(page, shown), json!([false, false, false, false, false, true]));
+    eval(page, "document.getElementById('save').click()");
+    until(page, "document.getElementById('status').textContent === 'Saved — applies to your next call'", Duration::from_secs(30));
+    assert_eq!(first_run::droid_config(&th.home).unwrap()["voice"], "wifedive");
+    set(page, "voice", &json!("live"));
+    assert_eq!(eval(page, shown), json!([true, true, true, true, true, true]));
+    eval(page, "document.getElementById('save').click()");
+    until(
+        page,
+        "document.getElementById('save').disabled && document.getElementById('status').textContent.startsWith('Saved')",
+        Duration::from_secs(30),
+    );
+    wait_for_gpt_live(th);
+}
+
+/// GPT Live picked again: the droid's `voice` is saved as `live` (a deadline loop: the status can
+/// show before the read-back on a slow machine).
+fn wait_for_gpt_live(th: &TestHome) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while first_run::droid_config(&th.home).unwrap().get("voice") == Some(&json!("wifedive")) {
+        assert!(std::time::Instant::now() < deadline, "GPT Live was not saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(first_run::droid_config(&th.home).unwrap()["voice"], "live");
 }
 
 /// The quiet time is put in its range; − and + step it by 5 seconds.
@@ -338,6 +346,15 @@ fn offers_every_voice_codex_lists(page: &mut Cdp) {
         note.as_str().unwrap().starts_with("The GPT-Live voices your Codex lists.") && !note.as_str().unwrap().contains("built-in"),
         "{note}"
     );
+}
+
+/// The page's links: the two prompting guides and, in the Wifedive section, the statistics page.
+fn links_open_in_the_browser(page: &mut Cdp) {
+    let guides = eval(page, "[...document.querySelectorAll('a.guide')].map((a) => [a.id, a.getAttribute('href')])");
+    let statistics = portos_tray::wifedive::STATISTICS_PAGE;
+    let want =
+        json!([["live-guide", settings::VOICE_PROMPTING_GUIDE], ["codex-guide", settings::CODEX_PROMPTING_GUIDE], ["wd-what", statistics]]);
+    assert_eq!(guides, want);
 }
 
 #[test]
@@ -444,11 +461,12 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').value"), "30");
     assert_eq!(config["codex_instructions"], "Never shut down the computer.");
 
+    picks_the_voice_model(&mut page, &th);
+
     // Each prompting guide opens in the browser (the tray opens it), not
     // in the window. The page posts each command on its own request, so
     // they may reach the tray in any order.
-    let guides = eval(&mut page, "[...document.querySelectorAll('a.guide')].map((a) => [a.id, a.getAttribute('href')])");
-    assert_eq!(guides, json!([["live-guide", settings::VOICE_PROMPTING_GUIDE], ["codex-guide", settings::CODEX_PROMPTING_GUIDE]]));
+    links_open_in_the_browser(&mut page);
     eval(&mut page, "document.getElementById('live-guide').click()");
     eval(&mut page, "document.getElementById('codex-guide').click()");
     until_command(&tray, &SettingsCommand::OpenUrl(settings::VOICE_PROMPTING_GUIDE));

@@ -111,17 +111,7 @@ impl Client {
                     }
                     current.clone()
                 };
-                let dispatch = method == "message/dispatch";
-                peer.request(method, params, Some(IPC_TIMEOUT)).await.map_err(|e| match e {
-                    CallError::NotSent => daemon_stopped(),
-                    CallError::Closed if dispatch => RpcError::new(
-                        error_codes::OUTCOME_UNKNOWN,
-                        "the connection to the Port OS daemon closed while it ran the command; it may or may not have taken effect",
-                    ),
-                    CallError::Closed => daemon_stopped(),
-                    e if dispatch => e.into_outcome_error(),
-                    e => e.into_rpc_error(),
-                })
+                peer.request(method, params, Some(IPC_TIMEOUT)).await.map_err(|e| daemon_call_error(method, e))
             }
             Self::Ephemeral { api, .. } => api.call(method, params).await,
         }
@@ -132,6 +122,25 @@ impl Client {
             Self::Daemon { peer, .. } => peer.lock().await.close().await,
             Self::Ephemeral { runtime, .. } => runtime.shutdown().await,
         }
+    }
+}
+
+fn daemon_call_error(method: &str, error: CallError) -> RpcError {
+    let side_effecting = matches!(method, "message/dispatch" | "config/apply" | "instances/update" | "instances/restart");
+    match error {
+        CallError::Closed | CallError::Timeout if method == "instances/create" => RpcError::new(
+            error_codes::OUTCOME_UNKNOWN,
+            "the daemon did not confirm whether it created the instance; check the instance before retrying",
+        )
+        .with_data("reason", json!("INSTANCE_CREATE_UNCONFIRMED")),
+        CallError::Closed if side_effecting => RpcError::new(
+            error_codes::OUTCOME_UNKNOWN,
+            "the connection to the Port OS daemon closed while it ran the command; it may or may not have taken effect",
+        )
+        .with_data("reason", json!("DAEMON_DISCONNECTED")),
+        CallError::Timeout if side_effecting => error.into_outcome_error().with_data("reason", json!("DAEMON_REPLY_TIMEOUT")),
+        CallError::NotSent | CallError::Closed => daemon_stopped(),
+        other => other.into_rpc_error(),
     }
 }
 
@@ -169,4 +178,27 @@ async fn wait_for_daemon(home: &Home) -> Result<Peer, Failure> {
         exit::HOME_BUSY,
         format!("another Port OS runtime owns {} and does not accept commands (an MCP or app-server session?)", home.root().display()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_mutation_replies_have_distinct_reasons_and_exit_six() {
+        for method in ["instances/update", "instances/restart"] {
+            for (transport, reason) in [(CallError::Closed, "DAEMON_DISCONNECTED"), (CallError::Timeout, "DAEMON_REPLY_TIMEOUT")] {
+                let error = daemon_call_error(method, transport);
+                assert_eq!(error.code, error_codes::OUTCOME_UNKNOWN);
+                assert_eq!(error.kind(), Some("OUTCOME_UNKNOWN"));
+                let failure = Failure::from(error);
+                assert_eq!(failure.code, 6);
+                assert_eq!(failure.error.unwrap()["reason"], reason);
+            }
+            let unsent = daemon_call_error(method, CallError::NotSent);
+            assert_eq!(unsent.kind(), Some("UNAVAILABLE"));
+            assert_eq!(unsent.data.unwrap()["reason"], "DAEMON_STOPPED");
+        }
+        assert_eq!(daemon_call_error("instances/list", CallError::Timeout).kind(), Some("TIMEOUT"));
+    }
 }

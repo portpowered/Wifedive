@@ -1,0 +1,323 @@
+//! Reads `index.jsonl` rows into messages, action stages, memory acknowledgements and speech turns,
+//! all on the recording's own axis (`dt_ns`, in milliseconds).
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::server::{self, Decision, Frames};
+
+/// The `e2e.action_stages` stamps, in stage order.
+pub const STAMPS: [&str; 14] = [
+    "received",
+    "decoded",
+    "staged",
+    "selected",
+    "dispatched",
+    "decided",
+    "input_first",
+    "input_last",
+    "executed",
+    "presented",
+    "result_queued",
+    "result_sent",
+    "frame_captured",
+    "frame_sent",
+];
+pub const ACK_STAMPS: [&str; 5] = ["received", "applied", "committed", "ack_queued", "ack_sent"];
+/// How far a legacy `e2e.batch_received` may sit from its `computer.commands` row.
+const LEGACY_MATCH_MS: f64 = 5.0;
+const NS_PER_MS: f64 = 1_000_000.0;
+const US_PER_MS: f64 = 1_000.0;
+
+/// The message lanes, in drawing order: what a message is about.
+pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"];
+
+pub struct Message {
+    pub t: f64,
+    pub incoming: bool,
+    /// A `client_log` row (signalling, the data channel opening): ours, drawn with what we send.
+    pub log: bool,
+    pub kind: String,
+    pub data: Value,
+}
+
+impl Message {
+    /// One of [`CATEGORIES`]: commands and their input acks, memory, telemetry, or session and control.
+    pub fn category(&self) -> &'static str {
+        let kind = self.kind.as_str();
+        if kind.starts_with("computer.") || kind.starts_with("input.") {
+            "commands"
+        } else if kind.starts_with("memory.") {
+            "memory"
+        } else if kind.starts_with("telemetry.") {
+            "telemetry"
+        } else {
+            "control"
+        }
+    }
+
+    /// `command_id`s with `op: ready`, or of `results`.
+    pub fn commands(&self, key: &str, op: Option<&str>) -> Vec<String> {
+        let items = self.data[key].as_array().map_or_default(Vec::as_slice);
+        items.iter().filter(|u| op.is_none_or(|op| u["op"] == op)).filter_map(|u| u["command_id"].as_str().map(str::to_owned)).collect()
+    }
+
+    pub fn update_id(&self) -> Option<&str> {
+        let d = &self.data;
+        d["update_id"].as_str().or_else(|| d["update"]["update_id"].as_str()).or_else(|| d["chunk"]["update_id"].as_str())
+    }
+}
+
+#[derive(Default)]
+pub struct Action {
+    pub kind: String,
+    /// The protocol command type (`computer.click`), when its `computer.commands` row named it.
+    pub command_type: Option<String>,
+    pub command_id: Option<String>,
+    /// The call-local action ordinal of the `e2e.*` rows.
+    pub ordinal: Option<u64>,
+    pub batch_seq: Option<u64>,
+    pub outcome: Option<String>,
+    pub stamps: [Option<f64>; STAMPS.len()],
+    /// `e2e.visible_change`, for actions whose stage row names no frame.
+    pub visible_change: Option<f64>,
+    /// A `visible_change` was seen but belonged to the next action of the kind, or came too late.
+    pub superseded: bool,
+    pub extra: Value,
+}
+
+impl Action {
+    pub fn at(&self, name: &str) -> Option<f64> {
+        STAMPS.iter().position(|s| *s == name).and_then(|i| self.stamps.get(i).copied().flatten())
+    }
+
+    /// `computer.click`, or the scheduler's kind when the command type is unknown.
+    pub fn label(&self) -> &str {
+        self.command_type.as_deref().unwrap_or(&self.kind)
+    }
+
+    fn set(&mut self, name: &str, at: Option<f64>) {
+        if let Some(stamp) = STAMPS.iter().position(|s| *s == name).and_then(|i| self.stamps.get_mut(i)) {
+            *stamp = at;
+        }
+    }
+
+    pub fn result(&self) -> Option<f64> {
+        self.at("result_sent").or_else(|| self.at("result_queued"))
+    }
+
+    pub fn visible(&self) -> Option<f64> {
+        self.at("frame_captured").or(self.visible_change)
+    }
+
+    /// When it first showed: [`Self::visible`], or for ink and other drawings the overlay's `presented`
+    /// stamp. The flag is true for that stamp.
+    pub fn shown(&self) -> Option<(f64, bool)> {
+        self.visible().map(|t| (t, false)).or_else(|| self.at("presented").map(|t| (t, true)))
+    }
+}
+
+pub struct Ack {
+    pub update_id: Option<String>,
+    pub revision: Option<u64>,
+    pub stamps: [Option<f64>; ACK_STAMPS.len()],
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub messages: Vec<Message>,
+    pub actions: Vec<Action>,
+    pub acks: Vec<Ack>,
+    /// The server's side, from our `telemetry.report` command records.
+    pub decisions: Vec<Decision>,
+    /// Turn, start and end.
+    pub speech: Vec<(u64, f64, Option<f64>)>,
+    pub end: f64,
+    /// Rows from before `e2e.action_stages` and `e2e.memory_ack`: bars come from the messages.
+    pub legacy: bool,
+    /// Each paced context frame written: why it went out (`change` or `steady`), and its composition
+    /// to send in milliseconds.
+    pub sends: Vec<(String, f64)>,
+    /// ICE round trips of the selected pair, in milliseconds.
+    pub rtt: Vec<f64>,
+    /// Each input's prediction: did its change land on the predicted composite.
+    pub predictions: Vec<bool>,
+    pub skipped: usize,
+}
+
+impl Model {
+    pub fn read(rows: impl IntoIterator<Item = Value>) -> Self {
+        let mut m = Self::default();
+        let mut diagnostics = Vec::new();
+        let (mut offset, mut rec_ns, mut video) = (0i64, None, Vec::new());
+        for row in rows {
+            let t = row["dt_ns"].as_f64().map(|ns| ns / NS_PER_MS).or_else(|| row["dt_ms"].as_f64());
+            let Some(t) = t else {
+                m.skipped += 1;
+                continue;
+            };
+            m.end = m.end.max(t);
+            match row["signal"].as_str() {
+                Some(dir @ ("client_in" | "client_out" | "client_log")) => m.messages.push(Message {
+                    t,
+                    incoming: dir == "client_in",
+                    log: dir == "client_log",
+                    kind: row["type"].as_str().unwrap_or("unknown").to_owned(),
+                    data: row["data"].clone(),
+                }),
+                Some("diagnostic") => {
+                    let data = &row["data"];
+                    if data["event"] == "e2e.clock_origin" {
+                        let n = |k: &str| i64::try_from(data[k].as_u64().unwrap_or(0)).unwrap_or(0);
+                        offset = n("mono_ns") - n("rec_ns");
+                        rec_ns = Some(n("rec_ns"));
+                    }
+                    diagnostics.push(row["data"].clone());
+                }
+                Some("client_media_out") if row["type"] == "video.h264" => {
+                    let mark = &row["data"]["capture_mark"];
+                    if let Some(ntp) = mark["ntp_ms"].as_f64() {
+                        video.push((ntp, mark["mono_ns"].as_i64(), t));
+                    }
+                    let data = &row["data"];
+                    if let (Some(reason), Some(us)) = (data["send_reason"].as_str(), data["composition_to_send_us"].as_f64()) {
+                        m.sends.push((reason.to_owned(), us / US_PER_MS));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Diagnostic `at_ns` counts from the session clock, `dt_ns` from the recorder's origin.
+        #[allow(clippy::cast_precision_loss)]
+        let ms = |ns: &Value| ns.as_i64().map(|ns| (ns + offset) as f64 / NS_PER_MS);
+        m.diagnostics(&diagnostics, ms);
+        m.legacy = !diagnostics.iter().any(|d| d["event"] == "e2e.action_stages" || d["event"] == "e2e.memory_ack");
+        if m.legacy {
+            m.legacy_actions(&diagnostics, ms);
+            m.legacy_acks();
+        }
+        let types = server::command_types(&m.messages);
+        for a in &mut m.actions {
+            a.command_type = a.command_id.as_ref().and_then(|id| types.get(id)).cloned();
+        }
+        server::window_visible(&mut m.actions);
+        m.decisions = server::decisions(&m.messages, &Frames::new(&video, rec_ns));
+        m
+    }
+
+    fn diagnostics(&mut self, rows: &[Value], ms: impl Fn(&Value) -> Option<f64>) {
+        let mut visible = BTreeMap::new();
+        let mut turns: BTreeMap<u64, (Option<f64>, Option<f64>)> = BTreeMap::new();
+        for d in rows {
+            let at = ms(&d["at_ns"]);
+            match d["event"].as_str().unwrap_or("") {
+                "e2e.speech_start" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().0 = at,
+                "e2e.speech_end" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().1 = at,
+                "e2e.visible_change" => {
+                    visible.insert(d["action"].as_u64(), at);
+                }
+                "e2e.action_stages" => self.actions.push(Action {
+                    kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
+                    command_type: None,
+                    command_id: d["command_id"].as_str().map(str::to_owned),
+                    ordinal: d["action"].as_u64(),
+                    batch_seq: d["batch_seq"].as_u64(),
+                    outcome: d["outcome"].as_str().map(str::to_owned),
+                    stamps: STAMPS.map(|s| ms(&d["stamps"][format!("{s}_ns")])),
+                    visible_change: None,
+                    superseded: false,
+                    extra: serde_json::json!({
+                        "ticks_waited": d["ticks_waited"], "waiting_for": d["waiting_for"], "frame_seq": d["frame_seq"], "waits": d["waits"],
+                    }),
+                }),
+                "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| us / US_PER_MS)),
+                "e2e.prediction" => self.predictions.extend(d["hit"].as_bool()),
+                "e2e.memory_ack" => self.acks.push(Ack {
+                    update_id: d["update_id"].as_str().map(str::to_owned),
+                    revision: d["revision"].as_u64(),
+                    stamps: ACK_STAMPS.map(|s| ms(&d["stamps"][format!("{s}_ns")])),
+                }),
+                _ => {}
+            }
+        }
+        for a in &mut self.actions {
+            a.visible_change = visible.get(&a.ordinal).copied().flatten();
+        }
+        self.speech = turns.into_iter().filter_map(|(turn, (start, end))| Some((turn, start?, end))).collect();
+    }
+
+    /// Before stage rows: `e2e.command_ready`, `e2e.result` and `e2e.visible_change` by action, named
+    /// by the `computer.commands` row its batch arrived in.
+    fn legacy_actions(&mut self, rows: &[Value], ms: impl Fn(&Value) -> Option<f64>) {
+        let event = |name: &'static str| rows.iter().filter(move |d| d["event"] == name);
+        let batches: BTreeMap<u64, f64> =
+            event("e2e.batch_received").filter_map(|d| Some((d["batch"].as_u64()?, ms(&d["at_ns"])?))).collect();
+        let at =
+            |name: &'static str, action: u64| event(name).find(|d| d["action"] == action).and_then(|d| ms(&d["at_ns"]).map(|t| (t, d)));
+        let event_at = |stage: &str, action: u64| {
+            let name = format!("e2e.{stage}");
+            rows.iter().find(|d| d["event"] == name.as_str() && d["action"] == action).and_then(|d| ms(&d["at_ns"]))
+        };
+        let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
+        // The `batch` ordinal counts `computer.commands` rows; the time check guards a recording that lost one.
+        let batch_rows: Vec<usize> = (0..self.messages.len())
+            .filter(|&i| self.messages.get(i).is_some_and(|m| m.incoming && m.kind == "computer.commands"))
+            .collect();
+        for d in event("e2e.command_ready") {
+            let (Some(action), Some(at_ready)) = (d["action"].as_u64(), ms(&d["at_ns"])) else { continue };
+            let batch = d["batch"].as_u64();
+            let batch_t = batch.and_then(|b| batches.get(&b).copied()).unwrap_or(at_ready);
+            let fits = |i: &usize| {
+                self.messages.get(*i).is_some_and(|m| {
+                    (m.t - batch_t).abs() <= LEGACY_MATCH_MS
+                        && m.commands("updates", Some("ready")).len() > taken.get(i).copied().unwrap_or(0)
+                })
+            };
+            let nth = batch.and_then(|b| usize::try_from(b).ok()?.checked_sub(1)).and_then(|k| batch_rows.get(k).copied());
+            let row = nth.filter(&fits).or_else(|| batch_rows.iter().copied().find(&fits));
+            let command_id = row.and_then(|i| {
+                let n = taken.entry(i).or_default();
+                *n += 1;
+                self.messages.get(i)?.commands("updates", Some("ready")).get(*n - 1).cloned()
+            });
+            let mut a = Action {
+                kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
+                batch_seq: row.and_then(|i| self.messages.get(i)?.data["batch_seq"].as_u64()),
+                ordinal: Some(action),
+                visible_change: at("e2e.visible_change", action).map(|(t, _)| t),
+                ..Action::default()
+            };
+            a.set("received", Some(row.and_then(|i| self.messages.get(i)).map_or(at_ready, |m| m.t)));
+            for stage in ["input_first", "input_last"] {
+                a.set(stage, event_at(stage, action));
+            }
+            if let Some((t, r)) = at("e2e.result", action) {
+                a.set("executed", Some(t));
+                a.outcome = r["outcome"].as_str().map(str::to_owned);
+            }
+            let sent = command_id.as_deref().and_then(|id| self.answer(id, a.at("received").unwrap_or(0.0)));
+            a.set("result_sent", sent);
+            a.command_id = command_id;
+            self.actions.push(a);
+        }
+    }
+
+    fn answer(&self, command_id: &str, after: f64) -> Option<f64> {
+        let out = self.messages.iter().filter(|m| !m.incoming && m.t >= after && m.kind == "computer.command.results");
+        out.into_iter().find(|m| m.commands("results", None).iter().any(|c| c == command_id)).map(|m| m.t)
+    }
+
+    /// Before ack rows: each `memory.updated` and the last `memory.update` with its id before it.
+    fn legacy_acks(&mut self) {
+        for out in self.messages.iter().filter(|m| !m.incoming && m.kind == "memory.updated") {
+            let id = out.update_id();
+            let received = self.messages.iter().rfind(|m| m.incoming && m.kind == "memory.update" && m.t <= out.t && m.update_id() == id);
+            self.acks.push(Ack {
+                update_id: id.map(str::to_owned),
+                revision: out.data["revision"].as_u64(),
+                stamps: [received.map(|m| m.t), None, None, None, Some(out.t)],
+            });
+        }
+    }
+}

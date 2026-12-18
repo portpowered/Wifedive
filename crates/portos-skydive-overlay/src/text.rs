@@ -1,0 +1,295 @@
+//! Text for `text1`: the [`Glyphs`] seam and a built-in 5×7 bitmap face.
+//!
+//! A [`Glyphs`] turns a string at a size into a coverage [`Mask`]; the scene keeps the mask and the
+//! renderer tints it, so text is laid out once per command, not once per frame. [`BitmapFont`]
+//! is pure and deterministic, for tests and as a fallback. The window draws with
+//! [`crate::font::Manrope`] behind the same trait.
+
+/// The largest mask one text may make, in bytes (4 MiB); longer text is cut to fit.
+pub const MAX_MASK_BYTES: usize = 4 << 20;
+/// The longest side of a mask, in pixels.
+pub const MAX_MASK_SIDE: u32 = 8192;
+
+/// Turns text into coverage.
+pub trait Glyphs {
+    /// `text` (lines split on `\n`) at `size` pixels a line, top-left at the mask's origin.
+    fn render(&mut self, text: &str, size: f32) -> Mask;
+}
+
+/// One line of text in a [`Mask`]: rows `[top, bottom)`, written `width` pixels from the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub top: u32,
+    pub bottom: u32,
+    pub width: u32,
+}
+
+/// An 8-bit coverage mask, row-major, at most [`MAX_MASK_BYTES`], and the lines of text in it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mask {
+    width: u32,
+    height: u32,
+    coverage: Vec<u8>,
+    lines: Vec<Line>,
+}
+
+impl Mask {
+    /// A blank mask; `None` past [`MAX_MASK_SIDE`] or [`MAX_MASK_BYTES`].
+    #[must_use]
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        if width > MAX_MASK_SIDE || height > MAX_MASK_SIDE {
+            return None;
+        }
+        let len = usize::try_from(u64::from(width) * u64::from(height)).ok().filter(|&n| n <= MAX_MASK_BYTES)?;
+        Some(Self { width, height, coverage: vec![0; len], lines: Vec::new() })
+    }
+
+    /// The lines of text, top first. A mask whose face did not say is one line, the whole mask.
+    #[must_use]
+    pub fn lines(&self) -> Vec<Line> {
+        if self.lines.is_empty() {
+            return vec![Line { top: 0, bottom: self.height, width: self.width }];
+        }
+        self.lines.clone()
+    }
+
+    /// Records the lines a face laid out, each clamped to the mask.
+    pub fn set_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
+        let (w, h) = (self.width, self.height);
+        self.lines = lines
+            .into_iter()
+            .map(|l| Line { top: l.top.min(h), bottom: l.bottom.min(h), width: l.width.min(w) })
+            .filter(|l| l.bottom > l.top)
+            .collect();
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.coverage.is_empty()
+    }
+
+    /// The bytes the mask holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.coverage.len()
+    }
+
+    /// One row of coverage; empty past the last row.
+    #[must_use]
+    pub fn row(&self, y: u32) -> &[u8] {
+        let w = self.width as usize;
+        let start = (y as usize).saturating_mul(w);
+        self.coverage.get(start..start.saturating_add(w)).unwrap_or(&[])
+    }
+
+    /// One row of coverage to write; empty past the last row.
+    pub fn row_mut(&mut self, y: u32) -> &mut [u8] {
+        let w = self.width as usize;
+        let start = (y as usize).saturating_mul(w);
+        self.coverage.get_mut(start..start.saturating_add(w)).unwrap_or(&mut [])
+    }
+
+    /// Adds the area coverage of the rectangle `[x, x + w) × [y, y + h)` (saturating at 255).
+    fn add_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let (x1, y1) = (x + w, y + h);
+        let Some((cx0, cx1)) = cells(x, x1, self.width) else { return };
+        let Some((cy0, cy1)) = cells(y, y1, self.height) else { return };
+        for py in cy0..cy1 {
+            let oy = overlap(y, y1, py);
+            let row = self.row_mut(py);
+            for px in cx0..cx1 {
+                let cov = overlap(x, x1, px) * oy;
+                if let Some(c) = row.get_mut(px as usize) {
+                    *c = c.saturating_add(to_u8(cov));
+                }
+            }
+        }
+    }
+}
+
+/// The length of `[a, b)` inside pixel `[p, p + 1)`.
+#[allow(clippy::cast_precision_loss)] // p < MAX_MASK_SIDE, exact in f32
+fn overlap(a: f32, b: f32, p: u32) -> f32 {
+    let p = p as f32;
+    (b.min(p + 1.0) - a.max(p)).max(0.0)
+}
+
+/// The pixels `[a, b)` touches on an axis of `len` pixels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // clamped to 0..=len first
+fn cells(a: f32, b: f32, len: u32) -> Option<(u32, u32)> {
+    let lo = a.floor().max(0.0);
+    let hi = b.ceil().min(len as f32);
+    (lo < hi).then_some((lo as u32, hi as u32))
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=255 first
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8
+}
+
+/// A 5×7 face in a 6×8 cell, scaled by area coverage. Characters outside printable ASCII draw as
+/// a hollow box.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BitmapFont;
+
+/// Cell size in font pixels: 5×7 glyph, one column and one row of spacing.
+const CELL_W: f32 = 6.0;
+const CELL_H: f32 = 8.0;
+
+impl Glyphs for BitmapFont {
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small counts; sizes clamped
+    fn render(&mut self, text: &str, size: f32) -> Mask {
+        if !(size.is_finite() && size > 0.0) {
+            return Mask::default();
+        }
+        let s = size / CELL_H;
+        let lines: Vec<&str> = text.split('\n').collect();
+        let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let max_cols = (MAX_MASK_SIDE as f32 / (CELL_W * s)).floor() as usize;
+        let max_lines = (MAX_MASK_SIDE as f32 / size).floor() as usize;
+        let (cols, mut rows) = (cols.min(max_cols), lines.len().min(max_lines));
+        let w = (cols as f32 * CELL_W * s).ceil() as u32;
+        // Keep within the byte budget by dropping whole lines.
+        let budget_rows = (MAX_MASK_BYTES as f32 / w.max(1) as f32 / (size + 1.0)).floor() as usize;
+        rows = rows.min(budget_rows);
+        let h = (rows as f32 * size).ceil() as u32;
+        let Some(mut mask) = Mask::new(w, h) else { return Mask::default() };
+        for (row, line) in lines.iter().enumerate().take(rows) {
+            for (col, ch) in line.chars().take(cols).enumerate() {
+                draw_glyph(&mut mask, glyph(ch), col as f32 * CELL_W * s, row as f32 * size, s);
+            }
+        }
+        let last = rows.saturating_sub(1);
+        mask.set_lines(lines.iter().enumerate().take(rows).map(|(row, line)| Line {
+            top: (row as f32 * size).floor() as u32,
+            bottom: if row == last { h } else { ((row + 1) as f32 * size).floor() as u32 },
+            width: (line.chars().take(cols).count() as f32 * CELL_W * s).ceil() as u32,
+        }));
+        mask
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // indices < 8
+fn draw_glyph(mask: &mut Mask, rows: [u8; GLYPH_ROWS], x0: f32, y0: f32, s: f32) {
+    for (ry, bits) in rows.iter().enumerate() {
+        for bx in 0..GLYPH_COLS {
+            if bits & (LEFT_COLUMN >> bx) != 0 {
+                mask.add_rect(x0 + f32::from(bx) * s, y0 + ry as f32 * s, s, s);
+            }
+        }
+    }
+}
+
+/// A glyph is 5 columns by 7 rows; bit 4 of a row is its leftmost column.
+const GLYPH_COLS: u8 = 5;
+const GLYPH_ROWS: usize = 7;
+const LEFT_COLUMN: u8 = 0x10;
+/// The face starts at `' '`.
+const FIRST_CHAR: u32 = 0x20;
+
+const BOX: [u8; GLYPH_ROWS] = [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F];
+
+/// The rows of `ch`, top first; bit 4 is the leftmost column.
+fn glyph(ch: char) -> [u8; GLYPH_ROWS] {
+    let i = u32::from(ch).wrapping_sub(FIRST_CHAR);
+    usize::try_from(i).ok().and_then(|i| FONT.get(i)).copied().unwrap_or(BOX)
+}
+
+/// Printable ASCII, `' '` (0x20) to `'~'` (0x7E).
+#[rustfmt::skip]
+const FONT: [[u8; GLYPH_ROWS]; 95] = [
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00], [0x04,0x04,0x04,0x04,0x04,0x00,0x04], // space !
+    [0x0A,0x0A,0x0A,0x00,0x00,0x00,0x00], [0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A], // " #
+    [0x04,0x0F,0x14,0x0E,0x05,0x1E,0x04], [0x18,0x19,0x02,0x04,0x08,0x13,0x03], // $ %
+    [0x0C,0x12,0x14,0x08,0x15,0x12,0x0D], [0x0C,0x04,0x08,0x00,0x00,0x00,0x00], // & '
+    [0x02,0x04,0x08,0x08,0x08,0x04,0x02], [0x08,0x04,0x02,0x02,0x02,0x04,0x08], // ( )
+    [0x00,0x04,0x15,0x0E,0x15,0x04,0x00], [0x00,0x04,0x04,0x1F,0x04,0x04,0x00], // * +
+    [0x00,0x00,0x00,0x00,0x0C,0x04,0x08], [0x00,0x00,0x00,0x1F,0x00,0x00,0x00], // , -
+    [0x00,0x00,0x00,0x00,0x00,0x0C,0x0C], [0x00,0x01,0x02,0x04,0x08,0x10,0x00], // . /
+    [0x0E,0x11,0x13,0x15,0x19,0x11,0x0E], [0x04,0x0C,0x04,0x04,0x04,0x04,0x0E], // 0 1
+    [0x0E,0x11,0x01,0x02,0x04,0x08,0x1F], [0x1F,0x02,0x04,0x02,0x01,0x11,0x0E], // 2 3
+    [0x02,0x06,0x0A,0x12,0x1F,0x02,0x02], [0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E], // 4 5
+    [0x06,0x08,0x10,0x1E,0x11,0x11,0x0E], [0x1F,0x01,0x02,0x04,0x08,0x08,0x08], // 6 7
+    [0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E], [0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C], // 8 9
+    [0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00], [0x00,0x0C,0x0C,0x00,0x0C,0x04,0x08], // : ;
+    [0x02,0x04,0x08,0x10,0x08,0x04,0x02], [0x00,0x00,0x1F,0x00,0x1F,0x00,0x00], // < =
+    [0x08,0x04,0x02,0x01,0x02,0x04,0x08], [0x0E,0x11,0x01,0x02,0x04,0x00,0x04], // > ?
+    [0x0E,0x11,0x01,0x0D,0x15,0x15,0x0E], [0x0E,0x11,0x11,0x11,0x1F,0x11,0x11], // @ A
+    [0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E], [0x0E,0x11,0x10,0x10,0x10,0x11,0x0E], // B C
+    [0x1C,0x12,0x11,0x11,0x11,0x12,0x1C], [0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F], // D E
+    [0x1F,0x10,0x10,0x1E,0x10,0x10,0x10], [0x0E,0x11,0x10,0x17,0x11,0x11,0x0F], // F G
+    [0x11,0x11,0x11,0x1F,0x11,0x11,0x11], [0x0E,0x04,0x04,0x04,0x04,0x04,0x0E], // H I
+    [0x07,0x02,0x02,0x02,0x02,0x12,0x0C], [0x11,0x12,0x14,0x18,0x14,0x12,0x11], // J K
+    [0x10,0x10,0x10,0x10,0x10,0x10,0x1F], [0x11,0x1B,0x15,0x15,0x11,0x11,0x11], // L M
+    [0x11,0x11,0x19,0x15,0x13,0x11,0x11], [0x0E,0x11,0x11,0x11,0x11,0x11,0x0E], // N O
+    [0x1E,0x11,0x11,0x1E,0x10,0x10,0x10], [0x0E,0x11,0x11,0x11,0x15,0x12,0x0D], // P Q
+    [0x1E,0x11,0x11,0x1E,0x14,0x12,0x11], [0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E], // R S
+    [0x1F,0x04,0x04,0x04,0x04,0x04,0x04], [0x11,0x11,0x11,0x11,0x11,0x11,0x0E], // T U
+    [0x11,0x11,0x11,0x11,0x11,0x0A,0x04], [0x11,0x11,0x11,0x15,0x15,0x15,0x0A], // V W
+    [0x11,0x11,0x0A,0x04,0x0A,0x11,0x11], [0x11,0x11,0x11,0x0A,0x04,0x04,0x04], // X Y
+    [0x1F,0x01,0x02,0x04,0x08,0x10,0x1F], [0x0E,0x08,0x08,0x08,0x08,0x08,0x0E], // Z [
+    [0x00,0x10,0x08,0x04,0x02,0x01,0x00], [0x0E,0x02,0x02,0x02,0x02,0x02,0x0E], // \ ]
+    [0x04,0x0A,0x11,0x00,0x00,0x00,0x00], [0x00,0x00,0x00,0x00,0x00,0x00,0x1F], // ^ _
+    [0x08,0x04,0x02,0x00,0x00,0x00,0x00], [0x00,0x00,0x0E,0x01,0x0F,0x11,0x0F], // ` a
+    [0x10,0x10,0x16,0x19,0x11,0x11,0x1E], [0x00,0x00,0x0E,0x10,0x10,0x11,0x0E], // b c
+    [0x01,0x01,0x0D,0x13,0x11,0x11,0x0F], [0x00,0x00,0x0E,0x11,0x1F,0x10,0x0E], // d e
+    [0x06,0x09,0x08,0x1C,0x08,0x08,0x08], [0x00,0x0F,0x11,0x11,0x0F,0x01,0x0E], // f g
+    [0x10,0x10,0x16,0x19,0x11,0x11,0x11], [0x04,0x00,0x0C,0x04,0x04,0x04,0x0E], // h i
+    [0x02,0x00,0x06,0x02,0x02,0x12,0x0C], [0x10,0x10,0x12,0x14,0x18,0x14,0x12], // j k
+    [0x0C,0x04,0x04,0x04,0x04,0x04,0x0E], [0x00,0x00,0x1A,0x15,0x15,0x11,0x11], // l m
+    [0x00,0x00,0x16,0x19,0x11,0x11,0x11], [0x00,0x00,0x0E,0x11,0x11,0x11,0x0E], // n o
+    [0x00,0x00,0x1E,0x11,0x1E,0x10,0x10], [0x00,0x00,0x0D,0x13,0x0F,0x01,0x01], // p q
+    [0x00,0x00,0x16,0x19,0x10,0x10,0x10], [0x00,0x00,0x0E,0x10,0x0E,0x01,0x1E], // r s
+    [0x08,0x08,0x1C,0x08,0x08,0x09,0x06], [0x00,0x00,0x11,0x11,0x11,0x13,0x0D], // t u
+    [0x00,0x00,0x11,0x11,0x11,0x0A,0x04], [0x00,0x00,0x11,0x11,0x15,0x15,0x0A], // v w
+    [0x00,0x00,0x11,0x0A,0x04,0x0A,0x11], [0x00,0x00,0x11,0x11,0x0F,0x01,0x0E], // x y
+    [0x00,0x00,0x1F,0x02,0x04,0x08,0x1F], [0x02,0x04,0x04,0x08,0x04,0x04,0x02], // z {
+    [0x04,0x04,0x04,0x04,0x04,0x04,0x04], [0x08,0x04,0x04,0x02,0x04,0x04,0x08], // | }
+    [0x00,0x00,0x08,0x15,0x02,0x00,0x00],                                       // ~
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_are_bounded() {
+        assert!(Mask::new(MAX_MASK_SIDE + 1, 1).is_none());
+        assert!(Mask::new(MAX_MASK_SIDE, MAX_MASK_SIDE).is_none());
+        assert_eq!(Mask::new(3, 2).map(|m| m.len()), Some(6));
+    }
+
+    #[test]
+    fn bitmap_text_has_the_cell_layout() {
+        let m = BitmapFont.render("Hi", 8.0);
+        assert_eq!((m.width(), m.height()), (12, 8));
+        // 'H' row 0 is 0x11: columns 0 and 4 lit.
+        assert_eq!(&m.row(0)[..6], &[255, 0, 0, 0, 255, 0]);
+        let two = BitmapFont.render("a\nbc", 8.0);
+        assert_eq!((two.width(), two.height()), (12, 16));
+        assert!(BitmapFont.render("x", f32::NAN).is_empty());
+        assert!(BitmapFont.render("", 10.0).is_empty());
+    }
+
+    #[test]
+    fn long_or_huge_text_is_cut_to_the_budget() {
+        let long = "W".repeat(100_000);
+        let m = BitmapFont.render(&long, 11.9);
+        assert!(m.width() <= MAX_MASK_SIDE && m.len() <= MAX_MASK_BYTES);
+        let tall = "W\n".repeat(10_000);
+        let m = BitmapFont.render(&tall, 400.0);
+        assert!(m.height() <= MAX_MASK_SIDE && m.len() <= MAX_MASK_BYTES);
+        assert_eq!(glyph('\u{2192}'), BOX);
+        assert_eq!(glyph('~'), FONT[94]);
+    }
+}

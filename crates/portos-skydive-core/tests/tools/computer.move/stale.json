@@ -1,0 +1,33 @@
+{
+  "tool": "computer.move",
+  "variant": "stale",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "stale": true
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 1
+        },
+        "y": {
+          "absolute": 2
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "skipped",
+        "code": "stale_context"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

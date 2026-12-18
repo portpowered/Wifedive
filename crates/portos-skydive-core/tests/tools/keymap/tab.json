@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "tab",
+  "layers": [
+    "G1"
+  ],
+  "row": "tab",
+  "chord": "tab",
+  "translation": "Tab",
+  "outcome": "translated"
+}

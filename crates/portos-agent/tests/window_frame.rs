@@ -43,6 +43,22 @@ const PAGE: &str = r#"
 "#;
 
 #[test]
+fn window_frame_functions_fit_in_sixty_lines() {
+    // Named functions in the frame's IIFE close at the same indent as their
+    // declaration. Count nested callbacks as part of the enclosing function.
+    let mut lines = FRAME.lines();
+    let mut checked_menu = false;
+    while let Some(line) = lines.next() {
+        let Some(declaration) = line.strip_prefix("  function ") else { continue };
+        let name = declaration.split_once('(').unwrap().0;
+        let length = lines.by_ref().position(|line| line == "  }").expect("function closing brace") + 2;
+        assert!(length <= 60, "window.js: {name} is {length} lines (limit 60)");
+        checked_menu |= name == "trayMenu";
+    }
+    assert!(checked_menu, "the size check must cover trayMenu");
+}
+
+#[test]
 fn window_frame_js() {
     let Some(exe) = browser::find_or_skip("window_frame_js") else { return };
     let dir = tempfile::tempdir().unwrap();

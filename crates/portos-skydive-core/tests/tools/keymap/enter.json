@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "enter",
+  "layers": [
+    "G1"
+  ],
+  "row": "enter",
+  "chord": "enter",
+  "translation": "Enter",
+  "outcome": "translated"
+}

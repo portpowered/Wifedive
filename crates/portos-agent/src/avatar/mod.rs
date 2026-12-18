@@ -20,39 +20,64 @@
 //! what it can do, `POST` to do one), which the worker runs with
 //! `portos-tray` ([`crate::tray`]).
 //!
+//! With `voice = "wifedive"` the page shows the input line under the droid
+//! ([`line`]): each frame carries it ([`Frame::line`]), and its commands
+//! are `POST /v1/say`, `/v1/mic` and `/v1/stop`.
+//!
 //! Every request must carry the server's random token (`?t=`) and a `Host`
 //! of `127.0.0.1:<port>` or `localhost:<port>` (against DNS rebinding);
 //! anything else gets an empty 403.
 
 mod http;
+pub mod line;
 pub mod readings;
+mod routes;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
-use tokio::time::{Instant, interval_at, timeout};
+use tokio::time::timeout;
 
-use http::{Head, ReadError};
+use http::Head;
 use portos_jsonrpc::{RpcError, error_codes};
 
 use crate::character::Pack;
 use crate::machine::MachineError;
 use crate::settings::typed;
-use crate::surface::{Stale, Surfaces};
+use crate::surface::Surfaces;
+pub use line::Line;
 
 const PAGE: &[u8] = include_bytes!("../../assets/index.html");
-const SCRIPT: &[u8] = include_bytes!("../../assets/avatar.js");
+/// The complete avatar.js served to the page. The headless camera probe instruments
+/// this same bundle so its script order and dependencies stay in sync.
+pub const SCRIPT: &[u8] = concat!(
+    "\"use strict\";\n(() => {\n",
+    include_str!("../../assets/avatar/setup.js"),
+    include_str!("../../assets/avatar/character.js"),
+    include_str!("../../assets/avatar/page.js"),
+    include_str!("../../assets/avatar/call.js"),
+    include_str!("../../assets/avatar.js"),
+    "})();\n",
+)
+.as_bytes();
+const CALL_BUTTON: &[u8] = include_bytes!("../../assets/call-button.js");
 const CAPTIONS: &[u8] = include_bytes!("../../assets/captions.js");
-const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
+const INPUT_LINE: &[u8] = include_bytes!("../../assets/inputline.js");
+const PERF_PANEL: &[u8] = include_bytes!("../../assets/perfpanel.js");
+const STYLE: &[u8] = concat!(
+    include_str!("../../assets/avatar.css"),
+    include_str!("../../assets/avatar/controls.css"),
+    include_str!("../../assets/avatar/perf.css")
+)
+.as_bytes();
 const SUBTITLES: &[u8] = include_bytes!("../../assets/subtitles.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
 const OUTLINE: &[u8] = include_bytes!("../../assets/outline.js");
@@ -91,6 +116,9 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// A click is answered within this: it may wait for Codex to start
 /// ([`crate::codex::Deadlines::starting_click`], 8 s).
 const WAKE_TIMEOUT: Duration = Duration::from_secs(12);
+/// Typed text is answered within this: with no call up, `say` starts one
+/// and waits for it to open (wifedive: about 11.5 s at most).
+const SAY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a model or emote file may take to send.
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 /// After a response, unread request bytes are drained for this long so that
@@ -158,6 +186,23 @@ pub struct Frame {
     /// tray's click). The page passes it to the window as "show". Only in
     /// the frame that carries it.
     pub show: Option<u64>,
+    /// `voice = "wifedive"`: the input line under the droid. Not sent at all
+    /// with another voice, whose page has no line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<Line>,
+    /// `voice = "wifedive"`: where the wifedive call is, from the route's
+    /// attributes (`connecting`, `listening`, `thinking`, `working`, `paused` or
+    /// `ended`), while one is up; the session is then the call's. Not sent
+    /// with no call, nor with another voice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<&'static str>,
+    /// A notice for the active wifedive call, shown once per session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_notice: Option<crate::wifedive::cards::CallNotice>,
+    /// `voice = "wifedive"`: the performance panel under the droid, while a call is open and the
+    /// wifedive instance's `performance_stats` is on. Not sent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perf: Option<crate::wifedive::perf::Panel>,
 }
 
 /// The reply to a session another agent started (`start-session` with
@@ -179,12 +224,15 @@ pub struct CallText {
     pub text: String,
 }
 
+/// The avatar process and sequence number of a confirmed Windows shortcut press.
+pub type ShortcutPress = [u32; 2];
+
 /// What the page asks of the worker.
 #[derive(Debug)]
 pub enum AvatarRequest {
     /// `POST /v1/wake`: a click on the character. Reply whether the droid
     /// takes it, or why not (the page gets a 409 with the reason).
-    Wake { reply: oneshot::Sender<Result<(), String>> },
+    Wake { press: Option<ShortcutPress>, reply: oneshot::Sender<Result<(), String>> },
     /// `POST /v1/call`: the page's SDP offer. Reply with the SDP answer, or
     /// an error text (the page gets a 502 with it).
     Call { sdp: String, reply: oneshot::Sender<Result<String, String>> },
@@ -198,6 +246,8 @@ pub enum AvatarRequest {
     /// `POST /v1/call-up`: the call's connection is up (the page plays the
     /// connect chime): the voice can be heard from now on.
     CallUp,
+    /// `POST /v1/dismissed`: the user closed the error state's card.
+    Dismissed,
     /// `POST /v1/ended` with the body `hang-up`: the user pressed End call.
     /// The session ends, whatever it is doing, as `end-session` ends it.
     HangUp,
@@ -205,10 +255,22 @@ pub enum AvatarRequest {
     /// menu's tray actions. Reply with what the menu can do now, or why the
     /// action did not happen.
     Tray { action: Option<crate::tray::TrayAction>, reply: oneshot::Sender<Result<crate::tray::TrayStatus, String>> },
+    /// `GET /v1/tasks`: the local Wifedive task snapshot.
+    Tasks { cursor: Option<String>, reply: crate::wifedive::TasksReply },
     /// `POST /v1/surface/action`: a click on a surface's button, as the
     /// brain turn it makes ([`Surfaces::action`]). Reply whether the turn
     /// started.
     Action { text: String, reply: oneshot::Sender<Result<(), MachineError>> },
+    /// `POST /v1/say`: Enter in the input line (wifedive): the typed text,
+    /// trimmed, for the call. Reply whether it went into the call; the page
+    /// keeps the text when it did not.
+    Say { text: String, reply: oneshot::Sender<bool> },
+    /// `POST /v1/mic` with `on` or `off`: the input line's microphone.
+    Mic { on: bool },
+    /// `POST /v1/stop`: the input line's Stop: the call ends.
+    Stop,
+    /// The native shortcut registration result, sent by the authenticated page.
+    Hotkey(serde_json::Map<String, serde_json::Value>),
 }
 
 /// The running server; dropping it stops it.
@@ -223,6 +285,7 @@ struct Shared {
     emotes: Option<PathBuf>,
     character: Option<Pack>,
     requests: mpsc::Sender<AvatarRequest>,
+    usage: crate::codex::usage::Usage,
     latest: Mutex<Frame>,
     frames: broadcast::Sender<Frame>,
     /// Picture requests to the open pages (`event: look`).
@@ -280,6 +343,7 @@ impl AvatarServer {
             emotes,
             character,
             requests,
+            usage: crate::codex::usage::Usage::new(),
             latest: Mutex::new(Frame::default()),
             frames,
             looks,
@@ -293,6 +357,11 @@ impl AvatarServer {
         });
         tokio::spawn(accept(listener, Arc::clone(&shared)));
         Ok(AvatarServer { shared })
+    }
+
+    #[must_use]
+    pub(crate) fn usage(&self) -> crate::codex::usage::Usage {
+        self.shared.usage.clone()
     }
 
     #[must_use]
@@ -379,6 +448,15 @@ impl Gestures {
     /// [`UNKNOWN_GESTURE`] (`INVALID_PARAMS`) for a name that is no
     /// gesture; [`NO_AVATAR_PAGE`] when no page is open to show it.
     pub fn show(&self, name: &str) -> Result<crate::gestures::Gesture, RpcError> {
+        self.play(name, None)
+    }
+
+    /// The page plays one head shake for each counted refusal, even if one is already playing.
+    pub(crate) fn show_refusal_shakes(&self, count: u64) -> Result<crate::gestures::Gesture, RpcError> {
+        self.play(crate::gestures::SHAKE_HEAD, Some(count))
+    }
+
+    fn play(&self, name: &str, repeat: Option<u64>) -> Result<crate::gestures::Gesture, RpcError> {
         let shared = &self.shared;
         let Some(gesture) = crate::gestures::find(shared.emotes.as_deref(), name) else {
             let known: Vec<String> = self.all().into_iter().map(|g| g.name).collect();
@@ -393,12 +471,15 @@ impl Gestures {
         };
         let now = std::time::Instant::now();
         let mut playing = shared.playing.lock().unwrap_or_else(PoisonError::into_inner);
-        if playing.as_ref().is_some_and(|(name, until)| *name == gesture.name && now < *until) {
+        if repeat.is_none() && playing.as_ref().is_some_and(|(name, until)| *name == gesture.name && now < *until) {
             return Ok(gesture);
         }
         let id = shared.next_gesture.fetch_add(1, Ordering::Relaxed) + 1;
-        let event = serde_json::json!({"id": id, "name": gesture.name, "ms": gesture.duration_ms}).to_string();
-        if shared.gestures.receiver_count() == 0 || shared.gestures.send(event).is_err() {
+        let mut event = serde_json::json!({"id": id, "name": gesture.name, "ms": gesture.duration_ms});
+        if let Some(count) = repeat {
+            event["repeat"] = count.into();
+        }
+        if shared.gestures.receiver_count() == 0 || shared.gestures.send(event.to_string()).is_err() {
             return Err(typed(error_codes::UNAVAILABLE, NO_AVATAR_PAGE, "no avatar page is open to show the gesture"));
         }
         *playing = Some((gesture.name.clone(), now + Duration::from_millis(gesture.duration_ms)));
@@ -545,7 +626,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
-                    serve(stream, &shared).await;
+                    routes::serve(stream, &shared).await;
                     drop(permit);
                 });
             }
@@ -553,610 +634,4 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
-}
-
-async fn serve(mut stream: TcpStream, shared: &Shared) {
-    let _ = stream.set_nodelay(true);
-    match http::read_head(&mut stream).await {
-        Ok(head) => {
-            if route(&mut stream, shared, head).await == Done::Respond {
-                linger(&mut stream).await;
-            }
-        }
-        Err(ReadError::Gone) => {}
-        Err(ReadError::Bad) => {
-            http::status(&mut stream, 400).await;
-            linger(&mut stream).await;
-        }
-        Err(ReadError::TooLarge) => {
-            http::status(&mut stream, 413).await;
-            linger(&mut stream).await;
-        }
-    }
-}
-
-/// How a route left the connection.
-#[derive(PartialEq, Eq)]
-enum Done {
-    /// A response was written; drain and close.
-    Respond,
-    /// A stream ended, or the client is gone: just close.
-    Close,
-}
-
-/// The page's commands to the worker: `POST` only, each an [`AvatarRequest`].
-const COMMANDS: &[&str] = &["/v1/wake", "/v1/speaking", "/v1/ended", "/v1/call", "/v1/call-text", "/v1/call-up"];
-
-async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done {
-    if !shared.authorized(&head) {
-        // The browser's own favicon probe carries no token: a quiet 404 rather
-        // than a 403. The page links the icon with its token.
-        let status = if head.path == "/favicon.ico" { 404 } else { 403 };
-        http::status(stream, status).await;
-        return Done::Respond;
-    }
-    let get = matches!(head.method.as_str(), "GET" | "HEAD");
-    let head_only = head.method == "HEAD";
-    let post = head.method == "POST";
-    let asset = match head.path.as_str() {
-        "/" | "/index.html" => Some((PAGE, HTML)),
-        "/avatar.js" => Some((SCRIPT, JAVASCRIPT)),
-        "/captions.js" => Some((CAPTIONS, JAVASCRIPT)),
-        "/avatar.css" => Some((STYLE, CSS)),
-        "/subtitles.css" => Some((SUBTITLES, CSS)),
-        "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
-        "/outline.js" => Some((OUTLINE, JAVASCRIPT)),
-        "/characters.js" => Some((CHARACTERS, JAVASCRIPT)),
-        "/a2ui.js" => Some((A2UI_SCRIPT, JAVASCRIPT)),
-        "/a2ui.css" => Some((A2UI_STYLE, CSS)),
-        "/tokens.css" => Some((TOKENS, CSS)),
-        "/type.css" => Some((TYPE_SCALE, CSS)),
-        "/error-card.css" => Some((ERROR_CARD, CSS)),
-        "/errors.js" => Some((ERRORS, JAVASCRIPT)),
-        "/manrope.woff2" => Some((FONT, WOFF2)),
-        "/favicon.ico" => Some((ICON, ICO)),
-        _ => None,
-    };
-    if let Some((body, kind)) = asset {
-        if get {
-            http::respond(stream, 200, Some(kind), body, head_only).await;
-        } else {
-            http::status(stream, 405).await;
-        }
-        return Done::Respond;
-    }
-    let path = head.path.clone();
-    match path.as_str() {
-        "/v1/model.vrm" | "/v1/events" | "/v1/surface/events" if !get => http::status(stream, 405).await,
-        "/v1/model.vrm" => match &shared.model {
-            Some(model) => send_file(stream, model, GLTF_BINARY, head_only).await,
-            None => http::status(stream, 404).await,
-        },
-        "/v1/events" => return events(stream, shared, head_only).await,
-        "/v1/surface/events" => return surface_events(stream, shared, head_only).await,
-        "/v1/surface/action" | "/v1/surface/hide" if !post => http::status(stream, 405).await,
-        "/v1/surface/action" | "/v1/surface/hide" => return surface_post(stream, shared, &mut head).await,
-        "/v1/readings" if !post => http::status(stream, 405).await,
-        "/v1/readings" => return readings_post(stream, &mut head).await,
-        "/v1/tray" if !get && !post => http::status(stream, 405).await,
-        "/v1/tray" => return tray(stream, shared, &mut head, post).await,
-        _ if COMMANDS.contains(&path.as_str()) && !post => http::status(stream, 405).await,
-        _ if COMMANDS.contains(&path.as_str()) => return command(stream, shared, &mut head).await,
-        _ => {
-            if let Some(look) = path.strip_prefix("/v1/look/") {
-                if !post {
-                    http::status(stream, 405).await;
-                    return Done::Respond;
-                }
-                return picture(stream, shared, look, &mut head).await;
-            }
-            if let Some(file) = path.strip_prefix("/v1/character/") {
-                if get {
-                    character_file(stream, shared, file, head_only).await;
-                } else {
-                    http::status(stream, 405).await;
-                }
-                return Done::Respond;
-            }
-            match path.strip_prefix("/v1/emotes/") {
-                Some(name) if get => emote(stream, shared, name, head_only).await,
-                Some(_) => http::status(stream, 405).await,
-                None => http::status(stream, 404).await,
-            }
-        }
-    }
-    Done::Respond
-}
-
-/// Serves `/v1/emotes/<name>`: a gesture's definition (what the page's VRM
-/// runtime asks for: a bare name), else a plain file name inside the emotes
-/// directory.
-async fn emote(stream: &mut TcpStream, shared: &Shared, raw: &str, head_only: bool) {
-    if let Some(gesture) = http::percent_decode(raw).and_then(|name| crate::gestures::find(shared.emotes.as_deref(), &name)) {
-        http::respond(stream, 200, Some(JSON), gesture.definition.as_bytes(), head_only).await;
-        return;
-    }
-    let (Some(dir), Some(name)) = (&shared.emotes, emote_name(raw)) else {
-        http::status(stream, 404).await;
-        return;
-    };
-    let kind = match Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("vrma" | "glb") => GLTF_BINARY,
-        Some("json") => JSON,
-        _ => "application/octet-stream",
-    };
-    send_file(stream, &dir.join(name), kind, head_only).await;
-}
-
-/// Serves `/v1/character/<path>`: the pack's manifest or one of the assets
-/// it lists; anything else is a 404.
-async fn character_file(stream: &mut TcpStream, shared: &Shared, raw: &str, head_only: bool) {
-    let Some(pack) = &shared.character else {
-        http::status(stream, 404).await;
-        return;
-    };
-    let Some(file) =
-        http::percent_decode(raw).filter(|f| (f == crate::character::MANIFEST || crate::character::plain_path(f)) && pack.has(f))
-    else {
-        http::status(stream, 404).await;
-        return;
-    };
-    let kind = match Path::new(&file).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("js") => JAVASCRIPT,
-        Some("json") => JSON,
-        Some("png") => PNG,
-        Some("webp") => "image/webp",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("css") => CSS,
-        Some("glb" | "vrm" | "vrma") => GLTF_BINARY,
-        _ => "application/octet-stream",
-    };
-    send_file(stream, &pack.dir.join(&file), kind, head_only).await;
-}
-
-/// The decoded emote name, when it is a plain file name: letters, digits,
-/// `-`, `_`, `.` and spaces, not starting with a dot, no `..`.
-fn emote_name(raw: &str) -> Option<String> {
-    let name = http::percent_decode(raw)?;
-    let plain = !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
-    plain.then_some(name)
-}
-
-/// Sends a file from disk; a missing file (or a directory) is a 404.
-async fn send_file(stream: &mut TcpStream, path: &Path, kind: &str, head_only: bool) {
-    let opened = async {
-        let file = tokio::fs::File::open(path).await?;
-        let meta = file.metadata().await?;
-        Ok::<_, std::io::Error>((file, meta))
-    };
-    let (file, meta) = match opened.await {
-        Ok((file, meta)) if meta.is_file() => (file, meta),
-        _ => {
-            http::status(stream, 404).await;
-            return;
-        }
-    };
-    let len = meta.len();
-    let send = async {
-        stream.write_all(&http::head_bytes(200, Some(kind), len)).await?;
-        if !head_only {
-            tokio::io::copy(&mut file.take(len), stream).await?;
-        }
-        stream.flush().await
-    };
-    let _ = timeout(FILE_TIMEOUT, send).await;
-}
-
-/// `GET /v1/events`: the latest frame, then every published frame, as SSE.
-async fn events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Done {
-    let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-    if head_only {
-        let _ = timeout(http::WRITE_TIMEOUT, stream.write_all(sse.as_bytes())).await;
-        return Done::Respond;
-    }
-    let (mut frames, first) = shared.subscribe();
-    let mut looks = shared.looks.subscribe();
-    let mut gestures = shared.gestures.subscribe();
-    let mut out = sse.as_bytes().to_vec();
-    out.extend_from_slice(&data(&first));
-    let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
-    let (mut reader, mut writer) = stream.split();
-    let mut sink = [0u8; 512];
-    loop {
-        if !out.is_empty() {
-            let write = async {
-                writer.write_all(&out).await?;
-                writer.flush().await
-            };
-            if !matches!(timeout(http::WRITE_TIMEOUT, write).await, Ok(Ok(()))) {
-                break;
-            }
-        }
-        out = tokio::select! {
-            () = shared.stopped() => break,
-            read = reader.read(&mut sink) => match read {
-                // The client closed (or sent junk we ignore).
-                Ok(0) | Err(_) => break,
-                Ok(_) => Vec::new(),
-            },
-            _ = keepalive.tick() => b": ka\n\n".to_vec(),
-            frame = frames.recv() => match frame {
-                Ok(frame) => data(&frame),
-                // Fell behind: skip to the latest rather than replay old states.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let (fresh, latest) = shared.subscribe();
-                    frames = fresh;
-                    data(&latest)
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-            look = looks.recv() => match look {
-                Ok(id) => format!("event: look\ndata: {{\"id\":{id}}}\n\n").into_bytes(),
-                // A missed request times out on the worker's side.
-                Err(broadcast::error::RecvError::Lagged(_)) => Vec::new(),
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-            gesture = gestures.recv() => match gesture {
-                Ok(json) => format!("event: gesture
-data: {json}
-
-").into_bytes(),
-                // Old gestures are not worth replaying.
-                Err(broadcast::error::RecvError::Lagged(_)) => Vec::new(),
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-        };
-    }
-    Done::Close
-}
-
-/// `POST /v1/look/<id>` with a JPEG body: the page's picture for request
-/// `id`. `POST /v1/look/<id>/none`: the page has no camera open. 204 when
-/// a waiting request took it; 404 when no request with that id waits (only
-/// the worker issues ids); 400 for a body that is not a JPEG; 413 over
-/// [`MAX_PICTURE`]. The picture is never written anywhere.
-async fn picture(stream: &mut TcpStream, shared: &Shared, look: &str, head: &mut Head) -> Done {
-    let (id, none) = match look.strip_suffix("/none") {
-        Some(id) => (id, true),
-        None => (look, false),
-    };
-    let Ok(id) = id.parse::<u64>() else {
-        http::status(stream, 404).await;
-        return Done::Respond;
-    };
-    if head.content_length > MAX_PICTURE {
-        http::status(stream, 413).await;
-        return Done::Respond;
-    }
-    let body = match http::read_body(stream, head).await {
-        Ok(body) => body,
-        Err(ReadError::Gone) => return Done::Close,
-        Err(ReadError::Bad) => {
-            http::status(stream, 400).await;
-            return Done::Respond;
-        }
-        Err(ReadError::TooLarge) => {
-            http::status(stream, 413).await;
-            return Done::Respond;
-        }
-    };
-    let picture = if none {
-        None
-    } else if body.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some(body)
-    } else {
-        http::status(stream, 400).await;
-        return Done::Respond;
-    };
-    let status = if shared.answer(id, picture) { 204 } else { 404 };
-    http::status(stream, status).await;
-    Done::Respond
-}
-
-/// `GET /v1/surface/events`: the surface (or `null`) now, then after every
-/// change, as SSE. A page that falls behind gets the latest only.
-async fn surface_events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Done {
-    let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-    if head_only {
-        let _ = timeout(http::WRITE_TIMEOUT, stream.write_all(sse.as_bytes())).await;
-        return Done::Respond;
-    }
-    let mut surfaces = shared.surfaces.watch();
-    let mut out = sse.as_bytes().to_vec();
-    // Serialized JSON has no raw newlines: one `data:` line per surface.
-    out.extend_from_slice(format!("data: {}\n\n", *surfaces.borrow_and_update()).as_bytes());
-    let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
-    let (mut reader, mut writer) = stream.split();
-    let mut sink = [0u8; 512];
-    loop {
-        if !out.is_empty() {
-            let write = async {
-                writer.write_all(&out).await?;
-                writer.flush().await
-            };
-            if !matches!(timeout(http::WRITE_TIMEOUT, write).await, Ok(Ok(()))) {
-                break;
-            }
-        }
-        out = tokio::select! {
-            () = shared.stopped() => break,
-            read = reader.read(&mut sink) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(_) => Vec::new(),
-            },
-            _ = keepalive.tick() => b": ka\n\n".to_vec(),
-            changed = surfaces.changed() => match changed {
-                Ok(()) => format!("data: {}\n\n", *surfaces.borrow_and_update()).into_bytes(),
-                Err(_) => break,
-            },
-        };
-    }
-    Done::Close
-}
-
-/// `POST /v1/surface/action` and `/v1/surface/hide`, with a JSON body
-/// `{"surfaceId", "componentId"}` (hide: `surfaceId` only). The page names
-/// the surface and the button; what the click does is read from the surface
-/// the droid holds. 204 when taken; 409 when the page is behind the droid
-/// (another surface, no such button) or, for a click, the droid is busy
-/// with a turn; 503 when it is not ready or not running.
-async fn surface_post(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Done {
-    let body = match http::read_body(stream, head).await {
-        Ok(body) => body,
-        Err(ReadError::Gone) => return Done::Close,
-        Err(ReadError::Bad) => {
-            http::status(stream, 400).await;
-            return Done::Respond;
-        }
-        Err(ReadError::TooLarge) => {
-            http::status(stream, 413).await;
-            return Done::Respond;
-        }
-    };
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let field = |key: &str| body.get(key).and_then(serde_json::Value::as_str);
-    let stale = |why: Stale| match why {
-        Stale::Surface => &b"the droid no longer holds this surface"[..],
-        Stale::Button => &b"the surface has no such button"[..],
-    };
-    let (Some(surface), hide) = (field("surfaceId"), head.path == "/v1/surface/hide") else {
-        http::status(stream, 400).await;
-        return Done::Respond;
-    };
-    if hide {
-        match shared.surfaces.hide(surface) {
-            Ok(()) => http::status(stream, 204).await,
-            Err(why) => http::respond(stream, 409, Some(TEXT), stale(why), false).await,
-        }
-        return Done::Respond;
-    }
-    let Some(component) = field("componentId") else {
-        http::status(stream, 400).await;
-        return Done::Respond;
-    };
-    let text = match shared.surfaces.action(surface, component) {
-        Ok(text) => text,
-        Err(why) => {
-            http::respond(stream, 409, Some(TEXT), stale(why), false).await;
-            return Done::Respond;
-        }
-    };
-    let (reply, started) = oneshot::channel();
-    if !shared.forward(AvatarRequest::Action { text, reply }).await {
-        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
-        return Done::Respond;
-    }
-    match timeout(FORWARD_TIMEOUT, started).await {
-        Ok(Ok(Ok(()))) => http::status(stream, 204).await,
-        Ok(Ok(Err(MachineError::Busy))) => {
-            http::respond(stream, 409, Some(TEXT), b"the droid is still working on the last request", false).await;
-        }
-        Ok(Ok(Err(_))) => http::respond(stream, 503, Some(TEXT), b"the droid is not set up yet", false).await,
-        Ok(Err(_)) | Err(_) => http::respond(stream, 503, Some(TEXT), b"the agent did not answer", false).await,
-    }
-    Done::Respond
-}
-
-/// One SSE event carrying `frame` as JSON.
-fn data(frame: &Frame) -> Vec<u8> {
-    match serde_json::to_string(frame) {
-        Ok(json) => format!("data: {json}\n\n").into_bytes(),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// The POST routes: read the body, hand the request to the worker.
-async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Done {
-    let body = match http::read_body(stream, head).await {
-        Ok(body) => body,
-        Err(ReadError::Gone) => return Done::Close,
-        Err(ReadError::Bad) => {
-            http::status(stream, 400).await;
-            return Done::Respond;
-        }
-        Err(ReadError::TooLarge) => {
-            http::status(stream, 413).await;
-            return Done::Respond;
-        }
-    };
-    let request = match head.path.as_str() {
-        "/v1/wake" => {
-            wake(stream, shared).await;
-            return Done::Respond;
-        }
-        "/v1/ended" => match body.trim_ascii() {
-            b"" => AvatarRequest::Ended,
-            b"hang-up" => AvatarRequest::HangUp,
-            _ => {
-                http::status(stream, 400).await;
-                return Done::Respond;
-            }
-        },
-        "/v1/call-text" => {
-            let Some(id) = std::str::from_utf8(body.trim_ascii()).ok().and_then(|id| id.parse().ok()) else {
-                http::status(stream, 400).await;
-                return Done::Respond;
-            };
-            AvatarRequest::CallTextSent(id)
-        }
-        "/v1/call-up" => AvatarRequest::CallUp,
-        "/v1/speaking" => match body.trim_ascii() {
-            b"1" => AvatarRequest::Speaking(true),
-            b"0" => AvatarRequest::Speaking(false),
-            _ => {
-                http::status(stream, 400).await;
-                return Done::Respond;
-            }
-        },
-        _ => {
-            call(stream, shared, body).await;
-            return Done::Respond;
-        }
-    };
-    let status = if shared.forward(request).await { 204 } else { 503 };
-    http::status(stream, status).await;
-    Done::Respond
-}
-
-/// `POST /v1/readings` with a subtitle line as UTF-8 text: 200 with its
-/// [`readings::Line`] as JSON; 400 for text that is not UTF-8, 413 for more
-/// than [`readings::MAX_TEXT`] bytes.
-async fn readings_post(stream: &mut TcpStream, head: &mut Head) -> Done {
-    if head.content_length > readings::MAX_TEXT {
-        http::status(stream, 413).await;
-        return Done::Respond;
-    }
-    let body = match http::read_body(stream, head).await {
-        Ok(body) => body,
-        Err(ReadError::Gone) => return Done::Close,
-        Err(ReadError::Bad) => {
-            http::status(stream, 400).await;
-            return Done::Respond;
-        }
-        Err(ReadError::TooLarge) => {
-            http::status(stream, 413).await;
-            return Done::Respond;
-        }
-    };
-    let Ok(text) = std::str::from_utf8(&body) else {
-        http::status(stream, 400).await;
-        return Done::Respond;
-    };
-    match serde_json::to_vec(&readings::line(text)) {
-        Ok(json) => http::respond(stream, 200, Some(JSON), &json, false).await,
-        Err(_) => http::status(stream, 500).await,
-    }
-    Done::Respond
-}
-
-/// How long the page waits for the tray (two `portos-tray` runs, or three).
-const TRAY_TIMEOUT: Duration = Duration::from_secs(35);
-
-/// `GET /v1/tray`: 200 with the [`crate::tray::TrayStatus`] JSON. `POST
-/// /v1/tray` with `choose-agent`, `settings`, `setup` or
-/// `start-at-sign-in on|off`: 200
-/// with the status after it, 409 with the reason when it did not happen
-/// (no tray, none running), 400 for another body, 503 when the worker is
-/// gone or the tray does not answer.
-async fn tray(stream: &mut TcpStream, shared: &Shared, head: &mut Head, post: bool) -> Done {
-    let action = if post {
-        let body = match http::read_body(stream, head).await {
-            Ok(body) => body,
-            Err(ReadError::Gone) => return Done::Close,
-            Err(ReadError::Bad | ReadError::TooLarge) => {
-                http::status(stream, 400).await;
-                return Done::Respond;
-            }
-        };
-        let Some(action) = std::str::from_utf8(&body).ok().and_then(crate::tray::TrayAction::parse) else {
-            http::respond(stream, 400, Some(TEXT), b"unknown tray action", false).await;
-            return Done::Respond;
-        };
-        Some(action)
-    } else {
-        None
-    };
-    let (reply, taken) = oneshot::channel();
-    if !shared.forward(AvatarRequest::Tray { action, reply }).await {
-        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
-        return Done::Respond;
-    }
-    match timeout(TRAY_TIMEOUT, taken).await {
-        Ok(Ok(Ok(status))) => {
-            let body = serde_json::to_vec(&status).unwrap_or_default();
-            http::respond(stream, 200, Some(JSON), &body, false).await;
-        }
-        Ok(Ok(Err(reason))) => http::respond(stream, 409, Some(TEXT), reason.as_bytes(), false).await,
-        _ => http::respond(stream, 503, Some(TEXT), b"the tray is not answering", false).await,
-    }
-    Done::Respond
-}
-
-/// `POST /v1/wake`: 204 when the droid takes the click, 409 with the
-/// reason when it cannot (Codex not ready, setting up), 503 when the worker
-/// is gone. While Codex starts, the answer waits for it, 8 s at most.
-async fn wake(stream: &mut TcpStream, shared: &Shared) {
-    let (reply, taken) = oneshot::channel();
-    if !shared.forward(AvatarRequest::Wake { reply }).await {
-        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
-        return;
-    }
-    match timeout(WAKE_TIMEOUT, taken).await {
-        Ok(Ok(Ok(()))) => http::status(stream, 204).await,
-        Ok(Ok(Err(reason))) => http::respond(stream, 409, Some(TEXT), reason.as_bytes(), false).await,
-        _ => http::respond(stream, 503, Some(TEXT), b"the agent is not answering", false).await,
-    }
-}
-
-/// `POST /v1/call`: relays the SDP offer and answers with the worker's SDP.
-async fn call(stream: &mut TcpStream, shared: &Shared, body: Vec<u8>) {
-    let Ok(sdp) = String::from_utf8(body) else {
-        http::status(stream, 400).await;
-        return;
-    };
-    if sdp.trim().is_empty() {
-        http::status(stream, 400).await;
-        return;
-    }
-    let (reply, answer) = oneshot::channel();
-    if !shared.forward(AvatarRequest::Call { sdp, reply }).await {
-        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
-        return;
-    }
-    let answer = tokio::select! {
-        () = shared.stopped() => Err("the avatar server stopped".to_owned()),
-        answer = timeout(call_timeout(), answer) => match answer {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err("the agent dropped the call".to_owned()),
-            Err(_) => Err("the agent did not answer the call in time".to_owned()),
-        },
-    };
-    match answer {
-        Ok(sdp) => http::respond(stream, 200, Some("application/sdp"), sdp.as_bytes(), false).await,
-        Err(error) => http::respond(stream, 502, Some(TEXT), error.as_bytes(), false).await,
-    }
-}
-
-/// Closes our side, then drains what the client still sends (a body we did
-/// not read) for a moment, so the close does not reset the connection
-/// before the client has read the response.
-async fn linger(stream: &mut TcpStream) {
-    if stream.shutdown().await.is_err() {
-        return;
-    }
-    let drain = async {
-        let mut sink = [0u8; 8192];
-        let mut left = 4 * http::MAX_BODY;
-        while left > 0 {
-            match stream.read(&mut sink).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => left = left.saturating_sub(n),
-            }
-        }
-    };
-    let _ = timeout(LINGER, drain).await;
 }

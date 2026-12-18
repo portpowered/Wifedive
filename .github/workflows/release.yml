@@ -2,17 +2,22 @@
 #
 # A pushed v* tag builds and tests the `portos` archive once per target,
 # records each target's gate results, merges the archives and checksums,
-# writes the evidence manifest and creates a DRAFT pre-release with the
+# writes the evidence manifest and creates a DRAFT full release with the
 # changelog section as its notes. Nothing is published: a person reviews
 # the draft and the evidence and publishes it (the human-approval step).
+# An app release is never a pre-release and is marked latest, so the
+# website's download link (GitHub's latest-release download of
+# portos-windows-x64.msi; see RELEASING.md) always serves the newest build: the draft carries that fixed-name copy of
+# the MSI beside the versioned one. Other tags (character packs) are not
+# built here and must stay pre-releases or --latest=false.
 #
 # Signing (release plan §6): for a pushed tag only, the sign-windows and
 # sign-macos jobs sign the Windows and macOS files in the `release-signing`
 # environment, which its reviewers approve. Each signs only when that
 # environment has its secrets; without them it does nothing, the files stay
-# unsigned and the draft is a pre-release, as before signing existed. The
-# draft is a full release only when every Windows and macOS file is signed
-# (and notarized) and the version is not a pre-release version.
+# unsigned. evidence.json still records whether the files are signed
+# (`release.prerelease` and its reasons); it no longer decides the draft's
+# pre-release mark.
 name: release
 
 on:
@@ -644,9 +649,9 @@ jobs:
           name: evidence
           path: dist/evidence.json
           if-no-files-found: warn
-      # Only for a pushed tag: a pull request's dry run stops here. A
-      # pre-release unless evidence.json says every Windows and macOS file is
-      # signed and notarized and the version is not a pre-release version.
+      # Only for a pushed tag: a pull request's dry run stops here. A full
+      # release, marked latest when published, with the fixed-name MSI copy
+      # the website links to (same bytes as the versioned MSI).
       - name: draft release
         if: github.ref_type == 'tag'
         env:
@@ -654,7 +659,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           python3 scripts/release.py notes "${TAG#v}" --out notes.md
-          prerelease=--prerelease
-          if [ "$(jq -r '.release.prerelease' dist/evidence.json)" = false ]; then prerelease=""; fi
-          # shellcheck disable=SC2086 # no argument when empty
-          gh release create "$TAG" --draft $prerelease --verify-tag --title "Port OS Desktop $TAG" --notes-file notes.md dist/*
+          mkdir -p latest
+          msi=$(ls dist/*-windows-x64.msi)
+          cp "$msi" latest/portos-windows-x64.msi
+          gh release create "$TAG" --draft --latest --verify-tag --title "Port OS Wifedive $TAG" --notes-file notes.md \
+            dist/* latest/portos-windows-x64.msi

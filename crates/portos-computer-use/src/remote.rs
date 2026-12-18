@@ -13,7 +13,7 @@
 //! | `backend/hello` | `{protocolVersion}` | `{protocolVersion, capabilities}` |
 //! | `backend/applications` | — | `{applications}` |
 //! | `backend/windows` | `{appId}` | `{windows}` |
-//! | `backend/observe` | `{windowId}` | observation (`png` is base64) |
+//! | `backend/observe` | `{windowId}` | observation (`image` is base64 PNG or JPEG) |
 //! | `backend/capture-display` | — | observation |
 //! | `backend/act` | `{window, input}` | `{}` |
 //! | `backend/launch` | `{appId}` | `{}` |

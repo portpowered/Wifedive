@@ -1,0 +1,26 @@
+{
+  "tool": "computer.hotkey",
+  "variant": "unknown",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.hotkey",
+        "name": "mission_control"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "failed",
+        "code": "invalid_command"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

@@ -63,6 +63,7 @@ pub struct Setting {
 /// The settings, in the order the window and `portos agent settings` show
 /// them.
 pub const SETTINGS: &[Setting] = &[
+    Setting { key: "voice", kind: Kind::Text },
     Setting { key: "voice_name", kind: Kind::Text },
     Setting { key: "live_instructions", kind: Kind::Text },
     Setting { key: "codex_instructions", kind: Kind::Text },
@@ -84,6 +85,7 @@ pub fn setting(key: &str) -> Option<Setting> {
 #[must_use]
 pub fn default(key: &str) -> Value {
     match key {
+        "voice" => json!("live"),
         "live_instructions" | "codex_instructions" => json!(""),
         "camera" => json!(false),
         "sounds" => json!(true),
@@ -146,6 +148,9 @@ pub fn check(key: &str, value: &Value) -> Result<(), Invalid> {
     }
     let text = value.as_str().unwrap_or_default();
     match key {
+        "voice" if !matches!(text, "live" | "realtime" | "wifedive" | "off") => {
+            Err(invalid(key, "VOICE_INVALID", format!("voice {text:?} is not live, realtime, wifedive or off")))
+        }
         "voice_name" if !is_voice_name(text) => {
             Err(invalid(key, "VOICE_NAME_INVALID", format!("voice_name {text:?} is not a voice name (lowercase letters, such as juniper)")))
         }
@@ -212,6 +217,8 @@ mod tests {
         assert_eq!(parse("model", "gpt-6.2-sol").unwrap(), Some(json!("gpt-6.2-sol")));
         assert_eq!(parse("live_instructions", "").unwrap(), None, "empty is the default");
         assert_eq!(parse("voice_name", "  ").unwrap(), None);
+        assert_eq!(parse("voice", "").unwrap(), None);
+        assert_eq!(parse("voice", "wifedive").unwrap(), Some(json!("wifedive")));
         assert!(check("live_instructions", &json!("a".repeat(LIVE_INSTRUCTIONS_MAX))).is_ok());
         // Characters, not bytes.
         assert!(check("codex_instructions", &json!("é".repeat(CODEX_INSTRUCTIONS_MAX))).is_ok());
@@ -226,6 +233,7 @@ mod tests {
         for (key, text, reason) in [
             ("codex_reasoning_effort", "extreme", "REASONING_EFFORT_INVALID"),
             ("voice_name", "Juniper", "VOICE_NAME_INVALID"),
+            ("voice", "unsupported", "VOICE_INVALID"),
             ("model", "gpt 6", "MODEL_INVALID"),
             ("session_idle_seconds", "1", "SESSION_IDLE_INVALID"),
             ("session_idle_seconds", "soon", "SETTING_TYPE_INVALID"),

@@ -1,0 +1,22 @@
+# Release layout: this directory plus bin/portos-skydive-worker[.exe].
+manifest_version = 1
+[plugin]
+id = "wifedive"
+version = "0.1.0"
+name = "Wifedive"
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+[runtime]
+kind = "native"
+executable = "bin/portos-skydive-worker"
+[instance]
+config_schema = "config.schema.json"
+[execution]
+startup_timeout_ms = 10000
+shutdown_timeout_ms = 5000
+max_concurrent_requests = 4
+[permissions]
+local_network = false
+desktop = true

@@ -1,5 +1,7 @@
 //! Command dispatch.
 
+mod self_update;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -10,12 +12,14 @@ use serde_json::{Value, json};
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
-use crate::{
-    Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, UpdateCmd, serve, service, update,
-};
+use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, UpdateCmd, serve};
+
+mod system;
+use system::{service_install, service_uninstall};
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
     let home = Home::resolve(cli.home.clone()).map_err(exit::layout)?;
+    portos_config::statement_cache::enable(&home.cache_dir());
     let out = Out { json: cli.json };
     let ne = cli.no_ephemeral;
     match cli.command {
@@ -25,23 +29,55 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             Ok(())
         }
         Command::Daemon { service } => serve::daemon(home, service).await,
-        Command::Stop => {
-            let client = Client::connect(&home, true, Need::Nothing).await?;
-            let r = client.call("daemon/stop", Value::Null).await;
-            client.close().await;
-            r?;
-            if !out.json {
-                println!("Stop requested.");
-            }
-            Ok(())
-        }
+        Command::Stop => request_stop(&home, out).await,
         Command::AppServer { listen } => serve::app_server(home, &listen).await,
         Command::Mcp => serve::mcp(home, ne).await,
         Command::Status => one_shot(&home, ne, Need::Nothing, "daemon/status", Value::Null, |v, daemon| out.status(v, daemon)).await,
-        Command::Config(ConfigCmd::Validate) => validate(&home, out),
-        Command::Config(ConfigCmd::Plan) => config_plan(&home, out).await,
-        Command::Config(ConfigCmd::Apply) => {
-            let client = Client::connect(&home, true, Need::Nothing).await.map_err(|f| {
+        Command::Config(cmd) => config(&home, cmd, out).await,
+        Command::Instances(cmd) => instances(&home, ne, cmd, out).await,
+        Command::Devices(cmd) => devices(&home, ne, cmd, out).await,
+        Command::Plugin(PluginCmd::List) => {
+            out.plugins(&portos_config::installed_plugins(&home));
+            Ok(())
+        }
+        Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
+        Command::Plugin(PluginCmd::Remove { id, version }) => remove_plugin(&home, &id, &version, out),
+        Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
+        Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
+        Command::Doctor => doctor(&home, out).await,
+        Command::Agent(cmd) => crate::agent::run(&home, ne, cmd, out).await,
+        Command::Wifedive(cmd) => crate::wifedive::run(&home, cmd, out).await,
+        Command::Events { types, count } => crate::events::run(&home, types, count, out).await,
+        Command::Logs { count } => crate::events::logs(&home, count, out).await,
+        Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
+        Command::Cloud(cmd) => cloud(&home, ne, cmd, out).await,
+        Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
+        Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,
+        Command::Update { check: Some(UpdateCmd::Check { url }), .. } => self_update::update_check(&home, &out, url).await,
+        Command::Update { check: None, rollback: true, dry_run, .. } => self_update::update_rollback(&home, &out, dry_run).await,
+        Command::Update { check: None, from, url, dry_run, .. } => self_update::self_update(&home, out, from, url, dry_run).await,
+    }
+}
+
+async fn cloud(home: &Home, no_ephemeral: bool, cmd: CloudCmd, out: Out) -> Result<(), Failure> {
+    match cmd {
+        CloudCmd::Status => one_shot(home, no_ephemeral, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
+        // The daemon runs the link and waits for approval (the setup window).
+        CloudCmd::Link { no_wait: true, .. } => one_shot(home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
+        CloudCmd::Link { no_browser, .. } => link(home, out, no_browser).await,
+        CloudCmd::Unlink => one_shot(home, no_ephemeral, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
+        CloudCmd::Publish { instance } => publication(home, no_ephemeral, &out, &instance, true).await,
+        CloudCmd::Unpublish { instance } => publication(home, no_ephemeral, &out, &instance, false).await,
+    }
+}
+
+async fn config(home: &Home, cmd: ConfigCmd, out: Out) -> Result<(), Failure> {
+    match cmd {
+        ConfigCmd::Validate => validate(home, out),
+        ConfigCmd::EnableDevPlugins => portos_config::enable_dev_plugin_trust(home).map_err(exit::dev_trust),
+        ConfigCmd::Plan => config_plan(home, out).await,
+        ConfigCmd::Apply => {
+            let client = Client::connect(home, true, Need::Nothing).await.map_err(|f| {
                 if f.code == exit::NO_DAEMON {
                     Failure::new(exit::NO_DAEMON, "no daemon is running; the configuration applies when `portos daemon` starts (check it with `portos config validate`)")
                 } else {
@@ -53,28 +89,32 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             out.plan_or_report(&r?);
             Ok(())
         }
-        Command::Instances(cmd) => instances(&home, ne, cmd, out).await,
-        Command::Devices(DevicesCmd::List { query, interface }) => {
+    }
+}
+
+async fn devices(home: &Home, ne: bool, cmd: DevicesCmd, out: Out) -> Result<(), Failure> {
+    match cmd {
+        DevicesCmd::List { query, interface } => {
             let params = json!({"query": query, "interface": interface});
-            one_shot(&home, ne, Need::All, "endpoints/query", strip_nulls(params), |v, _| out.devices(v)).await
+            one_shot(home, ne, Need::All, "endpoints/query", strip_nulls(params), |v, _| out.devices(v)).await
         }
-        Command::Devices(DevicesCmd::Show { target }) => {
-            let need = need_for(&home, &target);
-            one_shot(&home, ne, need, "attributes/query", json!({"target": target}), |v, _| out.attributes(v)).await
+        DevicesCmd::Show { target } => {
+            let need = need_for(home, &target);
+            one_shot(home, ne, need, "attributes/query", json!({"target": target}), |v, _| out.attributes(v)).await
         }
-        Command::Devices(DevicesCmd::Control { target, capability, message, body, body_file, timeout_ms }) => {
+        DevicesCmd::Control { target, capability, message, body, body_file, timeout_ms } => {
             let body = control_body(body, body_file)?;
-            let need = need_for(&home, &target);
+            let need = need_for(home, &target);
             let params = strip_nulls(json!({
                 "target": target,
                 "message": format!("{capability}/{message}"),
                 "body": body,
                 "timeoutMs": timeout_ms,
             }));
-            one_shot(&home, ne, need, "message/dispatch", params, |v, _| out.dispatch(v)).await
+            one_shot(home, ne, need, "message/dispatch", params, |v, _| out.dispatch(v)).await
         }
-        Command::Devices(DevicesCmd::Commands { dispatch_id }) => {
-            let client = Client::connect(&home, true, Need::Nothing).await.map_err(|f| {
+        DevicesCmd::Commands { dispatch_id } => {
+            let client = Client::connect(home, true, Need::Nothing).await.map_err(|f| {
                 if f.code == exit::NO_DAEMON {
                     Failure::new(exit::NO_DAEMON, "no daemon is running; only a daemon keeps its recent commands")
                 } else {
@@ -86,46 +126,31 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             out.commands(&r?);
             Ok(())
         }
-        Command::Plugin(PluginCmd::List) => {
-            out.plugins(&portos_config::installed_plugins(&home));
-            Ok(())
-        }
-        Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
-        Command::Plugin(PluginCmd::Remove { id, version }) => remove_plugin(&home, &id, &version, out),
-        Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
-        Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
-        Command::Doctor => doctor(&home, out).await,
-        Command::Agent(cmd) => crate::agent::run(&home, ne, cmd, out).await,
-        Command::Events { types, count } => crate::events::run(&home, types, count, out).await,
-        Command::Logs { count } => crate::events::logs(&home, count, out).await,
-        Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
-        Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
-        // The daemon runs the link and waits for approval (the setup window).
-        Command::Cloud(CloudCmd::Link { no_wait: true, .. }) => {
-            one_shot(&home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await
-        }
-        Command::Cloud(CloudCmd::Link { no_browser, .. }) => link(&home, out, no_browser).await,
-        Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
-        Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
-        Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,
-        Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
-        Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
-        Command::Update { check: Some(UpdateCmd::Check { url }), .. } => update_check(&home, &out, url).await,
-        Command::Update { check: None, rollback: true, dry_run, .. } => update_rollback(&home, &out, dry_run).await,
-        Command::Update { check: None, from, url, dry_run, .. } => self_update(&home, out, from, url, dry_run).await,
     }
 }
 
-/// The trusted release keys, saying so when they are the development test trust.
-/// The body of `devices control`: `--body`, or the JSON in `--body-file`.
+/// `portos stop`: asks the running daemon to stop.
+async fn request_stop(home: &Home, out: Out) -> Result<(), Failure> {
+    let client = Client::connect(home, true, Need::Nothing).await?;
+    let r = client.call("daemon/stop", Value::Null).await;
+    client.close().await;
+    r?;
+    if !out.json {
+        println!("Stop requested.");
+    }
+    Ok(())
+}
+
+/// The body of `devices control`: `--body`, or the JSON in `--body-file`
+/// (`-`: standard input, so the body is never on the command line).
 /// A UTF-8 byte order mark, which Windows PowerShell 5 writes, is skipped.
-fn control_body(body: Option<String>, body_file: Option<std::path::PathBuf>) -> Result<Option<Value>, Failure> {
+fn control_body(body: Option<String>, body_file: Option<PathBuf>) -> Result<Option<Value>, Failure> {
     match (body, body_file) {
         (Some(b), _) => {
             Ok(Some(serde_json::from_str(&b).map_err(|e| Failure::new(exit::USAGE, format!("--body is not valid JSON: {e}")))?))
         }
         (None, Some(path)) => {
-            let text = std::fs::read_to_string(&path)
+            let text = if path.as_os_str() == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&path) }
                 .map_err(|e| Failure::new(exit::USAGE, format!("cannot read --body-file {}: {e}", path.display())))?;
             let value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .map_err(|e| Failure::new(exit::USAGE, format!("--body-file {} is not valid JSON: {e}", path.display())))?;
@@ -133,212 +158,6 @@ fn control_body(body: Option<String>, body_file: Option<std::path::PathBuf>) -> 
         }
         (None, None) => Ok(None),
     }
-}
-
-fn update_keys() -> Result<(Vec<ed25519_dalek::VerifyingKey>, bool), Failure> {
-    let (keys, test_trust) = update::trusted_keys()?;
-    if test_trust {
-        eprintln!("warning: development build; verifying with the test key in {}", update::TEST_KEY_VAR);
-    }
-    Ok((keys, test_trust))
-}
-
-/// `--url`, or `[update] url` in portos.toml.
-fn update_channel(home: &Home, url: Option<String>) -> Result<update::Channel, Failure> {
-    let url = match url {
-        Some(u) => u,
-        None => portos_config::load_config(home)
-            .map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?
-            .update
-            .url
-            .ok_or_else(|| {
-            portos_jsonrpc::RpcError::new(
-                portos_jsonrpc::error_codes::INVALID_PARAMS,
-                "no update channel: pass --from <dir> or --url <url>, or set [update] url in portos.toml",
-            )
-            .with_data("reason", json!("UPDATE_NO_SOURCE"))
-        })?,
-    };
-    Ok(update::Channel::new(&url)?)
-}
-
-async fn update_check(home: &Home, out: &Out, url: Option<String>) -> Result<(), Failure> {
-    let (keys, test_trust) = update_keys()?;
-    let channel = update_channel(home, url)?;
-    let (metadata, signature) = channel.metadata().await?;
-    let running = env!("CARGO_PKG_VERSION");
-    let release = update::verify_metadata(&metadata, &signature, &keys, running, &update::platform(), update::now_secs())?;
-    let available = release.order == std::cmp::Ordering::Greater;
-    let managed = std::env::current_exe().ok().and_then(|exe| update::managed_by(&exe));
-    if out.json {
-        out.value(&json!({
-            "running": running,
-            "latest": release.version,
-            "updateAvailable": available,
-            "archive": release.name,
-            "channel": channel.url(),
-            "testTrust": test_trust,
-            "managedBy": managed,
-        }));
-    } else if available {
-        let how = managed.as_deref().map_or("`portos update`", update::managed_update_hint);
-        println!("portos {} is available; this is {running}. Update with {how}.", release.version);
-    } else if release.order == std::cmp::Ordering::Less {
-        println!("The channel's release, {}, is older than this {running}; there is nothing to update.", release.version);
-    } else {
-        println!("portos {running} is up to date.");
-    }
-    Ok(())
-}
-
-/// After the binary was swapped: a registered per-user service for this
-/// home and binary restarts on the new one; anything else keeps running
-/// the old one. Returns (restarted, a daemon still runs the old binary).
-async fn restart_after_swap(home: &Home, done: &str) -> Result<(bool, bool), Failure> {
-    let restart = match service_definition(home) {
-        Ok(d) if std::fs::read(&d.path).is_ok_and(|c| c == d.bytes()) => Some(d),
-        _ => None,
-    };
-    let restarted = match &restart {
-        Some(d) => {
-            let failed =
-                |e: String| Failure::new(exit::FAILURE, format!("{done}, but restarting the service failed: {e}; restart it yourself"));
-            if cfg!(windows) {
-                stop_daemon(home).await.map_err(|f| failed(f.message))?;
-            }
-            // Unloading a service that is not running may fail; loading must not.
-            for c in &d.unload {
-                if let Err(e) = service::run(c) {
-                    tracing::warn!("{e}");
-                }
-            }
-            d.load.iter().try_for_each(|c| service::run(c)).map_err(failed)?;
-            true
-        }
-        None => false,
-    };
-    let daemon_running = !restarted && matches!(ipc::connect(home).await, Ok(Some(_)));
-    Ok((restarted, daemon_running))
-}
-
-async fn update_rollback(home: &Home, out: &Out, dry_run: bool) -> Result<(), Failure> {
-    let running = env!("CARGO_PKG_VERSION");
-    let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
-    update::refuse_managed(&exe)?;
-    let previous = update::previous_path(&exe);
-    let mut report = json!({
-        "from": running,
-        "executable": exe.display().to_string(),
-        "previous": previous.display().to_string(),
-        "dryRun": dry_run,
-        "rolledBack": false,
-    });
-    if dry_run {
-        if !previous.is_file() {
-            return Err(update::rollback_unavailable(&previous).into());
-        }
-        if out.json {
-            out.value(&report);
-        } else {
-            println!("Would put {} back in place of {} ({running}).", previous.display(), exe.display());
-        }
-        return Ok(());
-    }
-    let done = update::rollback(&exe)?;
-    report["rolledBack"] = json!(true);
-    report["replaced"] = json!(done.replaced);
-    let (restarted, daemon_running) = restart_after_swap(home, "rolled back").await?;
-    report["serviceRestarted"] = json!(restarted);
-    report["daemonStillOld"] = json!(daemon_running);
-    if out.json {
-        out.value(&report);
-    } else {
-        println!("Rolled back {} from {running}; {running} is kept as {}.", exe.display(), previous.display());
-        if !done.replaced.is_empty() {
-            println!("Also put back the previous {}.", done.replaced.join(" and "));
-        }
-        if restarted {
-            println!("Restarted the service.");
-        } else if daemon_running {
-            println!("The running daemon still runs {running}: stop it with `portos stop` and start it again.");
-        }
-    }
-    Ok(())
-}
-
-/// Removes the download directory however the update ends.
-struct Downloads(PathBuf);
-
-impl Drop for Downloads {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<String>, dry_run: bool) -> Result<(), Failure> {
-    let (keys, test_trust) = update_keys()?;
-    let running = env!("CARGO_PKG_VERSION");
-    let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
-    update::refuse_managed(&exe)?;
-    let mut downloads = None;
-    let (v, source) = if let Some(dir) = from {
-        (update::verify(&dir, &keys, running, &update::platform(), update::now_secs())?, dir.display().to_string())
-    } else {
-        let channel = update_channel(home, url)?;
-        let (metadata, signature) = channel.metadata().await?;
-        let release = update::verify_metadata(&metadata, &signature, &keys, running, &update::platform(), update::now_secs())?;
-        release.refuse_downgrade(running)?;
-        let archive = if release.order == std::cmp::Ordering::Equal || dry_run {
-            // Not downloaded: only the signed metadata is verified.
-            PathBuf::from(&release.name)
-        } else {
-            let dir = exe.parent().map_or_else(|| PathBuf::from(".portos-download"), |d| d.join(".portos-download"));
-            let guard = downloads.insert(Downloads(dir));
-            channel.archive(&release, &guard.0).await?
-        };
-        (release.verified(archive), channel.url().to_owned())
-    };
-    let mut report = json!({
-        "from": running,
-        "to": v.version,
-        "source": source,
-        "executable": exe.display().to_string(),
-        "testTrust": test_trust,
-        "dryRun": dry_run,
-        "updated": false,
-    });
-    if v.current || dry_run {
-        if out.json {
-            out.value(&report);
-        } else if v.current {
-            println!("portos {running} is already the version in {source}.");
-        } else {
-            println!("Would update {} from {running} to {} ({} from {source}).", exe.display(), v.version, v.archive.display());
-        }
-        return Ok(());
-    }
-    let done = update::install(&v, &exe)?;
-    let previous = done.previous;
-    report["updated"] = json!(true);
-    report["previous"] = json!(previous.display().to_string());
-    report["replaced"] = json!(done.replaced);
-    let (restarted, daemon_running) = restart_after_swap(home, &format!("updated to {}", v.version)).await?;
-    report["serviceRestarted"] = json!(restarted);
-    report["daemonStillOld"] = json!(daemon_running);
-    if out.json {
-        out.value(&report);
-    } else {
-        println!("Updated {} from {running} to {}. The previous binary is {}.", exe.display(), v.version, previous.display());
-        if done.replaced.iter().any(|r| r == "plugins") {
-            println!("The bundled plugins were updated too; reinstall them with `portos plugin install --from` to use the new versions.");
-        }
-        if restarted {
-            println!("Restarted the service.");
-        } else if daemon_running {
-            println!("The running daemon still runs {running}: stop it with `portos stop` and start it again.");
-        }
-    }
-    Ok(())
 }
 
 async fn one_shot(
@@ -360,135 +179,6 @@ async fn one_shot(
 async fn publication(home: &Home, ne: bool, out: &Out, instance: &str, publish: bool) -> Result<(), Failure> {
     let params = json!({"instance": instance, "publish": publish});
     one_shot(home, ne, Need::Nothing, "cloud/publication/update", params, |v, _| out.value(v)).await
-}
-
-fn service_definition(home: &Home) -> Result<service::Definition, Failure> {
-    let unsupported = |e: String| Failure::new(exit::FAILURE, e);
-    let exe = std::env::current_exe().map_err(|e| unsupported(format!("cannot find the portos executable: {e}")))?;
-    let root = std::path::absolute(home.root()).map_err(|e| unsupported(format!("{}: {e}", home.root().display())))?;
-    let dirs = service::UserDirs::current().map_err(unsupported)?;
-    service::definition(std::env::consts::OS, &exe, &root, &dirs).map_err(unsupported)
-}
-
-fn commands_json(commands: &[Vec<String>]) -> Value {
-    json!(commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>())
-}
-
-async fn service_install(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
-    let d = service_definition(home)?;
-    let report = json!({"definition": d.path.display().to_string(), "commands": commands_json(&d.load), "dryRun": dry_run});
-    if dry_run {
-        if out.json {
-            let mut report = report;
-            report["contents"] = json!(d.contents);
-            out.value(&report);
-        } else {
-            println!(
-                "Would write {}:
-
-{}",
-                d.path.display(),
-                d.contents
-            );
-            for c in &d.load {
-                println!("Would run: {}", c.join(" "));
-            }
-        }
-        return Ok(());
-    }
-    // The service would fail to start while another daemon owns the home.
-    if let Ok(Some(peer)) = ipc::connect(home).await {
-        peer.close().await;
-        return Err(Failure::new(
-            exit::HOME_BUSY,
-            "a daemon is already running for this home; stop it with `portos stop`, then install the service",
-        ));
-    }
-    if cfg!(windows) {
-        let portosw = std::env::current_exe()?.with_file_name("portosw.exe");
-        if !portosw.is_file() {
-            return Err(Failure::new(exit::FAILURE, format!("{} is missing; it came in the archive beside portos.exe", portosw.display())));
-        }
-    }
-    if let Some(dir) = d.path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // launchd writes the daemon's log here but does not create the folder.
-    std::fs::create_dir_all(home.logs_dir())?;
-    std::fs::write(&d.path, d.bytes())?;
-    for c in &d.load {
-        service::run(c).map_err(|e| {
-            Failure::new(
-                exit::FAILURE,
-                format!(
-                    "{e}
-The definition is in {}; remove it with `portos service uninstall`.",
-                    d.path.display()
-                ),
-            )
-        })?;
-    }
-    if out.json {
-        out.value(&report);
-    } else {
-        println!("Installed and started the Port OS service ({}).", d.path.display());
-        if let Some(note) = d.note {
-            println!("{note}");
-        }
-    }
-    Ok(())
-}
-
-/// Asks the daemon for this home to stop and waits until it has. Ending
-/// the Windows task stops only `portosw`, not the daemon it started.
-async fn stop_daemon(home: &Home) -> Result<(), Failure> {
-    let Ok(Some(peer)) = ipc::connect(home).await else { return Ok(()) };
-    let stopped = peer.request("daemon/stop", Value::Null, Some(std::time::Duration::from_secs(30))).await;
-    peer.close().await;
-    if let Err(e) = stopped {
-        return Err(Failure::new(exit::HOME_BUSY, format!("cannot stop the running daemon: {e:?}")));
-    }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    while let Ok(Some(peer)) = ipc::connect(home).await {
-        peer.close().await;
-        if tokio::time::Instant::now() >= deadline {
-            return Err(Failure::new(exit::HOME_BUSY, "the daemon did not stop within 30 seconds"));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    Ok(())
-}
-
-async fn service_uninstall(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
-    let d = service_definition(home)?;
-    let installed = d.path.exists();
-    let report = json!({"definition": d.path.display().to_string(), "installed": installed, "commands": commands_json(&d.unload), "dryRun": dry_run});
-    if !dry_run && installed {
-        if cfg!(windows) {
-            stop_daemon(home).await?;
-        }
-        // Unloading a service that is not loaded fails; removing the file is
-        // what matters, so a failure is only reported.
-        for c in &d.unload {
-            if let Err(e) = service::run(c) {
-                tracing::warn!("{e}");
-            }
-        }
-        std::fs::remove_file(&d.path)?;
-    }
-    if out.json {
-        out.value(&report);
-    } else if !installed {
-        println!("No Port OS service is installed ({} does not exist).", d.path.display());
-    } else if dry_run {
-        for c in &d.unload {
-            println!("Would run: {}", c.join(" "));
-        }
-        println!("Would remove {}", d.path.display());
-    } else {
-        println!("Removed the Port OS service. The home and its data are kept.");
-    }
-    Ok(())
 }
 
 /// The device-code link runs here, in the terminal the user is at: the
@@ -579,7 +269,6 @@ async fn config_plan(home: &Home, out: Out) -> Result<(), Failure> {
     }
 }
 
-/// `("trusted" | "untrusted" | "unsigned", key)`.
 /// `portos instances ...`, each one local API call.
 async fn instances(home: &Home, ne: bool, cmd: InstancesCmd, out: Out) -> Result<(), Failure> {
     match cmd {
@@ -595,8 +284,17 @@ async fn instances(home: &Home, ne: bool, cmd: InstancesCmd, out: Out) -> Result
             let params = json!({"instance": instance, "plugin": plugin, "version": version, "config": config});
             one_shot(home, ne, Need::Nothing, "instances/create", params, |v, _| out.instance_edited("Created", v)).await
         }
-        InstancesCmd::Update { instance, config } => {
-            let params = json!({"instance": instance, "config": json_object(&config)?});
+        InstancesCmd::Update { instance, config, set, remove, merge } => {
+            let params = if let Some(config) = config {
+                let mut params = json!({"instance": instance, "config": json_object(&config)?});
+                if merge {
+                    params["merge"] = json!(true);
+                }
+                params
+            } else {
+                let set = set.as_deref().map(json_object).transpose()?.unwrap_or_else(|| json!({}));
+                json!({"instance": instance, "set": set, "remove": remove})
+            };
             one_shot(home, ne, Need::Nothing, "instances/update", params, |v, _| out.instance_edited("Updated", v)).await
         }
         InstancesCmd::Delete { instance } => {

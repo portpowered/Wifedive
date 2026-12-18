@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "option+delete",
+  "layers": [
+    "G1"
+  ],
+  "row": "option+delete",
+  "chord": "option+delete",
+  "translation": "Ctrl+Backspace",
+  "outcome": "translated"
+}

@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "fn+down",
+  "layers": [
+    "G1"
+  ],
+  "row": "fn+down",
+  "chord": "fn+down",
+  "translation": "PageDown",
+  "outcome": "translated"
+}

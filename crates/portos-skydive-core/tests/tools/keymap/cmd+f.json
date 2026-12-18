@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "cmd+f",
+  "layers": [
+    "G1"
+  ],
+  "row": "cmd+f",
+  "chord": "cmd+f",
+  "translation": "Ctrl+F",
+  "outcome": "translated"
+}

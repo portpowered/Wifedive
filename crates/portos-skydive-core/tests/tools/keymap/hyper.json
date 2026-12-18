@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "hyper",
+  "layers": [
+    "G1"
+  ],
+  "row": "unknown key",
+  "chord": "hyper",
+  "translation": "error:unknown",
+  "outcome": "error"
+}

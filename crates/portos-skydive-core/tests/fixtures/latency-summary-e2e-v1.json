@@ -1,0 +1,10 @@
+{
+  "e2e": {
+    "version": 1,
+    "groups": {"voice": {"scroll": {
+      "coverage": {"eligible": 2, "measured": 1},
+      "request_to_visible": {"count": 1, "p50_us": 133333, "p95_us": 133333, "max_us": 133333}
+    }}},
+    "unmeasured": {"no_visual_change": 1}
+  }
+}

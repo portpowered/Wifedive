@@ -1,0 +1,26 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+doc-valid-idents = ["DPoP", ".."]
+
+# I15: the core has no I/O, no clock, no threads, no randomness.
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::SystemTime::now",
+    "std::thread::sleep",
+    "std::thread::spawn",
+    "std::fs::read",
+    "std::fs::write",
+    "std::fs::File::open",
+    "std::fs::File::create",
+    "std::fs::read_to_string",
+]
+disallowed-types = [
+    "std::collections::HashMap",
+    "std::collections::HashSet",
+    "std::sync::Mutex",
+    "std::sync::RwLock",
+]
+
+# Size limits (docs/skydive-windows-plan.md 6.2): functions at most 60 lines.
+too-many-lines-threshold = 60

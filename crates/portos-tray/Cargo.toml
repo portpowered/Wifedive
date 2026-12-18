@@ -27,8 +27,11 @@ toml.workspace = true
 [dev-dependencies]
 # tests/setup_page.rs: the page in a headless browser against a real
 # droid, with a tiny VRM (`portos_agent::vrm::sample`). Workspace crates.
+# `skydive`: the fake Skydive server, for the first run's practice call
+# (tests/wifedive_oobe.rs). A feature of the test kit; nothing new is downloaded.
 portos-agent.workspace = true
-portos-testkit.workspace = true
+portos-jsonrpc.workspace = true
+portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]

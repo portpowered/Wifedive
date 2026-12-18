@@ -110,10 +110,15 @@ impl Browser {
                 "--headless=new",
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-background-networking",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]",
                 "--disable-extensions",
                 "--use-fake-ui-for-media-stream",
                 "--use-fake-device-for-media-stream",
                 "--autoplay-policy=no-user-gesture-required",
+                // Nothing a test plays reaches the computer's speakers: pages still play and
+                // analyse their audio, but the output is silent.
+                "--mute-audio",
                 // WebRTC to a peer on loopback (the fake realtime peer).
                 "--allow-loopback-in-peer-connection",
                 "--remote-debugging-port=0",

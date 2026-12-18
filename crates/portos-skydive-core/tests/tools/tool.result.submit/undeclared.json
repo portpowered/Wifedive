@@ -1,0 +1,22 @@
+{
+  "tool": "tool.result.submit",
+  "variant": "undeclared",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "tool.call",
+      "call_id": "call",
+      "name": "unused"
+    }
+  ],
+  "expect": {
+    "type": "tool.result.submit",
+    "call_id": "call",
+    "status": "failed",
+    "output": "Tool not declared by Skydive."
+  },
+  "outcome": "failed"
+}

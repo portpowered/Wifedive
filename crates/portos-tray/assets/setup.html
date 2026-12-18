@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- blob: and data: are the VRM runtime's textures, made from the model. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data:; media-src 'self'">
-<title>Port OS</title>
+<title>Port OS Wifedive</title>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="type.css">
@@ -77,7 +77,26 @@
   /* Signed in, the Codex step is its heading alone; the camera step's one
      line is its switch, as prominent. */
   #view-devices .toggle > span:first-child { font: var(--type-heading); }
+  /* The Wifedive steps (oobe.js): the microphone in the camera step's layout,
+     the displays as thumbnails, usage statistics. */
+  #view-mic h2, #view-screen h2, #view-stats h2 { font: var(--type-heading); }
+  .field { display: flex; flex-direction: column; gap: var(--space-2); font: var(--type-label); }
+  select { font: var(--type-body); padding: var(--space-2); border-radius: var(--radius); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-foreground); }
+  .meter { height: 8px; border-radius: var(--radius-pill); background: var(--color-muted); overflow: hidden; }
+  .meter span { display: block; height: 100%; width: 0; background: var(--portos-brand-gold); transition: width 0.1s; }
+  .displays { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+  .display { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; cursor: pointer; font: var(--type-caption); }
+  .display input { position: absolute; opacity: 0; }
+  .display .thumb { width: 160px; display: grid; place-items: center; border: 2px solid var(--color-border); border-radius: var(--radius); background: var(--color-muted); font: var(--type-heading); }
+  .display input:checked ~ .thumb { border-color: var(--portos-brand-gold); }
+  .display input:disabled ~ .thumb, .display input:disabled ~ span { opacity: var(--portos-action-disabled-opacity, 0.5); }
+  .display input:focus-visible ~ .thumb { outline: 2px solid var(--portos-brand-gold); outline-offset: 2px; }
+  .check { display: flex; gap: var(--space-3); align-items: flex-start; cursor: pointer; }
+  button.link { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
   .codex-fix { display: flex; flex-direction: column; gap: var(--space-4); }
+  #view-codex, #view-screen { overflow-y: auto; }
+  #view-screen p { margin: 0; }
+  .wifedive #codex-about, body:not(.wifedive) #codex-access { display: none; }
   #view-codex.ready .codex-fix { display: none; }
   #view-done { align-items: center; justify-content: center; }
   #view-done h2 { font: var(--type-display); letter-spacing: var(--type-display-tracking); }
@@ -107,6 +126,8 @@
   ol.boot-steps li.failed { color: var(--color-destructive); font-weight: var(--type-label-weight); }
   ol.boot-steps li.failed .mark-step { border-color: var(--color-destructive); background: var(--color-destructive); color: var(--color-background); }
   ol.boot-steps li.failed .mark-step::after { content: "!"; }
+  .boot-line { margin: 0; padding-left: calc(40px - 18px); color: var(--color-foreground); font-weight: var(--type-label-weight); }
+  .boot-line.failed { color: var(--color-destructive); }
   @keyframes spin { to { transform: rotate(360deg); } }
   /* Sign in to Port OS: under the stepper, lined up with its labels. */
   .cloud-step { display: flex; flex-direction: column; gap: var(--space-4); padding-left: calc(40px + var(--space-3)); }
@@ -254,19 +275,21 @@
 <body>
 <header>
   <img class="mark" src="portos.svg" alt="">
-  <h1 id="title">Set up Port OS</h1>
+  <h1 id="title">Set up Port OS Wifedive</h1>
 </header>
 <ol class="steps" id="progress" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
 
 <!-- What the stepper shows is told to screen readers by #boot-live: the
      step it is at, or that the start failed and the error card's title. -->
-<section id="view-boot" aria-label="Starting Port OS">
+<section id="view-boot" aria-label="Starting Port OS Wifedive">
   <ol class="boot-steps" id="boot-steps">
-    <li data-stage="daemon"><span class="mark-step" aria-hidden="true"></span><span>Starting Port OS</span></li>
+    <li data-stage="daemon"><span class="mark-step" aria-hidden="true"></span><span>Starting Port OS Wifedive</span></li>
     <li data-stage="cloud" hidden><span class="mark-step" aria-hidden="true"></span><span>Sign in to Port OS</span></li>
     <li data-stage="droid"><span class="mark-step" aria-hidden="true"></span><span>Setting up your agent</span></li>
     <li data-stage="ready"><span class="mark-step" aria-hidden="true"></span><span>Ready</span></li>
   </ol>
+  <!-- Wifedive: this line instead of the list (setup.js). -->
+  <p class="boot-line" id="boot-line" hidden>Starting Port OS Wifedive</p>
   <div class="error-card" id="boot-error" role="alert" hidden>
     <div class="error-card-actions"><button class="primary" id="boot-retry">Try again</button></div>
   </div>
@@ -317,7 +340,8 @@
 <section id="view-codex" aria-labelledby="h-codex">
   <h2 id="h-codex">Codex</h2>
   <div class="codex-fix" id="codex-fix">
-    <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
+    <p class="note" id="codex-about">The droid thinks with Codex, signed in with your ChatGPT account.</p>
+    <p id="codex-access" class="note">Use the ChatGPT account that has Skydive access.</p>
     <div class="status" id="codex-status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
     <div class="error-card" id="codex-error" role="alert" hidden>
       <div class="error-card-actions">
@@ -338,6 +362,10 @@
   </div>
 </section>
 
+<section id="view-checking">
+  <p role="status">Checking Wifedive setup…</p>
+</section>
+
 <section id="view-devices" aria-labelledby="h-devices">
   <h2 id="h-devices" class="sr-only">Camera</h2>
   <label class="toggle">
@@ -348,10 +376,57 @@
   <p class="error" id="camera-error" role="status"></p>
 </section>
 
-<section id="view-done" aria-labelledby="h-done">
-  <h2 id="h-done">Done!</h2>
+<!-- Wifedive (oobe.js): these three take the camera step's place. -->
+<section id="view-mic" aria-labelledby="h-mic">
+  <h2 id="h-mic">Microphone and speaker</h2>
+  <label class="field"><span>Microphone</span><select id="mic-pick"></select></label>
+  <div class="meter" id="mic-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="mic-level"></span></div>
+  <p class="note">We'll play a short sound. Please stay quiet.</p>
+  <div class="row"><button id="mic-test" disabled>Play a test sound</button></div>
+  <p id="mic-echo" role="status"></p>
+  <div class="error-card" id="mic-error" role="alert" hidden>
+    <div class="error-card-actions">
+      <button id="mic-settings">Open settings</button>
+      <button class="primary" id="mic-retry">Try again</button>
+    </div>
+  </div>
+  <div class="error-card" id="mic-save-error" role="alert" hidden></div>
 </section>
 
+<section id="view-screen" aria-labelledby="h-screen">
+  <h2 id="h-screen">Your screen</h2>
+  <p>Your agent will see this display and can click and type anywhere on it.</p>
+  <div class="displays" id="displays" role="radiogroup" aria-label="Displays"></div>
+  <p class="note">It can't see or use the lock screen, admin prompts, or apps running as administrator. Close apps you don't want it to see, such as your password manager.</p>
+  <label class="check"><input type="checkbox" id="screen-ok"><span>I understand that it can click and type anywhere on this display.</span></label>
+  <div class="row"><button id="screen-refuse">Refuse</button></div>
+  <div class="error-card" id="screen-error" role="alert" hidden></div>
+</section>
+
+<section id="view-stats" aria-labelledby="h-stats">
+  <h2 id="h-stats">Usage statistics</h2>
+  <p>wifedive sends anonymous usage statistics (setup steps, session length, error codes, which kinds of tools were used) to help us fix what goes wrong. Never your screen, voice, text or notes.</p>
+  <p class="note"><button class="link" id="stats-what">See exactly what is sent</button>. You can change this later in Settings.</p>
+  <div class="row"><button id="stats-off">Turn off</button></div>
+  <p class="note" id="stats-status" role="status"></p>
+  <div class="error-card" id="stats-error" role="alert" hidden></div>
+</section>
+
+<section id="view-done" aria-labelledby="h-done">
+  <h2 id="h-done">Done!</h2>
+  <p id="try-it" hidden>Click your agent, or press Talk, and say: <em>Circle the clock on my screen.</em></p>
+  <p id="screen-later" hidden>Choose a screen in Settings to start a call</p>
+  <p id="practice-result" role="status" class="note" hidden></p>
+  <p id="practice-end" class="note" hidden>Press End call on the droid when you're finished.</p>
+  <div class="error-card" id="practice-error" role="alert" hidden>
+    <div class="error-card-actions"><button id="practice-retry">Check again</button></div>
+  </div>
+</section>
+
+<div id="wifedive-refresh-error" class="row" hidden>
+  <p role="status">Wifedive setup is busy.</p>
+  <button id="wifedive-refresh-retry">Try again</button>
+</div>
 <footer id="footer">
   <button id="back">Back</button>
   <button class="primary" id="next">Next</button>
@@ -359,6 +434,9 @@
 
 <script src="errors.js"></script>
 <script src="poses.js"></script>
+<script src="oobe.js"></script>
+<script src="carousel-slides.js"></script>
+<script src="carousel.js"></script>
 <script src="setup.js"></script>
 </body>
 </html>

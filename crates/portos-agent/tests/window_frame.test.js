@@ -42,7 +42,7 @@
   for (const [name, b, label] of [
     ["close", close, "Close the droid's window"],
     ["minimize", minimize, "Minimize the droid's window"],
-    ["menu", menu, "Port OS menu"],
+    ["menu", menu, "Port OS Wifedive menu"],
   ]) {
     ok(`${name}: a button`, b instanceof HTMLButtonElement && b.type === "button");
     if (!b) continue;
@@ -99,20 +99,20 @@
   const list = document.getElementById("droid-menu");
   ok("the menu is there", !!list);
   if (!list) return failures;
-  const items = [...list.querySelectorAll("button")];
-  const [choose, settings, setup, signIn] = items;
+  const items = [...list.querySelectorAll("button:not([hidden])")];
+  const [choose, settings, usage, signIn] = items;
   const why = list.querySelector(".why");
   const calls = () => window.__trayCalls.splice(0);
   const disabled = () => items.map((b) => b.getAttribute("aria-disabled"));
   eq("the button says it opens a menu", [menu.getAttribute("aria-haspopup"), menu.getAttribute("aria-expanded")], ["menu", "false"]);
-  eq("the menu is labelled", [list.getAttribute("role"), list.getAttribute("aria-label")], ["menu", "Port OS"]);
+  eq("the menu is labelled", [list.getAttribute("role"), list.getAttribute("aria-label")], ["menu", "Port OS Wifedive"]);
   eq(
     "its items",
     items.map((b) => [b.getAttribute("role"), b.textContent]),
     [
       ["menuitem", "Choose agent…"],
       ["menuitem", "Settings…"],
-      ["menuitem", "Setup…"],
+      ["menuitem", "Usage…"],
       ["menuitemcheckbox", "Start at sign-in"],
     ],
   );
@@ -136,9 +136,7 @@
   // The keyboard moves through the items and Escape closes, back on the button.
   key(choose, "ArrowDown");
   eq("↓ goes to Settings", document.activeElement === settings, true);
-  key(settings, "ArrowDown");
-  eq("↓ goes on to Setup", document.activeElement === setup, true);
-  key(setup, "End");
+  key(settings, "End");
   eq("End goes to the last item", document.activeElement === signIn, true);
   key(signIn, "ArrowDown");
   eq("↓ wraps to the first", document.activeElement === choose, true);
@@ -172,13 +170,20 @@
   eq("Settings asks the tray", calls(), ["POST /v1/tray?t= settings"]);
   eq("the focus is back on the button after Settings", document.activeElement === menu, true);
 
-  // A tray that fails says why, and the menu stays.
-  window.__trayFail = "The Port OS tray failed: the running tray did not answer";
   menu.click();
   await until("the status", () => disabled().join() === "false,false,false,false");
-  setup.click();
+  calls();
+  usage.click();
+  await until("Usage closes the menu", () => list.hidden);
+  eq("Usage asks the tray", calls(), ["POST /v1/tray?t= usage"]);
+
+  // A tray that fails says why, and the menu stays.
+  window.__trayFail = "The Port OS Wifedive tray failed: the running tray did not answer";
+  menu.click();
+  await until("the status", () => disabled().join() === "false,false,false,false");
+  settings.click();
   await until("the failure", () => why.textContent !== "");
-  eq("the failure shows", why.textContent, "The Port OS tray failed: the running tray did not answer");
+  eq("the failure shows", why.textContent, "The Port OS Wifedive tray failed: the running tray did not answer");
   eq("the menu stays open after a failure", list.hidden, false);
   window.__trayFail = null;
 
@@ -191,11 +196,11 @@
   eq("the next click on the character wakes the droid", talked, 1);
 
   // No tray running: the items are off and the menu says why.
-  window.__tray = { available: true, running: false, startAtSignIn: true, reason: "The Port OS tray isn't running" };
+  window.__tray = { available: true, running: false, startAtSignIn: true, reason: "The Port OS Wifedive tray isn't running" };
   calls();
   menu.click();
-  await until("the tray's reason", () => why.textContent === "The Port OS tray isn't running");
-  eq("Choose agent, Settings and Setup are off", disabled(), ["true", "true", "true", "false"]);
+  await until("the tray's reason", () => why.textContent === "The Port OS Wifedive tray isn't running");
+  eq("Choose agent and Settings are off", disabled(), ["true", "true", "true", "false"]);
   eq("start at sign-in shows on", signIn.getAttribute("aria-checked"), "true");
   eq("the items say why", [choose, settings].map((b) => b.getAttribute("aria-describedby")), [why.id, why.id]);
   calls();
@@ -205,9 +210,9 @@
   key(choose, "Escape");
 
   // No tray installed: everything is off.
-  window.__tray = { available: false, running: false, startAtSignIn: null, reason: "The Port OS tray isn't installed here" };
+  window.__tray = { available: false, running: false, startAtSignIn: null, reason: "The Port OS Wifedive tray isn't installed here" };
   menu.click();
-  await until("not installed", () => why.textContent === "The Port OS tray isn't installed here");
+  await until("not installed", () => why.textContent === "The Port OS Wifedive tray isn't installed here");
   eq("all items are off", disabled(), ["true", "true", "true", "true"]);
   key(document.activeElement, "Escape");
   eq("closed", list.hidden, true);

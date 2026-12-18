@@ -10,7 +10,7 @@ It is one program, `portos`, for Windows, macOS and Linux. It is:
 - **an app-server** that another program can embed over stdio (`portos app-server --listen stdio://`);
 - **a Port OS Cloud client** that links with a device code and holds the connection Port OS Cloud uses to reach the devices you share.
 
-> **Status (pre-release).** Releases are unsigned pre-releases on [GitHub](https://github.com/portpowered/portos-desktop/releases), built and tested on Windows, macOS and Linux. The [changelog](CHANGELOG.md) lists what works; the guides say what is not there yet.
+> **Status (pre-release).** Releases are unsigned pre-releases on [GitHub](https://github.com/portpowered/portos-wifedive/releases), built and tested on Windows, macOS and Linux. The [changelog](CHANGELOG.md) lists what works; the guides say what is not there yet.
 
 ## Get started
 

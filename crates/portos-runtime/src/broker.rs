@@ -113,7 +113,7 @@ mod tests {
         let (_, link) = attach_worker(dial(&th).await, "s1").await.unwrap();
         let (r, w) = tokio::io::split(link);
         let remote = RemoteBackend::connect_streams(r, w).await.unwrap();
-        let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})));
+        let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
         let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].clone();
         let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
         let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();

@@ -3,12 +3,13 @@
 //! droid. See `docs/guides/cli.md` ("The tray").
 //!
 //! ```text
-//! portos-tray [--home <dir>] [--setup | --choose-agent | --settings]
+//! portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --usage | --tasks | --screen]
 //!                                           the tray (one per user and home)
 //! portos-tray [--home <dir>] --check [--show]
 //! portos-tray [--home <dir>] --quit         the running tray quits
 //! portos-tray [--home <dir>] --start-at-sign-in on|off
 //! portos-tray [--home <dir>] --status       whether a tray runs, as JSON
+//! portos-tray [--home <dir>] --analytics off  usage statistics off (the installer's ANALYTICS=0)
 //! ```
 //!
 //! `--check` is the tray's start without the tray: it starts the daemon and
@@ -22,10 +23,13 @@
 //! after a first install and `off` before an uninstall); a running tray's
 //! menu shows the change. `--setup` and `--choose-agent` open the setup
 //! page or its agents (Choose agent) in the running tray, or start one;
-//! `--settings`, the Droid settings window.
+//! `--settings`, the Droid settings window; `--screen`, the same window at
+//! its screen section; `--usage`, the `ChatGPT` plan usage window.
 //! `--status` prints `{"running": bool, "startAtSignIn": bool | null}`
 //! (null where there is no start at sign-in) and exits 0: the droid's
-//! window asks it before it offers the tray's actions.
+//! window asks it before it offers the tray's actions. `--analytics off` is
+//! the installer's `ANALYTICS=0`: Wifedive's usage statistics stay off, the
+//! install and update pings included, until turned on in Settings.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 // Elsewhere only `--check` and `--quit` are built in: the menu, the setup
@@ -33,7 +37,6 @@
 #![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 mod autostart;
-mod instance;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 
@@ -42,9 +45,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use portos_config::Home;
-use portos_tray::{first_run, portos};
+use portos_tray::{first_run, instance, portos};
 
-const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --quit | --status | --start-at-sign-in on|off] | [--home <dir>] --check [--show]";
+const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --usage | --tasks | --screen | --quit | --status | --start-at-sign-in on|off | --analytics off] | [--home <dir>] --check [--show]";
 
 /// What this run does.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -58,14 +61,22 @@ enum Mode {
     Choose,
     /// The tray with Droid settings open (or ask the running one to open it).
     Settings,
+    Usage,
+    Tasks,
+    /// The tray with Droid settings open at its screen section.
+    Screen,
     /// Whether a tray runs for the home, and start at sign-in.
     Status,
     /// The tray's start without the tray; `show` also shows the droid.
-    Check { show: bool },
+    Check {
+        show: bool,
+    },
     /// Ask the running tray to quit.
     Quit,
     /// Turn start at sign-in on or off.
     StartAtSignIn(bool),
+    /// The installer's `ANALYTICS=0`: Wifedive's usage statistics off, pings included.
+    AnalyticsOff,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -86,6 +97,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--setup" => modes.push(Mode::Setup),
             "--choose-agent" => modes.push(Mode::Choose),
             "--settings" => modes.push(Mode::Settings),
+            "--usage" => modes.push(Mode::Usage),
+            "--tasks" => modes.push(Mode::Tasks),
+            "--screen" => modes.push(Mode::Screen),
             "--status" => modes.push(Mode::Status),
             "--quit" => modes.push(Mode::Quit),
             "--start-at-sign-in" => modes.push(Mode::StartAtSignIn(match args.next().as_deref() {
@@ -93,6 +107,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 Some("off") => false,
                 _ => return Err("--start-at-sign-in needs `on` or `off`".into()),
             })),
+            "--analytics" => match args.next().as_deref() {
+                Some("off") => modes.push(Mode::AnalyticsOff),
+                _ => return Err("--analytics needs `off` (turn them on in Settings or with `portos wifedive analytics on`)".into()),
+            },
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -102,7 +120,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ([Mode::Check { .. }], show) => Mode::Check { show },
         ([mode], false) => *mode,
         ([_] | [], true) => return Err("--show goes with --check (a second launch of the tray already shows the droid)".into()),
-        _ => return Err("--check, --setup, --choose-agent, --settings, --status, --quit and --start-at-sign-in go alone".into()),
+        _ => {
+            return Err(
+                "--check, --setup, --choose-agent, --settings, --usage, --tasks, --screen, --status, --quit, --start-at-sign-in and --analytics go alone"
+                    .into(),
+            );
+        }
     };
     Ok(out)
 }
@@ -123,7 +146,7 @@ fn check(args: &Args, home: &Home, show: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let report = portos::ensure(&cli, Duration::from_millis(200));
+    let report = check_start(&cli, home);
     let mut out = report.to_json();
     let mut ok = report.problem.is_none();
     if ok && show {
@@ -138,7 +161,21 @@ fn check(args: &Args, home: &Home, show: bool) -> ExitCode {
     }
     out["setupDone"] = (!first_run::needs_setup(home)).into();
     println!("{out}");
-    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if report.problem.is_some_and(|p| p.kind == "OUTCOME_UNKNOWN") {
+        ExitCode::from(portos::OUTCOME_UNKNOWN)
+    } else if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn check_start(cli: &portos::Cli, home: &Home) -> portos::Report {
+    use portos_tray::setup_commands::SetupCommands;
+    let stop = portos::SetupStop::default();
+    let setup =
+        portos::BoundedCli::new(cli.clone(), stop.clone()).and_then(|bounded| SetupCommands::start(bounded, home.clone(), stop, |_, _| {}));
+    portos::ensure_with_provisioning(cli, Duration::from_millis(200), &mut |_| {}, move || setup?.provisioner()())
 }
 
 /// Runs `f` to its end on a runtime of its own.
@@ -154,13 +191,20 @@ fn status(args: &Args, home: &Home) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `--quit`: 0 whether or not a tray was running, 1 if it did not quit.
+/// `--quit`: 0 when finished or absent, 6 when quit's outcome is unknown.
 fn quit(home: &Home) -> ExitCode {
-    match block_on(instance::quit(home, Duration::from_secs(10))) {
-        Ok(_) => ExitCode::SUCCESS,
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
         Err(e) => {
             eprintln!("portos-tray: {e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(instance::quit(home, Duration::from_secs(10))) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("portos-tray: {}: {}", e.reason, e.message);
+            ExitCode::from(portos::OUTCOME_UNKNOWN)
         }
     }
 }
@@ -216,12 +260,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    portos_config::statement_cache::enable(&home.cache_dir());
     match args.mode {
         Mode::Check { show } => check(&args, &home, show),
         Mode::Quit => quit(&home),
         Mode::StartAtSignIn(on) => start_at_sign_in(&args, &home, on),
         Mode::Status => status(&args, &home),
-        Mode::Tray | Mode::Setup | Mode::Choose | Mode::Settings => run_tray(&args, home),
+        Mode::AnalyticsOff => match portos_tray::usage::turn_off_at_install(&home) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("portos-tray: cannot turn usage statistics off: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Mode::Tray | Mode::Setup | Mode::Choose | Mode::Settings | Mode::Usage | Mode::Tasks | Mode::Screen => run_tray(&args, home),
     }
 }
 
@@ -230,7 +282,7 @@ fn run_tray(args: &Args, home: Home) -> ExitCode {
     let cli = match cli(args, &home) {
         Ok(cli) => cli,
         Err(e) => {
-            tray::log(&home, &format!("Port OS cannot start: {e}."));
+            tray::log(&home, &format!("Port OS Wifedive cannot start: {e}."));
             return ExitCode::FAILURE;
         }
     };
@@ -238,13 +290,16 @@ fn run_tray(args: &Args, home: Home) -> ExitCode {
         Mode::Setup => instance::Request::Setup,
         Mode::Choose => instance::Request::Choose,
         Mode::Settings => instance::Request::Settings,
+        Mode::Usage => instance::Request::Usage,
+        Mode::Tasks => instance::Request::Tasks,
+        Mode::Screen => instance::Request::Screen,
         _ => instance::Request::Show,
     };
     let home_for_log = home.clone();
     match tray::run(home, cli, request) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            tray::log(&home_for_log, &format!("Port OS cannot start: {e}."));
+            tray::log(&home_for_log, &format!("Port OS Wifedive cannot start: {e}."));
             ExitCode::FAILURE
         }
     }
@@ -273,12 +328,18 @@ mod tests {
         assert_eq!(args(&["--setup"]).unwrap().mode, Mode::Setup);
         assert_eq!(args(&["--choose-agent"]).unwrap().mode, Mode::Choose);
         assert_eq!(args(&["--settings"]).unwrap().mode, Mode::Settings);
+        assert_eq!(args(&["--usage"]).unwrap().mode, Mode::Usage);
+        assert_eq!(args(&["--tasks"]).unwrap().mode, Mode::Tasks);
+        assert_eq!(args(&["--screen"]).unwrap().mode, Mode::Screen);
         assert_eq!(args(&["--status"]).unwrap().mode, Mode::Status);
         assert!(args(&["--status", "--setup"]).is_err());
         assert_eq!(args(&["--quit"]).unwrap().mode, Mode::Quit);
         assert_eq!(args(&["--start-at-sign-in", "on"]).unwrap().mode, Mode::StartAtSignIn(true));
         assert_eq!(args(&["--start-at-sign-in", "off"]).unwrap().mode, Mode::StartAtSignIn(false));
         assert!(args(&["--start-at-sign-in"]).is_err());
+        assert_eq!(args(&["--analytics", "off"]).unwrap().mode, Mode::AnalyticsOff);
+        assert!(args(&["--analytics", "on"]).is_err());
+        assert!(args(&["--analytics", "off", "--quit"]).is_err());
         assert!(args(&["--start-at-sign-in", "yes"]).is_err());
         assert!(args(&["--start-at-sign-in", "on", "--quit"]).is_err());
         assert!(args(&["--quit", "--setup"]).is_err());

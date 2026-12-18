@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if data.join("fake-stay").is_file() {
-        let _ = std::fs::write(data.join("window.pid"), std::process::id().to_string());
+        let _ = std::fs::write(data.join("window.pid"), format!("{}\n", std::process::id()));
         if args.iter().any(|a| a == "--exit-with-stdin") {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         } else {

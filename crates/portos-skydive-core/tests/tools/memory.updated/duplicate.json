@@ -1,0 +1,67 @@
+{
+  "tool": "memory.updated",
+  "variant": "duplicate",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "change",
+        "base_revision": 0,
+        "next_task_id": 1,
+        "tasks": [],
+        "delete_task_ids": [],
+        "items": [],
+        "files": [],
+        "delete_file_ids": []
+      }
+    },
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "change",
+        "base_revision": 0,
+        "next_task_id": 1,
+        "tasks": [],
+        "delete_task_ids": [],
+        "items": [],
+        "files": [],
+        "delete_file_ids": []
+      }
+    },
+    {
+      "type": "memory.update",
+      "update": {
+        "update_id": "next",
+        "base_revision": 1,
+        "next_task_id": 1,
+        "tasks": [],
+        "delete_task_ids": [],
+        "items": [],
+        "files": [],
+        "delete_file_ids": []
+      }
+    }
+  ],
+  "expect": {
+    "type": "memory.updated",
+    "update_id": "next",
+    "revision": 2,
+    "outcome": "committed"
+  },
+  "outcome": "committed",
+  "acks": [
+    [
+      "change",
+      1
+    ],
+    [
+      "next",
+      2
+    ]
+  ]
+}

@@ -38,6 +38,10 @@ use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
+mod gate;
+
+use gate::Gate;
+
 /// The file in `CODEX_HOME` the fake Codex's peer appends the page's
 /// messages to.
 pub const RECEIVED_FILE: &str = "realtime-received.jsonl";
@@ -53,12 +57,23 @@ pub const DEFAULT_MESSAGE_MAX: u32 = 64 * 1024;
 /// The message the tests' page probe sends on the data channel when it has
 /// read the first reply's start; the peer keeps it out of the record.
 pub const READ_TYPE: &str = "probe.read";
+/// The page observed the requested gesture start during the first reply.
+const GESTURE_READ_TYPE: &str = "probe.gesture";
+/// The page and worker have observed the cut and are listening again.
+const CUT_READ_TYPE: &str = "probe.cut";
 
 /// The type of a [`Step::sync`] step, which is never sent.
 const SYNC_TYPE: &str = "fake.sync";
 /// The longest a script holds at its [`Step::sync`] step for a page that
 /// sends no [`READ_TYPE`] (one without the probe).
 const SYNC_WAIT: Duration = Duration::from_secs(10);
+
+/// Peer log milestones emitted only after the required acknowledgements arrive in time.
+pub const BARGE_IN_GATES: [&str; 2] = ["synced: first reply", "synced: cut"];
+/// Peer log milestone when the browser observes the scripted gesture in time.
+pub const GESTURE_GATE: &str = "synced: gesture start";
+/// Peer log reason when a required acknowledgement is missing or late.
+pub const GATE_TIMEOUT: &str = "required script acknowledgement timed out";
 
 /// The longest a fake call lasts.
 const LIFETIME: Duration = Duration::from_mins(3);
@@ -82,7 +97,15 @@ impl Step {
     /// the page's clock, however late the page read the ones before.
     #[must_use]
     pub fn sync(at: Duration) -> Step {
-        Step { at, event: json!({"type": SYNC_TYPE}) }
+        Self::sync_on(at, READ_TYPE)
+    }
+
+    fn sync_on(at: Duration, acknowledgement: &str) -> Step {
+        Step { at, event: json!({"type": SYNC_TYPE, "ack": acknowledgement}) }
+    }
+
+    fn require_ack(&mut self) {
+        self.event["required"] = Value::Bool(true);
     }
 
     fn is_sync(&self) -> bool {
@@ -171,6 +194,24 @@ pub fn barge_in_script() -> Vec<Step> {
         at(END_MS, json!({"type": "output_audio_buffer.stopped", "response_id": "resp_2"})),
         at(END_MS + 10, json!({"type": "response.done", "response": {"id": "resp_2", "status": "completed"}})),
     ]
+}
+
+/// The subtitle tests wait for the page and worker to acknowledge the cut.
+/// When a gesture is scripted, also wait for its start and leave the rest of
+/// the first reply's usual time for it to play before the cut.
+#[must_use]
+pub fn gated_barge_in_script(gesture: bool) -> Vec<Step> {
+    let mut steps = barge_in_script();
+    if gesture {
+        let at = Duration::from_millis(script::GESTURE_MS);
+        steps.insert(steps.partition_point(|step| step.at < at), Step::sync_on(at, GESTURE_READ_TYPE));
+    }
+    let at = Duration::from_millis(script::NEXT_MS);
+    steps.insert(steps.partition_point(|step| step.at < at), Step::sync_on(at, CUT_READ_TYPE));
+    for step in steps.iter_mut().filter(|step| step.is_sync()) {
+        step.require_ack();
+    }
+    steps
 }
 
 /// [`barge_in_script`] as GPT-Live tells it: the droid's words arrive in
@@ -327,6 +368,8 @@ impl FakePeer {
                     next: 0,
                     channel: None,
                     read: None,
+                    gesture_read: None,
+                    cut_read: None,
                     out,
                     notes,
                     born: Instant::now(),
@@ -366,8 +409,10 @@ struct Call {
     next: usize,
     /// The `oai-events` channel, and the script's time 0.
     channel: Option<(ChannelId, Instant)>,
-    /// When the page said it read the first reply's start ([`READ_TYPE`]).
+    /// Acknowledgements for the first reply and, in gated scripts, its cut.
     read: Option<Instant>,
+    gesture_read: Option<Instant>,
+    cut_read: Option<Instant>,
     out: File,
     /// [`PEER_LOG_FILE`], and when the call started (the notes' clock).
     notes: File,
@@ -394,6 +439,23 @@ impl Call {
         }
     }
 
+    fn receive_channel_data(&mut self, mut line: Vec<u8>) {
+        let message = serde_json::from_slice::<Value>(&line).unwrap_or(Value::Null);
+        let acknowledgement = match message["type"].as_str() {
+            Some(READ_TYPE) => Some(&mut self.read),
+            Some(GESTURE_READ_TYPE) => Some(&mut self.gesture_read),
+            Some(CUT_READ_TYPE) => Some(&mut self.cut_read),
+            _ => None,
+        };
+        if let Some(at) = acknowledgement {
+            at.get_or_insert_with(Instant::now);
+            return;
+        }
+        line.push(b'\n');
+        let _ = self.out.write_all(&line);
+        let _ = self.out.flush();
+    }
+
     /// Runs the call until it ends; why it did.
     fn pump(&mut self, stop: &AtomicBool) -> String {
         let started = Instant::now();
@@ -405,7 +467,9 @@ impl Call {
             if started.elapsed() >= LIFETIME {
                 return "its lifetime is over".to_owned();
             }
-            self.send_due();
+            if let Err(reason) = self.send_due() {
+                return reason.to_owned();
+            }
             let timeout = loop {
                 match self.rtc.poll_output() {
                     Err(e) => return format!("str0m output: {e}"),
@@ -428,14 +492,7 @@ impl Call {
                             }
                         }
                         Event::ChannelData(data) if !data.binary => {
-                            if serde_json::from_slice::<Value>(&data.data).is_ok_and(|m| m["type"] == READ_TYPE) {
-                                self.read.get_or_insert_with(Instant::now);
-                                continue;
-                            }
-                            let mut line = data.data;
-                            line.push(b'\n');
-                            let _ = self.out.write_all(&line);
-                            let _ = self.out.flush();
+                            self.receive_channel_data(data.data);
                         }
                         Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return "ICE disconnected".to_owned(),
                         Event::IceConnectionStateChange(state) => self.note(&format!("ICE {state:?}")),
@@ -444,53 +501,63 @@ impl Call {
                     },
                 }
             };
-            let wait = timeout.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), PUMP);
-            if let Err(e) = self.socket.set_read_timeout(Some(wait)) {
-                return format!("socket timeout: {e}");
-            }
-            let input = match self.socket.recv_from(&mut buf) {
-                Ok((n, source)) => match buf[..n].try_into() {
-                    Ok(contents) => {
-                        if self.received == 0 {
-                            self.note(&format!("first datagram in, from {source}"));
-                        }
-                        self.received += 1;
-                        Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: self.local, contents })
-                    }
-                    Err(_) => continue,
-                },
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset) => {
-                    Input::Timeout(Instant::now())
-                }
-                Err(e) => return format!("socket receive: {e} ({:?})", e.kind()),
-            };
-            if let Err(e) = self.rtc.handle_input(input) {
-                return format!("str0m input: {e}");
+            if let Err(reason) = self.receive_datagram(timeout, &mut buf) {
+                return reason;
             }
         }
     }
 
+    fn receive_datagram(&mut self, timeout: Instant, buf: &mut [u8]) -> Result<(), String> {
+        let wait = timeout.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), PUMP);
+        if let Err(e) = self.socket.set_read_timeout(Some(wait)) {
+            return Err(format!("socket timeout: {e}"));
+        }
+        let input = match self.socket.recv_from(buf) {
+            Ok((n, source)) => match buf[..n].try_into() {
+                Ok(contents) => {
+                    if self.received == 0 {
+                        self.note(&format!("first datagram in, from {source}"));
+                    }
+                    self.received += 1;
+                    Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: self.local, contents })
+                }
+                Err(_) => return Ok(()),
+            },
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset) => {
+                Input::Timeout(Instant::now())
+            }
+            Err(e) => return Err(format!("socket receive: {e} ({:?})", e.kind())),
+        };
+        self.rtc.handle_input(input).map_err(|e| format!("str0m input: {e}"))
+    }
+
     /// Sends the script's events that are due.
-    fn send_due(&mut self) {
+    fn send_due(&mut self) -> Result<(), &'static str> {
         while let Some(step) = self.script.get(self.next) {
-            let Some((id, zero)) = self.channel else { return };
+            let Some((id, zero)) = self.channel else { break };
             if zero.elapsed() < step.at {
-                return;
+                break;
             }
             if step.is_sync() {
-                let read = match self.read {
-                    Some(read) => read,
-                    None if zero.elapsed() >= step.at + SYNC_WAIT => Instant::now(),
-                    None => return,
+                let (receipt, note) = match step.event["ack"].as_str() {
+                    Some(GESTURE_READ_TYPE) => (self.gesture_read, GESTURE_GATE),
+                    Some(CUT_READ_TYPE) => (self.cut_read, BARGE_IN_GATES[1]),
+                    _ => (self.read, BARGE_IN_GATES[0]),
+                };
+                let (read, note) = match Gate::check(step, zero, receipt, Instant::now()) {
+                    Gate::Received(read) => (read, note),
+                    Gate::OptionalTimeout(now) => (now, "synced: no word from the page"),
+                    Gate::Waiting => break,
+                    Gate::RequiredTimeout => return Err(GATE_TIMEOUT),
                 };
                 let zero = read.checked_sub(step.at).map_or(zero, |z| z.max(zero));
                 self.channel = Some((id, zero));
                 let _ = self.opened.set(zero);
                 self.next += 1;
-                self.note(if self.read.is_some() { "synced: the page read the reply's start" } else { "synced: no word from the page" });
+                self.note(note);
                 continue;
             }
-            let Some(mut channel) = self.rtc.channel(id) else { return };
+            let Some(mut channel) = self.rtc.channel(id) else { break };
             match channel.write(false, step.event.to_string().as_bytes()) {
                 Ok(true) => {
                     let kind = step.event["type"].as_str().unwrap_or_default().to_owned();
@@ -498,8 +565,9 @@ impl Call {
                     self.note(&format!("sent {kind}"));
                 }
                 // The send buffer is full: try again on the next turn.
-                _ => return,
+                _ => break,
             }
         }
+        Ok(())
     }
 }

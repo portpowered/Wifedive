@@ -1,0 +1,33 @@
+{
+  "tool": "computer.move",
+  "variant": "interrupt",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "physical": "keyboard"
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 1
+        },
+        "y": {
+          "absolute": 2
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "interrupted",
+        "code": "user_input"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

@@ -23,6 +23,7 @@ Commands:
   mcp         Serve local devices to an MCP client (Codex, Claude Code, ...) on stdio
   instances   List configured plugin instances
   devices     Find, inspect and control devices
+  wifedive    Start, end or inspect Wifedive calls on this computer
   plugin      Manage installed plugins
   doctor      Check this installation for problems (offline; never prints secrets)
   events      Print the daemon's events as they happen: instance status, applies, attribute changes
@@ -63,12 +64,27 @@ Set up and check the droid: the voice agent with an avatar (bundled `agent` plug
 Usage: portos agent [OPTIONS] <COMMAND>
 
 Commands:
+  usage        Show ChatGPT plan usage, reset times and credits from the running droid
   doctor       Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
   setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
   avatar       Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
   wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
   settings     Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera
   help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent usage`
+
+```text
+Show ChatGPT plan usage, reset times and credits from the running droid
+
+Usage: portos agent usage [OPTIONS]
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -341,7 +357,7 @@ Commands:
   disable  Set `enabled = false` in an instance's file; a running daemon stops it. Its data is kept
   restart  Stop an instance's worker and start a new one (needs a running daemon)
   create   Write a new instance file for an installed plugin release; a running daemon starts it
-  update   Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it
+  update   Replace or patch an instance's `[config]`; a running daemon applies it
   delete   Remove an instance's file; a running daemon stops it. Its secrets and state are kept
   help     Print this message or the help of the given subcommand(s)
 
@@ -440,9 +456,9 @@ Options:
 ## `portos instances update`
 
 ```text
-Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it
+Replace or patch an instance's `[config]`; a running daemon applies it
 
-Usage: portos instances update [OPTIONS] --config <CONFIG> <INSTANCE>
+Usage: portos instances update [OPTIONS] <INSTANCE>
 
 Arguments:
   <INSTANCE>
@@ -451,7 +467,10 @@ Options:
       --config <CONFIG>  The new `[config]` as a JSON object; `{}` empties it
       --home <DIR>       Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral     Fail instead of starting a temporary runtime when no daemon is running
+      --set <SET>        A JSON object containing only the keys to set
       --json             Print machine-readable JSON
+      --remove <REMOVE>  A key to remove. May be repeated
+      --merge            Change only the top-level config keys in the JSON object
   -h, --help             Print help
 ```
 
@@ -541,7 +560,7 @@ Arguments:
 Options:
       --body <BODY>              Message body as JSON
       --home <DIR>               Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
-      --body-file <PATH>         Read the message body as JSON from this file, for bodies too large for a command line
+      --body-file <PATH>         Read the message body as JSON from this file (`-`: standard input), for bodies too large for, or too private for, a command line
       --no-ephemeral             Fail instead of starting a temporary runtime when no daemon is running
       --json                     Print machine-readable JSON
       --timeout-ms <TIMEOUT_MS>  Dispatch timeout in milliseconds
@@ -560,6 +579,252 @@ Arguments:
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive`
+
+```text
+Start, end or inspect Wifedive calls on this computer
+
+Usage: portos wifedive [OPTIONS] <COMMAND>
+
+Commands:
+  start           Start a call. Only one runs at a time: a second start exits 7
+  stop            End the call (gracefully: it says goodbye to the server first)
+  say             Say TEXT in the call, as typed text; starts a call first when none runs
+  status          Show the call state, connect timings, queue overflow, video restarts and action latency
+  forget-history  Forget saved tasks, notes and conversation history. Keep recordings and the call list
+  delete-data     Delete saved Wifedive data on this computer, including all recordings
+  history         Show recent calls from disk, newest first. No daemon needed
+  displays        List the displays a call could see, and the one the instance grants
+  analytics       Show or change the usage statistics choice (no daemon needed for `status`)
+  timeline        Draw a recorded call's message, action and memory timings as one HTML page. No daemon needed
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive start`
+
+```text
+Start a call. Only one runs at a time: a second start exits 7
+
+Usage: portos wifedive start [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --record        Save the call locally, including screen, audio and text
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive stop`
+
+```text
+End the call (gracefully: it says goodbye to the server first)
+
+Usage: portos wifedive stop [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive say`
+
+```text
+Say TEXT in the call, as typed text; starts a call first when none runs
+
+Usage: portos wifedive say [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>  What to say (at most 8192 bytes of UTF-8)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --record        Save the call locally if this command starts it
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive status`
+
+```text
+Show the call state, connect timings, queue overflow, video restarts and action latency
+
+Usage: portos wifedive status [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive forget-history`
+
+```text
+Forget saved tasks, notes and conversation history. Keep recordings and the call list
+
+Usage: portos wifedive forget-history [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --yes           Confirm that the next call should start fresh
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive delete-data`
+
+```text
+Delete saved Wifedive data on this computer, including all recordings
+
+Usage: portos wifedive delete-data [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --yes           Confirm deletion, including recorded screen, audio and text
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive history`
+
+```text
+Show recent calls from disk, newest first. No daemon needed
+
+Usage: portos wifedive history [OPTIONS]
+
+Options:
+      --home <DIR>           Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+  -n <N>                     Maximum number of entries to show (default: all retained entries)
+      --instance <INSTANCE>  The Wifedive instance whose history to read [default: wifedive]
+      --no-ephemeral         Fail instead of starting a temporary runtime when no daemon is running
+      --json                 Print machine-readable JSON
+  -h, --help                 Print help
+```
+
+## `portos wifedive displays`
+
+```text
+List the displays a call could see, and the one the instance grants
+
+Usage: portos wifedive displays [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive analytics`
+
+```text
+Show or change the usage statistics choice (no daemon needed for `status`)
+
+Usage: portos wifedive analytics [OPTIONS] [COMMAND]
+
+Commands:
+  status  Show whether usage statistics are on, what turned them off, the stored client id and the last events sent (the default)
+  on      Turn usage statistics on (the default)
+  off     Turn usage statistics off; the stored client id is deleted
+  record  Record one event (the tray's install and update pings, setup steps, error cards and menu items), a JSON object such as `{"event":"wd_feature","name":"screen"}`
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive analytics status`
+
+```text
+Show whether usage statistics are on, what turned them off, the stored client id and the last events sent (the default)
+
+Usage: portos wifedive analytics status [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive analytics on`
+
+```text
+Turn usage statistics on (the default)
+
+Usage: portos wifedive analytics on [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive analytics off`
+
+```text
+Turn usage statistics off; the stored client id is deleted
+
+Usage: portos wifedive analytics off [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive analytics record`
+
+```text
+Record one event (the tray's install and update pings, setup steps, error cards and menu items), a JSON object such as `{"event":"wd_feature","name":"screen"}`
+
+Usage: portos wifedive analytics record [OPTIONS] <EVENT>
+
+Arguments:
+  <EVENT>  The event, as JSON
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos wifedive timeline`
+
+```text
+Draw a recorded call's message, action and memory timings as one HTML page. No daemon needed
+
+Usage: portos wifedive timeline [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>  The recording directory (it holds `index.jsonl`)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --out <OUT>     Where to write the page (default: `timeline.html` in the recording directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

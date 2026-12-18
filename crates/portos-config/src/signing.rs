@@ -95,17 +95,25 @@ pub fn parse_secret_key(text: &str) -> Result<SigningKey, String> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-/// The canonical statement for a release directory.
+/// The canonical statement for a release directory. Read back from
+/// [`crate::statement_cache`] when the process caches and no file changed.
 pub fn statement(dir: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     collect(dir, "", &mut files)?;
     files.sort();
+    let fingerprint = crate::statement_cache::fingerprint(dir, &files);
+    if let Some(cached) = fingerprint.as_deref().and_then(|f| crate::statement_cache::get(dir, f)) {
+        return Ok(cached);
+    }
     let mut out = format!("{FORMAT}\n");
     for rel in files {
         // Streamed: the agent plugin ships Codex, a file of hundreds of MB.
         let mut hasher = Sha256::new();
         std::fs::File::open(dir.join(&rel)).and_then(|mut f| std::io::copy(&mut f, &mut hasher)).map_err(|e| format!("{rel}: {e}"))?;
         let _ = writeln!(out, "{} {rel}", hex(&hasher.finalize()));
+    }
+    if let Some(fingerprint) = &fingerprint {
+        crate::statement_cache::put(dir, fingerprint, &out);
     }
     Ok(out)
 }

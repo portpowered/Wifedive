@@ -140,10 +140,10 @@ class SbomTests(unittest.TestCase):
         self.assertNotIn("codex", {c["name"] for c in bom["components"]})
 
     def test_windows_and_macos_ship_the_rtc_receiver_and_the_agent_too(self):
-        with self.assertRaisesRegex(ValueError, "portos-rtc-receiver, portos-agent"):
+        with self.assertRaisesRegex(ValueError, "portos-rtc-receiver, portos-agent, portos-skydive"):
             sbom.sbom(metadata(), {}, "windows-x64", "1.2.0", 0)
         m = metadata()
-        for name in ("portos-rtc-receiver", "portos-agent"):
+        for name in ("portos-rtc-receiver", "portos-agent", "portos-skydive"):
             ws = WS.format(name)
             m["packages"].append({"id": ws, "name": name, "version": "0.1.0", "source": None, "license": "Apache-2.0"})
             m["workspace_members"].append(ws)
@@ -151,10 +151,11 @@ class SbomTests(unittest.TestCase):
         by_name = {c["name"]: c for c in sbom.sbom(m, {}, "windows-x64", "1.2.0", 0)["components"]}
         self.assertEqual(by_name["portos-rtc-receiver"]["type"], "application")
         self.assertEqual(by_name["portos-agent"]["type"], "application")
+        self.assertEqual(by_name["portos-skydive"]["type"], "application")  # Wifedive ships on Windows only
         macos = {c["name"] for c in sbom.sbom(m, {}, "macos-arm64", "1.2.0", 0)["components"]}
         self.assertLessEqual({"portos-rtc-receiver", "portos-agent"}, macos)
         linux = {c["name"] for c in sbom.sbom(m, {}, "linux-amd64", "1.2.0", 0)["components"]}
-        self.assertEqual({"portos-rtc-receiver", "portos-agent"} & linux, set())
+        self.assertEqual({"portos-rtc-receiver", "portos-agent", "portos-skydive"} & linux, set())
 
     def test_a_workspace_without_the_shipped_packages_is_refused(self):
         m = metadata()

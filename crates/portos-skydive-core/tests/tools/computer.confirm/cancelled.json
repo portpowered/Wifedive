@@ -1,0 +1,43 @@
+{
+  "tool": "computer.confirm",
+  "variant": "cancelled",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.confirm",
+        "at": [
+          12,
+          20
+        ],
+        "action": "review",
+        "ms": 50
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "interrupted",
+        "code": "review_cancelled"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "step1",
+      "command": {
+        "type": "computer.confirm.cancel"
+      },
+      "answer": {
+        "command_id": "step1",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

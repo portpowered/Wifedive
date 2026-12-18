@@ -5,18 +5,21 @@
 //! carries `show`. Fakes only: the droid has no window (`avatar = "none"`)
 //! and a fake Codex. Needs `cargo build --workspace` first.
 //!
-//! An installation laid out as the MSI lays it out runs its bundled droid
-//! in a home with `portos init`'s settings: no `allow_unsigned`.
+//! An installation laid out as the MSI lays it out can run its bundled
+//! droid even in a home that has disabled unsigned plugins.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::Value;
+
+#[path = "tray/outcome.rs"]
+mod outcome;
 
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
 
@@ -121,14 +124,71 @@ fn check_with(tray: &Path, home: &Path, extra: &[&str]) -> (Value, Option<i32>) 
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(child.wait_with_output()));
-    let out = rx.recv_timeout(Duration::from_secs(90)).expect("the output did not end: the daemon holds the tray's pipes").unwrap();
-    let line = String::from_utf8_lossy(&out.stdout);
-    (serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {line}")), out.status.code())
+    let (status, line) = wait_for_output(&mut TrayChild(child), Duration::from_secs(90), || {
+        // If it inherited the pipe, close it before joining the output reader.
+        let _ = run(home, &["stop"]);
+    })
+    .expect("the tray or its output did not finish");
+    (serde_json::from_str(line.trim()).expect("the tray did not return JSON"), status.code())
+}
+
+struct TrayChild(Child);
+
+impl TrayChild {
+    fn kill_and_reap(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for TrayChild {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
+fn wait_for_output(child: &mut TrayChild, within: Duration, on_timeout: impl FnOnce()) -> Option<(ExitStatus, String)> {
+    let mut stdout = child.0.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let result = stdout.read_to_string(&mut text).map(|_| text);
+        let _ = tx.send(result);
+    });
+    let deadline = Instant::now() + within;
+    let finished = loop {
+        match child.0.try_wait() {
+            Ok(Some(status)) => break rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().zip(Some(status)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => break None,
+        }
+    };
+    if finished.is_none() {
+        child.kill_and_reap();
+        on_timeout();
+    }
+    reader.join().unwrap();
+    finished.map(|(text, status)| (status, text.expect("could not read the tray's output")))
+}
+
+#[test]
+fn a_timed_out_tray_child_is_reaped_and_its_reader_joins() {
+    let th = TestHome::new();
+    let child = Command::new(PORTOS)
+        .arg("--home")
+        .arg(th.path())
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut child = TrayChild(child);
+    assert!(wait_for_output(&mut child, Duration::ZERO, || {}).is_none());
+    assert!(child.0.try_wait().unwrap().is_some());
 }
 
 /// The droid page's event stream, read as its window does.
@@ -143,9 +203,7 @@ impl PageEvents {
         let mut stream = std::net::TcpStream::connect(host).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         write!(stream, "GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
-        let mut page = Self(BufReader::new(stream));
-        page.next_where(|_| true);
-        page
+        Self(BufReader::new(stream))
     }
 
     fn next_where(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
@@ -177,7 +235,8 @@ fn the_tray_starts_port_os_and_brings_the_droid_forward() {
     assert_eq!(v["droid"]["instance"], "existing");
     assert_eq!(v["droid"]["status"], "ready", "{v}");
     assert_eq!(v["setupDone"], false, "the setup page has not been seen in this home");
-    assert!(th.home.logs_dir().join("daemon.log").exists(), "the daemon logs to a file, as the service does");
+    let log = std::fs::read_to_string(th.home.logs_dir().join("daemon.log")).unwrap();
+    assert_eq!(log.lines().filter(|line| line.contains("instance ready") && line.contains("instance=agent")).count(), 1);
 
     // Running: left alone. `--show` brings the droid forward.
     let mut page = PageEvents::open(&th);
@@ -219,9 +278,17 @@ fn json_from(portos: &Path, home: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?} printed no JSON ({e}): {}", text(&o)))
 }
 
+fn signed_only_home() -> TestHome {
+    let th = TestHome::new();
+    let file = th.home.config_file();
+    let config = std::fs::read_to_string(&file).unwrap().replace("allow_unsigned = true", "allow_unsigned = false");
+    std::fs::write(file, config).unwrap();
+    th
+}
+
 #[test]
 fn an_installation_runs_its_bundled_droid_without_allow_unsigned() {
-    let th = TestHome::as_initialized();
+    let th = signed_only_home();
     let h = th.path();
     let config = std::fs::read_to_string(th.home.config_file()).unwrap();
     assert!(config.contains("allow_unsigned = false"), "{config}");
@@ -251,7 +318,7 @@ fn an_installation_runs_its_bundled_droid_without_allow_unsigned() {
 
 #[test]
 fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
-    let th = TestHome::as_initialized();
+    let th = signed_only_home();
     let h = th.path();
     let bin = installation(h.parent().unwrap());
     let portos = bin.join(exe("portos"));
@@ -276,6 +343,9 @@ fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
     let installed = th.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
     assert_eq!(std::fs::read_to_string(installed).unwrap(), format!("{text}\n"));
 }
+
+#[path = "tray/wifedive.rs"]
+mod wifedive;
 
 /// `--choose-agent` hands its request to the tray already running for the
 /// home, and `--settings` and `--status` (with the home in `PORTOS_HOME`, as

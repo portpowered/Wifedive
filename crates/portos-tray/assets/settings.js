@@ -8,15 +8,19 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
-  const KEYS = ["voice_name", "live_instructions", "codex_instructions", "model", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"];
+  const KEYS = ["voice", "voice_name", "live_instructions", "codex_instructions", "model", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"];
   const TEXTS = ["live_instructions", "codex_instructions"];
   const post = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
+  // The Wifedive section (settings-wifedive.js), with a wifedive instance.
+  const wifedive = window.PortosWifediveSettings;
 
   let loaded = null;
   let samples = {};
   // The saved values, as the form shows them.
   let saved = {};
   let saving = false;
+  // The model the page shows for an unset `voice` (the droid's default).
+  let unsetVoice;
 
   function option(select, value, label) {
     const o = document.createElement("option");
@@ -39,7 +43,7 @@
     select.disabled = mode === "off";
     const from =
       loaded.voicesFrom === "fallback"
-        ? " Codex could not be asked for its voices, so these are Port OS's built-in ones."
+        ? " Codex could not be asked for its voices, so these are Port OS Wifedive's built-in ones."
         : "";
     $("voice-note").textContent =
       mode === "off"
@@ -94,12 +98,36 @@
     if (el.value !== String(value)) el.value = String(value);
   }
 
+  // The voice models the page offers, by the droid's `voice` value. Another
+  // saved value (realtime, off) is shown as it is, so Save keeps it.
+  const VOICES = { wifedive: "Skydive", live: "GPT Live" };
+  const OTHER_VOICES = { realtime: "GPT Realtime", off: "Off" };
+
+  function fillVoiceModels(current) {
+    const select = $("voice");
+    select.textContent = "";
+    for (const [value, label] of Object.entries(VOICES)) option(select, value, label);
+    if (current && !VOICES[current]) option(select, current, OTHER_VOICES[current] || current);
+    select.value = current || loaded.defaults.voice || "live";
+    unsetVoice = current ? undefined : select.value;
+    showVoice();
+  }
+
+  // GPT Live's own settings show with GPT Live only; the Skydive section
+  // with Skydive only (settings.html's CSS reads `data-voice`).
+  function showVoice() {
+    document.body.dataset.voice = $("voice").value;
+  }
+
   // What the form shows now, each key as it would be saved (null: default).
   function current() {
     const text = (key) => ($(key).value.trim() ? $(key).value : null);
     let idle = $("session_idle_seconds").value.trim();
     if (idle === String(loaded.defaults.session_idle_seconds)) idle = "";
+    const voice = $("voice").value;
     return {
+      // Unset stays unset until another model is picked.
+      voice: voice === unsetVoice ? null : voice || null,
       voice_name: $("voice_name").value || null,
       live_instructions: text("live_instructions"),
       codex_instructions: text("codex_instructions"),
@@ -118,6 +146,8 @@
       const was = saved[key] === undefined ? null : saved[key];
       if (JSON.stringify(now[key]) !== JSON.stringify(was)) out[key] = now[key];
     }
+    const wd = wifedive.changes();
+    if (wd) out.wifedive = wd;
     return out;
   }
 
@@ -130,7 +160,10 @@
   function update() {
     if (!loaded) return;
     const dirty = Object.keys(changes()).length > 0;
-    $("save").disabled = saving || !dirty;
+    $("save").disabled = saving || wifedive.deleting() || !dirty;
+    for (const action of ["delete", "forget"]) {
+      $("wd-" + action).disabled = $("wd-confirm-" + action).disabled = saving || wifedive.deleting();
+    }
     if (dirty && !saving && $("status").classList.contains("ok")) status("");
     const sample = samples[$("voice_name").value];
     $("voice-play").disabled = !sample;
@@ -149,6 +182,7 @@
       else $(key).removeAttribute("aria-invalid");
       if (message && !first) first = $(key);
     }
+    first = first || wifedive.showErrors(errors);
     if (first) first.focus();
   }
 
@@ -158,6 +192,7 @@
     const s = loaded.settings;
     const name = state.character ? state.character.name : "Your own character";
     $("character-name").textContent = name;
+    fillVoiceModels(s.voice);
     fillVoices(s.voice_name);
     for (const key of TEXTS) {
       $(key).value = s[key] || "";
@@ -175,11 +210,21 @@
     idle.placeholder = String(loaded.defaults.session_idle_seconds);
     $("codex-base").textContent = loaded.codexBase || "";
     saved = current();
+    wifedive.fill(state.wifedive);
     $("form").setAttribute("aria-busy", "false");
     showErrors(null);
   }
 
   window.portosSettings = (state) => {
+    if (state.deleteResult) {
+      wifedive.deleted(state.deleteResult);
+      update();
+      return;
+    }
+    if (state.hotkeyActivation) {
+      wifedive.activation(state.hotkeyActivation);
+      return;
+    }
     saving = false;
     if (state.error) {
       window.PortosErrors.show($("settings-error"), { code: state.error.reason, message: state.error.message });
@@ -193,7 +238,8 @@
       status("");
     } else if (state.loaded) {
       fill(state);
-      status(state.saved ? "Saved — applies to your next call" : "", state.saved ? "ok" : "");
+      const savedMessage = state.hotkeySaved ? "Preferences saved" : "Saved — applies to your next call";
+      status(state.saved ? savedMessage : "", state.saved ? "ok" : "");
     }
     update();
   };
@@ -204,6 +250,10 @@
       update();
     });
   }
+  $("voice").addEventListener("change", () => {
+    showVoice();
+    update();
+  });
   $("model").addEventListener("change", () => {
     fillEfforts($("codex_reasoning_effort").value);
     update();
@@ -269,9 +319,12 @@
     else post({ cmd: "settings-load" });
   });
   $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
+  $("wd-open-folder").addEventListener("click", () => post({ cmd: "open-data-folder" }));
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
+  wifedive.init(update, () => post({ cmd: "settings-hotkey" }), (cmd) => post({ cmd, confirmed: true }), () => $("save").click());
   $("save").addEventListener("click", () => {
     if (loaded) clampIdle();
+    wifedive.clamp();
     const out = changes();
     if (!Object.keys(out).length) return;
     saving = true;

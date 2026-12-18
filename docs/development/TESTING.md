@@ -25,6 +25,24 @@ Each job has a timeout, and so do its long steps, so a hang fails the job in min
 
 Why build first: tests that spawn processes find binaries next to the test executable with `portos_testkit::workspace_bin`. They panic with a "run `cargo build --workspace` first" message if a binary is missing.
 
+After a failed owner-run Wifedive test, look in the home passed to the run. The daemon writes `logs/daemon.log` and the app-server writes `logs/app-server.log`. Check `.1.log` and `.2.log` for rotated lines. Use `portos --home <home> wifedive history --json -n 10` to inspect the call's end and counters in `instances/wifedive/data/calls.jsonl`. A worker crash recovers any call state and counters saved in its last checkpoint. If the daemon could not open the log, check stderr for `LOG_UNWRITABLE`. Use `--instance` if the fixture configured another name. Offline process tests use isolated `TestHome` directories and inspect the files before those directories are removed.
+
+## Try wifedive from a build
+
+From the repository root on Windows, run:
+
+```powershell
+cargo build --workspace; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifedive-dev.ps1 }
+```
+
+The script also runs in PowerShell 7 (`pwsh.exe`). It installs the two build plugins into `$env:USERPROFILE\wifedive-dev-home` by default and opens tray setup. Finish setup, including **Your screen**, then click the droid or **Talk**. Use `-Profile release` after a release build, `-Home <dir>` for a separate development directory, or `-NoLaunch` to configure it without starting the tray. See [development setup](../guides/cli.md#try-wifedive-from-a-build) for reruns and reset.
+
+The headless Windows tests exercise provisioning, home isolation, trust validation and rollback, and shutdown while the home lock is still held.
+
+```powershell
+cargo build --workspace; if ($?) { cargo test -p portos --test wifedive_dev }
+```
+
 ## What exists, by level
 
 | Level | Where | What it covers |
@@ -64,7 +82,7 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L3 real audio | `crates/portos/tests/agent_l3.rs` (opt-in, `PORTOS_L3_CODEX=1`) | The droid with the real Codex: headless Chrome's fake microphone says "turn off the kitchen light" to Codex's realtime voice, the mock light goes off, and the droid's reply shows as a subtitle. A second test speaks into the page's microphone itself: it asks the droid to count slowly to thirty, talks over it once it is counting, and checks that the server cut the reply, that the page posted `speaking 0` at the cut and showed no more of the cut reply, that the droid's voice as received went quiet, and that the droid answered the question. A third turns the camera on with a solid blue fake camera, asks "what colour do you see?", and checks that the brain called its `camera` tool and the droid said blue. A fourth asks by text (`voice = "off"`) "please wave hello to me" and then "now nod, please", and checks that the brain called its `gesture` tool and the page played `wave`, then `nod`; with `PORTOS_L3_VRM` the page shows that character with the real VRM runtime, which must fetch both definitions. A fifth asks the same by voice and checks that the page played each, from the brain's `gesture` tool or from the droid's own words. A sixth asks by text for a card with the kitchen light status and a button to turn it off, checks that the brain drew a card with a button through its `show_surface` tool, clicks the button and waits for the mock light to go off. A seventh says "goodbye now, please hang up the call" during a voice call and checks that the brain called `end_call` and the droid hung up itself, after its goodbye. Local only, never in CI (see below) |
 | L3 real MCP client | `crates/portos/tests/mcp.rs`, `l3_real_codex_turns_off_the_kitchen_light_through_mcp` (opt-in, `PORTOS_L3_CODEX=1`) | The stock Codex, configured with `portos mcp` as the CLI guide says, told by `codex exec` to turn off the kitchen light: it goes off through `control`, and the other light stays on. Local only, never in CI (see below) |
 | L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, `request/cancel`, shutdown and EOF, the minimum Python version |
-| L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
+| L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command. Daemon cases wait for a complete PID record and a ready status, with each status subprocess bounded by the same startup deadline. |
 | Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links and their `#anchors` resolve; every error `data.type` and `data.reason` has an entry in `docs/reference/errors.md` (DOC06); `docs/reference/local-api.md` lists exactly the local API's methods and `docs/reference/plugin-protocol.md` exactly the protocol's methods, with every message field (DOC01); every TOML example in the user docs passes `portos config validate` and every JSON example parses (DOC04); tagged guide walkthroughs run (DOC03, see below) |
 | Docs | `crates/portos-config/tests/reference_docs.rs` | Every key of the config model, plugin manifest and computer-use settings is in `docs/reference/config.md` |
 
@@ -167,7 +185,491 @@ The gesture test (`l3_real_codex_waves_and_nods`) prints, for each request, when
 
 The card test (`l3_real_codex_shows_a_card_and_its_button_works`) uses no call (`voice = "off"`): it asks by text for "a card with the kitchen light status and a button to turn it off", waits for a card with a button on the page, clicks the button whose label says "off" once the turn is over, and waits for the mock light to go off. It prints the card's text, the surface tools the brain called and the timings.
 
+### Record a live call
+
+Owner-run on Windows. Use your dev home with the Wifedive worker installed, a display granted
+and a signed-in Codex account. The call uses the real display, microphone and Skydive server.
+Use a test scene such as the piano fixture or an end-to-end fixture if you intend to make a golden.
+
+Stop the daemon for this dev home first. The home must allow unsigned development plugins
+([plugin signatures](../guides/cli.md#plugin-signatures)). From the repository root in Windows
+PowerShell 5.1, build, stage and reinstall Wifedive from this checkout before starting the daemon.
+
+```powershell
+$H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
+cargo build --workspace
+if ($LASTEXITCODE -ne 0) { throw 'Workspace build failed' }
+$stage = Join-Path $env:TEMP ('wifedive-' + [guid]::NewGuid().ToString())
+$bin = Join-Path $stage 'bin'
+New-Item -ItemType Directory -Path $stage, $bin -ErrorAction Stop | Out-Null
+try {
+    Copy-Item -Path .\crates\portos-skydive\plugin\* -Destination $stage -Recurse -ErrorAction Stop
+    Copy-Item -LiteralPath .\target\debug\portos-skydive-worker.exe -Destination $bin -ErrorAction Stop
+    .\target\debug\portos.exe --home $H plugin install --from $stage --force
+    if ($LASTEXITCODE -ne 0) { throw 'Wifedive reinstall failed' }
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}
+.\target\debug\portos.exe --home $H daemon
+```
+
+In a second PowerShell window, start the recording, speak into the microphone and send test text.
+
+```powershell
+$H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
+.\target\debug\portos.exe --home $H wifedive start --record
+.\target\debug\portos.exe --home $H wifedive say 'Play a short tune on the test piano.'
+.\target\debug\portos.exe --home $H wifedive status
+.\target\debug\portos.exe --home $H wifedive stop
+```
+
+`say --record` also works as the first command. Set `record = true` in the instance config to
+record every call started with that home. `status` shows the path and `stop` prints it after
+flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`.
+
+| File | Contents |
+| --- | --- |
+| `index.jsonl` | Golden-format `dt_ms`, `signal`, `type`, `data` rows, with the original integer session-relative `dt_ns` and queue sequence `seq` as a tiebreak. It includes POST attempt status and timings, channel events, redacted messages and offsets for each media packet. |
+| `screen.h264` | Concatenated Annex B access units from the screen encoder. Video rows carry STIME, RTP time and the capture mark. When the frame belongs to the current display, `data.capture_mark.display` gives the input epoch, captured bounds in physical pixels and effective DPI. |
+| `audio.opus` | Concatenated raw Opus packets in both directions. Use each row's offset, size, direction and RTP time to split the packets. |
+| `mic.wav` | Mono 48 kHz PCM16 encoder input for the indexed outgoing packets. WAV offsets include the 44-byte header. |
+
+#### Timing rows
+
+Diagnostic rows (`signal: diagnostic`) carry `data.version`, `data.sequence` and `data.at_ns`, nanoseconds
+on the call's session clock. `e2e.clock_origin` gives `mono_ns` and `rec_ns`, so a row's time on the
+recording axis is `at_ns + mono_ns - rec_ns` nanoseconds (the same axis as `dt_ns`). Two rows answer "how
+long until we answered it, and until it showed":
+
+| Row | When | Fields |
+| --- | --- | --- |
+| `e2e.action_stages` | Once per action, when it finishes or is given up on. | `stages_version` (1), `action` (the ordinal other `e2e.*` rows use), `command_id` (the protocol id, `null` when it is not one), `batch_seq` (the `computer.commands` batch), `kind`, `outcome`, `ticks_waited`, `waits` (`outbox_ns`, `in_flight_ns`, `quiet_ns`, `sleep_ns` the scheduler spent waiting), `waiting_for` (the stage still open when it was given up, else `null`), `frame_seq` (the `capture_mark.seq` of the video row that first showed it), and `stamps`. |
+| `e2e.memory_ack` | Once per `memory.updated` sent, when it was written (or given up on). | `ack_version` (1), `update_id`, `revision`, and `stamps`. |
+
+The stamps are `*_ns` times on the `at_ns` clock, each `null` when the call never reached that point.
+For an action: `received` (its batch reached the transport), `decoded`, `staged`, `selected`, `dispatched`
+(handed to the executor), `decided`, `input_first` and `input_last` (first and last input step or ink
+drawn), `executed`, `result_queued` and `result_sent` (handed to the transport and written to the data
+channel), `frame_captured` and `frame_sent` (the first frame after the input), and for ink and other
+drawings `presented` (the overlay put it on screen; drawings are answered at hand-off, before this). For a memory update:
+`received`, `applied`, `committed` (the store's fsync finished), `ack_queued` and `ack_sent`.
+
+`portos wifedive timeline <recording dir>` draws these rows; for older recordings without them it pairs
+the messages (`memory.update` with `memory.updated` by `update_id`, a ready command with its result by
+`command_id`) and the `e2e.command_ready`, `e2e.input_first`, `e2e.input_last`, `e2e.result` and
+`e2e.visible_change` rows. A
+`visible_change` counts only before the next action of the same kind starts and within 2 s. The
+server's side comes from our `telemetry.report` command records: `input_video_capture_ntp_ms` is placed
+on the recording axis through the `video.h264` rows' `capture_mark`, and `capture_to_ready_ms` gives
+when the command was ready. Percentiles in its tables and histograms are by nearest rank. Visible time is the first frame
+after the input (`frame_captured` or `visible_change`), or for ink the overlay's `presented` stamp; the timeline's
+latency tables split into the client's time and the agent's, and its waterfall draws one row per command.
+
+The Rust reader in `portos_skydive::recording` schedules both directions by `dt_ns` and `seq`. It restores
+the type on text events, rebuilds binary history frames from the redacted page on the final
+chunk, and reads each media packet by its index offset with its RTP time. Memory update chunks
+use the redacted, re-encoded payload stored on the last row of their assembly. Attachment
+payloads and unparseable or incomplete assemblies retain metadata only. The same redactor checks
+base64 fields and encoded echoes in wire text and reconstructed history and memory before saving.
+The diagnostic trace keeps only its allowlisted metadata. A write error stops
+the recorder and rolls files back to the preceding complete row. Check the stop output for
+the recording notice and drop count before replaying.
+
+To prepare a golden from a test scene, use the path printed by `stop` and export the data-channel
+text rows into a temporary golden candidate. The writer already uses the evaluator's JSONL envelope.
+
+```powershell
+$recording = '<path printed by wifedive stop>'
+$candidate = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $candidate | Out-Null
+$lines = foreach ($line in (Get-Content -Encoding UTF8 -LiteralPath (Join-Path $recording 'index.jsonl'))) {
+    $row = ConvertFrom-Json -InputObject $line
+    if ($row.signal -in 'client_in', 'client_out' -and $row.type -and $row.type -ne 'data.binary') { $row }
+}
+$sorted = $lines | Sort-Object -Property dt_ns, seq | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 100 }
+[IO.File]::WriteAllLines((Join-Path $candidate 'client-trace.jsonl'), [string[]]$sorted, (New-Object Text.UTF8Encoding($false)))
+```
+
+Keep this candidate and the original recording local. A test-scene recording can be committed
+only after an explicit `--strip-mic` export. The PowerShell text extraction above is for local
+inspection, and this checkout has no recording exporter. The offline recording integration test
+runs the same G1 replay and evaluator on a fake call. See the
+[owner recipe](../guides/cli.md#record-a-piano-call-and-a-barge-in-call) for replaying your own takes.
+
+### Skydive goldens
+
+The Skydive replay tests check the core against goldens: a client trace of a whole call, the
+server's side where there is one, and a `manifest.json` of checks the trace must pass. There are
+two sets.
+
+- **Synthetic, in this repository:** `crates/portos-skydive-core/tests/goldens-synthetic` holds
+  three hand-written traces (`synthetic-click`, `synthetic-key-press`, `synthetic-memory-ack`),
+  each marked `SYNTHETIC.` in its manifest. They are not recordings. They always run: the core
+  replays each one and every check must pass, the wire tests decode and re-encode every line, and
+  the allocation budget runs over them.
+- **Recorded, private:** the real-server recordings (18 scenarios, 33 recordings, 282 checks, the
+  piano and audio goldens) are kept outside this repository. Tests find them through
+  `PORTOS_SKYDIVE_GOLDENS`, which defaults to `<checkout>/../portos-wifedive-goldens/goldens`. The
+  folder counts as present when it has an `index.json`.
+
+When the recordings are absent, each test that needs them returns early and prints one line, even
+under libtest's capture:
+
+```text
+skipped <test>: private Skydive goldens not found at <dir> (set PORTOS_SKYDIVE_GOLDENS)
+```
+
+The test then passes, so a public checkout's `cargo test --workspace` is green with only the
+synthetic set. To run the full replay, put the recordings beside the checkout or point the
+variable at them:
+
+```powershell
+$env:PORTOS_SKYDIVE_GOLDENS = 'D:\goldens'; cargo build --workspace; if ($?) { cargo test --workspace }
+```
+
+**CI note.** Public CI does not have the recordings, so it runs the synthetic set and prints the
+skip lines. A private runner that should score the recordings checks them out and sets
+`PORTOS_SKYDIVE_GOLDENS` to their `goldens` folder; nothing else changes.
+
+### The G3 piano gate (local only)
+
+`crates/portos-skydive/tests/g3_piano.rs` is the Skydive client's M3 gate: the real Skydive model plays the golden piano page on your real desktop, and each run is scored with the `real-server-piano-151` checks (`piano/manifest.json` in the [private goldens](#skydive-goldens)): the prompt went once, at least 2 notes in the page's own log, no `error`, command to result median at most 100 ms, memory ack at most 50 ms. **It sends your primary display's picture to the Skydive server and types and clicks on your desktop**, so only the owner of the desktop runs it, by hand. It needs the network, a Codex sign-in that may use Skydive (as `live_m2`), and a default browser whose window is on the primary display: each run fails with `move the Golden Piano window to the primary display` otherwise. Close any Golden Piano tab left from an earlier run first (with one open, the test waits 5 s for a new window before it takes the frontmost Golden Piano window). Do not touch the mouse or keyboard during a run unless the test asks.
+
+Each run serves the page from `127.0.0.1` on a free port, opens it in your default browser, brings it to the front (if Windows refuses, the test prints `click the Golden Piano window` and waits), starts a session in-process (`display = "primary"`, the real input, hooks and display grant, no microphone), types the golden prompt and stops 5 s after the second note, or 90 s after the prompt. The gate, three runs in a row in one command:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test g3_piano live_g3_piano -- --ignored --nocapture --test-threads=1 }
+```
+
+The interrupt check, automated: while a command of a batch is running (the held-input file shows a key down, or a command of the batch has succeeded with more to come) the test reports a mouse move into the hooks' channel, until the first `interrupted` result; the hooks skip injected `SendInput` events by design, so a synthetic mouse move cannot stand in for it. It fails unless the held-input file showed a key down before the first report (read from the file, whatever fired the move), and stops 3 s after the first `interrupted` result:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo test -p portos-skydive --test g3_piano live_g3_interrupt -- --ignored --nocapture --test-threads=1
+```
+
+The same by hand: the test prints `move the mouse around from the first note until the test says stop`; move it until it prints `stop moving the mouse`:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; $env:PORTOS_SKYDIVE_HUMAN='1'; cargo test -p portos-skydive --test g3_piano live_g3_interrupt -- --ignored --nocapture --test-threads=1
+```
+
+Each run prints five `[g3] <run>:` lines: the close reason and lines traced (`tap dropped 0`); notes (and which) and results (how many `interrupted`); command to result median and memory ack max in ms, with their counts; the keys the held-input file held, how many keys are still down, whether the file still holds any, and (automated interrupt) whether the held-input file showed a key down before the first injected move; and each check as `pass` or `FAIL`. It prints no token, header, account id or session id, and fails if the trace, its output or the log holds one. A pass: `test result: ok`, every check `pass` in all three runs, `left down 0`, `held file left false`; for the interrupt test at least one `interrupted` result as well (and `input down before the interrupt Some(true)` when automated). The trace (golden format, session and conversation ids replaced) and its metrics are written to `target/tmp/g3-piano-<pid>-<run>/`. **The trace holds the conversation's text (the prompt, the model's commands and memory): never commit it or attach it anywhere public.**
+
+Afterwards, clear the variables (`Remove-Item Env:PORTOS_SKYDIVE_LIVE, Env:PORTOS_SKYDIVE_DESKTOP, Env:PORTOS_SKYDIVE_HUMAN -ErrorAction SilentlyContinue`) and close the Golden Piano tab: the test cannot close a tab the default browser opened. If you stop a run with Ctrl+C, the session may not get to let go of what it held: press and release Shift, Ctrl and Alt (and click once) before you go on (the run's held-input file is in a temporary directory, so no later start releases it).
+
+The parts that need no desktop run in every `cargo test`: the recorded golden passing its checks (when the [private goldens](#skydive-goldens) are present) with this evaluator and timing, a fake call recorded in the golden format with no secret, the injected input interrupting a batch with no key left down, and the page server (`portos-testkit`, `app_log`).
+
+### Inspect and scroll calibration (owner-run)
+
+`crates/portos-skydive/tests/g3_calibrate.rs` has three Windows-only tests. All three are ignored by default and require both `PORTOS_SKYDIVE_LIVE=1` and `PORTOS_SKYDIVE_DESKTOP=1`. The two model tests send the primary display's picture to the Skydive server and act on the desktop. The probe sends wheel input to the desktop. Only the desktop owner runs them. Use the piano gate's Skydive setup and a default browser on the primary display. Close any Golden Inspect or Golden Scroll tab before opening another run, and leave the mouse and keyboard alone while the test is driving them.
+
+**Inspect**
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --test g3_calibrate live_g3_inspect -- --ignored --nocapture --test-threads=1 }
+```
+
+Run the command once on each of six configurations. Use 1080p and 4K displays at 100%, 150% and 200% scale. Each invocation opens three Golden Inspect tabs, one per trial. Each tab starts with a fresh code and an empty answer box, and the scorer checks submissions against that tab's challenge. The fixture draws the first character from a different range for each trial, so repeating the same random draws still produces distinct codes. Close all three tabs after the invocation. Restart the browser after changing scale. At 4K and 100% or 150%, the current budget targets 1920×1080 at level 4.0. The other configurations exercise levels 3.1 or 3.2. The recorded Mac's accepted 1376×890 still establishes the 3.2 baseline.
+
+For each trial, record the date, resolution, scale, measured IDR width and height, SPS level, matched server acknowledgement, command result, correct-answer flag, and verdict. Every ready inspect command needs an explicit skip or an outbound IDR at the expected dimensions with a matched server acknowledgement and successful command result. A trial also needs at least one accepted still, a correct answer for its challenge, passing golden checks, and clean input and trace accounting. A timeout, failed send or dropped observation is inconclusive. The invocation reports `keep` when all three trials pass with stills above level 3.2, and `undecided` otherwise. The current wire messages do not provide a typed level rejection.
+
+Keep `geom::INSPECT_BUDGET` at 2,048 blocks if the complete matrix confirms acceptance, including the level 4.0 trials at both scales. Change `geom::INSPECT_BUDGET` to `geom::INSPECT_BUDGET_LEVEL_32` only if independent server evidence confirms a rejection of the higher-level still. Repeat the affected configurations with the fallback to verify acceptance. The fallback uses 1,280 blocks and caps either side at 3,232 pixels. If the results are inconclusive, record the outstanding configurations and leave the budget and Open Question 15 provisional. Put the dated matrix and decision in the task report and summarize them in the doc comment of `crates/portos-skydive-media/src/geom.rs::INSPECT_BUDGET` and in `docs/skydive-windows-plan.md` §2.3. Update Open Question 15 in `docs/skydive-impl-plan-wave3.md` once the evidence supports a decision.
+
+**Scroll probe**
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --test g3_calibrate live_g3_scroll_probe -- --ignored --nocapture --test-threads=1 }
+```
+
+The probe records vertical wheel units accepted by the input sink and measures the page's displacement in CSS pixels. It uses the browser's device pixel ratio to report screen pixels per wheel unit.
+
+**Scroll with the model**
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --test g3_calibrate live_g3_scroll_model -- --ignored --nocapture --test-threads=1 }
+```
+
+Run this command on a display where the context picture scale and desktop point scale make the two displacement predictions distinct, such as 4K at 150%. It runs the probe and then asks for the full distance to Section 4 in the first scroll, with wheel corrections allowed. The heading starts inside the viewport so the model can estimate that distance from the picture. The page calculates the target from the heading's document position and reports its settled scroll offset. Each of the three trials must reach Section 4 near the top with the wheel alone, and the browser must report a wheel event for each input accepted by the sink. The last browser wheel event must occur at or after dispatch of the final accepted input. The final settled sample must carry that event's sequence and follow both browser delivery and sink acceptance. Missing or coalesced events leave the trial inconclusive. The scorer compares the first `dy` with the independently measured target under both unit readings. The selected reading must be within 20% of the target and improve on the other reading by more than 10 percentage points. The measured motion per wheel unit must be within 20% of the probe. The test reports a median factor when all three trials agree on the units.
+
+Record the date, display resolution and scale, browser zoom, device pixel ratio, probe gain, and each trial's first `dy`, wheel units, target and final displacement, Section 4 status, selected units and factor. When the trials agree on picture pixels, use the reported median for `WHEEL_PER_PX` in `crates/portos-skydive-input/src/executor/maps.rs` and update the default expectation in `crates/portos-skydive-input/tests/executor.rs::scroll_up_down_and_sideways_in_wheel_units`. When they agree on points, record the dated result and implement the display-scale conversion before changing the default. When the trials are inconclusive, keep the provisional 1.0. Add the dated summary next to `WHEEL_PER_PX`, in §2.3 of the Windows plan, and in the task report.
+
+After changing either constant, verify the `image-inspection` and `game-2048` G0 replays and record the result with the dated calibration.
+
+```powershell
+cargo build --workspace; if ($?) { cargo test -p portos-skydive-core --test goldens golden_score }
+```
+
+Model runs write a diagnostic `client-trace.jsonl` with fixed event labels and numeric measurements in a unique `target/tmp/g3-<inspect|scroll>-<run>-*` directory. The harness scans the emitted diagnostics and the captured log for credentials before writing. The owner closes the Golden Inspect and Golden Scroll browser tabs and clears the environment variables after the runs.
+
+```powershell
+Remove-Item Env:PORTOS_SKYDIVE_LIVE, Env:PORTOS_SKYDIVE_DESKTOP -ErrorAction SilentlyContinue
+```
+
+### Barge-in on the desktop (local only)
+
+`crates/portos-skydive/tests/live_barge_in.rs` checks barge-in against the real Skydive server on your real desktop. Skydive is uplink-only, so no audio comes down: a spoken barge-in is speech going up while a task runs, and the server answers it with a `memory.update` that carries a `spoken_summary` task. **These tests speak out loud through your speakers, send your primary display's picture and your microphone's audio (the synthesised voice) to the Skydive server, and type and click on your desktop.** Only the owner of the desktop runs them, by hand. They need:
+
+- the network;
+- a Codex sign-in that may use Skydive (as `live_m2`);
+- speakers;
+- Windows speech (System.Speech) for the synthesised requests.
+
+Each test is `#[ignore]` and returns at once unless both `PORTOS_SKYDIVE_LIVE_AUDIO=1` and `PORTOS_SKYDIVE_DESKTOP=1` are set. The examples run `cargo build --workspace` first because the tests use the built binaries. The PowerShell `$?` check runs the test only after a successful build.
+
+Before the first run:
+
+- **Turn off Notepad's session restore.** In Notepad, open Settings and set "When Notepad starts" to "Open a new window" (not "Continue previous session"). The test force-ends its Notepad, so with restore on, the next Notepad brings back that run's text and the model sees an old list.
+- **Close Notepad.**
+
+Each Notepad test opens its own Notepad on an empty `barge-in.txt` in a temporary directory, checks it is on the primary display, and ends only that Notepad when it finishes. Do not touch the mouse or keyboard during a run unless the test asks. If Windows refuses to bring a window to the front, the test prints `click the … window` and waits.
+
+**Change of mind.** Task A is "Type a list of twenty fruits into Notepad, one fruit at a time: type a fruit, press Enter, then the next." It is asked step by step so that it spans many commands. Task B is "Stop that, open Calculator and add 12 and 30 instead." B is given 1 s, 3 s and 6 s after A's first command, so each test makes three runs, each of at most 60 s from A's request. The typed test sends both as text input. The spoken test plays both as synthesised speech into the session's microphone.
+
+The test tells A's commands from B's by which window was in front when each result went out (Notepad, Calculator, other) and by whether the command puts text in (`computer.text`, or a pressed character or Enter), not by the model's wording. So only A's typing into the test's Notepad counts as A. B's batch is the batch that brought B's first command (the first desktop command, after B was asked, with something other than Notepad in front).
+
+A run passes when:
+
+- no A command succeeds after B's batch came, except the one that was already running then (a batch never preempts the running command, core spec §5.4);
+- the server took B: the `input.accepted` for B's own input, or a spoken task it had not shown before;
+- a task first seen after B's request reaches `done`;
+- a command of B runs with Calculator in front;
+- no key is left down and the held-input file holds nothing.
+
+A run is **exercised** only when A was still running when B was asked and still had commands outstanding when B's batch came. Otherwise A had finished and B was just a follow-up task, so "A stops" was not tested: the run prints `not exercised`. The test fails unless at least one of its three runs was exercised.
+
+Before each run, if a Calculator window is open (B's from the last run), the test prints `Calculator is still open: close it now` and waits up to 60 s. Close it then, so that B has to open Calculator rather than just bring it to the front.
+
+Each test takes about 3 minutes:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_change_of_mind_typed -- --ignored --nocapture --test-threads=1 }
+```
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_change_of_mind_spoken -- --ignored --nocapture --test-threads=1 }
+```
+
+Each run prints four `[barge] <mode>-<n>s:` lines:
+
+1. `exercised`, or `not exercised: A had finished`; whether A was running when B was asked; how many desktop commands were outstanding when B's batch came.
+2. When B was asked after A's first command; when the server had it, when B's batch came and when B's first command ran (all from the request, and from the request's end, for speech).
+3. A's command and line counts; how many came after the request and after B's batch (not counting the one then running); whether a `computer.stop` came; how the commands outstanding at the request were answered.
+4. B's commands with Calculator in front, whether B's task finished, and the held input left.
+
+Each test then prints `runs that exercised a change of mind <n> of 3`.
+
+**Speech while working.** Once task A's batch is running on the desktop, the test plays "That looks good." It then watches for 10 s after the speech ends and prints:
+
+- whether a spoken update came;
+- how many command batches, stop batches and spoken updates followed;
+- the result statuses;
+- whether A went on typing.
+
+It asserts only that there was no `error`, that the call stayed up and that no input was left held. It takes about 1 minute:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_speech_while_working -- --ignored --nocapture --test-threads=1 }
+```
+
+**Hand interrupt.** The test opens the golden piano page from the G3 gate and asks for a slow tune with each key held down for about a second. Close any Golden Piano tab left from an earlier run first. While the held-input file shows a key down, the test reports a mouse move into the hooks' channel every 8 ms, until the first `interrupted` result, as the G3 interrupt check does. It stops 3 s later. It fails unless:
+
+- the held-input file showed input down before the first report;
+- every `interrupted` result has code `user_input`;
+- the NACK stream is right:
+  - `pointer` only;
+  - none before the first report, and none more than 300 ms after the last (F11: the NACKs stop within a frame of the last input);
+  - `since` and `latest` with six decimals;
+  - within a stretch, `since` stays the same, and `latest` never goes back or runs ahead of the clock;
+  - at most one NACK per captured frame over any stretch of the stream;
+- the session sent at least 25 more microphone packets in those 3 s than it had sent at the interrupt;
+- no input is left held.
+
+It takes about 1 minute:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_hand_interrupt -- --ignored --nocapture --test-threads=1 }
+```
+
+The same by hand: move the mouse when the test prints `move the mouse around from the first note`, and stop when it prints `stop moving the mouse`. The command clears `PORTOS_SKYDIVE_HUMAN` again at its end:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; $env:PORTOS_SKYDIVE_HUMAN='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_hand_interrupt -- --ignored --nocapture --test-threads=1 }; Remove-Item Env:PORTOS_SKYDIVE_HUMAN -ErrorAction SilentlyContinue
+```
+
+Afterwards, close the Golden Piano tab: the test cannot close a tab the default browser opened.
+
+**The audio goldens, live.** These tests run the `audio-input` and `audio-active-action` scenarios in Excalidraw and score each run with the scenario manifest's checks, through the evaluator the G3 gate uses (`crates/portos-skydive/tests/g3/golden_live.rs`). If no window titled Excalidraw is open, the test opens `https://excalidraw.com` in your default browser: the recordings were made there.
+
+- `audio-input` speaks "Draw a green square in Excalidraw." and then "Add the text Mic to the green square.". Each request's task must finish within 90 s.
+- `audio-active-action` types "Click at 400,300 on the screen.", speaks the two requests while that runs, then types "Now click at 500,300 on the screen.". The speech must be heard, and both spoken tasks and the second action must finish.
+
+What a live run cannot repeat is adapted, and each change is named in `golden_live.rs`:
+
+- **Task ids.** The run's tasks are renumbered: its k-th task of a source becomes the recording's k-th. Paired checks (two spoken tasks, two typed ones) still need two distinct tasks.
+- **Spoken text.** The server's words for a spoken request give way to the recording's task id for it.
+- **Counts.** The recordings' reasoning and ack counts drop to a minimum of one.
+- **Command mix.** It is printed, not asserted.
+
+Each takes 2 to 4 minutes:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_golden_audio_input -- --ignored --nocapture --test-threads=1 }
+```
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE_AUDIO='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_barge_in live_golden_audio_active_action -- --ignored --nocapture --test-threads=1 }
+```
+
+Each golden run prints one `[golden] <label>: <check> (asserted|reported) pass|FAIL: …` line per check.
+
+**Every run** also prints `[barge] <label>: downlink RTP 0 audio 0 lane 0; uplink audio packets <n>; tap dropped 0` and whether its trace was written. Every run fails if any audio came down. It prints no token, header, account id or session id, and fails if its output, trace or log holds the token, the account id, the session id the server gave or `Bearer`.
+
+**A pass:** `test result: ok`, with no `FAIL` line, `keys left down 0` and `held file left false`.
+
+**Traces.** Each run's trace (golden format, ids numbered) is written to `target/tmp/barge-in-<pid>-<label>/client-trace.jsonl`. **The trace holds the conversation's text (the requests, the model's commands and memory): never commit it or attach it anywhere public.**
+
+**Afterwards:**
+
+- Clear the variables: `Remove-Item Env:PORTOS_SKYDIVE_LIVE_AUDIO, Env:PORTOS_SKYDIVE_DESKTOP, Env:PORTOS_SKYDIVE_HUMAN -ErrorAction SilentlyContinue`.
+- Close Calculator, the Golden Piano tab and the Excalidraw tab: the tests end only the Notepad they started.
+- If you stop a run with Ctrl+C, the session may not let go of what it held, and Notepad may stay open. Press and release Shift, Ctrl and Alt, click once, and close that Notepad without saving.
+
+**Offline parts.** `barge_in.rs` runs in every `cargo test`. It checks the logic these tests decide with, on recorded and made-up traces:
+
+- telling A from B;
+- "A stops once B's batch came", including A typing on behind its queued batch and A finishing before B;
+- whether a run was exercised;
+- when the server had a request, including a spoken task sent again;
+- B finishing;
+- the NACK rules, including the recorded short-form NACK the server rejected;
+- `interrupted` counts;
+- the live goldens passing on their own recordings and on other task numbers, failing with one task where the recording had two, and each adaptation pinned.
+
+The G3 trigger's own test (`g3_piano.rs`) checks that a trailing `computer.stop` is not a command still to come.
+
+### The Marketplace demo (local only)
+
+`crates/portos-skydive/tests/live_marketplace.rs` is demo D1, a real task in your own browser. The real Skydive model searches Facebook Marketplace for "Echo Show 2" in your default browser, where you are already signed in. It looks through the listings and types one line per listing into a Notepad the test opened: `title | price | location | link`. **It uses your Facebook account in your browser, sends your primary display's picture to the Skydive server, and clicks and types on your desktop.** Only the owner of the desktop and the account runs it, by hand. It needs:
+
+- the network;
+- a Codex sign-in that may use Skydive (as `live_m2`);
+- a default browser in which you have signed in to Facebook yourself.
+
+The test is `#[ignore]` and returns at once unless `PORTOS_SKYDIVE_LIVE=1`, `PORTOS_SKYDIVE_DESKTOP=1` and `PORTOS_SKYDIVE_DEMO_MARKETPLACE=1` are all set.
+
+**Read only.** The run may search, scroll and open listings, and nothing else: no messages to sellers, no offers, no posts, no purchases, no change to the account. The request says so (`PROMPT` in `crates/portos-skydive/tests/g3/readonly.rs`), a guard in the test enforces the typing part of it, and you watch the run. The test never signs in, never opens a sign-in page and never types a password or code.
+
+Before the run:
+
+- Turn off Notepad's session restore and close Notepad, as for the barge-in tests.
+- Sign in to Facebook in your default browser.
+
+The run, in order:
+
+1. If a Notepad window is open, the test fails at once: it opens its own Notepad and ends only that one.
+2. It opens `https://www.facebook.com/marketplace/` in your default browser and finds the window by its title. If the page is a Facebook sign-in page, or not Marketplace, the test refuses to start and asks you to sign in yourself. It never prints a window title.
+3. It opens its own Notepad on an empty `marketplace.txt` in the run's temporary directory (under `target/tmp`, deleted at the end).
+4. It prints what the guard does and what it cannot catch, and waits for you to press Enter in the console. Before you press it, place Notepad and the browser side by side on the primary display. Do not touch the mouse or keyboard during the run: real input interrupts the model's commands.
+5. It starts a session in-process (`display = "primary"`, the real input, hooks and display grant, a silent microphone) and types the request.
+6. The call ends at the first of these:
+   - the guard trips (see below), or the browser or the window in front shows a Facebook sign-in page, Messenger or a checkout page;
+   - Notepad has 10 distinct listings on complete lines;
+   - the task is done (plus 3 s);
+   - the session ends;
+   - 10 minutes pass.
+7. The test saves Notepad's text with Ctrl+S into its own file in the run's temporary directory, and nowhere else. It then ends Notepad, which it started.
+8. It scores the text, prints the parsed lines and asks whether they match the listings the page showed. Type `y` and Enter for yes.
+
+**The read-only guard** belongs to the test harness, not to the product. It has two parts.
+
+- **The sink's veto** (`crates/portos-skydive/src/edge/veto.rs`) stops input before it is sent. It exists only in a build with the `test-util` feature, which the live tests have, and it is off until the test installs it. It sits in front of `SendInput` and the held-input file. It judges each piece of input as it goes out, against the window in front at that moment. A text goes out in chunks of up to 16 characters, so the veto judges each chunk, and also each key down and each character key.
+- **The trace guard** (`g3/readonly.rs`) judges each command from the trace, as it starts and again at its result, and reports which command it was. It also stops the call when it trips.
+
+Typing into the test's Notepad is free. That means Notepad's main window only: its Save As and Open dialogs count as anything else. With anything else in front (the browser, or a menu or dialog over it), the guard allows only:
+
+- the text `Echo Show 2`, in any case, at most twice in a run, with or without a line break at the end;
+- Enter, right after that text;
+- the navigation keys: the arrows, Page Up and Page Down, Home and End, Tab and Escape.
+
+Key-ups and releases always pass, so nothing stays held. Anything else typed or pressed trips the guard: other text, a character, a hotkey, a combination such as `cmd+l`, a held key, a key pressed while one is held, or Enter at any other time.
+
+- **The veto refuses the input:** that chunk or key never reaches the desktop, and the command fails. After a refusal, every text and key down is refused until the call ends.
+- **The trace guard trips:** the call stops the same way. It also stops when the tap drops a text (the guard can then no longer see every command), or when a sign-in, Messenger or checkout page shows.
+
+On any trip, the test reports a mouse move into the hooks' channel, so the running command ends `interrupted` and the queued ones do not run. If that report cannot be delivered, the test prints so. It then stops the call, which lets go of everything held, and the test fails. The trip prints only which part tripped, the command's type, the reason and, for text, its length.
+
+**What the guard cannot catch:**
+
+- **A single click.** A click on Message, Make offer, Buy now, Save, Share or Follow, or on a Send button under a prefilled message, is never judged. **Only you can stop that case.**
+- **Text that was sent before the trip.** Chunks that passed before the refused one have already been typed.
+- **The search term in the wrong box.** After a click into a seller's message box, typing the search term and pressing Enter right after it would send it as a message. The guard allows that pair, so you are the backstop.
+
+**You are the backstop.** Watch the whole run. If the model goes for any of these, move the mouse: that is the fastest stop, because real input interrupts the running command at once. Then press Ctrl+C in the console, and press and release Shift, Ctrl and Alt.
+
+It takes up to 10 minutes. The command clears `PORTOS_SKYDIVE_DEMO_MARKETPLACE` again at its end:
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE='1'; $env:PORTOS_SKYDIVE_DESKTOP='1'; $env:PORTOS_SKYDIVE_DEMO_MARKETPLACE='1'; cargo build --workspace; if ($?) { cargo test -p portos-skydive --test live_marketplace live_marketplace_scan -- --ignored --nocapture --test-threads=1 }; Remove-Item Env:PORTOS_SKYDIVE_DEMO_MARKETPLACE -ErrorAction SilentlyContinue
+```
+
+**Scoring.** Each non-empty Notepad line is parsed as a listing:
+
+- It has four fields split at `|`, `title | price | location | link`, each one non-empty. A title may hold a `|`, and a leading `1.`, `-` or `•` is dropped.
+- The price holds a digit or says "free".
+- The link is a `facebook.com/marketplace/item/<number>` URL. It may have `https://`, `www.`, `m.` or `web.` in front, and a path, query or fragment after the number. Punctuation right after the link, such as `.`, `,`, `;` or `)`, is ignored.
+- Lines with the same item number count once.
+
+The run needs at least 10 distinct listings. Whether they match what the page showed is your call: the test prints the lines and asks you. If the save fails, the test scores the text the veto recorded going to Notepad's main window, and says `Notepad saved false`.
+
+The run prints six `[market]` lines:
+
+1. Why it ended and after how long; the close reason; the guard's verdict and how many commands it checked.
+2. The command mix (commands of each type) and the result statuses.
+3. Request to first command and to first Notepad typing; the command-to-result median and the memory ack maximum, in ms, with their counts.
+4. Complete lines typed into Notepad, counted twice: from the veto's record and from the trace. If the two differ, the trace missed lines.
+5. Whether Notepad was saved; its lines, distinct listings, duplicates, and the rejected lines by number with the reason (not their text).
+6. Keys left down, whether the held-input file still holds anything, and how many tap texts were dropped.
+
+Then it prints one `[market] listing <n>: title | price | location | link` line per listing, and your answer. It prints nothing else of the page: no window title, no account name, no page text. It fails if its output (the listing lines included), trace or log holds the token, the account id, the session id the server gave or `Bearer`.
+
+**A pass:** `test result: ok`, with `guard: no trip`, at least 10 listings, `keys left down 0`, `held file left false` and your `y`.
+
+**Traces.** The run is recorded as a G3 scenario. Its trace, in golden format with ids numbered, goes to `target/tmp/marketplace-<pid>/client-trace.jsonl`, and its timings and command mix go to `metrics.json`. **The trace holds what the model read from your Facebook page and typed (the listings), and the conversation's text. It may hold your account name, if the model mentioned it. It is written only to `target/tmp`: never commit it or attach it anywhere, and delete it after the run.**
+
+**Afterwards:**
+
+- Clear the variables: `Remove-Item Env:PORTOS_SKYDIVE_LIVE, Env:PORTOS_SKYDIVE_DESKTOP, Env:PORTOS_SKYDIVE_DEMO_MARKETPLACE -ErrorAction SilentlyContinue`.
+- Delete the traces: `Remove-Item -Recurse -Force target/tmp/marketplace-* -ErrorAction SilentlyContinue`.
+- Close the Marketplace tab yourself: the test leaves the browser as it is.
+- If you stopped the run with Ctrl+C, Notepad may stay open. Close it without saving.
+
+**Offline parts.** The sink veto's decision table is unit-tested in `src/edge/veto.rs`: the search term and Enter, the limit of two, navigation keys, ups always passing, refused input never reaching the inner sink, and Notepad's main window being free. `marketplace.rs` runs in every `cargo test` and checks:
+
+- the guard's verdict on text and keys, in the browser and in Notepad, including Enter only right after the search term, the search term at most twice, held keys, the second check at a result, and a made-up message to a seller tripping it at that text's start;
+- when a command starts;
+- telling a sign-in page, Messenger and a checkout page from Marketplace by the window title;
+- that the request names the search term and the rules;
+- the line parser and its rejections, including look-alike links;
+- the scoring: duplicates by item counted once, and 9 listings failing where 10 pass;
+- the early stop's count of distinct listings on complete lines, and punctuation after a link;
+- the Notepad text and the command mix, taken from a trace.
+
 L3 covers the Python SDK with the system Python; the locked `uv` environment arrives with M6. L4–L7 (packages, staging, hardware, release) are not built yet. They arrive with their milestones.
+
+### GA4 validation (owner only)
+
+The release check sends a sample of every usage statistics event to Google's Measurement Protocol validation endpoint. Use a PowerShell session with `WIFEDIVE_GA_MEASUREMENT_ID` and `WIFEDIVE_GA_API_SECRET` set to the release property's values.
+
+```powershell
+$env:PORTOS_SKYDIVE_LIVE = '1'
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --test analytics every_event_passes_googles_validation_endpoint -- --ignored --exact }
+Remove-Item Env:PORTOS_SKYDIVE_LIVE
+```
+
+The validation client connects directly, refuses redirects and uses a five-second request deadline. An offline loopback test checks each of these safeguards and verifies that formatted errors omit the URL query. The CLI cancellation test compares the connection's close time with the worker's absolute request deadline, which includes HTTP client initialization.
 
 ## Fixtures (`portos-testkit`)
 
@@ -180,6 +682,7 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
 - **`realtime::FakePeer`:** a fake OpenAI realtime peer (WebRTC with `str0m`, on loopback). It answers the page's SDP offer, accepts the `oai-events` data channel, sends a script of server events and appends what the page sends to a file. `barge_in_script()` is the Realtime API's (transcript deltas, `output_audio_buffer.*`, `input_audio_buffer.speech_*`, `response.done`); `live_script()` is GPT-Live's (`output_transcript.added` pieces, `turn.created`/`turn.done`). Its answer names no `max-message-size`, so the page must keep to the default 64 KiB. Both scripts hold after the droid's first words until the page says it read them (the tests' probe sends `probe.read`), then time the rest from there: a page held up while it loads (a slow CI runner) reads the cut where a quick one does. `portos-fake-codex` answers `thread/realtime/start` with the script for its `version` (`v2` or `v3`) and writes `realtime-received.jsonl` in its `CODEX_HOME`, and the peer's notes on how the call went (ICE, the channel, each event sent, why it ended) to `realtime-peer.log`. The voice tests open the page before they start the session, as someone waking the droid with its window open would: a session started first can idle out (`session_idle_seconds`, 30 s) before a browser slow to start has its call up, and the page then hangs up and never calls again. With `fake-stock` in its `CODEX_HOME`, it refuses a Realtime API call as the stock Codex does (`REALTIME_NEEDS_PATCHED_CODEX`). With `fake-call-delay-ms` in its `CODEX_HOME`, `portos-fake-codex` answers a call that many milliseconds late (`realtime_a_call_slow_to_answer`: later than the session's idle time). With `fake-call-drop-ms`, it loses each call that many milliseconds after answering it, as Codex does when its realtime connection is reset (`thread/realtime/closed`, reason `transport_closed`, with no hang-up), and with `fake-call-drop-recovery` too, the drop leaves the thread refusing later calls until it is reloaded, as Codex's history recovery does (`live_a_call_codex_drops_then_a_click_calls_again`, and `a_call_codex_drops_does_not_stop_the_next_click` in the worker's tests). A call started on a thread whose call is still up first closes that call, as Codex does (`closing_the_call_a_new_one_replaces_keeps_the_session`). A call that does not end in time fails with the page's states, events and call log, the fake Codex's calls, the peer's notes and the daemon log's tail. With `fake-transcript-in-call` (lines of `user: words` or `assistant: words`), it passes that transcript on during the call, word by word, as Codex passes on what is said: the voice tests use it for the gestures the droid says it makes. `portos-fake-codex --version` says it is the patched Codex (`0.0.0-portos`); a copy with a `<name>.version` file beside it prints that file instead, as the stock Codex would.
 - **`portos-fake-tray`:** a stand-in for `portos-tray`, which a test copies beside `portos` as `portos-tray` for the droid window's menu (`/v1/tray`, `the_window_menu_runs_the_tray_beside_portos` in the worker's tests). It works in `PORTOS_HOME`: it logs each run's arguments to `fake-tray.log`, answers `--status` with `running` while `fake-tray-running` exists and `startAtSignIn` while `fake-tray-sign-in` does, makes `--start-at-sign-in on|off` create or remove that file, and fails `--choose-agent`, `--settings` and `--setup` while `fake-tray-fail` exists. The menu itself runs in headless Chrome or Edge against a stand-in `fetch` (`crates/portos-agent/tests/window_frame.rs`), and the real tray's `--choose-agent`, `--settings` and `--status` reach a stand-in tray endpoint (`choose_agent_and_status_reach_the_running_tray` in `crates/portos/tests/tray.rs`, Windows and macOS).
 - **`browser`:** `find()` / `find_or_skip(test)` look for Chrome or Edge (`PORTOS_TEST_BROWSER` overrides); `Browser::launch` starts it headless with a fake, auto-granted microphone and camera and closes it on drop; `Browser::page()` gives a DevTools session (`eval`, `open_with(script, url)` to add a probe before the page's own scripts). A page that refuses the session or drops its first call (one closing, still listed) is passed over, and a browser with no page that takes one is asked to open one (`PUT /json/new`, else `Target.createTarget`) rather than waited on; each request to its DevTools endpoints gets 5 s so a stalled one is asked again, and a browser that still has no page after 30 s fails with what `/json/list`, attaching and opening a page last answered and its log's tail (`crates/portos-testkit/tests/browser.rs` closes the only page, waits until it is no longer listed, and checks a new one opens). `Browser::targets()` returns `/json/list`.
+- **`app_log::AppLogServer`:** serves one page on `127.0.0.1` (a free port) and keeps the JSON objects it posts to `/log`; `app_log_metrics` counts them as the golden recordings do (`piano_notes`). The G3 gate serves `crates/portos-skydive/tests/fixtures/piano.html`, the Golden Piano page the piano recording was made on.
 - **`FakeBackend`** (in `portos-computer-use`, not testkit): a fixture app with a button and a text field. It renders its state into the PNG it returns and records every input in `effects`. `move_window()` makes earlier observations stale.
 
 ## Writing a test
@@ -210,3 +713,145 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
 ## Flaky tests
 
 A flaky test is a bug. Do not retry it in CI or mark it `#[ignore]` without an issue that names the owner and the failing seed or log. Fix the race, usually by replacing a sleep with a condition. Do not lengthen timeouts.
+
+The Realtime subtitle regressions require the loopback peer to receive the browser's first-reply and cut acknowledgements by their deadlines. The gesture case adds an acknowledgement of the gesture start before the scripted cut. The camera case supplies two readings 2,999 ms apart at the encoder's throttle check. It waits for the peer to receive a marker sent after the second attempt completes before counting the received JPEGs.
+
+The broken character pack test holds the fallback model lookup until the pack has failed and the page is still loading. After releasing the lookup, it waits for the pack to be disposed and for the eyes to be visible with the loading indicator gone.
+
+The fake piano memory test checks update order and commit-before-ack and prints the p99 latency in the regular suite. Run the separate 15 ms acceptance test in release on an otherwise idle machine.
+
+```powershell
+cargo build --workspace; if ($?) { cargo test --release -p portos-skydive --test memory ack_latency_p99_is_within_15_ms_in_release -- --ignored --nocapture }
+```
+
+## Wifedive response latency
+
+Run both offline targets in Windows PowerShell 5.1.
+
+```powershell
+cargo build --workspace; if ($?) { cargo test -p portos-skydive --all-features --lib --test e2e_latency }
+```
+
+The collector tests shift RTC, native, audio, capture and recording clocks and check
+the recorded timestamps. They also replay a dropped first change and exercise
+overlapping submissions.
+
+G1 uses a manual clock, a 48 kHz mono clip (100 ms quiet, 600 ms voiced, 400 ms quiet)
+and synthetic stripes and a click marker. The 700 ms endpoint is confirmed at 940 ms.
+A controlled 100 ms server delay, one 5 ms tick and one 30 fps frame interval set the
+budget. G2 joins a loopback str0m worker, fake capture and input, and checks its recording
+against the live collector. Its scheduling ceiling is only a smoke check.
+
+The following G3 comparison is **owner-run only**. Use a dedicated granted display with no
+sensitive content. Install the new worker and start the daemon using the development-home
+instructions above. The call shares that display and microphone with the real service.
+
+### Open the scene
+
+Use a second Windows PowerShell 5.1 terminal.
+
+```powershell
+$H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
+$P = (Resolve-Path '.\target\debug\portos.exe').Path
+$Scene = (Resolve-Path '.\crates\portos-skydive\tests\fixtures\e2e-latency.html').Path
+
+Start-Process -FilePath $Scene
+& $P --home $H wifedive start --record
+& $P --home $H wifedive status
+```
+
+Wait for the call to become active. Put the scene in full-screen mode at 100% zoom.
+
+### Voice → scroll
+
+1. Choose Reset, then Arm trial.
+2. Say **“Scroll down one page.”**
+3. Wait until the page visibly moves and the action completes.
+4. Allow the scene to settle before the next trial.
+5. Repeat for 20 measurements after three warm-up trials. Use a separate call for warm-ups so they stay out of the measured group.
+
+### Voice → click
+
+1. Choose Reset, then Arm trial.
+2. Say **“Click the blue button.”**
+3. Wait for the response marker to change.
+4. Reset between trials while the agent is idle.
+5. Repeat for 20 measurements after three warm-up trials. Use a separate call for warm-ups so they stay out of the measured group.
+
+Keep action groups separate. Arm the fixture's measurement state only for the intended trial, so manual resets do not enter the results.
+
+Avoid other speech, mouse movement, animations or applications changing on the granted display during a trial.
+
+For typed trials, repeat the same sequence with `& $P --home $H wifedive say "Scroll down one page."`
+or `& $P --home $H wifedive say "Click the blue button."`. Keep the scene on the granted
+display and the terminal on another display. Arm each trial only after the reset settles.
+
+### Inspect and finalize
+
+```powershell
+& $P --home $H wifedive status
+
+$Status = & $P --home $H --json wifedive status |
+    ConvertFrom-Json
+
+$Status.latency.e2e | ConvertTo-Json -Depth 12
+
+$Stop = & $P --home $H --json wifedive stop |
+    ConvertFrom-Json
+
+$Stop.recording | Format-List
+```
+
+Check for a recording notice or dropped entries.
+
+### Replay locally
+
+```powershell
+$Replay = Join-Path $env:LOCALAPPDATA 'PortOS\e2e-replay'
+New-Item -ItemType Directory -Path $Replay -Force | Out-Null
+
+$Name = 'voice-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$Dest = Join-Path $Replay $Name
+
+Copy-Item -LiteralPath $Stop.recording.path `
+    -Destination $Dest -Recurse -ErrorAction Stop
+
+$env:PORTOS_SKYDIVE_REPLAY_DIR = $Replay
+
+try {
+    cargo build --workspace
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+
+    cargo test -p portos-skydive --all-features `
+        --test recording replay_e2e_latency -- --nocapture
+
+    if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+}
+finally {
+    Remove-Item Env:PORTOS_SKYDIVE_REPLAY_DIR `
+        -ErrorAction SilentlyContinue
+}
+```
+
+Recordings contain private screen, microphone and conversation data. Keep them outside version control.
+
+### Published comparison format
+
+| Scenario | Valid / attempted | (a) p50 / p95 | (b) p50 / p95 | (c) p50 / p95 |
+|---|---:|---:|---:|---:|
+| Wifedive voice → scroll | — | — | — | — |
+| Wifedive voice → click | — | — | — | — |
+| Wifedive typed → scroll | — | — | — | — |
+| Wifedive typed → click | — | — | — | — |
+
+Publish milliseconds, sample count, endpoint definition, excluded samples, worker revision, build profile, display refresh rate, capture cadence, network conditions and server configuration where known.
+
+Compare the voice-to-visible median against the owner’s table. Keep the decision median alongside it so the owner can distinguish server-path improvements from desktop-path improvements.
+
+
+The replay tool reads local diagnostic rows in sequence order and rechecks saved completions.
+A missing finish record, sequence gap, dropped observation or mismatch marks the analysis
+incomplete. For legacy recordings it estimates speech from indexed microphone PCM and uses
+outgoing text times. On Windows it can also count changed decoded pictures. Without a native
+injection stamp it reports `insufficient_evidence` for the visible response. Treat all
+`legacy_estimate` results separately from complete recordings.

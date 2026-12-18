@@ -1,0 +1,5 @@
+{
+  "stages": {"receive_to_tick": {"count": 2, "p50_us": 400, "p95_us": 900, "max_us": 900}},
+  "slowest": [{"kind": "click", "ticks_waited": 1, "input_steps": 2, "timings_us": {"end_to_end": 5100}}],
+  "freshness_refusals": 1, "omitted_actions": 0, "suppressed_slow_logs": 0
+}

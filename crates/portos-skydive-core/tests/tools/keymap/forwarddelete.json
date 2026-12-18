@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "forwarddelete",
+  "layers": [
+    "G1"
+  ],
+  "row": "forwarddelete is Delete",
+  "chord": "forwarddelete",
+  "translation": "Delete",
+  "outcome": "translated"
+}

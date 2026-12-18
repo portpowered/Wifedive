@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "option+a",
+  "layers": [
+    "G1"
+  ],
+  "row": "option+a",
+  "chord": "option+a",
+  "translation": "Alt+A",
+  "outcome": "translated"
+}

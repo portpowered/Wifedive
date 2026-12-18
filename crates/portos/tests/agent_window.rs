@@ -443,6 +443,7 @@ fn the_page_frames_the_character_at_any_size() {
     assert_eq!(page.eval("window.__wakes").unwrap(), 2, "Try again is a wake");
     assert_eq!(card["title"], "Couldn't reach the droid", "{card}");
     assert_eq!(card["detail"], "the droid's page server answered 500", "{card}");
+    the_choose_a_screen_card_asks_the_tray(&mut page);
     // The surface put away, the card on its own, as the user sees it.
     page.eval("document.querySelector('.a2ui-dismiss').click(); true").unwrap();
     for (w, h) in [(360, 480), (240, 200)] {
@@ -506,6 +507,34 @@ fn the_page_frames_the_character_at_any_size() {
 
 /// The card's x, named Dismiss, sits at its top right, level with the
 /// title's first line.
+/// No screen granted (Wifedive CX B6): the refusal's typed reason picks the card, whose Screen...
+/// asks the tray for Droid settings at the screen; a tray that is not running says so.
+fn the_choose_a_screen_card_asks_the_tray(page: &mut Cdp) {
+    page.eval(TRAY_ANSWERS).unwrap();
+    page.eval("window.__wake = { status: 409, body: '[DISPLAY_GRANT_REQUIRED] no screen is granted' }; document.getElementById('problem-retry').click(); true")
+        .unwrap();
+    let card = wait_for(Duration::from_secs(10), "the Choose a screen card", || {
+        let card = browser::error_card(page, "#problem");
+        (card["code"] == "DISPLAY_GRANT_REQUIRED").then_some(card)
+    });
+    assert_eq!(card["title"], "Choose a screen", "{card}");
+    assert_eq!(card["detail"], "no screen is granted", "{card}");
+    assert_eq!(card["actions"], json!(["Screen…", "Try again"]), "{card}");
+    page.eval("document.getElementById('problem-screen').click(); true").unwrap();
+    wait_for(Duration::from_secs(5), "Screen... to ask the tray", || {
+        (page.eval("JSON.stringify(window.__tray)").ok()? == json!("[\"screen\"]")).then_some(())
+    });
+    wait_for(Duration::from_secs(5), "Screen... to say why", || {
+        (page.eval("document.getElementById('problem-screen').title").ok()? == json!("the Port OS tray is not running")).then_some(())
+    });
+    page.eval("window.__wake = { status: 409, body: \"Codex isn't ready\" }; document.getElementById('problem-retry').click(); true")
+        .unwrap();
+    wait_for(Duration::from_secs(10), "the next card", || {
+        (browser::error_card(page, "#problem")["code"] == "AGENT_NOT_READY").then_some(())
+    });
+    assert_eq!(page.eval("document.getElementById('problem-screen').hidden").unwrap(), true, "Screen... is for B6 only");
+}
+
 fn assert_dismiss_at_top_right(card: &Value) {
     let x = &card["dismiss"];
     assert_eq!((&x["label"], &x["top_gap"]), (&json!("Dismiss"), &json!(0)), "the x, level with the title: {card}");
@@ -531,6 +560,21 @@ window.fetch = (url, options) => {
     return Promise.resolve(new Response(window.__wake.body, { status: window.__wake.status }));
   }
   return realFetch(url, options);
+};
+true
+";
+
+/// Answers the page's `POST /v1/tray` with 409 (no tray running), keeping the bodies in
+/// `window.__tray`.
+const TRAY_ANSWERS: &str = r"
+window.__tray = [];
+const wakeFetch = window.fetch;
+window.fetch = (url, options) => {
+  if (String(url).includes('/v1/tray')) {
+    window.__tray.push(options.body);
+    return Promise.resolve(new Response('the Port OS tray is not running', { status: 409 }));
+  }
+  return wakeFetch(url, options);
 };
 true
 ";

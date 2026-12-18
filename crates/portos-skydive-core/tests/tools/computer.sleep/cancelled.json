@@ -1,0 +1,39 @@
+{
+  "tool": "computer.sleep",
+  "variant": "cancelled",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "stop_after": "step0"
+  },
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.press",
+        "key": "enter"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.sleep",
+        "ms": 60000
+      },
+      "unanswered": true
+    }
+  ],
+  "events": [
+    "key 13 down",
+    "key 13 up"
+  ]
+}

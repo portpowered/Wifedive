@@ -42,11 +42,11 @@ fn main() -> ExitCode {
             let _ = std::fs::remove_file(&sign_in);
             ExitCode::SUCCESS
         }
-        ["--choose-agent" | "--settings" | "--setup"] if home.join("fake-tray-fail").exists() => {
+        ["--choose-agent" | "--settings" | "--screen" | "--setup"] if home.join("fake-tray-fail").exists() => {
             eprintln!("the running tray did not answer");
             ExitCode::FAILURE
         }
-        ["--choose-agent" | "--settings" | "--setup"] => ExitCode::SUCCESS,
+        ["--choose-agent" | "--settings" | "--screen" | "--setup"] => ExitCode::SUCCESS,
         _ => {
             eprintln!("portos-fake-tray: unexpected arguments {args:?}");
             ExitCode::from(2)

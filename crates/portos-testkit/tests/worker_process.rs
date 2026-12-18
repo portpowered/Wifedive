@@ -157,3 +157,48 @@ async fn missing_executable_is_a_spawn_error() {
             .await;
     assert!(matches!(r, Err(WorkerError::Spawn(_))));
 }
+
+/// Withhold EOF from the host to model a pipe whose writer is still inherited elsewhere.
+struct WithholdEof(Box<dyn tokio::io::AsyncRead + Unpin + Send>);
+
+impl tokio::io::AsyncRead for WithholdEof {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buffer.filled().len();
+        match std::pin::Pin::new(&mut self.0).poll_read(cx, buffer) {
+            std::task::Poll::Ready(Ok(())) if buffer.filled().len() == before => std::task::Poll::Pending,
+            result => result,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_supervisor_records_the_actual_exit_without_protocol_eof() {
+    let home = portos_testkit::TestHome::new();
+    let spec = spec(home.path().join("worker"));
+    let mut io = ProcessSpawner.spawn(&spec).unwrap();
+    io.reader = Box::new(WithholdEof(io.reader));
+    let start = start_params(&spec.data_dir, json!({"exit_on_dispatch": true}));
+    let (events, mut received) = mpsc::channel(4);
+    let (observed, status) = tokio::sync::oneshot::channel();
+    let on_exit = move |exit: std::process::ExitStatus| -> portos_jsonrpc::BoxFuture<()> {
+        Box::pin(async move {
+            let _ = observed.send(exit.code());
+        })
+    };
+    let (worker, _) =
+        Worker::attach_supervised(io, spec, "g".into(), start, events, HostServices::secrets(Arc::new(NoSecrets)), Some(on_exit))
+            .await
+            .unwrap();
+
+    let (err, observed) = tokio::join!(worker.dispatch(turn(false, "kitchen")), tokio::time::timeout(Duration::from_secs(10), status));
+    assert_eq!(err.unwrap_err().kind(), Some("OUTCOME_UNKNOWN"));
+    assert_eq!(observed.unwrap().unwrap(), Some(3));
+    worker.stop().await;
+    let exit = tokio::time::timeout(Duration::from_secs(5), received.recv()).await.unwrap();
+    assert!(matches!(exit, Some(WorkerEvent::Exited { .. })));
+    assert!(received.try_recv().is_err());
+}

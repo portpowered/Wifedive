@@ -23,7 +23,7 @@
 //! `generative-ui` messages' bodies and change the surface the avatar page
 //! draws ([`Surfaces`]). They answer at once, in any turn.
 //!
-//! With a voice (`voice` not `off`) the threads also have `end_call`
+//! With a Codex voice (`live` or `realtime`) the threads also have `end_call`
 //! ([`END_CALL_TOOL`]): the droid hangs up the voice call
 //! ([`BrainEvent::HangUp`]) once its goodbye has played. In a text turn
 //! there is no call to hang up, and it says so.
@@ -36,29 +36,32 @@
 //! its typed error and the next request goes to the fresh Codex. A turn
 //! that was sent is never sent again.
 
+mod calls;
+mod direct;
 pub mod home;
+mod launch;
+mod owner;
+mod tools;
+pub mod usage;
+
+pub use calls::{LIVE_CAMERA_RULE, LIVE_DIRECT_RULE, LIVE_GESTURE_RULE, LIVE_HANG_UP_RULE, OPENING_ANSWERED, Opening};
+use direct::{Lines, Writing};
+pub use tools::{CAMERA_TOOL, END_CALL_TOOL, GESTURE_TOOL, SURFACE_TOOLS};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use codex_jsonrpc::{Error, Limits, Message, RemoteError, RequestId};
-use portos_codex::protocol::ThreadStartResult;
-use portos_codex::{
-    ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart, ThreadStart,
-    TurnError, client,
-};
+use codex_jsonrpc::{Error, RemoteError, RequestId};
+use portos_codex::{ClientError, ClientInfo, CodexChild, CodexIo, TurnError};
 use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::Instant;
 
-use crate::avatar::{Camera, Gestures, LOOK_TIMEOUT, no_camera};
+use crate::avatar::{Camera, Gestures};
 use crate::settings::{Voice, typed};
-use crate::surface::{self, Surfaces};
-use crate::voices::{self, Catalogue};
+use crate::surface::Surfaces;
+use crate::voices::Catalogue;
 
 /// Each request to Codex, and the voice call's answer, must come within this.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -178,7 +181,7 @@ fn timed_out(e: &RpcError) -> bool {
 }
 
 /// What Codex tells the droid between calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
     /// A line of the voice call's transcript, by `role` (`user`, `assistant`).
     Transcript {
@@ -206,6 +209,8 @@ pub enum BrainEvent {
     /// A turn started (`true`) or ended (`false`) on Codex: during a call,
     /// the work the voice handed it.
     Working(bool),
+    /// A spoken request may have acted before its reply was lost.
+    DirectFailed(RpcError),
     /// Codex exited; the reason.
     Exited(String),
 }
@@ -243,96 +248,6 @@ struct Launch {
     deadlines: Deadlines,
 }
 
-impl Launch {
-    /// Starts `program app-server` and initializes it; its stderr goes to
-    /// ours. A Codex that does not initialize within `initialize` is
-    /// killed, with what it started.
-    async fn start(&self, initialize: Duration) -> Result<(CodexChild, CodexIo), RpcError> {
-        let program = &self.program;
-        let launcher = ChildLauncher::new(program, self.client.clone()).pipe_stderr();
-        let mut child = launcher.spawn(&self.codex_home, &user_home(), &[]).map_err(|e| match e {
-            ProcessError::Spawn(e) => not_found(program, &e.text()),
-            _ => not_found(program, "it did not start"),
-        })?;
-        let limits = Limits {
-            line_bytes: MAX_LINE,
-            pending_requests: 128,
-            notifications: MAX_NOTIFICATIONS,
-            request_timeout: self.deadlines.request,
-        };
-        let mut io = child.take_io(limits).map_err(|_| not_found(program, "no stdio"))?;
-        if let Some(stderr) = child.take_stderr() {
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    eprintln!("codex: {line}");
-                }
-            });
-        }
-        let initialized = match tokio::time::timeout(initialize, client::initialize(&mut io, &self.client)).await {
-            Ok(r) => r.map_err(|e| client_error("initialize", e)),
-            Err(_) => Err(rpc_error("initialize", Error::Deadline)),
-        };
-        if let Err(e) = initialized {
-            // Killed while its pipes are open: one that saw them close
-            // would exit first, leaving what it started behind.
-            kill_tree(child).await;
-            drop(io);
-            return Err(e);
-        }
-        Ok((child, io))
-    }
-}
-
-/// Kills Codex and what it started (its MCP servers, a command it was
-/// running), then reaps it.
-async fn kill_tree(mut child: CodexChild) {
-    if let Some(pid) = child.id() {
-        let _ = tokio::time::timeout(SHUTDOWN_WITHIN, kill_descendants(pid)).await;
-    }
-    if child.shutdown(SHUTDOWN_WITHIN).await.is_err() {
-        eprintln!("agent: the old codex app-server did not exit");
-    }
-}
-
-/// Kills `pid`'s process tree: `taskkill /T` walks it from the parent, so
-/// it runs while the parent is still there.
-#[cfg(windows)]
-async fn kill_descendants(pid: u32) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let taskkill = std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from("taskkill.exe"), |root| PathBuf::from(root).join("System32").join("taskkill.exe"));
-    let _ = tokio::process::Command::new(taskkill)
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .await;
-}
-
-/// Kills `pid`'s descendants, found with `pgrep -P` while their parents are
-/// still there; the caller kills `pid`.
-#[cfg(unix)]
-async fn kill_descendants(pid: u32) {
-    use std::process::Stdio;
-    let mut parents = vec![pid];
-    let mut found = Vec::new();
-    while let Some(parent) = parents.pop() {
-        let Ok(out) = tokio::process::Command::new("pgrep").arg("-P").arg(parent.to_string()).stderr(Stdio::null()).output().await else {
-            return;
-        };
-        for child in String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()) {
-            found.push(child.to_string());
-            parents.push(child);
-        }
-    }
-    if !found.is_empty() {
-        let _ = tokio::process::Command::new("kill").arg("-KILL").args(&found).stderr(Stdio::null()).status().await;
-    }
-}
-
 /// Codex's reason for closing a call whose history it could not save: the
 /// thread takes no more calls until it is reloaded.
 pub const HISTORY_RECOVERY_REQUIRED: &str = "history_recovery_required";
@@ -363,6 +278,7 @@ pub fn realtime_needs_patched_codex(codex_said: &str) -> RpcError {
 type Reply<T> = oneshot::Sender<Result<T, RpcError>>;
 
 enum Cmd {
+    Usage(usage::Usage, Reply<Value>),
     SignedIn(Reply<bool>),
     Login(Reply<Login>),
     Turn(String, Reply<String>),
@@ -375,6 +291,12 @@ enum Cmd {
     ForgetThread(String),
     /// The `live_instructions` setting, for the calls from now on.
     LiveInstructions(Option<String>),
+    /// Whether GPT-Live calls from now on are direct, and whether each line
+    /// heard brings the window in front ([`CodexBrain::set_direct`]).
+    Direct {
+        on: bool,
+        screen: bool,
+    },
     /// Codex's voices (`thread/realtime/listVoices`).
     ListVoices(Reply<Catalogue>),
 }
@@ -390,6 +312,20 @@ fn exited() -> RpcError {
 /// The user's home directory: where the droid's shell commands start.
 fn user_home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+fn forward_events(events: mpsc::Sender<BrainEvent>) -> mpsc::UnboundedSender<BrainEvent> {
+    // Events reach the droid in order, through one task that may wait
+    // for room; the IO's owner never does.
+    let (forward, mut forwarded) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(event) = forwarded.recv().await {
+            if events.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    forward
 }
 
 impl CodexBrain {
@@ -427,7 +363,7 @@ impl CodexBrain {
 
     /// [`CodexBrain::start_with`] as attempt `attempt` (from 1) to start
     /// Codex, which waits [`Deadlines::initialize_within`] for it.
-    #[allow(clippy::too_many_arguments)] // `start`'s, the deadlines and the attempt
+    #[allow(clippy::too_many_arguments)] // `start`'s, deadlines and attempt
     pub(crate) async fn start_attempt(
         program: &Path,
         codex_home: &Path,
@@ -445,37 +381,13 @@ impl CodexBrain {
         let client = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
         let launch = Launch { program: program.to_owned(), codex_home: codex_home.to_owned(), client, deadlines };
         let (child, io) = launch.start(deadlines.initialize_within(attempt)).await?;
-        // Events reach the droid in order, through one task that may wait
-        // for room; the IO's owner never does.
-        let (forward, mut forwarded) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(event) = forwarded.recv().await {
-                if events.send(event).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let forward = forward_events(events);
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
         let (answers, answers_rx) = mpsc::unbounded_channel();
-        let child = Arc::new(tokio::sync::Mutex::new(ChildSlot { child: Some(child), stopped: false }));
-        let owner = Owner {
-            io,
-            launch,
-            child: Arc::clone(&child),
-            forward,
-            tools: Tools { camera, gestures, surfaces, hang_up, answers, generation: 0 },
-            cancel: cancel.clone(),
-            thread: None,
-            cwd: user_home(),
-            alive: true,
-            late: None,
-            live_instructions: None,
-            voices: None,
-            voices_asked: false,
-            model: None,
-            model_chosen: false,
-        };
+        let tools = Tools { usage: None, camera, gestures, surfaces, hang_up, answers, generation: 0 };
+        let owner = Owner::new(launch, child, io, forward, tools, cancel.clone());
+        let child = Arc::clone(&owner.child);
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child })
     }
@@ -582,6 +494,18 @@ impl CodexBrain {
         let _ = self.cmds.send(Cmd::LiveInstructions(text)).await;
     }
 
+    /// Makes GPT-Live calls from now on direct (the `direct_speech`
+    /// setting): the brain hears each line the user says, as a new turn
+    /// or, while one runs, as input it reads before its next step, without
+    /// stopping it; GPT-Live only listens, and speaks the brain's messages.
+    /// No hand-off from GPT-Live comes first. With `screen` (the
+    /// `direct_screen` setting), each line comes with the window in front
+    /// ([`Owner::front_window`]), so the brain answers "what is on my
+    /// screen?" in one step.
+    pub async fn set_direct(&self, on: bool, screen: bool) {
+        let _ = self.cmds.send(Cmd::Direct { on, screen }).await;
+    }
+
     /// Ends the voice call, if one is up. A turn still running is
     /// interrupted, so the hang-up does not wait for it.
     pub async fn end_call(&self) {
@@ -608,6 +532,7 @@ impl CodexBrain {
 /// The droid's client-side tools, and where their answers go: the IO's
 /// owner writes them, to the Codex that asked (its `generation`).
 struct Tools {
+    usage: Option<usage::Usage>,
     camera: Option<Camera>,
     gestures: Option<Gestures>,
     surfaces: Option<Surfaces>,
@@ -621,174 +546,10 @@ struct Tools {
 /// A tool's answer: the Codex it is for, the request and the result.
 type Answer = (u64, RequestId, Value);
 
-/// The `camera` tool's name.
-pub const CAMERA_TOOL: &str = "camera";
-
-/// The `camera` tool as `thread/start`'s `dynamicTools` declares it. Codex
-/// may run the brain's tools from JavaScript (its code mode), where a tool's
-/// answer is one string and a picture is seen only once passed to `image()`:
-/// the answer is the picture alone, so that string is its `data:` URL.
-fn camera_tool() -> Value {
-    json!({
-        "name": CAMERA_TOOL,
-        "description": "Look through this computer's camera during a voice call. Returns the picture it sees now, as an image \
-            (from JavaScript, a `data:` URL string: look at it with `image(await tools.camera({}))`). \
-            Call it once whenever the person asks what you see or shows you something.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-    })
-}
-
-/// The `gesture` tool's name.
-pub const GESTURE_TOOL: &str = "gesture";
-
-/// The `gesture` tool as `thread/start`'s `dynamicTools` declares it: the
-/// gestures there are now, each with what it means.
-fn gesture_tool(gestures: &Gestures) -> Value {
-    let all = gestures.all();
-    let list: Vec<String> = all.iter().map(|g| format!("{} ({})", g.name, g.description.trim_end_matches('.'))).collect();
-    let names: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
-    json!({
-        "name": GESTURE_TOOL,
-        "description": format!(
-            "Show a gesture on your character in the droid's window: a short movement, then back to normal. \
-            Call it when the person asks you to wave, nod and so on, or when one fits what you say. \
-            It returns at once; the gesture plays while you go on. The gestures: {}.",
-            list.join("; ")
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"name": {"type": "string", "enum": names, "description": "Which gesture."}},
-            "required": ["name"],
-            "additionalProperties": false,
-        },
-    })
-}
-
-/// The `gesture` tool's answer: what is showing, or the typed error as text.
-fn gesture_answer(shown: Result<crate::gestures::Gesture, RpcError>) -> Value {
-    match shown {
-        Ok(g) => json!({"contentItems": [
-            {"type": "inputText", "text": format!("Showing {} on the droid's character for {} ms.", g.name, g.duration_ms)},
-        ], "success": true}),
-        Err(e) => {
-            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
-            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
-        }
-    }
-}
-
-/// The `end_call` tool's name.
-pub const END_CALL_TOOL: &str = "end_call";
-
-/// The `end_call` tool as `thread/start`'s `dynamicTools` declares it.
-fn end_call_tool() -> Value {
-    json!({
-        "name": END_CALL_TOOL,
-        "description": "Hang up the voice call. Use it when the person says goodbye or asks you to stop, end the call or hang up; \
-            say a short goodbye first. The call ends once your goodbye has played. Only for a voice call, not a text request.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-    })
-}
-
-/// The `end_call` tool's answer: in a call (`in_call`), that it is ending;
-/// in a text turn, that there is no call to hang up.
-fn end_call_answer(in_call: bool) -> Value {
-    let (text, success) = if in_call {
-        ("The call is ending: it hangs up as soon as your goodbye has played. Say nothing more.", true)
-    } else {
-        ("There is no voice call to hang up: this is a text request. Just answer it.", false)
-    };
-    json!({"contentItems": [{"type": "inputText", "text": text}], "success": success})
-}
-
-/// The surface tools' names: each takes the `generative-ui` message's body.
-pub const SURFACE_TOOLS: [&str; 3] = ["show_surface", "update_surface", "close_surface"];
-
-/// The surface tools as `thread/start`'s `dynamicTools` declares them.
-fn surface_tools() -> Vec<Value> {
-    let a2ui = json!({
-        "type": "array",
-        "description": "A2UI 1.0 messages, applied in order. Each is {\"version\": \"1.0\"} plus one of createSurface {surfaceId, catalogId}, \
-            updateComponents {surfaceId, components} or updateDataModel {surfaceId, path, value}.",
-        "items": {"type": "object"},
-    });
-    let components = surface::catalog::names().join(", ");
-    vec![
-        json!({
-            "name": SURFACE_TOOLS[0],
-            "description": format!("Show a card of UI in your window, beside your face: replaces any surface shown. a2ui starts with \
-                createSurface (catalogId {}), then updateComponents with a component whose id is \"root\". Components: {components}. \
-                A Button's action {{\"event\": {{\"name\", \"context\"}}}} comes back to you as a turn when it is clicked.", surface::catalog::BASIC_CATALOG),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"surfaceId": {"type": "string"}, "a2ui": a2ui},
-                "required": ["surfaceId", "a2ui"],
-            },
-        }),
-        json!({
-            "name": SURFACE_TOOLS[1],
-            "description": "Change the surface shown: updateComponents (by id) and updateDataModel messages, no createSurface.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"surfaceId": {"type": "string"}, "a2ui": a2ui},
-                "required": ["surfaceId", "a2ui"],
-            },
-        }),
-        json!({
-            "name": SURFACE_TOOLS[2],
-            "description": "Take the surface away.",
-            "inputSchema": {"type": "object", "properties": {"surfaceId": {"type": "string"}}, "required": ["surfaceId"]},
-        }),
-    ]
-}
-
-/// A surface tool's call, answered as text: what changed, or the typed
-/// error (as JSON) for the brain to correct its surface.
-fn surface_answer(surfaces: &Surfaces, tool: &str, arguments: &Value) -> Value {
-    let done = match tool {
-        "show_surface" => surfaces.show(arguments).map(|sequence| format!("Shown, sequence {sequence}.")),
-        "update_surface" => surfaces.update(arguments).map(|sequence| format!("Updated, sequence {sequence}.")),
-        _ => surfaces.close(arguments).map(|()| "Closed.".to_owned()),
-    };
-    match done {
-        Ok(text) => json!({"contentItems": [{"type": "inputText", "text": text}], "success": true}),
-        Err(e) => {
-            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
-            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
-        }
-    }
-}
-
-/// `thread/start`: an ephemeral thread in `cwd`, with the droid's tools.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ThreadParams<'a> {
-    #[serde(flatten)]
-    base: ThreadStart<'a>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    dynamic_tools: Vec<Value>,
-    /// The model, when the droid picks it ([`Owner::thread_model`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
-}
-
-/// The `camera` tool's answer: the picture alone (see [`camera_tool`]), or
-/// the typed error as text.
-fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
-    match picture {
-        Ok(jpeg) => {
-            let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
-            json!({"contentItems": [{"type": "inputImage", "imageUrl": url}], "success": true})
-        }
-        Err(e) => {
-            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
-            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
-        }
-    }
-}
-
 /// The task that owns Codex's IO.
+#[allow(clippy::struct_excessive_bools)] // independent states, not a mode
 struct Owner {
+    usage_read: Option<usage::Pending>,
     io: CodexIo,
     launch: Launch,
     child: SharedChild,
@@ -814,676 +575,81 @@ struct Owner {
     model: Option<String>,
     /// Whether [`Owner::model`] was chosen.
     model_chosen: bool,
+    /// GPT-Live calls are direct ([`CodexBrain::set_direct`]).
+    direct: bool,
+    /// The thread of the direct call that is up, if one is.
+    direct_call: Option<String>,
+    /// A turn is running on Codex (`turn/started` until `turn/completed`).
+    turn_running: bool,
+    /// Each line heard on a direct call brings the window in front.
+    direct_screen: bool,
+    /// The computer-use session [`Owner::front_window`] observes in.
+    screen_session: Option<String>,
+    /// The turn running on Codex, and whether it has had no item yet.
+    turn: Option<String>,
+    turn_fresh: bool,
+    /// A hand-off's turn, interrupted, and the line to hear when it ends.
+    replaced: Option<String>,
+    pending_line: Option<String>,
+    /// The lines this direct call passed to the brain lately.
+    lines: Lines,
+    /// The brain's message being written, said a sentence at a time.
+    writing: Writing,
 }
 
 impl Owner {
-    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut answers: mpsc::UnboundedReceiver<Answer>) {
-        loop {
-            tokio::select! {
-                cmd = cmds.recv() => match cmd {
-                    Some(cmd) => {
-                        self.command(cmd).await;
-                        if let Some(method) = self.late.take()
-                            && self.alive
-                        {
-                            let _ = self.restart(method).await;
-                        }
-                    }
-                    None => break,
-                },
-                // A tool's answer; the IO writes it on its next turn round.
-                // One for a Codex since restarted is dropped.
-                Some((generation, id, answer)) = answers.recv() => {
-                    if generation == self.tools.generation {
-                        let _ = self.io.respond(&id, &answer);
-                    }
-                }
-                message = self.io.next_event(), if self.alive => {
-                    if let Ok(message) = message {
-                        aside(&self.forward, &self.tools, true, &mut self.io, message);
-                    } else {
-                        self.alive = false;
-                        let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
-                    }
-                }
-            }
+    fn new(
+        launch: Launch,
+        child: CodexChild,
+        io: CodexIo,
+        forward: mpsc::UnboundedSender<BrainEvent>,
+        tools: Tools,
+        cancel: watch::Sender<u64>,
+    ) -> Self {
+        Self {
+            usage_read: None,
+            io,
+            launch,
+            child: Arc::new(tokio::sync::Mutex::new(ChildSlot { child: Some(child), stopped: false })),
+            forward,
+            tools,
+            cancel,
+            thread: None,
+            cwd: user_home(),
+            alive: true,
+            late: None,
+            live_instructions: None,
+            voices: None,
+            voices_asked: false,
+            model: None,
+            model_chosen: false,
+            direct: false,
+            direct_call: None,
+            turn_running: false,
+            direct_screen: false,
+            screen_session: None,
+            turn: None,
+            turn_fresh: false,
+            replaced: None,
+            pending_line: None,
+            writing: Writing::default(),
+            lines: Lines::default(),
         }
     }
-
-    async fn command(&mut self, cmd: Cmd) {
-        match cmd {
-            Cmd::SignedIn(reply) => {
-                // Reading the account changes nothing: asked again of a
-                // fresh Codex when this one does not answer.
-                let mut r = self.signed_in().await;
-                if r.as_ref().is_err_and(timed_out) && self.restart("account/read").await.is_ok() {
-                    r = self.signed_in().await;
-                }
-                let r = self.noted("account/read", r);
-                let _ = reply.send(r);
-            }
-            Cmd::Login(reply) => {
-                const METHOD: &str = "account/login/start";
-                let r = match client::start_device_login(&mut self.io).await {
-                    Ok(login) => Ok(Login { url: login.url, code: login.code.expose().clone() }),
-                    Err(ClientError::Unexpected) => {
-                        Err(typed(error_codes::INTERNAL_ERROR, "CODEX_LOGIN_UNEXPECTED", "unexpected sign-in reply"))
-                    }
-                    Err(e) => Err(client_error(METHOD, e)),
-                };
-                let r = self.noted(METHOD, r);
-                let _ = reply.send(r);
-            }
-            Cmd::Turn(text, reply) => {
-                let r = match self.thread().await {
-                    // Only a turn that was never sent is late (`NotSent`);
-                    // one that was is `OUTCOME_UNKNOWN`, and never resent.
-                    Ok(thread) => {
-                        let r = self.turn(&thread, &text).await;
-                        self.noted("turn/start", r)
-                    }
-                    Err(e) => Err(e),
-                };
-                let _ = reply.send(r);
-            }
-            Cmd::Call(offer, voice, speaker, opening, reply) => {
-                let r = match self.thread().await {
-                    Ok(thread) => {
-                        let r = self.call(&thread, &offer, voice, speaker.as_deref(), opening.as_ref()).await;
-                        self.noted("thread/realtime/start", r)
-                    }
-                    Err(e) => Err(e),
-                };
-                // A thread Codex no longer takes calls on: the next call
-                // starts a new one.
-                if r.as_ref().is_err_and(|e| e.message.contains(HISTORY_RECOVERY_MESSAGE)) {
-                    self.thread = None;
-                }
-                let _ = reply.send(r);
-            }
-            Cmd::AnswerInCall(opening, reply) => {
-                let r = self.answer_in_call(&opening).await;
-                let _ = reply.send(r);
-            }
-            Cmd::EndCall(reply) => {
-                if let Some(thread) = &self.thread {
-                    const METHOD: &str = "thread/realtime/stop";
-                    let r = client::stop_call(&mut self.io, thread).await.map_err(|e| client_error(METHOD, e));
-                    let _ = self.noted(METHOD, r);
-                }
-                let _ = reply.send(());
-            }
-            Cmd::NewThread => self.thread = None,
-            Cmd::LiveInstructions(text) => self.live_instructions = text,
-            Cmd::ListVoices(reply) => {
-                let _ = reply.send(self.list_voices().await);
-            }
-            Cmd::ForgetThread(thread) => {
-                if self.thread.as_deref() == Some(thread.as_str()) {
-                    self.thread = None;
-                }
-            }
-        }
-    }
-
-    /// Notes that Codex did not answer `method` in time, when `r` says so:
-    /// it is restarted once the command has its answer.
-    fn noted<T>(&mut self, method: &'static str, r: Result<T, RpcError>) -> Result<T, RpcError> {
-        if r.as_ref().is_err_and(timed_out) {
-            self.late = Some(method);
-        }
-        r
-    }
-
-    /// `thread/realtime/listVoices`, answered within [`VOICES_TIMEOUT`]; the
-    /// list is kept for the calls from now on.
-    async fn list_voices(&mut self) -> Result<Catalogue, RpcError> {
-        const METHOD: &str = voices::METHOD;
-        self.voices_asked = true;
-        let id = self.io.begin_request(METHOD, &json!({})).map_err(|e| rpc_error(METHOD, e))?;
-        let Ok(reply) = tokio::time::timeout(VOICES_TIMEOUT.min(self.launch.deadlines.request), self.io.wait_reply_detailed(&id)).await
-        else {
-            self.io.cancel(&id);
-            return Err(rpc_error(METHOD, Error::Deadline));
-        };
-        let reply = reply.map_err(|e| match e.remote {
-            Some(remote) => refused(METHOD, &remote),
-            None => rpc_error(METHOD, e.error),
-        })?;
-        let catalogue = Catalogue::from_codex(&reply)
-            .ok_or_else(|| typed(error_codes::INTERNAL_ERROR, "CODEX_VOICES_UNEXPECTED", "codex listed no voices"))?;
-        self.voices = Some(catalogue.clone());
-        Ok(catalogue)
-    }
-
-    /// The voices a call may name: Codex's, asked once if they were not,
-    /// or `None` when Codex could not list them.
-    async fn known_voices(&mut self) -> Option<&Catalogue> {
-        if self.voices.is_none()
-            && !self.voices_asked
-            && let Err(e) = self.list_voices().await
-        {
-            eprintln!("agent: codex did not list its voices: {}", e.message);
-        }
-        self.voices.as_ref()
-    }
-
-    async fn signed_in(&mut self) -> Result<bool, RpcError> {
-        client::signed_in(&mut self.io).await.map_err(|e| client_error("account/read", e))
-    }
-
-    /// Kills this Codex, with what it started, and starts a fresh one; the
-    /// conversation's thread was this Codex's and is gone with it. When no
-    /// Codex starts, the droid is told it exited.
-    async fn restart(&mut self, method: &str) -> Result<(), RpcError> {
-        self.thread = None;
-        self.late = None;
-        let mut slot = self.child.lock().await;
-        if slot.stopped {
-            return Err(exited());
-        }
-        eprintln!("agent: codex did not answer {method}; restarting it");
-        if let Some(old) = slot.child.take() {
-            kill_tree(old).await;
-        }
-        match self.launch.start(self.launch.deadlines.initialize).await {
-            Ok((child, io)) => {
-                slot.child = Some(child);
-                self.io = io;
-                self.alive = true;
-                self.tools.generation += 1;
-                eprintln!("agent: codex restarted");
-                Ok(())
-            }
-            Err(e) => {
-                eprintln!("agent: codex did not start again: {}", e.message);
-                self.io.close(Error::Disconnected);
-                self.alive = false;
-                let _ =
-                    self.forward.send(BrainEvent::Exited(format!("codex did not answer {method}, and did not start again: {}", e.message)));
-                Err(e)
-            }
-        }
-    }
-
-    /// The conversation's thread, started if there is none. A Codex that
-    /// does not answer `thread/start` is restarted and asked once more.
-    async fn thread(&mut self) -> Result<String, RpcError> {
-        if let Some(id) = &self.thread {
-            return Ok(id.clone());
-        }
-        let mut r = self.start_thread().await;
-        if r.as_ref().is_err_and(timed_out) && self.restart("thread/start").await.is_ok() {
-            r = self.start_thread().await;
-        }
-        let id = self.noted("thread/start", r)?;
-        self.thread = Some(id.clone());
-        Ok(id)
-    }
-
-    /// The model a thread runs on, chosen once. The `model` setting (in
-    /// Codex's `config.toml`) when there is one: Codex uses it, so `None`.
-    /// Otherwise the default of the models Codex lists for the account
-    /// (`model/list`): a thread started with no model runs on Codex's own
-    /// default, which an account may not have (Codex 0.171's
-    /// `gpt-6.3-astra` with a `ChatGPT` account), and then every turn
-    /// fails. `None` too when Codex lists none.
-    async fn thread_model(&mut self) -> Option<String> {
-        if self.model_chosen {
-            return self.model.clone();
-        }
-        let configured = std::fs::read_to_string(self.launch.codex_home.join("config.toml"))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
-            .is_some_and(|config| config.get("model").is_some_and(toml::Value::is_str));
-        let model = if configured { None } else { self.listed_default_model().await };
-        if let Some(model) = &model {
-            eprintln!("agent: codex threads run on {model}, Codex's default for this account");
-        }
-        self.model.clone_from(&model);
-        self.model_chosen = true;
-        model
-    }
-
-    /// The default of the models Codex lists (`model/list`), or the first
-    /// it shows; `None` when it lists none or does not answer.
-    async fn listed_default_model(&mut self) -> Option<String> {
-        const METHOD: &str = "model/list";
-        let id = self.io.begin_request(METHOD, &json!({})).ok()?;
-        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
-            self.io.cancel(&id);
-            eprintln!("agent: codex did not answer {METHOD} in time");
-            return None;
-        };
-        let reply = reply.ok()?;
-        let models = reply.get("data").and_then(Value::as_array)?;
-        let shown = || models.iter().filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true));
-        let pick = shown().find(|m| m.get("isDefault").and_then(Value::as_bool) == Some(true)).or_else(|| shown().next())?;
-        pick.get("model").or_else(|| pick.get("id")).and_then(Value::as_str).map(str::to_owned)
-    }
-
-    /// `thread/start`, answered within [`Deadlines::thread_start`].
-    async fn start_thread(&mut self) -> Result<String, RpcError> {
-        const METHOD: &str = "thread/start";
-        let mut dynamic_tools = if self.tools.surfaces.is_some() { surface_tools() } else { Vec::new() };
-        if self.tools.camera.is_some() {
-            dynamic_tools.push(camera_tool());
-        }
-        if let Some(gestures) = &self.tools.gestures {
-            dynamic_tools.push(gesture_tool(gestures));
-        }
-        if self.tools.hang_up {
-            dynamic_tools.push(end_call_tool());
-        }
-        let model = self.thread_model().await;
-        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools, model };
-        let id = self.io.begin_request(METHOD, &params).map_err(|e| rpc_error(METHOD, e))?;
-        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
-            self.io.cancel(&id);
-            return Err(rpc_error(METHOD, Error::Deadline));
-        };
-        let reply = reply.map_err(|e| match e.remote {
-            Some(remote) => refused(METHOD, &remote),
-            None => rpc_error(METHOD, e.error),
-        })?;
-        serde_json::from_value::<ThreadStartResult>(reply)
-            .map(|started| started.thread.id)
-            .map_err(|_| typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"))
-    }
-
-    async fn turn(&mut self, thread: &str, text: &str) -> Result<String, RpcError> {
-        let mut cancel = self.cancel.subscribe();
-        let cancelled = async move {
-            let _ = cancel.changed().await;
-        };
-        let started = Instant::now();
-        let forward = self.forward.clone();
-        // The IO is the turn's until it ends, so no tool answer could be
-        // written before then: a tool call in a text turn is answered at once.
-        let tools = &self.tools;
-        let done = client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| {
-            aside(&forward, tools, false, io, message);
-        })
-        .await;
-        // The turn's own `turn/completed` is read by the turn, not here: its
-        // end is reported however it ended.
-        let _ = self.forward.send(BrainEvent::Working(false));
-        done.map_err(|e| turn_error(e, started.elapsed()))
-    }
-
-    /// [`CodexBrain::answer_in_call`]: `appendText` then `appendSpeech`, each
-    /// answered within [`Deadlines::request`]. Neither is a turn, and a
-    /// Codex late with one is restarted like any other.
-    async fn answer_in_call(&mut self, opening: &Opening) -> Result<(), RpcError> {
-        const TEXT: &str = "thread/realtime/appendText";
-        const SPEECH: &str = "thread/realtime/appendSpeech";
-        let Some(thread) = self.thread.clone() else {
-            return Err(typed(error_codes::UNAVAILABLE, "CALL_NOT_UP", "no voice call is up"));
-        };
-        let r = self.append(TEXT, &json!({"threadId": thread, "role": "user", "text": opening.text})).await;
-        self.noted(TEXT, r)?;
-        let r = self.append(SPEECH, &json!({"threadId": thread, "text": bounded(&opening.answer)})).await;
-        self.noted(SPEECH, r)
-    }
-
-    /// A request whose reply carries nothing, answered within
-    /// [`Deadlines::request`]; Codex's messages meanwhile wait for the IO's
-    /// next turn round.
-    async fn append(&mut self, method: &'static str, params: &Value) -> Result<(), RpcError> {
-        let id = self.io.begin_request(method, params).map_err(|e| rpc_error(method, e))?;
-        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.request, self.io.wait_reply_detailed(&id)).await else {
-            self.io.cancel(&id);
-            return Err(rpc_error(method, Error::Deadline));
-        };
-        reply.map(|_| ()).map_err(|e| match e.remote {
-            Some(remote) => refused(method, &remote),
-            None => rpc_error(method, e.error),
-        })
-    }
-
-    async fn call(
-        &mut self,
-        thread: &str,
-        offer: &str,
-        voice: Voice,
-        speaker: Option<&str>,
-        opening: Option<&Opening>,
-    ) -> Result<String, RpcError> {
-        let start = if voice == Voice::Realtime {
-            // The Realtime API on the Platform route: Echo's patch 0005.
-            let known = self.known_voices().await;
-            let speaker =
-                speaker.filter(|s| known.map_or_else(|| FALLBACK_REALTIME_VOICES.contains(s), |c| c.realtime_has(s))).unwrap_or("marin");
-            RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", speaker, "low")
-        } else {
-            RealtimeStart::new(thread, offer)
-        };
-        // GPT-Live: a voice Codex does not list is left out, so the
-        // account's voice speaks rather than the call failing. Without a
-        // list from Codex, the voice goes as it is.
-        let speaker = match (voice, &self.voices, speaker) {
-            (Voice::Live, Some(c), Some(s)) if !c.live_has(s) => {
-                eprintln!("agent: codex does not list the voice {s:?} for GPT-Live; the account's voice speaks");
-                None
-            }
-            _ => speaker,
-        };
-        let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
-        let mut params = call_params(&start, voice, speaker, tools);
-        with_live_instructions(&mut params, voice, self.live_instructions.as_deref());
-        with_opening(&mut params, voice, opening);
-        let forward = self.forward.clone();
-        let tools = &self.tools;
-        let within = self.launch.deadlines.request;
-        let r = start_call(&mut self.io, &params, thread, within, |io, message| aside(&forward, tools, true, io, message)).await;
-        if r.is_ok() {
-            eprintln!("codex note: thread/realtime/sdp");
-        }
-        r
-    }
-}
-
-/// What GPT-Live is told when the droid has the camera. GPT-Live cannot
-/// take images and, untold, answers what it "sees" itself; Codex's own
-/// prompt for it calls the brain "the backend".
-pub const LIVE_CAMERA_RULE: &str = "This computer's camera is on, but you have no vision: you cannot see the camera or anything \
-else. The backend can: it has a camera tool that shows it what the camera sees now. So every question about what is visible \
-(what you see, what colour or what thing is in front of the user, what they hold or show) is a task for the backend, like any \
-other: delegate it to the backend in that same response, every time, even when you answered a similar question before. Saying \
-that you are looking does not look; only delegating does. Never name a colour, a thing or any detail the backend has not told \
-you.";
-
-/// What GPT-Live is told when the brain has the `gesture` tool. GPT-Live
-/// cannot move the character and, untold, waves in words.
-pub const LIVE_GESTURE_RULE: &str = "You have a character on this computer's screen. You cannot move it yourself, but the backend \
-can: it has a gesture tool that plays wave, nod, shake_head, thumbs_up, happy, sad, surprised or thinking on it. Whenever the \
-user asks you to wave, nod, shake your head, give a thumbs up or make any other gesture or face, delegate the request to the \
-backend at once; saying hello is not waving. Then say a few words, and never say you cannot move.";
-
-/// What GPT-Live is told when the brain has the `end_call` tool. GPT-Live
-/// cannot hang up and, untold, says goodbye and stays on the line.
-pub const LIVE_HANG_UP_RULE: &str = "You cannot end this call yourself, but the backend can: it has an end_call tool that hangs \
-up. Whenever the user says goodbye or that they are done, or asks you to stop, end the call or hang up, delegate \"hang up the \
-call\" to the backend at once, in that same response, and say only a short goodbye. Saying goodbye does not hang up; only \
-delegating does. The call ends once your goodbye has played; never say that you cannot hang up.";
-
-/// `thread/realtime/start`'s params. On GPT-Live, `speaker` names the
-/// voice (`RealtimeStart` has no setter for it on `v3` yet; portos-rs
-/// should get one), and the call starts with GPT-Live's rules as
-/// developer items: [`LIVE_GESTURE_RULE`] with the `gesture` tool,
-/// [`LIVE_CAMERA_RULE`] with the camera, [`LIVE_HANG_UP_RULE`] with the
-/// `end_call` tool. `tools` says which the brain has: (camera, gesture,
-/// `end_call`). Told as the call starts, they are
-/// instructions; appended once it is up, GPT-Live may answer them aloud.
-/// With the camera, the brain's messages also reach GPT-Live as quiet
-/// commentary, so it does not voice a progress note as if it were the
-/// answer; the brain's final answer still comes back as the hand-off's
-/// result.
-fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, tools: (bool, bool, bool)) -> Value {
-    let (camera, gestures, hang_up) = tools;
-    let mut params = serde_json::to_value(start).unwrap_or_default();
-    if voice != Voice::Live {
-        return params;
-    }
-    if let Some(speaker) = speaker {
-        params["voice"] = json!(speaker);
-    }
-    let rules: Vec<Value> = [(gestures, LIVE_GESTURE_RULE), (camera, LIVE_CAMERA_RULE), (hang_up, LIVE_HANG_UP_RULE)]
-        .into_iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, text)| json!({"role": "developer", "text": text}))
-        .collect();
-    if !rules.is_empty() {
-        params["initialItems"] = Value::Array(rules);
-    }
-    if camera {
-        params["codexResponseHandoffMode"] = json!("commentary");
-    }
-    params
-}
-
-/// Puts the `live_instructions` setting first in a GPT-Live call's
-/// `initialItems`, as a developer item before the droid's rules
-/// ([`call_params`]), which it cannot take away. Other voices take none.
-fn with_live_instructions(params: &mut Value, voice: Voice, text: Option<&str>) {
-    let Some(text) = text.filter(|t| voice == Voice::Live && !t.trim().is_empty()) else { return };
-    let mut items = match params.get_mut("initialItems").map(Value::take) {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    };
-    items.insert(0, json!({"role": "developer", "text": text}));
-    params["initialItems"] = Value::Array(items);
-}
-
-/// Another agent's text (`start-session`'s `initialText`) and the brain's
-/// answer to it, for the voice to speak: as a GPT-Live call's opening
-/// ([`with_opening`]) or into the call that is up
-/// ([`CodexBrain::answer_in_call`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opening {
-    pub text: String,
-    pub answer: String,
-}
-
-/// What GPT-Live is told, after the text, of the brain's answer to it: it
-/// speaks the answer as its reply. Measured on the Echo (portos-echo #591):
-/// a typed request opened as the user's item alone gets no voice turn when
-/// it needs a tool, and text appended later is not spoken; a finished
-/// answer in the history at call creation is.
-pub const OPENING_ANSWERED: &str = "The agent has already done the user's typed request above. Speak its answer to the user now \
-as your reply, briefly; do not delegate the request again. The agent's answer: ";
-
-/// The answer's share of a GPT-Live item (Codex refuses an item past 8192
-/// tokens, about four bytes each).
-const ANSWER_MAX_BYTES: usize = 16_384;
-
-/// `text` cut to at most [`ANSWER_MAX_BYTES`], on a character boundary.
-fn bounded(text: &str) -> &str {
-    if text.len() <= ANSWER_MAX_BYTES {
-        return text;
-    }
-    let mut end = ANSWER_MAX_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
-/// Ends a GPT-Live call's `initialItems` with the [`Opening`]: the text as
-/// the user's item, then [`OPENING_ANSWERED`] and the answer as a developer
-/// item, after the persona and the droid's rules. Other voices take none.
-fn with_opening(params: &mut Value, voice: Voice, opening: Option<&Opening>) {
-    let Some(opening) = opening.filter(|_| voice == Voice::Live) else { return };
-    let mut items = match params.get_mut("initialItems").map(Value::take) {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    };
-    items.push(json!({"role": "user", "text": opening.text}));
-    items.push(json!({"role": "developer", "text": format!("{OPENING_ANSWERED}{}", bounded(&opening.answer))}));
-    params["initialItems"] = Value::Array(items);
-}
-
-/// `thread/realtime/start` with [`call_params`], which `RealtimeStart`
-/// cannot carry: the SDP answer, or a typed `CALL_*` error. Messages that
-/// are not the call's go to `aside`.
-async fn start_call(
-    io: &mut CodexIo,
-    params: &Value,
-    thread: &str,
-    within: Duration,
-    mut aside: impl FnMut(&mut CodexIo, Message),
-) -> Result<String, RpcError> {
-    const METHOD: &str = "thread/realtime/start";
-    // The stock Codex refuses a Realtime API call only once it has started
-    // it, with a message about AVAS: the error says what to do instead.
-    let failed = |why: &str| {
-        if why.contains(STOCK_REFUSAL) {
-            realtime_needs_patched_codex(why)
-        } else {
-            typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why })
-        }
-    };
-    let id = io.begin_request(METHOD, params).map_err(|e| rpc_error(METHOD, e))?;
-    let driven = tokio::time::timeout(within, async {
-        io.wait_reply_detailed(&id).await.map_err(|e| match e.remote {
-            Some(remote) => failed(&remote.message),
-            None => rpc_error(METHOD, e.error),
-        })?;
-        let mut started = false;
-        loop {
-            let message = io.next_event().await.map_err(|e| rpc_error(METHOD, e))?;
-            if let Message::Notification { method, params, .. } = &message
-                && params.get("threadId").and_then(Value::as_str) == Some(thread)
-            {
-                let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
-                match method.as_str() {
-                    "thread/realtime/started" if !started => {
-                        started = true;
-                        continue;
-                    }
-                    "thread/realtime/sdp" if params.get("sdp").and_then(Value::as_str).is_some() => return Ok(text("sdp").to_owned()),
-                    "thread/realtime/error" => return Err(failed(text("message"))),
-                    "thread/realtime/closed" if started => return Err(failed(text("reason"))),
-                    _ => {}
-                }
-            }
-            aside(io, message);
-        }
-    })
-    .await;
-    driven.unwrap_or_else(|_| {
-        io.cancel(&id);
-        Err(typed(error_codes::TIMEOUT, CALL_TIMEOUT, "Codex did not answer the call in time"))
-    })
-}
-
-/// A message no call is waiting for: a surface, `camera` or `gesture` tool call is
-/// answered, any other request is refused, a notification the droid acts on
-/// is passed on. `wait` is false while a text turn holds the IO: a tool
-/// that must wait for the page answers at once that it cannot.
-fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool, io: &mut CodexIo, message: Message) {
-    if let Message::Request { id, method, params } = &message
-        && method == "item/tool/call"
-        && let Some(surfaces) = &tools.surfaces
-        && let Some(tool) = params.get("tool").and_then(Value::as_str).filter(|t| SURFACE_TOOLS.contains(t))
-    {
-        // The tool's name only: the surface can carry what the user said.
-        eprintln!("codex note: {tool} tool");
-        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-        let _ = io.respond(id, &surface_answer(surfaces, tool, &arguments));
-        return;
-    }
-    if let Message::Request { id, method, params } = &message
-        && method == "item/tool/call"
-        && params.get("tool").and_then(Value::as_str) == Some(GESTURE_TOOL)
-        && let Some(gestures) = &tools.gestures
-    {
-        // Telling the page does not wait: answered here, in a turn or a call.
-        let name = params.pointer("/arguments/name").and_then(Value::as_str).unwrap_or_default();
-        let shown = gestures.show(name);
-        match &shown {
-            Ok(g) => eprintln!("codex note: gesture tool {}", g.name),
-            Err(e) => eprintln!("agent: gesture tool: {}", e.message),
-        }
-        let _ = io.respond(id, &gesture_answer(shown));
-        return;
-    }
-    if let Message::Request { id, method, params } = &message
-        && method == "item/tool/call"
-        && params.get("tool").and_then(Value::as_str) == Some(END_CALL_TOOL)
-        && tools.hang_up
-    {
-        // A call's turn: the droid hangs up once its goodbye has played.
-        // A text turn has no call to hang up.
-        eprintln!("codex note: end_call tool{}", if wait { "" } else { " in a text turn" });
-        if wait {
-            let _ = forward.send(BrainEvent::HangUp);
-        }
-        let _ = io.respond(id, &end_call_answer(wait));
-        return;
-    }
-    if let Message::Request { id, method, params } = &message
-        && method == "item/tool/call"
-        && params.get("tool").and_then(Value::as_str) == Some(CAMERA_TOOL)
-        && let Some(camera) = &tools.camera
-    {
-        if wait {
-            eprintln!("codex note: camera tool");
-            let (camera, answers, id, generation) = (camera.clone(), tools.answers.clone(), id.clone(), tools.generation);
-            tokio::spawn(async move {
-                let picture = camera.look(LOOK_TIMEOUT).await;
-                if let Err(e) = &picture {
-                    eprintln!("agent: camera tool: {}", e.message);
-                }
-                let _ = answers.send((generation, id, camera_answer(picture)));
-            });
-        } else {
-            let busy = no_camera("the camera answers only the voice call's turns, not a text turn");
-            let _ = io.respond(id, &camera_answer(Err(busy)));
-        }
-        return;
-    }
-    if let Message::Notification { method, params, .. } = &message {
-        // The call's lifecycle, for the daemon log; never the params, which
-        // can name the account.
-        if method.starts_with("thread/realtime/") && !method.contains("delta") {
-            let role = params.get("role").and_then(Value::as_str).unwrap_or_default();
-            eprintln!("codex note: {method} {role}");
-        }
-        // The brain's own turns during a call: the kind of each step only.
-        if method == "item/started" || method == "turn/completed" {
-            let kind = params.pointer("/item/type").or_else(|| params.pointer("/turn/status")).and_then(Value::as_str).unwrap_or_default();
-            eprintln!("codex note: {method} {kind}{}", why_turn_failed(params));
-        }
-        if let Some(event) = brain_event(&message) {
-            let _ = forward.send(event);
-        }
-    }
-    if let Message::Request { method, .. } = &message {
-        eprintln!("codex note: refused {method}");
-    }
-    client::refuse_requests(io, message);
-}
-
-/// Why a turn failed, for the daemon log: Codex's kind of error and its
-/// message (which names a model or a limit, not the account), or nothing.
-fn why_turn_failed(params: &Value) -> String {
-    let Some(error) = params.pointer("/turn/error").filter(|e| !e.is_null()) else { return String::new() };
-    let kind = error.get("codexErrorInfo").map_or_else(String::new, |k| k.as_str().map_or_else(|| k.to_string(), str::to_owned));
-    let message: String = error.get("message").and_then(Value::as_str).unwrap_or_default().chars().take(300).collect();
-    format!(" ({kind}: {message})")
-}
-
-fn brain_event(message: &Message) -> Option<BrainEvent> {
-    if let Message::Notification { method, .. } = message
-        && let Some(on) = match method.as_str() {
-            "turn/started" => Some(true),
-            "turn/completed" => Some(false),
-            _ => None,
-        }
-    {
-        return Some(BrainEvent::Working(on));
-    }
-    // portos-codex reads only a transcript's `done`; its deltas are read here.
-    if let Message::Notification { method, params, .. } = message
-        && method == "thread/realtime/transcript/delta"
-    {
-        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
-        return Some(BrainEvent::TranscriptDelta { role: text("role")?, text: text("delta")? });
-    }
-    Some(match CodexEvent::from_message(message)?.kind {
-        EventKind::TranscriptDone { role, text, .. } => BrainEvent::Transcript { role, text },
-        EventKind::CallClosed { thread_id, reason } => BrainEvent::CallClosed { thread: thread_id, reason },
-        EventKind::LoginCompleted { success, .. } => BrainEvent::LoginCompleted { success },
-    })
 }
 
 /// The reason a turn stopped by [`CodexBrain::end_call`] or
 /// [`CodexBrain::new_thread`] reports.
 pub const TURN_CANCELLED: &str = "TURN_CANCELLED";
 
+/// A request may have run before the connection or reply was lost.
+pub(crate) const CODEX_LOST: &str = "CODEX_LOST";
+
 /// Codex answered a request with an error: nothing it asked for was done.
 fn refused(method: &str, e: &RemoteError) -> RpcError {
+    if method.starts_with("account/") {
+        return rpc_error(method, e.error());
+    }
     typed(error_codes::UNAVAILABLE, "CODEX_REFUSED", format!("codex refused {method}: {} (error {})", e.message, e.code))
 }
 
@@ -1527,7 +693,7 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
         ),
         TurnError::OutcomeUnknown(e) => typed(
             error_codes::OUTCOME_UNKNOWN,
-            "CODEX_LOST",
+            CODEX_LOST,
             format!("{}; the agent may or may not have acted", rpc_error("turn/start", e).message),
         ),
         TurnError::Failed(why) => {

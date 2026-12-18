@@ -6,6 +6,7 @@
     "name": {"type": "string"},
     "allowed_apps": {"type": "array", "items": {"type": "string"}, "description": "Application IDs sessions may observe and control. [\"*\"] allows every application. Empty refuses every session."},
     "allow_display_capture": {"type": "boolean"},
+    "display_grant": {"type": "string", "minLength": 1, "pattern": "^(off|primary|monitor:.+)$", "description": "The monitor a realtime worker may drive whole: \"off\" (default), \"primary\" or \"monitor:<name>\". App-allowlist sessions ignore it."},
     "session_ttl_seconds": {"type": "integer", "minimum": 1},
     "observation_ttl_seconds": {"type": "integer", "minimum": 1}
   }

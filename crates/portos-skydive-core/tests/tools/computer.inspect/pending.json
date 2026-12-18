@@ -1,0 +1,39 @@
+{
+  "tool": "computer.inspect",
+  "variant": "pending",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "inspect": "started"
+  },
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.inspect"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.inspect"
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "skipped",
+        "code": "inspection_pending"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}

@@ -130,7 +130,7 @@ impl ComputerBackend for FakeBackend {
             window: Some(Self::window(app, s.epoch)),
             width: W,
             height: H,
-            png: png_rgb(W, H, &Self::render(s)),
+            image: png_rgb(W, H, &Self::render(s)),
             elements: vec![
                 Element {
                     element_id: format!("e{}-increment", s.epoch),
@@ -155,7 +155,7 @@ impl ComputerBackend for FakeBackend {
             window: None,
             width: W,
             height: H,
-            png: png_rgb(W, H, &Self::render(s)),
+            image: png_rgb(W, H, &Self::render(s)),
             elements: vec![],
         }))
     }

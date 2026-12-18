@@ -2,7 +2,7 @@
 
 The standalone archive is one folder that holds the `portos` binary and the bundled computer-use plugin. You install it for your own account, in a folder you own, without administrator rights, and it updates itself with `portos update`. If you want Port OS to run at boot as a system service instead, use a package; see [running as a daemon or service](run-as-daemon.md).
 
-> **Status (pre-release).** Archives are published as pre-releases on [GitHub](https://github.com/portpowered/portos-desktop/releases), or you build one yourself, as below. They are not signed: macOS archives are not notarized and Windows binaries carry no Authenticode signature. Each archive has a SHA-256 checksum in `SHA256SUMS`, and nothing more. The [changelog](../../CHANGELOG.md) and the [release plan](../release-plan.md#6-artifacts-per-release) describe what exists so far.
+> **Status (pre-release).** Archives are published as pre-releases on [GitHub](https://github.com/portpowered/portos-wifedive/releases), or you build one yourself, as below. They are not signed: macOS archives are not notarized and Windows binaries carry no Authenticode signature. Each archive has a SHA-256 checksum in `SHA256SUMS`, and nothing more. The [changelog](../../CHANGELOG.md) and the [release plan](../release-plan.md#6-artifacts-per-release) describe what exists so far.
 
 ## What is in the archive
 

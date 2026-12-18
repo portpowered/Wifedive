@@ -1,0 +1,11 @@
+{
+  "tool": "keymap",
+  "variant": "cmd+option+escape",
+  "layers": [
+    "G1"
+  ],
+  "row": "cmd+option+esc (force quit)",
+  "chord": "cmd+option+escape",
+  "translation": "error:refused",
+  "outcome": "error"
+}

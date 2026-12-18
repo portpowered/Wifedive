@@ -13,7 +13,7 @@ PORTOS_MSI_INSTALL_TEST=1 and PORTOS_MSI (the release MSI) are set: the
 release workflow's Windows runner. It installs silently (`/qn LAUNCH=0`)
 for the runner's user and checks the files, the Start-menu shortcut, the
 user PATH and start at sign-in; installs the bundled droid plugin into a
-test home with `portos init`'s settings (no `allow_unsigned`), and runs
+test home with `allow_unsigned` turned off, and runs
 the installed `portos-tray --check` there, which must report the droid
 ready (a fake Codex from the same release build stands in for Codex);
 turns start at sign-in off and upgrades, which keeps it off; turns it on
@@ -22,6 +22,7 @@ Never set PORTOS_MSI_INSTALL_TEST on a machine whose Port OS you use.
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -47,14 +48,33 @@ NS = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
 W = f"{{{NS['w']}}}"
 GUID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
 RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
-WORKERS = ("portos-computer-use-worker.exe", "portos-rtc-receiver-worker.exe", "portos-agent-worker.exe", "portos-avatar.exe")
+WORKERS = ("portos-computer-use-worker.exe", "portos-rtc-receiver-worker.exe", "portos-skydive-worker.exe", "portos-agent-worker.exe", "portos-avatar.exe")
+WIFEDIVE_FILES = [
+    "plugins/wifedive/bin/portos-skydive-worker.exe",
+    "plugins/wifedive/config.schema.json",
+    "plugins/wifedive/plugin.toml",
+]
 
 
 def run(*args):
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = package_msi.main(list(args))
+    release = package_msi.package.codex_release
+
+    def no_fetch(_url, _path):
+        raise AssertionError("packaging tests must use an isolated Codex cache with all pinned assets")
+
+    provision = functools.partial(release.provision, download=no_fetch)
+    with unittest.mock.patch.object(release, "provision", side_effect=provision):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = package_msi.main(list(args))
     return code, out.getvalue(), err.getvalue()
+
+
+def build_upgrade_msi(tmp, *args):
+    pin, cache = codex_fixture.fake_release(tmp / "upgrade-codex")
+    # The second installer only exercises replacement, so use the fixture and skip compression.
+    return run("--profile", "release", "--out", str(tmp / "upgrade"), "--manufacturer", "Test", "--compression", "none",
+               *codex_fixture.codex_args(pin, cache), *args)
 
 
 def fake_agents(into: Path) -> Path:
@@ -150,6 +170,17 @@ class WxsTests(unittest.TestCase):
         removed = {r.get("Directory") for r in self.wxs.iter(f"{W}RemoveFolder")}
         self.assertEqual(removed, set(directories))
 
+    def test_the_msi_includes_the_wifedive_release(self):
+        groups = {g.get("Id"): g for g in self.wxs.iter(f"{W}ComponentGroup")}
+        main_groups = [groups[r.get("Id")] for r in self.package.findall("w:Feature/w:ComponentGroupRef", NS)]
+        files = sorted(
+            f.get("Source").removeprefix("$(var.Stage)\\").replace("\\", "/")
+            for group in main_groups
+            for f in group.iter(f"{W}File")
+            if "\\plugins\\wifedive\\" in f.get("Source")
+        )
+        self.assertEqual(files, WIFEDIVE_FILES)
+
     def test_ids_and_guids_are_unique_and_the_path_is_the_users(self):
         ids = [e.get("Id") for e in self.wxs.iter() if e.get("Id") and not e.tag.endswith("Ref")]
         self.assertEqual(len(ids), len(set(ids)), ids)
@@ -169,7 +200,7 @@ class WxsTests(unittest.TestCase):
         shortcut = self.component("StartMenuShortcut")
         self.assertEqual(shortcut.get("Directory"), "ProgramMenuFolder")
         link = shortcut.find("w:Shortcut", NS)
-        self.assertEqual((link.get("Name"), link.get("Target"), link.get("Icon")), ("Port OS", "[#portos_tray.exe]", "PortOS.ico"))
+        self.assertEqual((link.get("Name"), link.get("Target"), link.get("Icon")), ("Port OS Wifedive", "[#portos_tray.exe]", "PortOS.ico"))
         icon = self.package.find("w:Icon", NS)
         self.assertEqual((icon.get("Id"), icon.get("SourceFile")), ("PortOS.ico", "$(var.Icon)"))
         # Start at sign-in belongs to the tray: no component writes the Run
@@ -196,7 +227,12 @@ class WxsTests(unittest.TestCase):
         self.assertEqual(actions["LaunchTray"].get("Return"), "asyncNoWait")
         launch = custom["LaunchTray"].get("Condition")
         self.assertEqual(launch, 'NOT (REMOVE~="ALL") AND ((UILevel > 3 AND NOT (LAUNCH="0")) OR LAUNCH="1")')
-        self.assertEqual(custom["LaunchTray"].get("After"), "StartAtSignInOn")
+        self.assertEqual(custom["LaunchTray"].get("After"), "AnalyticsOff")
+        # ANALYTICS=0: the tray's marker, written before the tray starts and pings.
+        off = actions["AnalyticsOff"]
+        self.assertEqual((off.get("FileRef"), off.get("ExeCommand"), off.get("Return")), ("portos_tray.exe", "--analytics off", "ignore"))
+        self.assertEqual(custom["AnalyticsOff"].get("Condition"), 'ANALYTICS="0" AND NOT (REMOVE~="ALL")')
+        self.assertEqual(custom["AnalyticsOff"].get("After"), "StartAtSignInOn")
         # Quit the tray and stop the daemon (both may not be running).
         self.assertEqual((actions["QuitTray"].get("ExeCommand"), actions["QuitTray"].get("Return")), ("--quit", "ignore"))
         self.assertEqual((actions["StopDaemon"].get("ExeCommand"), actions["StopDaemon"].get("Return")), ("stop", "ignore"))
@@ -224,12 +260,18 @@ class StagerTests(unittest.TestCase):
                 package_msi.msi_version(bad)
 
     def test_the_files_are_staged_and_wix_gets_the_variables(self):
-        self.assertEqual(package_msi.package.provision_codex(package_msi.PLATFORM, self.build, self.cache, self.pin), [])
+        with unittest.mock.patch("urllib.request.urlopen", side_effect=AssertionError("packaging tests must use cached Codex fixtures")):
+            self.assertEqual(package_msi.package.provision_codex(package_msi.PLATFORM, self.build, self.cache, self.pin), [])
         staged = package_msi.stage(self.build, self.tmp / "work", self.agents, self.cache, self.pin)
         self.assertEqual(
             sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()),
             [p for p, _ in package_msi.contents(self.build)],
         )
+        self.assertEqual(
+            sorted(p.relative_to(staged).as_posix() for p in (staged / "plugins" / "wifedive").rglob("*") if p.is_file()),
+            WIFEDIVE_FILES,
+        )
+        self.assertFalse((staged / "plugins/wifedive-history.json").exists())
         # The agents' models, beside the tray, with their notices.
         models = sorted(p.relative_to(staged).as_posix() for p in (staged / "agents").rglob("*") if p.is_file())
         claudia = ["agents/claudia/character.js", "agents/claudia/character.json", "agents/claudia/portrait.png", "agents/claudia/poster.png"]
@@ -303,7 +345,7 @@ class StagerTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         msi = Path(stdout.strip())
-        self.assertEqual(msi.name, "portos-1.2.3-windows-x64.msi")
+        self.assertEqual(msi.name, "portos-wifedive-1.2.3-windows-x64.msi")
         self.assertTrue(msi.read_bytes().startswith(b"\xd0\xcf\x11\xe0"), "an MSI is an OLE compound file")
         self.assertIn(msi.name, (out / "SHA256SUMS").read_text(encoding="utf-8"))
         if os.name == "nt":
@@ -311,6 +353,46 @@ class StagerTests(unittest.TestCase):
             # which every per-user-only package gets) do not.
             result = subprocess.run(["wix", "msi", "validate", str(msi)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_cold_cache_fails_at_the_fetch_boundary(self):
+        pin, cache = codex_fixture.fake_release(self.tmp / "cold", cached=False)
+        with self.assertRaisesRegex(AssertionError, "isolated Codex cache with all pinned assets"):
+            run("--target-dir", str(self.tmp / "target"), "--stage-only", "--agents", str(self.agents), *codex_fixture.codex_args(pin, cache))
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("wix"), "needs Windows and WiX to inspect the dev installer")
+    def test_the_dev_msi_bundles_wifedive_and_defaults_to_unsigned_plugins(self):
+        target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
+        portos = target / "debug" / "portos.exe"
+        if not portos.is_file():
+            self.skipTest("run cargo build --workspace first")
+        debug = self.build.with_name("debug")
+        fake_build(debug)
+        shutil.copyfile(portos, debug / "portos.exe")
+        code, stdout, err = run(
+            "--target-dir", str(debug.parent), "--profile", "debug", "--out", str(self.tmp / "dev"),
+            "--manufacturer", "Port OS Development", "--agents", str(self.agents), *self.codex,
+        )
+        self.assertEqual(code, 0, err)
+        msi = Path(stdout.strip())
+        extracted = self.tmp / "extracted"
+        result = subprocess.run(
+            ["wix", "msi", "decompile", "-x", str(extracted), "-o", str(self.tmp / "dev.wxs"), str(msi)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        files = {path.name: path for path in extracted.rglob("*") if path.is_file()}
+        self.assertTrue({"skydive.plugin.toml", "skydive.config.schema.json", "portos_skydive_worker.exe"} <= files.keys())
+        self.assertEqual(files["portos_skydive_worker.exe"].read_bytes(), b"MZ portos-skydive-worker.exe")
+        home = self.tmp / "home"
+        result = subprocess.run([str(files["portos.exe"]), "--home", str(home), "init"], capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, "the packaged CLI must initialize an isolated home")
+        self.assertRegex((home / "config" / "portos.toml").read_text(encoding="utf-8"), r"(?m)^allow_unsigned = true$")
+
+    @unittest.skipUnless(shutil.which("wix"), "the WiX toolset is not installed")
+    def test_the_upgrade_msi_builds_from_an_isolated_cache(self):
+        code, stdout, err = build_upgrade_msi(self.tmp, "--target-dir", str(self.tmp / "target"), "--version", "1.2.3", "--agents", str(self.agents))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(Path(stdout.strip()).is_file())
 
 
 def reg_query(key, name):
@@ -343,7 +425,7 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.local = Path(os.environ["LOCALAPPDATA"])
         self.folder = self.local / "Programs" / "PortOS"
-        self.shortcut = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Port OS.lnk"
+        self.shortcut = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Port OS Wifedive.lnk"
         if (self.local / "PortOS").exists() or self.folder.exists() or reg_query(RUN_KEY, "PortOS") is not None:
             self.skipTest("Port OS is already installed for this user; not touching it")
         self.msi = Path(os.environ["PORTOS_MSI"]).resolve()
@@ -394,16 +476,17 @@ class InstallTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def check_the_tray_starts_port_os(self):
-        """`portos-tray --check` in a test home with `portos init`'s
-        settings: it starts the daemon (with portosw), the bundled droid
-        loads without `allow_unsigned`, and the tray returns with its output
+        """`portos-tray --check` in a test home with `allow_unsigned` turned
+        off: it starts the daemon (with portosw), the bundled droid
+        loads, and the tray returns with its output
         captured, though the daemon keeps running. The droid has no window
         and a fake Codex (`portos-fake-codex` from the release build)."""
         home = self.tmp / "home"
         self.addCleanup(self.stop_daemon, home)
         installed = self.portos_json(home, "plugin", "install", "--from", str(self.folder / "plugins" / "agent"))
         self.assertEqual((installed["signature"], installed["trust"]), ("unsigned", "bundled"), installed)
-        self.assertIn("allow_unsigned = false", (home / "config" / "portos.toml").read_text(encoding="utf-8"))
+        config = home / "config" / "portos.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace("allow_unsigned = true", "allow_unsigned = false"), encoding="utf-8")
         codex = Path(os.environ.get("CARGO_TARGET_DIR", package_msi.REPO / "target")) / "release" / "portos-fake-codex.exe"
         self.assertTrue(codex.is_file(), f"{codex}: build the release workspace first")
         (home / "config" / "instances.d" / "agent.toml").write_text(
@@ -419,7 +502,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(report["daemon"], "started", report)
         self.assertEqual(report["droid"]["status"], "ready", report)
         listed = self.portos_json(home, "plugin", "list")["plugins"]
-        self.assertEqual([(p["id"], p["trust"]) for p in listed], [("agent", "bundled")], listed)
+        self.assertEqual([(p["id"], p["trust"]) for p in listed], [("agent", "bundled"), ("wifedive", "bundled")], listed)
         self.assertTrue((home / "logs" / "daemon.log").is_file())
         self.assertEqual(self.status(home), 0, "the daemon runs")
         # The installer stops only the default home's daemon: stop this one
@@ -441,9 +524,7 @@ class InstallTests(unittest.TestCase):
             time.sleep(0.2)
 
     def second_msi(self):
-        # Uncompressed: only this test installs it, and compressing Codex
-        # again would cost minutes.
-        code, stdout, err = run("--profile", "release", "--out", str(self.tmp / "upgrade"), "--manufacturer", "Test", "--compression", "none")
+        code, stdout, err = build_upgrade_msi(self.tmp)
         self.assertEqual(code, 0, err)
         return Path(stdout.strip())
 

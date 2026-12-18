@@ -1,9 +1,10 @@
-//! The Port OS tray's actions, for the droid window's menu: Choose agent,
-//! Settings, Setup and Start at sign-in. The droid runs the `portos-tray`
-//! beside `portos` (where the packages put it) for the droid's home, with
-//! `--status`, `--choose-agent`, `--settings`, `--setup` or
+//! The Port OS Wifedive tray's actions, for the droid window's menu: Choose agent,
+//! Settings, Usage, Tasks and notes, Setup and Start at sign-in, and Screen (the Choose a screen
+//! card's button). The droid runs the `portos-tray` beside `portos` (where
+//! the packages put it) for the droid's home, with `--status`,
+//! `--choose-agent`, `--settings`, `--usage`, `--tasks`, `--screen`, `--setup` or
 //! `--start-at-sign-in on|off`; the tray forwards `--choose-agent`,
-//! `--settings` and `--setup` to the running tray. The home goes in
+//! `--settings`, `--usage`, `--tasks`, `--screen` and `--setup` to the running tray. The home goes in
 //! `PORTOS_HOME`, not `--home`, so a Start at sign-in it turns on is the one
 //! the installer writes.
 
@@ -18,9 +19,9 @@ use tokio::process::Command;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why the menu's items are off: no tray beside `portos`.
-pub const NOT_INSTALLED: &str = "The Port OS tray isn't installed here";
+pub const NOT_INSTALLED: &str = "The Port OS Wifedive tray isn't installed here";
 /// Why Choose agent, Settings and Setup are off: no tray runs for the home.
-pub const NOT_RUNNING: &str = "The Port OS tray isn't running";
+pub const NOT_RUNNING: &str = "The Port OS Wifedive tray isn't running";
 
 /// The `portos-tray` for a home.
 #[derive(Clone, Debug)]
@@ -35,18 +36,26 @@ pub enum TrayAction {
     ChooseAgent,
     /// The Droid settings window.
     Settings,
+    Usage,
+    /// The Tasks and notes window (Wifedive).
+    Tasks,
+    /// The Droid settings window at its screen section (Wifedive CX B6).
+    Screen,
     Setup,
     StartAtSignIn(bool),
 }
 
 impl TrayAction {
-    /// The request body: `choose-agent`, `settings`, `setup`,
+    /// The request body: `choose-agent`, `settings`, `usage`, `tasks`, `screen`, `setup`,
     /// `start-at-sign-in on` or `start-at-sign-in off`.
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
         match body.trim() {
             "choose-agent" => Some(Self::ChooseAgent),
             "settings" => Some(Self::Settings),
+            "usage" => Some(Self::Usage),
+            "tasks" => Some(Self::Tasks),
+            "screen" => Some(Self::Screen),
             "setup" => Some(Self::Setup),
             "start-at-sign-in on" => Some(Self::StartAtSignIn(true)),
             "start-at-sign-in off" => Some(Self::StartAtSignIn(false)),
@@ -58,6 +67,9 @@ impl TrayAction {
         match self {
             Self::ChooseAgent => &["--choose-agent"],
             Self::Settings => &["--settings"],
+            Self::Usage => &["--usage"],
+            Self::Tasks => &["--tasks"],
+            Self::Screen => &["--screen"],
             Self::Setup => &["--setup"],
             Self::StartAtSignIn(true) => &["--start-at-sign-in", "on"],
             Self::StartAtSignIn(false) => &["--start-at-sign-in", "off"],
@@ -98,7 +110,7 @@ impl Tray {
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
             return TrayStatus {
-                reason: Some("The Port OS tray gave an answer the droid does not understand".into()),
+                reason: Some("The Port OS Wifedive tray gave an answer the droid does not understand".into()),
                 ..TrayStatus::default()
             };
         };
@@ -120,7 +132,12 @@ impl Tray {
     pub async fn act(&self, action: TrayAction) -> Result<TrayStatus, String> {
         let before = self.status().await;
         let usable = match action {
-            TrayAction::ChooseAgent | TrayAction::Settings | TrayAction::Setup => before.running,
+            TrayAction::ChooseAgent
+            | TrayAction::Settings
+            | TrayAction::Usage
+            | TrayAction::Tasks
+            | TrayAction::Screen
+            | TrayAction::Setup => before.running,
             TrayAction::StartAtSignIn(_) => before.start_at_sign_in.is_some(),
         };
         if !usable {
@@ -141,12 +158,28 @@ impl Tray {
         }
         let out = tokio::time::timeout(TIMEOUT, cmd.output())
             .await
-            .map_err(|_| "The Port OS tray did not answer in time".to_owned())?
-            .map_err(|e| format!("Cannot run the Port OS tray: {e}"))?;
+            .map_err(|_| "The Port OS Wifedive tray did not answer in time".to_owned())?
+            .map_err(|e| format!("Cannot run the Port OS Wifedive tray: {e}"))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return Err(if said.is_empty() { "The Port OS tray failed".into() } else { format!("The Port OS tray failed: {said}") });
+            return Err(if said.is_empty() {
+                "The Port OS Wifedive tray failed".into()
+            } else {
+                format!("The Port OS Wifedive tray failed: {said}")
+            });
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tasks_and_notes_is_a_tray_window_like_usage() {
+        assert_eq!(TrayAction::parse("tasks"), Some(TrayAction::Tasks));
+        assert_eq!(TrayAction::Tasks.args(), ["--tasks"]);
+        assert_eq!(TrayAction::Usage.args(), ["--usage"]);
     }
 }

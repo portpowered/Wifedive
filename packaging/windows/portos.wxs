@@ -23,7 +23,7 @@
   agents\<id>\character.json and its files, with their notices in
   agents\NOTICE.md), and:
 
-  - the Start-menu shortcut "Port OS" to portos-tray.exe;
+  - the Start-menu shortcut "Port OS Wifedive" to portos-tray.exe;
   - the install folder on the user's PATH.
 
   "Start at sign-in" (the HKCU Run value PortOS) belongs to the tray, not
@@ -31,6 +31,12 @@
   uninstall (not the removal of the old version during an upgrade) has it
   turn it off. An upgrade or a repair leaves it as the user set it from
   the tray's menu.
+
+  ANALYTICS=0 turns wifedive's usage statistics off, the install and update
+  pings included: the tray writes its marker in the Port OS home
+  (portos-tray with its analytics off option) before it is started, and
+  they stay off until turned on in the tray's Settings or with `portos
+  wifedive analytics on`.
 
   A normal (UI) install starts the tray when it finishes. A silent one
   (/qn, /qb) does not, unless LAUNCH=1; LAUNCH=0 stops a UI install from
@@ -47,7 +53,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-    Name="Port OS"
+    Name="Port OS Wifedive"
     Manufacturer="$(var.Manufacturer)"
     Version="$(var.Version)"
     UpgradeCode="3793FB18-9A39-4646-B791-7D26384BC349"
@@ -56,7 +62,7 @@
     Compressed="yes">
     <!-- A pre-release and its release share major.minor.patch, so the
          same version upgrades too. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Port OS is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Port OS Wifedive is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="$(var.Compression)" />
     <Icon Id="PortOS.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="PortOS.ico" />
@@ -72,6 +78,9 @@
             </Directory>
             <Directory Id="RtcReceiverFolder" Name="rtc-receiver">
               <Directory Id="RtcReceiverBinFolder" Name="bin" />
+            </Directory>
+            <Directory Id="SkydiveFolder" Name="wifedive">
+              <Directory Id="SkydiveBinFolder" Name="bin" />
             </Directory>
             <Directory Id="AgentFolder" Name="agent">
               <Directory Id="AgentBinFolder" Name="bin" />
@@ -91,10 +100,11 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
 
-    <Feature Id="Main" Title="Port OS" Level="1">
+    <Feature Id="Main" Title="Port OS Wifedive" Level="1">
       <ComponentGroupRef Id="Binaries" />
       <ComponentGroupRef Id="ComputerUsePlugin" />
       <ComponentGroupRef Id="RtcReceiverPlugin" />
+      <ComponentGroupRef Id="SkydivePlugin" />
       <ComponentGroupRef Id="AgentPlugin" />
       <ComponentGroupRef Id="Agents" />
       <ComponentRef Id="Folders" />
@@ -111,6 +121,8 @@
          off before an uninstall. A failure leaves the install as it is. -->
     <CustomAction Id="StartAtSignInOn" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in on" Execute="immediate" Impersonate="yes" Return="ignore" />
     <CustomAction Id="StartAtSignInOff" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in off" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <!-- ANALYTICS=0: usage statistics off, before the tray's first start pings. -->
+    <CustomAction Id="AnalyticsOff" FileRef="portos_tray.exe" ExeCommand="--analytics off" Execute="immediate" Impersonate="yes" Return="ignore" />
     <!-- Start the tray once the install has finished. -->
     <CustomAction Id="LaunchTray" FileRef="portos_tray.exe" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
     <InstallExecuteSequence>
@@ -118,7 +130,8 @@
       <Custom Action="StopDaemon" After="QuitTray" Condition="Installed OR WIX_UPGRADE_DETECTED" />
       <Custom Action="StartAtSignInOff" After="StopDaemon" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="StartAtSignInOn" After="InstallFinalize" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT (REMOVE~=&quot;ALL&quot;)" />
-      <Custom Action="LaunchTray" After="StartAtSignInOn" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ((UILevel &gt; 3 AND NOT (LAUNCH=&quot;0&quot;)) OR LAUNCH=&quot;1&quot;)" />
+      <Custom Action="AnalyticsOff" After="StartAtSignInOn" Condition="ANALYTICS=&quot;0&quot; AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="LaunchTray" After="AnalyticsOff" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ((UILevel &gt; 3 AND NOT (LAUNCH=&quot;0&quot;)) OR LAUNCH=&quot;1&quot;)" />
     </InstallExecuteSequence>
   </Package>
 
@@ -179,6 +192,23 @@
       <Component Directory="RtcReceiverBinFolder" Guid="B4DD1981-44E2-44FC-8E16-C08505EB1173">
         <File Id="portos_rtc_receiver_worker.exe" Source="$(var.Stage)\plugins\rtc-receiver\bin\portos-rtc-receiver-worker.exe" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-rtc-receiver-worker.exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="SkydivePlugin">
+      <Component Directory="SkydiveFolder" Guid="6299F32B-FABD-4FEA-BEFB-8059D7B4FE96">
+        <File Id="skydive.plugin.toml" Source="$(var.Stage)\plugins\wifedive\plugin.toml" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="wifedive.plugin.toml" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="SkydiveFolder" Guid="3AE91D15-532E-4161-9465-A34BB499F998">
+        <File Id="skydive.config.schema.json" Source="$(var.Stage)\plugins\wifedive\config.schema.json" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="wifedive.config.schema.json" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="SkydiveBinFolder" Guid="2AB5CCFC-F625-417C-AB7D-15A389E137AE">
+        <File Id="portos_skydive_worker.exe" Source="$(var.Stage)\plugins\wifedive\bin\portos-skydive-worker.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-skydive-worker.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
@@ -300,6 +330,8 @@
       <RemoveFolder Id="RemoveAgentCodexLicensesFolder" Directory="AgentCodexLicensesFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentLicensesFolder" Directory="AgentLicensesFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentFolder" Directory="AgentFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveSkydiveBinFolder" Directory="SkydiveBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveSkydiveFolder" Directory="SkydiveFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverBinFolder" Directory="RtcReceiverBinFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverFolder" Directory="RtcReceiverFolder" On="uninstall" />
       <RemoveFolder Id="RemoveComputerUseBinFolder" Directory="ComputerUseBinFolder" On="uninstall" />
@@ -324,11 +356,14 @@
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="7F35A4EC-4E87-456C-AFC2-B87D90135E5C">
       <Shortcut
         Id="PortOSShortcut"
-        Name="Port OS"
-        Description="Start Port OS and open the droid"
+        Name="Port OS Wifedive"
+        Description="Start Port OS Wifedive and open the droid"
         Target="[#portos_tray.exe]"
         WorkingDirectory="INSTALLFOLDER"
         Icon="PortOS.ico" />
+      <!-- Older versions named the shortcut "Port OS.lnk". The upgrade removes the old
+           product's components first, so it goes with them; this also deletes one left behind. -->
+      <RemoveFile Id="RemoveOldPortOSShortcut" Directory="ProgramMenuFolder" Name="Port OS.lnk" On="install" />
       <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
     </Component>
   </Fragment>

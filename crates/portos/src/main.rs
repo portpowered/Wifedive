@@ -11,18 +11,18 @@ mod client;
 mod commands;
 mod events;
 mod exit;
+mod logging;
 mod output;
 mod serve;
 mod service;
 mod update;
+mod wifedive;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-
-use crate::exit::Failure;
 
 #[derive(Parser)]
 #[command(name = "portos", version, about = "Port OS: control local devices and services, alone or linked to Port OS Cloud.")]
@@ -76,6 +76,9 @@ pub enum Command {
     /// Find, inspect and control devices.
     #[command(subcommand)]
     Devices(DevicesCmd),
+    /// Start, end or inspect Wifedive calls on this computer.
+    #[command(subcommand)]
+    Wifedive(wifedive::WifediveCmd),
     /// Manage installed plugins.
     #[command(subcommand)]
     Plugin(PluginCmd),
@@ -159,6 +162,9 @@ pub enum ConfigCmd {
     Plan,
     /// Ask the running daemon to apply the configuration now.
     Apply,
+    /// Enable unsigned plugins for the Wifedive source-build setup.
+    #[command(hide = true)]
+    EnableDevPlugins,
 }
 
 #[derive(Subcommand)]
@@ -184,12 +190,21 @@ pub enum InstancesCmd {
         #[arg(long)]
         config: Option<String>,
     },
-    /// Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it.
+    /// Replace or patch an instance's `[config]`; a running daemon applies it.
     Update {
         instance: String,
         /// The new `[config]` as a JSON object; `{}` empties it.
+        #[arg(long, conflicts_with_all = ["set", "remove"], required_unless_present_any = ["set", "remove"])]
+        config: Option<String>,
+        /// A JSON object containing only the keys to set.
         #[arg(long)]
-        config: String,
+        set: Option<String>,
+        /// A key to remove. May be repeated.
+        #[arg(long)]
+        remove: Vec<String>,
+        /// Change only the top-level config keys in the JSON object.
+        #[arg(long, requires = "config")]
+        merge: bool,
     },
     /// Remove an instance's file; a running daemon stops it. Its secrets and state are kept.
     Delete { instance: String },
@@ -219,7 +234,8 @@ pub enum DevicesCmd {
         /// Message body as JSON.
         #[arg(long, conflicts_with = "body_file")]
         body: Option<String>,
-        /// Read the message body as JSON from this file, for bodies too large for a command line.
+        /// Read the message body as JSON from this file (`-`: standard input), for bodies too large for, or
+        /// too private for, a command line.
         #[arg(long, value_name = "PATH")]
         body_file: Option<std::path::PathBuf>,
         /// Dispatch timeout in milliseconds.
@@ -235,6 +251,8 @@ pub enum DevicesCmd {
 
 #[derive(Subcommand)]
 pub enum AgentCmd {
+    #[command(about = "Show ChatGPT plan usage, reset times and credits from the running droid")]
+    Usage,
     /// Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing.
     Doctor,
     /// Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor.
@@ -251,6 +269,8 @@ pub enum AgentCmd {
         /// Reinstall the plugin release even when that version is installed.
         #[arg(long)]
         force: bool,
+        #[arg(long, hide = true)]
+        wifedive_default: bool,
     },
     /// Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character.
     Avatar {
@@ -364,7 +384,7 @@ pub enum CloudCmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_tracing(&cli);
+    let disk_log = logging::init(&cli);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -377,70 +397,21 @@ fn main() -> ExitCode {
     rt.shutdown_timeout(Duration::from_millis(200));
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Failure { code, message }) => {
-            if !message.is_empty() {
-                eprintln!("error: {message}");
+        Err(failure) => {
+            if let Some(log) = disk_log {
+                log.record_failure(&failure);
             }
-            ExitCode::from(code)
+            print_failure(&failure)
         }
     }
 }
 
-/// Logs go to stderr (stdout carries protocol or command output). The
-/// filter is `PORTOS_LOG` if set (e.g. `PORTOS_LOG=debug`); otherwise
-/// `[daemon] log_level` for long-running modes, and `warn` for commands.
-fn init_tracing(cli: &Cli) {
-    let long_running = matches!(cli.command, Command::Daemon { .. } | Command::AppServer { .. } | Command::Mcp);
-    let filter = tracing_subscriber::EnvFilter::try_from_env("PORTOS_LOG").unwrap_or_else(|_| {
-        let configured = if long_running { configured_log_level(cli) } else { None };
-        configured
-            .and_then(|level| tracing_subscriber::EnvFilter::try_new(level).ok())
-            .unwrap_or_else(|| tracing_subscriber::EnvFilter::new(if long_running { "info" } else { "warn" }))
-    });
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(LogTee).with_target(false).try_init();
-}
-
-/// Writes each log line to stderr and hands it to `logs/subscribe`
-/// subscribers.
-struct LogTee;
-
-/// One log line, written out when the formatter is done with it.
-struct LogLine(Vec<u8>);
-
-impl std::io::Write for LogLine {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.extend_from_slice(buf);
-        Ok(buf.len())
+fn print_failure(failure: &exit::Failure) -> ExitCode {
+    if !failure.message.is_empty() {
+        eprintln!("error: {}", failure.message);
     }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    if std::env::var(exit::ERROR_FORMAT_ENV).is_ok_and(|v| v == "json") {
+        eprintln!("{}", failure.json_line());
     }
-}
-
-impl Drop for LogLine {
-    fn drop(&mut self) {
-        if self.0.is_empty() {
-            return;
-        }
-        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &self.0);
-        portos_runtime::logs::publish(&String::from_utf8_lossy(&self.0));
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for LogTee {
-    type Writer = LogLine;
-
-    fn make_writer(&self) -> LogLine {
-        LogLine(Vec::new())
-    }
-}
-
-/// `[daemon] log_level` from the home's `portos.toml`, if it parses.
-/// Invalid configuration is reported later by the runtime, not here.
-fn configured_log_level(cli: &Cli) -> Option<String> {
-    let home = portos_config::Home::resolve(cli.home.clone()).ok()?;
-    let text = std::fs::read_to_string(home.config_file()).ok()?;
-    let config: portos_config::model::PortosConfig = toml::from_str(&text).ok()?;
-    Some(config.daemon.log_level)
+    ExitCode::from(failure.code)
 }

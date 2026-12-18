@@ -10,6 +10,17 @@
 <link rel="stylesheet" href="type.css">
 <link rel="stylesheet" href="error-card.css">
 <style>
+  /* The controls' look, defined once (on the Port OS tokens): every button, select, field and
+     switch reads these, so none has a border, radius, background or "on" colour of its own. */
+  :root {
+    --control-height: 36px;
+    --control-border: var(--color-input);
+    --control-radius: var(--radius);
+    --control-bg: var(--color-background);
+    --control-on: var(--color-foreground);
+    --control-on-foreground: var(--color-background);
+    --control-track: var(--color-muted);
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
@@ -49,14 +60,14 @@
   .block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
 
   textarea, select, input[type="number"] {
-    font: inherit; color: var(--color-foreground); background: var(--color-background);
-    border: 1px solid var(--color-input); border-radius: var(--radius); padding: var(--space-2) var(--space-3);
+    font: inherit; color: var(--color-foreground); background: var(--control-bg);
+    border: 1px solid var(--control-border); border-radius: var(--control-radius); padding: var(--space-2) var(--space-3);
   }
   textarea { width: 100%; resize: vertical; min-height: 96px; }
   /* A select with its own caret, as far in from the right as the text is
      from the left. */
   .select { position: relative; display: block; flex: 0 1 256px; width: 256px; min-width: 120px; }
-  .select select { appearance: none; width: 100%; height: 36px; padding: 0 var(--space-10) 0 var(--space-3); text-overflow: ellipsis; cursor: pointer; }
+  .select select { appearance: none; width: 100%; height: var(--control-height); padding: 0 var(--space-10) 0 var(--space-3); text-overflow: ellipsis; cursor: pointer; }
   .select select:disabled { opacity: var(--portos-action-disabled-opacity, 0.5); cursor: default; }
   .select::after {
     content: ""; position: absolute; right: var(--space-4); top: 50%; width: 7px; height: 7px; pointer-events: none;
@@ -64,13 +75,13 @@
     transform: translateY(-70%) rotate(45deg);
   }
   /* The quiet time: − [n] +. */
-  .stepper { display: flex; align-items: center; width: 128px; height: 36px; border: 1px solid var(--color-input); border-radius: var(--radius); background: var(--color-background); }
+  .stepper { display: flex; align-items: center; width: 128px; height: var(--control-height); border: 1px solid var(--control-border); border-radius: var(--control-radius); background: var(--control-bg); }
   .stepper input[type="number"] {
     width: 0; flex: 1; height: 100%; border: none; border-radius: 0; padding: 0; text-align: center;
     font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; background: none;
   }
   .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-  .stepper button { width: 36px; height: 100%; padding: 0; border: none; border-radius: var(--radius); background: none; display: grid; place-items: center; }
+  .stepper button { width: var(--control-height); height: 100%; padding: 0; border: none; border-radius: var(--control-radius); background: none; display: grid; place-items: center; }
   .stepper button:hover { background: var(--color-muted); }
 
   textarea:focus-visible, select:focus-visible, input[type="number"]:focus-visible, button:focus-visible, a:focus-visible,
@@ -79,19 +90,31 @@
   }
   [aria-invalid="true"], .stepper:has([aria-invalid="true"]) { border-color: var(--color-destructive); }
   .meta { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+  /* What a setting is, quietly, directly under it. */
+  .help { margin: calc(-1 * var(--space-2)) 0 var(--space-2); font: var(--type-caption); color: var(--color-tertiary-foreground); overflow-wrap: anywhere; user-select: text; }
+  .help:empty { display: none; }
+  .meta:has(.help) { margin-top: calc(-1 * var(--space-2)); margin-bottom: var(--space-2); }
+  .meta .help { margin: 0; }
   .count { color: var(--color-muted-foreground); font: var(--type-caption); font-variant-numeric: tabular-nums; }
   .count.over { color: var(--color-destructive); font-weight: var(--type-label-weight); }
   button {
-    font: var(--type-label); color: var(--color-foreground); cursor: pointer; border-radius: var(--radius-pill);
-    padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border); background: var(--color-background);
+    font: var(--type-label); color: var(--color-foreground); cursor: pointer; border-radius: var(--control-radius);
+    padding: var(--space-2) var(--space-4); border: 1px solid var(--control-border); background: var(--control-bg);
   }
   button:disabled { opacity: var(--portos-action-disabled-opacity, 0.5); cursor: default; }
-  button.primary { background: var(--color-primary); color: var(--color-primary-foreground); border-color: var(--color-primary); }
+  button.primary { background: var(--color-primary); color: var(--color-primary-foreground); border-color: var(--color-primary); }  /* the one call to action */
   button.link { border: none; padding: 0; background: none; color: var(--color-muted-foreground); font: var(--type-caption); text-decoration: underline; }
   /* A round button with an icon (Choose agent…, ▶). */
-  button.icon { width: 36px; height: 36px; padding: 0; flex: none; display: grid; place-items: center; }
+  button.icon { width: var(--control-height); height: var(--control-height); padding: 0; flex: none; display: grid; place-items: center; }
   svg.glyph { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   #character-name { font: var(--type-label); }
+  .delete-card {
+    margin-top: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border);
+    border-radius: var(--radius); background: var(--color-background);
+  }
+  .delete-card p { margin: 0 0 var(--space-3); }
+  #wd-confirm-delete, #wd-confirm-forget, #wd-forget-result.bad, #wd-delete-result.bad { color: var(--color-destructive); }
+  #wd-confirm-delete, #wd-confirm-forget { border-color: currentColor; }
 
   /* ⓘ: what a setting is, shown on hover and keyboard focus. */
   .about { position: relative; display: inline-flex; }
@@ -115,15 +138,16 @@
   .toggle { position: relative; cursor: pointer; }
   .toggle input { position: absolute; opacity: 0; }
   .track {
-    flex: none; width: 40px; height: 24px; border-radius: var(--radius-pill); background: var(--color-muted);
-    border: 1px solid var(--color-border); position: relative; transition: background 0.15s;
+    flex: none; width: 40px; height: 24px; border-radius: var(--radius-pill); background: var(--control-track);
+    border: 1px solid var(--control-border); position: relative; transition: background 0.15s;
   }
   .track::after {
     content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
-    border-radius: var(--radius-pill); background: var(--color-foreground); transition: transform 0.15s;
+    border-radius: var(--radius-pill); background: var(--color-muted-foreground); transition: transform 0.15s;
   }
-  input:checked + .track { background: var(--portos-brand-gold); }
-  input:checked + .track::after { transform: translateX(16px); background: var(--portos-brand-ink); }
+  /* On: the near-black fill, not the brand yellow. */
+  input:checked + .track { background: var(--control-on); border-color: var(--control-on); }
+  input:checked + .track::after { transform: translateX(16px); background: var(--control-on-foreground); }
 
   /* What Codex is told already: a row that opens. */
   summary.setting { cursor: pointer; list-style: none; }
@@ -144,7 +168,18 @@
   footer .status { flex: 1; margin: 0; font: var(--type-caption); color: var(--color-muted-foreground); }
   footer .status.ok { color: var(--color-success); font-weight: var(--type-label-weight); }
   footer .status.bad { color: var(--color-destructive); }
+  input.short { width: 96px; height: var(--control-height); text-align: center; font-variant-numeric: tabular-nums; }
+  .check input { width: 18px; height: 18px; accent-color: var(--control-on); }
+  /* The call shortcut: its keys as keycaps on a button that records the next combination. */
+  button.keys { width: 132px; height: var(--control-height); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); padding: 0 var(--space-3); white-space: nowrap; }
+  #wd-hotkey-off { height: var(--control-height); }
+  button.keys[data-capturing="true"] { color: var(--color-muted-foreground); outline: 2px solid var(--portos-brand-gold); outline-offset: 2px; }
+  kbd { font: var(--type-caption); font-family: var(--font-mono); padding: 0 var(--space-2); border: 1px solid var(--color-border); border-bottom-width: 2px; border-radius: var(--radius-sm); background: var(--color-muted); color: var(--color-foreground); }
+  .plus { color: var(--color-muted-foreground); font: var(--type-caption); }
   [hidden] { display: none !important; }
+  /* The voice model decides what the page shows: GPT Live's own settings
+     with GPT Live, the Skydive section with Skydive. */
+  body[data-voice="wifedive"] .gpt-live, body:not([data-voice="wifedive"]) .wd { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .track, .track::after, summary .chevron { transition: none; } }
 </style>
 </head>
@@ -156,6 +191,21 @@
   <div class="error-card" id="settings-error" role="alert" hidden>
     <div class="error-card-actions"><button class="primary" id="settings-retry">Try again</button></div>
   </div>
+  <section aria-labelledby="h-model">
+    <h2 id="h-model">Voice model</h2>
+    <div class="setting">
+      <span class="name">
+        <label for="voice">Talk to</label>
+        <span class="about">
+          <button type="button" class="info" aria-label="About Voice model" aria-describedby="voice-model-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+          <span class="tip" role="tooltip" id="voice-model-note">Skydive sees your screen and uses it for you. GPT Live talks and hands tasks to Codex.</span>
+        </span>
+      </span>
+      <div class="control"><span class="select"><select id="voice" aria-describedby="voice-error"></select></span></div>
+    </div>
+    <p class="error" id="voice-error" role="alert"></p>
+  </section>
+
   <section aria-labelledby="h-character">
     <h2 id="h-character">Character &amp; voice</h2>
     <div class="setting">
@@ -167,7 +217,7 @@
         </button>
       </div>
     </div>
-    <div class="setting">
+    <div class="setting gpt-live">
       <span class="name">
         <label for="voice_name">Voice</label>
         <span class="about">
@@ -182,15 +232,15 @@
         </button>
       </div>
     </div>
-    <p class="error" id="voice_name-error" role="alert"></p>
+    <p class="error gpt-live" id="voice_name-error" role="alert"></p>
     <audio id="player" preload="none"></audio>
-    <div class="block">
+    <div class="block gpt-live">
       <div class="block-head">
         <span class="name">
           <label for="live_instructions">Voice agent instructions</label>
           <span class="about">
             <button type="button" class="info" aria-label="About Voice agent instructions" aria-describedby="live-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
-            <span class="tip" role="tooltip" id="live-note">The live voice hears these first, when each call starts. Port OS's own rules for gestures and the camera still follow them.</span>
+            <span class="tip" role="tooltip" id="live-note">The live voice hears these first, when each call starts. Port OS Wifedive's own rules for gestures and the camera still follow them.</span>
           </span>
         </span>
         <a class="guide" id="live-guide" href="https://developers.openai.com/cookbook/examples/realtime_prompting_guide">Prompting guide <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
@@ -205,7 +255,7 @@
     </div>
   </section>
 
-  <section aria-labelledby="h-codex">
+  <section aria-labelledby="h-codex" class="gpt-live">
     <h2 id="h-codex">Delegate agent</h2>
     <div class="block">
       <div class="block-head">
@@ -253,19 +303,19 @@
 
   <section aria-labelledby="h-behaviour">
     <h2 id="h-behaviour">Behaviour</h2>
-    <label class="setting toggle">
+    <label class="setting toggle gpt-live">
       <span class="name">Let the droid see through your camera during calls</span>
       <input type="checkbox" id="camera" role="switch" aria-describedby="camera-error">
       <span class="track" aria-hidden="true"></span>
     </label>
-    <p class="error" id="camera-error" role="alert"></p>
+    <p class="error gpt-live" id="camera-error" role="alert"></p>
     <label class="setting toggle">
       <span class="name">Play a sound when a call starts, connects and ends</span>
       <input type="checkbox" id="sounds" role="switch" aria-describedby="sounds-error">
       <span class="track" aria-hidden="true"></span>
     </label>
     <p class="error" id="sounds-error" role="alert"></p>
-    <div class="setting">
+    <div class="setting gpt-live">
       <label class="name" for="session_idle_seconds">End a conversation after this many seconds of quiet</label>
       <div class="stepper">
         <button type="button" data-step="-5" aria-label="5 seconds less"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
@@ -273,7 +323,112 @@
         <button type="button" data-step="5" aria-label="5 seconds more"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
     </div>
-    <p class="error" id="session_idle_seconds-error" role="alert"></p>
+    <p class="error gpt-live" id="session_idle_seconds-error" role="alert"></p>
+  </section>
+
+  <!-- With a wifedive instance and the Skydive voice model only (settings-wifedive.js): the screen and microphone,
+       then what is kept (data and history), how the droid is reached (ease of use) and usage statistics. -->
+  <!-- With a wifedive instance and the Skydive voice model only (settings-wifedive.js). -->
+  <section aria-labelledby="h-wifedive" id="wd-section" class="wd" hidden>
+    <h2 id="h-wifedive">Screen and microphone</h2>
+    <div class="setting">
+      <label class="name" for="wd-display">Screen the agent can see and use</label>
+      <div class="control"><span class="select"><select id="wd-display" aria-describedby="wd-display-error"></select></span></div>
+    </div>
+    <label class="setting check" id="wd-understand" hidden>
+      <span class="name">I understand that it can click and type anywhere on this display</span>
+      <input type="checkbox" id="wd-ok">
+    </label>
+    <p class="error" id="wd-display-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="wd-microphone">Microphone</label>
+      <div class="control"><span class="select"><select id="wd-microphone" aria-describedby="wd-microphone-error"></select></span></div>
+    </div>
+    <p class="error" id="wd-microphone-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="wd-wait">Wait this many seconds for an administrator prompt</label>
+      <div class="control"><input type="number" id="wd-wait" class="short" inputmode="numeric" step="1" aria-describedby="wd-secure_desktop_wait_ms-error"></div>
+    </div>
+    <p class="error" id="wd-secure_desktop_wait_ms-error" role="alert"></p>
+  </section>
+
+  <section aria-labelledby="h-data" class="wd" hidden>
+    <h2 id="h-data">Data / History</h2>
+    <label class="setting toggle">
+      <span class="name">Record calls on this computer</span>
+      <input type="checkbox" id="wd-record" role="switch" aria-describedby="wd-record-note wd-record-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="help" id="wd-record-note">Keeps each call's screen, microphone and Skydive's replies in Port OS's data folder, for replay. Nothing is uploaded.</p>
+    <p class="error" id="wd-record-error" role="alert"></p>
+    <div class="setting">
+      <span class="name">Data folder</span>
+      <div class="control"><button id="wd-open-folder">Open folder</button></div>
+    </div>
+    <p class="help" id="wd-data-folder"></p>
+    <div class="setting">
+      <span class="name">Saved tasks, notes and conversation history</span>
+      <button id="wd-forget" aria-expanded="false" aria-controls="wd-forget-confirm">Forget history</button>
+    </div>
+    <div class="delete-card" id="wd-forget-confirm" role="group" aria-label="Confirm forgetting history" hidden>
+      <p>Forget saved tasks, notes and conversation history? The next call will start fresh.
+        Recordings, traces, the call list and settings stay on this computer. This cannot be undone.</p>
+      <button id="wd-cancel-forget">Cancel</button>
+      <button id="wd-confirm-forget">Forget history</button>
+    </div>
+    <div class="delete-card" id="wd-forget-result" role="status" hidden></div>
+    <div class="setting">
+      <span class="name">Wifedive data on this computer</span>
+      <button id="wd-delete" aria-expanded="false" aria-controls="wd-delete-confirm">Delete my data</button>
+    </div>
+    <div class="delete-card" id="wd-delete-confirm" role="group" aria-label="Confirm deletion" hidden>
+      <p>Delete tasks, notes, history, traces, reports, logs and all recordings, including screen, audio and conversation text?
+        This also clears the usage event list and resets the statistics ID. Your settings and sign-in stay. This cannot be undone.</p>
+      <button id="wd-cancel-delete">Cancel</button>
+      <button id="wd-confirm-delete">Delete my data</button>
+    </div>
+    <div class="delete-card" id="wd-delete-result" role="status" hidden></div>
+  </section>
+
+  <section aria-labelledby="h-ease" class="wd" hidden>
+    <h2 id="h-ease">Ease of use</h2>
+    <div class="setting">
+      <span class="name" id="wd-hotkey-label">Talk or end call shortcut</span>
+      <div class="control">
+        <button type="button" id="wd-hotkey" class="keys" aria-label="Talk or end call shortcut: off. Press Enter to record a new shortcut" aria-describedby="wd-hotkey-error wd-hotkey-note">Off</button>
+        <button type="button" id="wd-hotkey-off" aria-label="Turn the talk or end call shortcut off" hidden>Turn off</button>
+      </div>
+    </div>
+    <p class="help" id="wd-hotkey-note" role="status"></p>
+    <p class="error" id="wd-hotkey-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Show performance stats</span>
+      <input type="checkbox" id="wd-perf" role="switch" aria-describedby="wd-perf-note wd-performance_stats-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="help" id="wd-perf-note">During a call, a small card under the droid shows clicks per second and minute and how fast the agent reacts. It is never in what the agent sees.</p>
+    <p class="error" id="wd-performance_stats-error" role="alert"></p>
+  </section>
+
+  <section aria-labelledby="h-analytics" class="wd" hidden>
+    <h2 id="h-analytics">Analytics</h2>
+    <label class="setting toggle">
+      <span class="name">Send anonymous usage statistics</span>
+      <input type="checkbox" id="wd-analytics" role="switch" aria-describedby="wd-analytics-note wd-analytics-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <div class="meta">
+      <span class="help" id="wd-analytics-note"></span>
+      <a class="guide" id="wd-what" href="https://github.com/portpowered/portos-wifedive/blob/main/docs/guides/cli.md#usage-statistics">See exactly what is sent <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
+    </div>
+    <p class="error" id="wd-analytics-error" role="alert"></p>
+    <details id="wd-sent">
+      <summary class="setting">
+        <span class="name">See what is sent</span>
+        <svg class="glyph chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </summary>
+      <pre id="wd-sent-list" tabindex="0" aria-label="The last events sent from this computer"></pre>
+    </details>
   </section>
 </main>
 
@@ -284,6 +439,7 @@
 </footer>
 
 <script src="errors.js"></script>
+<script src="settings-wifedive.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

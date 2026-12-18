@@ -11,9 +11,9 @@
 // only; the droid keeps running, and the tray's Open droid opens it again.
 //
 // A menu button (⋯) left of them holds the tray's actions: Choose agent…,
-// Setup… and Start at sign-in. The page's server runs the Port OS tray for
-// them (`GET /v1/tray` says what it can do, `POST /v1/tray` does it). When
-// there is no tray, or none runs, the items are off and the menu says why.
+// Settings…, Usage… and Start at sign-in. The page's server runs the Port OS tray
+// for them (`GET /v1/tray` says what it can do, `POST /v1/tray` does it).
+// Wifedive adds Tasks and notes, which opens its own window like Usage.
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -41,6 +41,7 @@
 #droid-menu {
   position: absolute; top: 22px; right: 3px; min-width: 190px; max-width: calc(100vw - 6px); box-sizing: border-box;
   padding: 4px; border: 1px solid #2e2e33; border-radius: 8px; background: rgb(9 9 11 / 0.94); color: #fafafa;
+  max-height: calc(100vh - 24px); overflow-y: auto;
   display: flex; flex-direction: column; gap: 1px; cursor: default; -webkit-app-region: no-drag;
   font: var(--type-body, 400 14px/22px Manrope, system-ui, sans-serif); box-shadow: 0 6px 20px rgb(0 0 0 / 0.4);
 }
@@ -83,19 +84,15 @@
   const token = new URLSearchParams(location.search).get("t") || "";
   const trayUrl = () => `/v1/tray?t=${encodeURIComponent(token)}`;
 
-  // The tray's menu: a button, and a list of items under the strip.
-  function trayMenu(strip) {
-    const toggle = button("menu", "Port OS menu", "⋯", () => {
-      if (open()) hide(false);
-      else show(0);
-    });
+  function menuElements(onToggle) {
+    const toggle = button("menu", "Port OS Wifedive menu", "⋯", onToggle);
     toggle.setAttribute("aria-haspopup", "menu");
     toggle.setAttribute("aria-expanded", "false");
     toggle.setAttribute("aria-controls", "droid-menu");
     const list = document.createElement("div");
     list.id = "droid-menu";
     list.setAttribute("role", "menu");
-    list.setAttribute("aria-label", "Port OS");
+    list.setAttribute("aria-label", "Port OS Wifedive");
     list.hidden = true;
     const item = (role, label, action) => {
       const b = document.createElement("button");
@@ -108,20 +105,27 @@
       return b;
     };
     const choose = item("menuitem", "Choose agent…", "choose-agent");
+    // Choose agent includes setup. Settings includes the display grant.
     const settings = item("menuitem", "Settings…", "settings");
-    const setup = item("menuitem", "Setup…", "setup");
+    const usage = item("menuitem", "Usage…", "usage");
+    const tasks = item("menuitem", "Tasks and notes", "tasks");
+    tasks.hidden = true;
     const signIn = item("menuitemcheckbox", "Start at sign-in", "start-at-sign-in");
     signIn.setAttribute("aria-checked", "false");
     const why = document.createElement("div");
     why.className = "why";
     why.id = "droid-menu-why";
     why.setAttribute("role", "none");
-    const items = [choose, settings, setup, signIn];
+    const items = [choose, settings, usage, tasks, signIn];
     for (const b of items) {
       b.setAttribute("aria-describedby", why.id);
       list.appendChild(b);
     }
     list.appendChild(why);
+    return { toggle, list, items, choose, settings, usage, tasks, signIn, why };
+  }
+
+  function trayState({ choose, settings, usage, tasks, signIn, why }) {
     let status = null;
     let asked = 0;
 
@@ -129,7 +133,7 @@
       status = s;
       const running = !!(s && s.running);
       const signInKnown = !!(s && s.available && typeof s.startAtSignIn === "boolean");
-      for (const b of [choose, settings, setup]) b.setAttribute("aria-disabled", String(!running));
+      for (const b of [choose, settings, usage, tasks]) b.setAttribute("aria-disabled", String(!running));
       signIn.setAttribute("aria-disabled", String(!signInKnown));
       signIn.setAttribute("aria-checked", String(signInKnown && s.startAtSignIn));
       why.textContent = note || (s && s.reason) || "";
@@ -150,27 +154,7 @@
         if (mine === asked) render(null, "The droid isn't answering");
       }
     };
-    const open = () => list.hidden === false;
-    const focusItem = (i) => items[(i + items.length) % items.length].focus();
-    const show = (focusAt) => {
-      if (!open()) {
-        list.hidden = false;
-        strip.classList.add("open");
-        toggle.setAttribute("aria-expanded", "true");
-        render(status, "");
-        refresh();
-      }
-      focusItem(focusAt);
-    };
-    const hide = (refocus) => {
-      if (!open()) return;
-      list.hidden = true;
-      strip.classList.remove("open");
-      toggle.setAttribute("aria-expanded", "false");
-      if (refocus) toggle.focus();
-    };
-    const act = async (b) => {
-      if (b.getAttribute("aria-disabled") === "true") return;
+    const submit = async (b, hide) => {
       let action = b.dataset.action;
       if (action === "start-at-sign-in") action += b.getAttribute("aria-checked") === "true" ? " off" : " on";
       const mine = ++asked;
@@ -189,6 +173,14 @@
       }
     };
 
+    return { refresh, submit, redraw: () => render(status, "") };
+  }
+
+  function menuEvents(strip, { toggle, list }, { open, show, hide, visibleItems, focusItem }, submit) {
+    const act = (b) => {
+      if (b.getAttribute("aria-disabled") === "true") return;
+      submit(b, hide);
+    };
     // The toggle opens it on a click, Enter or Space, or ↓ (↑: at the last item).
     toggle.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -203,7 +195,7 @@
       if (b && list.contains(b)) act(b);
     });
     list.addEventListener("keydown", (e) => {
-      const at = items.indexOf(document.activeElement);
+      const at = visibleItems().indexOf(document.activeElement);
       if (e.key === "ArrowDown") focusItem(at + 1);
       else if (e.key === "ArrowUp") focusItem(at - 1);
       else if (e.key === "Home") focusItem(0);
@@ -228,6 +220,37 @@
       true,
     );
     window.addEventListener("blur", () => hide(false));
+  }
+
+  function trayMenu(strip) {
+    const elements = menuElements(() => open() ? hide(false) : show(0));
+    const { toggle, list, items, tasks } = elements;
+    const { refresh, submit, redraw } = trayState(elements);
+    const open = () => list.hidden === false;
+    const visibleItems = () => items.filter((item) => !item.hidden);
+    const focusItem = (i) => {
+      const visible = visibleItems();
+      visible[(i + visible.length) % visible.length].focus();
+    };
+    const show = (focusAt) => {
+      if (!open()) {
+        tasks.hidden = !document.body.classList.contains("wifedive");
+        list.hidden = false;
+        strip.classList.add("open");
+        toggle.setAttribute("aria-expanded", "true");
+        redraw();
+        refresh();
+      }
+      focusItem(focusAt);
+    };
+    const hide = (refocus) => {
+      if (!open()) return;
+      list.hidden = true;
+      strip.classList.remove("open");
+      toggle.setAttribute("aria-expanded", "false");
+      if (refocus) toggle.focus();
+    };
+    menuEvents(strip, elements, { open, show, hide, visibleItems, focusItem }, submit);
     return [toggle, list];
   }
 

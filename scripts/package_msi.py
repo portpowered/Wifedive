@@ -9,7 +9,7 @@ comment at the top of the .wxs for what it installs and changes.
     cargo build --workspace --release
     python scripts/package_msi.py --profile release --manufacturer NAME
 
-Writes ``dist/portos-<version>-windows-x64.msi`` and adds its line to
+Writes ``dist/portos-wifedive-<version>-windows-x64.msi`` and adds its line to
 ``dist/SHA256SUMS``. Like the archive, it installs the pinned Codex
 beside the agent's worker, fetched and verified at packaging time
 (``--codex-cache``, ``--codex-pin``: see scripts/package.py). Like the
@@ -168,7 +168,7 @@ def main(argv=None) -> int:
         return 0
     version = args.version or subprocess.run([str(build / "portos.exe"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
     args.out.mkdir(parents=True, exist_ok=True)
-    msi = args.out / f"portos-{version}-{PLATFORM}.msi"
+    msi = args.out / f"portos-wifedive-{version}-{PLATFORM}.msi"
     try:
         command = wix_command(staged, version, args.manufacturer, msi, args.compression)
     except ValueError as e:

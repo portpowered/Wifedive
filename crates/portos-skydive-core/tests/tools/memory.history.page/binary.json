@@ -1,0 +1,25 @@
+{
+  "tool": "memory.history.page",
+  "variant": "binary",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "send": [
+    {
+      "type": "memory.history.request",
+      "origin_revision": 0,
+      "page_index": 0,
+      "stream": "gzip-binary-v1"
+    }
+  ],
+  "expect": {
+    "type": "memory.history.page"
+  },
+  "outcome": "sent",
+  "pages": [
+    [],
+    []
+  ]
+}

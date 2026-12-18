@@ -1,0 +1,13 @@
+{
+  "tool": "telemetry.report",
+  "variant": "startup",
+  "layers": [
+    "G0",
+    "G2"
+  ],
+  "send": [],
+  "expect": {
+    "type": "telemetry.report"
+  },
+  "outcome": "sent"
+}

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::agents::Agents;
 use crate::first_run;
 use crate::portos::{self, Portos, Problem, Report, Stage};
+use crate::wifedive;
 
 /// How the tray makes one of its windows (the setup window's
 /// [`SETUP_WINDOW`], the settings window's [`crate::settings::WINDOW`]).
@@ -46,11 +47,21 @@ pub const SETUP_WINDOW: Window = Window { size: (520.0, 720.0), min_size: (520.0
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
     ("/setup.js", "text/javascript", include_bytes!("../assets/setup.js")),
+    ("/carousel.js", "text/javascript", include_bytes!("../assets/carousel.js")),
+    ("/carousel-slides.js", "text/javascript", include_bytes!("../assets/carousel-slides.js")),
+    // The Wifedive steps: the microphone, the screen and usage statistics.
+    ("/oobe.js", "text/javascript", include_bytes!("../assets/oobe.js")),
     // Each agent's pose on its slide.
     ("/poses.js", "text/javascript", include_bytes!("../assets/poses.js")),
     // The Droid settings window (`crate::settings`).
+    ("/usage.html", "text/html; charset=utf-8", include_bytes!("../assets/usage.html")),
+    ("/usage.js", "text/javascript", include_bytes!("../assets/usage.js")),
+    // The Tasks and notes window.
+    ("/tasks.html", "text/html; charset=utf-8", include_bytes!("../assets/tasks.html")),
+    ("/tasks.js", "text/javascript", include_bytes!("../assets/tasks.js")),
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
+    ("/settings-wifedive.js", "text/javascript", include_bytes!("../assets/settings-wifedive.js")),
     ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
     ("/type.css", "text/css", include_bytes!("../../../assets/brand/type.css")),
     // The error card, shared with the droid's window.
@@ -107,6 +118,16 @@ pub enum Command {
     CloudLink,
     /// Close the window: the setup is done.
     Done,
+    /// A Wifedive step: its state, the display grant, the microphone or usage statistics, with
+    /// the page's save id, which the answer carries back ([`wifedive::answer`]).
+    Wifedive(wifedive::Change, Option<String>),
+    /// Open Windows' microphone privacy settings (the microphone step's Open settings).
+    OpenMicrophoneSettings,
+    /// Open the page that lists what usage statistics send ([`wifedive::STATISTICS_PAGE`]).
+    OpenStatistics,
+    /// A Wifedive setup step was left: its `wd_setup_step` (`{step, outcome, error_code}`) for
+    /// usage statistics ([`crate::usage::setup_step`]); the worker checks the values.
+    SetupStep(Value),
 }
 
 impl Command {
@@ -125,7 +146,12 @@ impl Command {
             "cloud" => Self::Cloud,
             "cloud-link" => Self::CloudLink,
             "done" => Self::Done,
-            _ => return None,
+            "open-microphone-settings" => Self::OpenMicrophoneSettings,
+            "open-statistics" => Self::OpenStatistics,
+            "setup-step" => {
+                Self::SetupStep(crate::usage::setup_step(msg["step"].as_u64()?, msg["outcome"].as_str()?, msg["error_code"].as_str()))
+            }
+            _ => return wifedive::Change::parse(&msg).map(|change| Self::Wifedive(change, text("save"))),
         })
     }
 }
@@ -164,8 +190,7 @@ pub fn started(report: &Report) -> Value {
     }
 }
 
-/// Everything the page shows once Port OS runs: Codex, the camera and the
-/// agents.
+/// The setup page's Codex, camera and agents. The setup worker supplies Wifedive state.
 #[must_use]
 pub fn state(portos: &dyn Portos, home: &Home, agents: &Agents) -> Value {
     let mut state = first_run::page_state(portos, home);
@@ -208,6 +233,9 @@ mod tests {
             "/",
             "/setup.html",
             "/setup.js",
+            "/carousel.js",
+            "/carousel-slides.js",
+            "/oobe.js",
             "/poses.js",
             "/vrm.js",
             "/outline.js",
@@ -218,6 +246,7 @@ mod tests {
             "/agents/droid/line-1.webm",
             "/settings.html",
             "/settings.js",
+            "/settings-wifedive.js",
         ] {
             let file = serve(path, &agents);
             assert_eq!(file.status, 200, "{path}");
@@ -241,6 +270,20 @@ mod tests {
             Some(Command::CloudLink),
             "no address from the page"
         );
+        assert_eq!(Command::parse(r#"{"cmd":"analytics","on":true}"#), Some(Command::Wifedive(wifedive::Change::Analytics(true), None)));
+        let saved = Command::parse(r#"{"cmd":"microphone","name":"Mic","save":"k3x9-7"}"#);
+        assert_eq!(saved, Some(Command::Wifedive(wifedive::Change::Microphone("Mic".into()), Some("k3x9-7".into()))));
+        assert_eq!(
+            Command::parse(r#"{"cmd":"open-statistics","url":"https://evil.example"}"#),
+            Some(Command::OpenStatistics),
+            "no address from the page"
+        );
+        assert_eq!(Command::parse(r#"{"cmd":"open-microphone-settings"}"#), Some(Command::OpenMicrophoneSettings));
+        assert_eq!(
+            Command::parse(r#"{"cmd":"setup-step","step":5,"outcome":"done"}"#),
+            Some(Command::SetupStep(json!({"event": "wd_setup_step", "step": 5, "outcome": "done"})))
+        );
+        assert_eq!(Command::parse(r#"{"cmd":"setup-step","step":"five","outcome":"done"}"#), None);
         assert_eq!(Command::parse(r#"{"cmd":"choose"}"#), None);
         assert_eq!(Command::parse(r#"{"cmd":"format-disk"}"#), None);
         assert_eq!(Command::parse("not json"), None);

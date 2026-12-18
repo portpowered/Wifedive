@@ -6,6 +6,7 @@
 
 mod api;
 pub mod broker;
+mod call_history;
 pub mod cloud;
 mod deps;
 pub mod diagnostics;
@@ -13,9 +14,11 @@ pub mod ipc;
 mod lock;
 pub mod logs;
 mod runtime;
+mod sign_in;
 mod watch;
 
 pub use api::{LOCAL_API_VERSION, LocalApi};
+pub use call_history::recent_wifedive_calls;
 pub use deps::{ConfigLoader, FileSecrets, IdSource, RuntimeDeps, SequentialIds, UuidIds};
 pub use lock::{HandoverRequest, HomeLock, LockError};
 pub use runtime::{

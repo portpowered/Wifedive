@@ -8,8 +8,12 @@
 //! - Worker-originated calls are checked against the instance binding and
 //!   surfaced as [`WorkerEvent`]s.
 
+mod exit;
 mod spawn;
+mod stderr;
+mod supervisor;
 mod worker;
 
+pub use exit::WorkerExit;
 pub use spawn::{ProcessSpawner, Spawner, WorkerIo, WorkerProcess, WorkerSpec};
 pub use worker::{EventPublisher, HostServices, MediaHost, SecretResolver, Worker, WorkerError, WorkerEvent};

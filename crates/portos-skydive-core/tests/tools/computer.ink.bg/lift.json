@@ -1,0 +1,47 @@
+{
+  "tool": "computer.ink.bg",
+  "variant": "lift",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {},
+  "steps": [
+    {
+      "command_id": "step0",
+      "command": {
+        "type": "computer.ink",
+        "tool": "bg",
+        "points": [],
+        "gesture": "on"
+      },
+      "answer": {
+        "command_id": "step0",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    },
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.ink",
+        "tool": "bg",
+        "points": [],
+        "gesture": "lift",
+        "color": "yellow",
+        "speed": 1000,
+        "size": 6
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [],
+  "overlay": "accepted"
+}

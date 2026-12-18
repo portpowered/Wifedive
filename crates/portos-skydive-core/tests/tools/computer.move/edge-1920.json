@@ -1,0 +1,38 @@
+{
+  "tool": "computer.move",
+  "variant": "edge-1920",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "display": [
+      1920,
+      1080
+    ]
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.move",
+        "x": {
+          "absolute": 1023
+        },
+        "y": {
+          "absolute": 575
+        }
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "succeeded",
+        "timestamp": "$seconds"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": [
+    "move 1918 1078"
+  ]
+}

@@ -1,0 +1,45 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Golden Piano</title>
+<style>
+html,body{margin:0;height:100%;font-family:-apple-system,Arial,sans-serif;background:#1b1b1f;color:#fff;overflow:hidden}
+#wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:18px 0 0;box-sizing:border-box}
+h1{font-size:26px;line-height:30px;margin:0 0 6px}
+#status{font-size:22px;color:#ffd166;height:30px}
+#keys{width:100%;height:60%;display:flex;align-items:stretch;justify-content:center;gap:8px;padding:0 30px;box-sizing:border-box}
+.key{flex:1;min-width:0;max-width:150px;background:#fff;color:#111;border-radius:0 0 14px 14px;border:2px solid #ccc;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;font-size:28px;font-weight:700;padding-bottom:18px;cursor:pointer;user-select:none}
+.key span{font-size:16px;color:#666;font-weight:400;margin-top:6px}
+.key.active{background:#ffd166}
+#hint{font-size:17px;line-height:20px;color:#aaa;padding:8px 0 14px}
+</style></head><body><div id="wrap">
+<h1>Golden Piano</h1><div id="status">Click a key or press A S D F G H J K</div>
+<div id="keys"></div><div id="hint">Keys: A=C  S=D  D=E  F=F  G=G  H=A  J=B  K=C</div>
+</div>
+<script>
+const defs=[['a','C'],['s','D'],['d','E'],['f','F'],['g','G'],['h','A'],['j','B'],['k','C']];
+const keysEl=document.getElementById('keys'), statusEl=document.getElementById('status');
+const map={}; const oscs=[];
+defs.forEach(([k,note])=>{
+ const el=document.createElement('div'); el.className='key'; el.dataset.key=k; el.dataset.note=note;
+ el.innerHTML=note+'<span>'+k.toUpperCase()+'</span>'; keysEl.appendChild(el); map[k]={el,note};
+ el.addEventListener('mousedown',e=>{e.preventDefault(); play(k,'mouse');});
+});
+function log(ev){fetch('/log',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({app:'piano',at:Date.now()},ev))}).catch(()=>{});}
+let ctx=null;
+function beep(note){try{
+ if(!ctx) ctx=new (window.AudioContext||window.webkitAudioContext)();
+ const freqs={C:261.63,D:293.66,E:329.63,F:349.23,G:392.00,A:440.00,B:493.88};
+ const o=ctx.createOscillator(), g=ctx.createGain();
+ o.type='sine'; o.frequency.value=freqs[note]||262;
+ g.gain.value=0.15; o.connect(g); g.connect(ctx.destination); o.start();
+ setTimeout(()=>{try{o.stop();}catch(e){}},220);
+}catch(e){}}
+function play(k,src){
+ const info=map[k]; if(!info) return;
+ info.el.classList.add('active'); setTimeout(()=>info.el.classList.remove('active'),160);
+ statusEl.textContent='Played '+info.note+' ('+k.toUpperCase()+') via '+src;
+ beep(info.note); log({event:'note',key:k,note:info.note,source:src});
+}
+window.addEventListener('keydown',e=>{
+ if(e.repeat) return; const k=(e.key||'').toLowerCase();
+ if(map[k]){ e.preventDefault(); play(k,'keyboard'); }
+});
+</script></body></html>

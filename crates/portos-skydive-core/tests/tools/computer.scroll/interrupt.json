@@ -1,0 +1,29 @@
+{
+  "tool": "computer.scroll",
+  "variant": "interrupt",
+  "layers": [
+    "G0",
+    "G1",
+    "G2"
+  ],
+  "desktop": {
+    "physical": "keyboard"
+  },
+  "steps": [
+    {
+      "command_id": "case",
+      "command": {
+        "type": "computer.scroll",
+        "dy": 3,
+        "dx": 1
+      },
+      "answer": {
+        "command_id": "case",
+        "status": "interrupted",
+        "code": "user_input"
+      },
+      "held_modifiers": []
+    }
+  ],
+  "events": []
+}
