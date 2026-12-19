@@ -629,6 +629,8 @@ Type `UNAVAILABLE`. The microphone could not be opened: no input device, none wh
 
 In an open Wifedive call, `microphone` reporting `lost` or `absent` shows this code on a card while the call continues with typed input. When the microphone reports `live`, the card clears and voice input resumes.
 
+In the setup window's microphone step, the page could not open the microphone to show its level. The card's Details say which step failed (`enumerateDevices`, `getUserMedia` or `AudioContext`) and the browser error's name, constraint and message, such as `getUserMedia failed with NotReadableError (Could not start audio source)`.
+
 #### `NO_AVATAR_PAGE`
 
 Type `UNAVAILABLE`. The droid's `camera` tool was called with no droid window open to take the picture, or its `gesture` tool with no window open to show the gesture. The error goes back to the droid's Codex turn, which says it cannot see (or gesture); it does not reach the CLI. Open the window (click the droid or `show-avatar`).
