@@ -156,7 +156,7 @@ fn video_and_audio_reach_the_peer() {
         }
         let (annex_b, _) = picture.next_access_unit(3_975_000_000_000 + n * 33, n * 33_333);
         link.send(Outbound::Video { annex_b, rtp_time: n * 3000, mark: None }).unwrap();
-        link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: n * 960, pcm: Vec::new() }).unwrap();
+        link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: n * 960, pcm: None }).unwrap();
         n += 1;
         // Real-time pacing of the media, not a wait for state.
         std::thread::sleep(Duration::from_millis(20));

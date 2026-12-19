@@ -511,11 +511,8 @@ fn start_media(
                     next_frame += frame;
                 }
                 if now >= next_audio {
-                    let _ = out.try_send(Outbound::Audio {
-                        opus: OPUS_SILENCE.to_vec(),
-                        rtp_time: packets * AUDIO_PACKET_SAMPLES,
-                        pcm: Vec::new(),
-                    });
+                    let _ =
+                        out.try_send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: packets * AUDIO_PACKET_SAMPLES, pcm: None });
                     packets += 1;
                     next_audio += audio;
                 }

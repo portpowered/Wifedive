@@ -225,7 +225,14 @@ $H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
 
 `say --record` also works as the first command. Set `record = true` in the instance config to
 record every call started with that home. `status` shows the path and `stop` prints it after
-flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`.
+flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`. The files are written in
+batches about once a second, so they trail a call in progress by up to a second.
+
+What recording costs the call is measured offline by `cargo test -p portos-skydive --test
+trace_overhead -- --nocapture`: the same scripted call on fakes (loopback str0m, fake capture,
+fake audio devices, fake input) with recording and trace off and on, alternated five times. It
+prints, per mode, the loop's tick times, each `SendInput` step, a frame's capture to send, a command
+batch's round trip as the fake server sees it and the recording rows dropped.
 
 | File | Contents |
 | --- | --- |

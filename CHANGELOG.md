@@ -6,6 +6,14 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **Recording a call no longer works on the call's threads.** The transport thread now hands the
+  recording the frame and microphone samples it sends instead of copying them, the writer no longer
+  has to be woken for each packet, and the files are written in batches about once a second instead
+  of a write per row and file (four per media packet). Offline, on fakes, a recorded call's tick
+  times, `SendInput` steps, frame send times and command round trips match an unrecorded one's
+  within noise (`tests/trace_overhead.rs`), and the writer keeps up where it used to drop rows. The
+  files' contents are unchanged; a call in progress has its files up to a second behind.
+
 - **The character's avatar no longer counts as the screen changing.** Its window is still
   captured and sent, but change detection now leaves out the tiles it covers. A picture in which
   only the avatar redrew goes out as a steady frame, does not end a click's wait for the expected

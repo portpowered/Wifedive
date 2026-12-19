@@ -179,11 +179,13 @@ pub struct Str0mTransport {
     tap: Option<WireTap>,
 }
 
-/// Application traffic at the str0m boundary. The observer must return without waiting.
+/// Application traffic at the str0m boundary. The observer runs on the transport thread between
+/// str0m taking a write and sending it, so it must return without waiting or copying media: video
+/// and the recorded microphone samples come shared (`Arc`), and keeping them is a reference count.
 pub enum WireEvent<'a> {
     Message { incoming: bool, binary: bool, data: &'a [u8] },
-    Video { rtp_time: u64, mark: crate::transport::VideoMark, timing: Option<crate::timing::VideoTiming>, data: &'a [u8] },
-    Audio { incoming: bool, rtp_time: u64, data: &'a [u8], pcm: &'a [f32] },
+    Video { rtp_time: u64, mark: crate::transport::VideoMark, timing: Option<crate::timing::VideoTiming>, data: &'a Arc<[u8]> },
+    Audio { incoming: bool, rtp_time: u64, data: &'a [u8], pcm: Option<&'a Arc<[f32]>> },
     ChannelOpen,
 }
 
@@ -550,7 +552,7 @@ impl Driver {
                 self.observe(crate::timing::Timing::ServerReceipt(Instant::now()));
                 self.count(|s| s.audio_packets_received += 1);
                 if let Some(tap) = &self.tap {
-                    tap(WireEvent::Audio { incoming: true, rtp_time: data.time.numer(), data: &data.data, pcm: &[] });
+                    tap(WireEvent::Audio { incoming: true, rtp_time: data.time.numer(), data: &data.data, pcm: None });
                 }
                 self.backlog.push_back(Inbound::Audio { opus: data.data.to_vec(), rtp_time: data.time.numer() });
             }

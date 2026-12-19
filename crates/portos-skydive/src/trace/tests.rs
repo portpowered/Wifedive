@@ -25,6 +25,39 @@ fn the_full_writer_queue_drops_and_counts_for_both_outputs() {
     assert_eq!(tap.view.trace_dropped(), Some(1));
 }
 
+/// The transport thread hands the recording the frame str0m sends and the samples the audio
+/// thread encoded: a reference count each, never a copy. Prints what one frame costs it, against
+/// the copy it used to make (`--nocapture`); asserts no timing.
+#[test]
+fn the_transport_thread_shares_media_with_the_recording() {
+    const N: u32 = 500;
+    let (tx, rx) = sync_channel(SLOTS);
+    let view = View { recording: Some("unused".into()), trace: true, shared: Arc::default() };
+    let tap = Tap { tx, view, origin: Instant::now() };
+    let frame: Arc<[u8]> = vec![7; 200_000].into();
+    let pcm: Arc<[f32]> = vec![0.25; 960].into();
+    let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 0, inspect: false, display: None };
+    tap.video(&frame, mark, 0, None);
+    tap.audio(false, 0, &[1; 80], Some(&pcm));
+    let Data::Video { bytes: Some(bytes), .. } = rx.try_recv().unwrap().data else { panic!("no frame") };
+    assert!(Arc::ptr_eq(&bytes, &frame), "the recording keeps the frame str0m sends");
+    let Data::Audio { pcm: Some(samples), .. } = rx.try_recv().unwrap().data else { panic!("no packet") };
+    assert!(Arc::ptr_eq(&samples, &pcm), "and the samples the audio thread encoded");
+
+    let started = Instant::now();
+    for _ in 0..N {
+        tap.video(&frame, mark, 0, None);
+        drop(rx.try_recv());
+    }
+    let shared = started.elapsed() / N;
+    let started = Instant::now();
+    for _ in 0..N {
+        std::hint::black_box(frame.to_vec());
+    }
+    let copied = started.elapsed() / N;
+    eprintln!("a 200 kB frame on the transport thread: {shared:?} queued shared; the copy alone was {copied:?}");
+}
+
 #[test]
 fn a_trace_only_queues_inspect_dimensions_without_screen_bytes() {
     let (tx, rx) = sync_channel(SLOTS);
@@ -46,11 +79,11 @@ fn a_trace_only_queues_inspect_dimensions_without_screen_bytes() {
         reason: None,
         postponed: false,
     };
-    tap.video(&[4; 600], mark, 0, Some(timing));
+    tap.video(&Arc::from([4; 600]), mark, 0, Some(timing));
     let entry = rx.try_recv().unwrap();
     let Data::Video { bytes, inspect_size, .. } = entry.data else { panic!("missing inspect") };
     assert_eq!(inspect_size, Some([1504, 846]));
-    assert_eq!((bytes.len(), entry.bytes), (0, 0));
+    assert_eq!((bytes.map_or(0, |b| b.len()), entry.bytes), (0, 0));
 }
 
 #[test]
@@ -59,8 +92,8 @@ fn the_cap_keeps_complete_entries_and_finalizes_the_files() {
     let output = Output::open(opts(&dir, true, false), Instant::now(), 600).unwrap();
     let view = output.view();
     let tap = output.tap().unwrap();
-    tap.audio(false, 2, &[7; 3], &[0.5; 3]);
-    tap.video(&[4; 600], VideoMark { seq: 1, epoch: 1, ntp_ms: 0, mono_ns: 0, inspect: false, display: None }, 0, None);
+    tap.audio(false, 2, &[7; 3], Some(&Arc::from([0.5; 3])));
+    tap.video(&Arc::from([4; 600]), VideoMark { seq: 1, epoch: 1, ntp_ms: 0, mono_ns: 0, inspect: false, display: None }, 0, None);
     drop(tap);
     drop(output);
 
@@ -307,7 +340,7 @@ fn every_recorded_frame_carries_its_capture_encode_and_send_times() {
         postponed: false,
     };
     let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 0, inspect: false, display: None };
-    tap.video(&[0, 0, 0, 1, 0x65, 1], mark, 0, Some(timing));
+    tap.video(&Arc::from([0, 0, 0, 1, 0x65, 1]), mark, 0, Some(timing));
     drop(tap);
     let path = output.view().recording().unwrap().path;
     drop(output);
@@ -343,7 +376,7 @@ fn a_fresh_recorded_frame_carries_its_arrival_split() {
         postponed: false,
     };
     let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 1_000_000, inspect: false, display: None };
-    tap.video(&[0, 0, 0, 1, 0x65, 1], mark, 0, Some(timing));
+    tap.video(&Arc::from([0, 0, 0, 1, 0x65, 1]), mark, 0, Some(timing));
     drop(tap);
     let path = output.view().recording().unwrap().path;
     drop(output);

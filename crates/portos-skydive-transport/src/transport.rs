@@ -69,7 +69,9 @@ pub enum Outbound {
     Audio {
         opus: Vec<u8>,
         rtp_time: u64,
-        pcm: Vec<f32>,
+        /// The encoder's input, for a local recording only (`None` otherwise). Shared, so the
+        /// transport thread hands the recording the same samples without copying them.
+        pcm: Option<std::sync::Arc<[f32]>>,
     },
 }
 

@@ -510,6 +510,13 @@ retain metadata. Media is recorded after the transport accepts the write. The re
 2 GiB or on a file error and the call continues. Status reports the reason and any entries dropped
 because the recording queue filled.
 
+Recording and the trace stay off the call's path: the call's threads only hand each packet to a
+bounded queue, sharing the frame and samples being sent rather than copying them, and drop and count
+an entry rather than wait when the queue is full. A writer thread does the rest. It writes the files
+in batches, about once a second and when the call ends, so while a call is recording its files can
+be up to a second behind. A write error drops the batch being written and stops the recording at
+the previous batch.
+
 To see where time went in a recorded call, run `portos wifedive timeline <recording dir>` and open
 the `timeline.html` it prints. It reads only the recording; see
 [Timing rows](../development/TESTING.md#timing-rows) for the rows it draws.
