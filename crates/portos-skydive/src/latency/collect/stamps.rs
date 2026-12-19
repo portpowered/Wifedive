@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use portos_skydive_core::ids::IdStr;
 use portos_skydive_core::latency::e2e::Outcome;
-use portos_skydive_core::latency::event::{ActionStamps, Data, Waits};
+use portos_skydive_core::latency::event::{ActionStamps, Data, InputStep, InputSteps, WaitedFor, Waits};
 use portos_skydive_core::time::MonoTime;
 
 use super::action::Action;
@@ -13,7 +13,9 @@ use super::{Bridge, Stage};
 
 /// 2: `frame_captured_ns` is the capture mark (was the composition time, now `frame_composed_ns`),
 /// `command_id` is the call-local stand-in and `capture_ntp_ms` was added.
-const VERSION: u32 = 2;
+/// 3: `input_steps`, `input_steps_omitted`, `waited_for`, and the frame's `frame_arrived_ns`,
+/// `frame_encode_start_ns` and `frame_encoded_ns`.
+const VERSION: u32 = 3;
 
 /// Absolute stamps the stage durations do not keep. Everything else is already on the action.
 #[derive(Clone, Copy, Default)]
@@ -28,6 +30,11 @@ pub(super) struct Stamps {
     pub(super) frame: Option<FrameStamps>,
     /// The overlay presented the drawing.
     pub(super) presented: Option<MonoTime>,
+    /// The executor's logged steps, on the session clock.
+    pub(super) steps: InputSteps,
+    pub(super) steps_omitted: u64,
+    /// The earlier command this one queued behind.
+    pub(super) waited_for: Option<WaitedFor>,
 }
 
 /// The first frame that showed an action's effect.
@@ -39,6 +46,10 @@ pub(super) struct FrameStamps {
     pub(super) composed: MonoTime,
     /// Its `capture_mark.mono_ns`: no later than `composed`, and before it was encoded and sent.
     pub(super) captured: MonoTime,
+    /// The pipeline took its picture from capture.
+    pub(super) arrived: MonoTime,
+    pub(super) encode_start: MonoTime,
+    pub(super) encoded: MonoTime,
     /// str0m took the frame.
     pub(super) sent: MonoTime,
 }
@@ -69,6 +80,9 @@ pub(super) fn action(bridge: &mut Bridge, a: &Action, waiting_for: Option<Stage>
         result_sent_ns: at(s.sent),
         frame_composed_ns: at(s.frame.map(|f| f.composed)),
         frame_captured_ns: at(s.frame.map(|f| f.captured)),
+        frame_arrived_ns: at(s.frame.map(|f| f.arrived)),
+        frame_encode_start_ns: at(s.frame.map(|f| f.encode_start)),
+        frame_encoded_ns: at(s.frame.map(|f| f.encoded)),
         frame_sent_ns: at(s.frame.map(|f| f.sent)),
         presented_ns: at(s.presented),
     };
@@ -86,8 +100,28 @@ pub(super) fn action(bridge: &mut Bridge, a: &Action, waiting_for: Option<Stage>
         waiting_for,
         frame_seq: s.frame.map(|f| f.seq),
         stamps,
+        input_steps: relative_steps(bridge, &s.steps),
+        input_steps_omitted: s.steps_omitted,
+        waited_for: s.waited_for,
     };
     bridge.diagnostic(now, data);
+}
+
+fn relative_steps(bridge: &Bridge, steps: &InputSteps) -> InputSteps {
+    let at = |ns: u64| bridge.relative(MonoTime(ns));
+    let mut out = InputSteps::default();
+    for s in steps.iter() {
+        out.push(InputStep {
+            start_ns: at(s.start_ns),
+            send_start_ns: s.send_start_ns.map(at),
+            send_end_ns: s.send_end_ns.map(at),
+            end_ns: at(s.end_ns),
+            hook_entered_ns: s.hook_entered_ns.map(at),
+            hook_left_ns: s.hook_left_ns.map(at),
+            ..*s
+        });
+    }
+    out
 }
 
 /// An admitted action that never got its completion trace.
@@ -113,6 +147,9 @@ pub(super) fn pending(bridge: &mut Bridge, p: &Pending, now: MonoTime) {
         waiting_for: p.sample.outstanding,
         frame_seq: None,
         stamps,
+        input_steps: InputSteps::default(),
+        input_steps_omitted: 0,
+        waited_for: None,
     };
     bridge.diagnostic(now, data);
 }

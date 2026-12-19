@@ -151,8 +151,16 @@ pub fn tables(model: &Model) -> Tables {
             (false, true) => format!("{name} (presented on overlay)"),
             (false, false) => name.clone(),
         };
+        // The rows above take any new composite (the cursor, the avatar); this one only the change
+        // the action's own check accepts, where it was recorded.
+        let app: Vec<f64> = actions.iter().filter_map(|a| Some(a.app_change? - a.at("received")?)).collect();
+        let app_input = actions.iter().filter_map(|a| Some(a.app_change? - a.at("input_first")?)).collect();
         visible.push(Row::new(label.clone(), from_received));
-        visible_input.push(Row::new(label, from_input));
+        visible_input.push(Row::new(label.clone(), from_input));
+        if !app.is_empty() {
+            visible.push(Row::new(format!("{label}: app-specific change"), app));
+            visible_input.push(Row::new(format!("{label}: app-specific change"), app_input));
+        }
     }
 
     let wait = by_type(model, |_, a| Some(a.at("input_first")? - a.at("received")?));
@@ -188,6 +196,8 @@ pub fn tables(model: &Model) -> Tables {
         Row::new("composition → send (steady)", sent("steady")),
         Row::new("capture → send (every frame)", frames(|f| f.capture_to_send)),
         Row::new("capture → encoder", frames(|f| f.capture_to_encoder)),
+        Row::new("composition → taken from capture (new pictures)", frames(|f| f.composed_to_arrived)),
+        Row::new("taken from capture → encoder (new pictures)", frames(|f| f.arrived_to_encoder)),
         Row::new("encode", frames(|f| f.encode)),
         Row::new("encoded → send", frames(|f| f.encoded_to_send)),
         Row::new("ICE round trip", model.rtt.clone()),

@@ -70,7 +70,7 @@ fn every_action_gets_one_row_with_absolute_stage_stamps() {
     assert_eq!(rows.iter().filter(|r| r["type"] == "e2e.action_stages").count(), 1);
     let presented = data["stamps"]["presented_ns"].as_u64().unwrap();
     assert_eq!(presented - data["stamps"]["executed_ns"].as_u64().unwrap(), 5 * NS_PER_US, "the overlay presented it 5 µs after");
-    assert_eq!((data["version"].as_u64(), data["stages_version"].as_u64()), (Some(1), Some(2)));
+    assert_eq!((data["version"].as_u64(), data["stages_version"].as_u64()), (Some(1), Some(3)));
     assert_eq!(wire_ids(&rows), ["cmd:1", "cmd:2"]);
     assert_eq!((data["command_id"].as_str(), data["batch_seq"].as_u64(), data["action"].as_u64()), (Some("cmd:2"), Some(1), Some(1)));
     assert_eq!(data["capture_ntp_ms"], 1_766_000_000_123_u64, "the server's input_video_capture_ntp_ms");
@@ -97,6 +97,59 @@ fn every_action_gets_one_row_with_absolute_stage_stamps() {
     assert_eq!(composed, data["stamps"]["input_last_ns"].as_u64().unwrap() + FRAME_US * NS_PER_US);
     assert_eq!(data["stamps"]["frame_captured_ns"].as_u64(), Some(composed), "taken at its composition time");
     assert!(data["stamps"]["frame_sent_ns"].as_u64().unwrap() > composed);
+    input_steps(data);
+}
+
+/// The rig's two wheel steps, on the row's clock.
+fn input_steps(data: &Value) {
+    let steps = data["input_steps"].as_array().expect("the executor's steps");
+    assert_eq!(steps.len(), 2);
+    assert!(data.get("input_steps_omitted").is_none() && data.get("waited_for").is_none(), "nothing omitted, nothing ahead");
+    assert_eq!(
+        (&steps[0]["kind"], &steps[0]["calls"], &steps[0]["accepted"]),
+        (&Value::from("wheel"), &Value::from(1), &Value::from(true))
+    );
+    assert_eq!(steps[0]["start_ns"], data["stamps"]["input_first_ns"], "on the row's clock");
+    assert_eq!(steps[1]["send_end_ns"], data["stamps"]["input_last_ns"]);
+    assert!(steps[0].get("hook_entered_ns").is_none(), "no hook stamp when the hook saw nothing");
+    assert_eq!((&steps[1]["hook_entered_ns"], &steps[1]["hook_left_ns"]), (&steps[1]["start_ns"], &steps[1]["end_ns"]));
+    let gap = steps[1]["start_ns"].as_u64().unwrap() - steps[0]["end_ns"].as_u64().unwrap();
+    assert_eq!(gap, STEP_US * NS_PER_US, "the pace between the two steps");
+}
+
+#[test]
+fn a_queued_action_names_the_command_it_waited_for() {
+    let rows = recorded(|mut rig| {
+        rig.id = IdStr::new("first").unwrap();
+        // Selected at 5 µs, decided at 10 µs.
+        let finished = rig.action(|_| 1);
+        let second = IdStr::new("second").unwrap();
+        let at = usec(finished + 2);
+        rig.collector.route(Route::Result(second, [1; RESULT_KEY_BYTES], true, portos_skydive_core::latency::e2e::Outcome::Succeeded), at);
+        rig.collector.command(CommandTrace {
+            id: second,
+            capture: None,
+            kind: CommandKind::Click,
+            forwarded: usec(finished - 2),
+            staged: usec(finished - 1),
+            selected: Some(usec(finished + 1)),
+            waits_ns: [0; 4],
+            ticks_waited: 1,
+            decided: usec(finished + 2),
+            stale: false,
+            review: false,
+        });
+        rig.collector.poll(usec(finished + 3), false);
+        rig.collector.finish_call(usec(finished + 3));
+    });
+    let queued: Vec<_> =
+        rows.iter().filter(|r| r["type"] == "e2e.action_stages").map(|r| &r["data"]).filter(|d| !d["waited_for"].is_null()).collect();
+    assert_eq!(queued.len(), 1, "only the second queued");
+    assert_eq!(queued[0]["kind"], "click");
+    assert_eq!(
+        queued[0]["waited_for"],
+        serde_json::json!({ "action": 1, "kind": "scroll", "busy_ns": 5 * NS_PER_US, "overlap_ns": NS_PER_US })
+    );
 }
 
 #[test]
@@ -110,6 +163,7 @@ fn a_frame_composed_after_it_was_sent_keeps_capture_before_send() {
         let tag = VideoTiming {
             captured: usec(composed).0,
             marked: usec(marked).0,
+            arrived: usec(marked + 200).0,
             submitted: usec(marked + 500).0,
             accepted: Some(usec(marked + 700).0),
             encoded: usec(marked + 3_000).0,
@@ -130,6 +184,10 @@ fn a_frame_composed_after_it_was_sent_keeps_capture_before_send() {
     assert!(at("frame_captured_ns") <= at("frame_sent_ns"), "capture → send is never negative");
     assert_eq!(at("frame_sent_ns") - at("frame_captured_ns"), 4_000 * NS_PER_US);
     assert_eq!(at("frame_composed_ns") - at("frame_sent_ns"), 12_000 * NS_PER_US, "the present target can be after the send");
+    let split = [at("frame_arrived_ns") - at("frame_captured_ns"), at("frame_encode_start_ns") - at("frame_arrived_ns")];
+    assert_eq!(split, [200 * NS_PER_US, 300 * NS_PER_US], "taken from capture, then the wait for the encoder");
+    assert_eq!(at("frame_encoded_ns") - at("frame_encode_start_ns"), 2_500 * NS_PER_US);
+    assert_eq!(at("frame_sent_ns") - at("frame_encoded_ns"), 1_000 * NS_PER_US);
 }
 
 #[test]
@@ -183,6 +241,26 @@ fn a_slow_tick_is_one_row_with_its_inputs_and_effects_by_name() {
     assert_eq!((&data["inputs"], &data["effects"], data["text_bytes"].as_u64()), (&inputs, &effects, Some(40_960)));
 }
 
+/// A paced frame captured at `captured` ms: taken from capture 1 ms later, encoded at once 1 ms after.
+fn paced(captured: u64, reason: &'static str, postponed: bool) -> VideoTiming {
+    let ms = MonoTime::from_ms;
+    VideoTiming {
+        captured: ms(captured).0,
+        marked: ms(captured).0,
+        arrived: ms(captured + 1).0,
+        submitted: ms(captured + 2).0,
+        accepted: None,
+        encoded: ms(captured + 2).0,
+        inspect_selected: None,
+        inspect_for: None,
+        inspect_size: None,
+        fresh: reason == "change",
+        seq: captured,
+        reason: Some(reason),
+        postponed,
+    }
+}
+
 #[test]
 fn paced_frames_predictions_and_the_receivers_reports_reach_the_summary_and_the_recording() {
     let mut summary = None;
@@ -190,24 +268,10 @@ fn paced_frames_predictions_and_the_receivers_reports_reach_the_summary_and_the_
         let ms = MonoTime::from_ms;
         let (predictions_tx, predictions) = observations(8);
         rig.collector.e2e.connect_predictions(predictions);
-        let frame = |captured: u64, reason: &'static str, postponed: bool| VideoTiming {
-            captured: ms(captured).0,
-            marked: ms(captured).0,
-            submitted: ms(captured).0,
-            accepted: None,
-            encoded: ms(captured).0,
-            inspect_selected: None,
-            inspect_for: None,
-            inspect_size: None,
-            fresh: reason == "change",
-            seq: captured,
-            reason: Some(reason),
-            postponed,
-        };
         // A change composed at 10 ms written at 13, a steady frame composed at 20 written at 44
         // (postponed onto a predicted composite).
-        rig.rtc.observe(Timing::VideoWritten { tag: frame(10, "change", false), at: rig.instant + Duration::from_millis(13) });
-        rig.rtc.observe(Timing::VideoWritten { tag: frame(20, "steady", true), at: rig.instant + Duration::from_millis(44) });
+        rig.rtc.observe(Timing::VideoWritten { tag: paced(10, "change", false), at: rig.instant + Duration::from_millis(13) });
+        rig.rtc.observe(Timing::VideoWritten { tag: paced(20, "steady", true), at: rig.instant + Duration::from_millis(44) });
         rig.rtc.observe(Timing::IceRtt(4_000));
         rig.rtc.observe(Timing::IceRtt(5_000));
         rig.rtc.observe(Timing::RemoteCandidate(([192, 0, 2, 7], 3478).into()));
@@ -235,6 +299,10 @@ fn paced_frames_predictions_and_the_receivers_reports_reach_the_summary_and_the_
     assert_eq!((capture.count, capture.max_us), (2, 24_000), "every frame, from its capture mark");
     assert!((3_000..3_072).contains(&capture.p50_us) && capture.p99_us == 24_000);
     assert_eq!(summary.stages[&Stage::FrameEncode].count, 2);
+    let sent = summary.stages[&Stage::FrameEncodedToSend];
+    assert_eq!((sent.count, sent.max_us), (2, 22_000), "every frame, from the encoder's output");
+    let (arrival, waited) = (summary.stages[&Stage::FrameArrival], summary.stages[&Stage::FrameArrivedToEncoder]);
+    assert_eq!((arrival.count, arrival.max_us, waited.count, waited.max_us), (1, 1_000, 1, 1_000), "the new picture only");
     assert_eq!(summary.stages[&Stage::IceRtt].count, 2);
     let rtt: Vec<_> = rows.iter().filter(|r| r["type"] == "e2e.ice_rtt").map(|r| &r["data"]["rtt_us"]).collect();
     assert_eq!(rtt, [&Value::from(4_000), &Value::from(5_000)], "one row per report");

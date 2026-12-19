@@ -132,6 +132,12 @@ pub(crate) struct VideoSend {
     pub capture_to_send_us: u64,
     /// `capture_mark.mono_ns` (for an inspect, when the still was selected) to the encoder submission.
     pub capture_to_encoder_us: u64,
+    /// Composed to the pipeline taking the picture from capture, for the first send of a picture
+    /// only. Negative when it was taken before its present target.
+    pub composed_to_arrived_us: Option<i64>,
+    /// The pipeline taking the picture from capture to the encoder submission (the wait for the
+    /// send slot, plus scaling), for the first send of a picture only.
+    pub arrived_to_encoder_us: Option<u64>,
     /// Encoder submission to its output: queue and work.
     pub encode_us: u64,
     /// The encoder accepting the sample to its output, where Media Foundation reports acceptance.
@@ -156,6 +162,8 @@ impl VideoSend {
             composition_to_send_us: t.fresh.then(|| ahead(t.captured, written)),
             capture_to_send_us: us(t.marked, written),
             capture_to_encoder_us: us(t.inspect_selected.unwrap_or(t.marked), t.submitted),
+            composed_to_arrived_us: t.fresh.then(|| ahead(t.captured, t.arrived)),
+            arrived_to_encoder_us: t.fresh.then(|| us(t.arrived, t.submitted)),
             encode_us: us(t.submitted, t.encoded),
             encoder_work_us: t.accepted.map(|accepted| us(accepted, t.encoded)),
             encoded_to_send_us: us(t.encoded, written),

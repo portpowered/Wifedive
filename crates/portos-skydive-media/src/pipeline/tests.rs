@@ -14,6 +14,7 @@ fn output(nals: &str, time: i64) -> Vec<u8> {
     let pending = Pending {
         mark: CaptureMark::new(&map, FrameSeq(1), now, letterbox.epoch, true),
         source: now,
+        arrived_at: now,
         fresh: true,
         submitted_at: now,
         accepted_at: Some(now),

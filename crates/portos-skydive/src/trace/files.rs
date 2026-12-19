@@ -161,6 +161,12 @@ fn video_send(data: &mut Value, send: &crate::trace::VideoSend) {
     }
     data["capture_to_send_us"] = json!(send.capture_to_send_us);
     data["capture_to_encoder_us"] = json!(send.capture_to_encoder_us);
+    if let Some(us) = send.composed_to_arrived_us {
+        data["composed_to_arrived_us"] = json!(us);
+    }
+    if let Some(us) = send.arrived_to_encoder_us {
+        data["arrived_to_encoder_us"] = json!(us);
+    }
     data["encode_us"] = json!(send.encode_us);
     if let Some(work) = send.encoder_work_us {
         data["encoder_work_us"] = json!(work);

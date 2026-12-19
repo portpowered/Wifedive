@@ -25,6 +25,7 @@ fn context_frame(clock: crate::clock::SessionClock, source: &Fake, seq: u64, byt
         letterbox,
         annex_b: &annex_b,
         source: mono,
+        arrived: mono,
         source_fresh: true,
         reason: None,
         postponed: false,

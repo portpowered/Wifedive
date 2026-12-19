@@ -111,6 +111,19 @@ impl Rig {
         timing.input.inject(instant(started), instant(started + step));
         timing.input.inject(instant(started + step + pace), instant(finished));
         timing.input.pacing = Duration::from_micros(pace);
+        for (i, (from, to)) in [(started, started + step), (started + step + pace, finished)].into_iter().enumerate() {
+            timing.log.push(portos_skydive_input::timing::LoggedStep {
+                kind: portos_skydive_input::timing::StepKind::Wheel,
+                start: instant(from),
+                first_send: Some(instant(from)),
+                last_send: Some(instant(to)),
+                end: instant(to),
+                calls: 1,
+                accepted: true,
+                // Our hook saw the second step's event, in the middle of its call.
+                hook: (i == 1).then(|| (instant(from), instant(to))),
+            });
+        }
         self.exec.observe(ExecTiming {
             id: self.id,
             started: usec(started),
@@ -131,6 +144,7 @@ impl Rig {
             tag: VideoTiming {
                 captured: usec(captured).0,
                 marked: usec(captured).0,
+                arrived: usec(captured).0,
                 submitted: usec(submitted).0,
                 accepted: Some(usec(accepted).0),
                 encoded: usec(encoded).0,
@@ -336,6 +350,7 @@ fn inspect_selection_uses_its_own_stamp_and_frame_age_uses_the_reused_source() {
         tag: VideoTiming {
             captured: MonoTime::from_ms(4).0,
             marked: MonoTime::from_ms(4).0,
+            arrived: MonoTime::from_ms(4).0,
             submitted: MonoTime::from_ms(28).0,
             accepted: Some(MonoTime::from_ms(29).0),
             encoded: MonoTime::from_ms(30).0,

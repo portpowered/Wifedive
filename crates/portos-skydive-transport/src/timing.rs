@@ -35,6 +35,10 @@ pub struct VideoTiming {
     /// The frame's `capture_mark.mono_ns`: its composition time, or when it was taken if that was
     /// earlier (for a resent picture, when it was resent). It precedes the frame's encoding.
     pub marked: u64,
+    /// When the pipeline took the picture from capture (`TryGetNextFrame`); for a resent picture,
+    /// when it first did. Between `captured` (the compositor's target) and `submitted`.
+    pub arrived: u64,
+    /// The encode started: the picture was scaled and handed to the encoder.
     pub submitted: u64,
     /// When Media Foundation accepted the sample, where reported.
     pub accepted: Option<u64>,

@@ -138,7 +138,7 @@ pub fn html(t: &Tables) -> String {
         let figures = distributions_of(&t.visible, VISIBLE_BARS);
         let figures = if t.visible.is_empty() { String::new() } else { figures };
         format!(
-            r#"<h3 id="visible-latency">Visible latency</h3><p class="note">Per command type, from the moment it is measured from to the first visible change on screen: the first frame captured after the input, or for ink the overlay's presented stamp. The left group starts when we receive the command (the end-to-end target is under 33 ms); the right group starts at <code>input_first</code>, when the first input was sent. The last row mixes types. Histograms: command received → visible.</p>{}{figures}"#,
+            r#"<h3 id="visible-latency">Visible latency</h3><p class="note">Per command type, from the moment it is measured from to the first visible change on screen: the first new picture sent after the input, or for ink the overlay's presented stamp. Any new composite counts there (the cursor, the avatar window), so those rows can be faster than the app; the <i>app-specific change</i> rows count only a change the action's own check accepts (the click's region), for the actions that recorded one. The left group starts when we receive the command (the end-to-end target is under 33 ms); the right group starts at <code>input_first</code>, when the first input was sent. The last row mixes types. Histograms: command received → visible.</p>{}{figures}"#,
             visible_body(t).unwrap_or_default()
         )
     };

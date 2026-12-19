@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::server::{self, Decision, Frames};
 
 /// The `e2e.action_stages` stamps, in stage order.
-pub const STAMPS: [&str; 15] = [
+pub const STAMPS: [&str; 18] = [
     "received",
     "decoded",
     "staged",
@@ -23,6 +23,9 @@ pub const STAMPS: [&str; 15] = [
     "result_sent",
     "frame_captured",
     "frame_composed",
+    "frame_arrived",
+    "frame_encode_start",
+    "frame_encoded",
     "frame_sent",
 ];
 pub const ACK_STAMPS: [&str; 5] = ["received", "applied", "committed", "ack_queued", "ack_sent"];
@@ -39,6 +42,9 @@ pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"]
 pub struct FrameTimes {
     pub capture_to_send: Option<f64>,
     pub capture_to_encoder: Option<f64>,
+    /// New pictures only (absent on repeats and before the fields existed).
+    pub composed_to_arrived: Option<f64>,
+    pub arrived_to_encoder: Option<f64>,
     pub encode: Option<f64>,
     pub encoded_to_send: Option<f64>,
 }
@@ -94,6 +100,9 @@ pub struct Action {
     pub visible_change: Option<f64>,
     /// A `visible_change` was seen but belonged to the next action of the kind, or came too late.
     pub superseded: bool,
+    /// `e2e.visual_evidence.first_region_ns`: the first change the action's own check accepts, so
+    /// app-specific, where the stage row's frame is any new composite (the cursor, the avatar).
+    pub app_change: Option<f64>,
     pub extra: Value,
 }
 
@@ -206,6 +215,8 @@ impl Model {
                         m.frames.push(FrameTimes {
                             capture_to_send: ms("capture_to_send_us"),
                             capture_to_encoder: ms("capture_to_encoder_us"),
+                            composed_to_arrived: ms("composed_to_arrived_us"),
+                            arrived_to_encoder: ms("arrived_to_encoder_us"),
                             encode: ms("encode_us"),
                             encoded_to_send: ms("encoded_to_send_us"),
                         });
@@ -234,6 +245,7 @@ impl Model {
 
     fn diagnostics(&mut self, rows: &[Value], ms: impl Fn(&Value) -> Option<f64>) {
         let mut visible = BTreeMap::new();
+        let mut evidence = BTreeMap::new();
         let mut turns: BTreeMap<u64, (Option<f64>, Option<f64>)> = BTreeMap::new();
         for d in rows {
             let at = ms(&d["at_ns"]);
@@ -242,6 +254,10 @@ impl Model {
                 "e2e.speech_end" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().1 = at,
                 "e2e.visible_change" => {
                     visible.insert(d["action"].as_u64(), at);
+                }
+                "e2e.visual_evidence" => {
+                    let first = |key: &str| ms(&d[key]);
+                    evidence.insert(d["action"].as_u64(), [first("first_frame_ns"), first("first_change_ns"), first("first_region_ns")]);
                 }
                 "e2e.action_stages" => self.actions.push(Action {
                     kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
@@ -253,8 +269,10 @@ impl Model {
                     stamps: STAMPS.map(|s| ms(&d["stamps"][format!("{s}_ns")])),
                     visible_change: None,
                     superseded: false,
+                    app_change: None,
                     extra: serde_json::json!({
                         "ticks_waited": d["ticks_waited"], "waiting_for": d["waiting_for"], "frame_seq": d["frame_seq"], "waits": d["waits"],
+                        "input_steps": d["input_steps"], "waited_for": d["waited_for"],
                     }),
                 }),
                 "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| us / US_PER_MS)),
@@ -269,6 +287,10 @@ impl Model {
         }
         for a in &mut self.actions {
             a.visible_change = visible.get(&a.ordinal).copied().flatten();
+            if let Some(&[frame, change, region]) = evidence.get(&a.ordinal) {
+                a.app_change = region;
+                a.extra["evidence"] = serde_json::json!({ "first_frame": frame, "first_change": change, "first_region": region });
+            }
         }
         self.speech = turns.into_iter().filter_map(|(turn, (start, end))| Some((turn, start?, end))).collect();
     }

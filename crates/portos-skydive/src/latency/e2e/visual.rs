@@ -60,7 +60,7 @@ pub(super) fn evidence(a: &Action, frames: &VecDeque<Frame>, now: u64) -> Option
     let noisy = noisy(a.epoch, input, frames);
     let end = now.min(input.saturating_add(EVIDENCE_NS));
     let (mut seen, mut gaps, mut changed, mut region) = (0, 0, 0, 0);
-    let (mut first_change, mut first_region) = (None, None);
+    let (mut first_frame, mut first_change, mut first_region) = (None, None, None);
     for f in frames.iter().filter(|f| f.at > input && f.at <= end) {
         if f.gap {
             gaps += 1;
@@ -70,6 +70,7 @@ pub(super) fn evidence(a: &Action, frames: &VecDeque<Frame>, now: u64) -> Option
             continue;
         }
         seen += 1;
+        first_frame.get_or_insert(f.at);
         if f.tiles != 0 || f.marker {
             changed += 1;
             first_change.get_or_insert(f.at);
@@ -88,6 +89,7 @@ pub(super) fn evidence(a: &Action, frames: &VecDeque<Frame>, now: u64) -> Option
         gaps,
         changed_frames: changed,
         region_frames: region,
+        first_frame_ns: first_frame,
         first_change_ns: first_change,
         first_region_ns: first_region,
     })
@@ -151,6 +153,7 @@ mod tests {
         // epoch and frames past the window do not count.
         let frames: VecDeque<Frame> = [
             frame(90, 1),
+            frame(105, 0),
             frame(110, 1),
             frame(120, 1 << 3),
             gap,
@@ -168,6 +171,7 @@ mod tests {
             gaps,
             changed_frames,
             region_frames,
+            first_frame_ns,
             first_change_ns,
             first_region_ns,
         }) = evidence(&click, &frames, 3_000 * MS)
@@ -175,8 +179,12 @@ mod tests {
             panic!("no evidence")
         };
         assert_eq!((action, input_ns, region, noisy), (1, 100 * MS, 1 << 9, 1));
-        assert_eq!((seen, gaps, changed_frames, region_frames), (3, 1, 3, 1));
-        assert_eq!((first_change_ns, first_region_ns), (Some(110 * MS), Some(150 * MS)));
+        assert_eq!((seen, gaps, changed_frames, region_frames), (4, 1, 3, 1));
+        assert_eq!(
+            (first_frame_ns, first_change_ns, first_region_ns),
+            (Some(105 * MS), Some(110 * MS), Some(150 * MS)),
+            "any new composite first"
+        );
     }
 
     #[test]

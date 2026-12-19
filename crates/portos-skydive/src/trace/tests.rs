@@ -34,6 +34,7 @@ fn a_trace_only_queues_inspect_dimensions_without_screen_bytes() {
     let timing = portos_skydive_transport::timing::VideoTiming {
         captured: 0,
         marked: 0,
+        arrived: 0,
         submitted: 0,
         accepted: None,
         encoded: 0,
@@ -215,6 +216,7 @@ fn a_frame_sent_before_its_present_target_has_a_negative_composition_and_a_posit
     let timing = portos_skydive_transport::timing::VideoTiming {
         captured: ms(30),
         marked: ms(12),
+        arrived: ms(12),
         submitted: ms(13),
         accepted: Some(ms(14)),
         encoded: ms(17),
@@ -240,6 +242,7 @@ fn a_frame_sent_before_its_present_target_has_a_negative_composition_and_a_posit
     let again = portos_skydive_transport::timing::VideoTiming {
         fresh: false,
         marked: ms(1_030),
+        arrived: ms(1_030),
         submitted: ms(1_031),
         encoded: ms(1_033),
         ..timing
@@ -257,6 +260,33 @@ fn a_frame_sent_before_its_present_target_has_a_negative_composition_and_a_posit
 }
 
 #[test]
+fn a_fresh_frame_splits_its_capture_into_arrival_and_the_wait_for_the_encoder() {
+    let ms = |us: u64| us * 1_000;
+    let timing = portos_skydive_transport::timing::VideoTiming {
+        captured: ms(10_000),
+        marked: ms(10_000),
+        arrived: ms(11_500),
+        submitted: ms(14_000),
+        accepted: None,
+        encoded: ms(17_000),
+        inspect_selected: None,
+        inspect_for: None,
+        inspect_size: None,
+        fresh: true,
+        seq: 9,
+        reason: Some("change"),
+        postponed: false,
+    };
+    let send = VideoSend::of(&timing, ms(20_000));
+    assert_eq!((send.composed_to_arrived_us, send.arrived_to_encoder_us), (Some(1_500), Some(2_500)));
+    assert_eq!((send.encode_us, send.encoded_to_send_us, send.capture_to_send_us), (3_000, 3_000, 10_000), "the parts add up");
+    let early = VideoSend::of(&portos_skydive_transport::timing::VideoTiming { captured: ms(12_000), ..timing }, ms(20_000));
+    assert_eq!(early.composed_to_arrived_us, Some(-500), "taken before its present target");
+    let again = VideoSend::of(&portos_skydive_transport::timing::VideoTiming { fresh: false, ..timing }, ms(20_000));
+    assert_eq!((again.composed_to_arrived_us, again.arrived_to_encoder_us), (None, None), "a repeat's arrival is its picture's");
+}
+
+#[test]
 fn every_recorded_frame_carries_its_capture_encode_and_send_times() {
     let dir = tempfile::tempdir().unwrap();
     let output = Output::open(opts(&dir, true, false), Instant::now(), 1 << 20).unwrap();
@@ -264,6 +294,7 @@ fn every_recorded_frame_carries_its_capture_encode_and_send_times() {
     let timing = portos_skydive_transport::timing::VideoTiming {
         captured: 0,
         marked: 0,
+        arrived: 0,
         submitted: 0,
         accepted: None,
         encoded: 0,
@@ -287,5 +318,36 @@ fn every_recorded_frame_carries_its_capture_encode_and_send_times() {
     }
     assert_eq!(row["data"]["repeat"], true, "the picture was not fresh");
     assert!(row["data"]["composition_to_send_us"].is_null(), "a repeat has no composition → send");
+    assert!(row["data"]["composed_to_arrived_us"].is_null() && row["data"]["arrived_to_encoder_us"].is_null());
     assert!(row["data"]["send_reason"].is_null() && row["data"]["encoder_work_us"].is_null());
+}
+
+#[test]
+fn a_fresh_recorded_frame_carries_its_arrival_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Output::open(opts(&dir, true, false), Instant::now(), 1 << 20).unwrap();
+    let tap = output.tap().unwrap();
+    let timing = portos_skydive_transport::timing::VideoTiming {
+        captured: 1_000_000,
+        marked: 1_000_000,
+        arrived: 3_000_000,
+        submitted: 4_000_000,
+        accepted: None,
+        encoded: 5_000_000,
+        inspect_selected: None,
+        inspect_for: None,
+        inspect_size: None,
+        fresh: true,
+        seq: 1,
+        reason: Some("change"),
+        postponed: false,
+    };
+    let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 1_000_000, inspect: false, display: None };
+    tap.video(&[0, 0, 0, 1, 0x65, 1], mark, 0, Some(timing));
+    drop(tap);
+    let path = output.view().recording().unwrap().path;
+    drop(output);
+    let index = fs::read_to_string(path.join("index.jsonl")).unwrap();
+    let row = index.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|r| r["type"] == "video.h264").unwrap();
+    assert_eq!((&row["data"]["composed_to_arrived_us"], &row["data"]["arrived_to_encoder_us"]), (&json!(2_000), &json!(1_000)));
 }
