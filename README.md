@@ -23,9 +23,9 @@ See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 
 ## Compared with Skydive
 
-A one-minute click race: a person, Skydive's own client, and WifeDive on Windows, each clicking the circle as it jumps around the grid. WifeDive is marginally faster than Skydive.
+A one-minute click race (the replay below): a person, Skydive's own client, and WifeDive on Windows, each clicking the circle as it jumps around the grid. WifeDive is marginally faster than Skydive.
 
-![Click race over 60 seconds. Human: 68 clicks a minute, 866 ms average reaction. Skydive (default): 115 clicks a minute, 515 ms. WifeDive (Windows): 131 clicks a minute, 446 ms.](docs/media/click-race.png)
+![Click race over 60 seconds. Human: 68 clicks a minute, 866 ms average reaction. Skydive (default): 115 clicks a minute, 515 ms. WifeDive (Windows): 131 clicks a minute, 446 ms.](docs/media/click-race.gif)
 
 | | Clicks a minute | Average reaction | Accuracy |
 |---|---|---|---|
