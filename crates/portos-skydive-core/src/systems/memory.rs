@@ -13,7 +13,9 @@
 //! bytes each, every chunk with the assembly's `update_id` and `count`. The bytes go to the job thread
 //! (`ChunkPut`); the loop keeps the header. A chunk for another update while one is being built is
 //! refused and the open one goes on (interleaved); a chunk out of order or out of bounds for the open
-//! one breaks it (`ChunkDrop`). After the last chunk the job decodes the assembled header
+//! one breaks it (`ChunkDrop`). A chunk the driver already decoded into a job slot
+//! (`InputKind::ChunkReady`, spec 7) is checked the same way: put, it goes on as `JobRef::Slot`;
+//! refused, its slot goes back (`ChunkRelease`). After the last chunk the job decodes the assembled header
 //! (`Assembled`): its `update_id` must be the chunks' and its base the applied revision. An assembly
 //! with no chunk for 10 s is dropped (O-S2). None of these is acknowledged.
 
@@ -21,13 +23,13 @@ use crate::bounded::Ring;
 use crate::check::Violation;
 use crate::effects::{Effect, JobRef, Outbox, TextAt};
 use crate::ids::{IdStr, Revision};
-use crate::input::Assembled;
 use crate::input::bus::{CloseLane, CloseReason};
 use crate::input::views::{Phase, Views};
+use crate::input::{Assembled, ChunkReady};
 use crate::input::{Overflow, OverflowSource};
 use crate::metrics::Histogram;
 use crate::time::{MonoTime, Now};
-use crate::wire::types::{MemoryUpdate, MemoryUpdated, Out, RejectReason, TaskQuery, UpdateChunk, UpdateOutcome};
+use crate::wire::types::{MemoryUpdate, MemoryUpdated, Out, RejectReason, TaskQuery, UpdateOutcome};
 
 /// Accepted updates waiting for the store; a full ring closes with `CLIENT_OVERLOADED`.
 pub const ACKS: usize = 16;
@@ -53,6 +55,8 @@ pub enum MemoryInput {
         msg: MemoryUpdate,
         at: TextAt,
     },
+    /// A chunk decoded before the loop, its bytes in a job slot.
+    Chunk(ChunkReady),
     Assembled(Assembled),
     /// The store committed the put of this revision.
     StoreCommitted(Revision),
@@ -79,6 +83,15 @@ pub struct MemoryCounts {
     pub assemblies_dropped: u32,
     /// Store or job answers with nothing waiting for them.
     pub unmatched: u32,
+}
+
+/// One chunk's header, from the wire (`UpdateChunk`) or decoded before the loop (`ChunkReady`).
+#[derive(Debug, Clone, Copy)]
+struct ChunkHead {
+    update_id: IdStr,
+    index: u32,
+    count: u32,
+    len: u32,
 }
 
 /// The chunked update being built. `job` names the job thread's buffer.
@@ -136,6 +149,13 @@ impl Memory {
                 self.committed = revision;
             }
             MemoryInput::Update { msg, at } => self.on_update(now, msg, at, ports),
+            MemoryInput::Chunk(c) => {
+                let head = ChunkHead { update_id: c.update_id, index: c.index, count: c.count, len: c.len };
+                if !self.on_chunk(now, head, JobRef::Slot { slot: c.slot, len: c.len }, ports) {
+                    // Not put: the slot goes back now (a full outbox closes the session itself).
+                    let _ = ports.outbox.push(Effect::ChunkRelease { slot: c.slot });
+                }
+            }
             MemoryInput::Assembled(a) => self.on_assembled(now, a, ports),
             MemoryInput::StoreCommitted(revision) => self.on_committed(now, revision, ports),
             MemoryInput::StoreFailed => {
@@ -167,38 +187,52 @@ impl Memory {
                 // Stale or missing base, missing `update_id`, or the store has failed.
                 _ => self.refuse(),
             },
-            (None, Some(c)) => self.on_chunk(now, &c, at, ports),
+            (None, Some(c)) => {
+                let head = ChunkHead { update_id: c.update_id, index: c.index, count: c.count, len: c.len };
+                let _ = self.on_chunk(now, head, JobRef::Text { at, span: c.data }, ports);
+            }
             // Both bodies, or neither (gap rows `gap_memory_both_bodies_applied` and friends).
             (Some(_), Some(_)) | (None, None) => self.refuse(),
         }
     }
 
-    fn on_chunk(&mut self, now: Now, c: &UpdateChunk, at: TextAt, ports: &mut MemoryPorts<'_>) {
-        let (Ok(count @ 1..=u8::MAX), Ok(index)) = (u8::try_from(c.count), u8::try_from(c.index)) else { return self.refuse() };
+    /// Whether the chunk was put (`ChunkPut` of `data` queued); refused otherwise.
+    fn on_chunk(&mut self, now: Now, c: ChunkHead, data: JobRef, ports: &mut MemoryPorts<'_>) -> bool {
+        let (Ok(count @ 1..=u8::MAX), Ok(index)) = (u8::try_from(c.count), u8::try_from(c.index)) else {
+            self.refuse();
+            return false;
+        };
         let fits = (1..=CHUNK_BYTES_MAX).contains(&c.len) && index < count;
         let deadline = now.mono.saturating_add_ns(CHUNK_STALL_NS);
         let open = match self.chunk {
             // Another update while one is being built: refused, the open one goes on.
-            Some(a) if a.uid != c.update_id || a.count != count => return self.refuse(),
+            Some(a) if a.uid != c.update_id || a.count != count => {
+                self.refuse();
+                return false;
+            }
             Some(a) if !fits || index != a.next => {
                 self.refuse();
-                return self.drop_assembly(ports);
+                self.drop_assembly(ports);
+                return false;
             }
             Some(a) => a,
-            None if self.failed || !fits || index != 0 => return self.refuse(),
+            None if self.failed || !fits || index != 0 => {
+                self.refuse();
+                return false;
+            }
             None => {
                 let job = self.next_job;
                 self.next_job = self.next_job.wrapping_add(1);
                 ChunkAssembly { uid: c.update_id, count, next: 0, bytes: 0, job, deadline }
             }
         };
-        let data = JobRef::Text { at, span: c.data };
         let next = index.saturating_add(1);
         let tasks = ports.tasks.filter(|_| next == count).copied().unwrap_or_default();
         if ports.outbox.push(Effect::ChunkPut { assembly: open.job, index, count, data, tasks }).is_err() {
-            return;
+            return false;
         }
         self.chunk = Some(ChunkAssembly { next, bytes: open.bytes.saturating_add(c.len), deadline, ..open });
+        true
     }
 
     fn on_assembled(&mut self, now: Now, a: Assembled, ports: &mut MemoryPorts<'_>) {

@@ -6,6 +6,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **A large memory update no longer holds up the call.** The chunks of a big update from the
+  model are now decoded off the call's loop as they arrive, so a command sent right behind an
+  8 MiB update starts within two loop steps instead of waiting about 0.7 s, and the loop's step
+  stays well under a millisecond while the update comes in.
 - **The call's loop shows its tick times.** `portos wifedive status --json` and each
   `portos wifedive history` entry now give the loop's tick time (`tickP50Us`, `tickP99Us`,
   `tickMaxUs`, `ticksOver2ms`, `ticksOver5ms`), how late it woke (`wakeLateP99Us`,

@@ -27,7 +27,7 @@ use portos_skydive_transport::transport::{CloseReason, Inbound, Link, LinkStats,
 use super::MediaSignals;
 use super::audio::AudioInbox;
 use super::input::InstantMap;
-use crate::rings::{InRing, SendError};
+use crate::rings::{InRing, SendError, TransportIn, TransportTx};
 
 mod sink;
 /// Test hook: a copy of every data-channel text in and out (wire Task 21's live gate).
@@ -52,8 +52,18 @@ pub(crate) enum FromTransport {
     /// A data-channel text, for `Schedule::receive_text` (which also rejects one over the
     /// reference's 65,536-byte cap, core spec 3.2).
     Text(String, Option<std::time::Instant>),
+    /// A `memory.update` chunk the pump decoded into a job slot, and when its text was received.
+    Chunk(portos_skydive_core::input::ChunkReady, Option<std::time::Instant>),
     /// Not the loop's: media and audio go to their own lanes, `Connected` only marks a stage.
     Ignored,
+}
+
+/// What a transport ring item is to the loop.
+pub(crate) fn from_transport(i: TransportIn, stamp: MonoTime) -> FromTransport {
+    match i {
+        TransportIn::Link(i) => from_inbound(i, stamp),
+        TransportIn::Chunk { chunk, at } => FromTransport::Chunk(chunk, at),
+    }
 }
 
 pub(crate) fn from_inbound(i: Inbound, stamp: MonoTime) -> FromTransport {
@@ -233,7 +243,8 @@ impl Timeline {
 /// the audio lane, and closes the link when it stops (stop steps 4 and 5).
 pub(crate) struct Pump {
     pub link: Link,
-    pub ring: InRing<Inbound>,
+    /// Decodes `memory.update` chunks into job slots as it sends them (perf review C1).
+    pub ring: TransportTx,
     pub failure: InRing<Overflow>,
     /// The session clock's origin, for the reports that say when they happened.
     pub origin: InstantMap,
@@ -429,9 +440,10 @@ mod tests {
 
     /// A pump on a link fed by the test, into a transport ring of `cap` and a separate terminal slot
     /// on a clock that stays at [`START`].
-    fn pump(cap: usize) -> (Pump, SyncSender<Inbound>, RingRx<Inbound>, RingRx<Overflow>, Instant) {
+    fn pump(cap: usize) -> (Pump, SyncSender<Inbound>, RingRx<TransportIn>, RingRx<Overflow>, Instant) {
         let clock: Arc<dyn LoopClock> = Arc::new(ManualClock::new(START, ClockMap { mono0: START, ntp0: NtpMs(0) }));
         let (ring, rx) = InRing::new(cap, 0, Policy::Fail, Arc::clone(&clock));
+        let ring = TransportTx::new(ring);
         let (failure, failure_rx) = InRing::new(1, 0, Policy::Fail, clock);
         let (out_tx, _) = sync_channel(LINK_CAPACITY);
         let (in_tx, in_rx) = sync_channel(16);
@@ -461,8 +473,8 @@ mod tests {
             link.send(Inbound::Text(t.into())).unwrap();
         }
         let _ = pump.run();
-        let got: Vec<Inbound> = std::iter::from_fn(|| ring.try_next()).map(|s| s.item).collect();
-        assert_eq!(got, [Inbound::Text("a".into())]);
+        let got: Vec<TransportIn> = std::iter::from_fn(|| ring.try_next()).map(|s| s.item).collect();
+        assert_eq!(got, [TransportIn::Link(Inbound::Text("a".into()))]);
         assert_eq!(failure.try_next().map(|item| item.item), Some(Overflow::full(OverflowSource::TransportInput, 1)));
         let c = counts.snapshot();
         assert!(c.ring_full, "{c:?}");
@@ -503,7 +515,7 @@ mod tests {
         link.send(Inbound::Closed(CloseReason::Remote)).unwrap();
         let _ = pump.run();
         for expected in messages {
-            assert_eq!(ring.try_next().unwrap().item, Inbound::Text(expected.into()));
+            assert_eq!(ring.try_next().unwrap().item, TransportIn::Link(Inbound::Text(expected.into())));
         }
         let s = counts.snapshot().server;
         assert_eq!((s.memory_updates, s.spoken_updates, s.command_batches, s.stop_batches), (2, 1, 4, 1), "{s:?}");
@@ -522,8 +534,87 @@ mod tests {
         assert_eq!(open.stamp, MonoTime(START.0 + 3_000_000), "{open:?}");
         let text = ring.try_next().unwrap();
         assert_eq!(text.stamp, START);
-        assert_eq!(from_inbound(text.item, text.stamp), FromTransport::Text("delayed text".into(), Some(received)));
+        assert_eq!(from_transport(text.item, text.stamp), FromTransport::Text("delayed text".into(), Some(received)));
         assert_eq!(ring.try_next().map(|s| s.stamp), Some(START));
+    }
+
+    /// A job lane of `slots` chunk buffers, for its decoder.
+    fn job(slots: usize) -> (crate::edge::JobLane, crate::edge::JobSink, RingRx<InputKind>) {
+        let clock: Arc<dyn LoopClock> = Arc::new(ManualClock::new(START, ClockMap { mono0: START, ntp0: NtpMs(0) }));
+        let (job_ring, job_rx) = InRing::new(4, 0, Policy::Fail, clock);
+        let deps = crate::edge::JobDeps { job_ring, assemblies: crate::edge::Assemblies::new(), slots };
+        let (lane, sink) = crate::edge::JobLane::spawn(deps).unwrap();
+        (lane, sink, job_rx)
+    }
+
+    fn chunk(index: u32, data: &str) -> String {
+        format!(
+            r#"{{"type":"memory.update","event_id":"e{index}","chunk":{{"update_id":"upd:1","index":{index},"count":3,"data":"{data}"}}}}"#
+        )
+    }
+
+    /// The pump decodes each `memory.update` chunk into a job slot and forwards a fixed-size
+    /// `ChunkReady` in its place, in wire order with the other texts. A chunk it cannot take (bad
+    /// base64, no slot free) goes as text, for the loop to refuse or decode as before.
+    #[test]
+    fn the_pump_decodes_chunks_into_job_slots_in_wire_order() {
+        let (mut pump, link, mut ring, _failure, _) = pump(16);
+        let (lane, sink, _job_rx) = job(2);
+        let decoder = lane.decoder();
+        pump.ring = pump.ring.with_chunks(decoder.clone());
+        let texts = [
+            chunk(0, "aGVsbG8="),
+            r#"{"type":"telemetry.frame","event_id":"t"}"#.to_owned(),
+            chunk(1, "not base64!"),
+            chunk(1, "d29ybGQ="),
+            chunk(2, "IQ=="),
+            r#"{"type":"memory.update","event_id":"u","update":{}}"#.to_owned(),
+        ];
+        for t in &texts {
+            link.send(Inbound::Text(t.clone())).unwrap();
+        }
+        link.send(Inbound::Closed(CloseReason::Remote)).unwrap();
+        let _ = pump.run();
+        let got: Vec<TransportIn> = std::iter::from_fn(|| ring.try_next()).map(|s| s.item).collect();
+        let ready = |index, len, slot| TransportIn::Chunk {
+            chunk: portos_skydive_core::input::ChunkReady {
+                update_id: portos_skydive_core::ids::IdStr::new("upd:1").unwrap(),
+                index,
+                count: 3,
+                len,
+                slot,
+            },
+            at: None,
+        };
+        let text = |k: usize| TransportIn::Link(Inbound::Text(texts[k].clone()));
+        assert_eq!(
+            got,
+            [ready(0, 5, 0), text(1), text(2), ready(1, 5, 1), text(4), text(5), TransportIn::Link(Inbound::Closed(CloseReason::Remote))],
+            "the third chunk found no free slot"
+        );
+        assert_eq!(decoder.free().available(), 0);
+        decoder.release(0);
+        decoder.release(1);
+        assert_eq!(decoder.free().available(), 2);
+        drop(sink);
+        lane.join(Duration::from_secs(5)).unwrap();
+    }
+
+    /// A decoded chunk the ring refuses gives its slot back.
+    #[test]
+    fn a_decoded_chunk_the_ring_refuses_frees_its_slot() {
+        let (mut pump, link, mut ring, mut failure, _) = pump(1);
+        let (lane, sink, _job_rx) = job(4);
+        pump.ring = pump.ring.with_chunks(lane.decoder());
+        for k in 0..2 {
+            link.send(Inbound::Text(chunk(k, "aGVsbG8="))).unwrap();
+        }
+        let _ = pump.run();
+        assert!(matches!(ring.try_next().map(|s| s.item), Some(TransportIn::Chunk { .. })));
+        assert_eq!(failure.try_next().map(|f| f.item), Some(Overflow::full(OverflowSource::TransportInput, 1)));
+        assert_eq!(lane.decoder().free().available(), 3, "one slot in the ring, the refused one's back");
+        drop(sink);
+        lane.join(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

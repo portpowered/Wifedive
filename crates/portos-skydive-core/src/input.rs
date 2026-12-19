@@ -90,6 +90,11 @@ pub enum InputKind {
     /// `Schedule::receive_text` without holding it (spec 3.2): Lifecycle closes `protocol_error`
     /// as for `Rejected { Oversized }`.
     DcOversized,
+    /// A chunk of a chunked `memory.update` that the driver decoded off the loop, before it reached
+    /// the transport ring (spec 7): the decoded chunk's fields, its bytes already in job slot
+    /// `slot`. The loop never holds its text. Memory answers it with exactly one of `ChunkPut` (of
+    /// `JobRef::Slot`) or `ChunkRelease`, so the slot always goes back.
+    ChunkReady(ChunkReady),
     InspectSent(InspectSent),
     // Job.
     /// The job joined every chunk of a chunked `memory.update` (answering the last
@@ -146,6 +151,7 @@ impl InputKind {
             | Self::DcText(_)
             | Self::DcRejected(_)
             | Self::DcOversized
+            | Self::ChunkReady(_)
             | Self::InspectSent(_) => Source::Transport,
             Self::Assembled(_) => Source::Job,
             Self::CaptureMark(_) | Self::DisplayEpoch(_) => Source::Capture,
@@ -220,6 +226,18 @@ pub struct ExecReport {
 pub struct FrameRange {
     pub first: u32,
     pub count: u32,
+}
+
+/// A `memory.update` chunk the driver decoded before the loop; it comes from the transport, in
+/// wire order. The fields are those `wire::decode_text` gives the chunk;
+/// `len` is the number of bytes decoded into job slot `slot` (1..=32,768).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkReady {
+    pub update_id: IdStr,
+    pub index: u32,
+    pub count: u32,
+    pub len: u32,
+    pub slot: u32,
 }
 
 /// The job's answer for chunk assembly `assembly`: the assembled update's header, or why the bytes

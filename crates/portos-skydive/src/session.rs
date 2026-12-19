@@ -32,7 +32,7 @@ use portos_skydive_transport::credentials::CredentialSource;
 use portos_skydive_transport::profile::{Profile, SessionInit};
 use portos_skydive_transport::signalling::{Answer, PostStamps, SignallingClient};
 use portos_skydive_transport::str0m_transport::{Str0mConfig, Str0mTransport};
-use portos_skydive_transport::transport::{Inbound, Link, LinkStats, Transport};
+use portos_skydive_transport::transport::{Link, LinkStats, Transport};
 use serde_json::json;
 
 use crate::clock::SessionClock;
@@ -50,7 +50,7 @@ use crate::edge::{
     OsClock, Sinks, Store, StoreDeps, StoreLane, StoreSink, StoreStart, UiIn,
 };
 use crate::rings::InRing;
-use crate::rings::{Rings, Senders};
+use crate::rings::{Rings, Senders, TransportTx};
 use crate::run_loop::Loop;
 use crate::trace::Output;
 use run::Run;
@@ -309,6 +309,14 @@ impl Lanes {
         }
     }
 
+    /// `transport`, decoding chunks into the job's slots as the pump sends them.
+    fn chunks(&self, transport: TransportTx) -> TransportTx {
+        match &self.job {
+            Some(job) => transport.with_chunks(job.decoder()),
+            None => transport,
+        }
+    }
+
     /// Joins both threads; their sinks must be gone. Logs a thread that did not end.
     fn finish(mut self) {
         self.join();
@@ -373,8 +381,8 @@ fn not_started(what: &str, e: &std::io::Error) -> RpcError {
 /// Each low-rate diagnostics lane can have a small burst outstanding without delaying the call.
 const DIAGNOSTIC_QUEUE: usize = 256;
 
-/// Starts the input lane, the hooks, the session watch, the audio lane, the pump, the media lane,
-/// the job and store lanes and the loop, in that order; a failure stops what started (the input lane last: it is
+/// Starts the input lane, the hooks, the session watch, the audio lane, the job and store lanes,
+/// the pump (which decodes chunks into the job's slots), the media lane and the loop, in that order; a failure stops what started (the input lane last: it is
 /// dropped after the others).
 fn launch(l: Launch) -> Result<SessionHandle, RpcError> {
     let rings = Rings::new(&l.loop_clock);
@@ -401,6 +409,11 @@ fn launch_with_rings(mut l: Launch, (senders, rings): (Senders, Rings)) -> Resul
     let mut audio_ctx = AudioCtx::new(link_tx.clone(), l.clock, l.loop_clock.clone(), signals.clone()).with_speech(speech_tx);
     audio_ctx.recording = l.output.as_ref().and_then(Output::tap);
     let (audio, inbox) = start_audio(l.audio, audio_ctx)?;
+    // The store builds history frames into the pool; the transport sink sends them from it.
+    let pool = FramePool::new();
+    // Bindings drop in reverse: on a later failure the sinks go before `lanes` joins its threads.
+    let (lanes, job_sink, store_sink) = Lanes::spawn(job, store, pool.clone(), l.store.store).map_err(|(lane, e)| not_started(lane, &e))?;
+    let transport = lanes.chunks(transport);
     let pump = start_pump(l.link, (transport, transport_failure), origin, l.timeline.clone(), signals.clone(), counts.clone(), inbox)?;
     let inspect = Arc::new(InspectCell::default());
     let ctx = MediaCtx {
@@ -415,9 +428,6 @@ fn launch_with_rings(mut l: Launch, (senders, rings): (Senders, Rings)) -> Resul
         release: input.release_handle(),
     };
     let media = start_media(l.media, ctx)?;
-    // The store builds history frames into the pool; the transport sink sends them from it.
-    let pool = FramePool::new();
-    let (lanes, job_sink, store_sink) = Lanes::spawn(job, store, pool.clone(), l.store.store).map_err(|(lane, e)| not_started(lane, &e))?;
     let cell = Arc::new(UiCell::default());
     let transport = TransportSink::new(link_tx, counts.clone(), pool).with_timing();
     let ui_sink = UiSink::new(cell.clone(), l.timeline.clone(), l.checkpoint.clone());
@@ -512,7 +522,7 @@ fn start_desktop(
 /// Starts the pump: the link's reports to the loop's transport ring, its audio to the audio lane.
 fn start_pump(
     link: Link,
-    rings: (InRing<Inbound>, InRing<portos_skydive_core::overflow::Overflow>),
+    rings: (TransportTx, InRing<portos_skydive_core::overflow::Overflow>),
     origin: InstantMap,
     timeline: Arc<Timeline>,
     signals: MediaSignals,

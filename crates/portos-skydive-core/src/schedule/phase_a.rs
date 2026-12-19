@@ -28,8 +28,14 @@ use crate::wire::{decode_task_changes, decode_text};
 /// job's assembly of one. Nothing new runs or is written once a stop or close is applied; the
 /// commands get no result and the update no acknowledgement.
 const fn dropped_while_closing(routed: &Routed) -> bool {
-    matches!(routed, Routed::Batches(_) | Routed::Memory(MemoryInput::Update { .. } | MemoryInput::Assembled(_)))
+    matches!(routed, Routed::Batches(_) | Routed::Memory(MemoryInput::Update { .. } | MemoryInput::Chunk(_) | MemoryInput::Assembled(_)))
 }
+
+/// The most effects one decoded chunk (`ChunkReady`) queues in phase A: its `ChunkPut` or
+/// `ChunkRelease`, and a `ChunkDrop` when it breaks the open assembly. A chunk is applied only while
+/// the outbox has room for them past the reserve, so a burst of chunks waits in the input buffer
+/// rather than fill the outbox (spec 4.3).
+pub const CHUNK_EFFECTS_MAX: usize = 2;
 
 impl Schedule {
     pub(super) fn phase_a(&mut self, now: Now, decode: &mut impl FnMut(crate::latency::Decode) -> MonoTime) {
@@ -40,6 +46,7 @@ impl Schedule {
             self.dispatch(now, Routed::Lifecycle(LifecycleInput::Close(CloseReason::ProtocolError)));
         }
         self.inputs.sort();
+        let mut hold_transport = false;
         for i in 0..self.inputs.len() {
             let Some(&input) = self.inputs.get(i) else { continue };
             if input.stamp > now.mono {
@@ -47,11 +54,14 @@ impl Schedule {
             }
             // Ready batches reference this tick's arena. Hold later transport input in order
             // until Commands drains the lane, without holding back physical or executor input.
-            if input.source == crate::input::Source::Transport
-                && self.bus.batches.is_full()
-                && !matches!(input.kind, InputKind::TransportOverflow(_))
-            {
-                continue;
+            // A decoded chunk with no room left for its effects waits the same way, and nothing
+            // from the transport overtakes it.
+            if input.source == crate::input::Source::Transport && !matches!(input.kind, InputKind::TransportOverflow(_)) {
+                let no_room = matches!(input.kind, InputKind::ChunkReady(_)) && !self.outbox.has_room(CHUNK_EFFECTS_MAX, 0);
+                hold_transport |= self.bus.batches.is_full() || no_room;
+                if hold_transport {
+                    continue;
+                }
             }
             let _ = self.inputs.take(i);
             self.apply_observed(now, &input, decode);
@@ -97,16 +107,19 @@ impl Schedule {
         let routed = match self.lifecycle.phase() {
             Phase::Closing if dropped_while_closing(&routed) => {
                 self.counters.dropped_after_close = self.counters.dropped_after_close.saturating_add(1);
+                self.release_slot(input);
                 return;
             }
             Phase::Open | Phase::Closing => routed,
             _ if owner == SystemId::Lifecycle => routed,
             Phase::Connecting | Phase::AwaitingCreated => {
                 self.tally.rejected(Rejection::PreHandshake);
+                self.release_slot(input);
                 Routed::Lifecycle(LifecycleInput::Rejected(Rejection::PreHandshake))
             }
             Phase::Closed => {
                 self.counters.after_close = self.counters.after_close.saturating_add(1);
+                self.release_slot(input);
                 return;
             }
         };
@@ -149,6 +162,14 @@ impl Schedule {
         }
         if guard && before.2 != self.text_input.generation() {
             decode(crate::latency::Decode::Interrupted { at: received });
+        }
+    }
+
+    /// A decoded chunk that Memory will not see: its job slot goes back (spec 4.3). A full outbox
+    /// closes the session itself.
+    pub(super) fn release_slot(&mut self, input: &Input) {
+        if let InputKind::ChunkReady(c) = input.kind {
+            let _ = self.outbox.push(crate::effects::Effect::ChunkRelease { slot: c.slot });
         }
     }
 
@@ -281,7 +302,7 @@ impl Schedule {
                 .and_then(|u| u.body.slice(self.texts.get(r), &self.wire_arena))
                 .and_then(|body| decode_task_changes(body, &query)),
             MemoryInput::Assembled(a) => a.header.ok().map(|h| h.tasks),
-            MemoryInput::Start { .. } | MemoryInput::StoreCommitted(_) | MemoryInput::StoreFailed => None,
+            MemoryInput::Start { .. } | MemoryInput::Chunk(_) | MemoryInput::StoreCommitted(_) | MemoryInput::StoreFailed => None,
         };
         if let Some(tasks) = tasks {
             self.text_input.memory_tasks(now.mono, &tasks);

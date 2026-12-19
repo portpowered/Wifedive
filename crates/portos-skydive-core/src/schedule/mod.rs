@@ -293,6 +293,7 @@ impl Schedule {
                 if let InputKind::UserText(text) = i.kind {
                     self.texts.spend(text.text);
                 }
+                self.release_slot(&i);
                 self.counters.inputs_dropped = self.counters.inputs_dropped.saturating_add(1);
                 self.overloaded.get_or_insert(crate::overflow::Overflow::full(crate::overflow::OverflowSource::InputBuffer, INPUT_CAP));
             }

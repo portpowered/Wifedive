@@ -12,7 +12,7 @@ use portos_skydive_core::wire::types::TextSource;
 use super::route::{OWED_SLOTS, Owed};
 use super::stats::DrainCounts;
 
-use crate::edge::transport::{FromTransport, from_inbound};
+use crate::edge::transport::{FromTransport, from_transport};
 use crate::edge::{FromUi, UiIn, from_ui};
 use crate::rings::{RingRx, Rings, Stamped, cap};
 
@@ -92,13 +92,18 @@ impl Drain {
         let rx = &mut rings.transport;
         for _ in 0..allowance.saturating_sub(self.inputs.len().saturating_sub(start)) {
             let Some(Stamped { stamp, seq, item }) = rx.try_next() else { break };
-            match from_inbound(item, stamp) {
+            match from_transport(item, stamp) {
                 // The core hears a lost transport once, whoever says so first.
                 FromTransport::Input(InputKind::TransportLost) if core::mem::replace(&mut owed.transport_lost, true) => {
                     self.counts.lost_repeats = self.counts.lost_repeats.saturating_add(1);
                 }
                 FromTransport::Text(..) if owed.transport_lost => {}
                 FromTransport::Input(kind) => self.inputs.push(Input::new(stamp, seq, kind)),
+                // Even after the transport is lost: the core drops it and frees its job slot.
+                FromTransport::Chunk(chunk, at) => {
+                    let received = at.zip(self.origin).map(|(at, origin)| origin.at(at));
+                    self.inputs.push(Input { received, ..Input::new(stamp, seq, InputKind::ChunkReady(chunk)) });
+                }
                 FromTransport::Text(text, at) => {
                     let received = at.zip(self.origin).map(|(at, origin)| origin.at(at));
                     if !self.offer_text(s, Stamped { stamp, seq, item: (text, received) }) {
