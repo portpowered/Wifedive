@@ -283,6 +283,12 @@ on the recording axis through the `video.h264` rows' `capture_mark`, and `captur
 when the command was ready. Percentiles in its tables and histograms are by nearest rank. Visible time is the first frame
 after the input (`frame_composed`, `frame_captured` in version 1 rows, or `visible_change`), or for ink the overlay's `presented` stamp; the timeline's
 latency tables split into the client's time and the agent's, and its waterfall draws one row per command.
+Its "Where the time goes" charts join `e2e.action_stages` with `e2e.visual_evidence` by `action`, take
+the network from `e2e.ice_rtt` and, when the app-specific change came after the stage row's frame, the
+split of the first new picture composed at or after it from its `video.h264` row. The cycle chart
+finds a model turn's end in `batch_seq` (the last command of a batch), `e2e.command_ready` `turn`,
+`e2e.speech_start` / `speech_end`, `e2e.interrupted`, `e2e.spoken_summary` and incoming `memory.update`
+rows with `upsert_tasks`; `computer.commands` carries no response id.
 
 The Rust reader in `portos_skydive::recording` schedules both directions by `dt_ns` and `seq`. It restores
 the type on text events, rebuilds binary history frames from the redacted page on the final

@@ -12,6 +12,16 @@ Each release also calls out every change to permissions, data retention, network
   picture, and is not taken for an action's visible effect. Recorded `e2e.frame_sample` rows give
   the number of tiles left out as `masked`.
 
+- **The timeline shows where a command's time goes.** `portos wifedive timeline` adds two charts
+  above its tables, each switchable by action kind: the response cycle split into our client, the
+  app and Windows, the network round trip and the server's residual, and our own time for one action
+  split into decode, queueing, dispatch, each `SendInput`, the app's change, capture, the encoder's
+  wait, encode and hand-off. Each shows average, p90, p99 and max with the measured whole, n, a
+  tooltip per segment and a table. A cycle counts only while the model's next command is part of the
+  same turn: one that crosses user speech, an interruption, a spoken summary, a task change or
+  another batch's command is left out and counted by reason. Older recordings take the queue,
+  dispatch and button down → up from the stamps they have, show the frame as one combined stage and
+  count actions whose stamps are out of order as invalid; what they lack shows as not recorded.
 - **A large memory update no longer holds up the call.** The chunks of a big update from the
   model are now decoded off the call's loop as they arrive, so a command sent right behind an
   8 MiB update starts within two loop steps instead of waiting about 0.7 s, and the loop's step

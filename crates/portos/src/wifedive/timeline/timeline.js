@@ -315,6 +315,12 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("resize", draw);
 document.getElementById("reset").onclick = () => { view = whole.slice(); draw(); };
 
+// The breakdown charts: each kind switch shows its chart's view for that kind of action.
+for (const select of document.querySelectorAll("select[data-chart]")) {
+  const views = document.querySelectorAll(`#${select.dataset.chart} .kind-view`);
+  select.addEventListener("change", () => { for (const v of views) v.hidden = v.dataset.kind !== select.value; });
+}
+
 document.getElementById("title").textContent = `Wifedive call ${DATA.title}` + (DATA.legacy ? " (older recording: bars from messages and e2e rows)" : "");
 legend();
 draw();
