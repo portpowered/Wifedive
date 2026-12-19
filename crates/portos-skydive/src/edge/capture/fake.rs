@@ -301,7 +301,7 @@ impl FrameSource for Fake {
         }
         let on_inspect = s.inspect && std::mem::take(&mut s.fail_on_inspect);
         if std::mem::take(&mut s.fail) || on_inspect {
-            return Err(MediaError::Os { what: "the fake", message: "device lost".into() });
+            return Err(MediaError::Os { what: "the fake", message: "device lost".into(), code: None });
         }
         if let Some(old) = s.lagging.take() {
             emit(&mut s, FrameKind::Context, old, on_frame);

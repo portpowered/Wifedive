@@ -61,7 +61,7 @@ struct State {
     held: u8,
     /// The ring was rebuilt at a new `size`: the lane reports it once.
     resized: bool,
-    /// The thread ended on an error; the lane returns it once.
+    /// The thread ended on an error (or a panic); the lane returns it, then that the thread ended.
     failed: Option<MediaError>,
 }
 
@@ -156,6 +156,10 @@ impl Duplication {
             let mut state = self.shared.state();
             if let Some(e) = state.failed.take() {
                 return Err(e);
+            }
+            // Ended without saying why (its error was returned already): the pictures stopped.
+            if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+                return Err(MediaError::Unsupported("the desktop duplication thread ended"));
             }
             if std::mem::take(&mut state.resized) {
                 state.held = 0;

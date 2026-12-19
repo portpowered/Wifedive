@@ -59,7 +59,7 @@ const CAPTURE_MAX_RATE: u64 = 240;
 const NOMINAL_RANGE: u32 = 1 << 4;
 
 pub(crate) fn os(what: &'static str) -> impl FnOnce(windows::core::Error) -> MediaError {
-    move |e| MediaError::Os { what, message: e.message() }
+    move |e| MediaError::Os { what, message: e.message(), code: Some(e.code().0) }
 }
 
 /// The primary display.
@@ -288,7 +288,7 @@ impl DisplayCapture {
         method: CaptureMethod,
         first_frame_ms: u32,
     ) -> Result<(Self, CaptureSetup, MonoTime), MediaError> {
-        let mut setup = CaptureSetup { asked: method, used: method, fallback: None };
+        let mut setup = CaptureSetup { asked: method, used: method, fallback: None, fallback_code: None };
         if method == CaptureMethod::Duplication {
             let failed = match duplication::Duplication::new(gpu, monitor) {
                 // A duplication that gives no picture is dropped (its thread ended) before the fallback starts.
@@ -299,7 +299,7 @@ impl DisplayCapture {
                 Err(e) => e,
             };
             setup.used = CaptureMethod::GraphicsCapture;
-            setup.fallback = Some(step(&failed));
+            (setup.fallback, setup.fallback_code) = step(&failed);
         }
         let (capture, first) = Self::Graphics(graphics::GraphicsCapture::new(gpu, monitor)?).first(first_frame_ms)?;
         Ok((capture, setup, first))
@@ -356,12 +356,12 @@ impl DisplayCapture {
     }
 }
 
-/// The step a failed start names, kept as the fallback's reason.
-fn step(e: &MediaError) -> &'static str {
+/// The step a failed start names and its `HRESULT`, kept as the fallback's reason.
+fn step(e: &MediaError) -> (Option<&'static str>, Option<i32>) {
     match e {
-        MediaError::Os { what, .. } => what,
-        MediaError::Unsupported(what) | MediaError::Timeout(what) | MediaError::EncoderStalled(what) => what,
-        MediaError::Bitstream(_) => "capture",
+        MediaError::Os { what, code, .. } => (Some(what), *code),
+        MediaError::Unsupported(what) | MediaError::Timeout(what) | MediaError::EncoderStalled(what) => (Some(what), None),
+        MediaError::Bitstream(_) => (Some("capture"), None),
     }
 }
 

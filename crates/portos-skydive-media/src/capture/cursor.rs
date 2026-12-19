@@ -9,9 +9,14 @@
 //! 255 (inverting, or leaving), the "exclusion" blend in between, which is close to XOR.
 //!
 //! Each picture then costs one or two draws of a quad the cursor's size (a pixel shader that samples
-//! the shape, compiled once at start with `D3DCompile` from the system's `d3dcompiler_47.dll`): a few
-//! hundred pixels written, and a dozen context calls, under the device's lock so no other thread's
-//! calls come between them.
+//! the shape, compiled once a process with `D3DCompile` from the system's `d3dcompiler_47.dll`): a
+//! few hundred pixels written, and a dozen context calls, under the device's lock so no other
+//! thread's calls come between them.
+//!
+//! The draw leaves its shaders, sampler, blend state, viewport and topology bound on the shared
+//! immediate context (it unbinds only its render target and shape). Nothing else in this process
+//! draws on it: the scaler and change detection use copies and the video processor. A component
+//! that draws there must set its whole pipeline state under the same lock.
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
@@ -26,6 +31,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::core::{Interface, s};
+
+use std::sync::OnceLock;
 
 use super::{bind, os};
 use crate::MediaError;
@@ -165,14 +172,13 @@ pub(crate) struct Painter {
 
 impl Painter {
     pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Result<Self, MediaError> {
-        let vs_code = compile(s!("vs"), s!("vs_4_0"))?;
-        let ps_code = compile(s!("ps"), s!("ps_4_0"))?;
+        let (vs_code, ps_code) = bytecode()?;
         let mut vs = None;
         // SAFETY: the bytecode is a compiled vertex shader; `vs` is a valid place for the result.
-        unsafe { device.CreateVertexShader(blob(&vs_code), None, Some(&raw mut vs)) }.map_err(os("cursor vertex shader"))?;
+        unsafe { device.CreateVertexShader(vs_code, None, Some(&raw mut vs)) }.map_err(os("cursor vertex shader"))?;
         let mut ps = None;
         // SAFETY: the bytecode is a compiled pixel shader; `ps` is a valid place for the result.
-        unsafe { device.CreatePixelShader(blob(&ps_code), None, Some(&raw mut ps)) }.map_err(os("cursor pixel shader"))?;
+        unsafe { device.CreatePixelShader(ps_code, None, Some(&raw mut ps)) }.map_err(os("cursor pixel shader"))?;
         let desc = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_MIP_POINT,
             AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -281,6 +287,19 @@ impl Drop for Locked<'_> {
         // SAFETY: balances the `Enter` in `enter`.
         unsafe { self.0.Leave() };
     }
+}
+
+/// The cursor's vertex and pixel shaders, compiled once a process (`None` if they did not compile:
+/// the same source fails the same way every time).
+static BYTECODE: OnceLock<Option<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+
+fn bytecode() -> Result<(&'static [u8], &'static [u8]), MediaError> {
+    let code = BYTECODE.get_or_init(|| {
+        let vs = compile(s!("vs"), s!("vs_4_0")).ok()?;
+        let ps = compile(s!("ps"), s!("ps_4_0")).ok()?;
+        Some((blob(&vs).to_vec(), blob(&ps).to_vec()))
+    });
+    code.as_ref().map(|(vs, ps)| (vs.as_slice(), ps.as_slice())).ok_or(MediaError::Unsupported("the cursor shaders do not compile"))
 }
 
 fn compile(entry: windows::core::PCSTR, target: windows::core::PCSTR) -> Result<ID3DBlob, MediaError> {

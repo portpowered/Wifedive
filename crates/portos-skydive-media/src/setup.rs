@@ -200,6 +200,23 @@ pub struct CaptureSetup {
     pub used: CaptureMethod,
     /// Why the asked method did not start (the step that failed), when `used` is not `asked`.
     pub fallback: Option<&'static str>,
+    /// The failed step's `HRESULT`, where it was a Windows call.
+    pub fallback_code: Option<i32>,
+}
+
+impl CaptureSetup {
+    /// The fallback's reason with its `HRESULT`: `duplicate the display (unsupported), HRESULT
+    /// 0x887A0004`.
+    #[must_use]
+    pub fn fallback_reason(&self) -> Option<String> {
+        let why = self.fallback?;
+        Some(match self.fallback_code {
+            // The HRESULT's bits, as Windows prints them.
+            #[allow(clippy::cast_sign_loss)]
+            Some(code) => format!("{why}, HRESULT {:#010X}", code as u32),
+            None => why.to_owned(),
+        })
+    }
 }
 
 /// What a running pipeline set up: both encoders, the device's GPU priority and the capture method.
@@ -236,6 +253,16 @@ mod tests {
         for bad in ["", "Duplication", "wgc", "dda", " duplication"] {
             assert_eq!(CaptureMethod::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_fallback_reason_carries_its_hresult() {
+        let mut s = CaptureSetup { used: CaptureMethod::GraphicsCapture, ..CaptureSetup::default() };
+        assert_eq!(s.fallback_reason(), None);
+        s.fallback = Some("no picture from display capture");
+        assert_eq!(s.fallback_reason().as_deref(), Some("no picture from display capture"));
+        (s.fallback, s.fallback_code) = (Some("duplicate the display (unsupported)"), Some(0x887A_0004_u32.cast_signed()));
+        assert_eq!(s.fallback_reason().as_deref(), Some("duplicate the display (unsupported), HRESULT 0x887A0004"));
     }
 
     #[test]

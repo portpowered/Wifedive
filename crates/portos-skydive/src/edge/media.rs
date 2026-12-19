@@ -192,7 +192,7 @@ impl MediaStats {
                 "asked": s.gpu_priority.asked, "effective": s.gpu_priority.effective, "refused": s.gpu_priority.refused,
             })),
             "capture": s.map(|s| json!({
-                "asked": s.capture.asked.label(), "used": s.capture.used.label(), "fallback": s.capture.fallback,
+                "asked": s.capture.asked.label(), "used": s.capture.used.label(), "fallback": s.capture.fallback_reason(),
             })),
             "thread": {"aboveNormal": self.thread_raised, "unthrottled": self.thread_unthrottled},
         })
@@ -225,7 +225,7 @@ pub(crate) fn setup_line(s: &MediaSetup) -> String {
             (false, None) => "unknown".to_owned(),
         },
         c.used.label(),
-        match c.fallback {
+        match c.fallback_reason() {
             Some(why) => format!(" ({} fell back: {why})", c.asked.label()),
             None => String::new(),
         }

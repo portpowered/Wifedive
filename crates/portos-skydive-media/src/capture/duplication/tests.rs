@@ -137,3 +137,47 @@ fn the_wake_is_called_when_set() {
     lane.shared.wake();
     assert!(woken.load(Ordering::Acquire));
 }
+
+#[test]
+fn only_a_temporary_refusal_is_retried_for_as_long_as_it_lasts() {
+    use acquire::{OUTAGE_MAX_NS, Outage, give_up, outage_of};
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_UNSUPPORTED,
+    };
+    for code in [E_ACCESSDENIED, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_ACCESS_LOST] {
+        assert_eq!(outage_of(code), Outage::Transient, "{code:?}");
+    }
+    for code in [DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_DEVICE_REMOVED, E_FAIL, E_INVALIDARG] {
+        assert_eq!(outage_of(code), Outage::Other, "{code:?}");
+    }
+    // A secure desktop may stay up for as long as the user leaves it.
+    assert!(!give_up(Outage::Transient, 0));
+    assert!(!give_up(Outage::Transient, 3_600 * OUTAGE_MAX_NS));
+    // Anything else gets a few seconds to settle (a display change), then the lane rebuilds.
+    assert!(!give_up(Outage::Other, 0));
+    assert!(!give_up(Outage::Other, OUTAGE_MAX_NS - 1));
+    assert!(give_up(Outage::Other, OUTAGE_MAX_NS));
+    assert!(give_up(Outage::Lasting, 0));
+    assert!((2 * crate::clock::NS_PER_S..=5 * crate::clock::NS_PER_S).contains(&OUTAGE_MAX_NS), "a few seconds");
+}
+
+#[test]
+fn a_thread_that_ended_is_an_error_not_the_last_picture_forever() {
+    let ring = warp_ring();
+    let mut lane = lane(ring);
+    lane.shared.state().push(stamp(0, 10));
+    assert!(lane.latest_each(&mut |_, _| {}).unwrap().is_some());
+    lane.thread = Some(std::thread::spawn(|| {}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !lane.thread.as_ref().unwrap().is_finished() {
+        assert!(std::time::Instant::now() < deadline, "the empty thread did not end");
+        std::thread::yield_now();
+    }
+    // Its own error first, then that it ended, on every later call.
+    lane.shared.state().failed = Some(MediaError::Unsupported("the desktop duplication thread panicked"));
+    assert!(matches!(lane.latest_each(&mut |_, _| {}), Err(MediaError::Unsupported("the desktop duplication thread panicked"))));
+    for _ in 0..2 {
+        assert!(matches!(lane.latest_each(&mut |_, _| {}), Err(MediaError::Unsupported("the desktop duplication thread ended"))));
+    }
+}

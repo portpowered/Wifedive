@@ -204,7 +204,12 @@ impl CaptureMark {
 pub enum MediaError {
     /// A Windows call failed: which one, and the system's message.
     #[error("{what}: {message}")]
-    Os { what: &'static str, message: String },
+    Os {
+        what: &'static str,
+        message: String,
+        /// The call's `HRESULT`, where it was one.
+        code: Option<i32>,
+    },
     /// No encoder or capture path is available on this computer.
     #[error("{0}")]
     Unsupported(&'static str),
@@ -259,7 +264,7 @@ mod tests {
             self.bodies += 1;
             if display_changed {
                 self.epoch += 1;
-                return Err(MediaError::Os { what: "ActivateObject", message: "no NVENC session left".into() });
+                return Err(MediaError::Os { what: "ActivateObject", message: "no NVENC session left".into(), code: None });
             }
             Ok(1)
         }
