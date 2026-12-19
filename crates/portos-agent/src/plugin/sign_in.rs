@@ -90,7 +90,7 @@ impl Actor {
         self.data = paths.codex_home.parent().map(Path::to_owned);
         self.tray = Some(crate::tray::Tray::beside(&paths.portos, &paths.portos_home));
         if self.link.is_some() {
-            self.avatar.usage().on_demand(&paths.codex, &paths.codex_home, deadlines);
+            self.avatar.usage().on_demand(&paths.codex, paths.sign_in_home(), deadlines);
         }
         let launch = CodexLaunch {
             paths,
@@ -246,7 +246,7 @@ impl CodexLaunch {
             eprintln!("agent: starting codex (attempt {attempt})");
             let brain = CodexBrain::start_attempt(
                 &self.paths.codex,
-                &self.paths.codex_home,
+                self.paths.sign_in_home(),
                 self.events.clone(),
                 self.camera.clone(),
                 self.gestures.clone(),

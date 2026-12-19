@@ -31,7 +31,7 @@ impl Droid {
         let window = open_window(&settings, &paths, url.clone());
         let (link, link_events) = call::link(&settings, &paths);
         // A signed-in Wifedive droid never waits for the account reader.
-        let needs_setup = link.is_none() || !paths.codex_home.join("auth.json").is_file();
+        let needs_setup = link.is_none() || !paths.sign_in_home().join("auth.json").is_file();
         let (paused_tx, paused) = watch::channel(false);
         let (wake_tx, wakes) = mpsc::channel(4);
         #[cfg(test)]

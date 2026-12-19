@@ -287,6 +287,44 @@ async fn the_signed_in_wifedive_droid_calls_independently_of_codex_usage() {
     assert_eq!(droid.status().problem, None);
 }
 
+/// Someone signed in to Codex in their own Codex home is never asked to sign in again: a
+/// Wifedive droid with an empty private home is ready at once, shows no sign-in card, and
+/// reads the plan from their own home.
+#[tokio::test]
+async fn a_wifedive_droid_uses_the_persons_own_codex_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (codex_home, own) = (dir.path().join("codex"), dir.path().join("own-codex"));
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("auth.json"), "{}").unwrap();
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    let paths = Paths {
+        codex_home: codex_home.clone(),
+        own_codex_home: Some(own.clone()),
+        codex: workspace_bin("portos-fake-codex"),
+        portos: workspace_bin("portos-fake-portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
+        character: Ok(None),
+    };
+    let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "voice": "wifedive"})).unwrap();
+    let droid = Droid::start_with(settings, paths, None, Deadlines::default()).await.unwrap();
+    until(&droid, "idle", |s| s.state == "idle").await;
+    let events = Events::open(droid.url().unwrap()).await;
+    assert_eq!((&events.first["state"], &events.first["starting"]), (&json!("idle"), &json!(false)), "{}", events.first);
+    assert!(events.first.get("login").is_none_or(Value::is_null), "no sign-in card: {}", events.first);
+
+    let methods = eventually("the plan read from their own home", || {
+        let log = crate::codex::tests::requests(&own);
+        log.iter().any(|(_, m)| m == "account/rateLimits/read").then_some(log)
+    })
+    .await;
+    assert!(methods.iter().all(|(_, m)| m != "account/login/start"), "{methods:?}");
+    assert!(crate::codex::tests::requests(&codex_home).is_empty(), "the private home is not used for sign-in");
+    assert_eq!(droid.status().problem, None);
+}
+
 #[tokio::test]
 async fn wifedive_reaps_the_account_reader_after_the_device_code_flow() {
     let (dir, droid) = droid_on("wifedive", &[], Deadlines::default()).await;

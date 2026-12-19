@@ -81,6 +81,10 @@ impl Status {
 pub struct Paths {
     /// The droid's own `CODEX_HOME`.
     pub codex_home: PathBuf,
+    /// A Wifedive droid's sign-in home: the person's own `CODEX_HOME` when they are
+    /// signed in to Codex there ([`own_codex_sign_in`]), the one Wifedive calls read too.
+    /// None: the droid signs in through [`Paths::codex_home`].
+    pub own_codex_home: Option<PathBuf>,
     /// The Codex executable.
     pub codex: PathBuf,
     /// The `portos` executable and home its Codex uses as MCP server.
@@ -442,6 +446,24 @@ pub fn find_codex(configured: Option<&Path>, beside: Option<&Path>) -> Option<Pa
 
 fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+impl Paths {
+    /// Where the droid checks and makes its `ChatGPT` sign-in.
+    #[must_use]
+    pub fn sign_in_home(&self) -> &Path {
+        self.own_codex_home.as_deref().unwrap_or(&self.codex_home)
+    }
+}
+
+/// The person's own Codex home (`$CODEX_HOME`, else `~/.codex`) when they are signed in
+/// to Codex there: Wifedive's calls read that sign-in (the runtime's `start_config`), so a
+/// Wifedive droid never asks them to sign in again.
+#[must_use]
+pub fn own_codex_sign_in() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let own = var("CODEX_HOME").or_else(|| var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| h.join(".codex")))?;
+    own.join("auth.json").is_file().then_some(own)
 }
 
 /// The Port OS home of an instance, from its data directory

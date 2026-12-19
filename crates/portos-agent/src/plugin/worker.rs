@@ -4,7 +4,7 @@ use super::{
     AttributesQueryParams, Availability, Context, DispatchParams, DispatchResult, Droid, DroidHandle, HealthResult, HealthStatus,
     INTERFACE, InstanceStartParams, InterfaceRef, JoinHandle, Map, Message, MessageHeader, Mutex, MutexGuard, Origin, Outcome, Path,
     PathBuf, Paths, Plugin, ROUTE_ID, RoutesEnumerateResult, RpcError, Settings, Status, Value, Voice, WorkerRoute, error_codes, exe,
-    find_codex, home, json, ns, portos_home, surface, typed, wake, webview_data_dir,
+    find_codex, home, json, ns, own_codex_sign_in, portos_home, surface, typed, wake, webview_data_dir,
 };
 
 #[derive(Default)]
@@ -75,7 +75,10 @@ impl AgentPlugin {
         let avatar_data = webview_data_dir(&data);
         let bundled = portos.parent().and_then(crate::agents::installed_dir);
         let character = crate::character::resolve(settings.character.as_deref(), bundled.as_deref(), &data);
-        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window, avatar_data, character };
+        // A Wifedive droid signs in where the calls read their sign-in: the person's own
+        // Codex home when they are signed in there.
+        let own_codex_home = if settings.voice == Voice::Wifedive { own_codex_sign_in() } else { None };
+        let paths = Paths { codex_home, own_codex_home, codex, portos, portos_home, avatar_window, avatar_data, character };
         let droid = Droid::start(settings.clone(), paths, detector).await?;
         // The page's URL (with its token), for opening it in another
         // webview or browser; readable only by this user, like the home.

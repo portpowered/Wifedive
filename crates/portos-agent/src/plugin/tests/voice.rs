@@ -170,6 +170,7 @@ async fn a_wake_before_codex_is_ready_says_why() {
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "voice": "live"})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -199,6 +200,7 @@ async fn droid_beside_tray(with_tray: bool) -> (tempfile::TempDir, PathBuf, Droi
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off"})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -286,6 +288,7 @@ async fn a_pack_it_does_not_load_is_a_problem_not_a_failure() {
         avatar_window: dir.path().join("no-window"),
         avatar_data: webview_data_dir(&data),
         character,
+        own_codex_home: None,
     };
     std::fs::create_dir_all(data.join("codex")).unwrap();
     let droid = Droid::start(settings(), paths, None).await.unwrap();

@@ -71,6 +71,7 @@ async fn the_window_writes_its_webview_data_under_the_instance_not_beside_itself
         avatar_window: window,
         avatar_data: webview_data_dir(&data),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -110,6 +111,7 @@ async fn a_closed_window_stays_closed_until_show_avatar() {
         avatar_window: workspace_bin("portos-fake-window"),
         avatar_data: webview_data_dir(&data),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -146,6 +148,7 @@ async fn the_stock_codex_refusing_the_realtime_voice_is_reported_and_kept() {
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "realtime"})).unwrap();
