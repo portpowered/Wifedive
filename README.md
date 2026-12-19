@@ -37,7 +37,7 @@ You can see in the timing graph above that Wifedive is faster than Skydive by ab
 
 Wifedive is near the theoretical limit of optimality for frame latency achieving sub < 5 ms latency for client runtime on avg, with 7ms at p90. Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
 
-![Computer use cycle graph, to scale: a 13 ms frame on the computer, about 25 ms of network each way and about 360 ms of model inference, with frames at 30 FPS, so a cycle is about 423 ms. In a single frame our own code is 3.5 ms on average (5.0 ms at p90); the rest is the screen's display refresh at 60 Hz.](docs/media/timing/application-timing.svg)
+![Computer use cycle graph, to scale: a 13 ms frame on the computer, about 25 ms of network each way and about 360 ms of model inference, with frames at 30 FPS, so a cycle is about 423 ms. In a single click our own code is 3.5 ms on average (5.0 ms at p90); the rest is the screen's display refresh at 60 Hz.](docs/media/timing/application-timing.svg)
 
 Treat the computer, the network and the model as one application. Each cycle, the computer sends a frame, the network carries it up, the model decides, and the network carries the command back for the computer to act on and send the next frame.
 
