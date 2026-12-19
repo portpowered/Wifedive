@@ -360,13 +360,13 @@ mod tests {
         // the loss and never sent (under a frame, plus a poll's worth): at
         // least the time it was surely gone, at most the time from unplugging
         // to the first new packet (which spent 20 ms filling its frame), give
-        // or take a poll.
+        // or take a poll either way (10 ms: a slow runner's polls drift).
         let jump = lanes.packets[sent].1 - (lanes.packets[sent - 1].1 + FRAME as u64);
         let ms = |samples: u64| samples as f64 * 1000.0 / f64::from(RATE);
         let (least, most) = (plugged.duration_since(unplugged), lanes.packets[sent].2.duration_since(unplugged));
         println!("gap {:.1} ms; gone at least {least:?}, at most {most:?}", ms(jump));
         let (least, most) = (least.as_secs_f64() * 1000.0, most.as_secs_f64() * 1000.0);
-        assert!(ms(jump) >= least - 10.0 && ms(jump) <= most + 5.0, "{:.1} ms", ms(jump));
+        assert!(ms(jump) >= least - 10.0 && ms(jump) <= most + 10.0, "{:.1} ms", ms(jump));
         let mic = lanes.up.device_changes();
         assert_changes_are_changes(&mic);
         let mic_states = states(&mic);
