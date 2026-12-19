@@ -4,8 +4,8 @@ The droid's subtitles show readings over Chinese, Japanese and Korean text
 (furigana, pinyin, romanization). The code that finds them, `crates/portos-ruby`,
 is vendored from portos-echo's `echo-ruby` crate
 (<https://github.com/portpowered/portos-echo>, `crates/echo-ruby` at commit
-`75acad246a16511371a2634da5922cac49603679`, Apache-2.0, the same licence as
-Port OS). Its reading tables (`crates/portos-ruby/data/`) are byte for byte
+`75acad246a16511371a2634da5922cac49603679`, Apache-2.0; Port OS is MIT or
+Apache-2.0). Its reading tables (`crates/portos-ruby/data/`) are byte for byte
 the same as portos-echo's and are compiled into `portos-agent-worker`.
 
 The tables are derived from:

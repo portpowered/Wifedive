@@ -38,7 +38,9 @@ import release  # noqa: E402
 REPO = package.REPO
 DESCRIPTION = "Port OS daemon and command line"
 HOMEPAGE = "https://portoperatingsystem.com"
-LICENSE = "Apache-2.0"
+LICENSE = "MIT OR Apache-2.0"
+# Homebrew takes a choice of licenses as any_of, not as an SPDX expression.
+BREW_LICENSE = 'any_of: ["MIT", "Apache-2.0"]'
 WINGET_MANIFEST_VERSION = "1.6.0"
 # Homebrew's `on_<os>` and `on_<arch>` blocks for each archive platform.
 HOMEBREW = {
@@ -96,7 +98,7 @@ def homebrew_formula(found: dict, version: str, base_url: str) -> str:
         f'  desc "{DESCRIPTION}"\n'
         f'  homepage "{HOMEPAGE}"\n'
         f'  version "{version}"\n'
-        f'  license "{LICENSE}"\n'
+        f'  license {BREW_LICENSE}\n'
         "\n"
         f"{platforms}"
         "  def install\n"

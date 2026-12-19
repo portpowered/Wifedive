@@ -55,7 +55,7 @@ class ManifestTests(unittest.TestCase):
         formula = Path(out.strip()).read_text(encoding="utf-8")
         self.assertTrue(formula.startswith("# Generated"))
         self.assertIn('version "1.2.0"', formula)
-        self.assertIn('license "Apache-2.0"', formula)
+        self.assertIn('license any_of: ["MIT", "Apache-2.0"]', formula)
         blocks = re.findall(r"  (on_\w+) do\n((?:    .*\n)+?)  end\n", formula)
         self.assertEqual([b[0] for b in blocks], ["on_macos", "on_linux"])
         macos, linux = blocks[0][1], blocks[1][1]
@@ -112,7 +112,7 @@ class ManifestTests(unittest.TestCase):
         )
         self.assertEqual(inst["Installers"][0]["Architecture"], "x64")
         locale = parsed["Example.PortOS.locale.en-US.yaml"]
-        self.assertEqual((locale["Publisher"], locale["License"], locale["PackageLocale"]), ("Example Inc.", "Apache-2.0", "en-US"))
+        self.assertEqual((locale["Publisher"], locale["License"], locale["PackageLocale"]), ("Example Inc.", "MIT OR Apache-2.0", "en-US"))
         self.assertEqual(parsed["Example.PortOS.yaml"]["DefaultLocale"], "en-US")
 
     def test_bad_inputs_are_refused(self):

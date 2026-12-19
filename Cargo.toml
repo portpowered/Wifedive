@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.8.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/portpowered/portos-wifedive"
 rust-version = "1.100"
 

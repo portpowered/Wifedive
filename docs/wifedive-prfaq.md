@@ -32,7 +32,7 @@ dragging files, answering a dialog that pops up. It says so up front, asks once,
 an awake character whenever it is connected; asleep, it sends nothing. It cannot touch the lock screen, admin prompts or elevated
 apps, and moving the mouse always wins.
 
-wifedive is free and Apache-2.0 licensed. It needs a ChatGPT account with Skydive access. Download it
+wifedive is free, licensed under MIT or Apache-2.0, at your choice. It needs a ChatGPT account with Skydive access. Download it
 from GitHub.
 
 ## External FAQ

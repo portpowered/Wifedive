@@ -219,3 +219,14 @@ Sometimes, the time when a command appears on the screen buffer isn't synced up 
 - [Core spec](docs/skydive-core-spec.md): the loop, its rules and its budgets
 - [Testing](docs/development/TESTING.md): fixtures, the fake server and how to run the tests
 - [User guide](docs/guides/agent-avatar.md): settings and what each one does
+
+## License
+
+WifeDive is licensed under either of
+
+- [Apache License, Version 2.0](LICENSE-APACHE)
+- [MIT license](LICENSE-MIT)
+
+at your option. The characters' artwork and the reading dictionaries have their own terms: see [`assets/agents/NOTICE.md`](assets/agents/NOTICE.md) and [`third_party/`](third_party/). Unless you say otherwise, any contribution you submit for inclusion in WifeDive is licensed the same way, without any other terms or conditions.
+
+"Skydive", "OpenAI" and "ChatGPT" are OpenAI's names. WifeDive is not made or endorsed by OpenAI.
