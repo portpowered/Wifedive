@@ -48,6 +48,8 @@ struct Stamp {
     time: MonoTime,
     /// When `AcquireNextFrame` returned it.
     arrived: MonoTime,
+    /// Only the pointer changed (no `LastPresentTime`): `time` is the move's, put on the grid.
+    pointer_only: bool,
 }
 
 /// What the thread and the lane share, under one lock held for a few field updates.
@@ -152,7 +154,7 @@ impl Duplication {
     }
 
     /// [`super::DisplayCapture::latest_each`] for Desktop Duplication.
-    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime)) -> Result<Option<Latest<'_>>, MediaError> {
+    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime, bool)) -> Result<Option<Latest<'_>>, MediaError> {
         // References to the pictures to hand on, taken under the lock; at most QUEUE, no allocation.
         let mut taken: [Option<Held>; QUEUE] = Default::default();
         let generation = {
@@ -179,7 +181,7 @@ impl Duplication {
         };
         let mut any = false;
         for held in taken.into_iter().flatten() {
-            each(&held.texture, held.stamp.time);
+            each(&held.texture, held.stamp.time, held.stamp.pointer_only);
             self.current = Some(held);
             any = true;
         }

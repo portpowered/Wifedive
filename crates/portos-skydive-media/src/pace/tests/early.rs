@@ -420,3 +420,58 @@ fn without_a_learned_grid_the_pointer_span_is_the_display_modes() {
         }
     }
 }
+
+/// Real stamps jitter, and the period learned from them is a little off (here the display really
+/// runs at 59.94 Hz against a grid learned at 60 Hz): across a quiet gap of 2 or 4 s (the model
+/// thinking) the answer's composites are not set aside as off the grid. At 4 s the drift alone
+/// is past a fixed 1/8 refresh.
+#[test]
+fn a_long_quiet_gap_with_jitter_and_a_period_error_keeps_the_answers_composites() {
+    let (t, real) = (hz(60.0), hz(59.94));
+    for (seed, amplitude, quiet) in [(7, MS / 2, 120), (11, MS / 10, 120), (13, MS / 2, 240), (17, MS / 10, 240)] {
+        let mut rng = Rng(seed);
+        let mut jittered = |c: u64| c + rng.range(0, 2 * amplitude) - amplitude;
+        let mut r = Refresh::default();
+        let mut c = 100 * MS;
+        for _ in 0..60 {
+            let s = jittered(c);
+            r.observe(MonoTime(s), MonoTime(s + LAG));
+            c += t;
+        }
+        // With little jitter the grid is stable, and its phase is what is judged.
+        assert!(amplitude > MS / 4 || r.stable(), "{r:?}");
+        let last = c - t;
+        for n in 0..3 {
+            let s = jittered(last + (quiet + n) * real);
+            r.observe(MonoTime(s), MonoTime(s + LAG));
+            assert_eq!(r.last(), Some(MonoTime(s)), "±{amplitude} ns after {quiet} refreshes, composite {n} set aside: {r:?}");
+        }
+    }
+}
+
+/// Desktop Duplication's picture where only the pointer moved: a change for the hold, but its
+/// stamp (the move's) never teaches the refresh grid, however far off the composites it is.
+#[test]
+fn a_pointer_only_picture_is_a_change_but_never_teaches_the_grid() {
+    let pacing = Pacing::default();
+    let (mut sim, t) = still_after_60(pacing);
+    let (last, period) = (sim.pacer.refresh.last(), sim.pacer.refresh_ns());
+    let at = SECOND + 5 * MS;
+    sim.step(at);
+    sim.input(at + 3 * MS);
+    let drawn = composite_at_or_after(at + 3 * MS, t);
+    sim.deliver(at + OFF_GRID_NS, drawn + LAG, None);
+    sim.pointer_only.push(MonoTime(at + OFF_GRID_NS));
+    let answer = drawn + 2 * t;
+    for n in 0..3 {
+        sim.change(answer + n * t);
+    }
+    sim.run(drawn + LAG + 1);
+    assert_eq!(sim.pacer.refresh.last(), last, "the pointer's stamp taught the grid");
+    sim.run(2 * SECOND);
+    check(&sim, pacing, Some(t));
+    assert_eq!(sim.pacer.refresh_ns(), period);
+    let first = sim.sent.iter().find(|s| s.send.source.0 > at).map(|s| s.send.source.0);
+    assert_eq!(first, Some(answer), "the pointer's picture took the slot");
+    assert!(slot_wait(&sim, answer) <= LOCK_SLEW_NS);
+}

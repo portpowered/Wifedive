@@ -325,7 +325,7 @@ impl Acquire {
             // The pointer's move time, put on the refresh grid: the composite that showed it.
             clock::pointer_time(clock::from_qpc(info.LastMouseUpdateTime), self.grid, arrived, self.refresh_ns)
         };
-        shared.state().push(Stamp { slot, time, arrived });
+        shared.state().push(Stamp { slot, time, arrived, pointer_only: !present });
         shared.wake();
         self.last = arrived;
         Ok(Taken::Queued)

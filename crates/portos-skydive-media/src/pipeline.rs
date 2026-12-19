@@ -463,8 +463,12 @@ impl MediaPipeline<WindowsCapture> {
         if let Some(r) = reduction.as_mut() {
             r.exclude(exclude);
         }
-        let latest = capture.latest_each(&mut |texture, time| {
-            scheduler.arrived(time, now);
+        let latest = capture.latest_each(&mut |texture, time, pointer_only| {
+            if pointer_only {
+                scheduler.pointer_arrived(time, now);
+            } else {
+                scheduler.arrived(time, now);
+            }
             match reduction {
                 Some(r) => r.sample(gpu, texture, time.0, epoch, changes),
                 None => changes.push_back(crate::change::Change { source_ns: time.0, epoch, dropped: 1, ..Default::default() }),

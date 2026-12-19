@@ -17,7 +17,7 @@ fn state(ring: Vec<ID3D11Texture2D>) -> State {
 }
 
 fn stamp(slot: usize, ms: u64) -> Stamp {
-    Stamp { slot, time: MonoTime::from_ms(ms), arrived: MonoTime::from_ms(ms + 1) }
+    Stamp { slot, time: MonoTime::from_ms(ms), arrived: MonoTime::from_ms(ms + 1), pointer_only: false }
 }
 
 fn warp_ring() -> Vec<ID3D11Texture2D> {
@@ -93,19 +93,19 @@ fn a_full_queue_drops_its_oldest_picture() {
 fn the_lane_takes_the_queued_pictures_oldest_first_and_holds_the_newest() {
     let ring = warp_ring();
     let mut lane = lane(ring.clone());
-    assert!(lane.latest_each(&mut |_, _| panic!("nothing queued")).unwrap().is_none(), "nothing until the first picture");
+    assert!(lane.latest_each(&mut |_, _, _| panic!("nothing queued")).unwrap().is_none(), "nothing until the first picture");
     {
         let mut s = lane.shared.state();
         s.push(stamp(0, 10));
         s.push(stamp(1, 20));
     }
     let mut seen = Vec::new();
-    let latest = lane.latest_each(&mut |t, time| seen.push((t.as_raw(), time))).unwrap().unwrap();
+    let latest = lane.latest_each(&mut |t, time, _| seen.push((t.as_raw(), time))).unwrap().unwrap();
     assert_eq!((latest.texture.as_raw(), latest.time, latest.arrived), (ring[1].as_raw(), MonoTime::from_ms(20), MonoTime::from_ms(21)));
     assert_eq!(seen, [(ring[0].as_raw(), MonoTime::from_ms(10)), (ring[1].as_raw(), MonoTime::from_ms(20))]);
     assert_eq!(lane.shared.state().held, bit(1), "only the newest stays held");
     // No new picture: the held one again, and nothing handed on.
-    let again = lane.latest_each(&mut |_, _| panic!("no new picture")).unwrap().unwrap();
+    let again = lane.latest_each(&mut |_, _, _| panic!("no new picture")).unwrap().unwrap();
     assert_eq!(again.texture.as_raw(), ring[1].as_raw());
 }
 
@@ -113,17 +113,17 @@ fn the_lane_takes_the_queued_pictures_oldest_first_and_holds_the_newest() {
 fn a_new_size_is_reported_once_and_a_failure_is_returned() {
     let mut lane = lane(warp_ring());
     lane.shared.state().push(stamp(2, 10));
-    assert!(lane.latest_each(&mut |_, _| {}).unwrap().is_some());
+    assert!(lane.latest_each(&mut |_, _, _| {}).unwrap().is_some());
     {
         let mut s = lane.shared.state();
         (s.size, s.resized, s.held, s.generation) = (Size::new(16, 8), true, 0, 1);
         s.queue.clear();
     }
-    assert!(lane.latest_each(&mut |_, _| {}).unwrap().is_none(), "the size change, once");
+    assert!(lane.latest_each(&mut |_, _, _| {}).unwrap().is_none(), "the size change, once");
     assert_eq!(lane.size(), Size::new(16, 8));
-    assert!(lane.latest_each(&mut |_, _| {}).unwrap().is_none(), "no picture of the new size yet");
+    assert!(lane.latest_each(&mut |_, _, _| {}).unwrap().is_none(), "no picture of the new size yet");
     lane.shared.state().failed = Some(MediaError::Unsupported("the duplicated display is rotated"));
-    assert!(matches!(lane.latest_each(&mut |_, _| {}), Err(MediaError::Unsupported("the duplicated display is rotated"))));
+    assert!(matches!(lane.latest_each(&mut |_, _, _| {}), Err(MediaError::Unsupported("the duplicated display is rotated"))));
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn a_thread_that_ended_is_an_error_not_the_last_picture_forever() {
     let ring = warp_ring();
     let mut lane = lane(ring);
     lane.shared.state().push(stamp(0, 10));
-    assert!(lane.latest_each(&mut |_, _| {}).unwrap().is_some());
+    assert!(lane.latest_each(&mut |_, _, _| {}).unwrap().is_some());
     lane.thread = Some(std::thread::spawn(|| {}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !lane.thread.as_ref().unwrap().is_finished() {
@@ -176,8 +176,8 @@ fn a_thread_that_ended_is_an_error_not_the_last_picture_forever() {
     }
     // Its own error first, then that it ended, on every later call.
     lane.shared.state().failed = Some(MediaError::Unsupported("the desktop duplication thread panicked"));
-    assert!(matches!(lane.latest_each(&mut |_, _| {}), Err(MediaError::Unsupported("the desktop duplication thread panicked"))));
+    assert!(matches!(lane.latest_each(&mut |_, _, _| {}), Err(MediaError::Unsupported("the desktop duplication thread panicked"))));
     for _ in 0..2 {
-        assert!(matches!(lane.latest_each(&mut |_, _| {}), Err(MediaError::Unsupported("the desktop duplication thread ended"))));
+        assert!(matches!(lane.latest_each(&mut |_, _, _| {}), Err(MediaError::Unsupported("the desktop duplication thread ended"))));
     }
 }

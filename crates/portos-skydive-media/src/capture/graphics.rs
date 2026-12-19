@@ -89,7 +89,7 @@ impl GraphicsCapture {
     }
 
     /// [`super::DisplayCapture::latest_each`] for Graphics Capture.
-    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime)) -> Result<Option<Latest<'_>>, MediaError> {
+    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime, bool)) -> Result<Option<Latest<'_>>, MediaError> {
         // Each picture goes back to the pool as the next one replaces it.
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             let arrived = crate::clock::now();
@@ -112,7 +112,7 @@ impl GraphicsCapture {
             let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(os("capture surface"))?;
             // SAFETY: plain COM call; the surface is a Direct3D 11 texture.
             let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(os("capture texture"))?;
-            each(&texture, time);
+            each(&texture, time, false);
             self.current = Some(Held { _frame: frame, texture, time, arrived });
         }
         Ok(self.current.as_ref().map(|h| Latest { texture: &h.texture, time: h.time, arrived: h.arrived }))

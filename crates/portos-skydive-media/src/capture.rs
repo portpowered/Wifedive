@@ -343,12 +343,13 @@ impl DisplayCapture {
     /// held before. `None` until the first picture arrives, and once after
     /// the display changed size (capture is rebuilt at the new size).
     pub fn latest(&mut self) -> Result<Option<Latest<'_>>, MediaError> {
-        self.latest_each(&mut |_, _| {})
+        self.latest_each(&mut |_, _, _| {})
     }
 
     /// [`Self::latest`], handing every picture that arrived since the last call to `each`, oldest
-    /// first, with its composition time.
-    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime)) -> Result<Option<Latest<'_>>, MediaError> {
+    /// first, with its composition time and whether only the pointer changed in it (Desktop
+    /// Duplication's pictures with no desktop update; never with Graphics Capture).
+    pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime, bool)) -> Result<Option<Latest<'_>>, MediaError> {
         match self {
             Self::Duplication(d) => d.latest_each(each),
             Self::Graphics(g) => g.latest_each(each),
