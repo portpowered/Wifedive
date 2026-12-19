@@ -91,18 +91,23 @@ impl Refresh {
         }
     }
 
-    /// Whether the stamp `composed` is set aside: off a stable grid, as Desktop Duplication stamps a
-    /// picture where only the pointer moved (at the move, not at a composite). It then moves
-    /// neither the period, its jitter, the grid's phase nor the arrival delay. Its phase is judged
-    /// after a quiet gap of any length too (one too long to fold does not then move the period, but
-    /// would make an off-grid stamp the grid's phase). [`RESEED_OUTLIERS`] of them before
-    /// [`CONFIRMING_GAPS`] on-grid gaps clear the count are a real change (a new rate, a variable
-    /// one, or a grid drifted over a long quiet gap), and the last is observed as before.
+    /// Whether the stamp `composed` is set aside: off a stable grid's phase, as a picture stamped
+    /// off the composites would be (Desktop Duplication's pointer-only pictures do not come here:
+    /// [`super::FramePacer::pointer_arrived`]). It then moves neither the period, its jitter, the
+    /// grid's phase nor the arrival delay. The phase is extrapolated over the gap, so the period's
+    /// error grows with it: the tolerance grows by twice the jitter a refresh, and a gap too long
+    /// for it to say anything is not judged. [`RESEED_OUTLIERS`] of them before [`CONFIRMING_GAPS`]
+    /// on-grid gaps clear the count are a real change (a new rate, or a variable one), and the last
+    /// is observed as before.
     fn off_grid(&mut self, composed: MonoTime) -> bool {
         let Some(last) = self.last.filter(|&l| self.stable() && composed > l) else { return false };
         let (gap, t) = (composed.since(last), self.period);
         let k = (gap + t / 2) / t;
-        if k > 0 && gap.abs_diff(k * t) * OUTLIER_DIVISOR <= t {
+        let tolerance = (t / OUTLIER_DIVISOR).saturating_add(k.saturating_mul(2 * self.jitter));
+        if tolerance >= t / 2 {
+            return false;
+        }
+        if k > 0 && gap.abs_diff(k * t) <= tolerance {
             self.clean += 1;
             if self.clean >= CONFIRMING_GAPS {
                 self.set_aside = 0;
@@ -195,5 +200,13 @@ impl Refresh {
             return nominal.add_ns(t - off);
         }
         nominal
+    }
+}
+
+#[cfg(test)]
+impl Refresh {
+    /// The latest composite observed.
+    pub(super) fn last(&self) -> Option<MonoTime> {
+        self.last
     }
 }

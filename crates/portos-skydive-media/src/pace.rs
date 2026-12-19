@@ -458,10 +458,23 @@ impl FramePacer {
 
     /// A picture composed at `composed` arrived from capture at `now`.
     pub fn arrived(&mut self, composed: MonoTime, now: MonoTime) {
+        self.arrive(composed, now, true);
+    }
+
+    /// A picture where only the pointer changed arrived (Desktop Duplication's, with no desktop
+    /// update): a change like any other, but its stamp is the move's, put on the grid by capture,
+    /// so it does not teach the refresh grid.
+    pub fn pointer_arrived(&mut self, composed: MonoTime, now: MonoTime) {
+        self.arrive(composed, now, false);
+    }
+
+    fn arrive(&mut self, composed: MonoTime, now: MonoTime, composite: bool) {
         if self.newest.is_some_and(|n| composed <= n) {
             return;
         }
-        self.refresh.observe(composed, now);
+        if composite {
+            self.refresh.observe(composed, now);
+        }
         self.newest = Some(composed);
         self.held = Some((composed, now));
         if let Some(at) = self.pending_input

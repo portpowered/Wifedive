@@ -38,7 +38,7 @@ impl DesktopPixelProbe {
     pub fn fresh_pixel(&mut self, x: u32, y: u32) -> Result<Option<[u8; BGRA_BYTES]>, MediaError> {
         let size = self.capture.size();
         let mut fresh = false;
-        let Some(frame) = self.capture.latest_each(&mut |_, _| fresh = true)? else { return Ok(None) };
+        let Some(frame) = self.capture.latest_each(&mut |_, _, _| fresh = true)? else { return Ok(None) };
         if !fresh || x >= size.width || y >= size.height {
             return Ok(None);
         }

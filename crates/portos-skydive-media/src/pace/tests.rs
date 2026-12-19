@@ -82,6 +82,8 @@ struct Sim {
     moves: Vec<(MonoTime, u64)>,
     /// Pictures whose readings say they were still.
     still: Vec<MonoTime>,
+    /// Pictures where only the pointer changed ([`FramePacer::pointer_arrived`]).
+    pointer_only: Vec<MonoTime>,
     sent: Vec<Sent>,
     /// `(composed, arrived)` of every picture delivered.
     delivered: Vec<(MonoTime, MonoTime)>,
@@ -101,6 +103,7 @@ impl Sim {
             presses: Vec::new(),
             moves: Vec::new(),
             still: Vec::new(),
+            pointer_only: Vec::new(),
             sent: Vec::new(),
             delivered: Vec::new(),
             outcomes: Vec::new(),
@@ -186,7 +189,11 @@ impl Sim {
             }
             while self.arrivals.front().is_some_and(|a| a.1 <= self.now) {
                 let (composed, arrives) = self.arrivals.pop_front().unwrap_or_default();
-                self.pacer.arrived(composed, arrives);
+                if self.pointer_only.contains(&composed) {
+                    self.pacer.pointer_arrived(composed, arrives);
+                } else {
+                    self.pacer.arrived(composed, arrives);
+                }
                 self.delivered.push((composed, arrives));
             }
             while self.readings.front().is_some_and(|r| r.1 <= self.now) {

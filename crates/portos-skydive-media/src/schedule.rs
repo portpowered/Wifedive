@@ -52,6 +52,11 @@ impl FrameScheduler {
         self.pacer.arrived(composed, now);
     }
 
+    /// A captured picture where only the pointer changed ([`FramePacer::pointer_arrived`]).
+    pub fn pointer_arrived(&mut self, composed: MonoTime, now: MonoTime) {
+        self.pacer.pointer_arrived(composed, now);
+    }
+
     /// Whether our avatar's window is on the display ([`FramePacer::classify`]).
     pub fn classify(&mut self, on: bool) {
         self.pacer.classify(on);
