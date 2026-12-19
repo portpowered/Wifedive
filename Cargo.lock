@@ -3464,6 +3464,7 @@ version = "0.8.2"
 dependencies = [
  "dirs 6.0.0",
  "portos-jsonrpc 0.8.2",
+ "portos-skydive-transport",
  "portos-testkit",
  "reqwest",
  "serde",
@@ -3476,6 +3477,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

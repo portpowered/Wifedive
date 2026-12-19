@@ -97,6 +97,8 @@ pub struct Seen {
     /// For each of `texts`, the time since the peer started.
     pub text_at: Vec<Duration>,
     pub binaries: Vec<Vec<u8>>,
+    /// For each of `texts`, how many of `binaries` had come before it.
+    pub binaries_before_text: Vec<usize>,
     pub video_frames: u64,
     /// The first [`MAX_FRAMES`] frames.
     pub frames: Vec<VideoSeen>,
@@ -367,6 +369,8 @@ impl Call {
                     self.outbox.push(json!({"type": "session.closed", "reason": "client_closed"}).to_string());
                 }
                 s.text_at.push(self.started.elapsed());
+                let before = s.binaries.len();
+                s.binaries_before_text.push(before);
                 s.texts.push(text);
             }
             Event::IceConnectionStateChange(IceConnectionState::Connected | IceConnectionState::Completed) => s.ice_up = true,
