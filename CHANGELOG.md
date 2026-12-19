@@ -6,6 +6,28 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-18
+
+- **No second Codex sign-in.** With the Skydive voice, setup skips its Codex sign-in when you are
+  signed in to Codex already (`~/.codex/auth.json`, or `CODEX_HOME`), and calls use that sign-in.
+  You are asked for a device code only with no Codex sign-in at all, or with the GPT Live voice.
+- **A README that says what WifeDive is:** the launch video, a click race against Skydive and a
+  person, known issues, a components diagram by kind of data, its architecture (lag compensation,
+  the 5 ms tick, threads, history, testing, safety and privacy) and click timing diagrams.
+- **Steadier tests.** Seven timing tests that failed now and then on slow CI runners wait for what
+  they test instead of racing it.
+
+### Security and privacy
+
+- A Skydive call's sign-in is now read from your own Codex home (`~/.codex/auth.json`, or
+  `CODEX_HOME`) when that file exists, before the droid's private copy. The credentials still go
+  only to `https://chatgpt.com`. No new network access, permissions or data kept.
+
+### Upgrade notes
+
+- None. If you signed in through setup before, calls now use your own Codex sign-in when you have
+  one; the droid's copy stays and is used when you do not.
+
 ## [0.8.0] - 2026-12-17
 
 The first public beta of Port OS Wifedive on Windows.
