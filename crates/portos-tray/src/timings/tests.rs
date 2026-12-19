@@ -155,9 +155,19 @@ fn a_deleted_recordings_cache_goes_and_delete_my_data_takes_it_all() {
     cache.prune(&left);
     let kept: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(kept, ["001797568942.346940300Z"]);
+    // The recording being worked out is left alone, even if this list missed it.
+    *cache.working.lock().unwrap() = Some("001797568942.346940300Z".into());
+    cache.prune(&[]);
+    assert!(root.join("001797568942.346940300Z").is_dir());
+    *cache.working.lock().unwrap() = None;
     cache.forget();
     assert!(!root.exists());
     assert_eq!(cache.cached(&left[0]), None);
+    // A pass still going after Delete my data makes no folder for a recording that is gone.
+    std::fs::remove_dir_all(dir.join("001797568942.346940300Z")).unwrap();
+    let runs = portos.0.borrow().len();
+    assert_eq!(cache.call(&portos, &dir, &left[0])["error"]["reason"], "RECORDING_GONE");
+    assert_eq!((root.exists(), portos.0.borrow().len()), (false, runs), "no folder, no run");
 }
 
 #[test]

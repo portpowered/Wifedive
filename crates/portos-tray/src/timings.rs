@@ -137,12 +137,14 @@ pub struct Cache {
     answers: Mutex<HashMap<String, (Version, Value)>>,
     /// One `portos wifedive timeline` at a time: two would write the same page.
     running: Mutex<()>,
+    /// The recording being worked out now, which [`Cache::prune`] leaves alone.
+    working: Mutex<Option<String>>,
 }
 
 impl Cache {
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self { root, answers: Mutex::default(), running: Mutex::default() }
+        Self { root, answers: Mutex::default(), running: Mutex::default(), working: Mutex::default() }
     }
 
     /// The answer for `r` if one is cached and still current, in memory or on disk.
@@ -177,7 +179,12 @@ impl Cache {
         if let Some(answer) = self.cached(r) {
             return answer;
         }
+        // Gone while this one waited (Delete my data): no cache folder for it.
+        if !dir.join(&r.name).join(INDEX).is_file() {
+            return problem(&r.name, "RECORDING_GONE", "This recording is no longer on this computer.");
+        }
         let folder = self.root.join(&r.name);
+        let _working = Working::start(&self.working, &r.name);
         if std::fs::create_dir_all(&folder).is_err() {
             return problem(&r.name, "TIMINGS_CACHE_UNWRITABLE", "The tray’s cache folder can’t be written.");
         }
@@ -204,13 +211,14 @@ impl Cache {
         Some(self.root.join(r.name).join(PAGE)).filter(|p| p.is_file())
     }
 
-    /// Drops what is cached for recordings no longer in `recordings` (deleted since).
+    /// Drops what is cached for recordings no longer in `recordings` (deleted since), except the one
+    /// being worked out now. Never waits for a run.
     pub fn prune(&self, recordings: &[Recording]) {
-        let keep = |name: &str| recordings.iter().any(|r| r.name == name);
+        let working = self.working.lock().ok().and_then(|w| w.clone());
+        let keep = |name: &str| recordings.iter().any(|r| r.name == name) || working.as_deref() == Some(name);
         if let Ok(mut answers) = self.answers.lock() {
             answers.retain(|name, _| keep(name));
         }
-        let Ok(_one) = self.running.lock() else { return };
         for entry in std::fs::read_dir(&self.root).into_iter().flatten().filter_map(Result::ok) {
             if !entry.file_name().to_str().is_some_and(keep) {
                 let _ = std::fs::remove_dir_all(entry.path());
@@ -225,6 +233,26 @@ impl Cache {
         }
         let Ok(_one) = self.running.lock() else { return };
         let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Marks a recording as being worked out until dropped.
+struct Working<'a>(&'a Mutex<Option<String>>);
+
+impl<'a> Working<'a> {
+    fn start(slot: &'a Mutex<Option<String>>, name: &str) -> Self {
+        if let Ok(mut w) = slot.lock() {
+            *w = Some(name.to_owned());
+        }
+        Self(slot)
+    }
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut w) = self.0.lock() {
+            *w = None;
+        }
     }
 }
 

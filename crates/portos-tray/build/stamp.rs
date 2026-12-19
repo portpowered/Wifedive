@@ -10,7 +10,7 @@
 // - `PORTOS_BUILD_STAMP`: `3b84efb+dirty, built 2026-12-19 08:24 UTC`.
 //
 // It never fails the build. The script runs again when HEAD moves (the worktree's `HEAD` and
-// `logs/HEAD`, the branch's loose ref and `packed-refs`: only those that exist, since cargo runs a
+// `logs/HEAD` and the branch's loose ref: only those that exist, since cargo runs a
 // script every time for a watched path that does not), when the crate's own files change and when
 // `SOURCE_DATE_EPOCH` or `PORTOS_BUILD_ID` changes. With `PORTOS_BUILD_ID` set (the release
 // workflow sets it) it runs on every build, so an installer's binaries always say what they were
@@ -48,17 +48,20 @@ fn stamp_utc(secs: u64) -> String {
 /// Tells cargo to run the script again when HEAD moves: the files git changes when it does, those
 /// that exist only (a missing one would make cargo run the script on every build).
 fn stamp_rerun(dir: &std::path::Path) {
-    // Absolute (git 2.31 and later); older git prints them relative to `dir`.
+    // Absolute (git 2.31 and later). Older git echoes the unknown `--path-format=absolute` back
+    // rather than failing, so only an existing absolute directory counts; otherwise the relative
+    // form, from `dir`.
     let path = |what: &str| {
-        stamp_git(dir, &["rev-parse", "--path-format=absolute", what])
-            .or_else(|| stamp_git(dir, &["rev-parse", what]))
-            .filter(|p| !p.is_empty())
-            .map(|p| dir.join(p))
+        let absolute = stamp_git(dir, &["rev-parse", "--path-format=absolute", what])
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir());
+        absolute.or_else(|| stamp_git(dir, &["rev-parse", what]).filter(|p| !p.is_empty()).map(|p| dir.join(p)).filter(|p| p.is_dir()))
     };
     let (Some(git_dir), Some(common)) = (path("--git-dir"), path("--git-common-dir")) else {
         return;
     };
-    let mut watched = vec![git_dir.join("HEAD"), git_dir.join("logs").join("HEAD"), common.join("packed-refs")];
+    // `logs/HEAD` changes whenever HEAD moves, so `packed-refs` (rewritten by fetch and gc) need not be.
+    let mut watched = vec![git_dir.join("HEAD"), git_dir.join("logs").join("HEAD")];
     if let Some(head_ref) = stamp_git(dir, &["symbolic-ref", "-q", "HEAD"]).filter(|r| !r.is_empty()) {
         watched.push(common.join(head_ref));
     }

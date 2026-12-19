@@ -32,7 +32,6 @@ import io
 import math
 import os
 import re
-import subprocess
 import sys
 import tarfile
 from pathlib import Path

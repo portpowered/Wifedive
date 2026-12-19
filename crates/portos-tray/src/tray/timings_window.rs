@@ -73,9 +73,9 @@ impl Tray {
                 let (generation, stop) = (open.generation, open.stop.clone());
                 self.runtime.spawn_blocking(move || {
                     let recordings = timings::list(&dir, SystemTime::now());
-                    cache.prune(&recordings);
                     let list: Vec<Value> = recordings.iter().map(timings::Recording::state).collect();
                     proxy.send(User::TimingsState(id, generation, serde_json::json!({"recordings": list})));
+                    cache.prune(&recordings);
                     for r in &recordings {
                         if stop.load(Ordering::Relaxed) {
                             return;
