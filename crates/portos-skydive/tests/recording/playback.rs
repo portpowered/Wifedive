@@ -37,7 +37,7 @@ pub(super) fn against_fake(reader: &mut Recording) {
                         Outbound::Binary(bytes)
                     }
                     Packet::Video { annex_b, mark } => Outbound::Video { annex_b, rtp_time, mark: Some(mark) },
-                    Packet::Audio { opus, .. } => Outbound::Audio { opus, rtp_time, pcm: Vec::new() },
+                    Packet::Audio { opus, .. } => Outbound::Audio { opus, rtp_time, pcm: None },
                     Packet::ChannelOpen => return Ok(()),
                 };
                 link.send(packet).map_err(|_| io::ErrorKind::BrokenPipe)?;

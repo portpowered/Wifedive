@@ -46,7 +46,7 @@ fn media_rejected_by_the_transport_never_reaches_the_observer() {
         assert!(Instant::now() < deadline, "the negotiated channel did not open");
     }
     let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 0, mono_ns: 0, inspect: false, display: None };
-    link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: 0, pcm: vec![0.5] }).unwrap();
+    link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: 0, pcm: Some(vec![0.5].into()) }).unwrap();
     link.send(Outbound::Video { annex_b: vec![0, 0, 1, 5], rtp_time: 0, mark: Some(mark) }).unwrap();
     let deadline = Instant::now() + LIMIT;
     while link.stats().video_frames_dropped == 0 {
@@ -109,7 +109,7 @@ fn feed_video_until(link: &Link, fake: &FakeSkydive, first: u64, done: impl Fn(&
         }
         let (annex_b, _) = picture.next_access_unit(3_975_000_000_000 + n * 33, n * 33_333);
         link.send(Outbound::Video { annex_b, rtp_time: n * 3000, mark: None }).unwrap();
-        link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: n * 960, pcm: Vec::new() }).unwrap();
+        link.send(Outbound::Audio { opus: OPUS_SILENCE.to_vec(), rtp_time: n * 960, pcm: None }).unwrap();
         n += 1;
         // Real-time pacing of the media, not a wait for state.
         std::thread::sleep(Duration::from_millis(20));

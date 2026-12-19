@@ -101,7 +101,7 @@ impl Driver {
             Outbound::ObservedVideo { annex_b, rtp_time, mark, timing } => self.write_video(annex_b, rtp_time, mark, Some(timing)),
             Outbound::Audio { opus, rtp_time, pcm } => {
                 let sent = self.write_media(self.audio_mid, Codec::Opus, Frequency::FORTY_EIGHT_KHZ, rtp_time, opus, |tap, data| {
-                    tap(WireEvent::Audio { incoming: false, rtp_time, data, pcm: &pcm });
+                    tap(WireEvent::Audio { incoming: false, rtp_time, data, pcm: pcm.as_ref() });
                 });
                 if sent.is_some() {
                     self.count(|s| s.audio_packets_sent += 1);
@@ -196,7 +196,7 @@ impl Driver {
         clock: Frequency,
         rtp_time: u64,
         data: Vec<u8>,
-        event: impl FnOnce(&WireTap, &[u8]),
+        event: impl FnOnce(&WireTap, &Arc<[u8]>),
     ) -> Option<Instant> {
         let mid = mid.filter(|_| self.connected)?;
         let writer = self.rtc.writer(mid)?;

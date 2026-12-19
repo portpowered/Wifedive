@@ -73,7 +73,9 @@ pub struct RecordingStatus {
 }
 
 impl RecordingStatus {
-    pub(crate) fn json(&self) -> Value {
+    /// The `recording` object of `get-status`: path, whether it is active, rows dropped, notice.
+    #[must_use]
+    pub fn json(&self) -> Value {
         let mut v = json!({"path": self.path, "active": self.state == State::Active as u8, "dropped": self.dropped});
         v["notice"] = match self.state {
             s if s == State::SizeLimit as u8 => json!({"type":"UNAVAILABLE", "reason":"SKYDIVE_RECORDING_SIZE_LIMIT"}),
@@ -103,11 +105,13 @@ impl View {
     }
 }
 
+/// What a producer queues. Media is shared with the send path (`Arc`), never copied on its thread;
+/// a video's `bytes` is `None` for a trace without a recording, which keeps no screen bytes.
 enum Data {
     Text { incoming: bool, bytes: Vec<u8> },
     Binary { incoming: bool, bytes: Vec<u8> },
-    Video { mark: VideoMark, rtp: u64, bytes: Vec<u8>, inspect_size: Option<[u32; 2]>, send: Option<VideoSend> },
-    Audio { incoming: bool, rtp: u64, opus: Vec<u8>, pcm: Vec<f32> },
+    Video { mark: VideoMark, rtp: u64, bytes: Option<Arc<[u8]>>, inspect_size: Option<[u32; 2]>, send: Option<VideoSend> },
+    Audio { incoming: bool, rtp: u64, opus: Vec<u8>, pcm: Option<Arc<[f32]>> },
     Signal { offer_ns: u64, post: PostStamps },
     Diagnostic(Box<crate::latency::e2e::Event>),
     ChannelOpen,
@@ -239,25 +243,33 @@ impl Tap {
         self.offer(0, false, || Data::ChannelOpen);
     }
 
-    pub(crate) fn video(&self, bytes: &[u8], mark: VideoMark, rtp: u64, timing: Option<portos_skydive_transport::timing::VideoTiming>) {
-        let bytes = if self.recording() { bytes } else { &[] };
+    /// On the transport thread as str0m takes the frame: the recording keeps a reference to the
+    /// frame str0m sends, not a copy.
+    pub(crate) fn video(
+        &self,
+        bytes: &Arc<[u8]>,
+        mark: VideoMark,
+        rtp: u64,
+        timing: Option<portos_skydive_transport::timing::VideoTiming>,
+    ) {
+        let bytes = self.recording().then_some(bytes);
+        let len = bytes.map_or(0, |b| b.len());
         let inspect_size = timing.and_then(|t| t.inspect_size);
-        // Called as str0m takes the frame: now is when it was written.
-        let send = timing.map(|t| VideoSend::of(&t, crate::clock::now().0));
-        if bytes.len() <= MAX_FRAME {
-            self.offer(bytes.len(), inspect_size.is_some(), || Data::Video { bytes: bytes.to_vec(), mark, rtp, inspect_size, send });
-        } else if self.recording() {
+        if len > MAX_FRAME {
             self.view.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        self.offer(len, inspect_size.is_some(), || {
+            // Called as str0m takes the frame: now is when it was written.
+            let send = timing.map(|t| VideoSend::of(&t, crate::clock::now().0));
+            Data::Video { bytes: bytes.cloned(), mark, rtp, inspect_size, send }
+        });
     }
 
-    pub(crate) fn audio(&self, incoming: bool, rtp: u64, opus: &[u8], pcm: &[f32]) {
-        self.offer(opus.len() + std::mem::size_of_val(pcm), false, || Data::Audio {
-            incoming,
-            rtp,
-            opus: opus.to_vec(),
-            pcm: pcm.to_vec(),
-        });
+    /// The Opus packet is copied (a hundred bytes or so); the microphone samples are shared.
+    pub(crate) fn audio(&self, incoming: bool, rtp: u64, opus: &[u8], pcm: Option<&Arc<[f32]>>) {
+        let pcm_bytes = pcm.map_or(0, |p| std::mem::size_of_val(&**p));
+        self.offer(opus.len() + pcm_bytes, false, || Data::Audio { incoming, rtp, opus: opus.to_vec(), pcm: pcm.cloned() });
     }
 
     pub(crate) fn signal(&self, offered: Instant, post: PostStamps) {

@@ -38,7 +38,7 @@ impl super::AudioStart for SystemAudio {
 
 /// Sends one packet; whether the link took it (full or gone: the up lane counts it dropped).
 fn send(link: &SyncSender<Outbound>, opus: &[u8], rtp_time: u64, pcm: Option<&[f32]>) -> bool {
-    link.try_send(Outbound::Audio { opus: opus.to_vec(), rtp_time, pcm: pcm.map_or_else(Vec::new, <[f32]>::to_vec) }).is_ok()
+    link.try_send(Outbound::Audio { opus: opus.to_vec(), rtp_time, pcm: pcm.map(std::sync::Arc::from) }).is_ok()
 }
 
 /// The audio thread with its lanes open.
