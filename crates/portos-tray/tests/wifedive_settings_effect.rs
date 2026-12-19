@@ -234,6 +234,7 @@ fn the_tuning_keys(th: &TestHome) {
         ("video_predict_refreshes", json!(3)),
         ("encoder_quality_vs_speed", json!(40)),
         ("video_gpu_priority", json!(3)),
+        ("video_capture", json!("graphics_capture")),
         ("task_retention_days", json!(3)),
         ("done_tasks_max", json!(0)),
         ("trace", json!(true)),

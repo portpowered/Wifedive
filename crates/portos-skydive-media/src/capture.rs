@@ -1,21 +1,20 @@
-//! W5 on Windows: the Direct3D 11 device, Windows Graphics Capture of one
-//! display, and the GPU scaler (the D3D11 video processor) that scales
-//! each picture into an NV12 surface for the encoder. Frames never leave
-//! the GPU here.
+//! W5 on Windows: the Direct3D 11 device, capture of one display (DXGI Desktop
+//! Duplication by default, `duplication`; Windows Graphics Capture as the
+//! fallback, `graphics`), and the GPU scaler (the D3D11 video processor) that
+//! scales each picture into an NV12 surface for the encoder. Frames never
+//! leave the GPU here.
 //!
 //! Every `unsafe` block makes one COM or Win32 call and says why it is sound.
 
 pub(crate) mod change;
+mod cursor;
+mod duplication;
+mod graphics;
 use std::mem::ManuallyDrop;
 
 #[cfg(feature = "test-util")]
 pub mod probe;
 
-use windows::Foundation::{TimeSpan, TypedEventHandler};
-use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
-use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
@@ -34,14 +33,12 @@ use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
     MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
 };
-use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
-use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::core::{BOOL, IInspectable, Interface};
+use windows::core::{BOOL, Interface};
 
 use crate::clock::MonoTime;
 use crate::geom::Rect;
-use crate::setup::GpuPriority;
+use crate::setup::{CaptureMethod, CaptureSetup, GpuPriority};
 use crate::{BASE_DPI, CONTEXT_FPS, MediaError, MonitorChoice, MonitorInfo, MonitorRect, Size};
 
 /// `sizeof(MONITORINFO)` (`WinUser.h`), should the conversion ever fail.
@@ -58,9 +55,6 @@ const OUTPUTS_MAX: u32 = 16;
 /// each picture's composition time is the composite that first showed its change (the pacer and
 /// change detection see every one).
 const CAPTURE_MAX_RATE: u64 = 240;
-/// Capture's shortest interval between pictures, in 100 ns ticks.
-#[allow(clippy::cast_possible_wrap)] // 41,666: far below i64::MAX
-const MIN_UPDATE_TICKS: i64 = (crate::clock::NS_PER_S / crate::clock::NS_PER_TICK / CAPTURE_MAX_RATE) as i64;
 /// `D3D11_VIDEO_PROCESSOR_COLOR_SPACE`'s nominal-range bits (4–5) set to 1: 16–235.
 const NOMINAL_RANGE: u32 = 1 << 4;
 
@@ -271,81 +265,83 @@ pub(crate) struct Latest<'a> {
     pub texture: &'a ID3D11Texture2D,
     /// When the picture was composed (QPC base).
     pub time: MonoTime,
-    /// When this process took it from the capture pool (`TryGetNextFrame` returned it).
+    /// When this process took it from capture (Graphics Capture's `TryGetNextFrame`, or Desktop
+    /// Duplication's `AcquireNextFrame`, returned it).
     pub arrived: MonoTime,
 }
 
-struct Held {
-    _frame: Direct3D11CaptureFrame,
-    texture: ID3D11Texture2D,
-    /// The composition time ([`crate::clock::composition_time`]).
-    time: MonoTime,
-    arrived: MonoTime,
+/// Capture of one display by the method `video_capture` names. Capture only delivers a picture when
+/// the display (or, with the cursor drawn in, the pointer) changes; the newest one is held so the
+/// scheduler can resend it.
+pub(crate) enum DisplayCapture {
+    Duplication(duplication::Duplication),
+    Graphics(graphics::GraphicsCapture),
 }
-
-/// Windows Graphics Capture of one display into a free-threaded pool of
-/// three BGRA textures. Capture only delivers a picture when the display
-/// changes; the newest one is held so the scheduler can resend it.
-pub(crate) struct DisplayCapture {
-    session: GraphicsCaptureSession,
-    pool: Direct3D11CaptureFramePool,
-    device: IDirect3DDevice,
-    _item: GraphicsCaptureItem,
-    size: Size,
-    current: Option<Held>,
-    /// The registration of the frame-arrived handler, if one is set.
-    arrival: Option<i64>,
-    monitor: HMONITOR,
-    /// The display mode's refresh period, read again when the display changes size.
-    refresh_ns: Option<u64>,
-}
-
-const POOL_BUFFERS: i32 = 3;
 
 impl DisplayCapture {
-    pub fn new(gpu: &Gpu, monitor: HMONITOR) -> Result<Self, MediaError> {
-        let dxgi: IDXGIDevice = gpu.device.cast().map_err(os("DXGI device"))?;
-        // SAFETY: plain call with a live DXGI device.
-        let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.map_err(os("WinRT Direct3D device"))?;
-        let device: IDirect3DDevice = inspectable.cast().map_err(os("WinRT Direct3D device"))?;
-        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(os("capture item factory"))?;
-        // SAFETY: `monitor` is a monitor handle from MonitorFromPoint.
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }.map_err(os("capture item for the display"))?;
-        let size = item.Size().map_err(os("display size"))?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL_BUFFERS, size)
-            .map_err(os("capture frame pool"))?;
-        let session = pool.CreateCaptureSession(&item).map_err(os("capture session"))?;
-        let _ = session.SetIsCursorCaptureEnabled(true);
-        // No yellow border (allowed for desktop apps on Windows 11).
-        let _ = session.SetIsBorderRequired(false);
-        // Windows 11 24H2+.
-        let _ = session.SetMinUpdateInterval(TimeSpan { duration: MIN_UPDATE_TICKS });
-        session.StartCapture().map_err(os("start capture"))?;
-        let refresh_ns = refresh_ns(monitor);
-        Ok(Self { session, pool, device, _item: item, size: to_size(size), current: None, arrival: None, monitor, refresh_ns })
+    /// Starts `method`'s capture of `monitor` and waits up to `first_frame_ms` for its first picture
+    /// (its composition time is returned). Desktop Duplication that cannot start, or gives no
+    /// picture in time, falls back to Graphics Capture, which then has the whole wait again.
+    pub fn start(
+        gpu: &Gpu,
+        monitor: HMONITOR,
+        method: CaptureMethod,
+        first_frame_ms: u32,
+    ) -> Result<(Self, CaptureSetup, MonoTime), MediaError> {
+        let mut setup = CaptureSetup { asked: method, used: method, fallback: None };
+        if method == CaptureMethod::Duplication {
+            let failed = match duplication::Duplication::new(gpu, monitor) {
+                // A duplication that gives no picture is dropped (its thread ended) before the fallback starts.
+                Ok(d) => match Self::Duplication(d).first(first_frame_ms) {
+                    Ok(started) => return Ok((started.0, setup, started.1)),
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            };
+            setup.used = CaptureMethod::GraphicsCapture;
+            setup.fallback = Some(step(&failed));
+        }
+        let (capture, first) = Self::Graphics(graphics::GraphicsCapture::new(gpu, monitor)?).first(first_frame_ms)?;
+        Ok((capture, setup, first))
+    }
+
+    /// The capture and its first picture's composition time, once one arrives within `ms`.
+    fn first(mut self, ms: u32) -> Result<(Self, MonoTime), MediaError> {
+        let deadline = crate::clock::now().add_ns(u64::from(ms) * crate::clock::NS_PER_MS);
+        loop {
+            if let Some(latest) = self.latest()? {
+                let time = latest.time;
+                return Ok((self, time));
+            }
+            if crate::clock::now() >= deadline {
+                return Err(MediaError::Unsupported("no picture from display capture"));
+            }
+            std::thread::yield_now();
+        }
     }
 
     /// The display's size as capture last saw it.
     pub fn size(&self) -> Size {
-        self.size
+        match self {
+            Self::Duplication(d) => d.size(),
+            Self::Graphics(g) => g.size(),
+        }
     }
 
-    /// Calls `wake` from a system thread whenever a picture arrives, replacing an earlier one.
+    /// Calls `wake` from another thread whenever a picture arrives, replacing an earlier one.
     pub fn on_arrival(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Result<(), MediaError> {
-        if let Some(token) = self.arrival.take() {
-            let _ = self.pool.RemoveFrameArrived(token);
+        match self {
+            Self::Duplication(d) => {
+                d.on_arrival(wake);
+                Ok(())
+            }
+            Self::Graphics(g) => g.on_arrival(wake),
         }
-        let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
-            wake();
-            Ok(())
-        });
-        self.arrival = Some(self.pool.FrameArrived(&handler).map_err(os("capture frame event"))?);
-        Ok(())
     }
 
     /// The newest picture: one that arrived since the last call, or the one
     /// held before. `None` until the first picture arrives, and once after
-    /// the display changed size (the pool is rebuilt at the new size).
+    /// the display changed size (capture is rebuilt at the new size).
     pub fn latest(&mut self) -> Result<Option<Latest<'_>>, MediaError> {
         self.latest_each(&mut |_, _| {})
     }
@@ -353,48 +349,20 @@ impl DisplayCapture {
     /// [`Self::latest`], handing every picture that arrived since the last call to `each`, oldest
     /// first, with its composition time.
     pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime)) -> Result<Option<Latest<'_>>, MediaError> {
-        // Each picture goes back to the pool as the next one replaces it.
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            let arrived = crate::clock::now();
-            let content = to_size(frame.ContentSize().map_err(os("capture frame size"))?);
-            if content != self.size && content.width > 0 && content.height > 0 {
-                self.current = None;
-                drop(frame);
-                self.size = content;
-                self.refresh_ns = refresh_ns(self.monitor);
-                let size = SizeInt32 { Width: to_i32(content.width), Height: to_i32(content.height) };
-                self.pool
-                    .Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL_BUFFERS, size)
-                    .map_err(os("capture frame pool"))?;
-                return Ok(None);
-            }
-            // The stamp is the compositor's present target, on the same QPC base as `now`.
-            let target = MonoTime::from_100ns(frame.SystemRelativeTime().map_err(os("capture frame time"))?.duration);
-            let time = crate::clock::composition_time(target, arrived, self.refresh_ns);
-            let surface = frame.Surface().map_err(os("capture surface"))?;
-            let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(os("capture surface"))?;
-            // SAFETY: plain COM call; the surface is a Direct3D 11 texture.
-            let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(os("capture texture"))?;
-            each(&texture, time);
-            self.current = Some(Held { _frame: frame, texture, time, arrived });
+        match self {
+            Self::Duplication(d) => d.latest_each(each),
+            Self::Graphics(g) => g.latest_each(each),
         }
-        Ok(self.current.as_ref().map(|h| Latest { texture: &h.texture, time: h.time, arrived: h.arrived }))
     }
 }
 
-impl Drop for DisplayCapture {
-    fn drop(&mut self) {
-        self.current = None;
-        if let Some(token) = self.arrival.take() {
-            let _ = self.pool.RemoveFrameArrived(token);
-        }
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+/// The step a failed start names, kept as the fallback's reason.
+fn step(e: &MediaError) -> &'static str {
+    match e {
+        MediaError::Os { what, .. } => what,
+        MediaError::Unsupported(what) | MediaError::Timeout(what) | MediaError::EncoderStalled(what) => what,
+        MediaError::Bitstream(_) => "capture",
     }
-}
-
-fn to_size(s: SizeInt32) -> Size {
-    Size::new(u32::try_from(s.Width).unwrap_or(0), u32::try_from(s.Height).unwrap_or(0))
 }
 
 fn to_i32(v: u32) -> i32 {

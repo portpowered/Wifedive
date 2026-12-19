@@ -6,6 +6,16 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **Clicks are no longer held while the call captures the screen.** The call now captures the
+  display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics
+  Capture session runs, Windows holds each mouse button press until the next display refresh, about
+  10 ms a click at 60 Hz; Desktop Duplication does not. The pointer is drawn into the pictures (a
+  move alone still gives a new one), at most 240 a second, and the droid's windows stay out of them.
+  The new `video_capture` setting (`"duplication"`, the default, or `"graphics_capture"`) picks the
+  method; when Desktop Duplication cannot start (a rotated or non-8-bit display, a display on
+  another GPU, or Windows refusing it) the call uses Graphics Capture, and `media.setup.capture` in
+  `portos wifedive status --json`, `calls.jsonl` and the log says which method ran and why.
+
 - **A click's change no longer waits behind a steady frame.** The screen video stays at 30 fps
   by default, but for `video_hold_steady_ms` (default 100) after the executor injects input no
   steady frame goes out, so the change the input brings goes out the moment it arrives once 1/30 s

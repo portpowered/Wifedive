@@ -16,9 +16,9 @@ thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Already in Cargo.lock (same version) through portos-rtc-receiver and
-# portos-windows-desktop; no download. COM and WinRT (Windows Graphics
-# Capture, Direct3D 11 and its video processor, Media Foundation), so
-# `windows`, not `windows-sys`.
+# portos-windows-desktop; no download. COM and WinRT (DXGI Desktop
+# Duplication, Windows Graphics Capture, Direct3D 11 and its video processor,
+# Media Foundation), so `windows`, not `windows-sys`.
 windows = { version = "0.101.0", features = [
     "Foundation",
     "Graphics",
@@ -27,6 +27,9 @@ windows = { version = "0.101.0", features = [
     "Graphics_DirectX_Direct3D11",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
+    # `D3DCompile` (the system's d3dcompiler_47.dll) for the shader that draws the cursor into
+    # Desktop Duplication's pictures.
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",

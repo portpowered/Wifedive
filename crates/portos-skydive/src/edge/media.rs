@@ -163,7 +163,8 @@ pub struct MediaStats {
     pub encoder_restarts: u64,
     /// Frames the real lane sent of a display already replaced: they have no capture mark.
     pub stale_frames: u64,
-    /// What the real lane's pipeline set up: its encoders and their settings, the GPU priority.
+    /// What the real lane's pipeline set up: its encoders and their settings, the GPU priority, the
+    /// capture method.
     /// `None` for the synthetic lane, or before the real one has built its pipeline.
     pub setup: Option<MediaSetup>,
     /// The lane's thread runs above normal priority.
@@ -190,6 +191,9 @@ impl MediaStats {
             "gpuPriority": s.map(|s| json!({
                 "asked": s.gpu_priority.asked, "effective": s.gpu_priority.effective, "refused": s.gpu_priority.refused,
             })),
+            "capture": s.map(|s| json!({
+                "asked": s.capture.asked.label(), "used": s.capture.used.label(), "fallback": s.capture.fallback,
+            })),
             "thread": {"aboveNormal": self.thread_raised, "unthrottled": self.thread_unthrottled},
         })
     }
@@ -209,8 +213,9 @@ pub(crate) fn setup_line(s: &MediaSetup) -> String {
         )
     };
     let g = s.gpu_priority;
+    let c = s.capture;
     format!(
-        "context encoder {}; inspect encoder {}; GPU priority asked {}, {}",
+        "context encoder {}; inspect encoder {}; GPU priority asked {}, {}; capture {}{}",
         encoder(&s.context),
         encoder(&s.inspect),
         g.asked,
@@ -218,6 +223,11 @@ pub(crate) fn setup_line(s: &MediaSetup) -> String {
             (true, _) => "refused".to_owned(),
             (false, Some(p)) => format!("in effect {p}"),
             (false, None) => "unknown".to_owned(),
+        },
+        c.used.label(),
+        match c.fallback {
+            Some(why) => format!(" ({} fell back: {why})", c.asked.label()),
+            None => String::new(),
         }
     )
 }

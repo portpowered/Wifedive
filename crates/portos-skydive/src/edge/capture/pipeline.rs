@@ -17,8 +17,8 @@ use crate::edge::MediaLane;
 
 /// The encoder's bitrates in bits a second (`context_bitrate_kbps`, `inspect_bitrate_kbps`), the
 /// context video's pacing (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`), the
-/// encoders' speed (`encoder_quality_vs_speed`) and the device's GPU priority
-/// (`video_gpu_priority`).
+/// encoders' speed (`encoder_quality_vs_speed`), the device's GPU priority
+/// (`video_gpu_priority`) and how the display is captured (`video_capture`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoRates {
     pub context: u32,
@@ -26,6 +26,7 @@ pub struct VideoRates {
     pub pacing: Pacing,
     pub quality_vs_speed: u32,
     pub gpu_priority: u32,
+    pub capture: portos_skydive_media::CaptureMethod,
 }
 
 impl Default for VideoRates {
@@ -36,6 +37,7 @@ impl Default for VideoRates {
             pacing: Pacing::default(),
             quality_vs_speed: portos_skydive_media::setup::QUALITY_VS_SPEED,
             gpu_priority: portos_skydive_media::setup::GPU_PRIORITY,
+            capture: portos_skydive_media::CaptureMethod::Duplication,
         }
     }
 }
@@ -159,6 +161,7 @@ impl MediaLane {
             pacing: rates.pacing,
             quality_vs_speed: rates.quality_vs_speed,
             gpu_priority: rates.gpu_priority,
+            capture: rates.capture,
             ..MediaConfig::new(clock)
         };
         CaptureLane::spawn(

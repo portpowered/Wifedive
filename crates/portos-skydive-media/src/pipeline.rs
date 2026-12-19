@@ -27,7 +27,7 @@ use crate::flow::{Full, StreamGate, SurfaceRing};
 use crate::geom::Letterbox;
 use crate::pace::{InputHint, PacedFrame, Prediction, SendReason};
 use crate::schedule::{FrameJob, FrameScheduler, InflightMarks, KeyframeLatch};
-use crate::setup::MediaSetup;
+use crate::setup::{CaptureSetup, MediaSetup};
 use crate::{
     CONTEXT_BITRATE, CaptureMark, Epoch, Fatal, FrameKind, INSPECT_BITRATE, MediaError, MediaWarnings, MonitorChoice, MonitorRect, Size,
     display_changed,
@@ -208,6 +208,8 @@ pub struct WindowsCapture {
     reduction: Option<crate::capture::change::Reduction>,
     changes: std::collections::VecDeque<crate::change::Change>,
     capture: DisplayCapture,
+    /// The capture method asked for and the one running.
+    capture_setup: CaptureSetup,
     manager: IMFDXGIDeviceManager,
     gpu: Gpu,
     monitor: HMONITOR,
@@ -253,17 +255,7 @@ impl MediaPipeline<WindowsCapture> {
         let mf = MfRuntime::start()?;
         let (monitor, rect) = resolve(config.monitor)?;
         let gpu = Gpu::for_monitor(monitor, config.gpu_priority)?;
-        let mut capture = DisplayCapture::new(&gpu, monitor)?;
-        let deadline = clock::now().add_ns(u64::from(first_frame_ms) * clock::NS_PER_MS);
-        let first = loop {
-            if let Some(latest) = capture.latest()? {
-                break latest.time;
-            }
-            if clock::now() >= deadline {
-                return Err(MediaError::Unsupported("no picture from display capture"));
-            }
-            std::thread::yield_now();
-        };
+        let (capture, capture_setup, first) = DisplayCapture::start(&gpu, monitor, config.capture, first_frame_ms)?;
         let mut scheduler = FrameScheduler::new(config.pacing);
         scheduler.arrived(first, clock::now());
         let display = capture.size();
@@ -282,6 +274,7 @@ impl MediaPipeline<WindowsCapture> {
                 reduction: crate::capture::change::Reduction::new(&gpu, display),
                 changes: std::collections::VecDeque::with_capacity(CHANGES_CAPACITY),
                 capture,
+                capture_setup,
                 manager,
                 gpu,
                 monitor,
@@ -360,11 +353,17 @@ impl MediaPipeline<WindowsCapture> {
         }
     }
 
-    /// What took effect: both encoders (name, settings accepted and refused, MMCSS) and the
-    /// device's GPU priority. Fixed-size: the lane reads it every step without allocating.
+    /// What took effect: both encoders (name, settings accepted and refused, MMCSS), the device's
+    /// GPU priority and the capture method. Fixed-size: the lane reads it every step without
+    /// allocating.
     #[must_use]
     pub fn setup(&self) -> MediaSetup {
-        MediaSetup { context: self.context.info, inspect: self.inspect.info, gpu_priority: self.device.gpu.priority }
+        MediaSetup {
+            context: self.context.info,
+            inspect: self.inspect.info,
+            gpu_priority: self.device.gpu.priority,
+            capture: self.device.capture_setup,
+        }
     }
 
     /// What the worker should log once when it changes.

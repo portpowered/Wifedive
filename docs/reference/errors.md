@@ -468,7 +468,7 @@ Type `INVALID_CONFIG`. The Wifedive `endpoint` setting is for tests and must nam
 
 #### `SETTING_TYPE`
 
-Type `INVALID_CONFIG`. A Wifedive setting has the wrong type. `display`, `auth_file` and `endpoint` are strings. `trace`, `analytics` and `record` are true or false. `hotkey` accepts strings and booleans. The quiet periods, `secure_desktop_wait_ms`, `context_bitrate_kbps`, `inspect_bitrate_kbps`, `video_base_fps`, `video_max_fps`, `video_predict_refreshes`, `encoder_quality_vs_speed`, `video_gpu_priority`, `input_step_ms`, `slow_action_threshold_ms`, `task_retention_days` and `done_tasks_max` are whole numbers. A non-boolean `record` in `start-call` or `say` returns `data.type = "INVALID_PARAMS"` with this reason (exit code 2).
+Type `INVALID_CONFIG`. A Wifedive setting has the wrong type. `display`, `auth_file`, `endpoint` and `video_capture` are strings. `trace`, `analytics` and `record` are true or false. `hotkey` accepts strings and booleans. The quiet periods, `secure_desktop_wait_ms`, `context_bitrate_kbps`, `inspect_bitrate_kbps`, `video_base_fps`, `video_max_fps`, `video_predict_refreshes`, `encoder_quality_vs_speed`, `video_gpu_priority`, `input_step_ms`, `slow_action_threshold_ms`, `task_retention_days` and `done_tasks_max` are whole numbers. A non-boolean `record` in `start-call` or `say` returns `data.type = "INVALID_PARAMS"` with this reason (exit code 2).
 
 #### `QUIET_PERIOD_RANGE`
 
@@ -476,7 +476,7 @@ Type `INVALID_CONFIG`. A Wifedive quiet period (`pointer_quiet_period_ms`, `keyb
 
 #### `SETTING_RANGE`
 
-Type `INVALID_CONFIG`. A Wifedive number setting is outside its range. The [config reference](config.md#wifedive-plugin-settings-config) gives the allowed values for each setting.
+Type `INVALID_CONFIG`. A Wifedive number setting is outside its range, or a setting that takes one of a few names has another. The [config reference](config.md#wifedive-plugin-settings-config) gives the allowed values for each setting.
 
 - `secure_desktop_wait_ms` 1000 to 600000
 - `context_bitrate_kbps` and `inspect_bitrate_kbps` 100 to 100000
@@ -484,6 +484,7 @@ Type `INVALID_CONFIG`. A Wifedive number setting is outside its range. The [conf
 - `video_predict_refreshes` 0 to 8
 - `encoder_quality_vs_speed` 0 to 100
 - `video_gpu_priority` 0 to 7
+- `video_capture` `"duplication"` or `"graphics_capture"`
 - `input_step_ms` 1 to 100
 - `slow_action_threshold_ms` 0 to 600000
 - `task_retention_days` 1 to 365

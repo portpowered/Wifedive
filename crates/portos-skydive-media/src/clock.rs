@@ -151,7 +151,7 @@ pub const fn filetime_to_unix_100ns(filetime: u64) -> u64 {
 }
 
 #[cfg(windows)]
-pub use os::{now, sample, sleep_until};
+pub use os::{from_qpc, now, sample, sleep_until};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -179,6 +179,13 @@ mod os {
         // SAFETY: `t` is a valid place for the counter; cannot fail.
         let _ = unsafe { QueryPerformanceCounter(&raw mut t) };
         u64::try_from(t).unwrap_or(0)
+    }
+
+    /// A raw `QueryPerformanceCounter` reading (as Desktop Duplication's `LastPresentTime` gives
+    /// it, in counter ticks, not 100 ns units) on the monotonic clock. Negative is zero.
+    #[must_use]
+    pub fn from_qpc(ticks: i64) -> MonoTime {
+        MonoTime(ticks_to_ns(u64::try_from(ticks).unwrap_or(0), frequency()))
     }
 
     /// Now on the monotonic clock.
@@ -232,6 +239,20 @@ pub fn composition_time(target: MonoTime, arrived: MonoTime, refresh_ns: Option<
     if composed.0 > arrived.0 { arrived } else { composed }
 }
 
+/// A Desktop Duplication picture's composition time from its `LastPresentTime` (`present`, already
+/// on the QPC base, see [`from_qpc`]). Windows does not document which instant the stamp names: one
+/// after the picture `arrived` can only be a present target, and is read as Graphics Capture's is
+/// ([`composition_time`]); one at or before the arrival is taken as the composite itself. A picture
+/// with no stamp (0: only the pointer moved, or the first picture of a duplication) is its arrival.
+#[must_use]
+pub fn duplication_time(present: MonoTime, arrived: MonoTime, refresh_ns: Option<u64>) -> MonoTime {
+    match present {
+        MonoTime(0) => arrived,
+        p if p > arrived => composition_time(p, arrived, refresh_ns),
+        p => p,
+    }
+}
+
 /// A display's refresh period from its mode's rate in hertz; `None` for the 0 and 1 Windows reports
 /// for "the hardware's default".
 #[must_use]
@@ -242,6 +263,22 @@ pub fn refresh_period_ns(hz: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplication_stamp_is_the_composite_unless_it_is_a_target_after_the_arrival() {
+        let arrived = MonoTime(411_838_000_000_000);
+        let refresh = refresh_period_ns(60);
+        // Before the arrival: the composite itself, whatever the refresh.
+        let before = MonoTime(arrived.0 - 3_000_000);
+        assert_eq!(duplication_time(before, arrived, refresh), before);
+        assert_eq!(duplication_time(arrived, arrived, refresh), arrived);
+        // After it: a present target, one refresh back, never after the arrival.
+        assert_eq!(duplication_time(arrived.add_ns(12_400_000), arrived, refresh), MonoTime(arrived.0 - 4_266_666));
+        assert_eq!(duplication_time(arrived.add_ns(30_000_000), arrived, refresh), arrived);
+        assert_eq!(duplication_time(arrived.add_ns(1), arrived, None), arrived);
+        // No stamp: the arrival.
+        assert_eq!(duplication_time(MonoTime(0), arrived, refresh), arrived);
+    }
 
     #[test]
     fn a_present_target_after_the_arrival_becomes_the_composition_one_refresh_before_it() {
