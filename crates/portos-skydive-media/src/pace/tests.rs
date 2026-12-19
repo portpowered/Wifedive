@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
+use super::early::POINTER_REFRESHES;
 use super::*;
 
 const MS: u64 = NS_PER_MS;
@@ -77,6 +78,8 @@ struct Sim {
     injected: Vec<MonoTime>,
     /// Every click or key press injected so far, in order.
     presses: Vec<MonoTime>,
+    /// Every pointer move injected so far, in order.
+    moves: Vec<MonoTime>,
     /// Pictures whose readings say they were still.
     still: Vec<MonoTime>,
     sent: Vec<Sent>,
@@ -96,6 +99,7 @@ impl Sim {
             steps: VecDeque::new(),
             injected: Vec::new(),
             presses: Vec::new(),
+            moves: Vec::new(),
             still: Vec::new(),
             sent: Vec::new(),
             delivered: Vec::new(),
@@ -114,6 +118,22 @@ impl Sim {
         self.readings.push_back((MonoTime(composed), MonoTime(composed + LAG + READ), still));
         if still {
             self.still.push(MonoTime(composed));
+        }
+    }
+
+    /// A picture composed at `composed` that arrives at `arrives`, put in arrival order (its
+    /// reading [`READ`] later when `still` says what it shows).
+    fn deliver(&mut self, composed: u64, arrives: u64, still: Option<bool>) {
+        let (composed, arrives) = (MonoTime(composed), MonoTime(arrives));
+        let at = self.arrivals.partition_point(|a| a.1 <= arrives);
+        self.arrivals.insert(at, (composed, arrives));
+        if let Some(still) = still {
+            let ready = arrives.add_ns(READ);
+            let at = self.readings.partition_point(|r| r.1 <= ready);
+            self.readings.insert(at, (composed, ready, still));
+            if still {
+                self.still.push(composed);
+            }
         }
     }
 
@@ -146,6 +166,7 @@ impl Sim {
                 let at = self.steps.pop_front().unwrap_or_default();
                 self.pacer.input_move(at);
                 self.injected.push(at);
+                self.moves.push(at);
             }
             while self.inputs.front().is_some_and(|&i| i <= self.now) {
                 let at = self.inputs.pop_front().unwrap_or_default();
@@ -186,16 +207,31 @@ impl Sim {
         window > 0 && composed >= input && first == Some(composed) && arrived.since(input) <= window
     }
 
-    /// Whether the picture composed at `composed` and shown at `shown` may have been held for a
-    /// press's answer ([`super::early`]): composed before the hold after a press ended, and shown
-    /// no later than that hold and `slack` past it.
-    fn held_early(&self, composed: MonoTime, shown: Option<MonoTime>, pacing: Pacing, slack: u64) -> bool {
-        let hold = u64::from(pacing.hold_steady_ms) * MS;
-        pacing.hold_early_changes
-            && hold > 0
-            && self.presses.iter().any(|&p| composed.0 < p.0 + hold && shown.is_none_or(|at| p <= at && at.0 <= p.0 + hold + slack))
+    /// The first change (with the avatar shown, not read still) composed within `span` after the
+    /// latest move at or before `press`: that move's pointer.
+    fn pointer_before(&self, press: MonoTime, span: u64) -> Option<MonoTime> {
+        let m = *self.moves.iter().rev().find(|&&m| m <= press)?;
+        let change = |c: &MonoTime| *c >= m && !(self.pacer.classify && self.still.contains(c));
+        self.delivered.iter().map(|d| d.0).find(change).filter(|c| c.since(m) <= span)
     }
 
+    /// Whether the picture composed at `composed`, arrived at `arrived` and shown at `shown` may
+    /// have been held for a press's answer ([`super::early`]): it was still waiting (arrived after
+    /// the press, or waiting for its reading) but was composed before the press or is the pointer
+    /// of a move before it, and went out by the end of the
+    /// hold (the press's, or past the steady slot after the last frame) and `slack`.
+    fn held_early(&self, (composed, arrived): (MonoTime, MonoTime), shown: MonoTime, pacing: Pacing, slack: u64) -> bool {
+        let hold = u64::from(pacing.hold_steady_ms) * MS;
+        if !pacing.hold_early_changes || hold == 0 {
+            return false;
+        }
+        let reading = if self.pacer.classify { CLASSIFY_WAIT_NS } else { 0 };
+        self.presses.iter().any(|&p| {
+            let early = composed < p || self.pointer_before(p, POINTER_REFRESHES * MAX_REFRESH_NS) == Some(composed);
+            let steady = self.sent.iter().rev().find(|s| s.at <= p).map_or(u64::MAX / 2, |s| s.at.0 + pacing.base_gap_ns());
+            early && arrived.0 + reading >= p.0 && shown.0 <= (p.0 + hold).min(steady + hold) + slack
+        })
+    }
     /// The time from each delivered picture's arrival to the first frame that shows it.
     fn waits(&self) -> Vec<u64> {
         self.delivered
@@ -238,34 +274,58 @@ fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
         let newest = sim.delivered.iter().filter(|d| d.1 <= s.at).map(|d| d.0).max();
         assert_eq!(Some(s.send.source), newest, "a frame at {:?} is not the newest picture", s.at);
     }
-    // A change that arrives once the gap has passed goes out on the wake it arrives, after its
-    // reading's wait at most, and an action's first picture with no wait; unless it was held for a
-    // press's answer (too early to show it, or only the avatar changed), when it goes out no later
-    // than the hold after that press (and the lock to the grid).
-    for &(composed, arrived) in &sim.delivered {
-        let before = sim.sent.iter().rev().find(|s| s.at < arrived);
-        if before.is_some_and(|b| arrived.since(b.at) >= pacing.min_gap_ns()) {
-            let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
-            if shown != Some(arrived) && sim.held_early(composed, shown, pacing, postponed + wait) {
-                continue;
-            }
-            if sim.action_picture(composed, pacing) {
-                assert_eq!(shown, Some(arrived), "an action's first picture waited");
-            } else if sim.pacer.classify {
-                // Shown on the steady slot when still; a change waits for its reading at most.
-                let still = sim.still.contains(&composed);
-                assert!(still || shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS), "a picture after the gap waited");
-            } else {
-                assert_eq!(shown, Some(arrived), "a change after the gap waited");
-            }
-        }
-    }
+    check_pictures(sim, pacing, hold + base + postponed + wait, postponed + wait);
     // Only an action's first picture is sent as one.
     for s in sim.sent.iter().filter(|s| s.send.reason == SendReason::AfterAction) {
         assert!(sim.action_picture(s.send.source, pacing), "{:?} sent as an action's first picture", s.send);
     }
 }
 
+/// The invariants of each picture: every one goes out, and frames keep coming to the end of the
+/// run (`tail`: the longest a frame may wait). A change that arrives once the gap has passed goes
+/// out on the wake it arrives, after its reading's wait at most, and an action's first picture
+/// with no wait; unless it was held for a press's answer ([`Sim::held_early`], `slack` past the
+/// hold: the lock to the grid and the reading's wait).
+fn check_pictures(sim: &Sim, pacing: Pacing, tail: u64, slack: u64) {
+    let end = sim.now.0;
+    if let Some(last) = sim.sent.last() {
+        assert!(last.at.0 + tail >= end, "no frame since {:?}", last.at);
+    }
+    for &(composed, arrived) in &sim.delivered {
+        let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
+        assert!(shown.is_some() || arrived.0 + tail > end, "the picture composed at {composed:?} never went out");
+        let before = sim.sent.iter().rev().find(|s| s.at < arrived);
+        if before.is_none_or(|b| arrived.since(b.at) < pacing.min_gap_ns()) {
+            continue;
+        }
+        if shown != Some(arrived) && shown.is_some_and(|at| sim.held_early((composed, arrived), at, pacing, slack)) {
+            continue;
+        }
+        if sim.action_picture(composed, pacing) {
+            assert_eq!(shown, Some(arrived), "an action's first picture waited");
+        } else if sim.pacer.classify {
+            // Shown on the steady slot when still; a change waits for its reading at most.
+            let still = sim.still.contains(&composed);
+            assert!(
+                still || shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS),
+                "a picture after the gap waited: {composed:?}, shown {shown:?}"
+            );
+        } else {
+            assert_eq!(shown, Some(arrived), "a change after the gap waited");
+        }
+    }
+}
+
+/// How a click's pointer reaches the pictures: drawn on the first composite after the move; on a
+/// later one (the compositor sampled the cursor up to half a refresh before it composed); or, as
+/// Desktop Duplication stamps a picture where only the pointer moved, stamped just after the move
+/// (off the grid) and arriving with the next composite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pointer {
+    Next,
+    Late,
+    OffGrid,
+}
 /// Changes on every `every`th composite of a `period` grid from `from` to `to`.
 fn grid(sim: &mut Sim, period: u64, phase: u64, every: u64, from: u64, to: u64) {
     let mut c = phase;

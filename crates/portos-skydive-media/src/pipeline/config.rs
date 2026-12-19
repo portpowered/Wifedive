@@ -10,7 +10,7 @@ pub struct MediaConfig {
     /// mark's NTP time comes from it.
     pub clock: ClockMap,
     /// How context frames are paced (`video_base_fps`, `video_max_fps`,
-    /// `video_predict_refreshes`, `video_hold_steady_ms`, `video_after_action_ms`). The encoders
+    /// `video_predict_refreshes`, `video_hold_steady_ms`, `video_hold_early_changes`, `video_after_action_ms`). The encoders
     /// are opened at the most frames a second it sends, at the level for that rate
     /// ([`Pacing::encoder_fps`], [`Pacing::level`]).
     pub pacing: Pacing,

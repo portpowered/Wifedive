@@ -150,8 +150,7 @@ pub struct Pacing {
     /// an up), a steady frame is held so the change finds its slot free. 0 turns it off.
     pub hold_steady_ms: u32,
     /// While a click or key press waits for its response, a change composed too early to show it
-    /// is held too, for at most `hold_steady_ms` (none with that 0) and only on a known refresh
-    /// grid.
+    /// is held too, for at most `hold_steady_ms` (none with that 0).
     pub hold_early_changes: bool,
     /// The first picture composed after an input step goes out without waiting for its change
     /// reading if it arrives within this long of the input. 0 turns it off.
@@ -441,7 +440,7 @@ impl FramePacer {
         if self.classify && !still {
             self.first_change(composed);
         }
-        self.early.seen(composed, Some(!still), self.classify);
+        self.early.seen(composed, Some(!still), self.classify, self.pointer_span());
         if self.sent_source.is_some_and(|s| composed <= s) {
             return;
         }
@@ -473,7 +472,7 @@ impl FramePacer {
                 self.action_picture = Some(composed);
             }
         }
-        self.early.seen(composed, None, self.classify);
+        self.early.seen(composed, None, self.classify, self.pointer_span());
         if !self.classify {
             self.first_change(composed);
         }

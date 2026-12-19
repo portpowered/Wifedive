@@ -13,12 +13,14 @@ fn spread(waits: &[u64]) -> [f64; 5] {
 }
 
 /// A call's screen for [`call_screen`]: `avatar` redrawing on every composite, `busy` with long runs
-/// of changes, `moves` with each click preceded by the server's move onto its target.
+/// of changes, `moves` with each click preceded by the server's move onto its target, its pointer
+/// reaching the pictures as `pointer` says.
 #[derive(Debug, Clone, Copy)]
 struct Screen {
     avatar: bool,
     busy: bool,
     moves: bool,
+    pointer: Pointer,
 }
 
 /// The composites (by index on a 60 Hz grid) the app changes on in the background: short bursts
@@ -43,19 +45,34 @@ fn background(rng: &mut Rng, t: u64, end: u64, busy: bool) -> std::collections::
 /// A click or key press every 0.3 to 1.5 s. Without `moves` the app answers one to three refreshes
 /// later. With `moves` each is a click 0 to 5 ms after a move onto its target, as the server does:
 /// the pointer is drawn on the first composite after the move, and the app answers two or three
-/// refreshes after that (the recordings: two). Returns the composition time of each click's
-/// answer (with `moves`).
-fn clicks(sim: &mut Sim, rng: &mut Rng, app: &mut std::collections::BTreeSet<u64>, t: u64, end: u64, moves: bool) -> Vec<u64> {
-    let mut answers = Vec::new();
+/// refreshes after that (the recordings: two). [`Pointer::Late`]: the cursor is sampled 0 to 8 ms
+/// before the composite; [`Pointer::OffGrid`]: its picture is stamped at the move (returned with
+/// the composite it arrives with). Returns the composition time of each click's answer (with
+/// `moves`) and the off-grid pointer pictures.
+fn clicks(
+    sim: &mut Sim,
+    rng: &mut Rng,
+    app: &mut std::collections::BTreeSet<u64>,
+    t: u64,
+    end: u64,
+    screen: Screen,
+) -> (Vec<u64>, Vec<(u64, u64)>) {
+    let (mut answers, mut off_grid) = (Vec::new(), Vec::new());
     let mut at = rng.range(100 * MS, 300 * MS);
     while at < end {
         // The first composite after `at`.
         let next = (at - 2 * MS) / t + 1;
-        if moves {
+        if screen.moves {
+            let sample = if screen.pointer == Pointer::Late { rng.range(0, 8 * MS) } else { 0 };
+            let drawn = (at + sample - 2 * MS) / t + 1;
             sim.step(at);
             sim.input(at + rng.range(0, 5 * MS));
-            app.insert(next);
-            let answer = next + 2 + rng.range(0, 1);
+            if screen.pointer == Pointer::OffGrid {
+                off_grid.push((at + 300_000, drawn));
+            } else {
+                app.insert(drawn);
+            }
+            let answer = drawn + 2 + rng.range(0, 1);
             app.extend((answer..).take(usize::try_from(rng.range(1, 3)).unwrap_or(1)));
             answers.push(2 * MS + answer * t);
         } else {
@@ -66,7 +83,7 @@ fn clicks(sim: &mut Sim, rng: &mut Rng, app: &mut std::collections::BTreeSet<u64
         }
         at += rng.range(300 * MS, 1_500 * MS);
     }
-    answers
+    (answers, off_grid)
 }
 
 /// 30 s of a call's screen on a 60 Hz display ([`Screen`], [`background`], [`clicks`]). Returns
@@ -81,10 +98,13 @@ fn call_screen(pacing: Pacing, screen: Screen, seed: u64) -> (Vec<u64>, Vec<u64>
     sim.pacer.classify(screen.avatar);
     let end = 30 * SECOND;
     let mut app = background(&mut rng, t, end, screen.busy);
-    let answers = clicks(&mut sim, &mut rng, &mut app, t, end, screen.moves);
+    let (answers, off_grid) = clicks(&mut sim, &mut rng, &mut app, t, end, screen);
     for n in 0..end / t {
         let c = 2 * MS + n * t;
-        if screen.avatar {
+        if let Some(&(stamp, _)) = off_grid.iter().find(|o| o.1 == n) {
+            // Desktop Duplication's stamp for a picture where the pointer moved, the app or not.
+            sim.deliver(stamp, c + LAG, screen.avatar.then_some(false));
+        } else if screen.avatar {
             sim.read(c, !app.contains(&n));
         } else if app.contains(&n) {
             sim.change(c);
@@ -135,7 +155,11 @@ fn bench_variants() -> [(&'static str, Pacing); 5] {
 /// input's answer's, per variant.
 fn bench_screen(report: &mut String, screen: Screen) -> (Vec<[f64; 5]>, Vec<[f64; 5]>) {
     let kind = if screen.moves {
-        "move then click"
+        match screen.pointer {
+            Pointer::Next => "move then click",
+            Pointer::Late => "move then click, pointer sampled 0-8 ms early",
+            Pointer::OffGrid => "move then click, pointer stamped off the grid",
+        }
     } else if screen.busy {
         "busy"
     } else {
@@ -172,16 +196,18 @@ fn holding_the_slot_after_input_cuts_the_slot_wait_at_30_fps() {
     let mut report =
         String::from("arrived -> encode, 60 Hz display, 5 x 30 s, ms:                 avg    p50    p90    p99    max  (count)\n");
     let mut checks = Vec::new();
-    for (busy, moves) in [(false, false), (true, false), (false, true)] {
+    let screens = [(false, false, Pointer::Next), (true, false, Pointer::Next), (false, true, Pointer::Next)];
+    for (busy, moves, pointer) in screens.into_iter().chain([(false, true, Pointer::Late), (false, true, Pointer::OffGrid)]) {
         for avatar in [false, true] {
-            let (all, near) = bench_screen(&mut report, Screen { avatar, busy, moves });
-            checks.push((all, near, Screen { avatar, busy, moves }));
+            let screen = Screen { avatar, busy, moves, pointer };
+            let (all, near) = bench_screen(&mut report, screen);
+            checks.push((all, near, screen));
         }
     }
     eprintln!("{report}");
     // Every run kept at least 1/30 s between frames (`check`). Indexes: `bench_variants`; avg,
     // p50, p90, p99, max.
-    for (all, near, Screen { avatar, busy, moves }) in checks {
+    for (all, near, Screen { avatar, busy, moves, pointer }) in checks {
         // The hold cuts the wait of an input's first change, most on a screen that is otherwise
         // quiet, and every change waits no more than a refresh (and its reading) longer than
         // before at worst.
@@ -193,9 +219,13 @@ fn holding_the_slot_after_input_cuts_the_slot_wait_at_30_fps() {
         // A raised rate takes changes as they arrive, after at most their reading's 2 ms.
         assert!(near[3][0] <= 2.2 && all[3][2] <= 2.2, "{report}");
         // The early-change rule never costs an input's first change, and halves a click's answer's
-        // wait after the server's pointer move.
+        // wait after the server's pointer move. With the pointer sampled late the hold alone does
+        // better and the rule gains less: an app change between the pointer and the answer takes
+        // the slot either way.
         assert!(near[4][0] <= near[2][0] + 0.1 && all[4][4] <= all[0][4] + 2.0, "{report}");
-        if moves {
+        if moves && pointer == Pointer::Late {
+            assert!(near[4][0] < near[2][0] - 1.0, "{report}");
+        } else if moves {
             assert!(near[4][0] < near[2][0] / 2.0, "{report}");
         }
     }

@@ -6,9 +6,11 @@
 //! a refresh or two after it, waits up to a whole slot for the next one.
 //!
 //! So, from a click or key press on, a change that cannot show it does not take the slot: one
-//! composed before the press, or, when a pointer move came before the press, before half a
-//! refresh past the composite that first drew the pointer (it may come after the press). It is
-//! held, the newest held picture replacing older ones as always, and goes out:
+//! composed before the press, or the pointer's picture when a move came before the press. That is
+//! the first change composed at or after the move (with the avatar shown, the first whose reading
+//! shows more than the avatar), within [`POINTER_REFRESHES`] refreshes of it, as it comes: when the compositor sampled the cursor, and so which composite drew it (perhaps
+//! one after the press), is not known in advance. It is held, the newest held picture replacing
+//! older ones as always, and goes out:
 //!
 //! - when a picture that can show the press arrives (with the avatar shown, once a reading shows a
 //!   changed tile in one: a picture that only the avatar redrew is not the response): that picture
@@ -18,15 +20,23 @@
 //!   effect holds the pointer's picture no longer than it holds a steady frame;
 //! - when the press's prediction would expire ([`EXPECT_REFRESHES`] past the composite).
 //!
+//! A frame that must be an IDR (a new size, a new encoder, a PLI) carries the held picture, so it
+//! too can wait up to `hold_steady_ms` for the press's answer.
+//!
 //! A press inside the window of the one before keeps that window, and a picture that answered one
 //! press is never held for the next, so a run of presses keeps the frames coming. The hold is off
-//! with `hold_steady_ms` 0, and while the refresh grid is not known (variable refresh, or the first
-//! pictures of a call). The pacer hears a press only when it is injected: a pointer picture that
-//! arrived before that, with the slot free, has gone out already. The executor runs one command
-//! at a time, so it cannot say at the move that a click follows; in the simulator, hearing the
-//! press at the move instead changes the answer's wait by under 0.1 ms.
-use super::{CLASSIFY_WAIT_NS, EXPECT_REFRESHES, FramePacer};
+//! with `hold_steady_ms` 0; it needs no stable refresh grid. A move that is heard after the press
+//! it came before (both noted between two steps) still marks its pointer's picture. The pacer hears
+//! a press only when it is injected: a pointer picture that arrived before that, with the slot
+//! free, has gone out already. The executor runs one command at a time, so it cannot say at the
+//! move that a click follows; in the simulator, hearing the press at the move instead changes the
+//! answer's wait by under 0.1 ms.
+
+use super::{CLASSIFY_WAIT_NS, EXPECT_REFRESHES, FramePacer, MAX_REFRESH_NS};
 use crate::clock::MonoTime;
+
+/// The pointer is drawn on a composite at most this many refreshes after the move.
+pub(super) const POINTER_REFRESHES: u64 = 2;
 
 /// The hold's state: whether it is on, and the press it waits for.
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,10 +53,16 @@ pub(super) struct Early {
     answered: Option<MonoTime>,
     /// The latest pointer move the executor injected.
     last_move: Option<MonoTime>,
+    /// The composition of that move's picture, once it arrived.
+    pointer: Option<MonoTime>,
+    /// No picture composed after that move arrived yet.
+    awaiting: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
+    /// The press waited for.
+    press: MonoTime,
     /// Pictures composed before this cannot show the press.
     before: MonoTime,
     /// The hold ends here whatever comes.
@@ -70,60 +86,92 @@ impl Early {
         }
     }
 
-    /// A picture composed at `composed` that can show the press, if it arrives after it, ends the
-    /// hold: on arrival (`changed`: `None`) without the avatar, once its reading shows a changed
-    /// tile (`Some(true)`) with it.
-    pub(super) fn seen(&mut self, composed: MonoTime, changed: Option<bool>, classify: bool) {
+    /// A pointer move injected at `at`: its picture is the next to arrive, if within the span.
+    fn moved(&mut self, at: MonoTime) {
+        if self.last_move.is_none_or(|m| m < at) {
+            self.last_move = Some(at);
+            self.pointer = None;
+            self.awaiting = true;
+        }
+    }
+
+    /// The picture composed at `composed` arrived (`changed`: `None`) or was read. A change is one
+    /// that arrived without the avatar, or whose reading shows a changed tile (`Some(true)`) with
+    /// it (a picture only the avatar redrew is not). The first change composed after a move is its
+    /// pointer's if within `span` of it, and holds with the press it came before. A later one, if
+    /// it comes after the press, can show it and ends the hold.
+    pub(super) fn seen(&mut self, composed: MonoTime, changed: Option<bool>, classify: bool, span: u64) {
         if changed.is_some() {
             self.last_read = self.last_read.max(Some(composed));
         }
-        let response = if classify { changed == Some(true) } else { changed.is_none() };
-        if response && self.window.is_some_and(|w| composed >= w.before) {
+        let change = if classify { changed == Some(true) } else { changed.is_none() };
+        if !change {
+            return;
+        }
+        if let Some(m) = self.last_move.filter(|&m| self.awaiting && composed >= m) {
+            self.awaiting = false;
+            if composed.since(m) <= span {
+                self.pointer = Some(composed);
+                if let Some(w) = self.window.as_mut().filter(|w| m <= w.press) {
+                    w.before = w.before.max(composed.add_ns(1));
+                }
+            }
+        }
+        if self.window.is_some_and(|w| composed >= w.before) {
             self.window = None;
             self.answered = Some(composed);
         }
     }
 }
-
 impl FramePacer {
     /// The executor injected a pointer move at `at`: an input step ([`Self::input_step`]) whose
-    /// picture, the pointer drawn on the next composite, cannot show a click that follows it.
+    /// picture, the pointer drawn on a composite soon after, cannot show a click that follows it.
     pub fn input_move(&mut self, at: MonoTime) {
         self.input_step(at);
-        self.early.last_move = self.early.last_move.max(Some(at));
+        self.early.moved(at);
+    }
+
+    /// How long after a move its pointer's picture may be composed: [`POINTER_REFRESHES`] of the
+    /// refresh grid, or of the slowest refresh while the grid is not stable.
+    pub(super) fn pointer_span(&self) -> u64 {
+        POINTER_REFRESHES * if self.refresh.stable() { self.refresh.period } else { MAX_REFRESH_NS }
     }
 
     /// A click or key press injected at `at`: from now on, changes composed too early to show it
-    /// are held (see the module docs). Nothing when the rule or the steady hold is off, or the
-    /// refresh grid is unknown; a press inside the last one's window keeps that window.
+    /// are held (see the module docs). Nothing when the rule or the steady hold is off; a press
+    /// inside the last one's window keeps that window.
     pub(super) fn hold_early(&mut self, at: MonoTime) {
         let since = *self.early.press_since_sent.get_or_insert(at);
         if !self.early.on || self.hold_steady == 0 || self.early.window.is_some_and(|w| at < w.before) {
             return;
         }
-        let Some(next) = self.refresh.next_composite(at) else { return };
-        let t = self.refresh.period;
-        // Composed before the press, or the pointer of a move before it (on the first composite
-        // after the move, maybe after the press too): half a refresh past it, for the stamps' jitter.
-        let pointer = self.early.last_move.filter(|&m| m <= at).and_then(|m| self.refresh.next_composite(m));
-        let before = pointer.map_or(at, |p| at.max(p.add_ns(t / 2)));
+        // Composed before the press, or the pointer of a move before it, if that arrived already.
+        let pointer = self.early.pointer.filter(|_| self.early.last_move.is_some_and(|m| m <= at));
+        let before = pointer.map_or(at, |p| at.max(p.add_ns(1)));
         // Never longer than a steady frame is held: the hold past the slot after the last frame.
         let steady = self.last_sent.map_or(MonoTime(u64::MAX), |last| last.add_ns(self.base_gap + self.hold_steady));
-        let until = since.add_ns(self.hold_steady).min(steady).min(next.add_ns(t * EXPECT_REFRESHES));
-        self.early.window = Some(Window { before, until });
+        let mut until = since.add_ns(self.hold_steady).min(steady);
+        if let Some(next) = self.refresh.next_composite(at) {
+            until = until.min(next.add_ns(self.refresh.period * EXPECT_REFRESHES));
+        }
+        self.early.window = Some(Window { press: at, before, until });
     }
+
     /// Until when the held picture composed at `composed` (arrived at `arrived`) waits for a
     /// press's response, if it does: to the end of the hold if it is too early to show the press,
     /// or with the avatar shown and its reading still (only the avatar changed); for its reading,
-    /// up to [`CLASSIFY_WAIT_NS`], if that has not come.
+    /// up to [`CLASSIFY_WAIT_NS`], if that has not come. An action's first picture that can show
+    /// the press skips its reading as always (`after_action_ms`).
     pub(super) fn early_until(&self, composed: MonoTime, arrived: MonoTime) -> Option<MonoTime> {
         let w = self.early.window.filter(|_| self.early.answered.is_none_or(|a| composed > a))?;
-        if composed < w.before || (self.classify && self.early.last_read.is_some_and(|r| r >= composed)) {
+        if composed < w.before {
             Some(w.until)
-        } else if self.classify {
-            Some(arrived.add_ns(CLASSIFY_WAIT_NS).min(w.until))
-        } else {
+        } else if !self.classify || self.action_picture == Some(composed) {
             None
+        } else if self.early.last_read.is_some_and(|r| r >= composed) {
+            Some(w.until)
+        } else {
+            Some(arrived.add_ns(CLASSIFY_WAIT_NS).min(w.until))
         }
     }
 }

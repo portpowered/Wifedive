@@ -20,6 +20,9 @@ pub(super) struct Refresh {
     /// Inconsistent gaps in a row, and consistent ones since the estimate last changed course.
     outliers: u32,
     run: u32,
+    /// Stamps set aside off a stable grid ([`Self::off_grid`]), and on-grid gaps since the last.
+    set_aside: u32,
+    clean: u32,
 }
 
 const fn smooth(old: u64, new: u64) -> u64 {
@@ -28,6 +31,9 @@ const fn smooth(old: u64, new: u64) -> u64 {
 
 impl Refresh {
     pub(super) fn observe(&mut self, composed: MonoTime, arrived: MonoTime) {
+        if self.off_grid(composed) {
+            return;
+        }
         let delay = arrived.0.saturating_sub(composed.0);
         if let Some(lag) = self.lag {
             self.lag_deviation = smooth(self.lag_deviation, delay.abs_diff(lag));
@@ -83,6 +89,34 @@ impl Refresh {
                 self.reseed(gap);
             }
         }
+    }
+
+    /// Whether the stamp `composed` is set aside: off a stable grid, as Desktop Duplication stamps a
+    /// picture where only the pointer moved (at the move, not at a composite). It then moves
+    /// neither the period, its jitter, the grid's phase nor the arrival delay. [`RESEED_OUTLIERS`]
+    /// of them before [`CONFIRMING_GAPS`] on-grid gaps clear the count are a real change (a new
+    /// rate, or a variable one), and the last is observed as before.
+    fn off_grid(&mut self, composed: MonoTime) -> bool {
+        let Some(last) = self.last.filter(|&l| self.stable() && composed > l) else { return false };
+        let (gap, t) = (composed.since(last), self.period);
+        let k = (gap + t / 2) / t;
+        if k > MAX_FOLD.max(self.anchor.1) {
+            return false;
+        }
+        if k > 0 && gap.abs_diff(k * t) * OUTLIER_DIVISOR <= t {
+            self.clean += 1;
+            if self.clean >= CONFIRMING_GAPS {
+                self.set_aside = 0;
+            }
+            return false;
+        }
+        self.clean = 0;
+        self.set_aside += 1;
+        if self.set_aside >= RESEED_OUTLIERS {
+            self.set_aside = 0;
+            return false;
+        }
+        true
     }
 
     /// Starts over from one gap: unlocked until [`CONFIRMING_GAPS`] confirm it.
