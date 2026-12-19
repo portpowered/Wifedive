@@ -83,6 +83,9 @@ const ENV_ALLOW: &[&str] = &[
     "TMPDIR",
     "HOME",
     "USERPROFILE",
+    // The person's own Codex home: a Wifedive droid reads their Codex sign-in there, the one
+    // the runtime gives Wifedive's calls (`portos-runtime`'s `sign_in`). A path, no secret.
+    "CODEX_HOME",
     "LANG",
     "LC_ALL",
     "RUST_LOG",

@@ -6,6 +6,29 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-18
+
+- **No ChatGPT sign-in card for someone signed in to Codex.** With the Skydive voice, the character
+  no longer shows the device-code card when you are signed in to Codex already
+  (`~/.codex/auth.json`, or `CODEX_HOME`): it reads your plan from that sign-in, as calls do. 0.8.1
+  fixed this for setup and calls, but not for the character.
+- **Setup's microphone step works on a first run.** "Windows default microphone" opened no
+  microphone before Windows had granted the setup window the microphone, so the step showed
+  "Couldn't use the microphone" (`MICROPHONE_UNAVAILABLE`) and Try again failed the same way. It now
+  opens the default microphone, asks for the permission, and switches to a microphone picked by name
+  once names show. The card's Details now say which step failed and why.
+
+### Security and privacy
+
+- The character's Codex sign-in check, plan reading and any sign-in now use your own Codex home
+  (`~/.codex`, or `CODEX_HOME`) when you are signed in there, with the Skydive voice only. The
+  credentials still go only to `https://chatgpt.com`. No new network access, permissions or data
+  kept.
+
+### Upgrade notes
+
+- None.
+
 ## [0.8.1] - 2026-12-18
 
 - **No second Codex sign-in.** With the Skydive voice, setup skips its Codex sign-in when you are

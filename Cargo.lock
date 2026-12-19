@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "portos"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3130,7 +3130,7 @@ dependencies = [
  "portos-cloud",
  "portos-config",
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-local-mcp",
  "portos-runtime",
  "portos-testkit",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "portos-agent"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -3155,7 +3155,7 @@ dependencies = [
  "portos-codex",
  "portos-domain",
  "portos-jsonrpc 0.1.0",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-plugin-sdk",
  "portos-ruby",
  "portos-testkit",
@@ -3173,14 +3173,14 @@ dependencies = [
 
 [[package]]
 name = "portos-cloud"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "portos-config",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "reqwest",
  "rustls",
  "rustls-native-certs",
@@ -3208,12 +3208,12 @@ dependencies = [
 
 [[package]]
 name = "portos-computer-use"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "portos-domain",
  "portos-ipc-security",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-plugin-sdk",
  "portos-windows-desktop",
  "serde",
@@ -3223,7 +3223,7 @@ dependencies = [
 
 [[package]]
 name = "portos-config"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "portos-domain"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "portos-ipc-security"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "portos-jsonrpc"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3280,9 +3280,9 @@ dependencies = [
 
 [[package]]
 name = "portos-local-mcp"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "serde",
  "serde_json",
  "tokio",
@@ -3290,10 +3290,10 @@ dependencies = [
 
 [[package]]
 name = "portos-media"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -3302,10 +3302,10 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-host"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3315,10 +3315,10 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-sdk"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3328,14 +3328,14 @@ dependencies = [
 
 [[package]]
 name = "portos-rtc-receiver"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "cpal",
  "minifb",
  "openh264",
  "opus",
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-plugin-sdk",
  "serde_json",
  "socket2",
@@ -3347,14 +3347,14 @@ dependencies = [
 
 [[package]]
 name = "portos-ruby"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "portos-runtime"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3363,7 +3363,7 @@ dependencies = [
  "portos-config",
  "portos-domain",
  "portos-ipc-security",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-media",
  "portos-plugin-host",
  "portos-plugin-sdk",
@@ -3381,11 +3381,11 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-computer-use",
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-plugin-sdk",
  "portos-skydive",
  "portos-skydive-audio",
@@ -3409,7 +3409,7 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-audio"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "opus",
  "thiserror 2.0.21",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "portos-skydive-core",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-input"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-skydive-media",
  "portos-windows-desktop",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-media"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "portos-rtc-receiver",
  "thiserror 2.0.21",
@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-overlay"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "ab_glyph",
  "png",
@@ -3460,10 +3460,10 @@ dependencies = [
 
 [[package]]
 name = "portos-skydive-transport"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "dirs 6.0.0",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-testkit",
  "reqwest",
  "serde",
@@ -3480,13 +3480,13 @@ dependencies = [
 
 [[package]]
 name = "portos-testkit"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
  "portos-config",
  "portos-domain",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-plugin-host",
  "portos-plugin-sdk",
  "serde_json",
@@ -3500,13 +3500,13 @@ dependencies = [
 
 [[package]]
 name = "portos-tray"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "png",
  "portos-agent",
  "portos-config",
  "portos-ipc-security",
- "portos-jsonrpc 0.8.1",
+ "portos-jsonrpc 0.8.2",
  "portos-runtime",
  "portos-testkit",
  "serde",
@@ -3532,7 +3532,7 @@ dependencies = [
 
 [[package]]
 name = "portos-windows-desktop"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "windows 0.101.0",
  "windows-sys 0.61.2",

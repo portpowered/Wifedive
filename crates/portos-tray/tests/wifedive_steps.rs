@@ -80,6 +80,138 @@ fn microphone_step(page: &mut Cdp, th: &TestHome, tray: &SetupTray) -> Value {
     listed
 }
 
+/// The setup window's `WebView2` on a first run, before the microphone's permission is granted:
+/// Chromium's `enumerateDevices` then lists one device of each kind, with no id and no label (the
+/// test browser's auto-grant shows them at once). Granted, by the first `getUserMedia` that opens,
+/// they show. What the page asks for (`window.asked`) and the tracks it opens (`window.opened`) are
+/// kept.
+const UNGRANTED: &str = r#"
+window.ipc = { postMessage() {} };
+(() => {
+  const md = navigator.mediaDevices;
+  const enumerate = md.enumerateDevices.bind(md);
+  const open = md.getUserMedia.bind(md);
+  let granted = false;
+  window.asked = [];
+  window.opened = [];
+  md.enumerateDevices = async () => {
+    const all = await enumerate();
+    if (granted) return all;
+    return [...new Set(all.map((d) => d.kind))].map((kind) => ({ kind, deviceId: "", label: "", groupId: "" }));
+  };
+  md.getUserMedia = async (constraints) => {
+    window.asked.push(JSON.parse(JSON.stringify(constraints)));
+    const stream = await open(constraints);
+    granted = true;
+    window.opened.push(stream.getAudioTracks()[0].label);
+    return stream;
+  };
+})();
+"#;
+
+/// Shows the microphone step with `microphone` saved, and waits for the meter to move or the card.
+fn open_the_microphone_step(page: &mut Cdp, microphone: &str) -> Value {
+    until(page, "!!window.PortosOobe");
+    let state = json!({"wifedive": {"display": "off", "microphone": microphone, "analytics": {"analytics": true}, "displays": []}});
+    // The step on show (no tray state comes to move setup.js on), so its card can be read.
+    eval(page, "document.querySelectorAll('body > section').forEach((s) => s.classList.toggle('on', s.id === 'view-mic'))");
+    eval(
+        page,
+        &format!(
+            "window.PortosOobe.init(() => {{}}, () => {{}}, () => {{}}); window.PortosOobe.update({state}); window.PortosOobe.shown('view-mic')"
+        ),
+    );
+    until(page, "+document.getElementById('mic-meter').getAttribute('aria-valuenow') > 0 || !document.getElementById('mic-error').hidden");
+    browser::error_card(page, "#mic-error")
+}
+
+/// A first run's microphone step, the permission not granted yet: the Windows default opens (it
+/// asks for no device by id, whose id is still empty: an exact empty id is an
+/// `OverconstrainedError` that never asks for the permission, so Try again failed the same way),
+/// and the microphones are listed once it has. A microphone saved by name opens once the names show.
+#[test]
+fn the_microphone_step_opens_the_microphone_before_its_permission_is_granted() {
+    let Some(exe) = browser::find_or_skip("microphone_before_the_grant") else { return };
+    let th = TestHome::new();
+    let mut setup = Setup::open_with_ipc(&exe, &th, Setup::ready_state(&th), UNGRANTED);
+    let page = &mut setup.page;
+
+    let card = open_the_microphone_step(page, "");
+    assert_eq!(card["hidden"], true, "the Windows default opens: {card}");
+    assert_eq!(eval(page, "window.asked"), json!([{"audio": true}]), "the Windows default, by no id");
+    let listed = eval(page, "[...document.getElementById('mic-pick').options].map((o) => o.value)");
+    assert_eq!(listed, json!(["", "Fake Audio Input 1", "Fake Audio Input 2"]), "listed once granted");
+    assert_eq!(eval(page, "document.getElementById('mic-pick').value"), "");
+
+    // Opened again, with a microphone saved by name: the default first (no names yet), then that one.
+    eval(page, "window.beforeReopen = true; location.reload()");
+    until(page, "!window.beforeReopen && !!window.PortosOobe");
+    let card = open_the_microphone_step(page, "Fake Audio Input 2");
+    assert_eq!(card["hidden"], true, "{card}");
+    until(page, "window.opened.at(-1) === 'Fake Audio Input 2'");
+    assert_eq!(eval(page, "window.asked[0]"), json!({"audio": true}));
+    assert_eq!(eval(page, "window.asked.at(-1).audio.deviceId.exact === ''"), false, "never an empty id");
+    assert_eq!(eval(page, "document.getElementById('mic-pick').value"), "Fake Audio Input 2");
+}
+
+/// The card's Details say which step failed and how: the error's name, its constraint and message.
+#[test]
+fn the_microphone_card_says_which_step_failed_and_why() {
+    let Some(exe) = browser::find_or_skip("microphone_details") else { return };
+    let th = TestHome::new();
+    // Refused before the page runs: the page may open the microphone as soon as it loads.
+    let refuse = "window.ipc = { postMessage() {} }; \
+                  navigator.mediaDevices.getUserMedia = () => Promise.reject(new OverconstrainedError('deviceId', ''));";
+    let mut setup = Setup::open_with_ipc(&exe, &th, Setup::ready_state(&th), refuse);
+    let page = &mut setup.page;
+    open_the_microphone_step(page, "");
+    // The card as drawn, once it carries its code. The tray's state can reach the page late and
+    // move it to another step, which hides the card: show the microphone step again to read it.
+    let deadline = std::time::Instant::now() + WAIT;
+    let card = loop {
+        eval(page, "document.querySelectorAll('body > section').forEach((s) => s.classList.toggle('on', s.id === 'view-mic'))");
+        let card = browser::error_card(page, "#mic-error");
+        if card["hidden"] == false && !card["code"].is_null() {
+            break card;
+        }
+        assert!(std::time::Instant::now() < deadline, "the microphone card never showed: {card}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!((&card["code"], &card["what"]), (&json!("MICROPHONE_UNAVAILABLE"), &json!("The microphone didn't open.")), "{card}");
+    assert_eq!(
+        card["detail"], "The microphone didn't open: getUserMedia failed with OverconstrainedError (constraint deviceId).",
+        "{card}"
+    );
+
+    eval(
+        page,
+        "navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Could not start audio source', 'NotReadableError'))",
+    );
+    click(page, "mic-retry");
+    until(page, "document.querySelector('#mic-error .error-card-raw').textContent.includes('NotReadableError')");
+    let card = browser::error_card(page, "#mic-error");
+    assert_eq!(card["what"], "Another app is using the microphone.", "{card}");
+    assert_eq!(
+        card["detail"],
+        "The microphone is in use by another app: getUserMedia failed with NotReadableError (Could not start audio source).",
+        "{card}"
+    );
+
+    // The microphone opened, the page's audio did not: it is closed again.
+    eval(
+        page,
+        "delete navigator.mediaDevices.getUserMedia; window.tracks = []; \
+         const open = MediaDevices.prototype.getUserMedia; \
+         navigator.mediaDevices.getUserMedia = async (c) => { const s = await open.call(navigator.mediaDevices, c); window.tracks.push(...s.getTracks()); return s; }; \
+         window.AudioContext = function () { throw new DOMException('no output device', 'NotSupportedError'); }",
+    );
+    click(page, "mic-retry");
+    until(page, "document.querySelector('#mic-error .error-card-raw').textContent.includes('AudioContext')");
+    let card = browser::error_card(page, "#mic-error");
+    assert_eq!(card["detail"], "The microphone didn't open: AudioContext failed with NotSupportedError (no output device).", "{card}");
+    until(page, "window.tracks.length > 0 && window.tracks.every((t) => t.readyState === 'ended')");
+}
+
 /// Step 6: Turn off stores the choice and goes on; Back, then Continue, stores it on again.
 fn statistics_step(page: &mut Cdp, th: &TestHome, tray: &SetupTray) {
     assert_eq!(eval(page, "document.getElementById('next').textContent"), "Continue");

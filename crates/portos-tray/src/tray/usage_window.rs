@@ -154,6 +154,7 @@ mod tests {
             avatar_window: data.join("unused"),
             avatar_data: data.join("webview"),
             character: Ok(None),
+            own_codex_home: None,
         };
         std::fs::create_dir_all(&paths.codex_home).unwrap();
         if voice == "wifedive" {

@@ -35,6 +35,7 @@ async fn droid_with_files(codex: PathBuf, files: &[&str]) -> Fixture {
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let droid = Droid::start(settings(), paths, None).await.unwrap();
     Fixture { dir, droid }
@@ -309,6 +310,7 @@ async fn configured_droid(settings: Settings, files: &[(&str, &str)], deadlines:
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let droid = Droid::start_with(settings, paths, None, deadlines).await.unwrap();
     until(&droid, "idle", |s| s.state == "idle").await;
@@ -360,6 +362,7 @@ async fn starting_droid(files: &[(&str, &str)], deadlines: Deadlines) -> (tempfi
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
         character: Ok(None),
+        own_codex_home: None,
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();

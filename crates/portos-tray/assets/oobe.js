@@ -77,13 +77,28 @@
     audio = null;
   }
 
-  // What getUserMedia's failure means, in words the error card knows.
-  function micMessage(e) {
-    if (e?.name === "NotAllowedError") return "Access to the microphone is blocked in Windows privacy settings.";
-    if (e?.name === "NotFoundError") return "There's no microphone connected.";
-    if (e?.name === "NotReadableError") return "The microphone is in use by another app.";
-    return `The microphone didn't open: ${e?.message || e}`;
+  // What failed, for the card's Details: the step, and the error's name, constraint and message.
+  function why(step, e) {
+    const said = [e?.constraint && `constraint ${e.constraint}`, e?.message].filter(Boolean).join(", ");
+    return `${step} failed with ${e?.name || String(e)}${said ? ` (${said})` : ""}`;
   }
+
+  // What the failure at `step` means, in words the error card knows, then why.
+  function micMessage(step, e) {
+    const reason = why(step, e);
+    if (e?.name === "NotAllowedError") return `Access to the microphone is blocked in Windows privacy settings: ${reason}.`;
+    if (e?.name === "NotFoundError") return `There's no microphone connected: ${reason}.`;
+    if (e?.name === "NotReadableError") return `The microphone is in use by another app: ${reason}.`;
+    return `The microphone didn't open: ${reason}.`;
+  }
+
+  // The microphone listed as `label`. None for the Windows default (""), and none without a
+  // label and an id: until the microphone's permission is granted, Chromium lists one microphone
+  // with neither, and an exact empty id matches no microphone (an OverconstrainedError that never
+  // asks for the permission, so the labels never show).
+  const listed = (mics, label) => (label ? mics.find((m) => m.label === label && m.deviceId) : undefined);
+
+  const ask = (device) => navigator.mediaDevices.getUserMedia({ audio: device ? { deviceId: { exact: device.deviceId } } : true });
 
   async function listMics() {
     const pick = $("mic-pick");
@@ -101,14 +116,25 @@
     if (opening) return;
     opening = true;
     stop();
+    let step = "enumerateDevices";
+    let stream = null;
     try {
       const mics = await listMics();
-      const label = $("mic-pick").value;
-      const device = mics.find((m) => m.label === label);
-      const constraints = { audio: device ? { deviceId: { exact: device.deviceId } } : true };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      // Labels show once access is granted.
-      if (!mics.some((m) => m.label)) await listMics();
+      step = "getUserMedia";
+      stream = await ask(listed(mics, $("mic-pick").value));
+      if (!mics.some((m) => m.label)) {
+        // Labels show once access is granted: list them, then open the microphone picked if the
+        // Windows default stood in for it.
+        step = "enumerateDevices";
+        const device = listed(await listMics(), $("mic-pick").value);
+        if (device && stream.getAudioTracks()[0]?.label !== device.label) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = null;
+          step = "getUserMedia";
+          stream = await ask(device);
+        }
+      }
+      step = "AudioContext";
       const ctx = new AudioContext();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -123,8 +149,10 @@
       window.PortosErrors.hide($("mic-error"));
       $("mic-test").disabled = false;
     } catch (e) {
+      // Opened, then the page's audio failed: let the microphone go.
+      if (stream && !audio) stream.getTracks().forEach((t) => t.stop());
       $("mic-test").disabled = true;
-      window.PortosErrors.show($("mic-error"), { code: "MICROPHONE_UNAVAILABLE", message: micMessage(e) });
+      window.PortosErrors.show($("mic-error"), { code: "MICROPHONE_UNAVAILABLE", message: micMessage(step, e) });
     } finally {
       opening = false;
     }
