@@ -150,12 +150,19 @@ fn claudia_is_never_blank_while_the_window_resizes() {
 
     // Asleep, and dozing: a second into her sleeping animation.
     page.eval("window.__claudia.state('sleeping')").unwrap();
+    // Her clock is read once she is asleep: the switch lands on a later frame, and a time
+    // read before it may belong to the animation she was leaving.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let t0 = page.eval("window.__claudia.inspect().frames.t").unwrap().as_f64().unwrap();
+    let mut t0 = None;
     loop {
         let i = page.eval("window.__claudia.inspect()").unwrap();
-        if i["activity"] == "Sleeping" && i["frames"]["t"].as_f64().unwrap() > t0 + 1.5 {
-            break;
+        if i["activity"] == "Sleeping" {
+            let t = i["frames"]["t"].as_f64().unwrap();
+            match t0 {
+                None => t0 = Some(t),
+                Some(start) if t > start + 1.5 => break,
+                Some(_) => {}
+            }
         }
         assert!(Instant::now() < deadline, "she does not sleep: {i}");
         std::thread::sleep(Duration::from_millis(50));
