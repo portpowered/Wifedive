@@ -34,6 +34,11 @@ const LEGACY_MATCH_MS: f64 = 5.0;
 const NS_PER_MS: f64 = 1_000_000.0;
 const US_PER_MS: f64 = 1_000.0;
 
+/// The turn boundaries of [`Model::boundaries`].
+pub const INTERRUPTED: &str = "interrupted in between";
+pub const SPOKEN_SUMMARY: &str = "spoken summary in between";
+pub const TASK_UPDATE: &str = "task changed in between";
+
 /// The message lanes, in drawing order: what a message is about.
 pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"];
 
@@ -118,6 +123,8 @@ pub struct Action {
     /// How long it queued behind an earlier command still running (`waited_for.overlap_ns`): 0 when
     /// a version 3 row names none, `None` before version 3.
     pub queued: Option<f64>,
+    /// The request turn `e2e.command_ready` attributed it to, when it did.
+    pub turn: Option<u64>,
     pub extra: Value,
 }
 
@@ -180,6 +187,10 @@ pub struct Model {
     pub decisions: Vec<Decision>,
     /// Turn, start and end.
     pub speech: Vec<(u64, f64, Option<f64>)>,
+    /// Where one model turn ends and another starts, besides speech: `e2e.interrupted`,
+    /// `e2e.spoken_summary`, and each `memory.update` that changes a task (a request starting,
+    /// changing or finishing). Time and what it was, sorted by time.
+    pub boundaries: Vec<(f64, &'static str)>,
     pub end: f64,
     /// Rows from before `e2e.action_stages` and `e2e.memory_ack`: bars come from the messages.
     pub legacy: bool,
@@ -271,6 +282,10 @@ impl Model {
             m.legacy_actions(&diagnostics, ms);
             m.legacy_acks();
         }
+        let tasks = m.messages.iter().filter(|msg| msg.incoming && msg.kind == "memory.update");
+        let changed = tasks.filter(|msg| msg.data["update"]["upsert_tasks"].as_array().is_some_and(|t| !t.is_empty()));
+        m.boundaries.extend(changed.map(|msg| (msg.t, TASK_UPDATE)));
+        m.boundaries.sort_by(|a, b| a.0.total_cmp(&b.0));
         let types = server::command_types(&m.messages);
         for a in &mut m.actions {
             a.command_type = a.command_id.as_ref().and_then(|id| types.get(id)).cloned();
@@ -284,11 +299,17 @@ impl Model {
         let mut visible = BTreeMap::new();
         let mut evidence = BTreeMap::new();
         let mut turns: BTreeMap<u64, (Option<f64>, Option<f64>)> = BTreeMap::new();
+        let mut ready_turns = BTreeMap::new();
         for d in rows {
             let at = ms(&d["at_ns"]);
             match d["event"].as_str().unwrap_or("") {
                 "e2e.speech_start" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().0 = at,
                 "e2e.speech_end" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().1 = at,
+                "e2e.command_ready" => {
+                    ready_turns.insert(d["action"].as_u64(), d["turn"].as_u64());
+                }
+                "e2e.interrupted" => self.boundaries.extend(at.map(|t| (t, INTERRUPTED))),
+                "e2e.spoken_summary" => self.boundaries.extend(at.map(|t| (t, SPOKEN_SUMMARY))),
                 "e2e.visible_change" => {
                     visible.insert(d["action"].as_u64(), at);
                 }
@@ -300,6 +321,7 @@ impl Model {
                     stages_version: Some(d["stages_version"].as_u64().unwrap_or(1)),
                     steps: d["input_steps"].as_array().map_or_default(Vec::as_slice).iter().map(|s| step(s, &ms)).collect(),
                     queued: queued(d),
+                    turn: None,
                     evidence: false,
                     kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
                     command_type: None,
@@ -327,6 +349,7 @@ impl Model {
             }
         }
         for a in &mut self.actions {
+            a.turn = ready_turns.get(&a.ordinal).copied().flatten();
             a.visible_change = visible.get(&a.ordinal).copied().flatten();
             if let Some(&[frame, change, region]) = evidence.get(&a.ordinal) {
                 a.app_change = region;
@@ -375,6 +398,7 @@ impl Model {
                 kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
                 batch_seq: row.and_then(|i| self.messages.get(i)?.data["batch_seq"].as_u64()),
                 ordinal: Some(action),
+                turn: d["turn"].as_u64(),
                 visible_change: at("e2e.visible_change", action).map(|(t, _)| t),
                 ..Action::default()
             };

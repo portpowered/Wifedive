@@ -308,10 +308,11 @@ fn chart(id: &str, title: &str, note: &str, unit: &str, breakdowns: &[Breakdown]
                 esc(&missing.join(", "))
             )
         };
+        let left_out = left_out(b);
         let bars = svg(&view, title, b).unwrap_or_else(|| r#"<p class="note">Nothing recorded for this kind.</p>"#.to_owned());
         let _ = write!(
             html,
-            r#"<div class="kind-view" data-kind="{}"{hidden}><p class="note"><b>n = {} {unit}</b> of {} {} actions.{}</p>{}{bars}{missing}{}</div>"#,
+            r#"<div class="kind-view" data-kind="{}"{hidden}><p class="note"><b>n = {} {unit}</b> of {} {} actions.{}</p>{left_out}{}{bars}{missing}{}</div>"#,
             b.kind,
             b.whole.n,
             b.actions,
@@ -325,6 +326,30 @@ fn chart(id: &str, title: &str, note: &str, unit: &str, breakdowns: &[Breakdown]
     html
 }
 
+/// The cycles left out and why, and the invalid combined stages, as a note.
+fn left_out(b: &Breakdown) -> String {
+    let mut html = String::new();
+    if !b.excluded.is_empty() {
+        let total: usize = b.excluded.iter().map(|(_, n)| n).sum();
+        let why: Vec<String> = b.excluded.iter().map(|(why, n)| format!("{n} {why}")).collect();
+        let _ =
+            write!(html, r#"<p class="note excluded"><b>Excluded: {total} {}</b> ({}).</p>"#, plural(total, "cycle"), esc(&why.join("; ")));
+    }
+    if b.invalid > 0 {
+        let _ = write!(
+            html,
+            r#"<p class="note excluded"><b>Invalid: {} {}</b> whose older <code>frame_captured</code> stamp came after the next stamp: counted, not used.</p>"#,
+            b.invalid,
+            plural(b.invalid, "action")
+        );
+    }
+    html
+}
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 { one.to_owned() } else { format!("{one}s") }
+}
+
 /// Both charts, or `None` when the recording has no actions.
 pub fn html(b: &Breakdowns) -> Option<String> {
     if b.owner.is_empty() {
@@ -333,14 +358,14 @@ pub fn html(b: &Breakdowns) -> Option<String> {
     let owner = chart(
         "owner-chart",
         "Response cycle by owner",
-        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole). <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
+        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole), counted only while that next command is part of the same model turn. The recording has no response ids, so a cycle is left out when the action is not the last command of its batch (<code>batch_seq</code>: the model sent the next one with it), when the next command's request turn differs (<code>e2e.command_ready</code> <code>turn</code>, where set), when user speech overlaps it (<code>e2e.speech_start</code>/<code>speech_end</code>), or when an <code>e2e.interrupted</code>, an <code>e2e.spoken_summary</code> or a <code>memory.update</code> that changes a task falls between the command and the next. No time cutoff is applied. <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
         "cycles",
         &b.owner,
     );
     let client = chart(
         "client-chart",
         "Our client time for one action, by stage",
-        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps, the queue and the frame's arrival and encode times need <code>stages_version</code> 3; older recordings show them as not recorded. Each bar stacks the stages' own statistic; the whole is measured per action.",
+        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps and the frame's arrival and encode times need <code>stages_version</code> 3. For versions 1 and 2 the queue is decoded → selected, dispatch is selected → first input, button down → up is first → last input (the button-down <code>SendInput</code> wait cannot be separated), and the frame is one combined stage from <code>frame_captured</code> to sent (on version 2 the composition → <code>frame_captured</code> part is shown as change → capture arrival). Those stamps could be taken after the capture, so an action with a negative stage is counted as invalid and left out of the chart, and its cycle out of the cycle chart. Each bar stacks the stages' own statistic; the whole is measured per action.",
         "actions",
         &b.client,
     );

@@ -3,6 +3,8 @@
 //! action; a part with fewer than [`MIN_SAMPLES`] samples, or whose fields the recording lacks, is
 //! not recorded (never 0).
 
+use std::collections::BTreeMap;
+
 use super::model::{Action, FrameTimes, Model, Step};
 use super::stats::Spread;
 
@@ -25,8 +27,9 @@ pub const KINDS: [(&str, &[&str]); 5] = [
 /// The owners of one response cycle, in drawing order.
 pub const OWNERS: [&str; 4] = ["Us (client)", "App / OS", "Network (ICE round trip)", "Server (residual)"];
 
-/// Our own time for one action, in drawing order. They tile command received → changed frame sent.
-pub const STAGES: [&str; 10] = [
+/// Our own time for one action, in drawing order. They tile command received → changed frame sent;
+/// the last is the four frame stages in one, for rows before version 3.
+pub const STAGES: [&str; 11] = [
     "decode",
     "queued behind earlier command",
     "dispatch → button down",
@@ -37,6 +40,7 @@ pub const STAGES: [&str; 10] = [
     "encoder wait (send slot)",
     "encode",
     "hand-off / send",
+    "capture → sent (combined, v1/v2)",
 ];
 
 /// One part of a chart: its samples' count and, with at least [`MIN_SAMPLES`] of them, their spread.
@@ -65,6 +69,10 @@ pub struct Breakdown {
     pub whole: Part,
     pub app_specific: usize,
     pub any_composite: usize,
+    /// Cycles left out, per reason (owner chart).
+    pub excluded: Vec<(&'static str, usize)>,
+    /// Actions whose combined capture → sent came out negative and was not used (client chart).
+    pub invalid: usize,
 }
 
 /// `owner`: the response cycle by owner, `client`: our time by stage; one breakdown per kind present.
@@ -78,6 +86,8 @@ pub struct Breakdowns {
 struct Change {
     at: f64,
     app_specific: bool,
+    /// Version 2's capture mark, when the stage row's frame is the change's.
+    captured: Option<f64>,
     arrived: Option<f64>,
     encode_start: Option<f64>,
     encoded: Option<f64>,
@@ -107,6 +117,7 @@ fn change(a: &Action, pictures: &Pictures) -> Option<Change> {
     let stage_frame = |at: f64, app_specific: bool| Change {
         at,
         app_specific,
+        captured: a.at("frame_composed").and(a.at("frame_captured")),
         arrived: a.at("frame_arrived"),
         encode_start: a.at("frame_encode_start"),
         encoded: a.at("frame_encoded"),
@@ -121,13 +132,13 @@ fn change(a: &Action, pictures: &Pictures) -> Option<Change> {
     }
     // A later picture than the stage row's: its own video row has the split.
     let Some((composed, f)) = pictures.from(at) else {
-        return Some(Change { at, app_specific: true, arrived: None, encode_start: None, encoded: None, sent: None });
+        return Some(Change { at, app_specific: true, captured: None, arrived: None, encode_start: None, encoded: None, sent: None });
     };
     let arrived = f.composed_to_arrived.map(|d| composed + d);
     let encode_start = arrived.zip(f.arrived_to_encoder).map(|(t, d)| t + d);
     let encoded = encode_start.zip(f.encode).map(|(t, d)| t + d);
     let sent = f.composition_to_send.map(|d| composed + d).or_else(|| encoded.zip(f.encoded_to_send).map(|(t, d)| t + d));
-    Some(Change { at, app_specific: true, arrived, encode_start, encoded, sent })
+    Some(Change { at, app_specific: true, captured: None, arrived, encode_start, encoded, sent })
 }
 
 fn diff(to: Option<f64>, from: Option<f64>) -> Option<f64> {
@@ -140,50 +151,154 @@ fn rtt_at(rtt: &[(f64, f64)], t: f64) -> Option<f64> {
     i.checked_sub(1).and_then(|p| rtt.get(p)).or_else(|| rtt.get(i)).map(|r| r.1)
 }
 
+/// Why a response cycle was left out, in the order they are checked.
+pub const NOT_LAST_IN_BATCH: &str = "not the last command of its batch (the model sent the next with it)";
+pub const NO_NEXT: &str = "no later command";
+pub const OTHER_TURN: &str = "next command in another request turn";
+pub const USER_SPEECH: &str = "user speech in between";
+pub const INVALID_FRAME: &str = "frame stamps out of order (invalid)";
+
+/// What the cycles and frame lookups need from the whole recording.
+struct Context<'a> {
+    pictures: Pictures<'a>,
+    /// Each action's received time and index, sorted by time.
+    arrivals: Vec<(f64, usize)>,
+    rtt: Vec<(f64, f64)>,
+    /// The highest action ordinal of each batch.
+    last_in_batch: BTreeMap<u64, u64>,
+    model: &'a Model,
+}
+
+impl<'a> Context<'a> {
+    fn new(model: &'a Model) -> Self {
+        let mut arrivals: Vec<(f64, usize)> = model.actions.iter().enumerate().filter_map(|(i, a)| Some((a.at("received")?, i))).collect();
+        arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut rtt: Vec<(f64, f64)> = model.rtt.iter().filter_map(|(t, ms)| Some(((*t)?, *ms))).collect();
+        rtt.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut last_in_batch: BTreeMap<u64, u64> = BTreeMap::new();
+        for a in &model.actions {
+            if let (Some(batch), Some(ordinal)) = (a.batch_seq, a.ordinal) {
+                let last = last_in_batch.entry(batch).or_insert(ordinal);
+                *last = (*last).max(ordinal);
+            }
+        }
+        Self { pictures: Pictures::new(&model.frames), arrivals, rtt, last_in_batch, model }
+    }
+
+    /// The next command after `sent` and whether it is still `a`'s model turn: `Err` says why not.
+    /// Batches are one server message each; the recording has no response ids, so a turn ends at user
+    /// speech, `e2e.interrupted`, `e2e.spoken_summary`, a task change or a different request turn.
+    fn next_in_turn(&self, a: &Action, received: f64, sent: f64) -> Result<f64, &'static str> {
+        if let (Some(batch), Some(ordinal)) = (a.batch_seq, a.ordinal)
+            && self.last_in_batch.get(&batch).is_some_and(|last| *last > ordinal)
+        {
+            return Err(NOT_LAST_IN_BATCH);
+        }
+        let i = self.arrivals.partition_point(|(t, _)| *t <= sent);
+        let Some(&(next, index)) = self.arrivals.get(i) else { return Err(NO_NEXT) };
+        let next_turn = self.model.actions.get(index).and_then(|n| n.turn);
+        if a.turn.zip(next_turn).is_some_and(|(x, y)| x != y) {
+            return Err(OTHER_TURN);
+        }
+        if self.model.speech.iter().any(|(_, start, end)| *start <= next && end.is_none_or(|end| end > received)) {
+            return Err(USER_SPEECH);
+        }
+        let from = self.model.boundaries.partition_point(|(t, _)| *t <= received);
+        match self.model.boundaries.get(from) {
+            Some((t, why)) if *t <= next => Err(why),
+            _ => Ok(next),
+        }
+    }
+}
+
 /// One action's samples: its change's basis (`Some(true)`: app-specific), its stages and the whole
-/// received → changed frame sent, and its cycle by owner and the whole received → next command.
+/// received → changed frame sent, and its cycle by owner and the whole received → next command, or
+/// why its cycle was left out. `invalid`: an older row's capture stage came out negative.
 struct Samples {
     basis: Option<bool>,
     stages: [Option<f64>; STAGES.len()],
     whole: Option<f64>,
+    invalid: bool,
     owners: [Option<f64>; OWNERS.len()],
     cycle: Option<f64>,
+    excluded: Option<&'static str>,
 }
 
+/// The first `stages_version` whose rows split the input into steps and the frame into its stages.
+const SPLIT_VERSION: u64 = 3;
+
 impl Samples {
-    /// `arrivals` and `rtt` sorted by time.
-    fn of(a: &Action, pictures: &Pictures, arrivals: &[f64], rtt: &[(f64, f64)]) -> Self {
-        let (received, decoded) = (a.at("received"), a.at("decoded"));
+    fn of(a: &Action, cx: &Context) -> Self {
+        let (received, decoded, selected) = (a.at("received"), a.at("decoded"), a.at("selected"));
+        let split = a.stages_version.is_some_and(|v| v >= SPLIT_VERSION);
         // The main step: the button for a click or drag, the wheel, the key; a move only for a move.
         let main: Option<&Step> = a.steps.iter().find(|s| s.kind != "move").or_else(|| a.steps.first());
         let last = a.steps.last();
         let input_end = last.and_then(|s| s.send_end).or_else(|| a.at("input_last"));
-        let c = change(a, pictures);
+        let c = change(a, &cx.pictures);
         let at = c.as_ref().map(|c| c.at);
         let frame = |pick: fn(&Change) -> Option<f64>| c.as_ref().and_then(pick);
         let sent = frame(|c| c.sent);
-        let stages = [
-            diff(decoded, received),
-            a.queued,
-            main.and_then(|m| Some(m.send_start? - decoded? - a.queued?)),
-            main.and_then(|m| diff(m.send_end, m.send_start)),
-            main.zip(last).and_then(|(m, l)| diff(l.send_end, m.send_end)),
-            diff(at, input_end),
-            diff(frame(|c| c.arrived), at),
-            diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
-            diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
-            diff(sent, frame(|c| c.encoded)),
-        ];
-        // The model's answer to the frame: the first command to arrive after it was sent.
-        let next = sent.and_then(|s| arrivals.get(arrivals.partition_point(|t| *t <= s)).copied());
-        let network = next.and_then(|t| rtt_at(rtt, t));
-        let owners = [
-            diff(input_end, received).zip(diff(sent, at)).map(|(before, after)| before + after),
-            diff(at, input_end),
-            network,
-            diff(diff(next, sent), network),
-        ];
-        Self { basis: c.map(|c| c.app_specific), stages, whole: diff(sent, received), owners, cycle: diff(next, received) }
+        // Before version 3 the frame is one stage, `frame_captured` → sent (v1: `frame_captured` is the
+        // composition, the change itself; v2: the capture mark, after the composition). Those stamps
+        // could be taken after the capture, so a negative stage is invalid and not used.
+        let older = !split && frame(|c| c.arrived).is_none();
+        let captured = frame(|c| c.captured);
+        let to_capture = diff(captured, at).filter(|_| older);
+        let combined = diff(sent, captured.or(at)).filter(|_| older);
+        let invalid = combined.is_some_and(|d| d < 0.0) || to_capture.is_some_and(|d| d < 0.0);
+        let stages = if split {
+            [
+                diff(decoded, received),
+                a.queued,
+                main.and_then(|m| Some(m.send_start? - decoded? - a.queued?)),
+                main.and_then(|m| diff(m.send_end, m.send_start)),
+                main.zip(last).and_then(|(m, l)| diff(l.send_end, m.send_end)),
+                diff(at, input_end),
+                diff(frame(|c| c.arrived), at),
+                diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
+                diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
+                diff(sent, frame(|c| c.encoded)),
+                None,
+            ]
+        } else {
+            // Older rows: decode → selected is the queue, selected → first input the dispatch, first →
+            // last input the button down → up; their SendInput wait cannot be told apart.
+            let first = a.at("input_first");
+            [
+                diff(decoded, received),
+                diff(selected, decoded),
+                diff(first, selected),
+                None,
+                diff(a.at("input_last"), first),
+                diff(at, input_end),
+                to_capture.or_else(|| diff(frame(|c| c.arrived), at)),
+                diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
+                diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
+                diff(sent, frame(|c| c.encoded)),
+                combined,
+            ]
+        };
+        // An invalid action is counted, not used: none of its stages, so the rest still tile the whole.
+        let (stages, whole) = if invalid { ([None; STAGES.len()], None) } else { (stages, diff(sent, received)) };
+        let (mut owners, mut cycle, mut excluded) = ([None; OWNERS.len()], None, None);
+        if let (Some(received), Some(sent), Some(at)) = (received, sent, at) {
+            match cx.next_in_turn(a, received, sent) {
+                Err(why) => excluded = Some(why),
+                Ok(_) if invalid || sent < at => excluded = Some(INVALID_FRAME),
+                Ok(next) => {
+                    let network = rtt_at(&cx.rtt, next);
+                    owners = [
+                        input_end.map(|end| end - received + sent - at),
+                        input_end.map(|end| at - end),
+                        network,
+                        network.map(|n| next - sent - n),
+                    ];
+                    cycle = Some(next - received);
+                }
+            }
+        }
+        Self { basis: c.map(|c| c.app_specific), stages, whole, invalid, owners, cycle, excluded }
     }
 }
 
@@ -208,16 +323,27 @@ fn breakdown<const N: usize>(
         whole: Part::new("measured whole", &wholes),
         app_specific: samples.iter().filter(|s| s.basis == Some(true)).count(),
         any_composite: samples.iter().filter(|s| s.basis == Some(false)).count(),
+        excluded: Vec::new(),
+        invalid: 0,
     }
 }
 
+/// How many of `samples` were left out for each reason, in the order first seen.
+fn excluded(samples: &[&Samples]) -> Vec<(&'static str, usize)> {
+    let mut out: Vec<(&'static str, usize)> = Vec::new();
+    for why in samples.iter().filter_map(|s| s.excluded) {
+        match out.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, n)) => *n += 1,
+            None => out.push((why, 1)),
+        }
+    }
+    out.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    out
+}
+
 pub fn breakdowns(model: &Model) -> Breakdowns {
-    let pictures = Pictures::new(&model.frames);
-    let mut arrivals: Vec<f64> = model.actions.iter().filter_map(|a| a.at("received")).collect();
-    arrivals.sort_by(f64::total_cmp);
-    let mut rtt: Vec<(f64, f64)> = model.rtt.iter().filter_map(|(t, ms)| Some(((*t)?, *ms))).collect();
-    rtt.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let samples: Vec<(&Action, Samples)> = model.actions.iter().map(|a| (a, Samples::of(a, &pictures, &arrivals, &rtt))).collect();
+    let cx = Context::new(model);
+    let samples: Vec<(&Action, Samples)> = model.actions.iter().map(|a| (a, Samples::of(a, &cx))).collect();
     let mut out = Breakdowns::default();
     for (kind, members) in KINDS {
         let chosen: Vec<&Samples> =
@@ -225,8 +351,14 @@ pub fn breakdowns(model: &Model) -> Breakdowns {
         if chosen.is_empty() {
             continue;
         }
-        out.owner.push(breakdown(kind, &chosen, &OWNERS, |s| s.owners, |s| s.cycle));
-        out.client.push(breakdown(kind, &chosen, &STAGES, |s| s.stages, |s| s.whole));
+        out.owner.push(Breakdown { excluded: excluded(&chosen), ..breakdown(kind, &chosen, &OWNERS, |s| s.owners, |s| s.cycle) });
+        let invalid = chosen.iter().filter(|s| s.invalid).count();
+        let mut client = Breakdown { invalid, ..breakdown(kind, &chosen, &STAGES, |s| s.stages, |s| s.whole) };
+        // The combined stage only for older rows: a version 3 recording has none to show.
+        if client.parts.last().is_some_and(|p| p.n == 0) && invalid == 0 {
+            client.parts.pop();
+        }
+        out.client.push(client);
     }
     out
 }

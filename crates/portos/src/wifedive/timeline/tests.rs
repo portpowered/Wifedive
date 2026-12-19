@@ -475,6 +475,7 @@ fn v3_click(s: u64, id: &str, region_at: u64) -> Vec<Value> {
     let d = &mut click["data"];
     d["stages_version"] = json!(3);
     d["action"] = json!(s);
+    d["batch_seq"] = json!(s);
     for (k, ms) in [
         ("decoded_ns", s + 1),
         ("staged_ns", s + 1),
@@ -504,6 +505,7 @@ fn v3_move(at: u64, id: &str) -> Value {
     let mut mv = stages(id, "move", at, at + 3, None);
     mv["data"]["stages_version"] = json!(3);
     mv["data"]["action"] = json!(at);
+    mv["data"]["batch_seq"] = json!(at);
     mv["data"]["stamps"]["decoded_ns"] = json!((at + 1) * MS);
     mv
 }
@@ -575,33 +577,109 @@ fn an_app_specific_change_after_the_stage_rows_frame_takes_its_own_video_row() {
     assert_eq!((click.app_specific, click.any_composite), (3, 0));
 }
 
-#[test]
-fn an_older_recording_renders_with_its_missing_stages_not_recorded() {
-    // stages_version 1: frame_captured is the composition time; no steps, queue or frame split.
-    let mut rows = vec![origin()];
-    for (n, s) in [(1u64, 1000u64), (2, 2000), (3, 3000)] {
-        let mut click = stages(&format!("cmd:c{n}"), "click", s, s + 21, Some(s + 30));
-        click["data"]["stamps"]["decoded_ns"] = json!((s + 1) * MS);
-        click["data"]["stamps"]["input_last_ns"] = json!((s + 20) * MS);
-        click["data"]["stamps"]["frame_sent_ns"] = json!((s + 40) * MS);
-        rows.push(click);
+/// A `stages_version` 1 click at `s` ms: decoded +1, selected +2, first input +5, last +20, the
+/// composition (`frame_captured`) +30 and sent `sent` ms after it arrived.
+fn v1_click(s: u64, sent: u64) -> Value {
+    let mut click = stages(&format!("cmd:c{s}"), "click", s, s + 21, Some(s + 30));
+    click["data"]["action"] = json!(s);
+    click["data"]["batch_seq"] = json!(s);
+    for (k, ms) in [("decoded_ns", s + 1), ("input_first_ns", s + 5), ("input_last_ns", s + 20), ("frame_sent_ns", s + sent)] {
+        click["data"]["stamps"][k] = json!(ms * MS);
     }
-    let model = Model::read(rows);
+    click
+}
+
+#[test]
+fn an_older_recording_takes_its_stages_from_the_stamps_it_has_and_marks_the_rest_not_recorded() {
+    let model = Model::read([origin(), v1_click(1000, 40), v1_click(2000, 40), v1_click(3000, 40)]);
     let b = super::breakdown::breakdowns(&model);
     let click = &b.client[0];
-    assert_eq!(values(click, |s| s.max), [Some(1.0), None, None, None, None, Some(10.0), None, None, None, None]);
-    assert_eq!((click.whole.n, click.app_specific, click.any_composite), (3, 0, 3), "the first composite: no evidence rows");
+    // Decode 1, queued (decoded → selected) 1, dispatch (selected → first input) 3, down → up (first → last) 15,
+    // up → change 10, the combined frame_captured → sent 10: the whole 40.
+    let stages = values(click, |s| s.max);
+    let expected = [Some(1.0), Some(1.0), Some(3.0), None, Some(15.0), Some(10.0), None, None, None, None, Some(10.0)];
+    assert_eq!(stages, expected);
+    assert_eq!(stages.iter().flatten().sum::<f64>(), 40.0, "the stages still tile received → frame sent");
+    assert_eq!(click.whole.spread.map(|s| (s.count, s.max)), Some((3, 40.0)));
+    assert_eq!((click.app_specific, click.any_composite, click.invalid), (0, 3, 0), "the first composite: no evidence rows");
     let owner = &b.owner[0];
-    assert_eq!(values(owner, |s| s.max), [Some(30.0), Some(10.0), None, None], "no next command, no round trip");
+    assert!(owner.parts.iter().all(|p| p.spread.is_none()), "two cycles are too few: {owner:?}");
+    assert_eq!(owner.parts.iter().map(|p| p.n).collect::<Vec<_>>(), [2, 2, 0, 0], "no round trip recorded");
+    assert_eq!(owner.excluded, [(super::breakdown::NO_NEXT, 1)], "the last click has no next command");
     let html = super::render(&page(&model, "call"), &super::report::html(&tables(&model)));
     let section = html.split_once(r#"<section id="breakdown">"#).unwrap().1.split_once("</section>").unwrap().0;
     assert!(section.contains("<h3>Response cycle by owner</h3>") && section.contains("<h3>Our client time for one action, by stage</h3>"));
     assert!(section.contains(r#"<svg class="bars""#) && section.contains("first new composite after the input"), "{section}");
     assert!(
-        section.contains("queued behind earlier command: not recorded")
+        section.contains("button-down SendInput wait: not recorded")
+            && section.contains("capture → sent (combined, v1/v2)")
             && section.contains(r#"<td colspan="6" class="muted">not recorded</td>"#)
     );
+    assert!(section.contains("<b>Excluded: 1 cycle</b> (1 no later command)."), "{section}");
     assert!(!section.contains("<td></td>") && !section.contains("NaN"));
+}
+
+#[test]
+fn a_version_2_frame_split_at_its_capture_mark_and_a_negative_stage_is_invalid_not_used() {
+    let v2 = |s: u64, captured: u64| {
+        let mut click = v1_click(s, 40);
+        click["data"]["stages_version"] = json!(2);
+        click["data"]["stamps"]["frame_composed_ns"] = json!((s + 28) * MS);
+        click["data"]["stamps"]["frame_captured_ns"] = json!((s + captured) * MS);
+        click
+    };
+    // The fourth's capture mark is after its frame was sent; the fifth was composed after it.
+    let rows = [origin(), v2(1000, 30), v2(2000, 30), v2(3000, 30), v2(4000, 45), v2(5000, 26)];
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let click = &b.client[0];
+    let stages = values(click, |s| s.max);
+    let expected = [Some(1.0), Some(1.0), Some(3.0), None, Some(15.0), Some(8.0), Some(2.0), None, None, None, Some(10.0)];
+    assert_eq!(stages, expected, "composition → capture mark, then the mark → sent");
+    assert_eq!((click.actions, click.invalid, click.whole.n), (5, 2, 3), "invalid actions are counted, not used");
+    assert_eq!(click.parts.iter().map(|p| p.n).max(), Some(3));
+    let html = super::bars::html(&b).unwrap();
+    assert!(html.contains("<b>Invalid: 2 actions</b>"), "{html}");
+}
+
+#[test]
+fn a_cycle_counts_only_when_the_next_command_is_in_the_same_model_turn() {
+    use super::breakdown::{NOT_LAST_IN_BATCH, OTHER_TURN, USER_SPEECH};
+    use super::model::{INTERRUPTED, SPOKEN_SUMMARY, TASK_UPDATE};
+    let mut rows = three_clicks();
+    // Each of these clicks is answered by a move 400 ms later, but something ends the turn in between.
+    for (n, s) in [(4u64, 4000u64), (5, 5000), (6, 6000), (7, 7000), (8, 8000)] {
+        rows.extend(v3_click(s, &format!("cmd:c{n}"), s + 30));
+        rows.push(v3_move(s + 400, &format!("cmd:m{n}")));
+    }
+    rows.extend([
+        diagnostic(4100, json!({"event": "e2e.speech_start", "turn": 1})),
+        diagnostic(4200, json!({"event": "e2e.speech_end", "turn": 1})),
+        diagnostic(5100, json!({"event": "e2e.spoken_summary", "turn": 1})),
+        message("client_in", 6100, "memory.update", json!({"update": {"upsert_tasks": [{"id": 2, "state": "done"}]}})),
+        message("client_in", 6150, "memory.update", json!({"update": {"upsert_items": [{"kind": "reasoning"}], "upsert_tasks": []}})),
+        diagnostic(7100, json!({"event": "e2e.interrupted"})),
+        diagnostic(8000, json!({"event": "e2e.command_ready", "action": 8000, "turn": 1})),
+        diagnostic(8400, json!({"event": "e2e.command_ready", "action": 8400, "turn": 2})),
+    ]);
+    // A ninth click whose batch also carries the next command.
+    let mut ninth = v3_click(9000, "cmd:c9", 9030);
+    let mut with_it = v3_move(9001, "cmd:m9");
+    with_it["data"]["batch_seq"] = json!(9000);
+    ninth[0]["data"]["action"] = json!(8999);
+    ninth[1]["data"]["action"] = json!(8999);
+    rows.extend(ninth);
+    rows.push(with_it);
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let click = &b.owner[0];
+    assert_eq!(click.whole.spread.map(|s| (s.count, s.max)), Some((3, 500.0)), "only the three clean cycles");
+    let mut excluded = click.excluded.clone();
+    excluded.sort_unstable();
+    let mut expected =
+        vec![(USER_SPEECH, 1), (SPOKEN_SUMMARY, 1), (TASK_UPDATE, 1), (INTERRUPTED, 1), (OTHER_TURN, 1), (NOT_LAST_IN_BATCH, 1)];
+    expected.sort_unstable();
+    assert_eq!(excluded, expected, "a reasoning-only memory.update is no boundary");
+    let html = super::bars::html(&b).unwrap();
+    assert!(html.contains("<b>Excluded: 6 cycles</b>") && html.contains("1 user speech in between"), "{html}");
 }
 
 #[test]
