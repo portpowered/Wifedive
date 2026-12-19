@@ -126,8 +126,9 @@ impl Duplication {
     /// Duplicates the output of `gpu`'s adapter that shows `monitor` and starts the thread. Fails
     /// (and the caller falls back to Graphics Capture) when the display is not on that adapter (a
     /// hybrid-GPU laptop), Windows refuses (`E_ACCESSDENIED`, `DXGI_ERROR_UNSUPPORTED`, too many
-    /// duplications), the display is rotated, or the cursor or conversion shaders do not compile. A
-    /// first picture in a format neither copied nor converted ends the thread with that reason.
+    /// duplications), the display is rotated, it is HDR and Windows has no `DuplicateOutput1`, or the
+    /// cursor or conversion shaders do not compile. A first picture in a format neither copied nor
+    /// converted, or on HDR no converted picture within 1 s, ends the thread with that reason.
     pub fn new(gpu: &Gpu, monitor: HMONITOR) -> Result<Self, MediaError> {
         let (acquire, ring, size) = acquire::Acquire::open(gpu, monitor)?;
         let state = State { ring, size, generation: 0, queue: VecDeque::with_capacity(QUEUE + 1), held: 0, resized: false, failed: None };

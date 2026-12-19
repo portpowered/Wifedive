@@ -14,8 +14,10 @@
 //! `E_ACCESSDENIED` on a secure desktop such as UAC or the lock screen, too many duplications) for
 //! as long as that lasts; after any other failure (the display no longer on the adapter, pictures at
 //! another size) for [`OUTAGE_MAX_NS`] from the outage's start. A new size rebuilds the ring and is
-//! reported once. A lost device, a display that comes back rotated, a new desktop picture in a format
-//! neither copied nor converted ([`desktop::refusal`]), an outage past that, or a panic, ends the
+//! reported once. A lost device, a display that comes back rotated (or HDR with no
+//! `DuplicateOutput1`), a new desktop picture in a format neither copied nor converted
+//! ([`desktop::refusal`]), an HDR display with no converted picture within
+//! [`desktop::FIRST_PRESENT_MAX_NS`], an outage past that, or a panic, ends the
 //! thread with an error: the lane rebuilds its pipeline, which finds the display again and falls back
 //! to Graphics Capture if the duplication cannot start.
 
@@ -23,12 +25,14 @@ use windows::Win32::Foundation::{E_ACCESSDENIED, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_SESSION_DISCONNECTED, DXGI_ERROR_UNSUPPORTED,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIDevice, IDXGIOutput, IDXGIOutput1,
-    IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+    IDXGIOutput5, IDXGIOutput6, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR};
 use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HICON, ICONINFO};
@@ -175,6 +179,8 @@ pub(super) struct Acquire {
     pointer: Pointer,
     /// The next picture is the first of a new duplication: always handed on.
     fresh: bool,
+    /// When the duplication was last made.
+    opened: MonoTime,
     refresh_ns: Option<u64>,
     /// The last present's composition time: the refresh grid a pointer-only picture is put on.
     grid: Option<MonoTime>,
@@ -188,9 +194,9 @@ impl Acquire {
     /// The duplication of `monitor` on `gpu`'s adapter, with its ring (also returned for the lane)
     /// and the display's size.
     pub fn open(gpu: &Gpu, monitor: HMONITOR) -> Result<(Self, Vec<ID3D11Texture2D>, Size), MediaError> {
-        let (duplication, size, origin) = duplicate(&gpu.device, monitor).map_err(|f| f.error)?;
+        let Made { duplication, size, origin, hdr } = duplicate(&gpu.device, monitor).map_err(|f| f.error)?;
         let painter = Painter::new(&gpu.device, &gpu.context)?;
-        let desktop = Desktop::new(&gpu.device, &gpu.context, size)?;
+        let desktop = Desktop::new(&gpu.device, &gpu.context, size, hdr)?;
         let (ring, targets) = ring(&gpu.device, size)?;
         let acquire = Self {
             device: gpu.device.clone(),
@@ -204,6 +210,7 @@ impl Acquire {
             painter,
             pointer: Pointer::seeded(origin),
             fresh: true,
+            opened: clock::now(),
             refresh_ns: refresh_ns(monitor),
             grid: None,
             last: MonoTime(0),
@@ -233,6 +240,9 @@ impl Acquire {
 
     fn turn(&mut self, shared: &Shared) -> Result<(), MediaError> {
         let Some(duplication) = self.duplication.clone() else { return self.reopen(shared) };
+        if desktop::first_present_overdue(self.desktop.hdr(), self.desktop.ready(), self.opened, clock::now()) {
+            return self.lost(Failed::lasting(MediaError::Unsupported(desktop::NO_HDR_PRESENT)));
+        }
         clock::sleep_until(self.last.add_ns(MIN_INTERVAL_NS));
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
@@ -295,7 +305,8 @@ impl Acquire {
             return Ok(Taken::Wrong(Failed::other(MediaError::Unsupported("the duplicated picture is not the display's size"))));
         }
         // Read before the picture is released (below, by the caller).
-        if let Err(e) = self.desktop.update(&self.device, &self.context, &texture, desc.Format, present || fresh) {
+        let new = desktop::takes_desktop(present, fresh, self.desktop.hdr(), desc.Format);
+        if let Err(e) = self.desktop.update(&self.context, &texture, desc.Format, new) {
             return Ok(Taken::Wrong(Failed::lasting(e)));
         }
         let Some(slot) = shared.state().free_slot() else { return Ok(Taken::Skipped) };
@@ -355,7 +366,7 @@ impl Acquire {
     /// lane hears of it. Waits [`WAIT_MS`] before returning when it cannot be made yet.
     fn reopen(&mut self, shared: &Shared) -> Result<(), MediaError> {
         let monitor = HMONITOR(self.monitor as *mut core::ffi::c_void);
-        let (duplication, size, origin) = match duplicate(&self.device, monitor) {
+        let Made { duplication, size, origin, hdr } = match duplicate(&self.device, monitor) {
             Ok(made) => made,
             Err(failed) => {
                 self.lost(failed)?;
@@ -374,7 +385,8 @@ impl Acquire {
             drop(state);
             shared.wake();
         }
-        (self.refresh_ns, self.grid) = (refresh_ns(monitor), None);
+        (self.refresh_ns, self.grid, self.opened) = (refresh_ns(monitor), None, clock::now());
+        self.desktop.set_hdr(hdr);
         self.duplication = Some(duplication);
         self.pointer.seed(origin);
         self.fresh = true;
@@ -410,21 +422,44 @@ fn output(device: &ID3D11Device, monitor: HMONITOR) -> Result<(IDXGIOutput, RECT
     Err(MediaError::Unsupported("the display is not on the capture device's adapter"))
 }
 
+/// A new duplication of a display.
+struct Made {
+    duplication: IDXGIOutputDuplication,
+    size: Size,
+    /// The output's top-left corner on the virtual desktop.
+    origin: POINT,
+    /// The display is in HDR (colour space G2084).
+    hdr: bool,
+}
+
 /// Duplicates `monitor`'s output on `device`, as 8-bit BGRA (`DuplicateOutput1`, which converts the
 /// pictures that carry a present from a 16-bit float or HDR desktop, where Windows has it; else
-/// `DuplicateOutput`, which does the same on a 16-bit float SDR desktop), with the display's size
-/// and the output's top-left corner on the virtual desktop.
-fn duplicate(device: &ID3D11Device, monitor: HMONITOR) -> Result<(IDXGIOutputDuplication, Size, POINT), Failed> {
+/// `DuplicateOutput`, which does the same on a 16-bit float SDR desktop but not on an HDR one, so it
+/// is refused there).
+fn duplicate(device: &ID3D11Device, monitor: HMONITOR) -> Result<Made, Failed> {
     let (output, at) = output(device, monitor).map_err(Failed::other)?;
+    // SAFETY: plain COM call. Without `IDXGIOutput6` (before Windows 10 1703) the display is not HDR.
+    let colour = output.cast::<IDXGIOutput6>().and_then(|o| unsafe { o.GetDesc1() }).map(|d| d.ColorSpace);
+    let hdr = colour.is_ok_and(|c| c == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
     let formats = [DXGI_FORMAT_B8G8R8A8_UNORM];
+    let output5 = output.cast::<IDXGIOutput5>();
     // SAFETY: a live device of the output's adapter; the format list outlives the call.
-    let made = output.cast::<IDXGIOutput5>().and_then(|o| unsafe { o.DuplicateOutput1(device, 0, &formats) });
-    let duplication = if let Ok(d) = made {
-        d
-    } else {
-        let output: IDXGIOutput1 = output.cast().map_err(|e| Failed::call("DXGI output 1.1", &e))?;
-        // SAFETY: a live device of the output's adapter.
-        unsafe { output.DuplicateOutput(device) }.map_err(|e| Failed::call(refused(e.code()), &e))?
+    let made = output5.as_ref().map_err(Clone::clone).and_then(|o| unsafe { o.DuplicateOutput1(device, 0, &formats) });
+    let duplication = match made {
+        Ok(d) => d,
+        // HDR needs Windows's conversion: a refusal is retried as such (a secure desktop), not
+        // answered with plain `DuplicateOutput`.
+        Err(e) if hdr && output5.is_ok() => return Err(Failed::call(refused(e.code()), &e)),
+        Err(_) if hdr => {
+            return Err(Failed::lasting(MediaError::Unsupported(
+                "the display is HDR and Windows offers no converting duplication (DuplicateOutput1)",
+            )));
+        }
+        Err(_) => {
+            let output: IDXGIOutput1 = output.cast().map_err(|e| Failed::call("DXGI output 1.1", &e))?;
+            // SAFETY: a live device of the output's adapter.
+            unsafe { output.DuplicateOutput(device) }.map_err(|e| Failed::call(refused(e.code()), &e))?
+        }
     };
     // SAFETY: plain COM call.
     let desc = unsafe { duplication.GetDesc() };
@@ -433,7 +468,7 @@ fn duplicate(device: &ID3D11Device, monitor: HMONITOR) -> Result<(IDXGIOutputDup
     if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
         return Err(Failed::lasting(MediaError::Unsupported("the duplicated display is rotated")));
     }
-    Ok((duplication, Size::new(desc.ModeDesc.Width, desc.ModeDesc.Height), POINT { x: at.left, y: at.top }))
+    Ok(Made { duplication, size: Size::new(desc.ModeDesc.Width, desc.ModeDesc.Height), origin: POINT { x: at.left, y: at.top }, hdr })
 }
 
 /// The step a refused `DuplicateOutput` names, the reason named where Windows documents one.

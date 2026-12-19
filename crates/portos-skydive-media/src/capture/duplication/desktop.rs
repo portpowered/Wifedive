@@ -8,12 +8,18 @@
 //! nothing.
 //!
 //! So [`Desktop`] keeps an 8-bit BGRA texture the display's size. A picture that carries a present,
-//! and the first picture of a duplication, becomes the new desktop: copied in when its format is in
-//! BGRA's copy group, converted when it is 16-bit float (scRGB, linear, encoded to sRGB clamped to
-//! 0..1 by a pixel shader, after a copy into a float texture the shader may read; that is rare, so
-//! its cost does not matter). A pointer-only picture leaves the desktop as it is; its own texture is
-//! never read. Each queued picture is a copy of the desktop with the pointer drawn in: one more
-//! full-picture copy per present than copying straight into the ring.
+//! and on an SDR display the first picture of a duplication, becomes the new desktop: copied in when
+//! its format is in BGRA's copy group, converted when it is 16-bit float (scRGB, linear, encoded to
+//! sRGB clamped to 0..1 by a pixel shader, after a copy into a float texture the shader may read).
+//! On SDR only the first picture needs that, so its cost does not matter. A pointer-only picture
+//! leaves the desktop as it is; its own texture is never read. Each queued picture is a copy of the
+//! desktop with the pointer drawn in: one more full-picture copy per present than copying straight
+//! into the ring.
+//!
+//! On an HDR display (colour space G2084) SDR white is 2.5 to 6 in scRGB, not 1, so the clamp would
+//! turn most of the screen white: the conversion is never used there. Only `DuplicateOutput1`'s
+//! pictures with a present, converted by Windows, become the desktop; the thread waits a bounded time
+//! for the first one (`acquire.rs`), and plain `DuplicateOutput` is refused at open.
 //!
 //! A new desktop in any other format ends the duplication; the reason names the format ([`refusal`]).
 
@@ -34,6 +40,7 @@ use std::sync::OnceLock;
 
 use super::super::cursor::{Locked, blob, compile, target};
 use super::super::{bind, os};
+use crate::clock::MonoTime;
 use crate::{MediaError, Size};
 
 /// What becomes of a new desktop picture in a given format.
@@ -84,6 +91,27 @@ const NUMBERED: [&str; 133] = numbered![
     126 127 128 129 130 131 132
 ];
 const UNKNOWN: &str = "the duplicated picture is in an unknown DXGI format, not 8-bit BGRA";
+/// The longest an HDR display's duplication waits for its first picture with a present (converted by
+/// Windows) before it ends, so the lane falls back to Graphics Capture (which waits 3 s for a first
+/// picture of its own).
+pub(super) const FIRST_PRESENT_MAX_NS: u64 = crate::clock::NS_PER_S;
+pub(super) const NO_HDR_PRESENT: &str = "the HDR display presented nothing within 1 s, and its first duplicated picture is not converted";
+
+/// Whether a picture in `format` becomes the desktop: one that carries a present, or a duplication's
+/// first: on an SDR display whatever its format (converted if need be), on HDR only if Windows
+/// already converted it to BGRA; else HDR waits for a present.
+pub(super) fn takes_desktop(present: bool, fresh: bool, hdr: bool, picture: DXGI_FORMAT) -> bool {
+    present || (fresh && (!hdr || format(picture) == Format::Copy))
+}
+
+/// Whether a duplication of an HDR display, made at `opened`, has waited too long for its first
+/// desktop picture.
+pub(super) fn first_present_overdue(hdr: bool, ready: bool, opened: MonoTime, now: MonoTime) -> bool {
+    hdr && !ready && now.since(opened) >= FIRST_PRESENT_MAX_NS
+}
+
+/// A 16-bit float picture on an HDR display: Windows did not convert it, and the clamp would not do.
+pub(super) const HDR_FLOAT: &str = "the duplicated picture is 16-bit float on an HDR display, which Windows did not convert";
 
 /// A triangle over the whole target; each pixel the float picture's, clamped to 0..1 and encoded to
 /// sRGB (the target is 8-bit UNORM, which rounds).
@@ -111,40 +139,57 @@ pub(super) struct Desktop {
     size: Size,
     /// It holds a picture (false until the first is taken, and after a resize).
     ready: bool,
+    /// The display is HDR: a 16-bit float picture is refused, not converted.
+    hdr: bool,
     convert: Convert,
 }
 
 impl Desktop {
-    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, size: Size) -> Result<Self, MediaError> {
+    /// Makes the desktop texture and everything the conversion needs, so a failure shows at open.
+    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, size: Size, hdr: bool) -> Result<Self, MediaError> {
         let (texture, target) = bgra(device, size)?;
-        Ok(Self { texture, target, size, ready: false, convert: Convert::new(device, context)? })
+        Ok(Self { texture, target, size, ready: false, hdr, convert: Convert::new(device, context, size)? })
     }
 
     /// Starts again at a new display size, with no picture until the next is taken.
     pub fn resize(&mut self, device: &ID3D11Device, size: Size) -> Result<(), MediaError> {
         (self.texture, self.target) = bgra(device, size)?;
-        (self.size, self.ready, self.convert.scratch) = (size, false, None);
+        self.convert.scratch = float(device, size)?;
+        (self.size, self.ready) = (size, false);
         Ok(())
     }
 
-    /// Takes `picture` (the display's size, in `format`) as the new desktop when `new` (it carries a
-    /// present, or is a duplication's first) or there is none yet; else leaves the last one, and
-    /// `picture` is not read.
+    /// Whether the display is HDR, as a new duplication found it.
+    pub fn set_hdr(&mut self, hdr: bool) {
+        self.hdr = hdr;
+    }
+
+    pub fn hdr(&self) -> bool {
+        self.hdr
+    }
+
+    /// It holds a picture.
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// Takes `picture` (the display's size, in `format`) as the new desktop when `new` ([`takes_desktop`]);
+    /// else leaves the last one, and `picture` is not read.
     pub fn update(
         &mut self,
-        device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         picture: &ID3D11Texture2D,
         format: DXGI_FORMAT,
         new: bool,
     ) -> Result<(), MediaError> {
-        if !new && self.ready {
+        if !new {
             return Ok(());
         }
         match self::format(format) {
             // SAFETY: two live textures of the same size, their formats in one copy group, on one device.
             Format::Copy => unsafe { context.CopyResource(&self.texture, picture) },
-            Format::Convert => self.convert.run(device, context, picture, &self.target, self.size)?,
+            Format::Convert if self.hdr => return Err(MediaError::Unsupported(HDR_FLOAT)),
+            Format::Convert => self.convert.run(context, picture, &self.target, self.size),
             Format::Refused(why) => return Err(MediaError::Unsupported(why)),
         }
         self.ready = true;
@@ -167,12 +212,12 @@ struct Convert {
     ps: ID3D11PixelShader,
     multithread: ID3D11Multithread,
     /// The float picture copied where the shader can read it (the duplication's own texture need not
-    /// be bound for shaders), made when first needed.
-    scratch: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// be bound for shaders), at the display's size.
+    scratch: (ID3D11Texture2D, ID3D11ShaderResourceView),
 }
 
 impl Convert {
-    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Result<Self, MediaError> {
+    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, size: Size) -> Result<Self, MediaError> {
         let (vs_code, ps_code) = bytecode()?;
         let mut vs = None;
         // SAFETY: the bytecode is a compiled vertex shader; `vs` is a valid place for the result.
@@ -184,23 +229,13 @@ impl Convert {
             vs: vs.ok_or(MediaError::Unsupported("no desktop conversion vertex shader"))?,
             ps: ps.ok_or(MediaError::Unsupported("no desktop conversion pixel shader"))?,
             multithread: context.cast().map_err(os("Direct3D 11 multithread"))?,
-            scratch: None,
+            scratch: float(device, size)?,
         })
     }
 
     /// Converts `picture` (16-bit float, `size`) into `target`.
-    fn run(
-        &mut self,
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
-        picture: &ID3D11Texture2D,
-        target: &ID3D11RenderTargetView,
-        size: Size,
-    ) -> Result<(), MediaError> {
-        let (scratch, view) = match &self.scratch {
-            Some(made) => made.clone(),
-            None => self.scratch.insert(float(device, size)?).clone(),
-        };
+    fn run(&self, context: &ID3D11DeviceContext, picture: &ID3D11Texture2D, target: &ID3D11RenderTargetView, size: Size) {
+        let (scratch, view) = &self.scratch;
         #[allow(clippy::cast_precision_loss)] // display sides: far below 2^24
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -212,7 +247,7 @@ impl Convert {
         };
         let _locked = Locked::enter(&self.multithread);
         // SAFETY: two live 16-bit float textures of the same size on one device.
-        unsafe { context.CopyResource(&scratch, picture) };
+        unsafe { context.CopyResource(scratch, picture) };
         // The blocks below are plain state calls on a live context with live objects of its device;
         // the slices outlive each call.
         // SAFETY: as said.
@@ -224,7 +259,7 @@ impl Convert {
         // SAFETY: as said.
         unsafe { context.PSSetShader(&self.ps, None) };
         // SAFETY: as said.
-        unsafe { context.PSSetShaderResources(0, Some(&[Some(view)])) };
+        unsafe { context.PSSetShaderResources(0, Some(&[Some(view.clone())])) };
         // SAFETY: as said.
         unsafe { context.RSSetState(None) };
         // SAFETY: as said.
@@ -239,7 +274,6 @@ impl Convert {
         unsafe { context.OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>) };
         // SAFETY: as said.
         unsafe { context.PSSetShaderResources(0, Some(&[None])) };
-        Ok(())
     }
 }
 

@@ -253,29 +253,34 @@ pub fn duplication_time(present: MonoTime, arrived: MonoTime, refresh_ns: Option
     }
 }
 
+/// The longest a present's composition time stays the refresh grid for pointer-only pictures: the
+/// grid's period is the mode's whole-hertz rate, which drifts from the display's (about 1 ms a
+/// second at 59.94 Hz).
+const POINTER_GRID_MAX_AGE_NS: u64 = NS_PER_S;
+
 /// A pointer-only Desktop Duplication picture's composition time. Windows stamps it with the
 /// pointer's move (`LastMouseUpdateTime`, `moved`), off the refresh grid, but shows the move only at
 /// the next composite: so it is the first refresh boundary at or after the move, counted in whole
-/// periods from `grid` (the last present's composition time). Never after the picture `arrived`: a
-/// boundary after the arrival is read as [`duplication_time`] reads a present target, the composite
-/// one refresh before it, still on the grid. With no move time, no grid or no period known, it is
-/// the move as [`duplication_time`] reads it.
-///
-/// The grid drifts by the period's error (a mode's rate is whole hertz) for each refresh since the
-/// last present: a few microseconds a refresh at 60 Hz, reset by every present.
+/// periods from `grid` (the last present's composition time). It is never before the move nor after
+/// the picture `arrived`: when that boundary is after the arrival, it is the arrival. So is it with
+/// no move time, no period, no grid, or a grid from a present more than
+/// [`POINTER_GRID_MAX_AGE_NS`] before the arrival.
 #[must_use]
 pub fn pointer_time(moved: MonoTime, grid: Option<MonoTime>, arrived: MonoTime, refresh_ns: Option<u64>) -> MonoTime {
     let boundary = match (grid, refresh_ns) {
-        (Some(g), Some(t)) if t > 0 && moved.0 != 0 && g.0 != 0 => {
+        (Some(g), Some(t)) if t > 0 && moved.0 != 0 && g.0 != 0 && arrived.since(g) <= POINTER_GRID_MAX_AGE_NS => {
             if moved >= g {
-                g.add_ns(moved.since(g).div_ceil(t) * t)
+                moved.since(g).div_ceil(t).checked_mul(t).and_then(|n| g.0.checked_add(n))
             } else {
-                MonoTime(g.0 - g.since(moved) / t * t)
+                Some(g.0 - g.since(moved) / t * t)
             }
         }
-        _ => moved,
+        _ => None,
     };
-    duplication_time(boundary, arrived, refresh_ns)
+    match boundary {
+        Some(b) if b <= arrived.0 => MonoTime(b),
+        _ => arrived,
+    }
 }
 
 /// A display's refresh period from its mode's rate in hertz; `None` for the 0 and 1 Windows reports
@@ -306,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_only_stamp_lands_on_the_refresh_grid_and_never_after_the_arrival() {
+    fn a_pointer_only_stamp_lands_on_the_refresh_grid_never_before_the_move_nor_after_the_arrival() {
         let t = 16_666_666;
         let refresh = Some(t);
         let grid = MonoTime(411_838_000_000_000);
@@ -317,12 +322,10 @@ mod tests {
         assert_eq!(pointer_time(moved, Some(grid), arrived, refresh), grid.add_ns(4 * t));
         // On a boundary: that boundary.
         assert_eq!(pointer_time(grid.add_ns(2 * t), Some(grid), arrived, refresh), grid.add_ns(2 * t));
-        // Its boundary is after the arrival: the one before, still on the grid, and before the arrival.
+        // Its boundary is after the arrival: the arrival, after the move.
         let early = grid.add_ns(4 * t - 1_000);
-        let at = pointer_time(moved, Some(grid), early, refresh);
-        assert_eq!(at, grid.add_ns(3 * t));
-        assert!(at <= early && on_grid(at));
-        // A move before the last present (older news): its boundary counted back.
+        assert_eq!(pointer_time(moved, Some(grid), early, refresh), early);
+        // A move before the last present (older news): its boundary counted back, not before it.
         assert_eq!(pointer_time(MonoTime(grid.0 - t - 5), Some(grid), arrived, refresh), MonoTime(grid.0 - t));
         // Every move over a few refreshes, every arrival from the move to two refreshes on.
         for step in (0..5 * t).step_by(997_331) {
@@ -330,12 +333,22 @@ mod tests {
             for late in (0..2 * t).step_by(3_333_333) {
                 let arrived = moved.add_ns(late);
                 let at = pointer_time(moved, Some(grid), arrived, refresh);
-                assert!(at <= arrived && on_grid(at), "moved +{step}, arrived +{late}: {at:?}");
+                assert!(at >= moved && at <= arrived, "moved +{step}, arrived +{late}: {at:?}");
+                assert!(on_grid(at) || at == arrived, "moved +{step}, arrived +{late}: {at:?}");
             }
         }
-        // No grid, period or move time: the move as a duplication stamp, or the arrival.
-        assert_eq!(pointer_time(moved, None, arrived, refresh), moved);
-        assert_eq!(pointer_time(moved, Some(grid), arrived, None), moved);
+        // A grid from a present over a second before the arrival has drifted: the arrival.
+        let late = grid.add_ns(POINTER_GRID_MAX_AGE_NS + 1);
+        assert_eq!(pointer_time(MonoTime(late.0 - 2_000_000), Some(grid), late, refresh), late);
+        let fresh = grid.add_ns(POINTER_GRID_MAX_AGE_NS);
+        assert!(on_grid(pointer_time(MonoTime(fresh.0 - t), Some(grid), fresh, refresh)), "a second old is still the grid");
+        // Times near the clock's end do not overflow: the arrival.
+        let end = MonoTime(u64::MAX - 10);
+        assert_eq!(pointer_time(MonoTime(u64::MAX - 5), Some(end), MonoTime(u64::MAX), refresh), MonoTime(u64::MAX));
+        // No grid, period or move time: the arrival.
+        assert_eq!(pointer_time(moved, None, arrived, refresh), arrived);
+        assert_eq!(pointer_time(moved, Some(grid), arrived, None), arrived);
+        assert_eq!(pointer_time(moved, Some(grid), arrived, Some(0)), arrived);
         assert_eq!(pointer_time(MonoTime(0), Some(grid), arrived, refresh), arrived);
     }
 

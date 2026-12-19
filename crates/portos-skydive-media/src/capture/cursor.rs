@@ -306,8 +306,9 @@ fn bytecode() -> Result<(&'static [u8], &'static [u8]), MediaError> {
 /// Compiles `entry` of the HLSL `source` (called `name` in the compiler's messages) for `target`.
 pub(crate) fn compile(source: &'static str, name: PCSTR, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob, MediaError> {
     let mut code = None;
-    // SAFETY: the source pointer and length describe `source`, which is 'static; the names are
-    // NUL-terminated literals; `code` is a valid place for the result.
+    // SAFETY: the source pointer and length describe `source`, which is 'static; the callers pass
+    // `s!()` literals for the names, which are NUL-terminated and 'static; `code` is a valid place
+    // for the result.
     unsafe {
         D3DCompile(
             source.as_ptr().cast(),
