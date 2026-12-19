@@ -24,6 +24,8 @@
     "video_base_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
     "video_max_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
     "video_predict_refreshes": {"type": "integer", "minimum": 0, "maximum": 8, "default": 1},
+    "video_hold_steady_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 100},
+    "video_after_action_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 100},
     "input_step_ms": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
     "slow_action_threshold_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "default": 250}
   }

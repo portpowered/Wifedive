@@ -264,9 +264,16 @@ and the recorded video’s `capture_mark` in `index.jsonl`.
 
 Screen video is paced by when Windows composed each picture, not by a fixed timer. A changed
 picture goes out once 1/`video_max_fps` has passed since the last frame; otherwise the newest
-picture waits for that point. With nothing changing, a frame still goes out every
-1/`video_base_fps`, aligned just after a composite. `change_to_send` and `steady_to_send` measure
-from a sent frame's composition time to str0m accepting it, split by why it went out. Visual
+picture waits for that point. No two frames are closer than that (30 fps by default; the stream's
+H.264 level is chosen for `video_max_fps`). With nothing changing, a frame still goes out every
+1/`video_base_fps`, aligned just after a composite. For `video_hold_steady_ms` (default 100 ms)
+after any injected input, steady frames are held, so the input's change finds the slot free and
+goes out the moment it arrives once 1/`video_max_fps` has passed since the last frame; a held
+steady frame goes out just after the first composite once the hold ends. The first picture
+composed after an input, if it arrives within `video_after_action_ms` (default 100 ms), goes out
+without waiting for its change reading. `change_to_send` and `steady_to_send` measure from a sent frame's composition
+time to str0m accepting it, split by why it went out (`after_action` frames count as changes,
+`keyframe` frames as steady). Visual
 feedback counts from the composition time of the first changed frame, not when the lane picked
 it up. After a click or key press, a steady frame may wait one display refresh so it lands on the
 picture expected to show the input (`video_predict_refreshes`). `latency.video` counts frames by
@@ -276,8 +283,12 @@ not only the app's change), and the receiver's video reports:
 `nacks`, `plis`, `firs`, `packets_lost`, and `loss_per_mille`. A recording adds one
 `e2e.prediction` row per predicted input, an `e2e.ice_rtt` row about once a second, an
 `e2e.remote_candidate` row naming the selected remote address when it changes, and on each
-`video.h264` row where its time went. `send_reason` (`change` or `steady`, absent for an inspect
-still) and `postponed` say why it went out. `composed_mono_ns` is the picture's composition time
+`video.h264` row where its time went. `send_reason` and `postponed` say why it went out:
+`change` (a changed picture, sent as it arrived or at the first slot the gap allowed),
+`after_action` (an input's first picture, sent without waiting for its change reading),
+`steady` (the steady cadence, a still screen or only the avatar), or `keyframe` (a steady slot that
+carried a forced IDR, such as the receiver's PLI); absent for an inspect still. Older recordings
+know only `change` and `steady`. `composed_mono_ns` is the picture's composition time
 on the `capture_mark.mono_ns` clock: the vsync one display refresh before the present target Windows
 stamps the picture with, never after the pipeline took it from capture (older recordings, whose
 `e2e.action_stages` rows are `stages_version` 3 or lower, have the present target itself, about 12 ms after that at 60 Hz, so their
@@ -291,8 +302,9 @@ backlog, each frame a new picture. `capture_to_send_us` (from the capture mark, 
 `encoded_to_send_us` split the rest. On the first frame that carries a picture,
 `composed_to_arrived_us` (composition to the pipeline taking it from capture, signed) and
 `arrived_to_encoder_us` (taken from capture to the encoder submission) split `capture_to_encoder_us`
-further. `portos wifedive timeline` shows the first sends, and these splits for new pictures, in a
-"Video pacing and network" table.
+further; `arrived_to_encoder_us` is the send-slot wait (plus scaling). `portos wifedive timeline`
+shows composition → send per `send_reason`, these splits for new pictures, and the send-slot wait
+per `send_reason`, in a "Video pacing and network" table.
 
 The character's own avatar window is captured and sent like any other window, but its redraws
 are not counted as the screen changing. About four times a second the worker looks up where the
@@ -303,8 +315,9 @@ scaling and dithering noise, the cursor) goes out at the next steady slot as `se
 `steady`, not `change`, and it neither ends a prediction (`video_predict_refreshes`) nor counts as
 an action's visible effect. A picture waits for its change reading at most 2 ms after it arrived,
 also when it arrives after the gap, so while the avatar is shown a frame can come up to 2 ms past
-its steady slot; one sent before its reading arrives still counts as a change, so with
-`video_max_fps` well above the avatar's redraw rate some avatar redraws still go out as `change`. While the avatar is hidden, minimized
+its steady slot; one sent before its reading arrives still counts as a change. An input's first
+picture (within `video_after_action_ms`) does not wait: it goes out as it arrives, as
+`after_action`, even when only the avatar redrew in it, and then takes the slot for 1/`video_max_fps`. While the avatar is hidden, minimized
 or not found, nothing is left out. A recording's `e2e.frame_sample` rows give the number of
 tiles left out as `masked`.
 

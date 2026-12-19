@@ -42,8 +42,10 @@ pub(super) fn observe(
                 snap.record(Stage::FrameArrivedToEncoder, us(MonoTime(tag.arrived), MonoTime(tag.submitted)));
             }
             let video = &mut snap.video;
-            let stage = match tag.reason {
-                Some("change") => Some((Stage::ChangeToSend, &mut video.change_frames)),
+            // A change sent as it arrived or after an action is a change; a keyframe on a steady
+            // slot is steady.
+            let stage = match tag.reason.map(portos_skydive_media::pace::SendReason::parse) {
+                Some(Some(r)) if r.carries_change() => Some((Stage::ChangeToSend, &mut video.change_frames)),
                 Some(_) => Some((Stage::SteadyToSend, &mut video.steady_frames)),
                 None => None,
             };

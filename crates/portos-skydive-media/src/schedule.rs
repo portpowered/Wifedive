@@ -3,18 +3,20 @@
 //! current time.
 //!
 //! - Context frames are paced by [`FramePacer`]: a changed picture goes out
-//!   as soon as the minimum gap allows, the newest one again when the steady
-//!   gap passes with nothing sent, slots locked just after composites. A late
-//!   poll takes one frame: missed slots are not made up, so a stall never
-//!   causes a burst.
+//!   as it arrives once `1/max_fps` passed since the last frame, the newest
+//!   one again when the steady gap passes with nothing sent (held for a while
+//!   after input), slots locked just after composites.
+//!   A late poll takes one frame: missed slots are not made up, so a stall
+//!   never causes a burst.
 //! - An inspect request is served at the next poll, ahead of the pacing, once.
 //! - The first context frame, and the first one after an inspect frame or a
 //!   display change, must be an IDR: the inspect IDR replaced the decoder's
 //!   parameter sets with its own size. Nothing forces one periodically;
-//!   [`KeyframeLatch`] asks again for one that did not come out.
+//!   [`KeyframeLatch`] asks again for one that did not come out. A steady
+//!   slot that carries a forced IDR goes out as [`SendReason::Keyframe`].
 
 use crate::clock::MonoTime;
-use crate::pace::{FramePacer, PacedFrame, Pacing, Prediction};
+use crate::pace::{FramePacer, PacedFrame, Pacing, Prediction, SendReason};
 use crate::{FrameKind, FrameSeq};
 
 /// One frame to capture and encode.
@@ -65,6 +67,11 @@ impl FrameScheduler {
         self.pacer.input(at);
     }
 
+    /// The executor injected another input step at `at` ([`FramePacer::input_step`]).
+    pub fn input_step(&mut self, at: MonoTime) {
+        self.pacer.input_step(at);
+    }
+
     /// The outcome of the latest input's prediction, once.
     pub fn take_prediction(&mut self) -> Option<Prediction> {
         self.pacer.take_prediction()
@@ -112,9 +119,12 @@ impl FrameScheduler {
             self.idr_next = true;
             return Some(self.job(FrameKind::Inspect, true, None));
         }
-        let send = self.pacer.poll(now)?;
+        let mut send = self.pacer.poll(now)?;
         self.pacer.sent(send, now);
         let force = std::mem::replace(&mut self.idr_next, false);
+        if force && send.reason == SendReason::Steady {
+            send.reason = SendReason::Keyframe;
+        }
         Some(self.job(FrameKind::Context, force, Some(send)))
     }
 
@@ -295,7 +305,6 @@ impl<T: Copy, const N: usize> InflightMarks<T, N> {
 mod tests {
     use super::*;
     use crate::clock::NtpMs;
-    use crate::pace::SendReason;
     use crate::{CaptureMark, Epoch};
 
     const MS: u64 = 1_000_000;
@@ -467,6 +476,27 @@ mod tests {
         let inspect = s.poll(MonoTime(171 * MS)).unwrap();
         s.put_back(inspect);
         assert!(s.inspect_pending());
+    }
+
+    #[test]
+    fn a_steady_slot_with_a_forced_idr_goes_out_as_a_keyframe_and_a_change_keeps_its_reason() {
+        let mut s = started(0);
+        // The first frame carries the first picture: a change, forced.
+        let first = s.poll(MonoTime(0)).unwrap();
+        assert_eq!((first.force_idr, first.send.map(|x| x.reason)), (true, Some(SendReason::Change)));
+        s.force_idr();
+        let idr = s.poll(MonoTime(GAP)).unwrap();
+        assert_eq!((idr.force_idr, idr.send.map(|x| x.reason.as_str())), (true, Some("keyframe")));
+        // Put back, the keyframe's slot is used up and its IDR moves on, as for a steady frame.
+        s.put_back(idr);
+        let again = s.poll(MonoTime(2 * GAP)).unwrap();
+        assert_eq!((again.force_idr, again.send.map(|x| x.reason)), (true, Some(SendReason::Keyframe)));
+        let plain = s.poll(MonoTime(3 * GAP)).unwrap();
+        assert_eq!(plain.send.map(|x| x.reason), Some(SendReason::Steady));
+        s.force_idr();
+        s.arrived(MonoTime(3 * GAP + MS), MonoTime(3 * GAP + 2 * MS));
+        let change = s.poll(MonoTime(4 * GAP)).unwrap();
+        assert_eq!((change.force_idr, change.send.map(|x| x.reason)), (true, Some(SendReason::Change)));
     }
 
     #[test]

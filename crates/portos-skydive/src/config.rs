@@ -68,11 +68,18 @@ pub struct SkydiveConfig {
     pub inspect_bitrate_kbps: u32,
     /// Context frames a second while the screen is still (the steady rate).
     pub video_base_fps: u32,
-    /// The most context frames a second: a change goes out once 1/this has passed.
+    /// The most context frames a second: a change goes out once 1/this has passed since the last
+    /// frame. The stream's level is chosen for this rate.
     pub video_max_fps: u32,
     /// The refresh, counted from the next one after an injected click or key press, whose
     /// composite a steady frame may wait for; 0 turns prediction off.
     pub video_predict_refreshes: u32,
+    /// For this long after any injected input step, a steady frame is held so the input's change
+    /// finds the slot free; 0 turns it off.
+    pub video_hold_steady_ms: u32,
+    /// The first picture composed after an input step goes out without waiting for its change
+    /// reading if it arrives within this long of the input; 0 turns it off.
+    pub video_after_action_ms: u32,
     /// The pause between the steps of a drag or a long scroll.
     pub input_step_ms: u32,
     /// Log actions above this duration, or disable with 0.
@@ -113,6 +120,8 @@ impl Default for SkydiveConfig {
             video_base_fps: pace::DEFAULT_BASE_FPS,
             video_max_fps: pace::DEFAULT_MAX_FPS,
             video_predict_refreshes: pace::DEFAULT_PREDICT_REFRESHES,
+            video_hold_steady_ms: pace::DEFAULT_HOLD_STEADY_MS,
+            video_after_action_ms: pace::DEFAULT_AFTER_ACTION_MS,
             input_step_ms: STEP_MS,
             slow_action_threshold_ms: crate::latency::DEFAULT_SLOW_ACTION_MS,
             data_dir: None,
@@ -231,6 +240,44 @@ pub fn is_loopback(endpoint: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The frame pacing keys (`video_*`), read and checked together.
+struct VideoKeys {
+    base_fps: u32,
+    max_fps: u32,
+    predict_refreshes: u32,
+    hold_steady_ms: u32,
+    after_action_ms: u32,
+}
+
+impl VideoKeys {
+    fn read(config: &Value) -> Result<Self, RpcError> {
+        let base_fps = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
+        let max_fps = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
+        if base_fps > max_fps {
+            return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
+        }
+        Ok(Self {
+            base_fps,
+            max_fps,
+            predict_refreshes: ranged(
+                config,
+                "video_predict_refreshes",
+                pace::DEFAULT_PREDICT_REFRESHES,
+                pace::PREDICT_RANGE,
+                "refreshes",
+            )?,
+            hold_steady_ms: ranged(config, "video_hold_steady_ms", pace::DEFAULT_HOLD_STEADY_MS, pace::HOLD_STEADY_RANGE, "milliseconds")?,
+            after_action_ms: ranged(
+                config,
+                "video_after_action_ms",
+                pace::DEFAULT_AFTER_ACTION_MS,
+                pace::AFTER_ACTION_RANGE,
+                "milliseconds",
+            )?,
+        })
+    }
+}
+
 impl SkydiveConfig {
     /// Reads the settings; a wrong one is `INVALID_CONFIG`.
     pub fn from_value(config: &Value) -> Result<Self, RpcError> {
@@ -249,21 +296,13 @@ impl SkydiveConfig {
         if microphone.as_ref().is_some_and(|m| m.chars().count() > MAX_MICROPHONE_CHARS) {
             return Err(invalid("SETTING_RANGE", format!("microphone must be at most {MAX_MICROPHONE_CHARS} characters")));
         }
-        let video_base_fps = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
-        let video_max_fps = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
-        if video_base_fps > video_max_fps {
-            return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
-        }
+        let video = VideoKeys::read(config)?;
         Ok(Self {
-            video_base_fps,
-            video_max_fps,
-            video_predict_refreshes: ranged(
-                config,
-                "video_predict_refreshes",
-                pace::DEFAULT_PREDICT_REFRESHES,
-                pace::PREDICT_RANGE,
-                "refreshes",
-            )?,
+            video_base_fps: video.base_fps,
+            video_max_fps: video.max_fps,
+            video_predict_refreshes: video.predict_refreshes,
+            video_hold_steady_ms: video.hold_steady_ms,
+            video_after_action_ms: video.after_action_ms,
             display,
             auth_file: string(config, "auth_file")?.map(PathBuf::from),
             endpoint,
@@ -333,7 +372,13 @@ impl SkydiveConfig {
     /// How the context video is paced.
     #[must_use]
     pub const fn pacing(&self) -> Pacing {
-        Pacing { base_fps: self.video_base_fps, max_fps: self.video_max_fps, predict_refreshes: self.video_predict_refreshes }
+        Pacing {
+            base_fps: self.video_base_fps,
+            max_fps: self.video_max_fps,
+            predict_refreshes: self.video_predict_refreshes,
+            hold_steady_ms: self.video_hold_steady_ms,
+            after_action_ms: self.video_after_action_ms,
+        }
     }
 
     /// The configured hotkey and tunable settings, as `get-status` reports them (`settings`): every number the
@@ -357,6 +402,8 @@ impl SkydiveConfig {
             "video_base_fps": self.video_base_fps,
             "video_max_fps": self.video_max_fps,
             "video_predict_refreshes": self.video_predict_refreshes,
+            "video_hold_steady_ms": self.video_hold_steady_ms,
+            "video_after_action_ms": self.video_after_action_ms,
             "input_step_ms": self.input_step_ms,
             "slow_action_threshold_ms": self.slow_action_threshold_ms,
         })
@@ -512,13 +559,26 @@ mod tests {
         let d = SkydiveConfig::from_value(&json!({})).unwrap();
         assert_eq!(d.pacing(), Pacing::default());
         assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 1));
-        let c = SkydiveConfig::from_value(&json!({"video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0})).unwrap();
-        assert_eq!(c.pacing(), Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0 });
+        assert_eq!((d.video_hold_steady_ms, d.video_after_action_ms), (100, 100), "a 100 ms hold and after-action window");
+        let c = SkydiveConfig::from_value(&json!({
+            "video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0,
+            "video_hold_steady_ms": 0, "video_after_action_ms": 0,
+        }))
+        .unwrap();
+        assert_eq!(
+            c.pacing(),
+            Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0, hold_steady_ms: 0, after_action_ms: 0 },
+            "each behaviour turns off on its own"
+        );
         assert!(c.pacing().problem().is_none());
         let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
-        for (key, min, max, default) in
-            [("video_base_fps", 1, 240, 30), ("video_max_fps", 1, 240, 30), ("video_predict_refreshes", 0, 8, 1)]
-        {
+        for (key, min, max, default) in [
+            ("video_base_fps", 1, 240, 30),
+            ("video_max_fps", 1, 240, 30),
+            ("video_predict_refreshes", 0, 8, 1),
+            ("video_hold_steady_ms", 0, 1000, 100),
+            ("video_after_action_ms", 0, 1000, 100),
+        ] {
             assert_eq!(schema["properties"][key], json!({"type":"integer","minimum":min,"maximum":max,"default":default}), "{key}");
             assert_eq!(SkydiveConfig::default().settings_json()[key], default);
             for (bad, reason) in [(json!(max + 1), "SETTING_RANGE"), (json!("30"), "SETTING_TYPE"), (json!(1.5), "SETTING_TYPE")] {

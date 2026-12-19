@@ -7,9 +7,20 @@
 //! ([`crate::clock::composition_time`]). Decisions are made from those times, not from a
 //! free-running timer or a refresh count:
 //!
-//! - **Change.** A picture that has not been sent goes out at once if at least `1/max_fps` has
-//!   passed since the last sent frame. Otherwise it is held, and the newest held picture goes out
-//!   at the first slot after that gap.
+//! - **Change.** A picture that has not been sent goes out the moment it arrives once
+//!   `1/max_fps` has passed since the last frame, whatever it carried; one that comes sooner is
+//!   held, and the newest held picture goes out at the first slot after it. No two frames are ever
+//!   closer than `1/max_fps` (30 fps by default, the rate the stream's level is chosen for).
+//! - **Holding the slot after input.** For `hold_steady_ms` after the executor injects input (a
+//!   click or a key press, [`FramePacer::input`], or any other step, [`FramePacer::input_step`]),
+//!   a steady frame is held: the change the input should bring then finds the slot free and goes
+//!   out the moment it arrives, provided `1/max_fps` has passed since the last frame. A held
+//!   steady frame goes out just after the first composite to arrive once the window ends: at most
+//!   `hold_steady_ms` and a refresh past its slot.
+//! - **After an action.** The first picture composed after an input, if it arrives within
+//!   `after_action_ms` of it, goes out without waiting for its change reading (see *Our own
+//!   avatar*), as `after_action`: the picture most likely to show the action never waits for the
+//!   reading. The `1/max_fps` gap still applies.
 //! - **Steady.** If `1/base_fps` passes with nothing sent, the newest picture is sent again, so a
 //!   still screen keeps a steady stream.
 //! - **Phase lock.** Composition stamps fall on the display's refresh grid. The pacer learns the
@@ -33,8 +44,8 @@
 //!   change: it goes out at the next steady slot as the newest picture. Noise below a tile's
 //!   threshold outside the avatar does not make a picture a change. A held picture not read yet
 //!   waits for its reading up to [`CLASSIFY_WAIT_NS`] after it arrived (never past the lock's
-//!   slew); one sent before its reading came stays a change. A prediction then resolves on the
-//!   first picture with a changed tile.
+//!   slew), except an action's first picture (*After an action*); one sent before its reading came stays a
+//!   change. A prediction then resolves on the first picture with a changed tile.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,10 +59,21 @@ pub const DEFAULT_MAX_FPS: u32 = 30;
 /// `video_predict_refreshes` by default: the next composite, the one the compositor starts at the
 /// next vsync (composition times are a refresh before the vsync that shows the picture).
 pub const DEFAULT_PREDICT_REFRESHES: u32 = 1;
+/// `video_hold_steady_ms` by default: long enough for most clicks and key presses to show (a few
+/// refreshes), short enough that a click with no visible effect costs the stream at most a
+/// 133 ms gap at 30 fps.
+pub const DEFAULT_HOLD_STEADY_MS: u32 = 100;
+/// `video_after_action_ms` by default: the first picture after an input skips its reading's wait
+/// when it arrives within this of the input (a few refreshes).
+pub const DEFAULT_AFTER_ACTION_MS: u32 = 100;
 /// The frame rates a setting may ask for.
 pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=240;
 /// The prediction offsets a setting may ask for (0 turns prediction off).
 pub const PREDICT_RANGE: std::ops::RangeInclusive<u32> = 0..=8;
+/// The steady holds a setting may ask for, in milliseconds (0 turns it off).
+pub const HOLD_STEADY_RANGE: std::ops::RangeInclusive<u32> = 0..=1_000;
+/// The after-action windows a setting may ask for, in milliseconds (0 turns it off).
+pub const AFTER_ACTION_RANGE: std::ops::RangeInclusive<u32> = 0..=1_000;
 
 /// The most a locked slot moves later to land just after a composite.
 pub const LOCK_SLEW_NS: u64 = 2 * NS_PER_MS;
@@ -100,17 +122,30 @@ const EXPECT_REFRESHES: u64 = 30;
 /// Prediction outcomes kept until the capture thread takes them.
 const OUTCOMES_KEPT: usize = 4;
 
-/// The pacing settings (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`).
+/// The pacing settings (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`,
+/// `video_hold_steady_ms`, `video_after_action_ms`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pacing {
     pub base_fps: u32,
     pub max_fps: u32,
     pub predict_refreshes: u32,
+    /// For this long after any injected input step (a click, a key press, a move, a wheel notch,
+    /// an up), a steady frame is held so the change finds its slot free. 0 turns it off.
+    pub hold_steady_ms: u32,
+    /// The first picture composed after an input step goes out without waiting for its change
+    /// reading if it arrives within this long of the input. 0 turns it off.
+    pub after_action_ms: u32,
 }
 
 impl Default for Pacing {
     fn default() -> Self {
-        Self { base_fps: DEFAULT_BASE_FPS, max_fps: DEFAULT_MAX_FPS, predict_refreshes: DEFAULT_PREDICT_REFRESHES }
+        Self {
+            base_fps: DEFAULT_BASE_FPS,
+            max_fps: DEFAULT_MAX_FPS,
+            predict_refreshes: DEFAULT_PREDICT_REFRESHES,
+            hold_steady_ms: DEFAULT_HOLD_STEADY_MS,
+            after_action_ms: DEFAULT_AFTER_ACTION_MS,
+        }
     }
 }
 
@@ -125,9 +160,27 @@ impl Pacing {
             Some("video_base_fps must not be higher than video_max_fps")
         } else if !PREDICT_RANGE.contains(&self.predict_refreshes) {
             Some("video_predict_refreshes must be from 0 to 8")
+        } else if !HOLD_STEADY_RANGE.contains(&self.hold_steady_ms) {
+            Some("video_hold_steady_ms must be from 0 to 1000")
+        } else if !AFTER_ACTION_RANGE.contains(&self.after_action_ms) {
+            Some("video_after_action_ms must be from 0 to 1000")
         } else {
             None
         }
+    }
+
+    /// The most frames a second the stream carries (`max_fps`, never below `base_fps`): the
+    /// encoder's nominal rate, and the rate its level is chosen for ([`Self::level`]).
+    #[must_use]
+    pub fn encoder_fps(&self) -> u32 {
+        self.max_fps.max(self.base_fps)
+    }
+
+    /// The H.264 level (`level_idc`) of a stream of `size` pictures: the lowest whose macroblock
+    /// rate takes them at [`Self::encoder_fps`], so a raised `video_max_fps` stays in spec.
+    #[must_use]
+    pub fn level(&self, size: crate::Size) -> u8 {
+        crate::nal::level_for(size, self.encoder_fps())
     }
 
     /// The shortest gap between two sent frames.
@@ -144,20 +197,36 @@ impl Pacing {
     }
 }
 
-/// The latest click or key press the executor injected, for the capture thread: the input lane
-/// notes it, the capture thread takes it at its next step, before it paces.
+/// The latest input the executor injected, for the capture thread: the input lane notes it, the
+/// capture thread takes it at its next step, before it paces. A click or a key press (a button or
+/// key down, a character, typed text) is predicted and opens the after-action window; any other
+/// step (a move, a wheel notch, a button or key up) only opens the window.
 #[derive(Debug, Default)]
-pub struct InputHint(AtomicU64);
+pub struct InputHint {
+    press: AtomicU64,
+    step: AtomicU64,
+}
 
 impl InputHint {
     /// An input expected to change the screen is injected at `at`.
     pub fn note(&self, at: MonoTime) {
-        self.0.store(at.0.max(1), Ordering::Release);
+        self.press.store(at.0.max(1), Ordering::Release);
     }
 
-    /// The latest input noted since the last take.
+    /// Another input step (a move, a wheel notch, a button or key up) is injected at `at`.
+    pub fn note_step(&self, at: MonoTime) {
+        self.step.store(at.0.max(1), Ordering::Release);
+    }
+
+    /// The latest click or key press noted since the last take.
     pub fn take(&self) -> Option<MonoTime> {
-        let at = self.0.swap(0, Ordering::AcqRel);
+        let at = self.press.swap(0, Ordering::AcqRel);
+        (at != 0).then_some(MonoTime(at))
+    }
+
+    /// The latest other input step noted since the last take.
+    pub fn take_step(&self) -> Option<MonoTime> {
+        let at = self.step.swap(0, Ordering::AcqRel);
         (at != 0).then_some(MonoTime(at))
     }
 }
@@ -165,19 +234,44 @@ impl InputHint {
 /// Why a frame was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendReason {
-    /// A picture capture delivered that had not been sent.
+    /// A picture capture delivered that had not been sent: as it arrived, or when the `1/max_fps`
+    /// gap (or its reading) let it.
     Change,
-    /// The newest picture again, to keep the stream steady.
+    /// The first picture composed after an injected input, arrived within the after-action window
+    /// ([`Pacing::after_action_ms`]), sent without waiting for its change reading.
+    AfterAction,
+    /// The newest picture again (or a picture only our avatar changed), to keep the stream steady.
     Steady,
+    /// A steady slot that carried a forced IDR (the first frame, after an inspect, a display
+    /// change, a new encoder, PLI/FIR). Set by the scheduler; a change carrying an IDR keeps its
+    /// own reason.
+    Keyframe,
 }
 
 impl SendReason {
+    /// Every reason, in the order the timeline lists them.
+    pub const ALL: [Self; 4] = [Self::Change, Self::AfterAction, Self::Steady, Self::Keyframe];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Change => "change",
+            Self::AfterAction => "after_action",
             Self::Steady => "steady",
+            Self::Keyframe => "keyframe",
         }
+    }
+
+    /// The reason a trace row names (`send_reason`).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == name)
+    }
+
+    /// The frame carries a picture that changed the screen (not a steady repeat).
+    #[must_use]
+    pub const fn carries_change(self) -> bool {
+        matches!(self, Self::Change | Self::AfterAction)
     }
 }
 
@@ -318,6 +412,15 @@ impl Refresh {
         u64::try_from((i128::from(x.0) - self.arrival_base()?).rem_euclid(t)).ok()
     }
 
+    /// The first moment at or after `x` just after a predicted arrival (`x` itself within
+    /// [`LOCK_GUARD_NS`] of one, or with no stable grid): later by less than a refresh.
+    fn after_arrival(&self, x: MonoTime) -> MonoTime {
+        match self.phase(x) {
+            Some(off) if off > LOCK_GUARD_NS.min(self.period / 2) => x.add_ns(self.period - off),
+            _ => x,
+        }
+    }
+
     /// The next composite at or after `x` (its composition time, not its arrival).
     fn next_composite(&self, x: MonoTime) -> Option<MonoTime> {
         if !self.stable() {
@@ -393,6 +496,17 @@ pub struct FramePacer {
     sent_source: Option<MonoTime>,
     /// Since the last sent frame, a picture's reading showed a changed tile.
     noisy: bool,
+    /// How long after an input a steady frame is held (0: never).
+    hold_steady: u64,
+    /// How long after an input its first picture may arrive and still skip its reading's wait
+    /// (0: never).
+    after_action: u64,
+    /// The latest input step the executor injected.
+    last_input: Option<MonoTime>,
+    /// The latest input step no picture composed after it arrived for yet.
+    pending_input: Option<MonoTime>,
+    /// The first picture composed after an input, when it arrived within the after-action window.
+    action_picture: Option<MonoTime>,
 }
 
 impl FramePacer {
@@ -412,7 +526,27 @@ impl FramePacer {
             classify: false,
             sent_source: None,
             noisy: false,
+            hold_steady: u64::from(pacing.hold_steady_ms) * NS_PER_MS,
+            after_action: u64::from(pacing.after_action_ms) * NS_PER_MS,
+            last_input: None,
+            pending_input: None,
+            action_picture: None,
         }
+    }
+
+    /// The picture composed at `composed` is the first after an input and arrived within the
+    /// after-action window: it skips its reading's wait.
+    fn after_action(&self, composed: MonoTime) -> bool {
+        self.action_picture == Some(composed)
+    }
+
+    /// When a steady frame due at `steady` goes out instead, held for the change of an input:
+    /// the end of the hold after the latest input, if the slot falls before it, never more than
+    /// the hold past the slot; then just after the next composite's arrival (less than a refresh
+    /// later), so the frames after it stay on the composites like locked slots.
+    fn held_steady(&self, steady: MonoTime) -> Option<MonoTime> {
+        let input = self.last_input.filter(|_| self.hold_steady > 0)?;
+        (steady <= input.add_ns(self.hold_steady)).then(|| self.refresh.after_arrival(steady.min(input).add_ns(self.hold_steady)))
     }
 
     /// Whether our avatar's window is on the display. While it is, a prediction waits for a
@@ -452,6 +586,14 @@ impl FramePacer {
         self.refresh.observe(composed, now);
         self.newest = Some(composed);
         self.held = Some((composed, now));
+        if let Some(at) = self.pending_input
+            && composed >= at
+        {
+            self.pending_input = None;
+            if now >= at && now.since(at) <= self.after_action {
+                self.action_picture = Some(composed);
+            }
+        }
         if !self.classify {
             self.first_change(composed);
         }
@@ -475,10 +617,11 @@ impl FramePacer {
         }
     }
 
-    /// The executor is about to inject a click or a key press at `at`. Predicts the composite it
-    /// should first show on, when the refresh grid is known and prediction is on. An earlier
-    /// prediction that saw no change yet is a miss.
+    /// The executor is about to inject a click or a key press at `at`. Holds the steady slot and
+    /// opens the after-action window ([`Self::input_step`]), and predicts the composite it should first show on, when the refresh grid is known
+    /// and prediction is on. An earlier prediction that saw no change yet is a miss.
     pub fn input(&mut self, at: MonoTime) {
+        self.input_step(at);
         if matches!(self.due(), Some((_, true))) && self.steady().is_some_and(|s| s < at) {
             self.late_slot = true;
         }
@@ -493,6 +636,19 @@ impl FramePacer {
         let composite = next.add_ns(period * u64::from(self.predict - 1));
         let arrival = composite.add_ns(delay);
         self.expect = Some(Expect { injected: at, composite, arrival, period, postponed: false });
+    }
+
+    /// The executor injected another input step at `at` (a move, a wheel notch, a button or key
+    /// up): holds the steady slot, and opens the after-action window for the first picture
+    /// composed after it. Predicts nothing.
+    pub fn input_step(&mut self, at: MonoTime) {
+        if self.last_input.is_some_and(|last| last > at) {
+            return;
+        }
+        self.last_input = Some(at);
+        if self.after_action > 0 {
+            self.pending_input = Some(at);
+        }
     }
 
     /// The oldest resolved prediction not taken yet, once.
@@ -529,9 +685,11 @@ impl FramePacer {
         let (Some(last), Some(steady)) = (self.last_sent, self.steady()) else {
             return self.held.map(|_| (MonoTime(0), false));
         };
-        if let Some((_, arrived)) = self.held {
-            // Not read yet, and maybe still: a moment for its reading.
-            let read = if self.classify && !self.noisy { arrived.add_ns(CLASSIFY_WAIT_NS) } else { arrived };
+        if let Some((composed, arrived)) = self.held {
+            // Not read yet, and maybe still: a moment for its reading, unless it is an action's
+            // first picture.
+            let wait = self.classify && !self.noisy && !self.after_action(composed);
+            let read = if wait { arrived.add_ns(CLASSIFY_WAIT_NS) } else { arrived };
             let gap_end = last.add_ns(self.min_gap);
             if arrived >= gap_end {
                 // Later than the steady slot only while a postponed one waited.
@@ -542,14 +700,17 @@ impl FramePacer {
         self.newest?;
         // Postpone onto the predicted composite: once, and by no more than a refresh past the
         // steady gap.
-        if let Some(e) = self.expect
-            && !e.postponed
-            && e.arrival > steady
-            && e.arrival <= last.add_ns(self.base_gap + e.period + LOCK_GUARD_NS)
-        {
-            return Some((e.arrival.min(last.add_ns(self.base_gap + e.period)), true));
+        let slot = match self.expect {
+            Some(e) if !e.postponed && e.arrival > steady && e.arrival <= last.add_ns(self.base_gap + e.period + LOCK_GUARD_NS) => {
+                (e.arrival.min(last.add_ns(self.base_gap + e.period)), true)
+            }
+            _ => (steady, false),
+        };
+        // Held after an input, so its change finds the slot free.
+        match self.held_steady(steady) {
+            Some(until) if until > slot.0 => Some((until, false)),
+            _ => Some(slot),
         }
-        Some((steady, false))
     }
 
     /// When the next frame is due (`MonoTime(0)`: now), or `None` until a picture arrived.
@@ -566,6 +727,7 @@ impl FramePacer {
             return None;
         }
         let (reason, source) = match self.held {
+            Some((composed, _)) if self.after_action(composed) => (SendReason::AfterAction, composed),
             Some((composed, _)) => (SendReason::Change, composed),
             None => (SendReason::Steady, self.newest?),
         };
@@ -578,7 +740,7 @@ impl FramePacer {
         self.late_slot = false;
         self.sent_source = Some(send.source);
         self.noisy = false;
-        if send.reason == SendReason::Change && self.held.is_some_and(|(c, _)| c <= send.source) {
+        if send.reason.carries_change() && self.held.is_some_and(|(c, _)| c <= send.source) {
             self.held = None;
         }
         if send.postponed
@@ -592,7 +754,7 @@ impl FramePacer {
     /// used up, and a changed picture it carried is held again, for the next slot.
     pub fn put_back(&mut self, send: PacedFrame) {
         self.late_slot = false;
-        if send.reason == SendReason::Change && self.held.is_none() && self.newest == Some(send.source) {
+        if send.reason.carries_change() && self.held.is_none() && self.newest == Some(send.source) {
             self.held = Some((send.source, send.due));
             // Still a change that waits, whatever the avatar does meanwhile.
             self.noisy = true;

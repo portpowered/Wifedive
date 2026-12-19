@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::clock::NtpMs;
-use crate::nal::{INSPECT_LEVEL, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SPS, nal_type, nal_units};
+use crate::nal::{INSPECT_LEVEL, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SPS, level_for, nal_type, nal_units};
 use crate::{FrameSeq, stime::hex};
 
 fn output(nals: &str, time: i64) -> Vec<u8> {

@@ -121,7 +121,8 @@ enum Data {
 /// built on the transport thread for every frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct VideoSend {
-    /// Why the pacer sent a context frame (`change` or `steady`); `None` for an inspect still.
+    /// Why the pacer sent a context frame (`change`, `after_action`, `steady` or `keyframe`,
+    /// `SendReason::as_str`); `None` for an inspect still.
     pub reason: Option<&'static str>,
     pub postponed: bool,
     /// The frame re-sends a picture an earlier frame already carried (no new composition since).
