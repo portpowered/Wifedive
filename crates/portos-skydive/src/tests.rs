@@ -196,7 +196,7 @@ fn get_status_reports_the_settings_in_effect() {
         "record": false, "performance_stats": false, "task_retention_days": 7, "done_tasks_max": 50,
         "pointer_quiet_period_ms": 0, "keyboard_quiet_period_ms": 0, "click_quiet_period_ms": 0, "pointer_deadzone_px": 8,
         "secure_desktop_wait_ms": 30_000, "context_bitrate_kbps": 2_000, "inspect_bitrate_kbps": 20_000, "input_step_ms": 8, "slow_action_threshold_ms": 250,
-        "video_base_fps": 30, "video_max_fps": 30, "video_predict_refreshes": 2,
+        "video_base_fps": 30, "video_max_fps": 30, "video_predict_refreshes": 1,
     });
     assert_eq!(get_status(&p)["settings"], defaults, "before any configure: the defaults");
     p.configure(&start_params(dir.path())).unwrap();

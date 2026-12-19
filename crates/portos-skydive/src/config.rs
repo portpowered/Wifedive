@@ -511,13 +511,13 @@ mod tests {
     fn video_pacing_defaults_to_a_steady_30_fps_and_checks_its_order() {
         let d = SkydiveConfig::from_value(&json!({})).unwrap();
         assert_eq!(d.pacing(), Pacing::default());
-        assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 2));
+        assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 1));
         let c = SkydiveConfig::from_value(&json!({"video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0})).unwrap();
         assert_eq!(c.pacing(), Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0 });
         assert!(c.pacing().problem().is_none());
         let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
         for (key, min, max, default) in
-            [("video_base_fps", 1, 240, 30), ("video_max_fps", 1, 240, 30), ("video_predict_refreshes", 0, 8, 2)]
+            [("video_base_fps", 1, 240, 30), ("video_max_fps", 1, 240, 30), ("video_predict_refreshes", 0, 8, 1)]
         {
             assert_eq!(schema["properties"][key], json!({"type":"integer","minimum":min,"maximum":max,"default":default}), "{key}");
             assert_eq!(SkydiveConfig::default().settings_json()[key], default);

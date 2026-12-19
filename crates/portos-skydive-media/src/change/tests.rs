@@ -88,37 +88,123 @@ fn with_tile(mut img: Luma, col: usize, row: usize, delta: u8) -> Luma {
 }
 
 #[test]
-fn the_avatars_tiles_never_count_and_its_redraw_alone_is_avatar_only() {
+fn the_avatars_tiles_never_count_and_a_reading_without_a_changed_tile_is_still() {
     let flat = [[100; WIDTH]; HEIGHT];
     let avatar = 1u64 << 63;
     let mut d = Detector::default();
-    assert!(!d.observe_masked(10, 0, flat, false, false, avatar).baseline);
+    let first = d.observe_masked(10, 0, flat, false, false, avatar);
+    assert!(!first.baseline && !first.still, "nothing to compare with yet");
 
     // The avatar redraws: its one tile is left out, so no tile changed.
     let redraw = with_tile(flat, 7, 7, 60);
     let c = d.observe_masked(20, 0, redraw, false, false, avatar);
-    assert_eq!((c.tiles, c.masked, c.avatar_only), (0, 1, true));
+    assert_eq!((c.tiles, c.masked, c.still), (0, 1, true));
 
-    // The app changes too: its tile counts and the picture is not the avatar's alone.
+    // The app changes too: its tile counts and the picture is not still.
     let both = with_tile(with_tile(flat, 7, 7, 30), 0, 0, 60);
     let c = d.observe_masked(30, 0, both, false, false, avatar);
-    assert_eq!((c.tiles, c.avatar_only), (1, false));
+    assert_eq!((c.tiles, c.still), (1, false));
 
-    // A change too small for a tile (one sample, one level) outside the avatar still means the
-    // screen changed.
+    // A change too small for a tile (one sample, one level) outside the avatar is below what the
+    // detector can tell from noise: still.
     let mut subtle = with_tile(flat, 7, 7, 10);
     subtle[0][0] = 101;
     d.observe_masked(40, 0, flat, false, false, avatar);
     let c = d.observe_masked(50, 0, subtle, false, false, avatar);
-    assert_eq!((c.tiles, c.avatar_only), (0, false));
+    assert_eq!((c.tiles, c.still), (0, true));
 
-    // Nothing changed at all: not the avatar's doing either.
+    // Nothing changed at all (capture delivered a picture anyway): still.
     let c = d.observe_masked(60, 0, subtle, false, false, avatar);
-    assert!(!c.avatar_only);
+    assert!(c.still);
+
+    // A gap (an older or repeated picture) says nothing.
+    assert!(!d.observe_masked(60, 0, subtle, false, false, avatar).still);
 
     // Without an avatar the same redraw is an ordinary change.
     let mut d = Detector::default();
     d.observe(10, 0, flat, false, false);
     let c = d.observe(20, 0, redraw, false, false);
-    assert_eq!((c.tiles, c.masked, c.avatar_only), (avatar, 0, false));
+    assert_eq!((c.tiles, c.masked, c.still), (avatar, 0, false));
+
+    // While the fixture is armed nothing is still: only its marker counts.
+    let mut d = Detector::default();
+    d.observe_masked(10, 0, flat, true, false, avatar);
+    assert!(!d.observe_masked(20, 0, flat, true, false, avatar).still);
+}
+
+/// splitmix64, so the noise is the same on every run.
+fn noise(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A desktop of flat panels and text-like stripes, the avatar in the bottom-right 3 × 3 tiles.
+fn desktop() -> Luma {
+    let mut img = [[0; WIDTH]; HEIGHT];
+    for (y, row) in img.iter_mut().enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = if (y / 3 + x / 5) % 4 == 0 { 40 } else { 180 + u8::try_from((x + y) % 7).unwrap_or(0) };
+        }
+    }
+    img
+}
+
+/// What a real reading of an unchanged screen looks like next to the last one: the avatar's
+/// tiles redrawn (`frame` animates them), about a third of the other samples off by one or two
+/// luma levels (the scaler's rounding, dithering, video), the samples just outside the avatar's
+/// tiles off by up to 12 (its edge blended in by the scaler's filter), and the cursor's sample off
+/// by 20.
+fn noisy(base: &Luma, frame: u8, seed: &mut u64, avatar: u64) -> Luma {
+    let mut img = *base;
+    for (y, row) in img.iter_mut().enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
+            let tile = y / TILE_HEIGHT * GRID + x / TILE_WIDTH;
+            let r = noise(seed);
+            if avatar & (1 << tile) != 0 {
+                *v = 60 + frame.wrapping_mul(37) % 150 + u8::try_from(r % 20).unwrap_or(0);
+            } else if r.is_multiple_of(3) {
+                let step = u8::try_from(1 + (r >> 8) % 2).unwrap_or(1);
+                *v = if (r >> 16).is_multiple_of(2) { v.saturating_add(step) } else { v.saturating_sub(step) };
+            }
+        }
+    }
+    // Columns 39 and 40 and rows 19 and 20: one sample either side of the mask's edge.
+    for row in &mut img[19..21] {
+        for v in &mut row[39..] {
+            *v = v.saturating_add(u8::try_from(noise(seed) % 13).unwrap_or(0));
+        }
+    }
+    for row in &mut img[20..] {
+        for v in &mut row[39..41] {
+            *v = v.saturating_add(u8::try_from(noise(seed) % 13).unwrap_or(0));
+        }
+    }
+    img[6][10] = img[6][10].saturating_add(20);
+    img
+}
+
+#[test]
+fn a_reading_with_small_noise_outside_the_avatar_and_no_changed_tile_is_still() {
+    // The avatar covers the bottom-right 3 × 3 tiles (9 masked, as in a real call).
+    let avatar = cells(5..8, 5..8);
+    let base = desktop();
+    let mut seed = 7;
+    let mut d = Detector::default();
+    d.observe_masked(0, 0, noisy(&base, 0, &mut seed, avatar), false, false, avatar);
+    for frame in 1..=60u8 {
+        let c = d.observe_masked(u64::from(frame) * 16_666_667, 0, noisy(&base, frame, &mut seed, avatar), false, false, avatar);
+        assert_eq!((c.tiles, c.masked), (0, 9), "frame {frame}");
+        assert!(c.still, "frame {frame}: nothing outside the avatar changed by a tile");
+    }
+    // The app opens a menu in tile (1, 1): a real change, whatever the noise.
+    let mut menu = noisy(&base, 61, &mut seed, avatar);
+    for row in &mut menu[4..8] {
+        row[8..16].fill(235);
+    }
+    let c = d.observe_masked(61 * 16_666_667, 0, menu, false, false, avatar);
+    assert_eq!(c.tiles, cells(1..2, 1..2));
+    assert!(!c.still);
 }

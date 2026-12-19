@@ -18,7 +18,24 @@ Each release also calls out every change to permissions, data retention, network
   captured and sent, but change detection now leaves out the tiles it covers. A picture in which
   only the avatar redrew goes out as a steady frame, does not end a click's wait for the expected
   picture, and is not taken for an action's visible effect. Recorded `e2e.frame_sample` rows give
-  the number of tiles left out as `masked`.
+  the number of tiles left out as `masked`. A picture counts as a change only when a tile outside
+  the avatar changed: small differences below the detector's threshold (scaling noise, the cursor)
+  no longer make it one, the pacer now waits for the picture's change reading (up to 2 ms) also
+  when it arrives after the gap, and the reading is handed to the GPU at once instead of with the
+  next encode. Before this every picture went out as `change` while the avatar was shown.
+- **Frame composition times are no longer after the frame arrived.** Windows stamps a captured
+  picture with the display refresh it will be shown at, about 12 ms after the picture reaches us at
+  60 Hz. The composition time is now the refresh before that, never after the picture's arrival, so
+  `composed_to_arrived_us` is no longer negative and recorded `e2e.action_stages` rows are
+  `stages_version` 4. `video_predict_refreshes` now defaults to 1, the same picture the old
+  default of 2 named on the old stamps.
+- **The timeline's charts take an action's own change only when it is the action's.** An
+  app-specific change counts for an action only before the next action's input and the next
+  command; otherwise the action is measured on the first new composite after its input, and each
+  chart says how many actions used each basis and why. A response cycle whose server residual is
+  negative is left out under its own reason, and an older recording's composition stamp after the
+  picture's arrival counts as the arrival. The guide notes that the 64 × 32 change detector cannot
+  see small UI changes, so most clicks show no app-specific change.
 
 - **The timeline shows where a command's time goes.** `portos wifedive timeline` adds two charts
   above its tables, each switchable by action kind: the response cycle split into our client, the

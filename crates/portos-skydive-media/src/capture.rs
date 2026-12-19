@@ -31,7 +31,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -100,6 +101,24 @@ pub(crate) fn describe(monitor: HMONITOR) -> Option<(MonitorRect, bool)> {
     let span = |a: i32, b: i32| u32::try_from(i64::from(b) - i64::from(a)).unwrap_or(0);
     let rect = MonitorRect { left: r.left, top: r.top, width: span(r.left, r.right), height: span(r.top, r.bottom), dpi: dpi_x };
     Some((rect, info.dwFlags & MONITORINFOF_PRIMARY != 0))
+}
+
+/// The refresh period of `monitor`'s current display mode; `None` if Windows does not say.
+pub(crate) fn refresh_ns(monitor: HMONITOR) -> Option<u64> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).ok()?;
+    // SAFETY: `info` is a live MONITORINFOEXW with its size set, which tells the call it may write
+    // the device name after the MONITORINFO it starts with; an unknown handle fails.
+    if !unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) }.as_bool() {
+        return None;
+    }
+    let mut mode = DEVMODEW { dmSize: u16::try_from(size_of::<DEVMODEW>()).ok()?, ..Default::default() };
+    // SAFETY: the device name is the NUL-terminated array GetMonitorInfoW filled, and `mode` is a
+    // live DEVMODEW with its size set.
+    if !unsafe { EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &raw mut mode) }.as_bool() {
+        return None;
+    }
+    crate::clock::refresh_period_ns(mode.dmDisplayFrequency)
 }
 
 /// Every connected display (`MONITORINFOF_PRIMARY` marks the primary one).
@@ -239,6 +258,7 @@ pub(crate) struct Latest<'a> {
 struct Held {
     _frame: Direct3D11CaptureFrame,
     texture: ID3D11Texture2D,
+    /// The composition time ([`crate::clock::composition_time`]).
     time: MonoTime,
     arrived: MonoTime,
 }
@@ -255,6 +275,9 @@ pub(crate) struct DisplayCapture {
     current: Option<Held>,
     /// The registration of the frame-arrived handler, if one is set.
     arrival: Option<i64>,
+    monitor: HMONITOR,
+    /// The display mode's refresh period, read again when the display changes size.
+    refresh_ns: Option<u64>,
 }
 
 const POOL_BUFFERS: i32 = 3;
@@ -278,7 +301,8 @@ impl DisplayCapture {
         // Windows 11 24H2+.
         let _ = session.SetMinUpdateInterval(TimeSpan { duration: MIN_UPDATE_TICKS });
         session.StartCapture().map_err(os("start capture"))?;
-        Ok(Self { session, pool, device, _item: item, size: to_size(size), current: None, arrival: None })
+        let refresh_ns = refresh_ns(monitor);
+        Ok(Self { session, pool, device, _item: item, size: to_size(size), current: None, arrival: None, monitor, refresh_ns })
     }
 
     /// The display's size as capture last saw it.
@@ -317,13 +341,16 @@ impl DisplayCapture {
                 self.current = None;
                 drop(frame);
                 self.size = content;
+                self.refresh_ns = refresh_ns(self.monitor);
                 let size = SizeInt32 { Width: to_i32(content.width), Height: to_i32(content.height) };
                 self.pool
                     .Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL_BUFFERS, size)
                     .map_err(os("capture frame pool"))?;
                 return Ok(None);
             }
-            let time = MonoTime::from_100ns(frame.SystemRelativeTime().map_err(os("capture frame time"))?.duration);
+            // The stamp is the compositor's present target, on the same QPC base as `now`.
+            let target = MonoTime::from_100ns(frame.SystemRelativeTime().map_err(os("capture frame time"))?.duration);
+            let time = crate::clock::composition_time(target, arrived, self.refresh_ns);
             let surface = frame.Surface().map_err(os("capture surface"))?;
             let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(os("capture surface"))?;
             // SAFETY: plain COM call; the surface is a Direct3D 11 texture.

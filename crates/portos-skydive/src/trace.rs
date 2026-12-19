@@ -126,18 +126,20 @@ pub(crate) struct VideoSend {
     pub postponed: bool,
     /// The frame re-sends a picture an earlier frame already carried (no new composition since).
     pub repeat: bool,
-    /// The compositor's present target for the picture, on the `capture_mark.mono_ns` clock. A
-    /// repeat keeps its picture's.
+    /// The picture's composition time (a refresh before the compositor's present target, never after
+    /// it was taken from capture), on the `capture_mark.mono_ns` clock. A repeat keeps its picture's.
     pub composed_mono_ns: u64,
     /// Written minus composed, for the first send of a picture only (`None` for a repeat, whose
-    /// difference is the picture's age). Negative when it went out before its present target.
+    /// difference is the picture's age). Negative only in recordings from before the composition time
+    /// replaced the present target.
     pub composition_to_send_us: Option<i64>,
     /// Written minus `capture_mark.mono_ns`: never negative.
     pub capture_to_send_us: u64,
     /// `capture_mark.mono_ns` (for an inspect, when the still was selected) to the encoder submission.
     pub capture_to_encoder_us: u64,
     /// Composed to the pipeline taking the picture from capture, for the first send of a picture
-    /// only. Negative when it was taken before its present target.
+    /// only. Never negative since the composition time replaced the present target (older
+    /// recordings: about −12 ms at 60 Hz).
     pub composed_to_arrived_us: Option<i64>,
     /// The pipeline taking the picture from capture to the encoder submission (the wait for the
     /// send slot, plus scaling), for the first send of a picture only.

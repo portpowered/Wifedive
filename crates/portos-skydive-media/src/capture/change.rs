@@ -91,6 +91,11 @@ impl Reduction {
         unsafe { gpu.context.CopyResource(&slot.luma, small) };
         // SAFETY: the source box is one in-bounds BGRA pixel, the target is 1x1 BGRA.
         unsafe { gpu.context.CopySubresourceRegion(&slot.marker, 0, 0, 0, 0, texture, 0, Some(&raw const self.marker)) };
+        // Hand the reduction to the GPU now: the immediate context otherwise keeps it until
+        // something else flushes (the next encode), and the pacer only waits a moment for the
+        // reading before it sends the picture as a change.
+        // SAFETY: Flush only submits the context's queued commands; the context is valid.
+        unsafe { gpu.context.Flush() };
         Some(())
     }
 

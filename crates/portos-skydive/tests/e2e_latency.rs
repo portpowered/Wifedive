@@ -93,7 +93,7 @@ fn fresh_unchanged_frame_is_not_visible() {
 #[test]
 fn the_avatar_alone_redrawing_does_not_make_an_action_visible() {
     let only = scene::avatar(false);
-    assert_eq!((only.tiles, only.avatar_only), (0, true));
+    assert_eq!((only.tiles, only.still), (0, true));
     assert!(only.masked > 0);
     let mut e = typed();
     ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
@@ -102,7 +102,7 @@ fn the_avatar_alone_redrawing_does_not_make_an_action_visible() {
     assert_eq!(finish(e).reason, Some(Reason::NoVisualChange));
 
     let scrolled = scene::avatar(true);
-    assert!(scrolled.tiles != 0 && !scrolled.avatar_only);
+    assert!(scrolled.tiles != 0 && !scrolled.still);
     let mut e = typed();
     ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
     input(&mut e, 805 * MS, 1, 805 * MS);

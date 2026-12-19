@@ -60,7 +60,7 @@ struct Sim {
     now: MonoTime,
     /// `(composed, arrives)`, in arrival order.
     arrivals: VecDeque<(MonoTime, MonoTime)>,
-    /// `(composed, ready, avatar_only)`: change readings, in order.
+    /// `(composed, ready, still)`: change readings, in order.
     readings: VecDeque<(MonoTime, MonoTime, bool)>,
     inputs: VecDeque<MonoTime>,
     sent: Vec<Sent>,
@@ -87,11 +87,11 @@ impl Sim {
         self.arrivals.push_back((MonoTime(composed), MonoTime(composed + LAG)));
     }
 
-    /// A picture whose change reading comes [`READ`] after it: only the avatar redrew in it, or
-    /// not.
-    fn read(&mut self, composed: u64, avatar_only: bool) {
+    /// A picture whose change reading comes [`READ`] after it: still (no changed tile outside the
+    /// avatar's), or not.
+    fn read(&mut self, composed: u64, still: bool) {
         self.change(composed);
-        self.readings.push_back((MonoTime(composed), MonoTime(composed + LAG + READ), avatar_only));
+        self.readings.push_back((MonoTime(composed), MonoTime(composed + LAG + READ), still));
     }
 
     fn input(&mut self, at: u64) {
@@ -118,8 +118,8 @@ impl Sim {
                 self.delivered.push((composed, arrives));
             }
             while self.readings.front().is_some_and(|r| r.1 <= self.now) {
-                let (composed, _, avatar_only) = self.readings.pop_front().unwrap_or_default();
-                self.pacer.classified(composed, avatar_only);
+                let (composed, _, still) = self.readings.pop_front().unwrap_or_default();
+                self.pacer.classified(composed, still);
             }
             if let Some(send) = self.pacer.poll(self.now) {
                 assert!(send.source.0 <= self.now.0, "a picture from the future");
@@ -146,12 +146,14 @@ impl Sim {
 
 /// The invariants every run keeps.
 fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
-    let longest = pacing.base_gap_ns() + LOCK_SLEW_NS.max(refresh.map_or(0, |t| t + t / OUTLIER_DIVISOR));
+    // While pictures are classified, a held one waits up to `CLASSIFY_WAIT_NS` for its reading.
+    let wait = if sim.pacer.classify { CLASSIFY_WAIT_NS } else { 0 };
+    let longest = pacing.base_gap_ns() + wait + LOCK_SLEW_NS.max(refresh.map_or(0, |t| t + t / OUTLIER_DIVISOR));
     for (gap, s) in sim.gaps() {
         assert!(gap >= pacing.min_gap_ns(), "{gap} ns between frames is above {} fps", pacing.max_fps);
         assert!(gap <= longest, "{gap} ns without a frame ({:?})", s.send);
         if !s.send.postponed {
-            assert!(gap <= pacing.base_gap_ns() + LOCK_SLEW_NS, "{gap} ns without a frame ({:?})", s.send);
+            assert!(gap <= pacing.base_gap_ns() + LOCK_SLEW_NS + wait, "{gap} ns without a frame ({:?})", s.send);
         }
     }
     // A change goes out on the wake it arrives unless it is inside the gap, and every frame
@@ -163,8 +165,13 @@ fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
     for &(composed, arrived) in &sim.delivered {
         let before = sim.sent.iter().rev().find(|s| s.at < arrived);
         if before.is_some_and(|b| arrived.since(b.at) >= pacing.min_gap_ns()) {
-            let shown = sim.sent.iter().find(|s| s.send.source >= composed);
-            assert_eq!(shown.map(|s| s.at), Some(arrived), "a change after the gap waited");
+            let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
+            if sim.pacer.classify {
+                // Shown on the steady slot when still; a change waits for its reading at most.
+                assert!(shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS), "a picture after the gap waited");
+            } else {
+                assert_eq!(shown, Some(arrived), "a change after the gap waited");
+            }
         }
     }
 }
@@ -188,7 +195,7 @@ const SECOND: u64 = NS_PER_S;
 #[test]
 fn the_settings_default_to_a_steady_30_fps_with_prediction_on() {
     let p = Pacing::default();
-    assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 2));
+    assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 1));
     assert_eq!(p.problem(), None);
     assert_eq!(Pacing { base_fps: 60, max_fps: 30, ..p }.problem(), Some("video_base_fps must not be higher than video_max_fps"));
     assert!(Pacing { max_fps: 0, ..p }.problem().is_some());
@@ -538,4 +545,70 @@ fn an_avatar_redraw_does_not_resolve_a_prediction_but_the_apps_change_does() {
             assert_eq!(shown, i128::from(2 * MS + 31 * t), "resolved by the next redraw");
         }
     }
+}
+
+/// The readings come from the change detector itself, as in a call: a 60 Hz desktop on which the
+/// avatar (the bottom-right 3 × 3 tiles) animates on every composite and about half the samples
+/// outside it are off by a luma level or two each time (scaling, dithering), and the app changes
+/// one tile once. Only the first picture (sent before its reading) and the app's change are
+/// changes; the rest go out steady.
+#[test]
+fn a_noisy_desktop_with_the_avatar_animating_goes_out_steady_except_for_the_apps_change() {
+    use crate::change::{Detector, HEIGHT, Luma, WIDTH};
+    const AVATAR: u64 = 0xE0E0_E000_0000_0000;
+    let t = hz(60.0);
+    let pacing = pacing(30, 2);
+    let mut sim = Sim::new(pacing);
+    sim.pacer.classify(true);
+    let (mut rng, mut detector) = (Rng(11), Detector::default());
+    let app = 30;
+    for n in 0..60u64 {
+        let mut img: Luma = [[128; WIDTH]; HEIGHT];
+        for (y, row) in img.iter_mut().enumerate() {
+            for (x, v) in row.iter_mut().enumerate() {
+                if y >= 20 && x >= 40 {
+                    *v = 40 + ((n * 23 + rng.range(0, 30)) % 180) as u8;
+                } else if rng.chance(50) {
+                    *v = if rng.chance(50) { 128 + rng.range(1, 2) as u8 } else { 128 - rng.range(1, 2) as u8 };
+                }
+            }
+        }
+        if n >= app {
+            for row in &mut img[4..8] {
+                row[8..16].fill(200);
+            }
+        }
+        let composed = 2 * MS + n * t;
+        let reading = detector.observe_masked(composed, 0, img, false, false, AVATAR);
+        assert_eq!(reading.tiles != 0, n == app, "composite {n}");
+        sim.read(composed, reading.still);
+    }
+    sim.run(SECOND + 100 * MS);
+    check(&sim, pacing, Some(t));
+    let changes: Vec<u64> = sim.sent.iter().filter(|s| s.send.reason == SendReason::Change).map(|s| s.send.source.0).collect();
+    assert_eq!(changes, [2 * MS, 2 * MS + app * t], "the first picture, read too late, and the app's change");
+    assert!(sim.sent.len() > 20, "the steady frames still go out: {}", sim.sent.len());
+}
+
+/// A reading later than [`CLASSIFY_WAIT_NS`] after its picture cannot hold the slot: the picture
+/// goes out as a change. Readings must be ready that soon (the reduction is flushed to the GPU as
+/// it is queued).
+#[test]
+fn a_reading_that_comes_after_the_wait_leaves_the_picture_a_change() {
+    let t = hz(60.0);
+    let pacing = pacing(30, 2);
+    let mut sim = Sim::new(pacing);
+    sim.pacer.classify(true);
+    for n in 0..60u64 {
+        let composed = 2 * MS + n * t;
+        sim.change(composed);
+        // The next refresh's step, as when the GPU only ran the reduction with the next frame's work.
+        sim.readings.push_back((MonoTime(composed), MonoTime(composed + LAG + t), true));
+    }
+    sim.run(SECOND + 100 * MS);
+    check(&sim, pacing, Some(t));
+    // Until the pictures stop: then the last one repeats as steady frames.
+    let last = 2 * MS + 59 * t;
+    let steady: Vec<_> = sim.sent.iter().filter(|s| s.send.reason != SendReason::Change && s.send.source.0 < last).collect();
+    assert!(steady.is_empty(), "every picture was sent before its reading: {steady:?}");
 }
