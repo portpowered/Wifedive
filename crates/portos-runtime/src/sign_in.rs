@@ -1,5 +1,5 @@
 //! The Codex sign-in file a Wifedive worker reads, resolved by the runtime: the plugin host clears
-//! a worker's environment, so the worker never sees the daemon's `CODEX_HOME`.
+//! a worker's environment but `CODEX_HOME`, which the Wifedive worker does not read.
 
 use std::path::{Path, PathBuf};
 

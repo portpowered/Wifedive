@@ -159,10 +159,11 @@ fn the_microphone_step_opens_the_microphone_before_its_permission_is_granted() {
 fn the_microphone_card_says_which_step_failed_and_why() {
     let Some(exe) = browser::find_or_skip("microphone_details") else { return };
     let th = TestHome::new();
-    let mut setup = Setup::open_with_ipc(&exe, &th, Setup::ready_state(&th), "window.ipc = { postMessage() {} };");
+    // Refused before the page runs: the page may open the microphone as soon as it loads.
+    let refuse = "window.ipc = { postMessage() {} }; \
+                  navigator.mediaDevices.getUserMedia = () => Promise.reject(new OverconstrainedError('deviceId', ''));";
+    let mut setup = Setup::open_with_ipc(&exe, &th, Setup::ready_state(&th), refuse);
     let page = &mut setup.page;
-    until(page, "!!window.PortosOobe");
-    eval(page, "navigator.mediaDevices.getUserMedia = () => Promise.reject(new OverconstrainedError('deviceId', ''))");
     let card = open_the_microphone_step(page, "");
     assert_eq!((&card["code"], &card["what"]), (&json!("MICROPHONE_UNAVAILABLE"), &json!("The microphone didn't open.")), "{card}");
     assert_eq!(
