@@ -24,7 +24,14 @@ mod outcome;
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
 
 fn run(home: &Path, args: &[&str]) -> Output {
-    Command::new(PORTOS).arg("--home").arg(home).args(args).stdin(Stdio::null()).output().unwrap()
+    Command::new(PORTOS).arg("--home").arg(home).env("CODEX_HOME", own_codex_home(home)).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+/// The "person's own" Codex home the daemons these tests start see: a folder of the test's,
+/// never signed in, so a Wifedive call reads the droid's sign-in and never this computer's
+/// real `~/.codex/auth.json`.
+fn own_codex_home(home: &Path) -> PathBuf {
+    home.with_file_name("own-codex-home")
 }
 
 fn text(o: &Output) -> String {
@@ -120,6 +127,7 @@ fn check_with(tray: &Path, home: &Path, extra: &[&str]) -> (Value, Option<i32>) 
     let child = Command::new(tray)
         .arg("--home")
         .arg(home)
+        .env("CODEX_HOME", own_codex_home(home))
         .arg("--check")
         .args(extra)
         .stdin(Stdio::null())
@@ -273,7 +281,15 @@ fn a_tray_without_portos_beside_it_says_so() {
 
 /// `portos --home <home> --json <args>` from an installation, parsed.
 fn json_from(portos: &Path, home: &Path, args: &[&str]) -> Value {
-    let o = Command::new(portos).arg("--home").arg(home).arg("--json").args(args).stdin(Stdio::null()).output().unwrap();
+    let o = Command::new(portos)
+        .arg("--home")
+        .arg(home)
+        .env("CODEX_HOME", own_codex_home(home))
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{args:?}: {}", text(&o));
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?} printed no JSON ({e}): {}", text(&o)))
 }
