@@ -31,6 +31,8 @@ use portos_skydive_core::latency::VideoSummary;
 use portos_skydive_core::latency::event::Data;
 
 const CAP: usize = 256;
+/// Completed commands kept to name what a later one queued behind.
+const RECENT: usize = 8;
 const EXPIRE_NS: u64 = 30_000_000_000;
 const LOG_INTERVAL_NS: u64 = 1_000_000_000;
 type Key = [u8; RESULT_KEY_BYTES];
@@ -216,6 +218,28 @@ pub(crate) struct Collector {
     writes: VecDeque<(Key, MonoTime, MonoTime)>,
     actions: Vec<Action>,
     acks: memory::Acks,
+    recent: VecDeque<Recent>,
+}
+
+/// A completed command that ran from `selected` to `decided`.
+#[derive(Clone, Copy)]
+struct Recent {
+    action: Option<u64>,
+    kind: portos_skydive_core::latency::CommandKind,
+    selected: MonoTime,
+    decided: MonoTime,
+}
+
+impl Recent {
+    /// The latest command selected before `staged` that was still running then.
+    fn blocking(recent: &VecDeque<Self>, staged: MonoTime) -> Option<portos_skydive_core::latency::event::WaitedFor> {
+        recent.iter().rev().find(|r| r.selected <= staged && r.decided > staged).map(|r| portos_skydive_core::latency::event::WaitedFor {
+            action: r.action,
+            kind: r.kind,
+            busy_ns: r.decided.saturating_since(r.selected),
+            overlap_ns: r.decided.saturating_since(staged),
+        })
+    }
 }
 
 impl Collector {
@@ -244,6 +268,7 @@ impl Collector {
             writes: VecDeque::with_capacity(CAP),
             actions: Vec::with_capacity(CAP),
             acks: memory::Acks::default(),
+            recent: VecDeque::with_capacity(RECENT),
         }
     }
 
@@ -349,6 +374,14 @@ impl Collector {
     }
 
     pub(crate) fn command(&mut self, trace: CommandTrace) {
+        let waited_for = Recent::blocking(&self.recent, trace.staged);
+        if let Some(selected) = trace.selected {
+            let recent = Recent { action: self.e2e.ordinal(trace.id), kind: trace.kind, selected, decided: trace.decided };
+            if self.recent.len() == RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(recent);
+        }
         let Some((key, result)) = self.routes.take_result(trace.id) else {
             // The action can still report its observed stages while the result remains unqueued.
             self.snapshot.omitted_actions = self.snapshot.omitted_actions.saturating_add(1);
@@ -356,7 +389,8 @@ impl Collector {
         };
         let pending =
             self.pending.iter().position(|p| (p.id, p.forwarded) == (trace.id, trace.forwarded)).and_then(|i| self.pending.remove(i));
-        let stamps = pending.as_ref().map_or_else(stamps::Stamps::default, |p| p.stamps);
+        let mut stamps = pending.as_ref().map_or_else(stamps::Stamps::default, |p| p.stamps);
+        stamps.waited_for = waited_for;
         let (received, warned, mut timings) =
             pending.map_or((trace.forwarded, false, [None; Stage::ALL.len()]), |p| (p.received, p.warned, p.sample.timings));
         if let Some(slot) = timings.get_mut(Stage::Outstanding as usize) {

@@ -5,8 +5,9 @@ use portos_skydive_core::latency::WaitReason;
 use std::collections::VecDeque;
 
 use portos_skydive_core::latency::CommandTrace;
+use portos_skydive_core::latency::event::{InputStep, InputStepKind, InputSteps};
 use portos_skydive_core::time::{MonoTime, NS_PER_US};
-use portos_skydive_input::timing::StepTimes;
+use portos_skydive_input::timing::{StepKind, StepLog, StepTimes};
 use portos_skydive_transport::timing::VideoTiming;
 
 use super::{ExecTiming, Key, Sample, SlowSample, Snapshot, Stage, duration, get, put, us};
@@ -67,7 +68,15 @@ impl Action {
         }
         put(&mut self.timings, Stage::EncodedToStr0m, us(encoded, at));
         put(&mut self.timings, Stage::FrameAgeAtSend, us(captured, at));
-        self.stamps.frame = Some((tag.seq, captured, at));
+        self.stamps.frame = Some(super::stamps::FrameStamps {
+            seq: tag.seq,
+            composed: captured,
+            captured: MonoTime(tag.marked),
+            arrived: MonoTime(tag.arrived),
+            encode_start: submitted,
+            encoded,
+            sent: at,
+        });
         put(&mut self.timings, Stage::VisualEndToEnd, us(self.received, at));
         if self.inspect.is_some() && self.trace.decided >= at {
             put(&mut self.timings, Stage::InspectWriteToCompletion, us(at, self.trace.decided));
@@ -171,6 +180,7 @@ fn executor(a: &mut Action, snapshot: &mut Snapshot, dispatch: MonoTime, t: &Exe
     a.input_steps = timing.input.steps;
     a.executor_done = Some(t.finished);
     a.stamps.input = (timing.input.first.map(|at| snapshot_time(t, at)), timing.input.last.map(|at| snapshot_time(t, at)));
+    (a.stamps.steps, a.stamps.steps_omitted) = (logged_steps(t, &timing.log), timing.log.omitted);
     a.input_done = timing.input.last_accepted.filter(|_| timing.input.rejected_steps == 0).map(|at| snapshot_time(t, at));
     executor_stages(&mut a.timings, dispatch, t, timing);
     put(&mut a.timings, Stage::ExecutorToResult, us(t.finished, a.result));
@@ -200,6 +210,31 @@ pub(super) fn executor_stages(sample: &mut Sample, dispatch: MonoTime, t: &ExecT
             put(sample, Stage::InputSpan, us(first, snapshot_time(t, last)));
         }
     }
+}
+
+/// The executor's logged steps on the session clock (absolute: the row makes them relative).
+fn logged_steps(t: &ExecTiming, log: &StepLog) -> InputSteps {
+    let mut steps = InputSteps::default();
+    for s in log.iter() {
+        let at = |i| snapshot_time(t, i).0;
+        let kind = match s.kind {
+            StepKind::Move => InputStepKind::Move,
+            StepKind::ButtonDown => InputStepKind::ButtonDown,
+            StepKind::ButtonUp => InputStepKind::ButtonUp,
+            StepKind::Wheel => InputStepKind::Wheel,
+            StepKind::KeyDown => InputStepKind::KeyDown,
+            StepKind::KeyUp => InputStepKind::KeyUp,
+            StepKind::KeyTap => InputStepKind::KeyTap,
+            StepKind::Text => InputStepKind::Text,
+            StepKind::Release => InputStepKind::Release,
+        };
+        let (start_ns, end_ns) = (at(s.start), at(s.end));
+        let (send_start_ns, send_end_ns) = (s.first_send.map(at), s.last_send.map(at));
+        let (hook_entered_ns, hook_left_ns) = (s.hook.map(|(e, _)| at(e)), s.hook.map(|(_, l)| at(l)));
+        let (calls, accepted) = (s.calls, s.accepted);
+        steps.push(InputStep { kind, start_ns, send_start_ns, send_end_ns, end_ns, calls, accepted, hook_entered_ns, hook_left_ns });
+    }
+    steps
 }
 
 pub(super) fn snapshot_time(t: &ExecTiming, step: std::time::Instant) -> MonoTime {

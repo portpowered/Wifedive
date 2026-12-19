@@ -8,7 +8,6 @@ use portos_skydive_core::latency::Decode;
 use portos_skydive_core::latency::event::{AckStamps, Data};
 use portos_skydive_core::time::MonoTime;
 
-use super::stamps::protocol_id;
 use super::{Bridge, CAP, EXPIRE_NS, Key, push};
 
 const VERSION: u32 = 1;
@@ -65,7 +64,7 @@ impl Acks {
     }
 
     pub(super) fn queued(&mut self, bridge: &mut Bridge, update_id: IdStr, revision: u64, key: Key, at: MonoTime) {
-        self.update(bridge, revision, |a| (a.update_id, a.key, a.queued) = (protocol_id(update_id), Some(key), Some(at)));
+        self.update(bridge, revision, |a| (a.update_id, a.key, a.queued) = (Some(update_id), Some(key), Some(at)));
     }
 
     pub(super) fn written(&mut self, key: Key, at: MonoTime) {

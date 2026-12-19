@@ -61,8 +61,8 @@ For local `message/dispatch` to `wifedive/delete-data`, use target `wifedive/wif
 For `message/dispatch` to `wifedive/get-status`, `response.body.settings.hotkey` is a chord string or `"off"`. On Windows, when enabled, `hotkeyWorker` and `hotkeyChord` identify the worker process and native binding for the avatar. `hotkeyRegistration` reports `registered`, `taken`, or `native_failure` from the avatar's registration attempt. It is absent while waiting for a report. `hotkeyRegistered` is true after a successful report while the avatar is running. A refusal gives a [typed error](errors.md#hotkey_in_use) in `hotkeyError`, including `data.nativeCode`. Droid Settings sends `{"check_hotkey":"ctrl+alt+w"}` to probe a proposed chord before saving. `hotkeyProbe` reports whether the probe succeeded, with any refusal in `hotkeyError`. Ordinary status reads never reserve the shortcut.
 
 The Wifedive route's `get-status` response includes `media.captureRestarts` and
-`media.encoderRestarts` for the current or last call, and `hooks.physical`, `hooks.injected` and
-`hooks.motionIgnored` (mouse movements inside the `pointer_deadzone_px` dead zone). Transport queue failures use `connection_lost`
+`media.encoderRestarts` for the current or last call, and `hooks.physical`, `hooks.injected`,
+`hooks.motionIgnored` (mouse movements inside the `pointer_deadzone_px` dead zone), and `hooks.callbackUs` and `hooks.lateMs` (our hook callbacks' work in µs and their start delay in ms: `count`, `p50`, `p90`, `p99`, `max`). Transport queue failures use `connection_lost`
 and carry the actual ingress, link backlog, or outbound queue in `overflow`. A call that ended because a required
 queue or arena ran out of room also reports `overflow` with `queue`, `capacity` and `fill`. An outbound
 event over the wire limit reports `outbound_oversized` with the limit and the encoded size in bytes.
@@ -175,7 +175,7 @@ The optional `latency.e2e` object has `version` 1. Under `groups`, each source
 (`voice`, `typed` or `unknown`) maps command kinds to `coverage` and populated
 `request_to_decision`, `decision_to_visible`, `request_to_visible`, `command_offset`,
 `decision_to_input`, `input_to_visible` and `execution` distributions. Each has
-`count`, `p50_us`, `p95_us` and `max_us`. The first decision counts once per turn.
+`count`, `p50_us`, `p90_us`, `p95_us`, `p99_us` and `max_us`. The first decision counts once per turn.
 `last` gives the action kind, source, outcome, reason, corresponding nullable
 `*_us` durations, signed `early_decision_us`, `speech_quality` and `visual_quality`.
 Group and overall `coverage` count eligible, measured, ambiguous, interrupted,

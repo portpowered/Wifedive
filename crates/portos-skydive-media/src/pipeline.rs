@@ -79,6 +79,9 @@ pub struct EncodedFrame<'a> {
     pub inspect_selected_at: Option<MonoTime>,
     /// The source picture's own time (earlier than `mark.mono` if repeated).
     pub source: MonoTime,
+    /// When the pipeline took the source picture from capture (for a resent picture, when it
+    /// first did).
+    pub arrived_at: MonoTime,
     /// The picture arrived from capture for this frame (else it was resent).
     pub source_fresh: bool,
     /// Why the pacer sent a context frame (`None` for an inspect).
@@ -91,12 +94,22 @@ pub struct EncodedFrame<'a> {
 struct Pending {
     mark: CaptureMark,
     source: MonoTime,
+    arrived_at: MonoTime,
     fresh: bool,
     submitted_at: MonoTime,
     accepted_at: Option<MonoTime>,
     inspect_selected_at: Option<MonoTime>,
     letterbox: Letterbox,
     send: Option<PacedFrame>,
+}
+
+/// The held capture picture a job encodes.
+struct Picture {
+    texture: ID3D11Texture2D,
+    /// Its composition time.
+    source: MonoTime,
+    /// When it was taken from capture.
+    arrived: MonoTime,
 }
 
 const INFLIGHT: usize = 16;
@@ -439,10 +452,10 @@ impl MediaPipeline<WindowsCapture> {
     /// The newest picture for `job`, or `None` if there is none yet or the
     /// display just changed; the job is then put back (its forced IDR or
     /// inspect moves to the next frame).
-    fn picture(&mut self, job: FrameJob) -> Result<Option<(ID3D11Texture2D, MonoTime)>, MediaError> {
+    fn picture(&mut self, job: FrameJob) -> Result<Option<Picture>, MediaError> {
         let display = self.device.capture.size();
         // The texture is a reference-counted COM pointer: cloning it does not allocate.
-        let latest = self.device.capture.latest()?.map(|l| (l.texture.clone(), l.time));
+        let latest = self.device.capture.latest()?.map(|l| Picture { texture: l.texture.clone(), source: l.time, arrived: l.arrived });
         // Two system calls, no allocation. A monitor that is gone keeps its
         // last rect: capture of it ends on its own.
         let rect = describe(self.device.monitor).map_or(self.rect, |(r, _)| r);
@@ -482,10 +495,10 @@ impl MediaPipeline<WindowsCapture> {
         }
         self.take_pictures(now)?;
         let Some(job) = self.scheduler.poll(now) else { return Ok(0) };
-        let Some((texture, source)) = self.picture(job)? else { return Ok(0) };
-        let fresh = source > self.last_source;
+        let Some(picture) = self.picture(job)? else { return Ok(0) };
+        let fresh = picture.source > self.last_source;
         self.stalled = Some(job);
-        let result = self.encode_job(job, texture, source, fresh, now, on_frame);
+        let result = self.encode_job(job, picture, fresh, now, on_frame);
         if !matches!(result, Err(MediaError::EncoderStalled(_))) {
             self.stalled = None;
         }
@@ -495,8 +508,7 @@ impl MediaPipeline<WindowsCapture> {
     fn encode_job(
         &mut self,
         job: FrameJob,
-        texture: ID3D11Texture2D,
-        source: MonoTime,
+        Picture { texture, source, arrived }: Picture,
         fresh: bool,
         now: MonoTime,
         on_frame: &mut dyn FnMut(EncodedFrame<'_>),
@@ -541,6 +553,7 @@ impl MediaPipeline<WindowsCapture> {
         let pending = Pending {
             mark,
             source,
+            arrived_at: arrived,
             fresh,
             submitted_at: clock::now(),
             accepted_at: None,

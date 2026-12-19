@@ -48,6 +48,7 @@ impl FrameSource for MediaPipeline {
                 letterbox: f.letterbox,
                 annex_b: f.annex_b,
                 source: f.source,
+                arrived: f.arrived_at,
                 source_fresh: f.source_fresh,
                 reason: f.reason,
                 postponed: f.postponed,

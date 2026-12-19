@@ -68,6 +68,10 @@ pub struct SourceStats {
     pub reconciled: u64,
     /// Real pointer motion inside the dead zone (jitter, a resting hand): ignored, not input.
     pub deadzone: u64,
+    /// Our hook callbacks' own work, in microseconds.
+    pub callback_us: portos_skydive_input::timing::Spread,
+    /// How late our hook callbacks started after their events, in milliseconds.
+    pub late_ms: portos_skydive_input::timing::Spread,
 }
 
 /// Reads a source's counts from any thread, during the call and after it.
@@ -137,7 +141,7 @@ impl Default for WindowsHooks {
 }
 
 #[cfg(windows)]
-const fn source_stats(s: portos_skydive_input::MonitorStats) -> SourceStats {
+const fn source_stats(s: &portos_skydive_input::MonitorStats) -> SourceStats {
     SourceStats {
         physical: s.physical,
         injected: s.injected,
@@ -146,18 +150,20 @@ const fn source_stats(s: portos_skydive_input::MonitorStats) -> SourceStats {
         slow: s.slow,
         reconciled: s.reconciled,
         deadzone: s.deadzone,
+        callback_us: s.callback_us,
+        late_ms: s.late_ms,
     }
 }
 
 #[cfg(windows)]
 impl HookSource for portos_skydive_input::Monitor {
     fn stats(&self) -> SourceStats {
-        source_stats(portos_skydive_input::Monitor::stats(self))
+        source_stats(&portos_skydive_input::Monitor::stats(self))
     }
 
     fn reader(&self) -> StatsReader {
         let read = self.stats_reader();
-        Arc::new(move || source_stats(read()))
+        Arc::new(move || source_stats(&read()))
     }
 
     fn shutdown(self: Box<Self>) {

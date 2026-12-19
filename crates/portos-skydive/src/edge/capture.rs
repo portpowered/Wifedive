@@ -88,6 +88,8 @@ pub struct Frame<'a> {
     pub mark: portos_skydive_media::CaptureMark,
     pub kind: FrameKind,
     pub source: media::MonoTime,
+    /// When the pipeline took `source` from capture (for a resent picture, when it first did).
+    pub arrived: media::MonoTime,
     pub source_fresh: bool,
     /// Why the pacer sent a context frame; `None` for an inspect.
     pub reason: Option<SendReason>,
@@ -331,6 +333,8 @@ impl Taken {
     fn of(f: &Frame<'_>) -> Self {
         let timing = portos_skydive_transport::timing::VideoTiming {
             captured: f.source.0,
+            marked: f.mark.mono.0,
+            arrived: f.arrived.0,
             submitted: f.submitted.0,
             accepted: f.accepted.map(|at| at.0),
             encoded: f.encoded.0,

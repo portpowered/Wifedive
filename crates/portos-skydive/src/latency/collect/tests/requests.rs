@@ -96,6 +96,8 @@ fn overlapping_submissions_keep_their_own_acceptance_decision_and_visible_time()
         let written = rig.instant + Duration::from_millis(command + 33);
         let tag = VideoTiming {
             captured: visible.0,
+            marked: visible.0,
+            arrived: visible.0,
             submitted: visible.0,
             accepted: None,
             encoded: visible.0,

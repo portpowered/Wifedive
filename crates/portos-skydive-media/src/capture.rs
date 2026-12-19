@@ -232,12 +232,15 @@ pub(crate) struct Latest<'a> {
     pub texture: &'a ID3D11Texture2D,
     /// When the picture was composed (QPC base).
     pub time: MonoTime,
+    /// When this process took it from the capture pool (`TryGetNextFrame` returned it).
+    pub arrived: MonoTime,
 }
 
 struct Held {
     _frame: Direct3D11CaptureFrame,
     texture: ID3D11Texture2D,
     time: MonoTime,
+    arrived: MonoTime,
 }
 
 /// Windows Graphics Capture of one display into a free-threaded pool of
@@ -308,6 +311,7 @@ impl DisplayCapture {
     pub fn latest_each(&mut self, each: &mut dyn FnMut(&ID3D11Texture2D, MonoTime)) -> Result<Option<Latest<'_>>, MediaError> {
         // Each picture goes back to the pool as the next one replaces it.
         while let Ok(frame) = self.pool.TryGetNextFrame() {
+            let arrived = crate::clock::now();
             let content = to_size(frame.ContentSize().map_err(os("capture frame size"))?);
             if content != self.size && content.width > 0 && content.height > 0 {
                 self.current = None;
@@ -325,9 +329,9 @@ impl DisplayCapture {
             // SAFETY: plain COM call; the surface is a Direct3D 11 texture.
             let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(os("capture texture"))?;
             each(&texture, time);
-            self.current = Some(Held { _frame: frame, texture, time });
+            self.current = Some(Held { _frame: frame, texture, time, arrived });
         }
-        Ok(self.current.as_ref().map(|h| Latest { texture: &h.texture, time: h.time }))
+        Ok(self.current.as_ref().map(|h| Latest { texture: &h.texture, time: h.time, arrived: h.arrived }))
     }
 }
 

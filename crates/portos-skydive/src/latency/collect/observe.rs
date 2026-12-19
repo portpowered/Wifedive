@@ -31,6 +31,16 @@ pub(super) fn observe(
                 snap.last_inspect_size = tag.inspect_size;
             }
             let written = map.at(at);
+            // Every frame, repeats and inspect stills included: from its capture mark (for a repeat,
+            // when it was resent) and through the encoder.
+            snap.record(Stage::FrameCaptureToSend, us(MonoTime(tag.marked), written));
+            snap.record(Stage::FrameEncode, us(MonoTime(tag.submitted), MonoTime(tag.encoded)));
+            snap.record(Stage::FrameEncodedToSend, us(MonoTime(tag.encoded), written));
+            // A new picture only: a repeat's arrival is its picture's.
+            if tag.fresh {
+                snap.record(Stage::FrameArrival, us(MonoTime(tag.captured), MonoTime(tag.arrived)));
+                snap.record(Stage::FrameArrivedToEncoder, us(MonoTime(tag.arrived), MonoTime(tag.submitted)));
+            }
             let video = &mut snap.video;
             let stage = match tag.reason {
                 Some("change") => Some((Stage::ChangeToSend, &mut video.change_frames)),

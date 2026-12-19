@@ -34,12 +34,62 @@ fn stages(id: &str, kind: &str, received: u64, result: u64, visible: Option<u64>
 }
 
 #[test]
+fn a_change_is_visible_at_its_composition_time_from_stages_version_2() {
+    let mut v2 = stages("cmd:1", "click", 10, 30, Some(48));
+    v2["data"]["stages_version"] = json!(2);
+    v2["data"]["stamps"]["frame_composed_ns"] = json!(50 * MS);
+    let model = Model::read(vec![origin(), v2, stages("cmd:2", "click", 100, 140, Some(160))]);
+    assert_eq!(model.actions[0].visible(), Some(51.0), "the composition time, not the earlier capture mark");
+    assert_eq!(model.actions[0].at("frame_captured"), Some(49.0));
+    assert_eq!(model.actions[1].visible(), Some(161.0), "version 1 wrote the composition time as frame_captured");
+}
+
+#[test]
+fn version_3_rows_bring_the_frames_split_the_input_steps_and_what_an_action_queued_behind() {
+    let mut v3 = stages("cmd:1", "click", 10, 30, Some(48));
+    v3["data"]["stages_version"] = json!(3);
+    for (k, ms) in [("frame_composed_ns", 48), ("frame_arrived_ns", 50), ("frame_encode_start_ns", 53), ("frame_encoded_ns", 56)] {
+        v3["data"]["stamps"][k] = json!(ms * MS);
+    }
+    let steps = json!([{"kind": "button_down", "start_ns": 20 * MS, "send_start_ns": 20 * MS, "send_end_ns": 21 * MS, "end_ns": 21 * MS,
+                        "calls": 1, "accepted": true}]);
+    v3["data"]["input_steps"] = steps.clone();
+    v3["data"]["waited_for"] = json!({"action": 0, "kind": "move", "busy_ns": 4 * MS, "overlap_ns": MS});
+    let model = Model::read(vec![origin(), v3]);
+    let a = &model.actions[0];
+    assert_eq!((a.at("frame_arrived"), a.at("frame_encode_start"), a.at("frame_encoded")), (Some(51.0), Some(54.0), Some(57.0)));
+    assert_eq!((&a.extra["input_steps"], &a.extra["waited_for"]["kind"]), (&steps, &json!("move")), "for the detail view");
+}
+
+#[test]
+fn an_app_specific_change_gets_its_own_rows_next_to_any_new_composite() {
+    // The stage row's frame is the cursor's composite at 48 ms; the click's own region changed at 80.
+    let mut click = stages("cmd:1", "click", 10, 30, None);
+    click["data"]["stamps"]["frame_composed_ns"] = json!(48 * MS);
+    click["data"]["stamps"]["input_first_ns"] = json!(20 * MS);
+    click["data"]["stamps"]["input_last_ns"] = json!(22 * MS);
+    let evidence = diagnostic(
+        90,
+        json!({"event": "e2e.visual_evidence", "action": 1, "first_frame_ns": 48 * MS, "first_change_ns": 60 * MS, "first_region_ns": 80 * MS}),
+    );
+    let model = Model::read(vec![origin(), click, evidence]);
+    let a = &model.actions[0];
+    assert_eq!((a.visible(), a.app_change), (Some(49.0), Some(81.0)));
+    assert_eq!(a.extra["evidence"], json!({"first_frame": 49.0, "first_change": 61.0, "first_region": 81.0}), "for the detail view");
+    let t = tables(&model);
+    let names: Vec<&str> = t.visible.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["click", "click: app-specific change"]);
+    assert_eq!((t.visible[0].spread.unwrap().max, t.visible[1].spread.unwrap().max), (38.0, 70.0), "from received");
+    assert_eq!(t.visible_input[1].spread.unwrap().max, 60.0, "from input_first");
+}
+
+#[test]
 fn spread_is_the_mean_and_nearest_rank_percentiles() {
     let s = Spread::of(&(1..=20).rev().map(f64::from).collect::<Vec<_>>()).unwrap();
     assert_eq!((s.count, s.avg, s.median, s.p90, s.p95, s.max), (20, 10.5, 10.0, 18.0, 19.0, 20.0));
     let s = Spread::of(&[10.0, 20.0, 30.0, 40.0, 1000.0, f64::NAN]).unwrap();
     assert_eq!((s.count, s.avg, s.median, s.p90, s.p95, s.max), (5, 220.0, 30.0, 1000.0, 1000.0, 1000.0), "NaN is dropped");
-    assert_eq!(Spread::of(&[4.0]).unwrap(), Spread { count: 1, avg: 4.0, median: 4.0, p90: 4.0, p95: 4.0, max: 4.0 });
+    assert_eq!(Spread::of(&[4.0]).unwrap(), Spread { count: 1, avg: 4.0, median: 4.0, p90: 4.0, p95: 4.0, p99: 4.0, max: 4.0 });
     assert_eq!(Spread::of(&[]), None);
 }
 
@@ -76,7 +126,7 @@ fn stage_and_ack_rows_give_the_summary_on_the_recording_axis() {
     assert_eq!(ack[0].spread.unwrap().avg, 30.0);
     assert_eq!(row(&ack, "all commands").spread.unwrap().count, 3);
     assert_eq!(row(&ack, "memory").spread.unwrap().median, 22.0);
-    assert_eq!(visible[0].spread.unwrap(), Spread { count: 1, avg: 40.0, median: 40.0, p90: 40.0, p95: 40.0, max: 40.0 });
+    assert_eq!(visible[0].spread.unwrap(), Spread { count: 1, avg: 40.0, median: 40.0, p90: 40.0, p95: 40.0, p99: 40.0, max: 40.0 });
 }
 
 #[test]
@@ -243,17 +293,22 @@ fn the_ack_and_visible_tables_are_separate_and_visible_omits_what_never_showed()
     let ack = ack.split_once(r#"<table id="ack-table">"#).unwrap().1;
     let visible = rest.split_once("</table>").unwrap().0;
     assert!(html.contains("<h3>Ack / result latency</h3>") && html.contains(r#"<h3 id="visible-latency">Visible latency</h3>"#));
-    for column in ["count", "avg (ms)", "median (ms)", "p90 (ms)", "p95 (ms)", "max (ms)"] {
+    for column in ["count", "avg (ms)", "median (ms)", "p90 (ms)", "p95 (ms)", "p99 (ms)", "max (ms)"] {
         assert!(
             ack.contains(&format!("<th>{column}</th>")) && (column == "count" || visible.contains(&format!("<th>{column}</th>"))),
             "{column}"
         );
     }
     assert!(visible.contains("from command received (received → visible)") && visible.contains("from first input (input_first → visible)"));
-    assert!(ack.contains("<td>click</td><td>10</td><td>145.0</td><td>50.0</td><td>90.0</td><td>1000.0</td><td>1000.0</td>"), "{ack}");
+    assert!(
+        ack.contains("<td>click</td><td>10</td><td>145.0</td><td>50.0</td><td>90.0</td><td>1000.0</td><td>1000.0</td><td>1000.0</td>"),
+        "{ack}"
+    );
     assert!(ack.contains("<td>move</td><td>10</td><td>5.0</td>"), "{ack}");
     assert!(
-        visible.contains("<td>click</td><td>10</td><td>290.0</td><td>100.0</td><td>180.0</td><td>2000.0</td><td>2000.0</td><td colspan"),
+        visible.contains(
+            "<td>click</td><td>10</td><td>290.0</td><td>100.0</td><td>180.0</td><td>2000.0</td><td>2000.0</td><td>2000.0</td><td colspan"
+        ),
         "{visible}"
     );
     assert!(!visible.contains("<td>move</td>"), "moves never showed: {visible}");
@@ -387,13 +442,27 @@ fn paced_sends_round_trips_and_predictions_get_their_table() {
         video(43, "steady", 9_000),
         video(76, "change", 4_000),
         diagnostic(20, json!({"event": "e2e.ice_rtt", "rtt_us": 31_000})),
+        json!({"signal": "client_media_out", "type": "video.h264", "dt_ns": 90 * MS,
+               "data": {"bytes": 1, "capture_mark": {"seq": 2, "ntp_ms": 90}, "send_reason": "steady", "repeat": true,
+                        "composition_to_send_us": 900_000, "capture_to_send_us": 6_000, "capture_to_encoder_us": 1_000,
+                        "encode_us": 4_000, "encoded_to_send_us": 1_000}}),
+        json!({"signal": "client_media_out", "type": "video.h264", "dt_ns": 100 * MS,
+               "data": {"bytes": 1, "capture_mark": {"seq": 3, "ntp_ms": 100}, "send_reason": "change",
+                        "composition_to_send_us": 4_000, "capture_to_send_us": 9_000, "capture_to_encoder_us": 5_000,
+                        "composed_to_arrived_us": 2_000, "arrived_to_encoder_us": 3_000, "encode_us": 3_000, "encoded_to_send_us": 1_000}}),
         diagnostic(30, json!({"event": "e2e.prediction", "hit": true, "offset_us": 0, "postponed": true, "predicted_ns": 40 * MS})),
         diagnostic(60, json!({"event": "e2e.prediction", "hit": false, "offset_us": null, "postponed": false, "predicted_ns": 70 * MS})),
     ];
     let t = tables(&Model::read(rows));
-    assert_eq!(row(&t.video, "composition → send (change)").spread.map(|s| (s.count, s.max)), Some((2, 4.0)));
+    assert_eq!(row(&t.video, "composition → send (change)").spread.map(|s| (s.count, s.max)), Some((3, 4.0)));
     assert_eq!(row(&t.video, "composition → send (steady)").spread.map(|s| s.max), Some(9.0));
     assert_eq!(row(&t.video, "ICE round trip").spread.map(|s| s.max), Some(31.0));
+    assert_eq!(row(&t.video, "composition → send (steady)").spread.map(|s| s.count), Some(1), "a repeat's picture age is left out");
+    assert_eq!(row(&t.video, "capture → send (every frame)").spread.map(|s| (s.count, s.p99, s.max)), Some((2, 9.0, 9.0)));
+    let arrival = row(&t.video, "composition → taken from capture (new pictures)").spread.map(|s| (s.count, s.max));
+    assert_eq!(arrival, Some((1, 2.0)), "the repeat has none");
+    assert_eq!(row(&t.video, "taken from capture → encoder (new pictures)").spread.map(|s| s.max), Some(3.0));
+    assert_eq!(row(&t.video, "encode").spread.map(|s| s.max), Some(4.0));
     assert_eq!(t.predictions, (1, 2));
     let html = super::report::html(&t);
     assert!(html.contains(r#"id="video-table""#) && html.contains("1 of 2 landed"), "{html}");

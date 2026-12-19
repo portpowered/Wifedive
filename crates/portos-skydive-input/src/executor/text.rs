@@ -16,7 +16,7 @@ impl<S: InputSink> Executor<S> {
                     let held = HeldInput::Key { key: if ch == '\t' { TAB } else { ENTER }, modifier: None };
                     self.down(held)?;
                     if let HeldInput::Key { key, .. } = held {
-                        self.inject(|sink| sink.key(key, false))?;
+                        self.inject(crate::timing::StepKind::KeyUp, |sink| sink.key(key, false))?;
                     }
                     self.with_ledger(|l| l.up(held));
                 }
@@ -40,6 +40,6 @@ impl<S: InputSink> Executor<S> {
         self.allow_keys(base)?;
         let chunk = std::mem::take(run);
         *len = 0;
-        Ok(self.inject(|sink| sink.text(&chunk))?)
+        Ok(self.inject(crate::timing::StepKind::Text, |sink| sink.text(&chunk))?)
     }
 }

@@ -12,7 +12,8 @@ const STAMPS = [
   ["dispatched", "receive → dispatch", C.grey], ["decided", "receive → dispatch", C.grey], ["input_first", "wait for input", C.amber],
   ["input_last", "input / execute", C.blue], ["executed", "input / execute", C.blue], ["presented", "on screen (ink)", C.indigo],
   ["result_queued", "result sent", C.purple], ["result_sent", "result sent", C.purple], ["frame_captured", "visible", C.green],
-  ["visible change", "visible", C.green], ["frame_sent", "visible", C.green],
+  ["frame_composed", "visible", C.green], ["visible change", "visible", C.green], ["frame_arrived", "visible", C.green],
+  ["frame_encode_start", "visible", C.green], ["frame_encoded", "visible", C.green], ["frame_sent", "visible", C.green],
 ];
 const ACK = [["applied", "apply", C.grey], ["committed", "commit", C.blue], ["ack_queued", "queue", C.amber], ["ack_sent", "send", C.green]];
 const CATEGORY = { commands: C.amber, memory: C.blue, telemetry: C.teal, control: C.dark };
@@ -29,7 +30,7 @@ function points(a) {
   const s = a.stamps, out = [];
   if (s.received != null) out.push({ key: "received", t: s.received, stage: "received", colour: C.grey });
   for (const [key, stage, colour] of STAMPS) {
-    const t = key === "visible change" ? (s.frame_captured == null ? a.visible : null) : s[key];
+    const t = key === "visible change" ? (s.frame_captured == null && s.frame_composed == null ? a.visible : null) : s[key];
     if (t != null) out.push({ key, t, stage, colour });
   }
   return out.sort((p, q) => p.t - q.t);
@@ -245,8 +246,28 @@ function showDetail(head, pts) {
     draw();
   };
 }
+const NS_PER_MS = 1e6;
+// The executor's steps: each SendInput span, and the gap since the previous step ended.
+function stepsText(steps) {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  return "  steps " + steps.map((s, i) => {
+    const send = s.send_start_ns != null && s.send_end_ns != null ? fmt((s.send_end_ns - s.send_start_ns) / NS_PER_MS) : "–";
+    const gap = i ? ` after ${fmt((s.start_ns - steps[i - 1].end_ns) / NS_PER_MS)}` : "";
+    const hook = s.hook_entered_ns != null && s.send_start_ns != null
+      ? ` (our hook at +${fmt((s.hook_entered_ns - s.send_start_ns) / NS_PER_MS)} for ${fmt((s.hook_left_ns - s.hook_entered_ns) / NS_PER_MS)})` : "";
+    return `${s.kind} send ${send}${hook}${gap}`;
+  }).join(", ");
+}
 function showAction(a) {
-  const extra = a.extra && a.extra.ticks_waited != null ? `  ticks waited ${a.extra.ticks_waited}  waiting for ${a.extra.waiting_for ?? "–"}` : "";
+  const x = a.extra || {};
+  let extra = x.ticks_waited != null ? `  ticks waited ${x.ticks_waited}  waiting for ${x.waiting_for ?? "–"}` : "";
+  if (x.waited_for) extra += `  queued behind action ${x.waited_for.action ?? "–"} (${x.waited_for.kind}) for ${fmt(x.waited_for.overlap_ns / NS_PER_MS)}`;
+  extra += stepsText(x.input_steps);
+  const ev = x.evidence, input = a.stamps && a.stamps.input_last;
+  if (ev && input != null) {
+    const after = (t) => (t == null ? "–" : `+${fmt(t - input)}`);
+    extra += `  after input_last: any composite ${after(ev.first_frame)}, any change ${after(ev.first_change)}, app-specific ${after(ev.first_region)}`;
+  }
   showDetail(esc(`${a.type}  ${a.command_id ?? ""}  action ${a.action ?? "–"}  batch ${a.batch_seq ?? "–"}  outcome ${a.outcome ?? "–"}${extra}`), points(a));
 }
 function showAck(m) { showDetail(esc(`memory ${m.update_id ?? ""}  revision ${m.revision ?? "–"}`), ackPoints(m)); }

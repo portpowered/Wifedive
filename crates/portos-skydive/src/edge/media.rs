@@ -304,16 +304,14 @@ impl Synthetic {
         let (annex_b, keyframe) = self.picture.next_access_unit(ntp.0, clock_us);
         let timing = portos_skydive_transport::timing::VideoTiming {
             captured: mono.0,
+            marked: mono.0,
+            arrived: mono.0,
             submitted: mono.0,
             accepted: Some(mono.0),
             inspect_selected: self.pending.map(|_| mono.0),
             encoded: self.time.now().0,
             inspect_for: self.pending.map(|(request, _)| request),
-            inspect_size: self
-                .pending
-                .filter(|_| keyframe)
-                .and_then(|_| portos_skydive_media::nal::parse_sps(self.picture.sps()))
-                .map(|s| [s.width, s.height]),
+            inspect_size: self.inspect_size(keyframe),
             fresh: true,
             seq: slot,
             reason: None,
@@ -351,6 +349,14 @@ impl Synthetic {
             bump(&self.counts.inspects_sent);
         }
         true
+    }
+
+    /// An inspect keyframe's encoded size, from its SPS.
+    fn inspect_size(&self, keyframe: bool) -> Option<[u32; 2]> {
+        self.pending
+            .filter(|_| keyframe)
+            .and_then(|_| portos_skydive_media::nal::parse_sps(self.picture.sps()))
+            .map(|s| [s.width, s.height])
     }
 
     /// Hands the loop a mark.

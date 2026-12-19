@@ -42,6 +42,7 @@ impl Cmd {
     fn trace(&self, decided: MonoTime, review: bool, tick: u64) -> CommandTrace {
         CommandTrace {
             id: self.id,
+            capture: self.clock.capture,
             kind: self.command.into(),
             forwarded: self.clock.ready,
             staged: self.staged,

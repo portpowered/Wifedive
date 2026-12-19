@@ -216,6 +216,8 @@ pub type WaitDurations = [u64; WaitReason::ALL.len()];
 #[derive(Clone, Copy)]
 pub struct CommandTrace {
     pub id: IdStr,
+    /// The command's `input_video_capture_ntp_ms`, as the server sent it.
+    pub capture: Option<NtpMs>,
     pub kind: CommandKind,
     pub forwarded: MonoTime,
     pub staged: MonoTime,

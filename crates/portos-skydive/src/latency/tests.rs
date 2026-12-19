@@ -16,6 +16,8 @@ fn histogram_keeps_exact_max_beyond_tick_and_stall_durations() {
     let h = h.summary();
     assert_eq!((h.count, h.p50_us, h.max_us), (100, 4, 11_777_010));
     assert!((5_100..6_144).contains(&h.p95_us));
+    assert_eq!(h.p90_us, 4, "90 of 100 are 4 µs");
+    assert!((5_100..6_144).contains(&h.p99_us), "the 99th is the last 5.1 ms value; only the max is the outlier");
 }
 
 #[test]

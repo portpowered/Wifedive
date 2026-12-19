@@ -5,7 +5,9 @@ const SUB_BUCKET_BITS: u32 = 2;
 const SUB_BUCKETS: u64 = 1 << SUB_BUCKET_BITS;
 const PERCENT: u64 = 100;
 const MEDIAN: u64 = 50;
+const P90: u64 = 90;
 const P95: u64 = 95;
+const P99: u64 = 99;
 
 fn bucket(us: u64) -> usize {
     let exp = us.checked_ilog2().unwrap_or(0).saturating_sub(SUB_BUCKET_BITS);
@@ -63,6 +65,13 @@ impl Histogram {
     }
 
     pub fn summary(&self) -> Percentiles {
-        Percentiles { count: self.count, p50_us: self.percentile(MEDIAN), p95_us: self.percentile(P95), max_us: self.max }
+        Percentiles {
+            count: self.count,
+            p50_us: self.percentile(MEDIAN),
+            p90_us: self.percentile(P90),
+            p95_us: self.percentile(P95),
+            p99_us: self.percentile(P99),
+            max_us: self.max,
+        }
     }
 }

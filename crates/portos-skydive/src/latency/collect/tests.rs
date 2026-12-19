@@ -55,6 +55,8 @@ struct Rig {
     rtc: ObservationSender<Timing>,
     exec: ObservationSender<ExecTiming>,
     id: IdStr,
+    /// The command's `input_video_capture_ntp_ms`.
+    capture: Option<NtpMs>,
 }
 
 impl Rig {
@@ -63,7 +65,7 @@ impl Rig {
         let (rtc, from_rtc) = observations(16);
         let (exec, from_exec) = observations(16);
         let collector = Collector::new(InstantMap::new(instant, MonoTime(0)), Some(from_rtc), Some(from_exec), None, threshold);
-        Self { collector, instant, rtc, exec, id: IdStr::new("unit-action").unwrap() }
+        Self { collector, instant, rtc, exec, id: IdStr::new("unit-action").unwrap(), capture: None }
     }
 
     fn wire(&mut self, stage_time: impl Fn(Stage) -> u64) -> MonoTime {
@@ -92,6 +94,7 @@ impl Rig {
         self.collector.route(Route::Result(self.id, KEY, true, portos_skydive_core::latency::e2e::Outcome::Succeeded), usec(result));
         self.collector.command(CommandTrace {
             id: self.id,
+            capture: self.capture,
             kind: CommandKind::Scroll,
             forwarded: usec(stage_time(Stage::ReceiveToTick)),
             staged,
@@ -108,6 +111,19 @@ impl Rig {
         timing.input.inject(instant(started), instant(started + step));
         timing.input.inject(instant(started + step + pace), instant(finished));
         timing.input.pacing = Duration::from_micros(pace);
+        for (i, (from, to)) in [(started, started + step), (started + step + pace, finished)].into_iter().enumerate() {
+            timing.log.push(portos_skydive_input::timing::LoggedStep {
+                kind: portos_skydive_input::timing::StepKind::Wheel,
+                start: instant(from),
+                first_send: Some(instant(from)),
+                last_send: Some(instant(to)),
+                end: instant(to),
+                calls: 1,
+                accepted: true,
+                // Our hook saw the second step's event, in the middle of its call.
+                hook: (i == 1).then(|| (instant(from), instant(to))),
+            });
+        }
         self.exec.observe(ExecTiming {
             id: self.id,
             started: usec(started),
@@ -127,6 +143,8 @@ impl Rig {
         self.rtc.observe(Timing::VideoWritten {
             tag: VideoTiming {
                 captured: usec(captured).0,
+                marked: usec(captured).0,
+                arrived: usec(captured).0,
                 submitted: usec(submitted).0,
                 accepted: Some(usec(accepted).0),
                 encoded: usec(encoded).0,
@@ -162,6 +180,7 @@ impl Rig {
     fn complete_scroll(&mut self, staged: MonoTime) {
         self.collector.command(CommandTrace {
             id: self.id,
+            capture: self.capture,
             kind: CommandKind::Scroll,
             forwarded: usec(1),
             staged,
@@ -281,6 +300,7 @@ fn core_only_decision_and_scheduler_waits_have_distinct_spans() {
     rig.collector.route(Route::Result(rig.id, KEY, true, portos_skydive_core::latency::e2e::Outcome::Succeeded), result);
     rig.collector.command(CommandTrace {
         id: rig.id,
+        capture: None,
         kind: CommandKind::Sleep,
         forwarded: usec(1),
         staged,
@@ -315,6 +335,7 @@ fn inspect_selection_uses_its_own_stamp_and_frame_age_uses_the_reused_source() {
     rig.collector.route(Route::Result(rig.id, KEY, true, portos_skydive_core::latency::e2e::Outcome::Succeeded), MonoTime::from_ms(395));
     rig.collector.command(CommandTrace {
         id: rig.id,
+        capture: None,
         kind: CommandKind::Inspect,
         forwarded: usec(1),
         staged,
@@ -328,6 +349,8 @@ fn inspect_selection_uses_its_own_stamp_and_frame_age_uses_the_reused_source() {
     rig.rtc.observe(Timing::VideoWritten {
         tag: VideoTiming {
             captured: MonoTime::from_ms(4).0,
+            marked: MonoTime::from_ms(4).0,
+            arrived: MonoTime::from_ms(4).0,
             submitted: MonoTime::from_ms(28).0,
             accepted: Some(MonoTime::from_ms(29).0),
             encoded: MonoTime::from_ms(30).0,
@@ -364,6 +387,7 @@ fn an_edge_decline_completes_without_executor_work_or_a_feedback_frame() {
     rig.collector.route(Route::Result(rig.id, KEY, true, portos_skydive_core::latency::e2e::Outcome::Succeeded), MonoTime::from_ms(5));
     rig.collector.command(CommandTrace {
         id: rig.id,
+        capture: None,
         kind: CommandKind::Press,
         forwarded: usec(1),
         staged,
@@ -477,6 +501,7 @@ fn a_core_result_proves_execution_finished_even_without_the_executor_observation
     rig.collector.route(Route::Result(rig.id, KEY, true, portos_skydive_core::latency::e2e::Outcome::Succeeded), MonoTime::from_ms(25));
     rig.collector.command(CommandTrace {
         id: rig.id,
+        capture: None,
         kind: CommandKind::Scroll,
         forwarded: usec(1),
         staged,
