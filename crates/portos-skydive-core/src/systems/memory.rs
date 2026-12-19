@@ -3,7 +3,9 @@
 //!
 //! An update is accepted when it has exactly one of `update` or `chunk`, a string `update_id` and
 //! `base_revision == applied`. Accepting sets `applied += 1`, queues the acknowledgement and emits
-//! `StorePut`; each `StoreCommitted` pops the oldest queued acknowledgement and sends it. A refused
+//! `StorePut`; each `StoreCommitted` pops the oldest queued acknowledgement and sends it. The store
+//! answers puts in the order it got them, and each answer names its revision: one that is not the
+//! popped acknowledgement's is a broken invariant (`commits-match-acks`), checked like the others. A refused
 //! update gets no acknowledgement (a stale base revision is refused, and an acknowledgement needs
 //! the base revision it answers); it is counted.
 //!
@@ -52,7 +54,8 @@ pub enum MemoryInput {
         at: TextAt,
     },
     Assembled(Assembled),
-    StoreCommitted,
+    /// The store committed the put of this revision.
+    StoreCommitted(Revision),
     StoreFailed,
 }
 
@@ -100,6 +103,8 @@ pub struct Memory {
     next_job: u32,
     /// The store failed: nothing more is acknowledged.
     failed: bool,
+    /// A `StoreCommitted` named another revision than the acknowledgement it popped.
+    mismatched: bool,
     counts: MemoryCounts,
     /// Accept to acknowledgement (spec 3.5).
     ack_latency: Histogram,
@@ -118,6 +123,7 @@ impl Memory {
             chunk: None,
             next_job: 0,
             failed: false,
+            mismatched: false,
             counts: MemoryCounts::default(),
             ack_latency: Histogram::EMPTY,
         }
@@ -131,7 +137,7 @@ impl Memory {
             }
             MemoryInput::Update { msg, at } => self.on_update(now, msg, at, ports),
             MemoryInput::Assembled(a) => self.on_assembled(now, a, ports),
-            MemoryInput::StoreCommitted => self.on_committed(now, ports),
+            MemoryInput::StoreCommitted(revision) => self.on_committed(now, revision, ports),
             MemoryInput::StoreFailed => {
                 // Nothing not committed is acknowledged (spec 5.7).
                 self.failed = true;
@@ -229,11 +235,13 @@ impl Memory {
         self.applied = revision;
     }
 
-    fn on_committed(&mut self, now: Now, ports: &mut MemoryPorts<'_>) {
+    fn on_committed(&mut self, now: Now, committed: Revision, ports: &mut MemoryPorts<'_>) {
         let Some((update_id, revision, accepted)) = self.acks.pop() else {
             self.counts.unmatched = self.counts.unmatched.saturating_add(1);
             return;
         };
+        // The store is FIFO, so its answer is for the oldest put; another revision is a broken store.
+        self.mismatched |= committed != revision;
         self.committed = revision;
         let ack = MemoryUpdated { update_id, outcome: UpdateOutcome::Committed, revision: Some(revision), reason: None };
         let _ = ports.outbox.push(Effect::Wire(Out::MemoryUpdated(ack)));
@@ -258,7 +266,8 @@ impl Memory {
     }
 
     /// Every update applied and not committed has its acknowledgement queued, in revision order;
-    /// the open assembly is within the chunk rules.
+    /// every commit answered the acknowledgement it popped; the open assembly is within the chunk
+    /// rules.
     ///
     /// # Errors
     /// The first rule broken.
@@ -266,6 +275,9 @@ impl Memory {
         let waiting = self.applied.0.checked_sub(self.committed.0);
         if waiting != u64::try_from(self.acks.len()).ok() {
             return Err(Violation::new("memory", "acks-match-applied-minus-committed"));
+        }
+        if self.mismatched {
+            return Err(Violation::new("memory", "commits-match-acks"));
         }
         let mut want = self.committed.0;
         for (_, r, _) in self.acks.iter() {

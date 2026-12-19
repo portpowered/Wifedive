@@ -8,7 +8,11 @@
 //! - an unreadable file is kept as `state.json.unreadable-<n>` and the call gets
 //!   `SKYDIVE_STORE_UNREADABLE` as its notice;
 //! - the 8 MiB cap refuses with `StoreFailed`, keeping the file as it was;
-//! - Delete my data's seam removes the store folder and nothing else.
+//! - Delete my data's seam removes the store folder and nothing else;
+//! - group commit: 40 updates on a disk whose flushes take 100 ms, sent as fast as the core accepts
+//!   them, are committed in a few groups and acknowledged in order, none refused; a refused put in
+//!   a group has the puts before it committed and answered first;
+//! - a snapshot whose pages are still being built holds up none of the puts after it.
 //!
 //! G2, a call against the fake Skydive server:
 //! - `memory.updated` never goes before the replace: on a slow disk, the file already holds each
@@ -22,22 +26,23 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use portos_skydive::clock::SessionClock;
 use portos_skydive::edge::store::disk::{Disk, Opened, PREVIOUS_FILE, STATE_FILE, STORE_DIR, STORE_UNREADABLE, TEMP_FILE, saved_state};
 use portos_skydive::edge::store::format::{HistoryKey, StoreState};
 use portos_skydive::edge::store::history::for_call;
-use portos_skydive::edge::store::{DiskStore, OsDisk, STORE_BYTES, StoreError, StoreNotice, delete_store};
-use portos_skydive::edge::{Assemblies, EffectSink, FramePool, LoopClock, OsClock, Store, StoreDeps, StoreLane, StoreSink};
+use portos_skydive::edge::store::{DiskStore, OsDisk, PageSource, STORE_BYTES, StoreError, StoreNotice, delete_store};
+use portos_skydive::edge::{Assemblies, EffectSink, FramePool, LoopClock, MemStore, OsClock, Store, StoreDeps, StoreLane, StoreSink};
 use portos_skydive::rings::{RingRx, Rings};
 use portos_skydive_core::bounded::{BumpArena, TextRef};
 use portos_skydive_core::effects::{Effect, JobRef, TextAt};
 use portos_skydive_core::ids::Revision;
 use portos_skydive_core::input::InputKind;
 use portos_skydive_core::schedule::Emitted;
+use portos_skydive_core::systems::memory::ACKS;
 use portos_skydive_core::wire::types::TextSpan;
 use portos_skydive_transport::profile::first_run_state_snapshot;
 use portos_testkit::TestHome;
@@ -437,10 +442,190 @@ fn the_cap_refuses_with_store_failed_and_keeps_the_file() {
     let got = answers(&mut rings.store, 4);
     drop(sink);
     let store = lane.join(LIMIT).unwrap();
-    assert!(matches!(got[..], [InputKind::StoreCommitted, InputKind::StoreFailed, InputKind::HistoryFrames(_), InputKind::StoreFailed]));
+    // The puts are answered in order; the snapshot's (empty: the store has failed) comes from the
+    // encoder thread, before or after the last put's.
+    let want = Revision(REV + 1);
+    assert!(
+        matches!(
+            got[..],
+            [InputKind::StoreCommitted(r), InputKind::StoreFailed, InputKind::HistoryFrames(f), InputKind::StoreFailed]
+                | [InputKind::StoreCommitted(r), InputKind::StoreFailed, InputKind::StoreFailed, InputKind::HistoryFrames(f)]
+                if r == want && f.count == 0
+        ),
+        "{got:?}"
+    );
     assert_eq!(store.state().revision, REV + 1, "nothing of the refused update is kept");
     assert_eq!(file_revision(&dir), Some(REV + 1));
     assert!(fs::metadata(state_file(&dir)).unwrap().len() <= STORE_BYTES as u64);
+}
+
+/// A disk whose every flush takes `FLUSH`, as the slowest commits in recorded calls did (60 to
+/// 316 ms), counting them.
+struct SlowDisk {
+    flushes: Arc<AtomicUsize>,
+}
+
+/// How long a [`SlowDisk`] flush takes: the injected fault, not a wait for state.
+const FLUSH: Duration = Duration::from_millis(100);
+
+impl Disk for SlowDisk {
+    fn write_flushed(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.flushes.fetch_add(1, Ordering::AcqRel);
+        std::thread::sleep(FLUSH);
+        OsDisk.write_flushed(path, bytes)
+    }
+
+    fn replace(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        OsDisk.replace(from, to)
+    }
+
+    fn append_flushed(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.flushes.fetch_add(1, Ordering::AcqRel);
+        std::thread::sleep(FLUSH);
+        OsDisk.append_flushed(path, bytes)
+    }
+}
+
+/// The next answer on the store ring, before the deadline.
+fn next_answer(ring: &mut RingRx<InputKind>, end: Instant) -> InputKind {
+    loop {
+        assert!(Instant::now() < end, "an answer before the deadline");
+        match ring.try_next() {
+            Some(s) => return s.item,
+            None => std::thread::yield_now(),
+        }
+    }
+}
+
+fn update_body(n: u64) -> String {
+    json!({"update_id": format!("upd:{n}"), "base_revision": REV + n - 1}).to_string()
+}
+
+#[test]
+fn forty_updates_on_a_slow_disk_are_committed_in_a_few_groups_and_acknowledged_in_order() {
+    const UPDATES: u64 = 40;
+    // The core accepts at most this many updates it has not acknowledged (`memory::ACKS`); the
+    // server here sends the next update the moment the core would accept it.
+    let window = ACKS as u64;
+    let (_th, dir) = data_dir();
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let (mut store, _) = DiskStore::open(&dir, SlowDisk { flushes: Arc::clone(&flushes) }).unwrap();
+    store.begin(start());
+    let (lane, mut sink, mut rings) = lane(store);
+    let stats = lane.stats();
+    let end = Instant::now() + LIMIT;
+    let (mut sent, mut acked) = (0, 0);
+    while acked < UPDATES {
+        while sent < UPDATES && sent - acked < window {
+            sent += 1;
+            // `put` unwraps the sink's answer: a refusal there is `RingFull(Store)`, CLIENT_OVERLOADED.
+            put(&mut sink, REV + sent, &update_body(sent));
+        }
+        let answer = next_answer(&mut rings.store, end);
+        acked += 1;
+        assert!(matches!(answer, InputKind::StoreCommitted(r) if r == Revision(REV + acked)), "update {acked}: {answer:?}");
+        assert!(stats.committed.load(Ordering::Acquire) >= acked, "I6: counted before it is answered");
+    }
+    // One commit for the first update, then the ones queued during each commit in the next: at
+    // most about two commits per window of 16, against one per update before.
+    let groups = flushes.load(Ordering::Acquire);
+    println!("{UPDATES} updates in {groups} commits");
+    assert!(groups <= 8, "{groups} commits for {UPDATES} updates");
+    assert_eq!(stats.commits.load(Ordering::Acquire), groups as u64);
+    assert_eq!(stats.committed.load(Ordering::Acquire), UPDATES);
+    drop(sink);
+    drop(lane.join(LIMIT).unwrap());
+    assert_eq!(file_revision(&dir), Some(REV + UPDATES));
+}
+
+#[test]
+fn a_refused_put_in_a_group_commits_and_answers_the_puts_before_it_first() {
+    let (_th, dir) = data_dir();
+    let (disk, entered, release) = gated_disk(1);
+    let (mut store, _) = DiskStore::open(&dir, disk).unwrap();
+    store.begin(start());
+    let (lane, mut sink, mut rings) = lane(store);
+    put(&mut sink, REV + 1, "{}");
+    entered.recv_timeout(LIMIT).unwrap();
+    // Queued behind the first commit: one group of 2, 3 (not an object: refused) and 4.
+    put(&mut sink, REV + 2, "{}");
+    put(&mut sink, REV + 3, "[]");
+    put(&mut sink, REV + 4, "{}");
+    release.try_send(()).unwrap();
+    let got = answers(&mut rings.store, 4);
+    assert!(
+        matches!(
+            got[..],
+            [InputKind::StoreCommitted(a), InputKind::StoreCommitted(b), InputKind::StoreFailed, InputKind::StoreFailed]
+                if (a.0, b.0) == (REV + 1, REV + 2)
+        ),
+        "{got:?}"
+    );
+    drop(sink);
+    drop(lane.join(LIMIT).unwrap());
+    assert_eq!(file_revision(&dir), Some(REV + 2));
+}
+
+/// A store in memory whose snapshot pages are built only once the test lets them: an encode that
+/// takes as long as the test wants.
+struct HeldPages {
+    inner: MemStore,
+    /// Taken by the first snapshot: its pages wait for the test's release.
+    gate: std::sync::Mutex<Option<Receiver<()>>>,
+}
+
+impl Store for HeldPages {
+    fn apply(&mut self, revision: Revision, body: Arc<[u8]>) -> Result<(), StoreError> {
+        self.inner.apply(revision, body)
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        self.inner.commit()
+    }
+
+    fn pages(&self, origin: Revision) -> Option<Vec<Vec<u8>>> {
+        self.inner.pages(origin)
+    }
+
+    fn page_source(&self, origin: Revision) -> Option<PageSource> {
+        let build = self.inner.page_source(origin)?;
+        let held = self.gate.lock().unwrap().take();
+        Some(Box::new(move || {
+            if let Some(held) = held {
+                held.recv_timeout(LIMIT).unwrap();
+            }
+            build()
+        }))
+    }
+}
+
+#[test]
+fn a_snapshot_being_encoded_does_not_hold_up_the_puts_after_it() {
+    let (release, gate) = sync_channel(1);
+    let store = HeldPages { inner: MemStore::new(), gate: std::sync::Mutex::new(Some(gate)) };
+    let (lane, mut sink, mut rings) = lane(store);
+    let stats = lane.stats();
+    let end = Instant::now() + LIMIT;
+    put(&mut sink, REV + 1, r#"{"update_id":"upd:1"}"#);
+    assert!(matches!(next_answer(&mut rings.store, end), InputKind::StoreCommitted(r) if r.0 == REV + 1));
+    let effect = Effect::Snapshot { origin_revision: Revision(REV + 1), page: 0, legacy: false };
+    sink.send(Emitted::Effect { effect, arena: BumpArena::<1>::new().read() }).unwrap();
+    for n in 2..=6 {
+        put(&mut sink, REV + n, &format!(r#"{{"update_id":"upd:{n}"}}"#));
+    }
+    // Every put after the snapshot is committed and answered while its pages are still unbuilt.
+    for n in 2..=6 {
+        let answer = next_answer(&mut rings.store, end);
+        assert!(matches!(answer, InputKind::StoreCommitted(r) if r.0 == REV + n), "put {n}: {answer:?}");
+    }
+    assert_eq!(stats.snapshots.load(Ordering::Acquire), 0, "the snapshot is still being built");
+    release.send(()).unwrap();
+    let answer = next_answer(&mut rings.store, end);
+    assert!(matches!(answer, InputKind::HistoryFrames(f) if f.count > 0), "{answer:?}");
+    assert_eq!((stats.snapshots.load(Ordering::Acquire), stats.history_failed.load(Ordering::Acquire)), (1, 0));
+    drop(sink);
+    let store = lane.join(LIMIT).unwrap();
+    assert_eq!(store.inner.revisions().len(), 6);
 }
 
 #[test]

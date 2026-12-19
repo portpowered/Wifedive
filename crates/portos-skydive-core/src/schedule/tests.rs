@@ -5,6 +5,7 @@ use super::route::route_dc;
 use super::*;
 use crate::bounded::Full;
 use crate::effects::TextAt;
+use crate::ids::Revision;
 use crate::input::bus::Completed;
 use crate::input::bus::Interrupt;
 use crate::input::{CaptureMark, DisplayEpoch, ExecReport, FrameRange, InspectSent, PhysicalInput, Scope, Source, UserText};
@@ -92,7 +93,7 @@ fn every_routing_row_has_its_owner() {
         (Row::Kind(InputKind::InspectSent(InspectSent { request: 1, capture: NtpMs(1), at: MonoTime(1) })), Some(SystemId::Inspect)),
         (Row::Kind(InputKind::ReviewContinue(1)), Some(SystemId::Review)),
         (dc(&format!(r#"{{"type":"memory.update",{id},"update":{UPDATE}}}"#)), Some(SystemId::Memory)),
-        (Row::Kind(InputKind::StoreCommitted), Some(SystemId::Memory)),
+        (Row::Kind(InputKind::StoreCommitted(Revision(1))), Some(SystemId::Memory)),
         (Row::Kind(InputKind::StoreFailed), Some(SystemId::Memory)),
         (
             dc(&format!(r#"{{"type":"memory.history.request",{id},"origin_revision":1,"page_index":0,"stream":"gzip-binary-v1"}}"#)),
@@ -132,7 +133,7 @@ fn input_buf_sorts_by_stamp_source_seq_and_compacts() {
     let mut b = InputBuf::<8>::new();
     let i = |ms: u64, seq: u32, kind: InputKind| Input::new(MonoTime::from_ms(ms), seq, kind);
     b.push(i(5, 1, InputKind::UserStop)).unwrap();
-    b.push(i(5, 0, InputKind::StoreCommitted)).unwrap();
+    b.push(i(5, 0, InputKind::StoreCommitted(Revision(1)))).unwrap();
     b.push(i(3, 9, InputKind::Hangup)).unwrap();
     b.push(i(5, 0, InputKind::DcOpen)).unwrap();
     b.sort();
@@ -554,6 +555,6 @@ fn memory_markers_carry_the_applied_and_committed_revision_and_stamps() {
         MonoTime(0)
     };
     s.tick_observed(now(5), [Input::new(now(4).mono, 1, update)], |_| {}, &mut observe);
-    s.tick_observed(now(10), [Input::new(now(8).mono, 2, InputKind::StoreCommitted)], |_| {}, &mut observe);
+    s.tick_observed(now(10), [Input::new(now(8).mono, 2, InputKind::StoreCommitted(Revision(1)))], |_| {}, &mut observe);
     assert_eq!(marks, [("committed", now(8).mono, 1)]);
 }

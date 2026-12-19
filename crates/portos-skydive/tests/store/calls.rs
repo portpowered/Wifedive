@@ -79,22 +79,40 @@ fn memory_updated_never_goes_before_the_replace_and_the_file_holds_no_secret() {
     for n in 0..UPDATES {
         fake.push(pushed(u64::try_from(n).unwrap()));
     }
-    for n in 0..UPDATES {
-        entered.recv_timeout(LIMIT).unwrap();
+    // The store commits the updates queued behind a commit together (group commit), so there are
+    // between 1 and UPDATES commits; each one waits at the gate before it is durable.
+    let acked = || of_type(&fake.received(), "memory.updated");
+    let mut commits = 0;
+    let mut at_gate = entered.recv_timeout(LIMIT).is_ok();
+    while at_gate {
         // Two later messages on the ordered channel, sent on separate loop passes. An early ack
         // would precede the second message even if the first were emitted in the ack's tick.
-        for marker in [n * 2, n * 2 + 1] {
+        for marker in [commits * 2, commits * 2 + 1] {
             call.say("barrier".into(), TextSource::Typed).unwrap();
             wait_until("the transport barrier", || of_type(&fake.received(), "input.text.append").len() > marker);
         }
-        assert_eq!(of_type(&fake.received(), "memory.updated").len(), n, "acknowledged before replace");
+        commits += 1;
+        // Nothing is acknowledged before it is durable: the acknowledgements so far are exactly the
+        // revisions saved before this commit, in order.
+        let acks = acked();
+        let saved = file_revision(&dir).unwrap_or(REV);
+        assert_eq!(saved, REV + u64::try_from(acks.len()).unwrap(), "acknowledged before replace");
+        for (n, ack) in acks.iter().enumerate() {
+            assert_eq!((&ack["revision"], &ack["outcome"]), (&json!(REV + u64::try_from(n + 1).unwrap()), &json!("committed")));
+        }
         permit.try_send(()).unwrap();
-        wait_until("the acknowledgement", || of_type(&fake.received(), "memory.updated").len() > n);
-        let acks = of_type(&fake.received(), "memory.updated");
-        let revision = REV + u64::try_from(n + 1).unwrap();
-        assert_eq!(acks[n]["revision"], revision);
-        assert_eq!(acks[n]["outcome"], "committed");
-        assert_eq!(file_revision(&dir), Some(revision));
+        // This commit's acknowledgements, until all are in or the next commit is at the gate.
+        at_gate = false;
+        wait_until("the acknowledgement or the next commit", || {
+            at_gate = at_gate || entered.try_recv().is_ok();
+            at_gate || acked().len() == UPDATES
+        });
+    }
+    assert!((1..=UPDATES).contains(&commits), "{commits} commits");
+    assert_eq!(file_revision(&dir), Some(REV + u64::try_from(UPDATES).unwrap()));
+    if commits < UPDATES {
+        // A gate is left: the store's last write, when the call ends, may go.
+        permit.try_send(()).unwrap();
     }
     let report = call.stop();
     assert_eq!(report.close_reason, Some(CloseReason::UserStop));

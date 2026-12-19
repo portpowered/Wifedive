@@ -9,7 +9,7 @@ use std::time::Instant;
 use portos_skydive::edge::{LoopClock, UiIn};
 use portos_skydive::rings::cap;
 use portos_skydive::run_loop::LoopEnd;
-use portos_skydive_core::ids::{Epoch, FrameSeq, IdStr};
+use portos_skydive_core::ids::{Epoch, FrameSeq, IdStr, Revision};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::{Assembled, CaptureMark, ExecReport, InputKind, PhysicalInput, PhysicalKind, Scope, Source};
 use portos_skydive_core::schedule::INPUT_CAP;
@@ -30,7 +30,7 @@ fn inputs_with_equal_stamps_are_applied_in_source_rank_order() {
     let mark = CaptureMark { seq: FrameSeq(1), ntp: NtpMs(1), mono: t, epoch: Epoch(1), inspect: false };
     // Sent highest rank first, so arrival order is the reverse of rank order.
     r.tx().ui.send(UiIn::Say { text: "hi".into(), source: TextSource::Typed }).unwrap();
-    r.tx().store.send(InputKind::StoreCommitted).unwrap();
+    r.tx().store.send(InputKind::StoreCommitted(Revision(1))).unwrap();
     r.tx().executor.send(InputKind::ExecReport(report)).unwrap();
     r.tx().hooks.send(InputKind::Physical(PhysicalInput { scope: Scope::Pointer, kind: PhysicalKind::Motion, at: t })).unwrap();
     r.tx().capture.send(InputKind::CaptureMark(mark)).unwrap();

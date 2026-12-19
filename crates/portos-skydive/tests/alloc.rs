@@ -169,6 +169,20 @@ impl Frames {
     }
 }
 
+/// Puts `first` and `first + 1` answered in order, and the snapshot between them: its answer comes
+/// from the encoder thread, so it may come after the later put's. Returns the snapshot's frames.
+fn frames_between_puts(got: &[InputKind], first: u64) -> FrameRange {
+    match got {
+        [InputKind::StoreCommitted(a), InputKind::HistoryFrames(f), InputKind::StoreCommitted(b)]
+        | [InputKind::StoreCommitted(a), InputKind::StoreCommitted(b), InputKind::HistoryFrames(f)]
+            if f.count > 0 && (a.0, b.0) == (first, first + 1) =>
+        {
+            *f
+        }
+        _ => panic!("{got:?}"),
+    }
+}
+
 #[test]
 fn the_job_store_and_frame_sinks_allocate_nothing_after_warm_up() {
     let clock: Arc<dyn LoopClock> = Arc::new(OsClock::new(SessionClock::sample()));
@@ -217,11 +231,7 @@ fn the_job_store_and_frame_sinks_allocate_nothing_after_warm_up() {
         if round > 0 {
             assert_eq!(allocs, 0, "round {round}: a put of an assembly allocated");
         }
-        let got = answers(&mut rings.store, 3);
-        let range = match got[..] {
-            [InputKind::StoreCommitted, InputKind::HistoryFrames(r), InputKind::StoreCommitted] if r.count > 0 => r,
-            _ => panic!("{got:?}"),
-        };
+        let range = frames_between_puts(&answers(&mut rings.store, 3), 2 * r);
         // The history response's frames go on the link from the pool, as the loop sends them.
         frames.send(range, round);
     }

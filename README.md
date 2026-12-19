@@ -124,7 +124,8 @@ Device work, system calls and other slow work run on their own threads and loops
 | `skydive-input`, `skydive-input-pump` | Carry out mouse and keyboard commands and report back |
 | `skydive-hooks` | Watches your own mouse and keyboard, so yours win |
 | `skydive-overlay` | Draws the droid's ink |
-| `skydive-store` | Saves the call's history and writes it to disk before it is acknowledged |
+| `skydive-store` | Saves the call's history and writes it to disk before it is acknowledged; updates that queue up during one write go in the next |
+| `skydive-history` | Builds and compresses the history pages Skydive asks for, so saving updates does not wait for them |
 | `skydive-job` | Puts together memory updates that arrive in pieces |
 | `skydive-desktop` | Ends the call when the screen locks, the user switches or the PC sleeps |
 | `skydive-latency`, `skydive-trace` | Timing records and logs, written off the loop |
