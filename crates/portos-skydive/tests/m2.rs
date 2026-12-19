@@ -1,9 +1,10 @@
 //! G2, the M2 gate: a whole session in one process, on the library alone (no CLI, daemon or
 //! plugin route). `worker::Session` calls the fake Skydive server on loopback with synthetic video
 //! and its executor on a `FakeSink`; the server's `press_a` script types nothing of its own: it
-//! answers the text with a memory update, a `computer.press "a"` stamped with the newest frame's
-//! STIME, and a second update, then waits for the result. Then it asks for the memory history,
-//! which the store builds into frames and the transport edge sends from the frame pool.
+//! answers the text with a memory update, a `computer.press "a"` stamped with the STIME of the
+//! newest frame another has followed, and a second update, then waits for the result. Then it
+//! asks for the memory history, which the store builds into frames and the transport edge sends
+//! from the frame pool.
 //!
 //! Checked: one `succeeded` result for the one command, in its own message and followed by its
 //! telemetry (I3); a `memory.updated` for each update, committed at `base + 1` (I6); every frame's
@@ -14,8 +15,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
+use std::sync::mpsc::{RecvTimeoutError, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,7 +39,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 mod call;
 use call::LIMIT;
 
-/// The tap's ring: far more marks than a few seconds at 30 fps, so it never refuses one.
+/// The tap's ring and link: far more marks and frames than a few seconds at 30 fps, so it never
+/// refuses one.
 const TAP_CAP: usize = 4096;
 /// How often the tap and the waits look again (a poll interval inside a deadline loop).
 const POLL: Duration = Duration::from_millis(2);
@@ -72,7 +75,13 @@ impl Desktop for Interactive {
 type Marks = Arc<Mutex<HashMap<u64, u64>>>;
 
 /// A media lane that records each capture mark on its way to the loop, unchanged. Its thread
-/// starts the real lane, forwards its ring, and joins it once the session stops it.
+/// starts the real lane, forwards its ring and its frames, and joins it once the session stops it.
+///
+/// The frames pass through the tap too, so that it keeps the real lane's order: the lane tells the
+/// loop a frame's mark before it sends the next frame, and the fake server stamps `press_a` with a
+/// frame another has followed. Forwarding the marks on a thread of its own, the tap could let the
+/// next frame out while the mark was still in its ring, and on a loaded runner the press reached
+/// the loop first and was skipped as `stale_context`.
 struct Tap {
     inner: Box<dyn MediaStart>,
     marks: Marks,
@@ -85,22 +94,41 @@ impl MediaStart for Tap {
 
     fn start(self: Box<Self>, ctx: MediaCtx) -> std::io::Result<JoinHandle<()>> {
         let Self { inner, marks } = *self;
-        let real = ctx.marks.clone();
+        let (real, link) = (ctx.marks.clone(), ctx.link.clone());
         let (tap, mut rx) = InRing::new(TAP_CAP, 0, Policy::Fail, Arc::clone(&ctx.time));
-        let lane = inner.start(MediaCtx { marks: tap, ..ctx })?;
+        let (tap_link, frames) = sync_channel(TAP_CAP);
+        let lane = inner.start(MediaCtx { marks: tap, link: tap_link, ..ctx })?;
         thread::Builder::new().name("m2-tap".into()).spawn(move || {
+            let mut held = VecDeque::new();
             loop {
                 let ended = lane.is_finished();
+                // The frames first: every mark the lane told before sending one of them is in the
+                // ring by now, and reaches the loop before the frame goes on.
+                match frames.recv_timeout(POLL) {
+                    Ok(frame) => held.push_back(frame),
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+                }
+                held.extend(frames.try_iter());
                 while let Some(Stamped { stamp, item, .. }) = rx.try_next() {
                     if let InputKind::CaptureMark(m) = &item {
                         assert!(marks.lock().unwrap().insert(m.seq.0, m.ntp.0).is_none(), "one mark per frame: {m:?}");
                     }
                     let _ = real.send_at(stamp, item); // the loop may be gone
                 }
+                while let Some(frame) = held.pop_front() {
+                    match link.try_send(frame) {
+                        Ok(()) => {}
+                        // Kept, in order, until the link has room: the next turn tries again.
+                        Err(TrySendError::Full(frame)) => {
+                            held.push_front(frame);
+                            break;
+                        }
+                        Err(TrySendError::Disconnected(_)) => held.clear(), // the call is gone
+                    }
+                }
                 if ended {
                     break;
                 }
-                thread::sleep(POLL);
             }
             lane.join().unwrap();
         })

@@ -443,10 +443,24 @@ fn state(home: &Path) -> Value {
     serde_json::from_slice::<Value>(&o.stdout).map_or(Value::Null, |v| v["attributes"]["state"].clone())
 }
 
+/// Starts a session once the droid will take one. The fake Codex logs a tool's answer while its
+/// turn is still going, so a test that waited for that can ask before the droid is back to idle:
+/// the droid refuses with `AGENT_BUSY` until the turn ends, and only that refusal is waited out.
 fn start_session(home: &Path, body: &Value) {
     let body = body.to_string();
-    let o = run(home, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", &body]);
-    assert!(o.status.success(), "{}", text(&o));
+    let args = ["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", &body];
+    wait_for(Duration::from_secs(20), "the droid to take a session", || {
+        let o = portos(home).args(args).env("PORTOS_ERROR_FORMAT", "json").stdin(Stdio::null()).output().unwrap();
+        if o.status.success() {
+            return Some(());
+        }
+        let busy = String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|e| e["error"]["reason"] == "AGENT_BUSY");
+        assert!(busy, "{}", text(&o));
+        None
+    });
 }
 
 /// One second of a quiet 440 Hz tone, 48 kHz mono, for the fake microphone.

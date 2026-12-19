@@ -295,7 +295,8 @@ fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
 /// Appends one line to a file in the Codex home.
 fn append(home: &Path, file: &str, line: &str) {
     if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join(file)) {
-        let _ = writeln!(log, "{line}");
+        // One write, so that lines from runs at the same moment never interleave.
+        let _ = log.write_all(format!("{line}\n").as_bytes());
     }
 }
 

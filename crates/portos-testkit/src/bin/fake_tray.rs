@@ -22,7 +22,8 @@ fn main() -> ExitCode {
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("fake-tray.log")) {
-        let _ = writeln!(log, "{}", args.join(" "));
+        // One write, so that lines from runs at the same moment never interleave.
+        let _ = log.write_all(format!("{}\n", args.join(" ")).as_bytes());
     }
     let sign_in = home.join("fake-tray-sign-in");
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {

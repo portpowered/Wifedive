@@ -63,3 +63,24 @@ pub fn deps(endpoint: &str) -> (SessionDeps, SinkLog) {
     };
     (deps, log)
 }
+
+/// The STIME to stamp a command with, as the real server would: of the newest frame the server
+/// has that a later frame has followed (and, for a `context` stamp such as an inspect's, that is
+/// not a keyframe), if it is newer than `after`.
+///
+/// Not the newest frame: the lane sends a frame, then tells the loop the frame's capture mark,
+/// then sends the next one. Until the next frame is here the mark can still be on its way (on a
+/// loaded runner, tens of milliseconds), and a command stamped with the frame would reach the loop
+/// first and be skipped as `stale_context`. Once a later frame is here, the mark is already
+/// queued ahead of any command. The real server answers long after the mark arrived.
+pub fn marked_stime(peer: &portos_testkit::skydive::FakeSkydive, context: bool, after: Option<u64>) -> Option<u64> {
+    let frames = peer.video_frames();
+    let newest = frames.iter().rev().find_map(|f| f.stime)?;
+    frames
+        .iter()
+        .rev()
+        .filter(|f| !(context && f.idr))
+        .filter_map(|f| f.stime)
+        .find(|t| *t < newest)
+        .filter(|t| after.is_none_or(|a| *t > a))
+}

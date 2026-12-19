@@ -76,10 +76,11 @@ impl Driver {
                     true
                 }
                 Step::SendForSubmission(value) => send_for_submission(value, seen, outbox),
-                // Only a frame newer than the one `session.created` went on or an `AwaitClient` was met.
+                // Only a frame newer than the one `session.created` went on or an `AwaitClient` was
+                // met, and one whose mark the client's loop has (`Seen::settled_stime`).
                 Step::SendFresh(batch) => {
                     let after = self.awaited_stime.or(self.created_stime);
-                    seen.newest_stime
+                    seen.settled_stime
                         .filter(|s| after.is_none_or(|after| *s > after))
                         .is_some_and(|stime| send_stamped(batch, stime, seen, outbox))
                 }

@@ -46,7 +46,9 @@ fn main() -> ExitCode {
         .then(|| serde_json::from_str::<serde_json::Value>(&std::io::read_to_string(std::io::stdin()).unwrap_or_default()).ok())
         .flatten();
     if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("fake-portos.log")) {
-        let _ = writeln!(log, "{}", serde_json::json!({"args": args, "body": body}));
+        // One write per line: the `events` run and a command run can log at the same moment, and
+        // `writeln!` of a JSON value is many writes, which could interleave into a broken line.
+        let _ = log.write_all(format!("{}\n", serde_json::json!({"args": args, "body": body})).as_bytes());
     }
     let command: Vec<&str> = args.iter().copied().filter(|a| !matches!(*a, "--no-ephemeral" | "--json")).collect();
     match command.as_slice() {
@@ -96,7 +98,7 @@ fn control(home: &Path, message: &str) -> ExitCode {
 
 fn events(home: &Path) -> ExitCode {
     if let Ok(mut pids) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("fake-portos-events.pid")) {
-        let _ = writeln!(pids, "{}", std::process::id());
+        let _ = pids.write_all(format!("{}\n", std::process::id()).as_bytes());
     }
     let source = home.join("fake-portos-events.jsonl");
     let mut printed = 0;
