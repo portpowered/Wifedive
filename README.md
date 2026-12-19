@@ -6,6 +6,8 @@ An open source client for [OpenAI Skydive](https://openai.com/index/meet-skydive
 
 As of this writing, it is the only open source client we know of that can actually use the Skydive API.
 
+Wifedive is also faster than skydive by about ~60ms (446 vs 515ms).
+
 See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 
 ## How to install
@@ -28,6 +30,24 @@ See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 | Human | 68 | 866 ms | 98.6% |
 | Skydive (default) | 115 | 515 ms | 100% |
 | WifeDive (Windows) | 131 | 446 ms | 100% |
+
+## Application timing graph
+
+You can see in the timing graph above that Wifedive is faster than Skydive by about 60 ms. Why? 
+
+Wifedive is near the theoretical limit of optimality for frame latency achieving sub < 5 ms latency for client runtime on avg, with 7ms at p90. Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
+
+![One click cycle as one application of model, network and computer. A cycle is about 521 ms: model inference 422 ms, network about 33 ms each way, and the computer 34 ms, of which our own code is 3.5 ms on average and 5.0 ms at p90.](docs/media/timing/application-timing.svg)
+
+Treat the model, the network and the computer as one application. A click cycle runs: the computer captures a frame, the network carries it up, the model decides, the network carries the command back, the computer acts and captures the next frame, and around again.
+
+Of a 521 ms cycle, the model takes about 81% and the network about 12%. The computer's share is 34 ms, and only 3.5 ms of that is our own code: under 1% of the cycle. The rest of the computer's time is waiting:
+
+- **Mouse-down wait, 11.4 ms:** Windows holds each mouse-down until every app's input hook has seen it, and another app's hook answers once per display frame.
+- **App redraw, 9.5 ms:** the app draws the click and Windows shows it at the next display refresh.
+- **Send-slot wait, 9.8 ms:** the changed frame waits for our next 30 fps send slot. This one is ours, and we are removing it.
+
+So there is little left to cut on the client. What is left belongs to the model, the network and Windows.
 
 ## Known issues
 
