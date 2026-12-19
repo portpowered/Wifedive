@@ -1,0 +1,348 @@
+//! The breakdown charts as static HTML: per kind of action a legend, one stacked horizontal bar per
+//! statistic (average, p90, p99, max) with the measured whole beside it, and the same numbers as a
+//! table. Each segment carries its numbers as a hover tooltip (`data-tip`) and an SVG `<title>`.
+
+use std::fmt::Write as _;
+
+use super::breakdown::{Breakdown, Breakdowns, Part};
+use super::report::esc;
+use super::stats::Spread;
+
+/// Segment colours in part order; parts after the sixth reuse them, hatched.
+pub const COLOURS: [&str; 6] = ["#257de0", "#f47230", "#00b894", "#f2a600", "#b5b5b5", "#ee7fac"];
+const TEXT: &str = "#191919";
+const MUTED: &str = "#666666";
+const GRID: &str = "#e6e6e6";
+const WIDTH: f64 = 1000.0;
+const LEFT: f64 = 96.0;
+const PLOT: f64 = 620.0;
+const TOP: f64 = 8.0;
+const BAR: f64 = 34.0;
+const ROW_GAP: f64 = 18.0;
+const AXIS: f64 = 40.0;
+const TICK_DROP: f64 = 16.0;
+const UNIT_DROP: f64 = 32.0;
+const LABEL_PAD: f64 = 12.0;
+const WHOLE_PAD: f64 = 8.0;
+/// From a bar's middle to its labels' baseline.
+const BASELINE: f64 = 5.0;
+/// The white gap between two segments.
+pub const SEGMENT_GAP: f64 = 2.0;
+const MIN_SEGMENT: f64 = 0.5;
+/// The narrowest segment that gets its value written inside.
+const INSIDE_LABEL: f64 = 34.0;
+/// Past this many times the p99 bar, the max bar is cut rather than squashing the others.
+const CUT_RATIO: f64 = 2.0;
+const HEADROOM: f64 = 1.1;
+const MAX_TICKS: f64 = 8.0;
+const NICE: [f64; 3] = [1.0, 2.0, 5.0];
+const HATCH: f64 = 6.0;
+const HATCH_STRIPE: f64 = 2.0;
+const PERCENT: f64 = 100.0;
+const DEFAULT_KIND: &str = "click";
+
+fn avg(s: &Spread) -> f64 {
+    s.avg
+}
+fn p90(s: &Spread) -> f64 {
+    s.p90
+}
+fn p99(s: &Spread) -> f64 {
+    s.p99
+}
+fn max(s: &Spread) -> f64 {
+    s.max
+}
+
+/// A statistic: its name and how to read it from a spread.
+type Stat = (&'static str, fn(&Spread) -> f64);
+
+/// The bars, top to bottom.
+const STATS: [Stat; 4] = [("Average", avg), ("p90", p90), ("p99", p99), ("Max", max)];
+
+/// `12.3`, or `0.42` under a millisecond.
+fn ms(v: f64) -> String {
+    if v.abs() < 1.0 { format!("{v:.2}") } else { format!("{v:.1}") }
+}
+
+/// The smallest 1, 2 or 5 × 10ⁿ at least `least`.
+fn nice_step(least: f64) -> f64 {
+    if least <= 0.0 || !least.is_finite() {
+        return 1.0;
+    }
+    let decade = 10f64.powf(least.log10().floor());
+    NICE.iter().map(|m| m * decade).find(|s| *s >= least).unwrap_or(decade * 10.0)
+}
+
+/// The fill of part `i`: a colour, or for parts after the sixth that colour hatched.
+fn fill(id: &str, i: usize) -> String {
+    let colour = COLOURS.get(i % COLOURS.len()).copied().unwrap_or(MUTED);
+    if i < COLOURS.len() { colour.to_owned() } else { format!("url(#{id}-h{i})") }
+}
+
+/// A legend swatch's CSS background for part `i`.
+fn swatch(i: usize) -> String {
+    let colour = COLOURS.get(i % COLOURS.len()).copied().unwrap_or(MUTED);
+    if i < COLOURS.len() { colour.to_owned() } else { format!("repeating-linear-gradient(45deg,{colour} 0 3px,#fff 3px 5px)") }
+}
+
+/// One bar: the statistic's name, each part's value (`None`: not recorded) and the whole's.
+struct Bar {
+    stat: &'static str,
+    parts: Vec<Option<f64>>,
+    whole: Option<f64>,
+}
+
+impl Bar {
+    fn stacked(&self) -> f64 {
+        self.parts.iter().flatten().map(|v| v.max(0.0)).sum()
+    }
+
+    fn length(&self) -> f64 {
+        self.stacked().max(self.whole.unwrap_or(0.0))
+    }
+}
+
+/// The chart's SVG, or `None` when nothing in it was recorded.
+fn svg(id: &str, title: &str, b: &Breakdown) -> Option<String> {
+    let bars: Vec<Bar> = STATS
+        .iter()
+        .map(|(stat, pick)| Bar {
+            stat,
+            parts: b.parts.iter().map(|p| p.spread.as_ref().map(pick)).collect(),
+            whole: b.whole.spread.as_ref().map(pick),
+        })
+        .collect();
+    let full = bars.iter().map(Bar::length).fold(0.0, f64::max);
+    if full <= 0.0 && bars.iter().all(|b| b.parts.iter().all(Option::is_none) && b.whole.is_none()) {
+        return None;
+    }
+    let body = bars.iter().filter(|b| b.stat != "Max").map(Bar::length).fold(0.0, f64::max);
+    let limit = if body <= 0.0 || full <= CUT_RATIO * body { full } else { body * HEADROOM };
+    let step = nice_step(limit / MAX_TICKS);
+    let limit = (limit / step).ceil().max(1.0) * step;
+    #[allow(clippy::cast_precision_loss)]
+    let bottom = TOP + bars.len() as f64 * (BAR + ROW_GAP) - ROW_GAP;
+    let height = bottom + AXIS;
+    let mut svg = format!(
+        r#"<svg class="bars" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" role="img" aria-label="{}: stacked bars per statistic; the table below has the numbers">"#,
+        esc(title)
+    );
+    svg.push_str("<defs>");
+    for i in COLOURS.len()..b.parts.len() {
+        let colour = COLOURS.get(i % COLOURS.len()).copied().unwrap_or(MUTED);
+        let _ = write!(
+            svg,
+            r##"<pattern id="{id}-h{i}" width="{HATCH}" height="{HATCH}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="{HATCH}" height="{HATCH}" fill="{colour}"/><rect width="{HATCH_STRIPE}" height="{HATCH}" fill="#ffffff" opacity="0.7"/></pattern>"##
+        );
+    }
+    svg.push_str("</defs>");
+    axis(&mut svg, limit, step, bottom);
+    for (row, bar) in (0u32..).zip(&bars) {
+        bar_row(&mut svg, id, b, bar, f64::from(row), limit);
+    }
+    svg.push_str("</svg>");
+    Some(svg)
+}
+
+/// The grid, its tick labels and the unit under the bars, on an axis from 0 to `limit` ms.
+fn axis(svg: &mut String, limit: f64, step: f64, bottom: f64) {
+    let scale = PLOT / limit;
+    let mut tick = 0.0;
+    while tick <= limit * (1.0 + f64::EPSILON) {
+        let x = LEFT + tick * scale;
+        let _ = write!(
+            svg,
+            r#"<line x1="{x:.1}" y1="{}" x2="{x:.1}" y2="{}" stroke="{GRID}"/><text x="{x:.1}" y="{}" font-size="11" fill="{MUTED}" text-anchor="middle">{}</text>"#,
+            TOP - 4.0,
+            bottom + 4.0,
+            bottom + TICK_DROP,
+            ms(tick).trim_end_matches('0').trim_end_matches('.')
+        );
+        tick += step;
+    }
+    let _ = write!(
+        svg,
+        r#"<text x="{}" y="{}" font-size="12" fill="{MUTED}" text-anchor="middle">ms</text>"#,
+        LEFT + PLOT / 2.0,
+        bottom + UNIT_DROP
+    );
+}
+
+/// Bar number `row`: its statistic, its segments (cut at `limit` ms) and the measured whole beside it.
+fn bar_row(svg: &mut String, id: &str, b: &Breakdown, bar: &Bar, row: f64, limit: f64) {
+    let scale = PLOT / limit;
+    let end = LEFT + PLOT;
+    let y = TOP + row * (BAR + ROW_GAP);
+    let mid = y + BAR / 2.0 + BASELINE;
+    let _ = write!(
+        svg,
+        r#"<text x="{}" y="{mid:.1}" font-size="14" font-weight="600" fill="{TEXT}" text-anchor="end">{}</text>"#,
+        LEFT - LABEL_PAD,
+        bar.stat
+    );
+    let stacked = bar.stacked();
+    let mut x = LEFT;
+    for (i, (part, value)) in b.parts.iter().zip(&bar.parts).enumerate() {
+        let Some(v) = *value else { continue };
+        let w = v.max(0.0) * scale;
+        let shown = w.min(end - x).max(0.0);
+        if shown > 0.0 {
+            let share = if stacked > 0.0 {
+                format!(", {:.0}% of the stacked {} ms", PERCENT * v.max(0.0) / stacked, ms(stacked))
+            } else {
+                String::new()
+            };
+            let tip = format!("{} · {}: {} ms{share} (n = {})", bar.stat, part.name, ms(v), part.n);
+            let _ = write!(
+                svg,
+                r#"<rect x="{x:.1}" y="{y:.1}" width="{:.1}" height="{BAR}" fill="{}" data-part="{i}" data-tip="{}"><title>{}</title></rect>"#,
+                (shown - SEGMENT_GAP).max(MIN_SEGMENT),
+                fill(id, i),
+                esc(&tip),
+                esc(&tip)
+            );
+            if shown >= INSIDE_LABEL {
+                let label = if v.abs() < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+                let _ = write!(
+                    svg,
+                    r#"<text x="{:.1}" y="{mid:.1}" font-size="12" fill="{TEXT}" text-anchor="middle" pointer-events="none">{label}</text>"#,
+                    x + (shown - SEGMENT_GAP) / 2.0
+                );
+            }
+        }
+        x += w;
+    }
+    let cut = stacked > limit;
+    let mut label = if b.parts.iter().any(|p| p.spread.is_some()) { format!("{} ms", ms(stacked)) } else { String::new() };
+    let whole = bar.whole.map_or_else(|| "whole not recorded".to_owned(), |w| format!("whole {} ms", ms(w)));
+    label = if label.is_empty() { whole } else { format!("{label} · {whole}") };
+    if cut {
+        label.push_str(" (bar cut)");
+    }
+    let _ = write!(
+        svg,
+        r#"<text x="{:.1}" y="{mid:.1}" font-size="13" font-weight="600" fill="{TEXT}">{}</text>"#,
+        LEFT + stacked.min(limit) * scale + WHOLE_PAD,
+        esc(&label)
+    );
+}
+
+fn legend(b: &Breakdown) -> String {
+    let mut html = String::from(r#"<div class="legend">"#);
+    for (i, p) in b.parts.iter().enumerate() {
+        let missing = if p.spread.is_some() { "" } else { ": not recorded" };
+        let class = if p.spread.is_some() { "" } else { r#" class="muted""# };
+        let _ = write!(html, r#"<span{class}><i style="background:{}"></i>{}{missing}</span>"#, swatch(i), esc(p.name));
+    }
+    html.push_str("</div>");
+    html
+}
+
+fn cells(p: &Part) -> String {
+    match p.spread {
+        Some(s) => [s.avg, s.median, s.p90, s.p95, s.p99, s.max].iter().fold(String::new(), |mut html, v| {
+            let _ = write!(html, "<td>{}</td>", ms(*v));
+            html
+        }),
+        None => r#"<td colspan="6" class="muted">not recorded</td>"#.to_owned(),
+    }
+}
+
+/// The table view: one row per part and one for the measured whole.
+fn table(id: &str, b: &Breakdown) -> String {
+    let mut html = format!(
+        r#"<table class="breakdown" id="{id}-table"><thead><tr><th>part</th><th>n</th><th>avg (ms)</th><th>median (ms)</th><th>p90 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>max (ms)</th></tr></thead><tbody>"#
+    );
+    for (i, p) in b.parts.iter().enumerate() {
+        let _ = write!(
+            html,
+            r#"<tr><td><i class="key" style="background:{}"></i>{}</td><td>{}</td>{}</tr>"#,
+            swatch(i),
+            esc(p.name),
+            p.n,
+            cells(p)
+        );
+    }
+    let _ = write!(html, r#"<tr class="whole"><td>{}</td><td>{}</td>{}</tr>"#, esc(b.whole.name), b.whole.n, cells(&b.whole));
+    html.push_str("</tbody></table>");
+    html
+}
+
+/// What the change in a breakdown was measured on.
+fn basis(b: &Breakdown) -> String {
+    let mut parts = Vec::new();
+    if b.app_specific > 0 {
+        parts.push(format!("{} app-specific (the action's own check, <code>e2e.visual_evidence</code>)", b.app_specific));
+    }
+    if b.any_composite > 0 {
+        parts.push(format!(
+            "{} first new composite after the input (no app-specific record: any change on screen counts, the cursor or another window, so app/OS time can be understated)",
+            b.any_composite
+        ));
+    }
+    if parts.is_empty() { String::from(" No change measured.") } else { format!(" Change basis: {}.", parts.join("; ")) }
+}
+
+/// One chart: its heading, note, kind switch and, per kind, the legend, bars and table.
+fn chart(id: &str, title: &str, note: &str, unit: &str, breakdowns: &[Breakdown]) -> String {
+    let selected = breakdowns.iter().find(|b| b.kind == DEFAULT_KIND).or_else(|| breakdowns.first()).map_or("", |b| b.kind);
+    let mut html = format!(
+        r#"<div class="breakdown-chart" id="{id}"><h3>{title}</h3><p class="note">{note}</p><div class="toolbar"><label>Action kind <select data-chart="{id}">"#
+    );
+    for b in breakdowns {
+        let on = if b.kind == selected { " selected" } else { "" };
+        let _ = write!(html, r#"<option value="{0}"{on}>{0} ({1} actions)</option>"#, b.kind, b.actions);
+    }
+    html.push_str("</select></label></div>");
+    for b in breakdowns {
+        let view = format!("{id}-{}", b.kind);
+        let hidden = if b.kind == selected { "" } else { " hidden" };
+        let missing: Vec<&str> = b.parts.iter().filter(|p| p.spread.is_none()).map(|p| p.name).collect();
+        let missing = if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<p class="note muted">Not recorded (missing in this recording, or under {} samples): {}.</p>"#,
+                super::breakdown::MIN_SAMPLES,
+                esc(&missing.join(", "))
+            )
+        };
+        let bars = svg(&view, title, b).unwrap_or_else(|| r#"<p class="note">Nothing recorded for this kind.</p>"#.to_owned());
+        let _ = write!(
+            html,
+            r#"<div class="kind-view" data-kind="{}"{hidden}><p class="note"><b>n = {} {unit}</b> of {} {} actions.{}</p>{}{bars}{missing}{}</div>"#,
+            b.kind,
+            b.whole.n,
+            b.actions,
+            b.kind,
+            basis(b),
+            legend(b),
+            table(&view, b)
+        );
+    }
+    html.push_str("</div>");
+    html
+}
+
+/// Both charts, or `None` when the recording has no actions.
+pub fn html(b: &Breakdowns) -> Option<String> {
+    if b.owner.is_empty() {
+        return None;
+    }
+    let owner = chart(
+        "owner-chart",
+        "Response cycle by owner",
+        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole). <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
+        "cycles",
+        &b.owner,
+    );
+    let client = chart(
+        "client-chart",
+        "Our client time for one action, by stage",
+        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps, the queue and the frame's arrival and encode times need <code>stages_version</code> 3; older recordings show them as not recorded. Each bar stacks the stages' own statistic; the whole is measured per action.",
+        "actions",
+        &b.client,
+    );
+    Some(owner + &client)
+}

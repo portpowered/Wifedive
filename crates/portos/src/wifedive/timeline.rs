@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use crate::exit::{self, Failure};
 use crate::output::Out;
 
+mod bars;
+mod breakdown;
 mod histogram;
 mod model;
 mod report;

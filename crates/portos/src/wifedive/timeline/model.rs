@@ -40,6 +40,12 @@ pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"]
 /// One `video.h264` row's stages, in ms.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameTimes {
+    /// The picture's composition time on the recording axis (`composed_mono_ns`, recordings since it was added).
+    pub composed: Option<f64>,
+    /// A frame that sent an earlier picture again.
+    pub repeat: bool,
+    /// Written minus composed, signed; first sends of a picture only.
+    pub composition_to_send: Option<f64>,
     pub capture_to_send: Option<f64>,
     pub capture_to_encoder: Option<f64>,
     /// New pictures only (absent on repeats and before the fields existed).
@@ -103,6 +109,15 @@ pub struct Action {
     /// `e2e.visual_evidence.first_region_ns`: the first change the action's own check accepts, so
     /// app-specific, where the stage row's frame is any new composite (the cursor, the avatar).
     pub app_change: Option<f64>,
+    /// An `e2e.visual_evidence` row named this action, so [`Self::app_change`] was looked for.
+    pub evidence: bool,
+    /// The row's `stages_version` (1 when absent); `None` for actions paired from older rows.
+    pub stages_version: Option<u64>,
+    /// The executor's injected steps (version 3).
+    pub steps: Vec<Step>,
+    /// How long it queued behind an earlier command still running (`waited_for.overlap_ns`): 0 when
+    /// a version 3 row names none, `None` before version 3.
+    pub queued: Option<f64>,
     pub extra: Value,
 }
 
@@ -139,6 +154,17 @@ impl Action {
     }
 }
 
+/// One injected input step of an `e2e.action_stages` row (version 3), on the recording axis.
+#[derive(Debug, Clone, Default)]
+pub struct Step {
+    /// `move`, `button_down`, `button_up`, `wheel`, `key_down` and so on.
+    pub kind: String,
+    /// Its first `SendInput` call started.
+    pub send_start: Option<f64>,
+    /// Its last `SendInput` call returned.
+    pub send_end: Option<f64>,
+}
+
 pub struct Ack {
     pub update_id: Option<String>,
     pub revision: Option<u64>,
@@ -160,8 +186,9 @@ pub struct Model {
     /// Each paced context frame written: why it went out (`change` or `steady`), and its composition
     /// to send in milliseconds.
     pub sends: Vec<(String, f64)>,
-    /// ICE round trips of the selected pair, in milliseconds.
-    pub rtt: Vec<f64>,
+    /// ICE round trips of the selected pair: when (recording axis, if the row had a time), and the
+    /// round trip, in milliseconds.
+    pub rtt: Vec<(Option<f64>, f64)>,
     /// Each recorded frame's own stages, in ms (recordings since these fields were added).
     pub frames: Vec<FrameTimes>,
     /// Each input's prediction: did its change land on the predicted composite.
@@ -174,6 +201,7 @@ impl Model {
         let mut m = Self::default();
         let mut diagnostics = Vec::new();
         let (mut offset, mut rec_ns, mut video) = (0i64, None, Vec::new());
+        let mut composed_mono = Vec::new();
         for row in rows {
             let t = row["dt_ns"].as_f64().map(|ns| ns / NS_PER_MS).or_else(|| row["dt_ms"].as_f64());
             let Some(t) = t else {
@@ -212,7 +240,11 @@ impl Model {
                     }
                     let ms = |k: &str| data[k].as_f64().map(|us| us / US_PER_MS);
                     if data["capture_to_send_us"].is_number() {
+                        composed_mono.push(data["composed_mono_ns"].as_i64());
                         m.frames.push(FrameTimes {
+                            composed: None,
+                            repeat: data["repeat"] == true,
+                            composition_to_send: ms("composition_to_send_us"),
                             capture_to_send: ms("capture_to_send_us"),
                             capture_to_encoder: ms("capture_to_encoder_us"),
                             composed_to_arrived: ms("composed_to_arrived_us"),
@@ -224,6 +256,11 @@ impl Model {
                 }
                 _ => {}
             }
+        }
+        // Composition times are on the capture mark's clock, whose recording origin is `rec_ns`.
+        #[allow(clippy::cast_precision_loss)]
+        for (f, mono) in m.frames.iter_mut().zip(composed_mono) {
+            f.composed = mono.zip(rec_ns).map(|(mono, rec)| (mono - rec) as f64 / NS_PER_MS);
         }
         // Diagnostic `at_ns` counts from the session clock, `dt_ns` from the recorder's origin.
         #[allow(clippy::cast_precision_loss)]
@@ -260,6 +297,10 @@ impl Model {
                     evidence.insert(d["action"].as_u64(), [first("first_frame_ns"), first("first_change_ns"), first("first_region_ns")]);
                 }
                 "e2e.action_stages" => self.actions.push(Action {
+                    stages_version: Some(d["stages_version"].as_u64().unwrap_or(1)),
+                    steps: d["input_steps"].as_array().map_or_default(Vec::as_slice).iter().map(|s| step(s, &ms)).collect(),
+                    queued: queued(d),
+                    evidence: false,
                     kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
                     command_type: None,
                     command_id: d["command_id"].as_str().map(str::to_owned),
@@ -275,7 +316,7 @@ impl Model {
                         "input_steps": d["input_steps"], "waited_for": d["waited_for"],
                     }),
                 }),
-                "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| us / US_PER_MS)),
+                "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| (at, us / US_PER_MS))),
                 "e2e.prediction" => self.predictions.extend(d["hit"].as_bool()),
                 "e2e.memory_ack" => self.acks.push(Ack {
                     update_id: d["update_id"].as_str().map(str::to_owned),
@@ -289,6 +330,7 @@ impl Model {
             a.visible_change = visible.get(&a.ordinal).copied().flatten();
             if let Some(&[frame, change, region]) = evidence.get(&a.ordinal) {
                 a.app_change = region;
+                a.evidence = true;
                 a.extra["evidence"] = serde_json::json!({ "first_frame": frame, "first_change": change, "first_region": region });
             }
         }
@@ -368,4 +410,19 @@ impl Model {
             });
         }
     }
+}
+
+/// One `input_steps` entry.
+fn step(s: &Value, ms: impl Fn(&Value) -> Option<f64>) -> Step {
+    Step { kind: s["kind"].as_str().unwrap_or("unknown").to_owned(), send_start: ms(&s["send_start_ns"]), send_end: ms(&s["send_end_ns"]) }
+}
+
+/// `waited_for.overlap_ns` in ms; 0 when a version 3 row has none, `None` before version 3.
+fn queued(d: &Value) -> Option<f64> {
+    const WAITED_FOR_VERSION: u64 = 3;
+    if d["stages_version"].as_u64().unwrap_or(1) < WAITED_FOR_VERSION {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    Some(d["waited_for"]["overlap_ns"].as_u64().map_or(0.0, |ns| ns as f64 / NS_PER_MS))
 }

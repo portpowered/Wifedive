@@ -155,6 +155,12 @@ pub fn html(t: &Tables) -> String {
     };
     let client = [ack, wait, visible, video].concat();
     let mut html = section(
+        "breakdown",
+        "Where the time goes",
+        "Per kind of action (switch it above each chart): average, p90, p99 and max of each part, stacked, with the measured whole beside each bar; hover a segment for its numbers, and the table under each chart has them all with n. A part with fewer than three samples, or whose fields the recording lacks, is not recorded rather than 0.",
+        super::bars::html(&t.breakdowns),
+    );
+    html += &section(
         "client-latency",
         "Client (our time)",
         &format!("What this computer spent: receiving a command to answering it, to starting input, and to the screen showing it. {key}"),

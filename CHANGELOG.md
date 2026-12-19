@@ -6,6 +6,12 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **The timeline shows where a command's time goes.** `portos wifedive timeline` adds two charts
+  above its tables, each switchable by action kind: the response cycle split into our client, the
+  app and Windows, the network round trip and the server's residual, and our own time for one action
+  split into decode, queueing, dispatch, each `SendInput`, the app's change, capture, the encoder's
+  wait, encode and hand-off. Each shows average, p90, p99 and max with the measured whole, n, a
+  tooltip per segment and a table; what an older recording lacks shows as not recorded.
 - **A large memory update no longer holds up the call.** The chunks of a big update from the
   model are now decoded off the call's loop as they arrive, so a command sent right behind an
   8 MiB update starts within two loop steps instead of waiting about 0.7 s, and the loop's step

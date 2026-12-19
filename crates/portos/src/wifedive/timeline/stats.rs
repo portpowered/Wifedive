@@ -90,6 +90,8 @@ pub struct Tables {
     pub video: Vec<Row>,
     /// Inputs whose change landed on the predicted composite, and all inputs predicted.
     pub predictions: (usize, usize),
+    /// The response cycle by owner and our time by stage, per kind of action.
+    pub breakdowns: super::breakdown::Breakdowns,
 }
 
 /// One row per command type (`computer.click`), and last one mixing them when there is more than one,
@@ -200,11 +202,12 @@ pub fn tables(model: &Model) -> Tables {
         Row::new("taken from capture → encoder (new pictures)", frames(|f| f.arrived_to_encoder)),
         Row::new("encode", frames(|f| f.encode)),
         Row::new("encoded → send", frames(|f| f.encoded_to_send)),
-        Row::new("ICE round trip", model.rtt.clone()),
+        Row::new("ICE round trip", model.rtt.iter().map(|(_, ms)| *ms).collect()),
     ];
     video.retain(|r| r.spread.is_some());
     let predictions = (model.predictions.iter().filter(|hit| **hit).count(), model.predictions.len());
-    Tables { ack, visible, visible_input, unmeasured, wait, frame, decision, gap, react, cycles, video, predictions }
+    let breakdowns = super::breakdown::breakdowns(model);
+    Tables { ack, visible, visible_input, unmeasured, wait, frame, decision, gap, react, cycles, video, predictions, breakdowns }
 }
 
 /// What a message is about, for its tooltip.
@@ -298,6 +301,7 @@ pub fn page(model: &Model, title: &str) -> Value {
         .map(|a| {
             json!({
                 "kind": a.kind, "type": a.label(), "command_id": a.command_id, "action": a.ordinal, "batch_seq": a.batch_seq,
+                "stages_version": a.stages_version,
                 "outcome": a.outcome, "stamps": stamps(&STAMPS, &a.stamps), "visible": a.visible(), "extra": a.extra,
             })
         })

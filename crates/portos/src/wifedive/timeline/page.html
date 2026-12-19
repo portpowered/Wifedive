@@ -44,6 +44,11 @@
   svg.dist { display: block; }
   svg.dist text { font-size: 10px; font-variant-numeric: tabular-nums; }
   svg.dist text.axis { fill: #8e8e93; }
+  .breakdown-chart { margin-bottom: 18px; }
+  svg.bars { display: block; width: 100%; max-width: 1000px; height: auto; font-family: "Segoe UI", system-ui, sans-serif; }
+  svg.bars rect[data-tip]:hover { opacity: 0.85; }
+  table.breakdown i.key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; }
+  table.breakdown tr.whole td { font-weight: 600; border-top: 1px solid #c7c7cc; }
 </style>
 </head>
 <body>

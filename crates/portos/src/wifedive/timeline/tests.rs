@@ -467,3 +467,192 @@ fn paced_sends_round_trips_and_predictions_get_their_table() {
     let html = super::report::html(&t);
     assert!(html.contains(r#"id="video-table""#) && html.contains("1 of 2 landed"), "{html}");
 }
+
+/// A version 3 click at `s` ms: decode 1, queued 2, dispatch → button down 4, its `SendInput` 2,
+/// down → up 11, up → change 10, change → arrival 3, encoder wait 7, encode 4, hand-off 2 (whole 46).
+fn v3_click(s: u64, id: &str, region_at: u64) -> Vec<Value> {
+    let mut click = stages(id, "click", s, s + 21, Some(s + 29));
+    let d = &mut click["data"];
+    d["stages_version"] = json!(3);
+    d["action"] = json!(s);
+    for (k, ms) in [
+        ("decoded_ns", s + 1),
+        ("staged_ns", s + 1),
+        ("dispatched_ns", s + 4),
+        ("input_first_ns", s + 5),
+        ("input_last_ns", s + 20),
+        ("frame_composed_ns", s + 30),
+        ("frame_arrived_ns", s + 33),
+        ("frame_encode_start_ns", s + 40),
+        ("frame_encoded_ns", s + 44),
+        ("frame_sent_ns", s + 46),
+    ] {
+        d["stamps"][k] = json!(ms * MS);
+    }
+    let step = |kind: &str, from: u64, to: u64| json!({"kind": kind, "start_ns": from * MS, "send_start_ns": from * MS, "send_end_ns": to * MS, "end_ns": to * MS, "calls": 1, "accepted": true});
+    d["input_steps"] = json!([step("move", s + 4, s + 5), step("button_down", s + 7, s + 9), step("button_up", s + 10, s + 20)]);
+    d["waited_for"] = json!({"action": 0, "kind": "move", "busy_ns": 5 * MS, "overlap_ns": 2 * MS});
+    let evidence = diagnostic(
+        s + 100,
+        json!({"event": "e2e.visual_evidence", "action": s, "first_frame_ns": (s + 30) * MS, "first_change_ns": (s + 30) * MS, "first_region_ns": region_at * MS}),
+    );
+    vec![click, evidence]
+}
+
+/// A version 3 move received at `at` ms: no frame, no evidence, nothing queued.
+fn v3_move(at: u64, id: &str) -> Value {
+    let mut mv = stages(id, "move", at, at + 3, None);
+    mv["data"]["stages_version"] = json!(3);
+    mv["data"]["action"] = json!(at);
+    mv["data"]["stamps"]["decoded_ns"] = json!((at + 1) * MS);
+    mv
+}
+
+/// Three version 3 clicks, each answered by a move 300, 400 and 500 ms after it arrived, and a 31 ms ICE round trip.
+fn three_clicks() -> Vec<Value> {
+    let mut rows = vec![origin(), diagnostic(500, json!({"event": "e2e.ice_rtt", "rtt_us": 31_000}))];
+    for (n, s) in [(1u64, 1000u64), (2, 2000), (3, 3000)] {
+        rows.extend(v3_click(s, &format!("cmd:c{n}"), s + 30));
+        rows.push(v3_move(s + 200 + 100 * n, &format!("cmd:m{n}")));
+    }
+    rows
+}
+
+fn values(b: &super::breakdown::Breakdown, pick: fn(&Spread) -> f64) -> Vec<Option<f64>> {
+    b.parts.iter().map(|p| p.spread.as_ref().map(pick)).collect()
+}
+
+#[test]
+fn a_version_3_click_splits_into_stages_that_add_up_to_the_measured_whole() {
+    let b = super::breakdown::breakdowns(&Model::read(three_clicks()));
+    let kinds: Vec<&str> = b.client.iter().map(|k| k.kind).collect();
+    assert_eq!(kinds, ["click", "move", "all"], "only kinds the recording has");
+    let click = &b.client[0];
+    assert_eq!((click.actions, click.whole.n, click.app_specific, click.any_composite), (3, 3, 3, 0));
+    let stages = values(click, |s| s.max);
+    assert_eq!(stages, [1.0, 2.0, 4.0, 2.0, 11.0, 10.0, 3.0, 7.0, 4.0, 2.0].map(Some));
+    assert_eq!(click.whole.spread.map(|s| (s.avg, s.p99, s.max)), Some((46.0, 46.0, 46.0)));
+    assert_eq!(stages.iter().flatten().sum::<f64>(), 46.0, "the stages tile received → frame sent");
+    let mv = &b.client[1];
+    let recorded: Vec<&str> = mv.parts.iter().filter(|p| p.spread.is_some()).map(|p| p.name).collect();
+    assert_eq!(recorded, ["decode", "queued behind earlier command"], "a version 3 row without waited_for queued 0 ms");
+    assert_eq!(mv.parts[1].spread.map(|s| s.max), Some(0.0));
+    assert_eq!(mv.whole.n, 0);
+}
+
+#[test]
+fn the_response_cycle_splits_into_us_app_network_and_the_servers_residual() {
+    let b = super::breakdown::breakdowns(&Model::read(three_clicks()));
+    let click = &b.owner[0];
+    assert_eq!(click.parts.iter().map(|p| p.name).collect::<Vec<_>>(), super::breakdown::OWNERS);
+    // Us: received → last input 20, composed → sent 16. App: 10. Network 31. Server: next − sent − 31.
+    assert_eq!(values(click, |s| s.avg), [Some(36.0), Some(10.0), Some(31.0), Some(323.0)]);
+    assert_eq!(values(click, |s| s.max), [Some(36.0), Some(10.0), Some(31.0), Some(423.0)]);
+    assert_eq!(click.whole.spread.map(|s| (s.count, s.avg, s.max)), Some((3, 400.0, 500.0)), "received → the move that answered it");
+    assert!(b.owner[1].parts.iter().all(|p| p.spread.is_none()), "a move shows no change, so no cycle");
+}
+
+#[test]
+fn an_app_specific_change_after_the_stage_rows_frame_takes_its_own_video_row() {
+    let mut rows = vec![origin()];
+    for (n, s) in [(1u64, 1000u64), (2, 2000), (3, 3000)] {
+        // The stage row's frame (composed s+30) was the cursor; the click's region changed at s+60.
+        rows.extend(v3_click(s, &format!("cmd:c{n}"), s + 60));
+        let video = |composed: u64, repeat: bool| {
+            json!({"signal": "client_media_out", "type": "video.h264", "dt_ns": (composed + 10) * MS,
+                   "data": {"bytes": 1, "capture_mark": {"seq": composed}, "composed_mono_ns": (composed + 1) * MS, "repeat": repeat,
+                            "composition_to_send_us": 9_000, "capture_to_send_us": 9_000, "composed_to_arrived_us": 2_000,
+                            "arrived_to_encoder_us": 3_000, "encode_us": 3_000, "encoded_to_send_us": 1_000}})
+        };
+        // On the recording axis: a picture before the change, the change's own, and a repeat.
+        rows.extend([video(s + 50, false), video(s + 61, false), video(s + 55, true)]);
+    }
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let click = &b.client[0];
+    let stages = values(click, |s| s.max);
+    assert_eq!(stages[5..], [40.0, 2.0, 3.0, 3.0, 1.0].map(Some), "up at s+20 → change at s+60, then that picture's split");
+    assert_eq!(click.whole.spread.map(|s| s.max), Some(69.0), "sent 9 ms after the change's composition");
+    assert_eq!((click.app_specific, click.any_composite), (3, 0));
+}
+
+#[test]
+fn an_older_recording_renders_with_its_missing_stages_not_recorded() {
+    // stages_version 1: frame_captured is the composition time; no steps, queue or frame split.
+    let mut rows = vec![origin()];
+    for (n, s) in [(1u64, 1000u64), (2, 2000), (3, 3000)] {
+        let mut click = stages(&format!("cmd:c{n}"), "click", s, s + 21, Some(s + 30));
+        click["data"]["stamps"]["decoded_ns"] = json!((s + 1) * MS);
+        click["data"]["stamps"]["input_last_ns"] = json!((s + 20) * MS);
+        click["data"]["stamps"]["frame_sent_ns"] = json!((s + 40) * MS);
+        rows.push(click);
+    }
+    let model = Model::read(rows);
+    let b = super::breakdown::breakdowns(&model);
+    let click = &b.client[0];
+    assert_eq!(values(click, |s| s.max), [Some(1.0), None, None, None, None, Some(10.0), None, None, None, None]);
+    assert_eq!((click.whole.n, click.app_specific, click.any_composite), (3, 0, 3), "the first composite: no evidence rows");
+    let owner = &b.owner[0];
+    assert_eq!(values(owner, |s| s.max), [Some(30.0), Some(10.0), None, None], "no next command, no round trip");
+    let html = super::render(&page(&model, "call"), &super::report::html(&tables(&model)));
+    let section = html.split_once(r#"<section id="breakdown">"#).unwrap().1.split_once("</section>").unwrap().0;
+    assert!(section.contains("<h3>Response cycle by owner</h3>") && section.contains("<h3>Our client time for one action, by stage</h3>"));
+    assert!(section.contains(r#"<svg class="bars""#) && section.contains("first new composite after the input"), "{section}");
+    assert!(
+        section.contains("queued behind earlier command: not recorded")
+            && section.contains(r#"<td colspan="6" class="muted">not recorded</td>"#)
+    );
+    assert!(!section.contains("<td></td>") && !section.contains("NaN"));
+}
+
+#[test]
+fn a_part_with_too_few_samples_is_not_recorded_and_nothing_is_zero_filled() {
+    let mut rows = vec![origin()];
+    rows.extend(v3_click(1000, "cmd:c1", 1030));
+    rows.extend(v3_click(2000, "cmd:c2", 2030));
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let click = &b.client[0];
+    assert!(click.parts.iter().all(|p| p.spread.is_none() && p.n == 2), "{click:?}");
+    let html = super::bars::html(&b).unwrap();
+    assert!(html.contains("Nothing recorded for this kind.") && !html.contains(">0.00<"), "{html}");
+    assert!(html.contains(r#"</i>decode</td><td>2</td><td colspan="6" class="muted">not recorded</td>"#), "{html}");
+}
+
+#[test]
+fn the_charts_stack_coloured_segments_with_tooltips_a_kind_switch_and_a_table() {
+    let model = Model::read(three_clicks());
+    let html = super::report::html(&tables(&model));
+    let section = html.split_once(r#"<section id="breakdown">"#).unwrap().1.split_once("</section>").unwrap().0;
+    assert!(
+        section.contains(r#"<select data-chart="client-chart">"#)
+            && section.contains(r#"<option value="click" selected>click (3 actions)</option>"#)
+    );
+    assert!(
+        section.contains(r#"<div class="kind-view" data-kind="move" hidden>"#)
+            && section.contains(r#"<div class="kind-view" data-kind="click">"#)
+    );
+    let view = section.split_once(r#"<div class="breakdown-chart" id="client-chart">"#).unwrap().1;
+    let click = view.split_once(r#"data-kind="click">"#).unwrap().1.split_once(r#"<div class="kind-view""#).unwrap().0;
+    assert!(click.contains("<b>n = 3 actions</b> of 3 click actions"), "{click}");
+    for (i, colour) in super::bars::COLOURS.iter().enumerate() {
+        assert!(click.contains(&format!(r#"fill="{colour}" data-part="{i}""#)), "{colour}");
+    }
+    assert!(click.contains(r#"fill="url(#client-chart-click-h6)" data-part="6""#), "the seventh stage is hatched");
+    assert!(click.contains(r#"data-tip="p99 · up → change (app/OS): 10.0 ms, 22% of the stacked 46.0 ms (n = 3)""#), "{click}");
+    assert_eq!(click.matches("<title>").count(), 4 * 10, "a tooltip per segment");
+    assert!(click.contains("46.0 ms · whole 46.0 ms"));
+    assert!(click.contains(r#"<table class="breakdown" id="client-chart-click-table">"#));
+    assert!(click.contains("<td>11.0</td>") && click.contains(r#"<tr class="whole"><td>measured whole</td><td>3</td><td>46.0</td>"#));
+    let owner = section.split_once(r#"id="owner-chart""#).unwrap().1.split_once(r#"id="client-chart""#).unwrap().0;
+    assert!(owner.contains("Server (residual)") && owner.contains("whole 500.0 ms"), "{owner}");
+    // The segments' 2 px gap: on a 0–50 ms axis 620 px wide, 10 ms is 124 px, drawn 122.
+    assert!(click.contains(r##"width="122.0" height="34" fill="#ee7fac" data-part="5""##), "{click}");
+    let page_html = super::render(&page(&model, "call"), &html);
+    assert!(page_html.contains("select[data-chart]"), "the switch's script is inlined");
+}
+
+#[test]
+fn a_recording_without_actions_has_no_breakdown_charts() {
+    let html = super::report::html(&tables(&Model::read([origin()])));
+    let section = html.split_once(r#"<section id="breakdown">"#).unwrap().1.split_once("</section>").unwrap().0;
+    assert!(section.contains("Nothing measured in this recording.") && !section.contains("<svg"));
+}
