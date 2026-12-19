@@ -14,7 +14,7 @@ Each release also calls out every change to permissions, data retention, network
   `portos wifedive timeline --json`, which now prints both breakdowns under stable keys, the
   recording's length and the build that made it.
 - **A server-requested sleep is the server's time.** When an action waited out the agent's own sleep
-  command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
+  or wait command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
   Server (agent), renamed from Server (residual), and shows as its own "server-requested sleep" row,
   not stacked in our stages or in our measured whole. Our other waits (an earlier command still
   running, the outbox, the guard waiting for your input to go quiet) stay ours.

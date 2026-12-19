@@ -84,7 +84,7 @@
       </div>
       <div id="owner">
         <h3 id="h-owner">Response cycle by owner</h3>
-        <p class="note">From receiving a command to the agent's next command after our changed frame went out. The bar stacks each owner's average.</p>
+        <p class="note">From receiving a command to the agent's next command after our changed frame went out. The bar stacks each owner's average. Server (agent) includes any sleep or wait the agent asked for. n counts only the cycles kept, so it can be lower than the stage chart's.</p>
         <div class="bar" role="img" aria-labelledby="h-owner" id="owner-bar"></div>
         <div class="legend" id="owner-legend"></div>
         <table id="owner-table" aria-labelledby="h-owner"></table>
@@ -92,7 +92,7 @@
       </div>
       <div id="stages">
         <h3 id="h-stages">Us (client), by stage</h3>
-        <p class="note">From receiving a command to the frame showing its change handed to the network. A server-requested sleep is the server's time: listed, not stacked.</p>
+        <p class="note">From receiving a command to the frame showing its change handed to the network. A sleep or wait the agent asked for is the server's time: listed, not stacked, and not in the whole. The full timeline's other tables still count it.</p>
         <div class="bar" role="img" aria-labelledby="h-stages" id="stages-bar"></div>
         <div class="legend" id="stages-legend"></div>
         <table id="stages-table" aria-labelledby="h-stages"></table>

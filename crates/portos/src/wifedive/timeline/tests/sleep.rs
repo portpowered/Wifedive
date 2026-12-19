@@ -56,6 +56,16 @@ fn a_sleep_behind_another_command_or_longer_than_the_waits_comes_out_of_what_hol
 }
 
 #[test]
+fn a_wait_command_counts_as_a_sleep() {
+    // `computer.wait` (until a timestamp) is the same scheduler state as `computer.sleep`.
+    let wait = of(sleepy_clicks("wait", 3));
+    let sleep = of(sleepy_clicks("sleep", 3));
+    assert_eq!(values(&wait.client[0], |s| s.max), values(&sleep.client[0], |s| s.max), "out of the queue first");
+    assert_eq!(values(&wait.client[0], |s| s.max)[..3], [Some(1.0), Some(0.0), Some(3.0)]);
+    assert_eq!(values(&wait.owner[0], |s| s.avg), values(&sleep.owner[0], |s| s.avg));
+}
+
+#[test]
 fn an_older_row_takes_its_sleep_from_decoded_to_selected() {
     let mut rows = vec![super::origin()];
     for s in [1000, 2000, 3000] {

@@ -304,7 +304,8 @@ const NS_PER_MS: f64 = 1_000_000.0;
 fn take_sleep(a: &Action, split: bool, stages: &mut [Option<f64>; STAGES.len()]) -> Option<f64> {
     #[allow(clippy::cast_precision_loss)]
     let asked = a.extra["waits"]["sleep_ns"].as_u64()? as f64 / NS_PER_MS;
-    let behind_sleep = a.extra["waited_for"]["kind"] == "sleep";
+    // A wait command (`computer.wait`, until a timestamp) is a sleep too: the same scheduler state.
+    let behind_sleep = matches!(a.extra["waited_for"]["kind"].as_str(), Some("sleep" | "wait"));
     let from: &[(usize, bool)] = if split { &[(QUEUED, behind_sleep), (DISPATCH, true)] } else { &[(QUEUED, true)] };
     let mut left = asked;
     for &(i, holds) in from {
@@ -319,14 +320,64 @@ fn take_sleep(a: &Action, split: bool, stages: &mut [Option<f64>; STAGES.len()])
     Some(asked - left)
 }
 
+/// The main input step: the button for a click or drag, the wheel, the key; a move only for a move.
+fn main_step(a: &Action) -> Option<&Step> {
+    a.steps.iter().find(|s| s.kind != "move").or_else(|| a.steps.first())
+}
+
+/// A version 3 row's stages: the input in its steps, the frame in its stages.
+fn split_stages(a: &Action, c: Option<&Change>, input_end: Option<f64>) -> [Option<f64>; STAGES.len()] {
+    let (received, decoded) = (a.at("received"), a.at("decoded"));
+    let (main, last) = (main_step(a), a.steps.last());
+    let frame = |pick: fn(&Change) -> Option<f64>| c.and_then(pick);
+    [
+        diff(decoded, received),
+        a.queued,
+        main.and_then(|m| Some(m.send_start? - decoded? - a.queued?)),
+        main.and_then(|m| diff(m.send_end, m.send_start)),
+        main.zip(last).and_then(|(m, l)| diff(l.send_end, m.send_end)),
+        diff(c.map(|c| c.at), input_end),
+        diff(frame(|c| c.arrived), c.map(|c| c.at)),
+        diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
+        diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
+        diff(frame(|c| c.sent), frame(|c| c.encoded)),
+        None,
+    ]
+}
+
+/// An older row's stages: decode → selected is the queue, selected → first input the dispatch, first
+/// → last input the button down → up; their `SendInput` wait cannot be told apart. `to_capture` and
+/// `combined`: the frame's older stamps (see [`Samples::of`]).
+fn older_stages(
+    a: &Action,
+    c: Option<&Change>,
+    input_end: Option<f64>,
+    to_capture: Option<f64>,
+    combined: Option<f64>,
+) -> [Option<f64>; STAGES.len()] {
+    let (received, decoded, selected, first) = (a.at("received"), a.at("decoded"), a.at("selected"), a.at("input_first"));
+    let at = c.map(|c| c.at);
+    let frame = |pick: fn(&Change) -> Option<f64>| c.and_then(pick);
+    [
+        diff(decoded, received),
+        diff(selected, decoded),
+        diff(first, selected),
+        None,
+        diff(a.at("input_last"), first),
+        diff(at, input_end),
+        to_capture.or_else(|| diff(frame(|c| c.arrived), at)),
+        diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
+        diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
+        diff(frame(|c| c.sent), frame(|c| c.encoded)),
+        combined,
+    ]
+}
+
 impl Samples {
     fn of(a: &Action, cx: &Context) -> Self {
-        let (received, decoded, selected) = (a.at("received"), a.at("decoded"), a.at("selected"));
+        let received = a.at("received");
         let split = a.stages_version.is_some_and(|v| v >= SPLIT_VERSION);
-        // The main step: the button for a click or drag, the wheel, the key; a move only for a move.
-        let main: Option<&Step> = a.steps.iter().find(|s| s.kind != "move").or_else(|| a.steps.first());
-        let last = a.steps.last();
-        let input_end = last.and_then(|s| s.send_end).or_else(|| a.at("input_last"));
+        let input_end = a.steps.last().and_then(|s| s.send_end).or_else(|| a.at("input_last"));
         let c = change(a, &cx.pictures, cx.deadline(a));
         let at = c.as_ref().map(|c| c.at);
         let frame = |pick: fn(&Change) -> Option<f64>| c.as_ref().and_then(pick);
@@ -339,39 +390,8 @@ impl Samples {
         let to_capture = diff(captured, at).filter(|_| older);
         let combined = diff(sent, captured.or(at)).filter(|_| older);
         let invalid = combined.is_some_and(|d| d < 0.0) || to_capture.is_some_and(|d| d < 0.0);
-        let stages = if split {
-            [
-                diff(decoded, received),
-                a.queued,
-                main.and_then(|m| Some(m.send_start? - decoded? - a.queued?)),
-                main.and_then(|m| diff(m.send_end, m.send_start)),
-                main.zip(last).and_then(|(m, l)| diff(l.send_end, m.send_end)),
-                diff(at, input_end),
-                diff(frame(|c| c.arrived), at),
-                diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
-                diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
-                diff(sent, frame(|c| c.encoded)),
-                None,
-            ]
-        } else {
-            // Older rows: decode → selected is the queue, selected → first input the dispatch, first →
-            // last input the button down → up; their SendInput wait cannot be told apart.
-            let first = a.at("input_first");
-            [
-                diff(decoded, received),
-                diff(selected, decoded),
-                diff(first, selected),
-                None,
-                diff(a.at("input_last"), first),
-                diff(at, input_end),
-                to_capture.or_else(|| diff(frame(|c| c.arrived), at)),
-                diff(frame(|c| c.encode_start), frame(|c| c.arrived)),
-                diff(frame(|c| c.encoded), frame(|c| c.encode_start)),
-                diff(sent, frame(|c| c.encoded)),
-                combined,
-            ]
-        };
-        let mut stages = stages;
+        let mut stages =
+            if split { split_stages(a, c.as_ref(), input_end) } else { older_stages(a, c.as_ref(), input_end, to_capture, combined) };
         let sleep = take_sleep(a, split, &mut stages);
         let slept = sleep.unwrap_or(0.0);
         // An invalid action is counted, not used: none of its stages, so the rest still tile the whole.
