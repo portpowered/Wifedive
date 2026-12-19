@@ -4,13 +4,18 @@
 //! Google's address in; any other build (every build from source, every fork, every test build)
 //! has neither. The ids themselves are read with `env!` where they are used, never printed here.
 //!
+//! It also sets the build stamp each recording notes about its client (`../portos-tray/build/stamp.rs`).
+//!
 //! `cfg(wifedive_sender)` compiles the sender's thread and HTTP code: with `wifedive_ga`, or with
 //! the `test-util` feature, whose sender can reach only a loopback test endpoint (the fake in
 //! `portos-testkit`), so tests never reach Google.
 
+include!("../portos-tray/build/stamp.rs");
+
 const IDS: [&str; 2] = ["WIFEDIVE_GA_MEASUREMENT_ID", "WIFEDIVE_GA_API_SECRET"];
 
 fn main() {
+    build_stamp();
     println!("cargo::rustc-check-cfg=cfg(wifedive_ga)");
     println!("cargo::rustc-check-cfg=cfg(wifedive_sender)");
     for id in IDS {

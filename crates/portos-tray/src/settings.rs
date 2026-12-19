@@ -69,6 +69,8 @@ pub enum Command {
     OpenUrl(&'static str),
     /// Open Wifedive's data folder in the file manager (the page names no path).
     OpenFolder,
+    /// Open the Call timings window.
+    OpenTimings,
     /// Close the window, keeping nothing unsaved.
     Close,
 }
@@ -86,6 +88,7 @@ impl Command {
             "settings-save" => Self::Save(msg["changes"].as_object()?.clone()),
             "choose-agent" => Self::ChooseAgent,
             "open-data-folder" => Self::OpenFolder,
+            "open-timings" => Self::OpenTimings,
             "open-url" => Self::OpenUrl(LINKS.iter().find(|url| msg["url"] == **url)?),
             "settings-close" => Self::Close,
             _ => return None,
@@ -222,6 +225,7 @@ mod tests {
     fn page_commands() {
         assert_eq!(Command::parse(r#"{"cmd":"settings-load"}"#), Some(Command::Load));
         assert_eq!(Command::parse(r#"{"cmd":"open-data-folder","path":"C:/elsewhere"}"#), Some(Command::OpenFolder));
+        assert_eq!(Command::parse(r#"{"cmd":"open-timings"}"#), Some(Command::OpenTimings));
         let save = Command::parse(r#"{"cmd":"settings-save","changes":{"camera":true,"model":null}}"#).unwrap();
         let Command::Save(changes) = save else { panic!("{save:?}") };
         assert_eq!(Value::Object(changes), json!({"camera": true, "model": null}));

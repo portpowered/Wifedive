@@ -14,6 +14,10 @@
 #![cfg_attr(not(windows), allow(dead_code, unused_imports, clippy::unused_self))]
 
 pub mod analytics;
+/// This build's stamp (`portos-tray/build/build_info.rs`): each recording notes it about its client.
+pub mod build_info {
+    include!("../../portos-tray/build/build_info.rs");
+}
 pub mod clock;
 pub mod config;
 mod delete;

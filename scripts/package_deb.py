@@ -32,7 +32,6 @@ import io
 import math
 import os
 import re
-import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -175,7 +174,7 @@ def main(argv=None) -> int:
     if missing:
         print(f"package_deb: missing {', '.join(missing)}; run `cargo build --workspace --release` on Linux first", file=sys.stderr)
         return 1
-    version = args.version or subprocess.run([str(build / "portos"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    version = args.version or package.built_version(build / "portos")
     try:
         deb = build_deb(build, args.out, version, ARCHES[name], int(os.environ.get("SOURCE_DATE_EPOCH", 315532800)), args.maintainer)
     except ValueError as e:

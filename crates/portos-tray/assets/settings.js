@@ -320,6 +320,7 @@
   });
   $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
   $("wd-open-folder").addEventListener("click", () => post({ cmd: "open-data-folder" }));
+  $("wd-open-timings").addEventListener("click", () => post({ cmd: "open-timings" }));
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
   wifedive.init(update, () => post({ cmd: "settings-hotkey" }), (cmd) => post({ cmd, confirmed: true }), () => $("save").click());
   $("save").addEventListener("click", () => {
@@ -342,5 +343,19 @@
     }
   });
 
+  // The running build (`window.portosBuild`, build.js): `Port OS Wifedive 0.8.2 · 3b84efb ·
+  // built 2026-12-19 08:24`, the time in local time, `+dirty` when the tree had uncommitted changes.
+  function showBuild(build) {
+    if (!build) return;
+    const pad = (n) => String(n).padStart(2, "0");
+    const parts = [`${build.name} ${build.version}`, `${build.sha}${build.dirty ? "+dirty" : ""}`];
+    if (build.built_unix) {
+      const t = new Date(build.built_unix * 1000);
+      parts.push(`built ${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`);
+    }
+    $("build-stamp").textContent = parts.join(" · ");
+  }
+
+  showBuild(window.portosBuild);
   post({ cmd: "settings-load" });
 })();

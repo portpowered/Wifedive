@@ -187,7 +187,9 @@ fn signalling(at: u64, origin: Instant, offer_ns: u64, post: &super::PostStamps)
             })
         })
         .collect();
-    line(at, "client_log", json!("signalling"), json!({"offer_ns": offer_ns, "attempts": attempts}))
+    // The call's first row also says which build made it (`client`, see `crate::build_info`).
+    let client = crate::build_info::json();
+    line(at, "client_log", json!("signalling"), json!({"offer_ns": offer_ns, "attempts": attempts, "client": client}))
 }
 
 /// Why a recorded frame went out and where its time went (see `VideoSend`).

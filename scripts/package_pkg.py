@@ -160,7 +160,7 @@ def main(argv=None) -> int:
     if args.stage_only:
         print(root.parent)
         return 0
-    version = args.version or subprocess.run([str(build / "portos"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    version = args.version or package.built_version(build / "portos")
     args.out.mkdir(parents=True, exist_ok=True)
     pkg = args.out / f"portos-{version}-{name}.pkg"
     result = subprocess.run(pkgbuild_command(root, scripts, version, pkg), capture_output=True, text=True)

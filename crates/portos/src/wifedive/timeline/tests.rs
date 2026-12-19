@@ -753,7 +753,7 @@ fn the_charts_stack_coloured_segments_with_tooltips_a_kind_switch_and_a_table() 
     assert!(click.contains(r#"<table class="breakdown" id="client-chart-click-table">"#));
     assert!(click.contains("<td>11.0</td>") && click.contains(r#"<tr class="whole"><td>measured whole</td><td>3</td><td>46.0</td>"#));
     let owner = section.split_once(r#"id="owner-chart""#).unwrap().1.split_once(r#"id="client-chart""#).unwrap().0;
-    assert!(owner.contains("Server (residual)") && owner.contains("whole 500.0 ms"), "{owner}");
+    assert!(owner.contains("Server (agent)") && owner.contains("whole 500.0 ms"), "{owner}");
     // The segments' 2 px gap: on a 0–50 ms axis 620 px wide, 10 ms is 124 px, drawn 122.
     assert!(click.contains(r##"width="122.0" height="34" fill="#ee7fac" data-part="5""##), "{click}");
     let page_html = super::render(&page(&model, "call"), &html);
@@ -831,3 +831,6 @@ fn a_present_target_after_the_arrival_counts_as_the_arrival() {
     assert_eq!(stages[5..7], [Some(13.0), Some(0.0)], "up → arrival is the app's, never a negative change → arrival");
     assert_eq!(b.client[0].app_specific, 3);
 }
+
+/// Server-requested sleeps: the server's time, not ours.
+mod sleep;

@@ -182,3 +182,30 @@ fn droid_messages_go_to_the_droids_route() {
     let fake = Fake::default().on("devices control", vec![out(1, "")]);
     assert_eq!(droid_message(&fake, "show-avatar").unwrap_err().reason, "DROID_UNREACHABLE");
 }
+
+/// A stand-in `portos` that prints and exits, or never exits in time.
+fn shell(script: &str) -> (Cli, Vec<String>) {
+    let (exe, flag) = if cfg!(windows) { ("powershell.exe", "-Command") } else { ("sh", "-c") };
+    let cli = Cli { exe: exe.into(), home_arg: None, home: PathBuf::new() };
+    let args = if cfg!(windows) {
+        vec!["-NoProfile".to_owned(), flag.to_owned(), script.to_owned()]
+    } else {
+        vec![flag.to_owned(), script.to_owned()]
+    };
+    (cli, args)
+}
+
+#[test]
+fn a_bounded_run_answers_like_run_and_stops_a_child_that_hangs() {
+    let (cli, args) = shell("echo printed; exit 3");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = cli.run_within(&args, Duration::from_secs(60)).unwrap();
+    assert_eq!((o.code, o.stdout.trim()), (3, "printed"));
+    // The stand-in for a hung `portos wifedive timeline`.
+    let (cli, args) = shell(if cfg!(windows) { "Start-Sleep -Seconds 600" } else { "exec sleep 600" });
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let started = Instant::now();
+    let e = cli.run_within(&args, Duration::from_millis(300)).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(30), "stopped, not waited out: {:?}", started.elapsed());
+}

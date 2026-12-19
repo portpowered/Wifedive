@@ -160,6 +160,7 @@ fn a_recorded_fake_call_replays_and_keeps_media_in_sync() {
     let sign = index.iter().find(|l| l["type"] == "signalling").unwrap();
     let post = &sign["data"]["attempts"][0];
     assert_eq!(post["status"], 201);
+    check_build(&sign["data"]["client"]);
     assert!(post["request_ns"].as_u64() <= post["response_ns"].as_u64() && post["response_ns"].as_u64() <= post["answer_ns"].as_u64());
     let spoken = index.iter().find(|l| l["type"] == "computer.label.updated").unwrap();
     assert_eq!(spoken["data"]["transcript"], "spoken test words");
@@ -180,6 +181,12 @@ fn a_recorded_fake_call_replays_and_keeps_media_in_sync() {
     replay(wire);
     g1::check_fake(&mut reader, path);
     playback::against_fake(&mut reader);
+}
+
+/// The recording says which build made it.
+fn check_build(client: &Value) {
+    assert_eq!(client["version"], env!("CARGO_PKG_VERSION"), "{client}");
+    assert!(client["sha"].is_string() && client["dirty"].is_boolean() && client["built_unix"].is_u64(), "{client}");
 }
 
 fn check_sanitized(index: &[Value]) {

@@ -6,6 +6,30 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **Call timings.** A new tray window (**Call timings…** in the tray menu, or **Call timings** in
+  Droid settings) lists the recorded calls with their start, length, number of actions and build,
+  and shows for one call, per action kind, where each response cycle went (Us, App / OS, Network,
+  Server (agent)) and our own time by stage, as thin stacked bars and tables (n, avg, p50, p90, p99,
+  max). **Open full timeline** opens the call's timeline page. The numbers come from
+  `portos wifedive timeline --json`, which now prints both breakdowns under stable keys, the
+  recording's length and the build that made it. The tray keeps the pages and numbers in its own
+  cache folder, never beside a recording, reuses them after a restart, and removes them with
+  **Delete my data**.
+- **A server-requested sleep is the server's time.** When an action waited out the agent's own sleep
+  or wait command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
+  Server (agent), renamed from Server (residual), and shows as its own "server-requested sleep" row,
+  not stacked in our stages or in our measured whole. Our other waits (an earlier command still
+  running, the outbox, the guard waiting for your input to go quiet) stay ours.
+
+- **Each build says which commit it came from.** Droid settings has one quiet line under Save and
+  Cancel, `Port OS Wifedive 0.8.2 · 3b84efb · built 2026-12-19 08:24` (local time, `+dirty` when the
+  tree had uncommitted changes), so a locally built installer can be told apart from the last one.
+  `portos --version` prints the same stamp (`-V` the version alone), and each new call recording
+  notes it in its first row (`data.client` of the `signalling` row). Builds without git say
+  `unknown`. The packaging scripts now read the version from `portos -V`. A release build is
+  incremental again unless `PORTOS_BUILD_ID` is set (the release workflow sets it, so its binaries
+  are always stamped afresh), and `SOURCE_DATE_EPOCH`, when set, is the build time.
+
 - **Clicks are no longer held while the call captures the screen.** The call now captures the
   display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics
   Capture session runs, Windows holds each mouse button press until the next display refresh, about

@@ -176,6 +176,9 @@
   button.keys[data-capturing="true"] { color: var(--color-muted-foreground); outline: 2px solid var(--portos-brand-gold); outline-offset: 2px; }
   kbd { font: var(--type-caption); font-family: var(--font-mono); padding: 0 var(--space-2); border: 1px solid var(--color-border); border-bottom-width: 2px; border-radius: var(--radius-sm); background: var(--color-muted); color: var(--color-foreground); }
   .plus { color: var(--color-muted-foreground); font: var(--type-caption); }
+  /* Which build is running (build.js): one quiet line under Save and Cancel. */
+  .build { margin: 0; padding: 0 var(--gutter) var(--space-2); background: var(--color-background); text-align: center; font: var(--type-caption); color: var(--color-tertiary-foreground); user-select: text; font-variant-numeric: tabular-nums; }
+  .build:empty { display: none; }
   [hidden] { display: none !important; }
   /* The voice model decides what the page shows: GPT Live's own settings
      with GPT Live, the Skydive section with Skydive. */
@@ -367,6 +370,10 @@
     </div>
     <p class="help" id="wd-data-folder"></p>
     <div class="setting">
+      <span class="name">Where time went in recorded calls</span>
+      <div class="control"><button id="wd-open-timings">Call timings</button></div>
+    </div>
+    <div class="setting">
       <span class="name">Saved tasks, notes and conversation history</span>
       <button id="wd-forget" aria-expanded="false" aria-controls="wd-forget-confirm">Forget history</button>
     </div>
@@ -437,8 +444,10 @@
   <button id="cancel">Cancel</button>
   <button class="primary" id="save" disabled>Save</button>
 </footer>
+<p class="build" id="build-stamp"></p>
 
 <script src="errors.js"></script>
+<script src="build.js"></script>
 <script src="settings-wifedive.js"></script>
 <script src="settings.js"></script>
 </body>

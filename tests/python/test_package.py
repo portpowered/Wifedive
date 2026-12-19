@@ -29,10 +29,12 @@ sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_fixture  # noqa: E402
 import package  # noqa: E402
+import release  # noqa: E402
 
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
 PROFILE = "debug"
 WORKERS = [name for _, _, binaries in package.bundled_plugins(package.host_platform()) for name in binaries]
+PORTOS = TARGET / PROFILE / f"portos{package.EXE}"
 BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ["portos", *WORKERS])
 
 
@@ -66,6 +68,19 @@ def run_package(*args):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = package.main(list(args))
     return code, out.getvalue(), err.getvalue()
+
+
+@unittest.skipUnless(PORTOS.is_file(), "run `cargo build --workspace` first")
+class VersionTests(unittest.TestCase):
+    def test_the_packaging_scripts_read_the_cargo_version(self):
+        # package.py, package_msi.py, package_deb.py and package_pkg.py all
+        # name the archive or installer after built_version; `--version`
+        # ends with the build stamp, so they must not parse that.
+        cargo = release.workspace_version(REPO / "Cargo.toml")
+        self.assertEqual(package.built_version(PORTOS), cargo)
+        long = subprocess.run([str(PORTOS), "--version"], capture_output=True, text=True, check=True, timeout=60).stdout
+        self.assertTrue(long.startswith(f"portos {cargo} ("), long)
+        self.assertIn("built", long)
 
 
 # The reading dictionaries' notices (third_party/portos-ruby-data).

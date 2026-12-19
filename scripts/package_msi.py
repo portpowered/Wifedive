@@ -6,7 +6,7 @@ installs 5.x), which is not bundled. The MSI installs per user, under
 %LOCALAPPDATA%\Programs\PortOS, with no administrator rights: see the
 comment at the top of the .wxs for what it installs and changes.
 
-    cargo build --workspace --release
+    PORTOS_BUILD_ID=1 cargo build --workspace --release
     python scripts/package_msi.py --profile release --manufacturer NAME
 
 Writes ``dist/portos-wifedive-<version>-windows-x64.msi`` and adds its line to
@@ -166,7 +166,7 @@ def main(argv=None) -> int:
     if args.stage_only:
         print(staged)
         return 0
-    version = args.version or subprocess.run([str(build / "portos.exe"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    version = args.version or package.built_version(build / "portos.exe")
     args.out.mkdir(parents=True, exist_ok=True)
     msi = args.out / f"portos-wifedive-{version}-{PLATFORM}.msi"
     try:

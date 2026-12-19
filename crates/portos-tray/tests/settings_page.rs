@@ -514,6 +514,11 @@ fn the_settings_window_says_why_the_settings_did_not_load_and_tries_again() {
     assert_eq!(card["actions"], json!(["Try again"]), "{card}");
     assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
     assert_eq!(eval(&mut page, "document.getElementById('status').textContent"), "", "the card says it, not the footer");
+    // Which build is running, under the footer, whether or not the settings loaded.
+    let build = eval(&mut page, "document.getElementById('build-stamp').textContent");
+    let build = build.as_str().unwrap();
+    let version = format!("{} {} · ", portos_config::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
+    assert!(build.starts_with(&version) && build.contains(" · built 2"), "{build}");
     keeps_to_the_type_scale(&mut page, "the settings, not loaded");
     browser::screenshot(&mut page, "error-card-settings", Some((600, 780)));
 
