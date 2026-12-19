@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portos_skydive_core::effects::Effect;
@@ -17,17 +16,18 @@ mod action;
 mod memory;
 mod observe;
 mod pending;
+mod snapshot;
 mod stamps;
 mod wire;
 use action::{Action, command_stages, match_action};
 use observe::observe;
 use pending::Pending;
+pub(crate) use snapshot::Cell;
+use snapshot::Snapshot;
 use wire::Wire;
 
-use super::histogram::Histogram;
 use super::speech::Response;
 use super::{LatencySummary, SLOWEST, SlowAction, Stage};
-use portos_skydive_core::latency::VideoSummary;
 use portos_skydive_core::latency::event::Data;
 
 const CAP: usize = 256;
@@ -70,7 +70,7 @@ fn push<T>(q: &mut VecDeque<T>, item: T) {
 mod routes;
 use super::e2e::bridge::Bridge;
 use super::speech::Audio;
-use portos_skydive_core::latency::e2e::{Measurement, Summary};
+use portos_skydive_core::latency::e2e::Measurement;
 pub(super) use routes::Route;
 use routes::Routes;
 /// A payload-free sample for log formatting and status, assembled on the diagnostics lane.
@@ -101,93 +101,6 @@ impl SlowSample {
             .filter_map(|stage| get(&self.timings, stage))
             .max()
             .unwrap_or(0)
-    }
-}
-
-#[derive(Clone)]
-struct Snapshot {
-    e2e: Option<Summary>,
-    histograms: Box<[Histogram]>,
-    slowest: Vec<SlowSample>,
-    last_inspect_size: Option<[u32; 2]>,
-    freshness_refusals: u64,
-    omitted_actions: u64,
-    suppressed_slow_logs: u64,
-    dropped_observations: u64,
-    video: VideoSummary,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self {
-            e2e: None,
-            histograms: vec![Histogram::default(); Stage::ALL.len()].into_boxed_slice(),
-            slowest: Vec::with_capacity(SLOWEST),
-            last_inspect_size: None,
-            freshness_refusals: 0,
-            omitted_actions: 0,
-            suppressed_slow_logs: 0,
-            dropped_observations: 0,
-            video: VideoSummary::default(),
-        }
-    }
-}
-
-impl Snapshot {
-    fn record(&mut self, stage: Stage, value: u64) {
-        if let Some(hist) = self.histograms.get_mut(stage as usize) {
-            hist.record(value);
-        }
-    }
-
-    fn finish(&mut self, action: SlowSample) {
-        for (stage, value) in Stage::ALL.into_iter().zip(action.timings) {
-            if let Some(value) = value {
-                self.record(stage, value);
-            }
-        }
-        let i = self.slowest.partition_point(|a| a.score() >= action.score());
-        if i < SLOWEST {
-            if self.slowest.len() == SLOWEST {
-                self.slowest.pop();
-            }
-            self.slowest.insert(i, action);
-        }
-    }
-
-    fn copy_from(&mut self, other: &Self) {
-        self.e2e.clone_from(&other.e2e);
-        self.histograms.clone_from_slice(&other.histograms);
-        self.slowest.clone_from(&other.slowest);
-        self.last_inspect_size = other.last_inspect_size;
-        self.freshness_refusals = other.freshness_refusals;
-        self.omitted_actions = other.omitted_actions;
-        self.suppressed_slow_logs = other.suppressed_slow_logs;
-        self.dropped_observations = other.dropped_observations;
-        self.video = other.video;
-    }
-
-    fn summary(&self) -> LatencySummary {
-        LatencySummary {
-            e2e: self.e2e.clone(),
-            stages: Stage::ALL.into_iter().zip(self.histograms.iter().map(Histogram::summary)).filter(|(_, h)| h.count > 0).collect(),
-            last_inspect_size: self.last_inspect_size,
-            slowest: self.slowest.iter().map(SlowSample::breakdown).collect(),
-            freshness_refusals: self.freshness_refusals,
-            omitted_actions: self.omitted_actions,
-            suppressed_slow_logs: self.suppressed_slow_logs,
-            dropped_observations: self.dropped_observations,
-            video: (self.video != VideoSummary::default()).then_some(self.video),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Cell(Arc<Mutex<Snapshot>>);
-
-impl Cell {
-    pub(crate) fn summary(&self) -> LatencySummary {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).summary()
     }
 }
 

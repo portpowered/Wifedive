@@ -9,7 +9,9 @@
 //! ```text
 //! cargo test -p portos-skydive-media --release --lib local_only_encode_bench -- --ignored --nocapture --test-threads=1
 //! ```
-#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::too_many_lines)]
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+// size: owner-run benchmark, one straight-line measurement script
+#![allow(clippy::too_many_lines)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

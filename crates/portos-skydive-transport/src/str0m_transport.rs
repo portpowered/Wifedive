@@ -21,10 +21,12 @@
 //! frames waiting for the channel, each kind in its own order (`outbound`): the core's wire-order
 //! guarantees (core spec 8) order history only among itself.
 
+mod config;
+mod inbound;
+mod net;
 mod outbound;
 mod timing;
 
-use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -34,7 +36,6 @@ use std::time::{Duration, Instant};
 
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
-use str0m::config::DtlsVersion;
 use str0m::format::{Codec, FormatParams};
 use str0m::media::{Direction, Frequency, MediaKind, Mid, Pt};
 use str0m::net::{Protocol, Receive, Transmit};
@@ -43,8 +44,10 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 use crate::error::SkydiveError;
 pub use crate::link_io::receive_threads;
 use crate::link_io::{Datagram, LinkIo, Wake};
-use crate::profile::{AudioShape, Profile, VideoShape};
 use crate::transport::{CloseReason, Inbound, LINK_CAPACITY, Link, LinkStats, Outbound, PhaseStamps, Transport};
+pub use config::{CONNECT_TIMEOUT, IceLiveness, Str0mConfig};
+use inbound::{Backlog, Unpublished};
+use net::{bind_udp, default_route_address, is_rtp};
 
 /// The most inbound events held back for a slow caller before the session
 /// is failed rather than grow without bound.
@@ -61,110 +64,15 @@ pub const OUTBOUND_TEXT_BYTES: usize = 1 << 20;
 /// waits for everything buffered before it, so this bounds an ack's wait behind history to about
 /// this plus one frame (96 KiB: 150 ms at 5 Mbit/s), not the whole 256 KiB credit.
 pub const HISTORY_IN_CHANNEL: usize = SEND_LOW_WATER;
-/// The send buffer asked of the system, so a burst of datagrams (a keyframe) is queued by the
-/// system rather than block `send_to` on the link thread.
-const SEND_SOCKET_BUFFER: usize = 1 << 20;
 /// The longest a close waits for str0m to send its goodbyes.
 const CLOSE_DRAIN: Duration = Duration::from_millis(250);
-/// The receive buffer asked of the system: a keyframe burst both ways.
-const RECEIVE_BUFFER: usize = 4 << 20;
 /// The data channel's send buffer: str0m refuses a write past it. The 256 KiB the core's History
 /// assumes before the first [`Inbound::Buffered`] (`DEFAULT_CREDIT`).
 pub const SEND_BUFFER: usize = 262_144;
 /// Below this many buffered bytes str0m says so, and the caller is told the room.
 pub const SEND_LOW_WATER: usize = SEND_BUFFER / 4;
-/// The SCTP `a=max-message-size` this client offers: 256 KiB.
-const MAX_MESSAGE_SIZE: u32 = 262_144;
 /// The first STUN retransmit waits at most this long.
 const INITIAL_STUN_RTO_MAX: Duration = Duration::from_millis(250);
-
-/// How a [`Str0mTransport`] is set up.
-#[derive(Debug, Clone)]
-pub struct Str0mConfig {
-    /// The address offered as the ICE host candidate; `None`: the address
-    /// of the interface with the default route.
-    pub host: Option<IpAddr>,
-    /// How long ICE and DTLS may take once the answer is applied.
-    pub connect_timeout: Duration,
-    /// `Auto` as DTLS server takes 1.3 when the client offers it (the app
-    /// forces 1.3) and falls back to 1.2.
-    pub dtls: DtlsVersion,
-    /// SCTP over DTLS with the INIT in the SDP (`a=sctp-init`), as the app.
-    pub snap: bool,
-    pub channel_id: u16,
-    pub channel_label: String,
-    /// The data channel's largest message, announced in the offer.
-    pub max_message_size: u32,
-    pub video: VideoShape,
-    pub audio: AudioShape,
-    /// How soon a peer that stopped answering is noticed. `None` keeps
-    /// str0m's (3 s and 9: about 24 s of silence). Tests shorten it to see a
-    /// killed server end the session.
-    pub ice_liveness: Option<IceLiveness>,
-    /// Test observer for access units accepted by the RTC writer, keyed by RTP time.
-    #[cfg(feature = "test-util")]
-    pub video_written: Option<fn(u64)>,
-    /// Tests can make str0m reject a write after track and codec lookup.
-    #[cfg(feature = "test-util")]
-    pub reject_media_writes: Option<Arc<std::sync::atomic::AtomicUsize>>,
-    /// Drop the socket without a DTLS/SCTP goodbye on the next pump iteration.
-    #[cfg(feature = "test-util")]
-    pub cut_link: Option<Arc<AtomicBool>>,
-    /// While set, nothing is written to the data channel, as if SCTP never drained.
-    #[cfg(feature = "test-util")]
-    pub hold_channel: Option<Arc<AtomicBool>>,
-}
-
-/// How soon a silent peer is noticed: the cap on the STUN retransmission
-/// timeout and the retransmits before ICE gives up. The first retransmit
-/// waits at most 250 ms; each one after doubles up to `max_rto`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IceLiveness {
-    pub max_rto: Duration,
-    pub retransmits: usize,
-}
-
-impl IceLiveness {
-    /// The product's (owner's ruling, 2026-12-16): about 1 s × 8, so a
-    /// silent server is noticed in about 7 to 9 s rather than str0m's 24 s.
-    /// There is no reconnect before M5, so a Wi-Fi blip longer than that
-    /// ends the call. To confirm in the live test.
-    pub const PRODUCT: IceLiveness = IceLiveness { max_rto: Duration::from_secs(1), retransmits: 8 };
-}
-
-/// str0m's ICE and DTLS budget in the product: longer than the core's 8 s
-/// data-channel deadline (`CONNECT_TIMEOUT_NS`), so the core's fires first
-/// and a connect that runs out of time always closes as the core's
-/// `HandshakeTimeout`, never as this transport's `ConnectTimeout`.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(8_500);
-
-impl Str0mConfig {
-    /// The shape `profile` recorded, with the product's connect budget
-    /// ([`CONNECT_TIMEOUT`]) and liveness ([`IceLiveness::PRODUCT`]).
-    #[must_use]
-    pub fn from_profile(profile: &Profile) -> Str0mConfig {
-        Str0mConfig {
-            host: None,
-            connect_timeout: CONNECT_TIMEOUT,
-            dtls: DtlsVersion::Auto,
-            snap: true,
-            channel_id: profile.data_channel_id,
-            channel_label: profile.data_channel_label.clone(),
-            max_message_size: MAX_MESSAGE_SIZE,
-            video: profile.video.clone(),
-            audio: profile.audio.clone(),
-            ice_liveness: Some(IceLiveness::PRODUCT),
-            #[cfg(feature = "test-util")]
-            video_written: None,
-            #[cfg(feature = "test-util")]
-            reject_media_writes: None,
-            #[cfg(feature = "test-util")]
-            cut_link: None,
-            #[cfg(feature = "test-util")]
-            hold_channel: None,
-        }
-    }
-}
 
 /// The str0m transport, before its answer.
 pub struct Str0mTransport {
@@ -669,88 +577,6 @@ impl Driver {
         stats.clone_from(&self.counts);
         drop(stats);
         self.unpublished = Unpublished::Nothing;
-    }
-}
-
-/// What the link thread's counters hold that readers have not seen, least to most urgent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Unpublished {
-    Nothing,
-    Counts,
-    /// A phase stamp: published before the event that reports it, waiting for the lock.
-    Phases,
-}
-
-/// Inbound events the caller has not taken yet, and the bytes they hold.
-#[derive(Default)]
-struct Backlog {
-    events: VecDeque<Inbound>,
-    bytes: usize,
-}
-
-impl Backlog {
-    fn push_back(&mut self, event: Inbound) {
-        self.bytes = self.bytes.saturating_add(inbound_bytes(&event));
-        self.events.push_back(event);
-    }
-
-    fn push_front(&mut self, event: Inbound) {
-        self.bytes = self.bytes.saturating_add(inbound_bytes(&event));
-        self.events.push_front(event);
-    }
-
-    fn pop_front(&mut self) -> Option<Inbound> {
-        let event = self.events.pop_front()?;
-        self.bytes = self.bytes.saturating_sub(inbound_bytes(&event));
-        Some(event)
-    }
-
-    fn len(&self) -> usize {
-        self.events.len()
-    }
-
-    /// Queues a send-buffer report, replacing one the caller has not taken yet if it is last.
-    fn report(&mut self, report: Inbound) {
-        match self.events.back_mut() {
-            Some(last @ Inbound::Buffered { .. }) => *last = report,
-            _ => self.push_back(report),
-        }
-    }
-}
-
-/// The payload bytes an inbound event holds.
-fn inbound_bytes(event: &Inbound) -> usize {
-    match event {
-        Inbound::Text(text) | Inbound::ReceivedText { text, .. } => text.len(),
-        Inbound::Binary(bytes) | Inbound::Audio { opus: bytes, .. } => bytes.len(),
-        _ => 0,
-    }
-}
-
-/// The address of the interface with the default route. `connect` on a UDP
-/// socket only picks a route: nothing is sent.
-fn default_route_address() -> Option<IpAddr> {
-    let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
-    probe.connect("192.0.2.1:9").ok()?;
-    probe.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
-}
-
-/// A UDP socket with a larger receive buffer, which std cannot set.
-fn bind_udp(address: SocketAddr) -> std::io::Result<UdpSocket> {
-    let socket = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    // Best effort: the system may cap them, and the defaults still work.
-    let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
-    let _ = socket.set_send_buffer_size(SEND_SOCKET_BUFFER);
-    socket.bind(&address.into())?;
-    Ok(socket.into())
-}
-
-/// An RTP packet (any SSRC, declared or not), not RTCP, STUN or DTLS: the first byte is 128 to 191
-/// (RFC 7983) and the payload type is not RTCP's 64 to 95 (RFC 5761). The header is not encrypted.
-fn is_rtp(datagram: &[u8]) -> bool {
-    match datagram {
-        [first, second, ..] => (128..=191).contains(first) && !(64..=95).contains(&(second & 0x7f)),
-        _ => false,
     }
 }
 

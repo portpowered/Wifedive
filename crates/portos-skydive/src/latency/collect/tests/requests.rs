@@ -3,7 +3,7 @@ use crate::clock::SessionClock;
 use crate::latency::speech::Speech;
 use crate::trace::{Options, Output};
 use portos_skydive_audio::SampleAnchor;
-use portos_skydive_core::latency::e2e::{Outcome, Reason, Source};
+use portos_skydive_core::latency::e2e::{Outcome, Reason, Source, Summary};
 use portos_skydive_media::{change::Change, clock as media};
 
 #[test]
