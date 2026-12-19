@@ -16,7 +16,7 @@ const SIDE: u32 = 16;
 /// The picture's colour before the cursor: BGRA.
 const BACKGROUND: [u8; BGRA] = [40, 80, 160, 255];
 
-fn device(kind: D3D_DRIVER_TYPE) -> (ID3D11Device, ID3D11DeviceContext) {
+pub(in crate::capture) fn device(kind: D3D_DRIVER_TYPE) -> (ID3D11Device, ID3D11DeviceContext) {
     let (mut device, mut context) = (None, None);
     // SAFETY: the out pointers are valid places; the feature-level slice outlives the call.
     unsafe {
@@ -60,7 +60,13 @@ fn picture(device: &ID3D11Device, width: u32, height: u32) -> (ID3D11Texture2D, 
 }
 
 /// Every pixel of `texture`, row by row.
-fn read(device: &ID3D11Device, context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, width: u32, height: u32) -> Vec<[u8; BGRA]> {
+pub(in crate::capture) fn read(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+) -> Vec<[u8; BGRA]> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
@@ -95,7 +101,7 @@ fn read(device: &ID3D11Device, context: &ID3D11DeviceContext, texture: &ID3D11Te
 }
 
 /// Waits until the GPU has done everything queued so far.
-fn finish(device: &ID3D11Device, context: &ID3D11DeviceContext) {
+pub(in crate::capture) fn finish(device: &ID3D11Device, context: &ID3D11DeviceContext) {
     let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
     let mut query = None;
     // SAFETY: valid description and output place.

@@ -3,27 +3,27 @@
 //!
 //! A picture is new when the desktop changed (`LastPresentTime` set), when the pointer moved, showed,
 //! hid or changed shape (a cursor move with no screen change is a new picture, as with Graphics
-//! Capture), and the first one after the duplication was (re)made. Between pictures the thread waits
-//! out 1/[`CAPTURE_MAX_RATE`] (Desktop Duplication has no rate cap of its own; what changes meanwhile
-//! is in the next picture).
+//! Capture), and the first one after the duplication was (re)made. Each one queued is the last good
+//! desktop picture ([`Desktop`]) with the pointer drawn in: a pointer-only picture's own texture is
+//! not read (Windows may hand it unconverted, in 16-bit float). Between pictures the thread waits out
+//! 1/[`CAPTURE_MAX_RATE`] (Desktop Duplication has no rate cap of its own; what changes meanwhile is
+//! in the next picture).
 //!
 //! A failure drops the duplication and makes it again, as [`give_up`] decides: while Windows does not
 //! allow it for now (`DXGI_ERROR_ACCESS_LOST` on a mode change or a full-screen exclusive app,
 //! `E_ACCESSDENIED` on a secure desktop such as UAC or the lock screen, too many duplications) for
 //! as long as that lasts; after any other failure (the display no longer on the adapter, pictures at
 //! another size) for [`OUTAGE_MAX_NS`] from the outage's start. A new size rebuilds the ring and is
-//! reported once. A lost device, a display that comes back rotated, a picture not 8-bit BGRA, an
-//! outage past that, or a panic, ends the thread with an error: the lane rebuilds its pipeline,
-//! which finds the display again and falls back to Graphics Capture if the duplication cannot start.
+//! reported once. A lost device, a display that comes back rotated, a new desktop picture in a format
+//! neither copied nor converted ([`desktop::refusal`]), an outage past that, or a panic, ends the
+//! thread with an error: the lane rebuilds its pipeline, which finds the display again and falls back
+//! to Graphics Capture if the duplication cannot start.
 
 use windows::Win32::Foundation::{E_ACCESSDENIED, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext,
-    ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC,
-};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_SESSION_DISCONNECTED, DXGI_ERROR_UNSUPPORTED,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
@@ -34,8 +34,9 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR};
 use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HICON, ICONINFO};
 use windows::core::{HRESULT, Interface};
 
-use super::super::cursor::{Painter, Shape, ShapeKind, target};
-use super::super::{CAPTURE_MAX_RATE, Gpu, OUTPUTS_MAX, bind, os, refresh_ns};
+use super::super::cursor::{Painter, Shape, ShapeKind};
+use super::super::{CAPTURE_MAX_RATE, Gpu, OUTPUTS_MAX, os, refresh_ns};
+use super::desktop::{self, Desktop};
 use super::{RING, Shared, Stamp};
 use crate::clock::{self, MonoTime};
 use crate::{MediaError, Size};
@@ -57,7 +58,8 @@ pub(super) enum Outage {
     Transient,
     /// Anything else: retried until [`OUTAGE_MAX_NS`] has passed since the outage began.
     Other,
-    /// Retrying cannot help (rotated, not 8-bit BGRA, the device lost): ended at once.
+    /// Retrying cannot help (rotated, a picture format neither copied nor converted, the device
+    /// lost): ended at once.
     Lasting,
 }
 
@@ -91,8 +93,8 @@ impl Failed {
         Self { error, outage: Outage::Other }
     }
 
-    fn lasting(what: &'static str) -> Self {
-        Self { error: MediaError::Unsupported(what), outage: Outage::Lasting }
+    fn lasting(error: MediaError) -> Self {
+        Self { error, outage: Outage::Lasting }
     }
 
     fn call(what: &'static str, e: &windows::core::Error) -> Self {
@@ -167,11 +169,15 @@ pub(super) struct Acquire {
     ring: Vec<ID3D11Texture2D>,
     targets: Vec<ID3D11RenderTargetView>,
     size: Size,
+    /// The last good desktop picture, each queued picture's background.
+    desktop: Desktop,
     painter: Painter,
     pointer: Pointer,
     /// The next picture is the first of a new duplication: always handed on.
     fresh: bool,
     refresh_ns: Option<u64>,
+    /// The last present's composition time: the refresh grid a pointer-only picture is put on.
+    grid: Option<MonoTime>,
     /// When the last picture handed on arrived.
     last: MonoTime,
     /// When the duplication first failed since the last picture handed on.
@@ -184,6 +190,7 @@ impl Acquire {
     pub fn open(gpu: &Gpu, monitor: HMONITOR) -> Result<(Self, Vec<ID3D11Texture2D>, Size), MediaError> {
         let (duplication, size, origin) = duplicate(&gpu.device, monitor).map_err(|f| f.error)?;
         let painter = Painter::new(&gpu.device, &gpu.context)?;
+        let desktop = Desktop::new(&gpu.device, &gpu.context, size)?;
         let (ring, targets) = ring(&gpu.device, size)?;
         let acquire = Self {
             device: gpu.device.clone(),
@@ -193,10 +200,12 @@ impl Acquire {
             ring: ring.clone(),
             targets,
             size,
+            desktop,
             painter,
             pointer: Pointer::seeded(origin),
             fresh: true,
             refresh_ns: refresh_ns(monitor),
+            grid: None,
             last: MonoTime(0),
             outage_since: None,
         };
@@ -263,7 +272,8 @@ impl Acquire {
         if give_up(kind, now.0.saturating_sub(since.0)) { Err(failed.error) } else { Ok(()) }
     }
 
-    /// Copies a new picture into a free slot, draws the cursor in and queues it for the lane.
+    /// Takes a new picture as the desktop if it carries one ([`Desktop::update`]), copies the desktop
+    /// into a free slot, draws the cursor in and queues it for the lane.
     fn picture(
         &mut self,
         shared: &Shared,
@@ -274,30 +284,36 @@ impl Acquire {
     ) -> windows::core::Result<Taken> {
         let moved = self.pointer_update(duplication, info)?;
         let fresh = std::mem::take(&mut self.fresh);
-        let Some(resource) = resource.filter(|_| info.LastPresentTime != 0 || moved || fresh) else { return Ok(Taken::Skipped) };
+        let present = info.LastPresentTime != 0;
+        let Some(resource) = resource.filter(|_| present || moved || fresh) else { return Ok(Taken::Skipped) };
         let texture: ID3D11Texture2D = resource.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: plain COM call; `desc` is a valid place for the description.
         unsafe { texture.GetDesc(&raw mut desc) };
-        // A copy between formats does nothing (outside the debug layer): the ring would go stale.
-        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            return Ok(Taken::Wrong(Failed::lasting("the duplicated picture is not 8-bit BGRA")));
-        }
         if Size::new(desc.Width, desc.Height) != self.size {
             // The mode changed under us: make the duplication again, for a while.
             return Ok(Taken::Wrong(Failed::other(MediaError::Unsupported("the duplicated picture is not the display's size"))));
         }
+        // Read before the picture is released (below, by the caller).
+        if let Err(e) = self.desktop.update(&self.device, &self.context, &texture, desc.Format, present || fresh) {
+            return Ok(Taken::Wrong(Failed::lasting(e)));
+        }
         let Some(slot) = shared.state().free_slot() else { return Ok(Taken::Skipped) };
         let (Some(copy), Some(view)) = (self.ring.get(slot), self.targets.get(slot)) else { return Ok(Taken::Skipped) };
-        // SAFETY: two live textures of the same size and format (8-bit BGRA, checked above) on one
-        // device; the picture is not released yet.
-        unsafe { self.context.CopyResource(copy, &texture) };
+        if !self.desktop.copy_to(&self.context, copy) {
+            return Ok(Taken::Skipped);
+        }
         if self.pointer.visible {
             self.painter.draw(&self.context, view, self.pointer.at);
         }
-        // A pointer-only picture carries the pointer's time instead of a present time.
-        let stamp = if info.LastPresentTime != 0 { info.LastPresentTime } else { info.LastMouseUpdateTime };
-        let time = clock::duplication_time(clock::from_qpc(stamp), arrived, self.refresh_ns);
+        let time = if present {
+            let time = clock::duplication_time(clock::from_qpc(info.LastPresentTime), arrived, self.refresh_ns);
+            self.grid = Some(time);
+            time
+        } else {
+            // The pointer's move time, put on the refresh grid: the composite that showed it.
+            clock::pointer_time(clock::from_qpc(info.LastMouseUpdateTime), self.grid, arrived, self.refresh_ns)
+        };
         shared.state().push(Stamp { slot, time, arrived });
         shared.wake();
         self.last = arrived;
@@ -348,6 +364,7 @@ impl Acquire {
             }
         };
         if size != self.size {
+            self.desktop.resize(&self.device, size)?;
             let (ring, targets) = ring(&self.device, size)?;
             (self.ring, self.targets, self.size) = (ring.clone(), targets, size);
             let mut state = shared.state();
@@ -357,7 +374,7 @@ impl Acquire {
             drop(state);
             shared.wake();
         }
-        self.refresh_ns = refresh_ns(monitor);
+        (self.refresh_ns, self.grid) = (refresh_ns(monitor), None);
         self.duplication = Some(duplication);
         self.pointer.seed(origin);
         self.fresh = true;
@@ -393,31 +410,28 @@ fn output(device: &ID3D11Device, monitor: HMONITOR) -> Result<(IDXGIOutput, RECT
     Err(MediaError::Unsupported("the display is not on the capture device's adapter"))
 }
 
-/// Duplicates `monitor`'s output on `device`, as 8-bit BGRA (`DuplicateOutput1`, which converts an
-/// HDR desktop, where Windows has it; else `DuplicateOutput`), with the display's size and the
-/// output's top-left corner on the virtual desktop.
+/// Duplicates `monitor`'s output on `device`, as 8-bit BGRA (`DuplicateOutput1`, which converts the
+/// pictures that carry a present from a 16-bit float or HDR desktop, where Windows has it; else
+/// `DuplicateOutput`, which does the same on a 16-bit float SDR desktop), with the display's size
+/// and the output's top-left corner on the virtual desktop.
 fn duplicate(device: &ID3D11Device, monitor: HMONITOR) -> Result<(IDXGIOutputDuplication, Size, POINT), Failed> {
     let (output, at) = output(device, monitor).map_err(Failed::other)?;
     let formats = [DXGI_FORMAT_B8G8R8A8_UNORM];
     // SAFETY: a live device of the output's adapter; the format list outlives the call.
     let made = output.cast::<IDXGIOutput5>().and_then(|o| unsafe { o.DuplicateOutput1(device, 0, &formats) });
-    let (duplication, converted) = if let Ok(d) = made {
-        (d, true)
+    let duplication = if let Ok(d) = made {
+        d
     } else {
         let output: IDXGIOutput1 = output.cast().map_err(|e| Failed::call("DXGI output 1.1", &e))?;
         // SAFETY: a live device of the output's adapter.
-        let d = unsafe { output.DuplicateOutput(device) }.map_err(|e| Failed::call(refused(e.code()), &e))?;
-        (d, false)
+        unsafe { output.DuplicateOutput(device) }.map_err(|e| Failed::call(refused(e.code()), &e))?
     };
     // SAFETY: plain COM call.
     let desc = unsafe { duplication.GetDesc() };
-    // `DuplicateOutput1` converts to the format asked for, whatever the mode's (an HDR display's is
-    // not BGRA): each picture's own format is checked as it comes.
-    if !converted && desc.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-        return Err(Failed::lasting("the duplicated desktop is not 8-bit BGRA"));
-    }
+    // The mode's format says little (a 16-bit float SDR desktop's is, while its presents come as
+    // BGRA): each new desktop picture's own format is checked as it comes ([`Desktop::update`]).
     if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
-        return Err(Failed::lasting("the duplicated display is rotated"));
+        return Err(Failed::lasting(MediaError::Unsupported("the duplicated display is rotated")));
     }
     Ok((duplication, Size::new(desc.ModeDesc.Width, desc.ModeDesc.Height), POINT { x: at.left, y: at.top }))
 }
@@ -436,28 +450,7 @@ fn refused(code: HRESULT) -> &'static str {
 /// The ring: [`RING`] 8-bit BGRA textures of `size` the cursor can be drawn into and the scaler
 /// read, and their render targets.
 fn ring(device: &ID3D11Device, size: Size) -> Result<(Vec<ID3D11Texture2D>, Vec<ID3D11RenderTargetView>), MediaError> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: size.width,
-        Height: size.height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: bind(D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0),
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let (mut ring, mut targets) = (Vec::with_capacity(RING), Vec::with_capacity(RING));
-    for _ in 0..RING {
-        let mut texture = None;
-        // SAFETY: `desc` is a valid description and `texture` a valid place for the result.
-        unsafe { device.CreateTexture2D(&raw const desc, None, Some(&raw mut texture)) }.map_err(os("capture copy texture"))?;
-        let texture = texture.ok_or(MediaError::Unsupported("no capture copy texture"))?;
-        targets.push(target(device, &texture)?);
-        ring.push(texture);
-    }
-    Ok((ring, targets))
+    (0..RING).map(|_| desktop::bgra(device, size)).collect::<Result<Vec<_>, _>>().map(|made| made.into_iter().unzip())
 }
 
 /// Runs this thread above normal priority and out of power throttling (`EcoQoS`), as the media

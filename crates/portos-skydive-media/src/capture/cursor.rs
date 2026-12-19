@@ -14,9 +14,10 @@
 //! thread's calls come between them.
 //!
 //! The draw leaves its shaders, sampler, blend state, viewport and topology bound on the shared
-//! immediate context (it unbinds only its render target and shape). Nothing else in this process
-//! draws on it: the scaler and change detection use copies and the video processor. A component
-//! that draws there must set its whole pipeline state under the same lock.
+//! immediate context (it unbinds only its render target and shape). The only other draw on it is
+//! Desktop Duplication's 16-bit float conversion (`duplication/desktop.rs`), which sets its whole
+//! pipeline state under the same lock; the scaler and change detection use copies and the video
+//! processor. A component that draws there must do the same.
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
@@ -30,7 +31,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::core::{Interface, s};
+use windows::core::{Interface, PCSTR, s};
 
 use std::sync::OnceLock;
 
@@ -272,10 +273,10 @@ pub(crate) fn target(device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result
 }
 
 /// Holds the device's lock (`ID3D11Multithread::Enter`) until dropped.
-struct Locked<'a>(&'a ID3D11Multithread);
+pub(crate) struct Locked<'a>(&'a ID3D11Multithread);
 
 impl<'a> Locked<'a> {
-    fn enter(m: &'a ID3D11Multithread) -> Self {
+    pub fn enter(m: &'a ID3D11Multithread) -> Self {
         // SAFETY: plain call; balanced by `Leave` in `drop`.
         unsafe { m.Enter() };
         Self(m)
@@ -295,22 +296,23 @@ static BYTECODE: OnceLock<Option<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
 
 fn bytecode() -> Result<(&'static [u8], &'static [u8]), MediaError> {
     let code = BYTECODE.get_or_init(|| {
-        let vs = compile(s!("vs"), s!("vs_4_0")).ok()?;
-        let ps = compile(s!("ps"), s!("ps_4_0")).ok()?;
+        let vs = compile(SHADER, s!("cursor"), s!("vs"), s!("vs_4_0")).ok()?;
+        let ps = compile(SHADER, s!("cursor"), s!("ps"), s!("ps_4_0")).ok()?;
         Some((blob(&vs).to_vec(), blob(&ps).to_vec()))
     });
     code.as_ref().map(|(vs, ps)| (vs.as_slice(), ps.as_slice())).ok_or(MediaError::Unsupported("the cursor shaders do not compile"))
 }
 
-fn compile(entry: windows::core::PCSTR, target: windows::core::PCSTR) -> Result<ID3DBlob, MediaError> {
+/// Compiles `entry` of the HLSL `source` (called `name` in the compiler's messages) for `target`.
+pub(crate) fn compile(source: &'static str, name: PCSTR, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob, MediaError> {
     let mut code = None;
-    // SAFETY: the source pointer and length describe `SHADER`, which is 'static; the names are
+    // SAFETY: the source pointer and length describe `source`, which is 'static; the names are
     // NUL-terminated literals; `code` is a valid place for the result.
     unsafe {
         D3DCompile(
-            SHADER.as_ptr().cast(),
-            SHADER.len(),
-            s!("cursor"),
+            source.as_ptr().cast(),
+            source.len(),
+            name,
             None,
             None,
             entry,
@@ -321,12 +323,12 @@ fn compile(entry: windows::core::PCSTR, target: windows::core::PCSTR) -> Result<
             None,
         )
     }
-    .map_err(os("compile the cursor shader"))?;
-    code.ok_or(MediaError::Unsupported("no cursor shader"))
+    .map_err(os("compile a capture shader"))?;
+    code.ok_or(MediaError::Unsupported("no capture shader"))
 }
 
 /// The bytes of a compiled shader.
-fn blob(code: &ID3DBlob) -> &[u8] {
+pub(crate) fn blob(code: &ID3DBlob) -> &[u8] {
     // SAFETY: plain COM call.
     let ptr = unsafe { code.GetBufferPointer() };
     // SAFETY: plain COM call.
@@ -382,4 +384,4 @@ fn view(device: &ID3D11Device, shape: &Shape, pixels: &[u8]) -> Result<ID3D11Sha
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
