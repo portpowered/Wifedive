@@ -3,8 +3,9 @@
 //! until just after the next display refresh (about 10 ms a click at 60 Hz, measured); while a
 //! duplication runs, it does not.
 //!
-//! `AcquireNextFrame` blocks, and the desktop picture it lends is valid only until `ReleaseFrame`,
-//! one at a time. So a thread of its own ([`acquire`]) takes each new picture, keeps it as the last
+//! `AcquireNextFrame` waits for a picture holding the device's lock (so the thread asks without
+//! waiting and polls), and the desktop picture it lends is valid only until `ReleaseFrame`, one at a
+//! time. So a thread of its own ([`acquire`]) takes each new picture, keeps it as the last
 //! good desktop picture when it carries one ([`desktop`]), copies that into one of a ring of [`RING`]
 //! textures this module owns, draws the cursor into the copy ([`super::cursor`]), lets the picture
 //! go at once and wakes the lane. [`Duplication::latest_each`] then hands on what

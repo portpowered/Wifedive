@@ -181,3 +181,23 @@ fn a_thread_that_ended_is_an_error_not_the_last_picture_forever() {
         assert!(matches!(lane.latest_each(&mut |_, _, _| {}), Err(MediaError::Unsupported("the desktop duplication thread ended"))));
     }
 }
+
+#[test]
+fn the_thread_never_waits_inside_windows_and_polls_without_holding_the_device() {
+    use crate::clock::NS_PER_MS;
+    use acquire::{ACQUIRE_TIMEOUT_MS, MIN_INTERVAL_NS, POLL_NS, WAIT_MS, next_ask};
+    // DXGI holds the shared device's lock while `AcquireNextFrame` waits: the encoder would wait too.
+    assert_eq!(ACQUIRE_TIMEOUT_MS, 0);
+    let now = MonoTime::from_ms(5_000);
+    // Nothing there: asked again a poll later, often enough to add about half a millisecond.
+    assert_eq!(next_ask(MonoTime::from_ms(1_000), now), now.add_ns(POLL_NS));
+    assert!((NS_PER_MS / 2..=NS_PER_MS).contains(&POLL_NS), "about a millisecond, not a busy loop");
+    // A picture just handed on: the next not before the rate cap allows.
+    assert_eq!(next_ask(now, now), now.add_ns(MIN_INTERVAL_NS));
+    // The first turn asks at once: its deadline is long past.
+    assert!(next_ask(MonoTime(0), MonoTime(0)) < now);
+    // No wait is longer than `WAIT_MS`: `stop` is seen.
+    for (last, asked) in [(now, now), (MonoTime(0), now), (now, MonoTime(0))] {
+        assert!(next_ask(last, asked).since(now) <= u64::from(WAIT_MS) * NS_PER_MS, "{last:?} {asked:?}");
+    }
+}

@@ -49,6 +49,7 @@ Each release also calls out every change to permissions, data retention, network
   Graphics Capture, and `media.setup.capture` in `portos wifedive status --json`, `calls.jsonl` and
   the log says which method ran and why.
   - A desktop Windows composes in 16-bit float, even on an SDR display, is duplicated too (it fell back with "the duplicated picture is not 8-bit BGRA"): a pointer-only picture reuses the last desktop picture and is stamped at the next refresh after the move (at its arrival if that comes first), and on SDR the first picture is converted to 8-bit sRGB. On an HDR display the call waits up to 1 s for a picture Windows converted, else uses Graphics Capture.
+  - The screen video's encode no longer waits for the next screen refresh under Desktop Duplication. The capture thread waited for each picture inside Windows, which held the GPU device the encoder shares, so an encode waited for the next composite. It now asks without waiting and asks again 1 ms later: a picture arrives about 0.5 ms later on average, and a still desktop costs about 1000 short wakeups a second. In a live capture test, a picture's take to encoded fell from 31 to 54 ms p50 (85 to 94 ms p95) to 1.6 to 1.8 ms p50 (3.1 to 3.4 ms p95); in a recorded call the encode averaged 9.0 ms (p90 16.7 ms), against 2.2 ms under Graphics Capture.
 
 - **A click's change no longer waits behind a steady frame.** The screen video stays at 30 fps
   by default, but for `video_hold_steady_ms` (default 100) after the executor injects input no
