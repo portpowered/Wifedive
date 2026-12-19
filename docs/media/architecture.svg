@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 830" width="1440" height="830" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<defs>
+<marker id="h-video" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker>
+<marker id="h-audio" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/></marker>
+<marker id="h-control" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="h-inputs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="h-history" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+<marker id="h-character" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#db2777"/></marker>
+<marker id="h-core" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#111827"/></marker>
+</defs>
+<rect width="1440" height="830" fill="#ffffff"/>
+<text x="215" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#6b7280" letter-spacing="1">YOUR PC</text>
+<text x="425" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#6b7280" letter-spacing="1">THREADS</text>
+<text x="730" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#6b7280" letter-spacing="1">CORE</text>
+<text x="980" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#6b7280" letter-spacing="1">NETWORK</text>
+<text x="1265" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#6b7280" letter-spacing="1">OVER THE NETWORK</text>
+<rect x="10" y="60" width="1080" height="110" fill="#eff6ff"/>
+<rect x="10" y="60" width="110" height="110" fill="#2563eb"/>
+<text x="65" y="120.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Video</text>
+<line x1="10" y1="170" x2="1090" y2="170" stroke="#ffffff" stroke-width="3"/>
+<rect x="10" y="170" width="1080" height="100" fill="#f0fdf4"/>
+<rect x="10" y="170" width="110" height="100" fill="#16a34a"/>
+<text x="65" y="225.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Audio</text>
+<line x1="10" y1="270" x2="1090" y2="270" stroke="#ffffff" stroke-width="3"/>
+<rect x="10" y="270" width="1080" height="120" fill="#fffbeb"/>
+<rect x="10" y="270" width="110" height="120" fill="#d97706"/>
+<text x="65" y="335.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Control feed</text>
+<line x1="10" y1="390" x2="1090" y2="390" stroke="#ffffff" stroke-width="3"/>
+<rect x="10" y="390" width="1080" height="150" fill="#fdf2f8"/>
+<rect x="10" y="390" width="110" height="150" fill="#db2777"/>
+<text x="65" y="470.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Character</text>
+<line x1="10" y1="540" x2="1090" y2="540" stroke="#ffffff" stroke-width="3"/>
+<rect x="10" y="540" width="1080" height="110" fill="#f5f3ff"/>
+<rect x="10" y="540" width="110" height="110" fill="#7c3aed"/>
+<text x="65" y="600.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Inputs</text>
+<line x1="10" y1="650" x2="1090" y2="650" stroke="#ffffff" stroke-width="3"/>
+<rect x="10" y="650" width="1080" height="130" fill="#f1f5f9"/>
+<rect x="10" y="650" width="110" height="130" fill="#475569"/>
+<text x="65" y="720.0" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">History</text>
+<line x1="10" y1="780" x2="1090" y2="780" stroke="#ffffff" stroke-width="3"/>
+<rect x="1100" y="60" width="330" height="330" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+<rect x="900" y="75" width="160" height="305" rx="10" fill="#111827"/>
+<text x="980.0" y="290" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">WebRTC</text>
+<text x="980.0" y="306" text-anchor="middle" font-size="11" fill="#d1d5db">skydive-rtc</text>
+<text x="980.0" y="99" text-anchor="middle" font-size="11" fill="#d1d5db">video track</text>
+<text x="980.0" y="212" text-anchor="middle" font-size="11" fill="#d1d5db">audio track</text>
+<text x="980.0" y="358" text-anchor="middle" font-size="11" fill="#d1d5db">data channel</text>
+<rect x="1290" y="75" width="130" height="305" rx="10" fill="#111827"/>
+<text x="1355.0" y="222" text-anchor="middle" font-size="15" font-weight="700" fill="#fff">Skydive</text>
+<text x="1355.0" y="240" text-anchor="middle" font-size="11" fill="#d1d5db">chatgpt.com</text>
+<rect x="640" y="285" width="180" height="485" rx="10" fill="#111827"/>
+<rect x="652" y="297" width="156" height="42" rx="21" fill="#374151"/>
+<text x="730.0" y="315" text-anchor="middle" font-size="12" font-weight="600" fill="#fff">Session clock</text>
+<text x="730.0" y="330" text-anchor="middle" font-size="10" fill="#d1d5db">the loop's own clock</text>
+<text x="730.0" y="527" text-anchor="middle" font-size="15" font-weight="700" fill="#fff">Core loop</text>
+<text x="730.0" y="545" text-anchor="middle" font-size="11" fill="#d1d5db">one 5 ms tick</text>
+<text x="730.0" y="560" text-anchor="middle" font-size="11" fill="#d1d5db">skydive-loop</text>
+<rect x="140" y="92" width="150" height="36" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="215.0" y="114.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Your screen</text>
+<rect x="320" y="78" width="210" height="64" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="425.0" y="107.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Capture and encode</text>
+<text x="425.0" y="123.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-media</text>
+<rect x="140" y="202" width="150" height="36" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+<text x="215.0" y="224.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Microphone</text>
+<rect x="320" y="198" width="210" height="44" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+<text x="425.0" y="217.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Up lane</text>
+<text x="425.0" y="233.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-audio</text>
+<rect x="140" y="400" width="150" height="84" rx="8" fill="#ffffff" stroke="#db2777" stroke-width="1.6"/>
+<text x="215.0" y="439.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Droid window</text>
+<text x="215.0" y="455.0" text-anchor="middle" font-size="11" fill="#6b7280">the character, in the tray</text>
+<rect x="320" y="400" width="210" height="84" rx="8" fill="#ffffff" stroke="#db2777" stroke-width="1.6"/>
+<text x="425.0" y="439.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Worker route</text>
+<text x="425.0" y="455.0" text-anchor="middle" font-size="11" fill="#6b7280">start, say, end, status</text>
+<rect x="320" y="495" width="210" height="38" rx="8" fill="#ffffff" stroke="#db2777" stroke-width="1.6"/>
+<text x="425.0" y="511.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Ink overlay</text>
+<text x="425.0" y="527.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-overlay</text>
+<rect x="140" y="496" width="150" height="36" rx="8" fill="#ffffff" stroke="#db2777" stroke-width="1.6"/>
+<text x="215.0" y="518.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Over your screen</text>
+<rect x="140" y="550" width="150" height="36" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="215.0" y="572.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Your mouse, keyboard</text>
+<rect x="320" y="548" width="210" height="40" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="425.0" y="565.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Input monitor</text>
+<text x="425.0" y="581.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-hooks</text>
+<rect x="140" y="597" width="150" height="36" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="215.0" y="619.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Your desktop</text>
+<rect x="320" y="595" width="210" height="40" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="425.0" y="612.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">Input executor</text>
+<text x="425.0" y="628.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-input</text>
+<rect x="320" y="670" width="210" height="86" rx="8" fill="#ffffff" stroke="#475569" stroke-width="1.6"/>
+<text x="425.0" y="710.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">History store</text>
+<text x="425.0" y="726.0" text-anchor="middle" font-size="11" fill="#6b7280">skydive-store</text>
+<text x="425.0" y="740" text-anchor="middle" font-size="10" fill="#6b7280">chunks joined on skydive-job</text>
+<rect x="140" y="691" width="150" height="44" rx="8" fill="#ffffff" stroke="#475569" stroke-width="1.6"/>
+<text x="215.0" y="710.0" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">state.json</text>
+<text x="215.0" y="726.0" text-anchor="middle" font-size="11" fill="#6b7280">on disk</text>
+<path d="M640,320 L585,320 L585,132 L530,132" fill="none" stroke="#111827" stroke-width="1.5" stroke-dasharray="2 3" marker-end="url(#h-core)"/>
+<path d="M640,334 L560,334 L560,232 L530,232" fill="none" stroke="#111827" stroke-width="1.5" stroke-dasharray="2 3" marker-end="url(#h-core)"/>
+<path d="M530,116 L610,116 L610,300 L640,300" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#h-video)"/>
+<path d="M290,110 L320,110" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#h-video)"/>
+<path d="M530,95 L900,95" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#h-video)"/>
+<text x="760" y="88" text-anchor="middle" font-size="11" fill="#2563eb" font-weight="600">frames, each with its capture time</text>
+<path d="M290,220 L320,220" fill="none" stroke="#16a34a" stroke-width="1.8" marker-end="url(#h-audio)"/>
+<path d="M530,208 L900,208" fill="none" stroke="#ffffff" stroke-width="6"/>
+<path d="M530,208 L900,208" fill="none" stroke="#16a34a" stroke-width="1.8" marker-end="url(#h-audio)"/>
+<text x="760" y="201" text-anchor="middle" font-size="11" fill="#16a34a" font-weight="600">20 ms packets</text>
+<path d="M900,344 L820,344" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#h-control)"/>
+<text x="860" y="337" text-anchor="middle" font-size="11" fill="#d97706" font-weight="600">commands</text>
+<path d="M820,372 L900,372" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#h-control)"/>
+<text x="860" y="365" text-anchor="middle" font-size="11" fill="#d97706" font-weight="600">acks, history</text>
+<path d="M290,425 L320,425" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<path d="M530,425 L640,425" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<text x="585" y="418" text-anchor="middle" font-size="11" fill="#db2777" font-weight="600">say, hang up</text>
+<path d="M640,460 L530,460" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<text x="585" y="453" text-anchor="middle" font-size="11" fill="#db2777" font-weight="600">state, captions</text>
+<path d="M320,460 L290,460" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<path d="M640,514 L530,514" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<text x="585" y="507" text-anchor="middle" font-size="11" fill="#db2777" font-weight="600">draw</text>
+<path d="M320,514 L290,514" fill="none" stroke="#db2777" stroke-width="1.8" marker-end="url(#h-character)"/>
+<path d="M290,568 L320,568" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#h-inputs)"/>
+<path d="M530,568 L640,568" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#h-inputs)"/>
+<text x="585" y="561" text-anchor="middle" font-size="11" fill="#7c3aed" font-weight="600">yours win</text>
+<path d="M640,615 L530,615" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#h-inputs)"/>
+<text x="585" y="608" text-anchor="middle" font-size="11" fill="#7c3aed" font-weight="600">click, type</text>
+<path d="M320,615 L290,615" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#h-inputs)"/>
+<path d="M320,713 L290,713" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#h-history)"/>
+<text x="305" y="706" text-anchor="middle" font-size="11" fill="#475569" font-weight="600">save</text>
+<path d="M640,688 L530,688" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#h-history)"/>
+<text x="585" y="681" text-anchor="middle" font-size="11" fill="#475569" font-weight="600">updates</text>
+<path d="M530,738 L640,738" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#h-history)"/>
+<text x="585" y="731" text-anchor="middle" font-size="11" fill="#475569" font-weight="600">saved, history</text>
+<path d="M1060,95 L1290,95" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#h-video)"/>
+<text x="1175" y="88" text-anchor="middle" font-size="11" fill="#2563eb" font-weight="600">H.264, 30 fps, send only</text>
+<path d="M1060,208 L1290,208" fill="none" stroke="#16a34a" stroke-width="1.8" marker-end="url(#h-audio)"/>
+<text x="1175" y="201" text-anchor="middle" font-size="11" fill="#16a34a" font-weight="600">Opus, 20 ms, send only</text>
+<path d="M1290,344 L1060,344" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#h-control)"/>
+<text x="1175" y="337" text-anchor="middle" font-size="11" fill="#d97706" font-weight="600">commands, memory updates</text>
+<path d="M1060,372 L1290,372" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#h-control)"/>
+<text x="1175" y="365" text-anchor="middle" font-size="11" fill="#d97706" font-weight="600">acks, results, history</text>
+<path d="M140,805 L180,805" stroke="#111827" stroke-width="1.5" stroke-dasharray="2 3" marker-end="url(#h-core)"/>
+<text x="190" y="809" font-size="12" fill="#374151">stamped on the loop's clock: capture time for video, RTP time for audio</text>
+<path d="M640,805 L680,805" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#h-video)"/>
+<text x="690" y="809" font-size="12" fill="#374151">capture mark, once a frame has gone: moves A and B</text>
+</svg>
