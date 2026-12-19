@@ -436,6 +436,17 @@ when the call ends.
 - `gpuPriority`: the GPU priority asked for the device that captures, scales and encodes
   ([`video_gpu_priority`](../reference/config.md#wifedive-plugin-settings-config)), as `asked`,
   `effective` (what the device reports afterwards, or `null`) and `refused`.
+- `capture`: how the display is captured, as `asked`
+  ([`video_capture`](../reference/config.md#wifedive-plugin-settings-config): `duplication` or
+  `graphics_capture`), `used` and `fallback`: `null`, or why Desktop Duplication could not start and
+  the call uses Graphics Capture instead: the step that failed and, for a Windows call, its
+  `HRESULT` (such as `the duplicated display is rotated`,
+  `the display is not on the capture device's adapter`,
+  `duplicate the display (access denied), HRESULT 0x80070005` or `no picture from display capture`).
+  During a call, Desktop Duplication that Windows suspends (an administrator prompt or
+  a display mode change) is made again once Windows allows it; any other failure that lasts more
+  than about 3 seconds restarts the screen capture, which finds the display again and tries Desktop
+  Duplication first.
 - `thread`: the media lane's thread, `aboveNormal` (raised above normal priority) and
   `unthrottled` (opted out of Windows's power throttling, EcoQoS).
 

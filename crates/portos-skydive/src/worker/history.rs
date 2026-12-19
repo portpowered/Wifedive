@@ -148,7 +148,7 @@ mod tests {
         // No pipeline: no encoders, nothing raised.
         assert_eq!(
             entry["media"]["setup"],
-            json!({"context": null, "inspect": null, "gpuPriority": null, "thread": {"aboveNormal": false, "unthrottled": false}})
+            json!({"context": null, "inspect": null, "gpuPriority": null, "capture": null, "thread": {"aboveNormal": false, "unthrottled": false}})
         );
     }
 }

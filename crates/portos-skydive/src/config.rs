@@ -11,7 +11,7 @@ use portos_skydive_input::chord::{DEFAULT_SHORTCUT, shortcut};
 use portos_skydive_input::deadzone::DEFAULT_DEADZONE_PX;
 use portos_skydive_input::executor::{Config as ExecutorConfig, DEFAULT_STEP};
 use portos_skydive_media::pace::{self, Pacing};
-use portos_skydive_media::setup::{GPU_PRIORITY, GPU_PRIORITY_RANGE, QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE};
+use portos_skydive_media::setup::{CaptureMethod, GPU_PRIORITY, GPU_PRIORITY_RANGE, QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE};
 use portos_skydive_media::{CONTEXT_BITRATE, INSPECT_BITRATE};
 use serde_json::{Value, json};
 
@@ -81,6 +81,10 @@ pub struct SkydiveConfig {
     /// The GPU scheduling priority of the call's capture, scaling and encoding device, 0 (Windows's
     /// default) to 7 (`IDXGIDevice::SetGPUThreadPriority`).
     pub video_gpu_priority: u32,
+    /// How the call captures the display: `"duplication"` (DXGI Desktop Duplication, the default) or
+    /// `"graphics_capture"` (Windows Graphics Capture, also the fallback when Desktop Duplication
+    /// cannot start).
+    pub video_capture: CaptureMethod,
     /// For this long after any injected input step, a steady frame is held so the input's change
     /// finds the slot free; 0 turns it off.
     pub video_hold_steady_ms: u32,
@@ -129,6 +133,7 @@ impl Default for SkydiveConfig {
             video_predict_refreshes: pace::DEFAULT_PREDICT_REFRESHES,
             encoder_quality_vs_speed: QUALITY_VS_SPEED,
             video_gpu_priority: GPU_PRIORITY,
+            video_capture: CaptureMethod::Duplication,
             video_hold_steady_ms: pace::DEFAULT_HOLD_STEADY_MS,
             video_after_action_ms: pace::DEFAULT_AFTER_ACTION_MS,
             input_step_ms: STEP_MS,
@@ -227,6 +232,13 @@ fn ranged(config: &Value, key: &str, default: u32, range: RangeInclusive<u32>, u
     }
 }
 
+/// `video_capture`: one of [`CaptureMethod::ALL`]'s labels, Desktop Duplication when absent.
+fn capture_method(config: &Value) -> Result<CaptureMethod, RpcError> {
+    let Some(value) = string(config, "video_capture")? else { return Ok(CaptureMethod::default()) };
+    CaptureMethod::parse(&value)
+        .ok_or_else(|| invalid("SETTING_RANGE", "video_capture must be \"duplication\" or \"graphics_capture\"".to_owned()))
+}
+
 /// Whether `endpoint` (`http(s)://host[:port][/path]`) names this computer.
 #[must_use]
 pub fn is_loopback(endpoint: &str) -> bool {
@@ -314,6 +326,7 @@ impl SkydiveConfig {
             video_after_action_ms: video.after_action_ms,
             encoder_quality_vs_speed: ranged(config, "encoder_quality_vs_speed", QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE, "levels")?,
             video_gpu_priority: ranged(config, "video_gpu_priority", GPU_PRIORITY, GPU_PRIORITY_RANGE, "levels")?,
+            video_capture: capture_method(config)?,
             display,
             auth_file: string(config, "auth_file")?.map(PathBuf::from),
             endpoint,
@@ -415,6 +428,7 @@ impl SkydiveConfig {
             "video_predict_refreshes": self.video_predict_refreshes,
             "encoder_quality_vs_speed": self.encoder_quality_vs_speed,
             "video_gpu_priority": self.video_gpu_priority,
+            "video_capture": self.video_capture.label(),
             "video_hold_steady_ms": self.video_hold_steady_ms,
             "video_after_action_ms": self.video_after_action_ms,
             "input_step_ms": self.input_step_ms,
@@ -622,6 +636,27 @@ mod tests {
                 let e = SkydiveConfig::from_value(&json!({key: bad})).unwrap_err();
                 assert_eq!(e.data.unwrap()["reason"], reason, "{key} {bad}");
             }
+        }
+    }
+
+    #[test]
+    fn capture_defaults_to_desktop_duplication_and_takes_graphics_capture() {
+        assert_eq!(SkydiveConfig::from_value(&json!({})).unwrap().video_capture, CaptureMethod::Duplication);
+        let c = SkydiveConfig::from_value(&json!({"video_capture": "graphics_capture"})).unwrap();
+        assert_eq!(c.video_capture, CaptureMethod::GraphicsCapture);
+        assert_eq!(c.settings_json()["video_capture"], "graphics_capture");
+        assert_eq!(SkydiveConfig::from_value(&json!({"video_capture": null})).unwrap().video_capture, CaptureMethod::Duplication);
+        let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
+        assert_eq!(
+            schema["properties"]["video_capture"],
+            json!({"type": "string", "enum": ["duplication", "graphics_capture"], "default": "duplication"})
+        );
+        assert_eq!(SkydiveConfig::default().settings_json()["video_capture"], "duplication");
+        for (bad, reason) in
+            [(json!("wgc"), "SETTING_RANGE"), (json!(""), "SETTING_RANGE"), (json!(1), "SETTING_TYPE"), (json!(true), "SETTING_TYPE")]
+        {
+            let e = SkydiveConfig::from_value(&json!({"video_capture": bad})).unwrap_err();
+            assert_eq!(e.data.unwrap()["reason"], reason, "{bad}");
         }
     }
 

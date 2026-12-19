@@ -207,7 +207,7 @@ impl CaptureLane {
         let thread = thread::Builder::new()
             .name(THREAD_NAME.into())
             .spawn(move || tracing::dispatcher::with_default(&log, || lane_thread(build, maps, &ready_tx, &start_rx)))
-            .map_err(|e| MediaError::Os { what: "the media thread", message: e.to_string() })?;
+            .map_err(|e| MediaError::Os { what: "the media thread", message: e.to_string(), code: None })?;
         let ready = ready.recv_timeout(limit);
         let mut lane =
             Self { sizes: (Size { width: 0, height: 0 }, Size { width: 0, height: 0 }), start: Some(start), thread: Some(thread) };

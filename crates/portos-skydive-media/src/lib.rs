@@ -14,8 +14,8 @@
 //! [`nal`] (Annex-B splitting, the SPS rewrite, assembling an access unit),
 //! [`clock`] (time types and the mono ↔ NTP mapping), [`schedule`] (which
 //! frame to take when) and [`geom`] (the picture size and its transform). Windows does the work
-//! in `capture` (Windows Graphics Capture, the Direct3D 11 video processor:
-//! frames stay on the GPU), `encode` (Media Foundation, hardware first) and
+//! in `capture` (DXGI Desktop Duplication, or Windows Graphics Capture, and the
+//! Direct3D 11 video processor: frames stay on the GPU), `encode` (Media Foundation, hardware first) and
 //! `pipeline`, which ties them together on one thread.
 //!
 //! The edge types the session core consumes ([`CaptureMark`], [`clock::MonoTime`],
@@ -54,7 +54,7 @@ pub use capture::monitors;
 pub use capture::probe::DesktopPixelProbe;
 #[cfg(windows)]
 pub use pipeline::{EncodedFrame, MediaConfig, PipelineInfo};
-pub use setup::{CodecSetting, CodecSettings, EncoderInfo, GpuPriority, MediaSetup};
+pub use setup::{CaptureMethod, CaptureSetup, CodecSetting, CodecSettings, EncoderInfo, GpuPriority, MediaSetup};
 /// The video pipeline for Windows desktop capture.
 #[cfg(windows)]
 pub type MediaPipeline = pipeline::MediaPipeline<pipeline::WindowsCapture>;
@@ -204,7 +204,12 @@ impl CaptureMark {
 pub enum MediaError {
     /// A Windows call failed: which one, and the system's message.
     #[error("{what}: {message}")]
-    Os { what: &'static str, message: String },
+    Os {
+        what: &'static str,
+        message: String,
+        /// The call's `HRESULT`, where it was one.
+        code: Option<i32>,
+    },
     /// No encoder or capture path is available on this computer.
     #[error("{0}")]
     Unsupported(&'static str),
@@ -259,7 +264,7 @@ mod tests {
             self.bodies += 1;
             if display_changed {
                 self.epoch += 1;
-                return Err(MediaError::Os { what: "ActivateObject", message: "no NVENC session left".into() });
+                return Err(MediaError::Os { what: "ActivateObject", message: "no NVENC session left".into(), code: None });
             }
             Ok(1)
         }

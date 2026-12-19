@@ -372,6 +372,7 @@ fn real_media(
         pacing: config.pacing(),
         quality_vs_speed: config.encoder_quality_vs_speed,
         gpu_priority: config.video_gpu_priority,
+        capture: config.video_capture,
     };
     // Without the watch nothing is masked: the call goes on as before.
     let watch = AvatarWatch::start(avatar, look, POLL)

@@ -159,12 +159,73 @@ pub struct GpuPriority {
     pub refused: bool,
 }
 
-/// What a running pipeline set up: both encoders and the device's GPU priority.
+/// How the display is captured (`video_capture`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CaptureMethod {
+    /// DXGI Desktop Duplication (`IDXGIOutputDuplication`), the cursor drawn in by us. The default:
+    /// while it runs, Windows does not hold mouse button presses until the next refresh, as it does
+    /// while a Graphics Capture session runs (about 10 ms a click, measured at 60 Hz).
+    #[default]
+    Duplication,
+    /// Windows Graphics Capture (`GraphicsCaptureSession`), the cursor drawn in by Windows. The
+    /// fallback when Desktop Duplication cannot start.
+    GraphicsCapture,
+}
+
+impl CaptureMethod {
+    pub const ALL: [Self; 2] = [Self::Duplication, Self::GraphicsCapture];
+
+    /// The setting's value, and the method's name in `get-status` and the call history.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Duplication => "duplication",
+            Self::GraphicsCapture => "graphics_capture",
+        }
+    }
+
+    /// The method a `video_capture` value names; `None` for any other text.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.label() == value)
+    }
+}
+
+/// The capture method asked for and the one running: Desktop Duplication falls back to Graphics
+/// Capture when it cannot start (no output of the display on the device's adapter, as on some
+/// hybrid-GPU laptops; `DXGI_ERROR_UNSUPPORTED`; `E_ACCESSDENIED`; no first picture).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureSetup {
+    pub asked: CaptureMethod,
+    pub used: CaptureMethod,
+    /// Why the asked method did not start (the step that failed), when `used` is not `asked`.
+    pub fallback: Option<&'static str>,
+    /// The failed step's `HRESULT`, where it was a Windows call.
+    pub fallback_code: Option<i32>,
+}
+
+impl CaptureSetup {
+    /// The fallback's reason with its `HRESULT`: `duplicate the display (unsupported), HRESULT
+    /// 0x887A0004`.
+    #[must_use]
+    pub fn fallback_reason(&self) -> Option<String> {
+        let why = self.fallback?;
+        Some(match self.fallback_code {
+            // The HRESULT's bits, as Windows prints them.
+            #[allow(clippy::cast_sign_loss)]
+            Some(code) => format!("{why}, HRESULT {:#010X}", code as u32),
+            None => why.to_owned(),
+        })
+    }
+}
+
+/// What a running pipeline set up: both encoders, the device's GPU priority and the capture method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaSetup {
     pub context: EncoderInfo,
     pub inspect: EncoderInfo,
     pub gpu_priority: GpuPriority,
+    pub capture: CaptureSetup,
 }
 
 #[cfg(test)]
@@ -180,6 +241,28 @@ mod tests {
         assert!(s.contains(CodecSetting::RateControl) && !s.contains(CodecSetting::GopSize));
         assert_eq!(s.iter().map(CodecSetting::label).collect::<Vec<_>>(), ["rate_control_cbr", "quality_vs_speed"]);
         assert_eq!(CodecSetting::ALL.len(), CodecSetting::ALL.iter().map(|s| s.label()).collect::<std::collections::HashSet<_>>().len());
+    }
+
+    #[test]
+    fn capture_methods_parse_their_labels_and_nothing_else() {
+        assert_eq!(CaptureMethod::default(), CaptureMethod::Duplication);
+        for m in CaptureMethod::ALL {
+            assert_eq!(CaptureMethod::parse(m.label()), Some(m));
+        }
+        assert_eq!(CaptureMethod::parse("graphics_capture"), Some(CaptureMethod::GraphicsCapture));
+        for bad in ["", "Duplication", "wgc", "dda", " duplication"] {
+            assert_eq!(CaptureMethod::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_fallback_reason_carries_its_hresult() {
+        let mut s = CaptureSetup { used: CaptureMethod::GraphicsCapture, ..CaptureSetup::default() };
+        assert_eq!(s.fallback_reason(), None);
+        s.fallback = Some("no picture from display capture");
+        assert_eq!(s.fallback_reason().as_deref(), Some("no picture from display capture"));
+        (s.fallback, s.fallback_code) = (Some("duplicate the display (unsupported)"), Some(0x887A_0004_u32.cast_signed()));
+        assert_eq!(s.fallback_reason().as_deref(), Some("duplicate the display (unsupported), HRESULT 0x887A0004"));
     }
 
     #[test]

@@ -197,7 +197,7 @@ fn get_status_reports_the_settings_in_effect() {
         "pointer_quiet_period_ms": 0, "keyboard_quiet_period_ms": 0, "click_quiet_period_ms": 0, "pointer_deadzone_px": 8,
         "secure_desktop_wait_ms": 30_000, "context_bitrate_kbps": 2_000, "inspect_bitrate_kbps": 20_000, "input_step_ms": 8, "slow_action_threshold_ms": 250,
         "video_base_fps": 30, "video_max_fps": 30, "video_predict_refreshes": 1,
-        "encoder_quality_vs_speed": 0, "video_gpu_priority": 7,
+        "encoder_quality_vs_speed": 0, "video_gpu_priority": 7, "video_capture": "duplication",
         "video_hold_steady_ms": 100, "video_after_action_ms": 0,
     });
     assert_eq!(get_status(&p)["settings"], defaults, "before any configure: the defaults");
@@ -209,7 +209,7 @@ fn get_status_reports_the_settings_in_effect() {
         "pointer_quiet_period_ms": 50, "keyboard_quiet_period_ms": 0, "click_quiet_period_ms": 10_000, "pointer_deadzone_px": 0,
         "secure_desktop_wait_ms": 5_000, "context_bitrate_kbps": 1_500, "inspect_bitrate_kbps": 8_000, "input_step_ms": 16, "slow_action_threshold_ms": 250,
         "video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0,
-        "encoder_quality_vs_speed": 50, "video_gpu_priority": 0,
+        "encoder_quality_vs_speed": 50, "video_gpu_priority": 0, "video_capture": "graphics_capture",
         "video_hold_steady_ms": 0, "video_after_action_ms": 250,
     });
     p.configure(&portos_domain::protocol::InstanceStartParams { config: set.clone(), ..start_params(dir.path()) }).unwrap();
