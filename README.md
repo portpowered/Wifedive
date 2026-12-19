@@ -2,7 +2,9 @@
 
 An open source client for [OpenAI Skydive](https://openai.com/index/meet-skydive/) on Windows, using the real OpenAI Skydive API.
 
-![WifeDive drawing the cat at the table in Paint](docs/media/wifedive-launch.gif)
+[![WifeDive: open-source Skydive client. Watch the video](docs/media/wifedive-open-source.png)](docs/media/wifedive-open-source.mp4)
+
+*Click the picture to watch the video (31 s).*
 
 As of this writing, it is the only open source client we know of that can actually use the Skydive API.
 
@@ -19,11 +21,17 @@ See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 - Windows 11
 - A ChatGPT subscription, signed in on this PC
 
-## Compared with Skydive on Mac
+## Compared with Skydive
 
-A full click cycle runs marginally faster than Skydive on a Mac. Both are on the same time scale below: the agent's thinking time per command is about 350 to 420 ms with us, against 576 to 890 ms on the Mac reference, and each gap between commands is about 390 to 430 ms, against about 450 ms. The Mac client carried out its three commands in 10 ms; we take 24 ms for a move and a click.
+A one-minute click race: a person, Skydive's own client, and WifeDive on Windows, each clicking the circle as it jumps around the grid. WifeDive is marginally faster than Skydive.
 
-![Mac reference and WifeDive, one agent cycle each, on the same time scale](docs/media/timing/mac-vs-ours-agent-cycle.svg)
+![Click race over 60 seconds. Human: 68 clicks a minute, 866 ms average reaction. Skydive (default): 115 clicks a minute, 515 ms. WifeDive (Windows): 131 clicks a minute, 446 ms.](docs/media/click-race.png)
+
+| | Clicks a minute | Average reaction | Accuracy |
+|---|---|---|---|
+| Human | 68 | 866 ms | 98.6% |
+| Skydive (default) | 115 | 515 ms | 100% |
+| WifeDive (Windows) | 131 | 446 ms | 100% |
 
 ## Known issues
 
