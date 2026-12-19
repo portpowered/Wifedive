@@ -93,16 +93,15 @@ impl Refresh {
 
     /// Whether the stamp `composed` is set aside: off a stable grid, as Desktop Duplication stamps a
     /// picture where only the pointer moved (at the move, not at a composite). It then moves
-    /// neither the period, its jitter, the grid's phase nor the arrival delay. [`RESEED_OUTLIERS`]
-    /// of them before [`CONFIRMING_GAPS`] on-grid gaps clear the count are a real change (a new
-    /// rate, or a variable one), and the last is observed as before.
+    /// neither the period, its jitter, the grid's phase nor the arrival delay. Its phase is judged
+    /// after a quiet gap of any length too (one too long to fold does not then move the period, but
+    /// would make an off-grid stamp the grid's phase). [`RESEED_OUTLIERS`] of them before
+    /// [`CONFIRMING_GAPS`] on-grid gaps clear the count are a real change (a new rate, a variable
+    /// one, or a grid drifted over a long quiet gap), and the last is observed as before.
     fn off_grid(&mut self, composed: MonoTime) -> bool {
         let Some(last) = self.last.filter(|&l| self.stable() && composed > l) else { return false };
         let (gap, t) = (composed.since(last), self.period);
         let k = (gap + t / 2) / t;
-        if k > MAX_FOLD.max(self.anchor.1) {
-            return false;
-        }
         if k > 0 && gap.abs_diff(k * t) * OUTLIER_DIVISOR <= t {
             self.clean += 1;
             if self.clean >= CONFIRMING_GAPS {

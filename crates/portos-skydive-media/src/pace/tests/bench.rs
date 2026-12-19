@@ -96,6 +96,7 @@ fn call_screen(pacing: Pacing, screen: Screen, seed: u64) -> (Vec<u64>, Vec<u64>
     let mut rng = Rng(seed);
     let mut sim = Sim::new(pacing);
     sim.pacer.classify(screen.avatar);
+    sim.pacer.nominal_refresh(Some(t));
     let end = 30 * SECOND;
     let mut app = background(&mut rng, t, end, screen.busy);
     let (answers, off_grid) = clicks(&mut sim, &mut rng, &mut app, t, end, screen);

@@ -440,7 +440,7 @@ impl FramePacer {
         if self.classify && !still {
             self.first_change(composed);
         }
-        self.early.seen(composed, Some(!still), self.classify, self.pointer_span());
+        self.early.seen(composed, Some(!still), self.classify);
         if self.sent_source.is_some_and(|s| composed <= s) {
             return;
         }
@@ -472,7 +472,7 @@ impl FramePacer {
                 self.action_picture = Some(composed);
             }
         }
-        self.early.seen(composed, None, self.classify, self.pointer_span());
+        self.early.seen(composed, None, self.classify);
         if !self.classify {
             self.first_change(composed);
         }

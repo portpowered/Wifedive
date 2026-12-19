@@ -12,7 +12,6 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
-use super::early::POINTER_REFRESHES;
 use super::*;
 
 const MS: u64 = NS_PER_MS;
@@ -72,14 +71,15 @@ struct Sim {
     /// `(composed, ready, still)`: change readings, in order.
     readings: VecDeque<(MonoTime, MonoTime, bool)>,
     inputs: VecDeque<MonoTime>,
-    /// Pointer moves, noted with [`FramePacer::input_move`].
-    steps: VecDeque<MonoTime>,
+    /// Pointer moves, noted with [`FramePacer::input_move`] (or, `false`, other steps that are not
+    /// presses, with [`FramePacer::input_step`]).
+    steps: VecDeque<(MonoTime, bool)>,
     /// Every input injected so far, presses and steps, in order.
     injected: Vec<MonoTime>,
     /// Every click or key press injected so far, in order.
     presses: Vec<MonoTime>,
-    /// Every pointer move injected so far, in order.
-    moves: Vec<MonoTime>,
+    /// Every pointer move injected so far, in order, with the pacer's pointer span then.
+    moves: Vec<(MonoTime, u64)>,
     /// Pictures whose readings say they were still.
     still: Vec<MonoTime>,
     sent: Vec<Sent>,
@@ -141,9 +141,15 @@ impl Sim {
         self.inputs.push_back(MonoTime(at));
     }
 
-    /// A move (or another step that is not a press) injected at `at`, in order.
+    /// A pointer move injected at `at`, in order.
     fn step(&mut self, at: u64) {
-        self.steps.push_back(MonoTime(at));
+        self.steps.push_back((MonoTime(at), true));
+    }
+
+    /// Another step that is not a press (a release, a wheel notch, a move onto where the pointer
+    /// is), injected at `at`, in order.
+    fn plain_step(&mut self, at: u64) {
+        self.steps.push_back((MonoTime(at), false));
     }
 
     /// Wakes as the real loop would until `end`.
@@ -154,7 +160,7 @@ impl Sim {
                 self.arrivals.front().map(|a| a.1),
                 self.readings.front().map(|r| r.1),
                 self.inputs.front().copied(),
-                self.steps.front().copied(),
+                self.steps.front().map(|s| s.0),
                 due,
             ]
             .into_iter()
@@ -162,11 +168,15 @@ impl Sim {
             .min();
             let Some(next) = next.filter(|n| n.0 <= end) else { break };
             self.now = next;
-            while self.steps.front().is_some_and(|&i| i <= self.now) {
-                let at = self.steps.pop_front().unwrap_or_default();
-                self.pacer.input_move(at);
+            while self.steps.front().is_some_and(|s| s.0 <= self.now) {
+                let (at, moved) = self.steps.pop_front().unwrap_or_default();
+                if moved {
+                    self.moves.push((at, self.pacer.pointer_span()));
+                    self.pacer.input_move(at);
+                } else {
+                    self.pacer.input_step(at);
+                }
                 self.injected.push(at);
-                self.moves.push(at);
             }
             while self.inputs.front().is_some_and(|&i| i <= self.now) {
                 let at = self.inputs.pop_front().unwrap_or_default();
@@ -207,10 +217,10 @@ impl Sim {
         window > 0 && composed >= input && first == Some(composed) && arrived.since(input) <= window
     }
 
-    /// The first change (with the avatar shown, not read still) composed within `span` after the
-    /// latest move at or before `press`: that move's pointer.
-    fn pointer_before(&self, press: MonoTime, span: u64) -> Option<MonoTime> {
-        let m = *self.moves.iter().rev().find(|&&m| m <= press)?;
+    /// The first change (with the avatar shown, not read still) composed after the latest move at
+    /// or before `press`, if within the pacer's pointer span then: that move's pointer.
+    fn pointer_before(&self, press: MonoTime) -> Option<MonoTime> {
+        let (m, span) = *self.moves.iter().rev().find(|m| m.0 <= press)?;
         let change = |c: &MonoTime| *c >= m && !(self.pacer.classify && self.still.contains(c));
         self.delivered.iter().map(|d| d.0).find(change).filter(|c| c.since(m) <= span)
     }
@@ -227,11 +237,23 @@ impl Sim {
         }
         let reading = if self.pacer.classify { CLASSIFY_WAIT_NS } else { 0 };
         self.presses.iter().any(|&p| {
-            let early = composed < p || self.pointer_before(p, POINTER_REFRESHES * MAX_REFRESH_NS) == Some(composed);
+            let early = composed < p || self.pointer_before(p) == Some(composed);
             let steady = self.sent.iter().rev().find(|s| s.at <= p).map_or(u64::MAX / 2, |s| s.at.0 + pacing.base_gap_ns());
             early && arrived.0 + reading >= p.0 && shown.0 <= (p.0 + hold).min(steady + hold) + slack
         })
     }
+    /// Whether the picture composed at `composed`, arrived at `arrived`, may be the pointer of a
+    /// move before a press heard by then, as far as the pacer could tell before its reading: with
+    /// the rule on and the avatar shown, no change came between that move and it, within the move's
+    /// span. Such an action's first picture waits for its reading.
+    fn reading_pointer(&self, composed: MonoTime, arrived: MonoTime, pacing: Pacing) -> bool {
+        let on = pacing.hold_early_changes && pacing.hold_steady_ms > 0 && self.pacer.classify;
+        let change_between = |m: MonoTime| self.delivered.iter().any(|d| d.0 >= m && d.0 < composed && !self.still.contains(&d.0));
+        on && self.moves.iter().any(|&(m, span)| {
+            composed >= m && composed.since(m) <= span && self.presses.iter().any(|&p| p >= m && p <= arrived) && !change_between(m)
+        })
+    }
+
     /// The time from each delivered picture's arrival to the first frame that shows it.
     fn waits(&self) -> Vec<u64> {
         self.delivered
@@ -302,7 +324,15 @@ fn check_pictures(sim: &Sim, pacing: Pacing, tail: u64, slack: u64) {
             continue;
         }
         if sim.action_picture(composed, pacing) {
-            assert_eq!(shown, Some(arrived), "an action's first picture waited");
+            // Unless it may be the pointer of the move before the click: then it waits for its
+            // reading, and goes out as it comes, or on the steady slot if still.
+            let pointer = sim.reading_pointer(composed, arrived, pacing);
+            let still = pointer && sim.still.contains(&composed);
+            let reading = if pointer { CLASSIFY_WAIT_NS } else { 0 };
+            assert!(
+                still || shown.is_some_and(|at| at.since(arrived) <= reading),
+                "an action's first picture waited: {composed:?}, shown {shown:?}"
+            );
         } else if sim.pacer.classify {
             // Shown on the steady slot when still; a change waits for its reading at most.
             let still = sim.still.contains(&composed);

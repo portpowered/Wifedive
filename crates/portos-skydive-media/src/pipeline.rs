@@ -257,6 +257,7 @@ impl MediaPipeline<WindowsCapture> {
         let gpu = Gpu::for_monitor(monitor, config.gpu_priority)?;
         let (capture, capture_setup, first) = DisplayCapture::start(&gpu, monitor, config.capture, first_frame_ms)?;
         let mut scheduler = FrameScheduler::new(config.pacing);
+        scheduler.nominal_refresh(crate::capture::refresh_ns(monitor));
         scheduler.arrived(first, clock::now());
         let display = capture.size();
         let manager = device_manager(&gpu)?;
@@ -444,6 +445,7 @@ impl MediaPipeline<WindowsCapture> {
                 self.gate.replace_lane(lane.kind);
             }
         }
+        self.scheduler.nominal_refresh(crate::capture::refresh_ns(self.device.monitor));
         self.scheduler.force_idr();
         Ok(())
     }

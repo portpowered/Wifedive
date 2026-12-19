@@ -6,19 +6,21 @@ use super::*;
 
 /// A click as the server makes it: a move onto the target at `at`, the click `press_ns` later, and
 /// the app's answer `answer` refreshes after the composite the pointer is drawn on (none: nothing
-/// visible). The compositor samples the cursor `sample_ns` before it composes.
+/// visible), over `answer_frames` composites. The compositor samples the cursor `sample_ns` before
+/// it composes.
 #[derive(Debug, Clone, Copy)]
 struct Click {
     at: u64,
     press_ns: u64,
     answer: Option<u64>,
+    answer_frames: u64,
     pointer: Pointer,
     sample_ns: u64,
 }
 
 impl Click {
     fn new(at: u64, press_ns: u64, answer: Option<u64>) -> Self {
-        Self { at, press_ns, answer, pointer: Pointer::Next, sample_ns: 0 }
+        Self { at, press_ns, answer, answer_frames: 1, pointer: Pointer::Next, sample_ns: 0 }
     }
 }
 
@@ -31,7 +33,8 @@ fn composite_at_or_after(at: u64, t: u64) -> u64 {
 const OFF_GRID_NS: u64 = 300_000;
 
 /// A 60 Hz display whose grid the pacer learned from half a second of changes, still until the
-/// click (with `avatar`, our avatar redrawing on every composite), then `click`. With
+/// click (with `avatar`, our avatar redrawing on every composite), then `click`. The pacer knows
+/// the display mode's refresh, as the pipeline tells it. With
 /// `hint_at_move` the pacer hears the press at the move (what a hint from the executor that a
 /// click follows would give) instead of when it is injected. Returns the sim, the composite the
 /// pointer was drawn on (its picture's stamp is off the grid with [`Pointer::OffGrid`]) and the
@@ -40,6 +43,7 @@ fn run_click(pacing: Pacing, avatar: bool, click: Click, hint_at_move: bool) -> 
     let t = hz(60.0);
     let mut sim = Sim::new(pacing);
     sim.pacer.classify(avatar);
+    sim.pacer.nominal_refresh(Some(t));
     let drawn = composite_at_or_after(click.at + if click.pointer == Pointer::Late { click.sample_ns } else { 0 }, t);
     let answer = click.answer.map(|n| drawn + n * t);
     for n in 0..2 * SECOND / t {
@@ -48,7 +52,7 @@ fn run_click(pacing: Pacing, avatar: bool, click: Click, hint_at_move: bool) -> 
             sim.deliver(click.at + OFF_GRID_NS, c + LAG, avatar.then_some(false));
             continue;
         }
-        let app = c < SECOND / 2 || c == drawn || Some(c) == answer;
+        let app = c < SECOND / 2 || c == drawn || answer.is_some_and(|a| (a..a + click.answer_frames * t).contains(&c));
         if avatar {
             sim.read(c, !app);
         } else if app {
@@ -238,6 +242,7 @@ fn holding_early_changes_keeps_the_invariants_over_random_runs() {
         let classify = rng.chance(50);
         let mut sim = Sim::new(pacing);
         sim.pacer.classify(classify);
+        sim.pacer.nominal_refresh(Some(if variable { hz(144.0) } else { t }));
         let end = 3 * SECOND;
         // Clicks after moves, a few answered at once, later or never.
         let mut app = std::collections::BTreeSet::new();
@@ -295,10 +300,11 @@ fn one_off_grid_pointer_stamp_keeps_the_grid_and_the_hold() {
         r.observe(MonoTime(last + off), MonoTime(last + off + LAG));
     }
     assert!(!r.stable(), "{r:?}");
-    // In the pacer: the grid is still known after the click, and the hold held (the answer went
-    // out as it arrived, after the pointer's picture had waited for it).
+    // In the pacer, after a quiet half second: the grid is still known after the click, and the
+    // hold held (the answer, three composites long, went out as it arrived, after the pointer's
+    // picture had waited for it).
     for k in 0..12 {
-        let click = Click { pointer: Pointer::OffGrid, ..Click::new(SECOND + k * 1_400_000 + 300_000, 3 * MS, Some(2)) };
+        let click = Click { pointer: Pointer::OffGrid, answer_frames: 3, ..Click::new(SECOND + k * 1_400_000 + 300_000, 3 * MS, Some(2)) };
         let (sim, drawn, answer) = run_click(Pacing::default(), false, click, false);
         assert!(sim.pacer.refresh_ns().is_some_and(|p| p.abs_diff(t) <= t / STABLE_DIVISOR), "{k}");
         let answer = answer.unwrap_or_default();
@@ -319,9 +325,9 @@ fn a_move_heard_after_its_press_still_holds_its_pointer() {
     let press = SECOND + 7 * MS;
     sim.run(press);
     sim.pacer.input(MonoTime(press));
+    sim.moves.push((MonoTime(press - 2 * MS), sim.pacer.pointer_span()));
     sim.pacer.input_move(MonoTime(press - 2 * MS));
     sim.presses.push(MonoTime(press));
-    sim.moves.push(MonoTime(press - 2 * MS));
     sim.injected.extend([MonoTime(press - 2 * MS), MonoTime(press)]);
     let drawn = composite_at_or_after(press, t);
     sim.change(drawn);
@@ -331,4 +337,86 @@ fn a_move_heard_after_its_press_still_holds_its_pointer() {
     let first = sim.sent.iter().find(|s| s.send.source.0 >= drawn).map(|s| s.send.source.0);
     assert_eq!(first, Some(drawn + 2 * t), "the pointer's picture took the slot");
     assert!(slot_wait(&sim, drawn + 2 * t) <= LOCK_SLEW_NS);
+}
+
+/// A quiet screen: an off-grid pointer stamp after a gap too long to fold is not made the grid's
+/// phase, so the answer's on-grid composites after it keep the grid stable.
+#[test]
+fn an_off_grid_stamp_after_a_quiet_gap_is_not_the_grids_phase() {
+    let t = hz(60.0);
+    let mut r = Refresh::default();
+    let mut c = 2 * MS;
+    for _ in 0..30 {
+        r.observe(MonoTime(c), MonoTime(c + LAG));
+        c += t;
+    }
+    let (period, delay) = (r.period, r.arrival_delay());
+    // Half a second quiet, a pointer stamped a third of the way between composites, arriving with
+    // the next, then the answer over three composites.
+    c += 30 * t;
+    r.observe(MonoTime(c - t + t / 3), MonoTime(c + LAG));
+    assert!(r.stable() && r.arrival_delay() == delay && r.next_composite(MonoTime(c - MS)) == Some(MonoTime(c)), "{r:?}");
+    for _ in 0..3 {
+        r.observe(MonoTime(c), MonoTime(c + LAG));
+        c += t;
+    }
+    assert!(r.stable() && r.period.abs_diff(period) <= period / STABLE_DIVISOR && r.arrival_delay() == delay, "{r:?}");
+}
+
+/// A move onto where the pointer already is draws nothing, and the executor notes it as a step: the
+/// click's answer, the first change after it, goes out as it arrives. Noted as a move, it is
+/// taken for the pointer's picture and held.
+#[test]
+fn a_move_that_draws_nothing_does_not_hold_the_answer() {
+    let pacing = Pacing::default();
+    for moved in [false, true] {
+        let (mut sim, t) = still_after_60(pacing);
+        let at = SECOND + 5 * MS;
+        if moved {
+            sim.step(at);
+        } else {
+            sim.plain_step(at);
+        }
+        sim.input(at + 3 * MS);
+        let answer = composite_at_or_after(at + 3 * MS, t) + t;
+        sim.change(answer);
+        sim.run(2 * SECOND);
+        check(&sim, pacing, Some(t));
+        let wait = slot_wait(&sim, answer);
+        if moved {
+            assert!(wait > 2 * t, "taken for the pointer: {wait}");
+        } else {
+            assert!(wait <= LOCK_SLEW_NS, "{wait}");
+        }
+    }
+}
+
+/// While the refresh grid is not learned, a move's pointer is looked for within two of the display
+/// mode's refreshes, not two of the slowest: an answer three refreshes after a move that drew
+/// nothing goes out as it arrives.
+#[test]
+fn without_a_learned_grid_the_pointer_span_is_the_display_modes() {
+    let pacing = Pacing::default();
+    let t = hz(60.0);
+    for nominal in [Some(t), None] {
+        let mut sim = Sim::new(pacing);
+        sim.pacer.nominal_refresh(nominal);
+        sim.change(10 * MS);
+        sim.change(23 * MS);
+        let at = 300 * MS;
+        sim.step(at);
+        sim.input(at + 3 * MS);
+        let answer = at + 3 * t;
+        sim.change(answer);
+        sim.run(at);
+        assert_eq!(sim.pacer.refresh_ns(), None, "no grid learned");
+        sim.run(SECOND);
+        check(&sim, pacing, None);
+        let wait = slot_wait(&sim, answer);
+        if nominal.is_some() {
+            assert!(wait <= LOCK_SLEW_NS, "{wait}");
+        } else {
+            assert!(wait > 2 * t, "taken for the pointer: {wait}");
+        }
+    }
 }
