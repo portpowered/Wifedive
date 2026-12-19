@@ -17,6 +17,8 @@
 
 // The offline owner tool shares the receiver's MF source and existing Windows
 // bindings. No decoder or extra dependency in the shipping capture path.
+#[cfg(test)]
+mod bench;
 mod configure;
 mod events;
 mod media;
