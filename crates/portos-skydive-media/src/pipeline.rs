@@ -562,10 +562,10 @@ impl MediaPipeline<WindowsCapture> {
         };
         let force_idr = job.force_idr || drained;
         // Stamped once: a new picture at its composition time, a resent one
-        // now. Capture's frame time is the compositor's present target and can
-        // be a little ahead of now; a mark is never later than its taking,
-        // except that marks are at least 1 ms apart, so the encoder's sample
-        // times (100 ns) and the marks' NTP milliseconds both strictly rise.
+        // now. Capture's composition time is never after the picture arrived,
+        // so a mark is never later than its taking, except that marks are at
+        // least 1 ms apart, so the encoder's sample times (100 ns) and the
+        // marks' NTP milliseconds both strictly rise.
         let mono = if fresh { source.min(now) } else { now }.mark_after(self.last_mono);
         self.last_mono = mono;
         let mark = CaptureMark::new(&self.config.clock, job.seq, mono, self.epoch, job.kind == FrameKind::Inspect);

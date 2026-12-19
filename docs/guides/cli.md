@@ -278,8 +278,10 @@ not only the app's change), and the receiver's video reports:
 `e2e.remote_candidate` row naming the selected remote address when it changes, and on each
 `video.h264` row where its time went. `send_reason` (`change` or `steady`, absent for an inspect
 still) and `postponed` say why it went out. `composed_mono_ns` is the picture's composition time
-(Windows' present target, on the `capture_mark.mono_ns` clock): it can be a few milliseconds after
-the capture mark and even after the send. `composition_to_send_us` is written minus composed, signed,
+on the `capture_mark.mono_ns` clock: the vsync one display refresh before the present target Windows
+stamps the picture with, never after the pipeline took it from capture (older recordings, whose
+`e2e.action_stages` rows are `stages_version` 3 or lower, have the present target itself, about 12 ms after that at 60 Hz, so their
+`composed_to_arrived_us` is negative). `composition_to_send_us` is written minus composed, signed,
 and only on the first frame that carries a picture: a frame that re-sends an earlier picture is
 marked `repeat: true` and has none, since its difference would be the picture's age. Several
 consecutive `seq` with nearly the same `dt_ns` and falling `composition_to_send_us` are a send

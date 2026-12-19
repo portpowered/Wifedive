@@ -205,8 +205,9 @@ pub struct ActionStamps {
     pub executed_ns: Option<u64>,
     pub result_queued_ns: Option<u64>,
     pub result_sent_ns: Option<u64>,
-    /// The first frame after the input that showed a change: the compositor's present target for
-    /// it (when it scans out). It can be a little after `frame_captured_ns` and `frame_sent_ns`.
+    /// The first frame after the input that showed a change: its composition time (the vsync a
+    /// refresh before the compositor's present target), never after `frame_arrived_ns`. In
+    /// `stages_version` 3 and earlier it was the present target, after the arrival.
     pub frame_composed_ns: Option<u64>,
     /// That frame's `capture_mark.mono_ns` on this clock: no later than `frame_composed_ns`, and
     /// before `frame_sent_ns`.

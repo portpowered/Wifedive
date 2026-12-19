@@ -218,9 +218,58 @@ mod os {
     }
 }
 
+/// A captured picture's composition time from its Windows Graphics Capture stamp.
+///
+/// `SystemRelativeTime` is the compositor's present target: the vertical blank at which the
+/// composed picture goes on screen, a refresh after Windows composed it and so mostly after the
+/// picture reached us (on a 60 Hz display about 12 ms after, in recordings). A change was in by the
+/// vertical blank one refresh (`refresh_ns`) before the target, when the compositor took the
+/// windows' contents for this picture: that is its composition time. It is never after the picture
+/// `arrived`, and with no refresh period known it is the target, no later than the arrival.
+#[must_use]
+pub fn composition_time(target: MonoTime, arrived: MonoTime, refresh_ns: Option<u64>) -> MonoTime {
+    let composed = MonoTime(target.0.saturating_sub(refresh_ns.unwrap_or(0)));
+    if composed.0 > arrived.0 { arrived } else { composed }
+}
+
+/// A display's refresh period from its mode's rate in hertz; `None` for the 0 and 1 Windows reports
+/// for "the hardware's default".
+#[must_use]
+pub fn refresh_period_ns(hz: u32) -> Option<u64> {
+    (hz > 1).then(|| NS_PER_S / u64::from(hz))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_present_target_after_the_arrival_becomes_the_composition_one_refresh_before_it() {
+        // A recorded 60 Hz picture: arrived at 411 838 s on the QPC clock, its stamp 12.4 ms later.
+        let arrived = MonoTime(411_838_000_000_000);
+        let target = arrived.add_ns(12_400_000);
+        let refresh = refresh_period_ns(60);
+        assert_eq!(refresh, Some(16_666_666));
+        let composed = composition_time(target, arrived, refresh);
+        assert_eq!(composed, MonoTime(arrived.0 - 4_266_666));
+        assert!(composed <= arrived);
+        // The same basis as `now`: the difference is a refresh, not a unit (100 ns ticks are ns ×100).
+        assert_eq!(MonoTime::from_100ns(target.as_100ns()), target);
+
+        // Never after the arrival, whatever the refresh: a picture taken late, a mode reported wrong.
+        assert_eq!(composition_time(arrived.add_ns(30_000_000), arrived, refresh), arrived);
+        // A stamp already before the arrival (a picture that waited in the pool) keeps its refresh.
+        let waited = arrived.add_ns(16_000_000);
+        assert_eq!(composition_time(arrived, waited, refresh), MonoTime(arrived.0 - 16_666_666));
+        // No refresh known: the target, no later than the arrival.
+        assert_eq!(composition_time(target, arrived, None), arrived);
+        assert_eq!(composition_time(arrived, waited, None), arrived);
+        // At 144 Hz, 120 Hz; Windows' "default" rates say nothing.
+        assert_eq!(refresh_period_ns(144), Some(6_944_444));
+        assert_eq!(refresh_period_ns(120), Some(8_333_333));
+        assert_eq!((refresh_period_ns(0), refresh_period_ns(1)), (None, None));
+        assert_eq!(composition_time(MonoTime(5), MonoTime(10), refresh), MonoTime(0), "saturates at zero");
+    }
 
     #[test]
     fn marks_are_a_millisecond_apart_so_sample_and_ntp_times_rise() {

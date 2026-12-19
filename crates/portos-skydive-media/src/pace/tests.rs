@@ -168,7 +168,7 @@ fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
             let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
             if sim.pacer.classify {
                 // Shown on the steady slot when still; a change waits for its reading at most.
-                assert!(shown.is_some_and(|at| at.since(arrived) <= CLASSIFY_WAIT_NS) || shown.is_none(), "a picture after the gap waited");
+                assert!(shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS), "a picture after the gap waited");
             } else {
                 assert_eq!(shown, Some(arrived), "a change after the gap waited");
             }
@@ -195,7 +195,7 @@ const SECOND: u64 = NS_PER_S;
 #[test]
 fn the_settings_default_to_a_steady_30_fps_with_prediction_on() {
     let p = Pacing::default();
-    assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 2));
+    assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 1));
     assert_eq!(p.problem(), None);
     assert_eq!(Pacing { base_fps: 60, max_fps: 30, ..p }.problem(), Some("video_base_fps must not be higher than video_max_fps"));
     assert!(Pacing { max_fps: 0, ..p }.problem().is_some());

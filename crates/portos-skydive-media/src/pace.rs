@@ -2,8 +2,10 @@
 //! it each picture's composition time as the picture arrives and asks it with the current time.
 //!
 //! Windows Graphics Capture delivers a picture only when the display changed, stamped with the
-//! time the compositor presented it (`SystemRelativeTime`, QPC). Decisions are made from those
-//! stamps, not from a free-running timer or a refresh count:
+//! refresh the compositor presents it at (`SystemRelativeTime`, QPC); capture turns that into the
+//! composition time, a refresh earlier and never after the picture arrived
+//! ([`crate::clock::composition_time`]). Decisions are made from those times, not from a
+//! free-running timer or a refresh count:
 //!
 //! - **Change.** A picture that has not been sent goes out at once if at least `1/max_fps` has
 //!   passed since the last sent frame. Otherwise it is held, and the newest held picture goes out
@@ -19,7 +21,7 @@
 //!   whose pattern is longer than four slots (144 Hz at 30 fps), leave the slots where the gaps
 //!   put them.
 //! - **Prediction.** When the executor injects a click or a key press, the change should first
-//!   appear `predict_refreshes` composites after it (the next vsync, plus one more by default). If
+//!   appear `predict_refreshes` composites after it (the next one by default). If
 //!   the next steady slot falls up to one refresh before that composite and nothing changed since
 //!   the last sent frame, that steady frame is postponed onto the predicted composite: at most one
 //!   refresh, once per input, never for a frame that carries a change. Each input's outcome (did
@@ -43,8 +45,9 @@ use crate::clock::{MonoTime, NS_PER_MS, NS_PER_S};
 pub const DEFAULT_BASE_FPS: u32 = 30;
 /// `video_max_fps` by default: no more than the steady rate unless raised.
 pub const DEFAULT_MAX_FPS: u32 = 30;
-/// `video_predict_refreshes` by default: the composite after the next vsync.
-pub const DEFAULT_PREDICT_REFRESHES: u32 = 2;
+/// `video_predict_refreshes` by default: the next composite, the one the compositor starts at the
+/// next vsync (composition times are a refresh before the vsync that shows the picture).
+pub const DEFAULT_PREDICT_REFRESHES: u32 = 1;
 /// The frame rates a setting may ask for.
 pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=240;
 /// The prediction offsets a setting may ask for (0 turns prediction off).

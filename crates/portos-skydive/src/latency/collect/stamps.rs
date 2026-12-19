@@ -15,7 +15,10 @@ use super::{Bridge, Stage};
 /// `command_id` is the call-local stand-in and `capture_ntp_ms` was added.
 /// 3: `input_steps`, `input_steps_omitted`, `waited_for`, and the frame's `frame_arrived_ns`,
 /// `frame_encode_start_ns` and `frame_encoded_ns`.
-const VERSION: u32 = 3;
+/// 4: `frame_composed_ns` is the composition time (the vsync a refresh before Windows' present
+/// target), never after `frame_arrived_ns`; it was the present target, about 12 ms after the
+/// arrival at 60 Hz.
+const VERSION: u32 = 4;
 
 /// Absolute stamps the stage durations do not keep. Everything else is already on the action.
 #[derive(Clone, Copy, Default)]
@@ -42,7 +45,8 @@ pub(super) struct Stamps {
 pub(super) struct FrameStamps {
     /// Its `capture_mark.seq`.
     pub(super) seq: u64,
-    /// The compositor's present target for the picture: can be a little after `captured` and `sent`.
+    /// The picture's composition time ([`portos_skydive_media::clock::composition_time`]): never
+    /// after `arrived`.
     pub(super) composed: MonoTime,
     /// Its `capture_mark.mono_ns`: no later than `composed`, and before it was encoded and sent.
     pub(super) captured: MonoTime,

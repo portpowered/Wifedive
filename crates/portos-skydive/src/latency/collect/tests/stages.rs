@@ -70,7 +70,7 @@ fn every_action_gets_one_row_with_absolute_stage_stamps() {
     assert_eq!(rows.iter().filter(|r| r["type"] == "e2e.action_stages").count(), 1);
     let presented = data["stamps"]["presented_ns"].as_u64().unwrap();
     assert_eq!(presented - data["stamps"]["executed_ns"].as_u64().unwrap(), 5 * NS_PER_US, "the overlay presented it 5 µs after");
-    assert_eq!((data["version"].as_u64(), data["stages_version"].as_u64()), (Some(1), Some(3)));
+    assert_eq!((data["version"].as_u64(), data["stages_version"].as_u64()), (Some(1), Some(4)));
     assert_eq!(wire_ids(&rows), ["cmd:1", "cmd:2"]);
     assert_eq!((data["command_id"].as_str(), data["batch_seq"].as_u64(), data["action"].as_u64()), (Some("cmd:2"), Some(1), Some(1)));
     assert_eq!(data["capture_ntp_ms"], 1_766_000_000_123_u64, "the server's input_video_capture_ntp_ms");
@@ -157,8 +157,9 @@ fn a_frame_composed_after_it_was_sent_keeps_capture_before_send() {
     let rows = recorded(|mut rig| {
         rig.id = IdStr::new("fill88").unwrap();
         let finished = rig.action(|stage| if stage == Stage::InputPacing { STEP_US } else { 1 });
-        // WGC stamps the picture with its present target, 16 ms ahead; the capture mark is when it
-        // was taken (2 ms after the input), and str0m takes it 6 ms after the input.
+        // A composition stamp 16 ms ahead (as the present target was before `stages_version` 4);
+        // the capture mark is when it was taken (2 ms after the input), and str0m takes it 6 ms
+        // after the input.
         let (marked, composed, written) = (finished + 2_000, finished + 18_000, finished + 6_000);
         let tag = VideoTiming {
             captured: usec(composed).0,
@@ -183,7 +184,7 @@ fn a_frame_composed_after_it_was_sent_keeps_capture_before_send() {
     let at = |k: &str| stamps[k].as_u64().unwrap_or_else(|| panic!("{k} missing"));
     assert!(at("frame_captured_ns") <= at("frame_sent_ns"), "capture → send is never negative");
     assert_eq!(at("frame_sent_ns") - at("frame_captured_ns"), 4_000 * NS_PER_US);
-    assert_eq!(at("frame_composed_ns") - at("frame_sent_ns"), 12_000 * NS_PER_US, "the present target can be after the send");
+    assert_eq!(at("frame_composed_ns") - at("frame_sent_ns"), 12_000 * NS_PER_US, "the stamps are kept as given");
     let split = [at("frame_arrived_ns") - at("frame_captured_ns"), at("frame_encode_start_ns") - at("frame_arrived_ns")];
     assert_eq!(split, [200 * NS_PER_US, 300 * NS_PER_US], "taken from capture, then the wait for the encoder");
     assert_eq!(at("frame_encoded_ns") - at("frame_encode_start_ns"), 2_500 * NS_PER_US);

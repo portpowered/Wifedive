@@ -29,14 +29,14 @@ impl std::fmt::Debug for TextTiming {
 /// Video pipeline marks in session-clock nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoTiming {
-    /// The picture's composition time: the compositor's present target, which can be a little
-    /// ahead of when the picture was taken (and of when it was sent).
+    /// The picture's composition time: the vsync a refresh before the compositor's present target,
+    /// never after the picture was taken from capture (`arrived`).
     pub captured: u64,
     /// The frame's `capture_mark.mono_ns`: its composition time, or when it was taken if that was
     /// earlier (for a resent picture, when it was resent). It precedes the frame's encoding.
     pub marked: u64,
     /// When the pipeline took the picture from capture (`TryGetNextFrame`); for a resent picture,
-    /// when it first did. Between `captured` (the compositor's target) and `submitted`.
+    /// when it first did. Between `captured` (the composition) and `submitted`.
     pub arrived: u64,
     /// The encode started: the picture was scaled and handed to the encoder.
     pub submitted: u64,

@@ -157,17 +157,17 @@ fn desktop() -> Luma {
 /// luma levels (the scaler's rounding, dithering, video), the samples just outside the avatar's
 /// tiles off by up to 12 (its edge blended in by the scaler's filter), and the cursor's sample off
 /// by 20.
-fn noisy(base: Luma, frame: u8, seed: &mut u64, avatar: u64) -> Luma {
-    let mut img = base;
+fn noisy(base: &Luma, frame: u8, seed: &mut u64, avatar: u64) -> Luma {
+    let mut img = *base;
     for (y, row) in img.iter_mut().enumerate() {
         for (x, v) in row.iter_mut().enumerate() {
             let tile = y / TILE_HEIGHT * GRID + x / TILE_WIDTH;
             let r = noise(seed);
             if avatar & (1 << tile) != 0 {
                 *v = 60 + frame.wrapping_mul(37) % 150 + u8::try_from(r % 20).unwrap_or(0);
-            } else if r % 3 == 0 {
+            } else if r.is_multiple_of(3) {
                 let step = u8::try_from(1 + (r >> 8) % 2).unwrap_or(1);
-                *v = if (r >> 16) % 2 == 0 { v.saturating_add(step) } else { v.saturating_sub(step) };
+                *v = if (r >> 16).is_multiple_of(2) { v.saturating_add(step) } else { v.saturating_sub(step) };
             }
         }
     }
@@ -193,14 +193,14 @@ fn a_reading_with_small_noise_outside_the_avatar_and_no_changed_tile_is_still() 
     let base = desktop();
     let mut seed = 7;
     let mut d = Detector::default();
-    d.observe_masked(0, 0, noisy(base, 0, &mut seed, avatar), false, false, avatar);
+    d.observe_masked(0, 0, noisy(&base, 0, &mut seed, avatar), false, false, avatar);
     for frame in 1..=60u8 {
-        let c = d.observe_masked(u64::from(frame) * 16_666_667, 0, noisy(base, frame, &mut seed, avatar), false, false, avatar);
+        let c = d.observe_masked(u64::from(frame) * 16_666_667, 0, noisy(&base, frame, &mut seed, avatar), false, false, avatar);
         assert_eq!((c.tiles, c.masked), (0, 9), "frame {frame}");
         assert!(c.still, "frame {frame}: nothing outside the avatar changed by a tile");
     }
     // The app opens a menu in tile (1, 1): a real change, whatever the noise.
-    let mut menu = noisy(base, 61, &mut seed, avatar);
+    let mut menu = noisy(&base, 61, &mut seed, avatar);
     for row in &mut menu[4..8] {
         row[8..16].fill(235);
     }

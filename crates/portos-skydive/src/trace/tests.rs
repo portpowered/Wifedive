@@ -230,7 +230,7 @@ fn a_frame_sent_before_its_present_target_has_a_negative_composition_and_a_posit
     };
     let send = VideoSend::of(&timing, ms(20));
     assert_eq!((send.reason, send.composed_mono_ns), (Some("change"), ms(30)));
-    assert_eq!((send.composition_to_send_us, send.repeat), (Some(-10_000), false), "written 10 ms before its present target");
+    assert_eq!((send.composition_to_send_us, send.repeat), (Some(-10_000), false), "written 10 ms before its composition stamp: signed");
     assert_eq!(send.capture_to_send_us, 8_000);
     assert_eq!(
         (send.capture_to_encoder_us, send.encode_us, send.encoder_work_us, send.encoded_to_send_us),
@@ -281,7 +281,7 @@ fn a_fresh_frame_splits_its_capture_into_arrival_and_the_wait_for_the_encoder() 
     assert_eq!((send.composed_to_arrived_us, send.arrived_to_encoder_us), (Some(1_500), Some(2_500)));
     assert_eq!((send.encode_us, send.encoded_to_send_us, send.capture_to_send_us), (3_000, 3_000, 10_000), "the parts add up");
     let early = VideoSend::of(&portos_skydive_transport::timing::VideoTiming { captured: ms(12_000), ..timing }, ms(20_000));
-    assert_eq!(early.composed_to_arrived_us, Some(-500), "taken before its present target");
+    assert_eq!(early.composed_to_arrived_us, Some(-500), "taken before its composition stamp: signed");
     let again = VideoSend::of(&portos_skydive_transport::timing::VideoTiming { fresh: false, ..timing }, ms(20_000));
     assert_eq!((again.composed_to_arrived_us, again.arrived_to_encoder_us), (None, None), "a repeat's arrival is its picture's");
 }
