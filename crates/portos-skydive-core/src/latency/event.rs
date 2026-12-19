@@ -99,6 +99,43 @@ pub enum Data {
         revision: u64,
         stamps: AckStamps,
     },
+    /// A loop tick that took over 2 ms (`at_ns` is when it started): how long, what phase A
+    /// drained by source, what phase C routed by lane, and the data-channel and typed text bytes
+    /// it decoded. Counts only.
+    #[serde(rename = "e2e.slow_tick")]
+    SlowTick { duration_us: u64, inputs: TickInputs, effects: TickEffects, text_bytes: u64 },
+}
+
+/// A tick's inputs by source (`Source::rank` order).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickInputs {
+    pub transport: u32,
+    pub job: u32,
+    pub capture: u32,
+    pub hooks: u32,
+    pub executor: u32,
+    pub store: u32,
+    pub ui: u32,
+}
+
+impl From<[u32; crate::metrics::SOURCES]> for TickInputs {
+    fn from([transport, job, capture, hooks, executor, store, ui]: [u32; crate::metrics::SOURCES]) -> Self {
+        Self { transport, job, capture, hooks, executor, store, ui }
+    }
+}
+
+/// A tick's routed effects by the sink they went to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickEffects {
+    pub transport: u32,
+    pub executor: u32,
+    pub capture: u32,
+    pub overlay: u32,
+    pub store: u32,
+    pub job: u32,
+    pub ui: u32,
 }
 
 /// Session-relative times, as `at_ns`. Absent when the stage did not happen or was not observed.

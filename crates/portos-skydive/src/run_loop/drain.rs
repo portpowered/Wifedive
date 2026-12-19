@@ -30,6 +30,8 @@ pub(super) struct Drain {
     /// The same for the user's text.
     parked_ui: Option<Stamped<(String, TextSource)>>,
     pub counts: DrainCounts,
+    /// Bytes of text this tick handed the schedule to decode (data channel and typed).
+    pub text_bytes: u64,
 }
 
 impl Drain {
@@ -40,11 +42,13 @@ impl Drain {
             origin: None,
             parked_ui: None,
             counts: DrainCounts::default(),
+            text_bytes: 0,
         }
     }
 
     /// Fills `inputs`: what the last tick owes first, then local rings before transport.
     pub fn drain(&mut self, s: &mut Schedule, rings: &mut Rings, owed: &mut Owed, now: MonoTime) {
+        self.text_bytes = 0;
         if self.room(s) {
             let failure = owed.transport_failure.take().or_else(|| take_transport_overflow(rings, owed));
             self.inputs.extend(failure);
@@ -124,6 +128,7 @@ impl Drain {
         {
             Err(TextRefused::NotNow)
         } else {
+            self.count_text(p.item.0.len());
             s.receive_text(&p.item.0)
         };
         match held {
@@ -184,7 +189,12 @@ impl Drain {
         }
     }
 
+    fn count_text(&mut self, len: usize) {
+        self.text_bytes = self.text_bytes.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+    }
+
     fn offer_user(&mut self, s: &mut Schedule, p: Stamped<(String, TextSource)>) -> bool {
+        self.count_text(p.item.0.len());
         match s.receive_user_text(&p.item.0, p.item.1) {
             Ok(kind) => self.inputs.push(Input::new(p.stamp, p.seq, kind)),
             Err(TextRefused::NotNow) => {

@@ -340,6 +340,14 @@ impl Collector {
         }
     }
 
+    /// A loop tick that took `ns` from `started`: one `e2e.slow_tick` row.
+    pub(crate) fn slow_tick(&mut self, started: MonoTime, ns: u64, work: &crate::run_loop::TickWork) {
+        let [transport, executor, capture, overlay, store, job, ui] = work.effects;
+        let effects = portos_skydive_core::latency::event::TickEffects { transport, executor, capture, overlay, store, job, ui };
+        let data = Data::SlowTick { duration_us: ns / NS_PER_US, inputs: work.inputs.into(), effects, text_bytes: work.text_bytes };
+        self.e2e.diagnostic(started, data);
+    }
+
     pub(crate) fn command(&mut self, trace: CommandTrace) {
         let Some((key, result)) = self.routes.take_result(trace.id) else {
             // The action can still report its observed stages while the result remains unqueued.

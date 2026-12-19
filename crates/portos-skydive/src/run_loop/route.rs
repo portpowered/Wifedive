@@ -11,17 +11,20 @@ use super::stats::RouteCounts;
 use crate::edge::{Refused, Sinks};
 use crate::rings::Rings;
 
-/// Where an effect goes.
+/// Where an effect goes; the discriminant indexes `TickWork::effects`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lane {
-    Transport,
-    Executor,
-    Capture,
-    Overlay,
-    Store,
-    Job,
-    Ui,
+    Transport = 0,
+    Executor = 1,
+    Capture = 2,
+    Overlay = 3,
+    Store = 4,
+    Job = 5,
+    Ui = 6,
 }
+
+/// How many lanes there are.
+pub const LANES: usize = 7;
 
 pub(super) const fn lane(e: &Emitted<'_>) -> Lane {
     let effect = match e {
@@ -78,6 +81,8 @@ pub(super) struct Router<'a> {
     pub owed: &'a mut Owed,
     pub counts: &'a mut RouteCounts,
     pub now: MonoTime,
+    /// This tick's effects by lane, handed over or not.
+    pub routed: [u32; LANES],
 }
 
 impl Router<'_> {
@@ -86,6 +91,9 @@ impl Router<'_> {
             self.sinks.overlay.end_overlay();
         }
         let lane = lane(&e);
+        if let Some(n) = self.routed.get_mut(lane as usize) {
+            *n = n.saturating_add(1);
+        }
         let sent = match lane {
             Lane::Transport => self.sinks.transport.send(e),
             Lane::Executor => self.sinks.executor.send(e),
@@ -227,7 +235,7 @@ mod tests {
         let mut sinks = Sinks::discard();
         sinks.executor = Box::new(Full);
         let (mut owed, mut counts) = (Owed::new(), RouteCounts::default());
-        let mut router = Router { sinks: &mut sinks, rings: &rings, owed: &mut owed, counts: &mut counts, now: at };
+        let mut router = Router { sinks: &mut sinks, rings: &rings, owed: &mut owed, counts: &mut counts, now: at, routed: [0; LANES] };
         let store = BumpArena::<16>::new();
         let refused = OWED_CAP + 2;
         for n in 0..refused {
@@ -275,7 +283,7 @@ mod tests {
         let (sink, verify) = crate::edge::overlay::paused(tx.executor, clock).unwrap();
         sinks.overlay = sink;
         let (mut owed, mut counts) = (Owed::new(), RouteCounts::default());
-        let mut router = Router { sinks: &mut sinks, rings: &rings, owed: &mut owed, counts: &mut counts, now };
+        let mut router = Router { sinks: &mut sinks, rings: &rings, owed: &mut owed, counts: &mut counts, now, routed: [0; LANES] };
         let arena = BumpArena::<16>::new();
         let mut send = |effect| router.route(Emitted::Effect { effect, arena: arena.read() });
         send(Effect::ShowReview { generation: 1, epoch: Epoch(0), at: None, action: None, until: MonoTime::from_ms(500) });

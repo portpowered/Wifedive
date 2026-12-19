@@ -29,6 +29,13 @@ pub trait LoopClock: Send + Sync {
         false
     }
 
+    /// How many waits fell back from the high-resolution timer to a millisecond wait, which can
+    /// oversleep a boundary by up to a timer period (`LoopStats::timer_fallbacks`). 0 for a clock
+    /// that has no such fallback.
+    fn timer_fallbacks(&self) -> u64 {
+        0
+    }
+
     /// Both clocks at one instant, as a tick samples them.
     fn sample(&self) -> Now {
         let mono = self.now();
@@ -85,6 +92,10 @@ impl LoopClock for OsClock {
         let left = deadline.saturating_since(self.now());
         left > 0 && w.wait(left)
     }
+
+    fn timer_fallbacks(&self) -> u64 {
+        self.waker.as_ref().map_or(0, |w| w.fallbacks())
+    }
 }
 
 #[cfg(windows)]
@@ -108,6 +119,11 @@ impl Waker {
     pub(crate) fn wake(&self) {
         *self.woken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         self.changed.notify_all();
+    }
+
+    #[allow(clippy::unused_self)] // the Windows one counts its fallbacks
+    pub(crate) const fn fallbacks(&self) -> u64 {
+        0
     }
 
     pub(crate) fn wait(&self, ns: u64) -> bool {
@@ -140,6 +156,7 @@ mod tests {
         assert!(clock.sleep_until_woken(clock.now().saturating_add_ns(60 * SECOND_NS)));
         // It is used up: the next wait runs to its (near) deadline.
         assert!(!clock.sleep_until_woken(clock.now().saturating_add_ns(1_000_000)));
+        assert_eq!(clock.timer_fallbacks(), 0, "both waits armed the high-resolution timer");
     }
 
     #[test]

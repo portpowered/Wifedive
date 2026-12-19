@@ -27,6 +27,7 @@ pub mod ledger_file;
 mod os;
 pub mod own_file;
 pub mod perf;
+pub mod priority;
 
 /// The OS's key state, for the live release test (`tests/live_release.rs`).
 #[cfg(all(windows, feature = "test-util"))]

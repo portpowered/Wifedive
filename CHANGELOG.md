@@ -6,6 +6,15 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **The call's loop shows its tick times.** `portos wifedive status --json` and each
+  `portos wifedive history` entry now give the loop's tick time (`tickP50Us`, `tickP99Us`,
+  `tickMaxUs`, `ticksOver2ms`, `ticksOver5ms`), how late it woke (`wakeLateP99Us`,
+  `wakeLateMaxUs`, `wakesLateOver1ms`) and `timerFallbacks`; the daemon log's call-end lines have
+  them too, and a recorded call gets an `e2e.slow_tick` row for each tick over 2 ms.
+- **The call's loop keeps its 5 ms step on a busy computer.** On Windows its thread now joins the
+  "Games" multimedia (MMCSS) task, or runs at the highest normal priority if it cannot, and opts
+  out of power throttling (EcoQoS), so Windows does not slow it down as background work.
+
 ## [0.8.2] - 2026-12-18
 
 - **No ChatGPT sign-in card for someone signed in to Codex.** With the Skydive voice, the character
