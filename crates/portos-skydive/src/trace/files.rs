@@ -144,8 +144,39 @@ fn signalling(at: u64, origin: Instant, offer_ns: u64, post: &super::PostStamps)
     line(at, "client_log", json!("signalling"), json!({"offer_ns": offer_ns, "attempts": attempts}))
 }
 
-fn diagnostic(at: u64, event: &crate::latency::e2e::Event) -> Value {
-    let data = json!(event);
+/// Why a recorded frame went out and where its time went (see `VideoSend`).
+fn video_send(data: &mut Value, send: &crate::trace::VideoSend) {
+    if let Some(reason) = send.reason {
+        data["send_reason"] = json!(reason);
+    }
+    if send.postponed {
+        data["postponed"] = json!(true);
+    }
+    if send.repeat {
+        data["repeat"] = json!(true);
+    }
+    data["composed_mono_ns"] = json!(send.composed_mono_ns);
+    if let Some(us) = send.composition_to_send_us {
+        data["composition_to_send_us"] = json!(us);
+    }
+    data["capture_to_send_us"] = json!(send.capture_to_send_us);
+    data["capture_to_encoder_us"] = json!(send.capture_to_encoder_us);
+    data["encode_us"] = json!(send.encode_us);
+    if let Some(work) = send.encoder_work_us {
+        data["encoder_work_us"] = json!(work);
+    }
+    data["encoded_to_send_us"] = json!(send.encoded_to_send_us);
+}
+
+/// A diagnostic row. Its protocol ids (`command_id`, `update_id`) get the same call-local stand-ins
+/// the redacted wire rows give them, so a row joins the message it is about.
+fn diagnostic(at: u64, event: &crate::latency::e2e::Event, redact: &mut Redactor) -> Value {
+    let mut data = json!(event);
+    for key in ["command_id", "update_id"] {
+        if let Some(id) = data[key].as_str().and_then(|id| redact.id(key, id)) {
+            data[key] = id;
+        }
+    }
     line(at, "diagnostic", data["event"].clone(), data)
 }
 
@@ -189,7 +220,7 @@ impl Trace {
 
     fn append(&mut self, at: u64, data: &Data, redact: &mut Redactor) -> io::Result<bool> {
         let row = match data {
-            Data::Diagnostic(event) => diagnostic(at, event),
+            Data::Diagnostic(event) => diagnostic(at, event, redact),
             Data::Text { incoming, bytes } => {
                 let (kind, data, _) = wire_text(bytes, redact);
                 line(at, direction(*incoming), diagnostic_type(&kind), diagnostic_data(&data, bytes.len()))
@@ -305,7 +336,7 @@ fn diagnostic_fields(data: &Value) -> Value {
             safe[key] = json!(id);
         }
     }
-    for key in ["batch_seq", "origin_revision", "page_index", "state_revision"] {
+    for key in ["batch_seq", "origin_revision", "page_index", "state_revision", "input_video_capture_ntp_ms"] {
         if let Some(n) = data[key].as_u64() {
             safe[key] = json!(n);
         }
@@ -425,7 +456,7 @@ impl Recording {
     fn row(&mut self, seq: u64, entry: &Entry, origin: Instant, redact: &mut Redactor) -> Value {
         let at = entry.at;
         match &entry.data {
-            Data::Diagnostic(event) => diagnostic(at, event),
+            Data::Diagnostic(event) => diagnostic(at, event, redact),
             Data::Text { incoming, bytes } => {
                 let (kind, data, encoded) = wire_text(bytes, redact);
                 let memory = encoded.and_then(|encoded| self.memory[usize::from(*incoming)].record(seq, &data["chunk"], encoded, redact));
@@ -455,11 +486,7 @@ impl Recording {
                     "offset": self.video_bytes, "bytes": bytes.len(), "rtp_time": rtp, "stime": mark.ntp_ms, "capture_mark": capture,
                 });
                 if let Some(send) = send {
-                    data["send_reason"] = json!(send.reason);
-                    data["composition_to_send_us"] = json!(send.composition_to_send_us);
-                    if send.postponed {
-                        data["postponed"] = json!(true);
-                    }
+                    video_send(&mut data, send);
                 }
                 line(at, "client_media_out", json!("video.h264"), data)
             }
@@ -492,7 +519,11 @@ mod tests {
         let mut redact = Redactor::new(Secrets::default());
         let mark =
             portos_skydive_transport::transport::VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 0, inspect: false, display: None };
-        let send = Some(crate::trace::VideoSend { reason: "change", postponed: false, composition_to_send_us: 2_500 });
+        let send = Some(crate::trace::VideoSend {
+            reason: Some("change"),
+            composition_to_send_us: Some(2_500),
+            ..crate::trace::VideoSend::default()
+        });
         let video = Entry { at: 0, bytes: 0, data: Data::Video { mark, rtp: 1, inspect_size: None, bytes: vec![0, 0, 1, 5], send } };
         let audio = Entry { at: 1, bytes: 0, data: Data::Audio { incoming: false, rtp: 2, opus: vec![7], pcm: vec![0.5] } };
         assert!(recording.append(0, &video, origin, &mut redact)?);

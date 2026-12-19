@@ -46,6 +46,8 @@ stages!(
     EncoderQueueAndWork,
     EncodedToStr0m,
     FrameAgeAtSend,
+    FrameCaptureToSend,
+    FrameEncode,
     ChangeToSend,
     SteadyToSend,
     VisualEndToEnd,
@@ -75,7 +77,14 @@ stages!(
 pub struct Percentiles {
     pub count: u64,
     pub p50_us: u64,
+    /// Added after `p95_us`; 0 in summaries written before it.
+    #[serde(default)]
+    pub p90_us: u64,
     pub p95_us: u64,
+    /// Added after `p95_us`; 0 in summaries written before it.
+    #[serde(default)]
+    pub p99_us: u64,
+    /// The exact largest value (p100).
     pub max_us: u64,
 }
 

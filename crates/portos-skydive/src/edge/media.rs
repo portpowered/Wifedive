@@ -304,6 +304,7 @@ impl Synthetic {
         let (annex_b, keyframe) = self.picture.next_access_unit(ntp.0, clock_us);
         let timing = portos_skydive_transport::timing::VideoTiming {
             captured: mono.0,
+            marked: mono.0,
             submitted: mono.0,
             accepted: Some(mono.0),
             inspect_selected: self.pending.map(|_| mono.0),

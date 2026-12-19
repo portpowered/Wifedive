@@ -114,6 +114,9 @@ impl Run {
         if let Some(r) = &report {
             log_loop(r);
         }
+        if !latency.stages.is_empty() {
+            tracing::info!("skydive latency stages in us (p50/p90/p99/max, count): {}", stages_line(&latency));
+        }
         SessionReport {
             timeout: watch.timeline.timeout(reason),
             timings: watch.timeline.timings(),
@@ -169,6 +172,15 @@ fn loop_line(s: &crate::run_loop::LoopStats, overruns: u32) -> String {
     )
 }
 
+/// Every stage the call measured, for the call-end log: `ice_rtt 4000/5000/6000/7000 (3)`.
+fn stages_line(latency: &crate::latency::LatencySummary) -> String {
+    let stage = |(stage, p): (&crate::latency::Stage, &crate::latency::Percentiles)| {
+        let name = serde_json::to_value(stage).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        format!("{name} {}/{}/{}/{} ({})", p.p50_us, p.p90_us, p.p99_us, p.max_us, p.count)
+    };
+    latency.stages.iter().filter(|(_, p)| p.count > 0).map(stage).collect::<Vec<_>>().join(", ")
+}
+
 /// A histogram for the log: how many, their mean, and the upper edge of the slowest bucket.
 fn spread(h: &portos_skydive_core::metrics::Histogram) -> String {
     let n = h.count();
@@ -218,5 +230,19 @@ mod server_code_tests {
         assert_eq!(super::server_code(Some(CloseReason::Server(IdStr::new("you said: hello").ok()))), " (server said something else)");
         assert_eq!(super::server_code(Some(CloseReason::UserStop)), "");
         assert_eq!(super::server_code(None), "");
+    }
+}
+
+#[cfg(test)]
+mod stages_line_tests {
+    use crate::latency::{LatencySummary, Percentiles, Stage};
+
+    #[test]
+    fn the_call_end_log_gives_each_measured_stage_its_p50_p90_p99_and_max() {
+        let mut latency = LatencySummary::default();
+        let rtt = Percentiles { count: 3, p50_us: 4_000, p90_us: 5_000, p95_us: 5_000, p99_us: 6_000, max_us: 7_000 };
+        latency.stages.insert(Stage::IceRtt, rtt);
+        latency.stages.insert(Stage::FrameEncode, Percentiles::default());
+        assert_eq!(super::stages_line(&latency), "ice_rtt 4000/5000/6000/7000 (3)");
     }
 }

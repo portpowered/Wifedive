@@ -11,7 +11,9 @@ use super::action::Action;
 use super::pending::Pending;
 use super::{Bridge, Stage};
 
-const VERSION: u32 = 1;
+/// 2: `frame_captured_ns` is the capture mark (was the composition time, now `frame_composed_ns`),
+/// `command_id` is the call-local stand-in and `capture_ntp_ms` was added.
+const VERSION: u32 = 2;
 
 /// Absolute stamps the stage durations do not keep. Everything else is already on the action.
 #[derive(Clone, Copy, Default)]
@@ -22,10 +24,23 @@ pub(super) struct Stamps {
     /// First and last input step issued by the executor.
     pub(super) input: (Option<MonoTime>, Option<MonoTime>),
     pub(super) sent: Option<MonoTime>,
-    /// The first frame showing the effect: its `capture_mark.seq`, capture and send times.
-    pub(super) frame: Option<(u64, MonoTime, MonoTime)>,
+    /// The first frame showing the effect.
+    pub(super) frame: Option<FrameStamps>,
     /// The overlay presented the drawing.
     pub(super) presented: Option<MonoTime>,
+}
+
+/// The first frame that showed an action's effect.
+#[derive(Clone, Copy)]
+pub(super) struct FrameStamps {
+    /// Its `capture_mark.seq`.
+    pub(super) seq: u64,
+    /// The compositor's present target for the picture: can be a little after `captured` and `sent`.
+    pub(super) composed: MonoTime,
+    /// Its `capture_mark.mono_ns`: no later than `composed`, and before it was encoded and sent.
+    pub(super) captured: MonoTime,
+    /// str0m took the frame.
+    pub(super) sent: MonoTime,
 }
 
 /// The overlay presented drawing `id`: stamp the action, or the admitted command still awaiting its trace.
@@ -35,13 +50,6 @@ pub(super) fn presented(actions: &mut [Action], pending: &mut VecDeque<Pending>,
     } else if let Some(p) = pending.iter_mut().rev().find(|p| p.id == id) {
         p.stamps.presented = Some(at);
     }
-}
-
-/// Only protocol correlation ids (`cmd:42`) leave the process, as in the diagnostic trace.
-pub(super) fn protocol_id(id: IdStr) -> Option<IdStr> {
-    let (prefix, n) = id.as_str().split_once(':')?;
-    (!prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .then_some(id)
 }
 
 pub(super) fn action(bridge: &mut Bridge, a: &Action, waiting_for: Option<Stage>, now: MonoTime) {
@@ -59,22 +67,24 @@ pub(super) fn action(bridge: &mut Bridge, a: &Action, waiting_for: Option<Stage>
         executed_ns: at(a.executor_done),
         result_queued_ns: at(Some(a.result)),
         result_sent_ns: at(s.sent),
-        frame_captured_ns: at(s.frame.map(|f| f.1)),
-        frame_sent_ns: at(s.frame.map(|f| f.2)),
+        frame_composed_ns: at(s.frame.map(|f| f.composed)),
+        frame_captured_ns: at(s.frame.map(|f| f.captured)),
+        frame_sent_ns: at(s.frame.map(|f| f.sent)),
         presented_ns: at(s.presented),
     };
     let [outbox_ns, in_flight_ns, quiet_ns, sleep_ns] = t.waits_ns;
     let data = Data::ActionStages {
         stages_version: VERSION,
         action: bridge.ordinal(t.id),
-        command_id: protocol_id(t.id),
+        command_id: Some(t.id),
+        capture_ntp_ms: t.capture.map(|ntp| ntp.0),
         batch_seq: s.batch_seq,
         kind: t.kind,
         outcome: s.outcome,
         ticks_waited: t.ticks_waited,
         waits: Waits { outbox_ns, in_flight_ns, quiet_ns, sleep_ns },
         waiting_for,
-        frame_seq: s.frame.map(|f| f.0),
+        frame_seq: s.frame.map(|f| f.seq),
         stamps,
     };
     bridge.diagnostic(now, data);
@@ -93,7 +103,8 @@ pub(super) fn pending(bridge: &mut Bridge, p: &Pending, now: MonoTime) {
     let data = Data::ActionStages {
         stages_version: VERSION,
         action: bridge.ordinal(p.id),
-        command_id: protocol_id(p.id),
+        command_id: Some(p.id),
+        capture_ntp_ms: None,
         batch_seq: p.stamps.batch_seq,
         kind: p.sample.kind,
         outcome: p.stamps.outcome,

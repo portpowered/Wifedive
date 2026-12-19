@@ -113,12 +113,54 @@ enum Data {
     ChannelOpen,
 }
 
-/// Why a context frame went out, and how long after its picture was composed it was written.
-#[derive(Debug, Clone, Copy)]
+/// Why a frame went out and where its time went, measured as str0m took it. Fixed-size: it is
+/// built on the transport thread for every frame.
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct VideoSend {
-    pub reason: &'static str,
+    /// Why the pacer sent a context frame (`change` or `steady`); `None` for an inspect still.
+    pub reason: Option<&'static str>,
     pub postponed: bool,
-    pub composition_to_send_us: u64,
+    /// The frame re-sends a picture an earlier frame already carried (no new composition since).
+    pub repeat: bool,
+    /// The compositor's present target for the picture, on the `capture_mark.mono_ns` clock. A
+    /// repeat keeps its picture's.
+    pub composed_mono_ns: u64,
+    /// Written minus composed, for the first send of a picture only (`None` for a repeat, whose
+    /// difference is the picture's age). Negative when it went out before its present target.
+    pub composition_to_send_us: Option<i64>,
+    /// Written minus `capture_mark.mono_ns`: never negative.
+    pub capture_to_send_us: u64,
+    /// `capture_mark.mono_ns` (for an inspect, when the still was selected) to the encoder submission.
+    pub capture_to_encoder_us: u64,
+    /// Encoder submission to its output: queue and work.
+    pub encode_us: u64,
+    /// The encoder accepting the sample to its output, where Media Foundation reports acceptance.
+    pub encoder_work_us: Option<u64>,
+    /// Encoder output to str0m taking the frame.
+    pub encoded_to_send_us: u64,
+}
+
+impl VideoSend {
+    /// The frame's stages, given when str0m took it (`written`, session clock).
+    pub(crate) fn of(t: &portos_skydive_transport::timing::VideoTiming, written: u64) -> Self {
+        let us = |from: u64, to: u64| to.saturating_sub(from) / portos_skydive_core::time::NS_PER_US;
+        let ahead = |from: u64, to: u64| {
+            let (late, early) = (us(from, to), us(to, from));
+            i64::try_from(late).unwrap_or(i64::MAX).saturating_sub(i64::try_from(early).unwrap_or(i64::MAX))
+        };
+        Self {
+            reason: t.reason,
+            postponed: t.postponed,
+            repeat: !t.fresh,
+            composed_mono_ns: t.captured,
+            composition_to_send_us: t.fresh.then(|| ahead(t.captured, written)),
+            capture_to_send_us: us(t.marked, written),
+            capture_to_encoder_us: us(t.inspect_selected.unwrap_or(t.marked), t.submitted),
+            encode_us: us(t.submitted, t.encoded),
+            encoder_work_us: t.accepted.map(|accepted| us(accepted, t.encoded)),
+            encoded_to_send_us: us(t.encoded, written),
+        }
+    }
 }
 
 struct Entry {
@@ -193,10 +235,7 @@ impl Tap {
         let bytes = if self.recording() { bytes } else { &[] };
         let inspect_size = timing.and_then(|t| t.inspect_size);
         // Called as str0m takes the frame: now is when it was written.
-        let send = timing.and_then(|t| {
-            let composition_to_send_us = crate::clock::now().0.saturating_sub(t.captured) / portos_skydive_core::time::NS_PER_US;
-            t.reason.map(|reason| VideoSend { reason, postponed: t.postponed, composition_to_send_us })
-        });
+        let send = timing.map(|t| VideoSend::of(&t, crate::clock::now().0));
         if bytes.len() <= MAX_FRAME {
             self.offer(bytes.len(), inspect_size.is_some(), || Data::Video { bytes: bytes.to_vec(), mark, rtp, inspect_size, send });
         } else if self.recording() {

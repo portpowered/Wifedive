@@ -68,6 +68,10 @@ pub enum Data {
         action: Option<u64>,
         #[serde(default, with = "protocol_id")]
         command_id: Option<IdStr>,
+        /// The command's `input_video_capture_ntp_ms` as the server sent it: the `capture_mark.ntp_ms`
+        /// of the frame it decided from. Absent for a command that never completed.
+        #[serde(default)]
+        capture_ntp_ms: Option<u64>,
         batch_seq: Option<u64>,
         kind: CommandKind,
         outcome: Option<Outcome>,
@@ -84,6 +88,26 @@ pub enum Data {
     /// the prediction, absent when no change came.
     #[serde(rename = "e2e.prediction")]
     Prediction { hit: bool, offset_us: Option<i64>, postponed: bool, predicted_ns: u64 },
+    /// What change detection saw after a click's or scroll's first input, written when the action
+    /// completes (`at_ns`), measured or not. Frames after the input up to then, at most 2 s:
+    /// `frames` (readings in the input's display epoch), `gaps` (dropped or retired readings),
+    /// `changed_frames` (any changed tile), and `region_frames` (a change the action's own check
+    /// accepts: for a click, in its `region` tile outside `noisy`, the tiles already changing just
+    /// before the input). The first of each is on the `at_ns` clock. Unlike `e2e.visible_change`, a
+    /// later action, the turn or the outcome does not hide the evidence.
+    #[serde(rename = "e2e.visual_evidence")]
+    VisualEvidence {
+        action: u64,
+        input_ns: u64,
+        region: u64,
+        noisy: u64,
+        frames: u64,
+        gaps: u64,
+        changed_frames: u64,
+        region_frames: u64,
+        first_change_ns: Option<u64>,
+        first_region_ns: Option<u64>,
+    },
     /// The ICE round trip of the selected candidate pair, about once a second.
     #[serde(rename = "e2e.ice_rtt")]
     IceRtt { rtt_us: u64 },
@@ -155,7 +179,13 @@ pub struct ActionStamps {
     pub executed_ns: Option<u64>,
     pub result_queued_ns: Option<u64>,
     pub result_sent_ns: Option<u64>,
+    /// The first frame after the input that showed a change: the compositor's present target for
+    /// it (when it scans out). It can be a little after `frame_captured_ns` and `frame_sent_ns`.
+    pub frame_composed_ns: Option<u64>,
+    /// That frame's `capture_mark.mono_ns` on this clock: no later than `frame_composed_ns`, and
+    /// before `frame_sent_ns`.
     pub frame_captured_ns: Option<u64>,
+    /// str0m took that frame.
     pub frame_sent_ns: Option<u64>,
     /// Ink and other drawings: the overlay presented it (drawings are answered at hand-off).
     pub presented_ns: Option<u64>,
@@ -182,7 +212,8 @@ pub struct AckStamps {
     pub ack_sent_ns: Option<u64>,
 }
 
-/// Protocol correlation ids (`cmd:42`, `upd:4`) as strings.
+/// Protocol correlation ids as strings. The recorder writes each as the call-local stand-in
+/// (`cmd:42`, `upd:4`) its redacted wire rows give it, never the server's own id.
 mod protocol_id {
     use crate::ids::IdStr;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -8,7 +8,7 @@ use super::stats::{Row, Tables};
 const ACK_BARS: &str = "#9ec5fe";
 const VISIBLE_BARS: &str = "#a6e3b8";
 const AGENT_BARS: &str = "#d7b8f5";
-const COLUMNS: [&str; 6] = ["count", "avg (ms)", "median (ms)", "p90 (ms)", "p95 (ms)", "max (ms)"];
+const COLUMNS: [&str; 7] = ["count", "avg (ms)", "median (ms)", "p90 (ms)", "p95 (ms)", "p99 (ms)", "max (ms)"];
 
 /// `s` safe inside HTML text and attributes.
 pub fn esc(s: &str) -> String {
@@ -29,13 +29,14 @@ fn table(id: &str, first: &str, rows: &[Row], share: bool) -> String {
         let Some(s) = row.spread else { continue };
         let _ = write!(
             html,
-            "<tr><td>{}</td><td>{}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td>",
+            "<tr><td>{}</td><td>{}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td>",
             esc(&row.name),
             s.count,
             s.avg,
             s.median,
             s.p90,
             s.p95,
+            s.p99,
             s.max
         );
         if share {
@@ -47,12 +48,12 @@ fn table(id: &str, first: &str, rows: &[Row], share: bool) -> String {
     html
 }
 
-/// The visible table: count, then avg, median, p90, p95 and max from command received (the owner's
+/// The visible table: count, then avg, median, p90, p95, p99 and max from command received (the owner's
 /// end-to-end target) and again from the first input, side by side.
 fn visible_table(received: &[Row], input: &[Row]) -> String {
     let mut html = String::from(r#"<table id="visible-table"><thead><tr><th rowspan="2">operation</th><th rowspan="2">count</th>"#);
-    html.push_str(r#"<th colspan="5" class="group">from command received (received → visible)</th>"#);
-    html.push_str(r#"<th colspan="5" class="group">from first input (input_first → visible)</th></tr><tr>"#);
+    html.push_str(r#"<th colspan="6" class="group">from command received (received → visible)</th>"#);
+    html.push_str(r#"<th colspan="6" class="group">from first input (input_first → visible)</th></tr><tr>"#);
     for _ in 0..2 {
         for c in &COLUMNS[1..] {
             let _ = write!(html, "<th>{c}</th>");
@@ -67,11 +68,11 @@ fn visible_table(received: &[Row], input: &[Row]) -> String {
                 Some(s) => {
                     let _ = write!(
                         html,
-                        "<td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td>",
-                        s.avg, s.median, s.p90, s.p95, s.max
+                        "<td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td>",
+                        s.avg, s.median, s.p90, s.p95, s.p99, s.max
                     );
                 }
-                None => html.push_str(r#"<td colspan="5" class="muted">no input stamp</td>"#),
+                None => html.push_str(r#"<td colspan="6" class="muted">no input stamp</td>"#),
             }
         }
         html.push_str("</tr>");

@@ -12,8 +12,9 @@ const RANKS: usize = 100;
 const MEDIAN: usize = 50;
 const P90: usize = 90;
 const P95: usize = 95;
+const P99: usize = 99;
 
-/// Count, mean, median, p90, p95 and max of durations in milliseconds; percentiles by nearest rank.
+/// Count, mean, median, p90, p95, p99 and max (p100) of durations in milliseconds; percentiles by nearest rank.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spread {
     pub count: usize,
@@ -21,6 +22,7 @@ pub struct Spread {
     pub median: f64,
     pub p90: f64,
     pub p95: f64,
+    pub p99: f64,
     pub max: f64,
 }
 
@@ -30,7 +32,15 @@ impl Spread {
         let rank = |p: usize| values.get((values.len() * p).div_ceil(RANKS).saturating_sub(1)).copied();
         #[allow(clippy::cast_precision_loss)]
         let avg = values.iter().sum::<f64>() / values.len() as f64;
-        Some(Self { count: values.len(), avg, median: rank(MEDIAN)?, p90: rank(P90)?, p95: rank(P95)?, max: *values.last()? })
+        Some(Self {
+            count: values.len(),
+            avg,
+            median: rank(MEDIAN)?,
+            p90: rank(P90)?,
+            p95: rank(P95)?,
+            p99: rank(P99)?,
+            max: *values.last()?,
+        })
     }
 }
 
@@ -172,9 +182,14 @@ pub fn tables(model: &Model) -> Tables {
         })
         .collect();
     let sent = |reason: &str| model.sends.iter().filter(|(r, _)| r == reason).map(|(_, ms)| *ms).collect();
+    let frames = |pick: fn(&super::model::FrameTimes) -> Option<f64>| model.frames.iter().filter_map(pick).collect();
     let mut video = vec![
         Row::new("composition → send (change)", sent("change")),
         Row::new("composition → send (steady)", sent("steady")),
+        Row::new("capture → send (every frame)", frames(|f| f.capture_to_send)),
+        Row::new("capture → encoder", frames(|f| f.capture_to_encoder)),
+        Row::new("encode", frames(|f| f.encode)),
+        Row::new("encoded → send", frames(|f| f.encoded_to_send)),
         Row::new("ICE round trip", model.rtt.clone()),
     ];
     video.retain(|r| r.spread.is_some());

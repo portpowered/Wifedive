@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::server::{self, Decision, Frames};
 
 /// The `e2e.action_stages` stamps, in stage order.
-pub const STAMPS: [&str; 14] = [
+pub const STAMPS: [&str; 15] = [
     "received",
     "decoded",
     "staged",
@@ -22,6 +22,7 @@ pub const STAMPS: [&str; 14] = [
     "result_queued",
     "result_sent",
     "frame_captured",
+    "frame_composed",
     "frame_sent",
 ];
 pub const ACK_STAMPS: [&str; 5] = ["received", "applied", "committed", "ack_queued", "ack_sent"];
@@ -32,6 +33,15 @@ const US_PER_MS: f64 = 1_000.0;
 
 /// The message lanes, in drawing order: what a message is about.
 pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"];
+
+/// One `video.h264` row's stages, in ms.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameTimes {
+    pub capture_to_send: Option<f64>,
+    pub capture_to_encoder: Option<f64>,
+    pub encode: Option<f64>,
+    pub encoded_to_send: Option<f64>,
+}
 
 pub struct Message {
     pub t: f64,
@@ -107,8 +117,10 @@ impl Action {
         self.at("result_sent").or_else(|| self.at("result_queued"))
     }
 
+    /// When the change reached the screen: the frame's composition time. Rows before
+    /// `stages_version` 2 wrote it as `frame_captured`; since then that is the capture mark.
     pub fn visible(&self) -> Option<f64> {
-        self.at("frame_captured").or(self.visible_change)
+        self.at("frame_composed").or_else(|| self.at("frame_captured")).or(self.visible_change)
     }
 
     /// When it first showed: [`Self::visible`], or for ink and other drawings the overlay's `presented`
@@ -141,6 +153,8 @@ pub struct Model {
     pub sends: Vec<(String, f64)>,
     /// ICE round trips of the selected pair, in milliseconds.
     pub rtt: Vec<f64>,
+    /// Each recorded frame's own stages, in ms (recordings since these fields were added).
+    pub frames: Vec<FrameTimes>,
     /// Each input's prediction: did its change land on the predicted composite.
     pub predictions: Vec<bool>,
     pub skipped: usize,
@@ -181,8 +195,20 @@ impl Model {
                         video.push((ntp, mark["mono_ns"].as_i64(), t));
                     }
                     let data = &row["data"];
-                    if let (Some(reason), Some(us)) = (data["send_reason"].as_str(), data["composition_to_send_us"].as_f64()) {
+                    // A repeat (a picture sent again) has no composition → send since this was added.
+                    if let (Some(reason), Some(us), false) =
+                        (data["send_reason"].as_str(), data["composition_to_send_us"].as_f64(), data["repeat"] == true)
+                    {
                         m.sends.push((reason.to_owned(), us / US_PER_MS));
+                    }
+                    let ms = |k: &str| data[k].as_f64().map(|us| us / US_PER_MS);
+                    if data["capture_to_send_us"].is_number() {
+                        m.frames.push(FrameTimes {
+                            capture_to_send: ms("capture_to_send_us"),
+                            capture_to_encoder: ms("capture_to_encoder_us"),
+                            encode: ms("encode_us"),
+                            encoded_to_send: ms("encoded_to_send_us"),
+                        });
                     }
                 }
                 _ => {}

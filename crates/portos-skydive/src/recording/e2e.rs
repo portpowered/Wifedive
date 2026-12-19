@@ -40,7 +40,7 @@ impl Recording {
             now = now.max(event.at_ns);
             match event.data {
                 Data::ActionComplete { action, measurement, .. } => expected.push((action, measurement)),
-                Data::VisibleChange { .. } | Data::ActionUnmeasured { .. } => {}
+                Data::VisibleChange { .. } | Data::ActionUnmeasured { .. } | Data::VisualEvidence { .. } => {}
                 data => {
                     origin |= matches!(data, Data::ClockOrigin { .. });
                     if let Data::Finish { recording_dropped, dropped_observations } = data {

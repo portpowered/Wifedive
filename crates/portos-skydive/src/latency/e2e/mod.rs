@@ -294,6 +294,11 @@ impl Engine {
         if let Some((f, _)) = visible {
             self.emit(f.at, Data::VisibleChange { turn, batch, action, epoch: f.epoch, frame: f.ordinal });
         }
+        if a.visual()
+            && let Some(evidence) = visual::evidence(&a, &self.frames, now)
+        {
+            self.emit(now, evidence);
+        }
         if let Some(reason) = reason {
             self.emit(now, Data::ActionUnmeasured { turn, batch, action, reason });
         }

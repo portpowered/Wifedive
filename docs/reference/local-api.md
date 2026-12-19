@@ -175,7 +175,7 @@ The optional `latency.e2e` object has `version` 1. Under `groups`, each source
 (`voice`, `typed` or `unknown`) maps command kinds to `coverage` and populated
 `request_to_decision`, `decision_to_visible`, `request_to_visible`, `command_offset`,
 `decision_to_input`, `input_to_visible` and `execution` distributions. Each has
-`count`, `p50_us`, `p95_us` and `max_us`. The first decision counts once per turn.
+`count`, `p50_us`, `p90_us`, `p95_us`, `p99_us` and `max_us`. The first decision counts once per turn.
 `last` gives the action kind, source, outcome, reason, corresponding nullable
 `*_us` durations, signed `early_decision_us`, `speech_quality` and `visual_quality`.
 Group and overall `coverage` count eligible, measured, ambiguous, interrupted,

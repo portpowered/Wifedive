@@ -31,6 +31,10 @@ pub(super) fn observe(
                 snap.last_inspect_size = tag.inspect_size;
             }
             let written = map.at(at);
+            // Every frame, repeats and inspect stills included: from its capture mark (for a repeat,
+            // when it was resent) and through the encoder.
+            snap.record(Stage::FrameCaptureToSend, us(MonoTime(tag.marked), written));
+            snap.record(Stage::FrameEncode, us(MonoTime(tag.submitted), MonoTime(tag.encoded)));
             let video = &mut snap.video;
             let stage = match tag.reason {
                 Some("change") => Some((Stage::ChangeToSend, &mut video.change_frames)),

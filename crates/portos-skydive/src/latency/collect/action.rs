@@ -67,7 +67,7 @@ impl Action {
         }
         put(&mut self.timings, Stage::EncodedToStr0m, us(encoded, at));
         put(&mut self.timings, Stage::FrameAgeAtSend, us(captured, at));
-        self.stamps.frame = Some((tag.seq, captured, at));
+        self.stamps.frame = Some(super::stamps::FrameStamps { seq: tag.seq, composed: captured, captured: MonoTime(tag.marked), sent: at });
         put(&mut self.timings, Stage::VisualEndToEnd, us(self.received, at));
         if self.inspect.is_some() && self.trace.decided >= at {
             put(&mut self.timings, Stage::InspectWriteToCompletion, us(at, self.trace.decided));
