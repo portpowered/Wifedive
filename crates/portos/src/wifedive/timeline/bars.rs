@@ -273,12 +273,25 @@ fn table(id: &str, b: &Breakdown) -> String {
 fn basis(b: &Breakdown) -> String {
     let mut parts = Vec::new();
     if b.app_specific > 0 {
-        parts.push(format!("{} app-specific (the action's own check, <code>e2e.visual_evidence</code>)", b.app_specific));
+        parts.push(format!(
+            "{} app-specific (the action's own check, <code>e2e.visual_evidence</code>, before the next action's input and the next command)",
+            b.app_specific
+        ));
     }
     if b.any_composite > 0 {
+        let why: Vec<String> = [
+            (b.no_record, "no app-specific record"),
+            (b.none_found, "its check found no app-specific change"),
+            (b.after_next, "its app-specific change came after the next action's input or the next command"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, why)| format!("{n} {why}"))
+        .collect();
         parts.push(format!(
-            "{} first new composite after the input (no app-specific record: any change on screen counts, the cursor or another window, so app/OS time can be understated)",
-            b.any_composite
+            "{} first new composite after the input ({}: any change on screen counts, the cursor or another window, so app/OS time can be understated)",
+            b.any_composite,
+            why.join(", ")
         ));
     }
     if parts.is_empty() { String::from(" No change measured.") } else { format!(" Change basis: {}.", parts.join("; ")) }
@@ -358,14 +371,14 @@ pub fn html(b: &Breakdowns) -> Option<String> {
     let owner = chart(
         "owner-chart",
         "Response cycle by owner",
-        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole), counted only while that next command is part of the same model turn. The recording has no response ids, so a cycle is left out when the action is not the last command of its batch (<code>batch_seq</code>: the model sent the next one with it), when the next command's request turn differs (<code>e2e.command_ready</code> <code>turn</code>, where set), when user speech overlaps it (<code>e2e.speech_start</code>/<code>speech_end</code>), or when an <code>e2e.interrupted</code>, an <code>e2e.spoken_summary</code> or a <code>memory.update</code> that changes a task falls between the command and the next. No time cutoff is applied. <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
+        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole), counted only while that next command is part of the same model turn. The recording has no response ids, so a cycle is left out when the action is not the last command of its batch (<code>batch_seq</code>: the model sent the next one with it), when the next command's request turn differs (<code>e2e.command_ready</code> <code>turn</code>, where set), when user speech overlaps it (<code>e2e.speech_start</code>/<code>speech_end</code>), or when an <code>e2e.interrupted</code>, an <code>e2e.spoken_summary</code> or a <code>memory.update</code> that changes a task falls between the command and the next. A cycle whose server residual comes out negative (the next command arrived before our frame could have reached the server, so it cannot have answered that frame) is left out under its own reason. No time cutoff is applied. <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
         "cycles",
         &b.owner,
     );
     let client = chart(
         "client-chart",
         "Our client time for one action, by stage",
-        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps and the frame's arrival and encode times need <code>stages_version</code> 3. For versions 1 and 2 the queue is decoded → selected, dispatch is selected → first input, button down → up is first → last input (the button-down <code>SendInput</code> wait cannot be separated), and the frame is one combined stage from <code>frame_captured</code> to sent (on version 2 the composition → <code>frame_captured</code> part is shown as change → capture arrival). Those stamps could be taken after the capture, so an action with a negative stage is counted as invalid and left out of the chart, and its cycle out of the cycle chart. Each bar stacks the stages' own statistic; the whole is measured per action.",
+        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps and the frame's arrival and encode times need <code>stages_version</code> 3. For versions 1 and 2 the queue is decoded → selected, dispatch is selected → first input, button down → up is first → last input (the button-down <code>SendInput</code> wait cannot be separated), and the frame is one combined stage from <code>frame_captured</code> to sent (on version 2 the composition → <code>frame_captured</code> part is shown as change → capture arrival). Those stamps could be taken after the capture, so an action with a negative stage is counted as invalid and left out of the chart, and its cycle out of the cycle chart. Each bar stacks the stages' own statistic; the whole is measured per action. The change is the action's app-specific change only if it came before the next action's first input and before the next command arrived; otherwise, and for actions without one, it is the first new composite after the input, and the note under each chart says how many of each. A change is taken as no later than its picture's arrival from capture: rows before <code>stages_version</code> 4 stamped it with Windows' present target, about a refresh after the composition.",
         "actions",
         &b.client,
     );

@@ -734,3 +734,68 @@ fn a_recording_without_actions_has_no_breakdown_charts() {
     let section = html.split_once(r#"<section id="breakdown">"#).unwrap().1.split_once("</section>").unwrap().0;
     assert!(section.contains("Nothing measured in this recording.") && !section.contains("<svg"));
 }
+
+#[test]
+fn an_app_specific_change_after_the_next_input_or_command_falls_back_to_the_first_composite() {
+    let mut rows = three_clicks();
+    // The fourth click's region changed at +150, after the fifth click arrived at +100: the fifth's.
+    rows.extend(v3_click(4000, "cmd:c4", 4150));
+    rows.extend(v3_click(4100, "cmd:c5", 4130));
+    // The sixth's region changed at +30, after a move sent with it (same arrival) began its input at +10.
+    rows.extend(v3_click(5000, "cmd:c6", 5030));
+    let mut with_it = v3_move(5000, "cmd:m6");
+    with_it["data"]["batch_seq"] = json!(5000);
+    with_it["data"]["stamps"]["input_first_ns"] = json!(5010 * MS);
+    rows.push(with_it);
+    // The seventh's check found no app-specific change.
+    let mut seventh = v3_click(6000, "cmd:c7", 6030);
+    seventh[1]["data"]["first_region_ns"] = Value::Null;
+    rows.extend(seventh);
+    let model = Model::read(rows);
+    let b = super::breakdown::breakdowns(&model);
+    let click = &b.client[0];
+    assert_eq!((click.actions, click.app_specific, click.any_composite), (7, 4, 3));
+    assert_eq!((click.no_record, click.none_found, click.after_next), (0, 1, 2));
+    // The fallback is the stage row's frame: up at +20 → composed at +30, as for the others.
+    assert_eq!(click.parts[5].spread.map(|s| (s.count, s.max)), Some((7, 10.0)));
+    let html = super::bars::html(&b).unwrap();
+    assert!(
+        html.contains("Change basis: 4 app-specific")
+            && html.contains(
+                "3 first new composite after the input (1 its check found no app-specific change, 2 its app-specific change came after the next action's input or the next command"
+            ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_cycle_whose_server_residual_is_negative_is_left_out_under_its_own_reason() {
+    let mut rows = three_clicks();
+    // Sent at +46, the next command at +60: with a 31 ms round trip the server had −17 ms.
+    rows.extend(v3_click(7000, "cmd:c8", 7030));
+    rows.push(v3_move(7060, "cmd:m8"));
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let click = &b.owner[0];
+    assert_eq!(click.excluded, [(super::breakdown::NEGATIVE_RESIDUAL, 1)]);
+    assert_eq!(click.whole.spread.map(|s| (s.count, s.max)), Some((3, 500.0)), "the three clean cycles");
+    assert_eq!(b.client[0].app_specific, 4, "its change still counts for our own time");
+    let html = super::bars::html(&b).unwrap();
+    assert!(html.contains("<b>Excluded: 1 cycle</b> (1 server residual negative"), "{html}");
+}
+
+#[test]
+fn a_present_target_after_the_arrival_counts_as_the_arrival() {
+    let mut rows = vec![origin()];
+    for s in [1000u64, 2000, 3000] {
+        // A `stages_version` 3 row: the composition stamped with the present target, 12 ms after the
+        // picture arrived at +33.
+        let mut click = v3_click(s, &format!("cmd:c{s}"), s + 45);
+        click[0]["data"]["stamps"]["frame_composed_ns"] = json!((s + 45) * MS);
+        click[1]["data"]["first_frame_ns"] = json!((s + 45) * MS);
+        rows.extend(click);
+    }
+    let b = super::breakdown::breakdowns(&Model::read(rows));
+    let stages = values(&b.client[0], |s| s.max);
+    assert_eq!(stages[5..7], [Some(13.0), Some(0.0)], "up → arrival is the app's, never a negative change → arrival");
+    assert_eq!(b.client[0].app_specific, 3);
+}

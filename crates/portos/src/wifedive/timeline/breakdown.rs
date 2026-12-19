@@ -58,9 +58,25 @@ impl Part {
     }
 }
 
+/// What an action's change was measured on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// The app-specific change of the action's own check, before the next action's input and the
+    /// next command.
+    AppSpecific,
+    /// The first new composite after the input: no `e2e.visual_evidence` row named the action.
+    NoRecord,
+    /// The first new composite after the input: the action's check found no app-specific change.
+    NoneFound,
+    /// The first new composite after the input: the app-specific change came only after the next
+    /// action's input or the next command arrived, so it may be that one's.
+    AfterNext,
+}
+
 /// One chart for one kind of action: its parts, the measured whole, and how many actions of the kind
-/// there were. `app_specific` and `any_composite` count the actions whose change was the action's own
-/// check, or (no app-specific record) the first new composite after the input.
+/// there were. `app_specific` counts the actions whose change was the action's own check, and
+/// `any_composite` those measured on the first new composite after the input instead, split by why in
+/// `no_record`, `none_found` and `after_next`.
 #[derive(Debug)]
 pub struct Breakdown {
     pub kind: &'static str,
@@ -69,6 +85,9 @@ pub struct Breakdown {
     pub whole: Part,
     pub app_specific: usize,
     pub any_composite: usize,
+    pub no_record: usize,
+    pub none_found: usize,
+    pub after_next: usize,
     /// Cycles left out, per reason (owner chart).
     pub excluded: Vec<(&'static str, usize)>,
     /// Actions whose combined capture → sent came out negative and was not used (client chart).
@@ -85,7 +104,7 @@ pub struct Breakdowns {
 /// When an action's change showed and the frame that carried it went through our pipeline.
 struct Change {
     at: f64,
-    app_specific: bool,
+    basis: Basis,
     /// Version 2's capture mark, when the stage row's frame is the change's.
     captured: Option<f64>,
     arrived: Option<f64>,
@@ -112,33 +131,42 @@ impl<'a> Pictures<'a> {
 }
 
 /// The change an action made: the app-specific change when an `e2e.visual_evidence` row named the
-/// action (none if it found none), else the first new composite after the input.
-fn change(a: &Action, pictures: &Pictures) -> Option<Change> {
-    let stage_frame = |at: f64, app_specific: bool| Change {
+/// action and found one before `deadline` (the next action's input or the next command, whichever came
+/// first), else the first new composite after the input. A change is never after its picture was
+/// taken from capture: rows before `stages_version` 4 stamped the composition with Windows' present
+/// target, about a refresh after that.
+fn change(a: &Action, pictures: &Pictures, deadline: f64) -> Option<Change> {
+    let stage_frame = |at: f64, basis: Basis| Change {
         at,
-        app_specific,
+        basis,
         captured: a.at("frame_composed").and(a.at("frame_captured")),
         arrived: a.at("frame_arrived"),
         encode_start: a.at("frame_encode_start"),
         encoded: a.at("frame_encoded"),
         sent: a.at("frame_sent"),
     };
-    if !a.evidence {
-        return a.visible().map(|at| stage_frame(at, false));
-    }
-    let at = a.app_change?;
-    if a.at("frame_composed").is_some_and(|c| (c - at).abs() <= SAME_FRAME_MS) {
-        return Some(stage_frame(at, true));
-    }
-    // A later picture than the stage row's: its own video row has the split.
-    let Some((composed, f)) = pictures.from(at) else {
-        return Some(Change { at, app_specific: true, captured: None, arrived: None, encode_start: None, encoded: None, sent: None });
+    let app = match (a.evidence, a.app_change) {
+        (false, _) => Err(Basis::NoRecord),
+        (true, None) => Err(Basis::NoneFound),
+        (true, Some(at)) if at >= deadline => Err(Basis::AfterNext),
+        (true, Some(at)) => Ok(at),
     };
-    let arrived = f.composed_to_arrived.map(|d| composed + d);
-    let encode_start = arrived.zip(f.arrived_to_encoder).map(|(t, d)| t + d);
-    let encoded = encode_start.zip(f.encode).map(|(t, d)| t + d);
-    let sent = f.composition_to_send.map(|d| composed + d).or_else(|| encoded.zip(f.encoded_to_send).map(|(t, d)| t + d));
-    Some(Change { at, app_specific: true, captured: None, arrived, encode_start, encoded, sent })
+    let c = match app {
+        Err(basis) => stage_frame(a.visible()?, basis),
+        Ok(at) if a.at("frame_composed").is_some_and(|c| (c - at).abs() <= SAME_FRAME_MS) => stage_frame(at, Basis::AppSpecific),
+        // A later picture than the stage row's: its own video row has the split.
+        Ok(at) => match pictures.from(at) {
+            None => Change { at, basis: Basis::AppSpecific, captured: None, arrived: None, encode_start: None, encoded: None, sent: None },
+            Some((composed, f)) => {
+                let arrived = f.composed_to_arrived.map(|d| composed + d);
+                let encode_start = arrived.zip(f.arrived_to_encoder).map(|(t, d)| t + d);
+                let encoded = encode_start.zip(f.encode).map(|(t, d)| t + d);
+                let sent = f.composition_to_send.map(|d| composed + d).or_else(|| encoded.zip(f.encoded_to_send).map(|(t, d)| t + d));
+                Change { at, basis: Basis::AppSpecific, captured: None, arrived, encode_start, encoded, sent }
+            }
+        },
+    };
+    Some(Change { at: c.arrived.map_or(c.at, |arrived| c.at.min(arrived)), ..c })
 }
 
 fn diff(to: Option<f64>, from: Option<f64>) -> Option<f64> {
@@ -157,12 +185,15 @@ pub const NO_NEXT: &str = "no later command";
 pub const OTHER_TURN: &str = "next command in another request turn";
 pub const USER_SPEECH: &str = "user speech in between";
 pub const INVALID_FRAME: &str = "frame stamps out of order (invalid)";
+pub const NEGATIVE_RESIDUAL: &str = "server residual negative (the next command arrived before our frame could have reached the server)";
 
 /// What the cycles and frame lookups need from the whole recording.
 struct Context<'a> {
     pictures: Pictures<'a>,
     /// Each action's received time and index, sorted by time.
     arrivals: Vec<(f64, usize)>,
+    /// Each action's first input, sorted.
+    inputs: Vec<f64>,
     rtt: Vec<(f64, f64)>,
     /// The highest action ordinal of each batch.
     last_in_batch: BTreeMap<u64, u64>,
@@ -182,7 +213,17 @@ impl<'a> Context<'a> {
                 *last = (*last).max(ordinal);
             }
         }
-        Self { pictures: Pictures::new(&model.frames), arrivals, rtt, last_in_batch, model }
+        let mut inputs: Vec<f64> = model.actions.iter().filter_map(input_start).collect();
+        inputs.sort_by(f64::total_cmp);
+        Self { pictures: Pictures::new(&model.frames), arrivals, inputs, rtt, last_in_batch, model }
+    }
+
+    /// The latest `a`'s app-specific change can be its own: before the next action's first input and
+    /// before the next command arrived. Infinite when neither came.
+    fn deadline(&self, a: &Action) -> f64 {
+        let next_input = input_start(a).and_then(|t| self.inputs.iter().copied().find(|x| *x > t));
+        let next_command = a.at("received").and_then(|t| self.arrivals.iter().map(|(x, _)| *x).find(|x| *x > t));
+        next_input.unwrap_or(f64::INFINITY).min(next_command.unwrap_or(f64::INFINITY))
     }
 
     /// The next command after `sent` and whether it is still `a`'s model turn: `Err` says why not.
@@ -211,11 +252,20 @@ impl<'a> Context<'a> {
     }
 }
 
-/// One action's samples: its change's basis (`Some(true)`: app-specific), its stages and the whole
+/// When an action's input began: its first step's `SendInput` or `input_first`, whichever is earlier.
+fn input_start(a: &Action) -> Option<f64> {
+    let step = a.steps.first().and_then(|s| s.send_start);
+    match (step, a.at("input_first")) {
+        (Some(s), Some(f)) => Some(s.min(f)),
+        (s, f) => s.or(f),
+    }
+}
+
+/// One action's samples: its change's basis, its stages and the whole
 /// received → changed frame sent, and its cycle by owner and the whole received → next command, or
 /// why its cycle was left out. `invalid`: an older row's capture stage came out negative.
 struct Samples {
-    basis: Option<bool>,
+    basis: Option<Basis>,
     stages: [Option<f64>; STAGES.len()],
     whole: Option<f64>,
     invalid: bool,
@@ -235,7 +285,7 @@ impl Samples {
         let main: Option<&Step> = a.steps.iter().find(|s| s.kind != "move").or_else(|| a.steps.first());
         let last = a.steps.last();
         let input_end = last.and_then(|s| s.send_end).or_else(|| a.at("input_last"));
-        let c = change(a, &cx.pictures);
+        let c = change(a, &cx.pictures, cx.deadline(a));
         let at = c.as_ref().map(|c| c.at);
         let frame = |pick: fn(&Change) -> Option<f64>| c.as_ref().and_then(pick);
         let sent = frame(|c| c.sent);
@@ -288,17 +338,17 @@ impl Samples {
                 Ok(_) if invalid || sent < at => excluded = Some(INVALID_FRAME),
                 Ok(next) => {
                     let network = rtt_at(&cx.rtt, next);
-                    owners = [
-                        input_end.map(|end| end - received + sent - at),
-                        input_end.map(|end| at - end),
-                        network,
-                        network.map(|n| next - sent - n),
-                    ];
-                    cycle = Some(next - received);
+                    let server = network.map(|n| next - sent - n);
+                    if server.is_some_and(|s| s < 0.0) {
+                        excluded = Some(NEGATIVE_RESIDUAL);
+                    } else {
+                        owners = [input_end.map(|end| end - received + sent - at), input_end.map(|end| at - end), network, server];
+                        cycle = Some(next - received);
+                    }
                 }
             }
         }
-        Self { basis: c.map(|c| c.app_specific), stages, whole, invalid, owners, cycle, excluded }
+        Self { basis: c.map(|c| c.basis), stages, whole, invalid, owners, cycle, excluded }
     }
 }
 
@@ -316,13 +366,17 @@ fn breakdown<const N: usize>(
         .map(|(i, name)| Part::new(name, &columns.iter().filter_map(|c| c.get(i).copied().flatten()).collect::<Vec<_>>()))
         .collect();
     let wholes: Vec<f64> = samples.iter().filter_map(|s| whole(s)).collect();
+    let count = |basis: Basis| samples.iter().filter(|s| s.basis == Some(basis)).count();
     Breakdown {
         kind,
         actions: samples.len(),
         parts,
         whole: Part::new("measured whole", &wholes),
-        app_specific: samples.iter().filter(|s| s.basis == Some(true)).count(),
-        any_composite: samples.iter().filter(|s| s.basis == Some(false)).count(),
+        app_specific: count(Basis::AppSpecific),
+        any_composite: samples.iter().filter(|s| s.basis.is_some_and(|b| b != Basis::AppSpecific)).count(),
+        no_record: count(Basis::NoRecord),
+        none_found: count(Basis::NoneFound),
+        after_next: count(Basis::AfterNext),
         excluded: Vec::new(),
         invalid: 0,
     }
