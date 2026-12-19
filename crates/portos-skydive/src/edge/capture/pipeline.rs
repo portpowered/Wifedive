@@ -6,25 +6,37 @@ use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_media::clock::{ClockMap, MonoTime};
 use portos_skydive_media::geom::Letterbox;
 use portos_skydive_media::pace::{InputHint, Pacing};
-use portos_skydive_media::{EncodedFrame, FrameKind, MediaConfig, MediaError, MediaPipeline, MediaWarnings, MonitorChoice, MonitorRect};
+use portos_skydive_media::{
+    EncodedFrame, FrameKind, MediaConfig, MediaError, MediaPipeline, MediaSetup, MediaWarnings, MonitorChoice, MonitorRect,
+};
 
 use super::avatar::AvatarWatch;
 use super::{CaptureLane, FIRST_FRAME_MS, Frame, FrameSource};
 use crate::clock::SessionClock;
 use crate::edge::MediaLane;
 
-/// The encoder's bitrates in bits a second (`context_bitrate_kbps`, `inspect_bitrate_kbps`), and
-/// the context video's pacing (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`).
+/// The encoder's bitrates in bits a second (`context_bitrate_kbps`, `inspect_bitrate_kbps`), the
+/// context video's pacing (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`), the
+/// encoders' speed (`encoder_quality_vs_speed`) and the device's GPU priority
+/// (`video_gpu_priority`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoRates {
     pub context: u32,
     pub inspect: u32,
     pub pacing: Pacing,
+    pub quality_vs_speed: u32,
+    pub gpu_priority: u32,
 }
 
 impl Default for VideoRates {
     fn default() -> Self {
-        Self { context: portos_skydive_media::CONTEXT_BITRATE, inspect: portos_skydive_media::INSPECT_BITRATE, pacing: Pacing::default() }
+        Self {
+            context: portos_skydive_media::CONTEXT_BITRATE,
+            inspect: portos_skydive_media::INSPECT_BITRATE,
+            pacing: Pacing::default(),
+            quality_vs_speed: portos_skydive_media::setup::QUALITY_VS_SPEED,
+            gpu_priority: portos_skydive_media::setup::GPU_PRIORITY,
+        }
     }
 }
 
@@ -114,6 +126,10 @@ impl FrameSource for MediaPipeline {
     fn warnings(&self) -> MediaWarnings {
         Self::warnings(self)
     }
+
+    fn setup(&self) -> Option<MediaSetup> {
+        Some(Self::setup(self))
+    }
 }
 
 impl MediaLane {
@@ -141,6 +157,8 @@ impl MediaLane {
             context_bitrate: rates.context,
             inspect_bitrate: rates.inspect,
             pacing: rates.pacing,
+            quality_vs_speed: rates.quality_vs_speed,
+            gpu_priority: rates.gpu_priority,
             ..MediaConfig::new(clock)
         };
         CaptureLane::spawn(

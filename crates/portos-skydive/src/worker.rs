@@ -188,7 +188,9 @@ impl CallStatus {
             if let Some(overflow) = s.overflow() {
                 v["overflow"] = json!(overflow);
             }
-            v["media"] = json!({ "captureRestarts": s.media.restarts, "encoderRestarts": s.media.encoder_restarts });
+            v["media"] = json!({
+                "captureRestarts": s.media.restarts, "encoderRestarts": s.media.encoder_restarts, "setup": s.media.setup_json(),
+            });
             let h = &s.hooks;
             v["hooks"] = json!({
                 "physical": h.physical,

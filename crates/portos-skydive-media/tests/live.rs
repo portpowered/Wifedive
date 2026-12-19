@@ -168,6 +168,7 @@ fn run(config: MediaConfig) {
     println!("display: {}x{} at ({}, {}), {} dpi", info.display.width, info.display.height, rect.left, rect.top, rect.dpi);
     println!("context encoder: {:?}", info.context);
     println!("inspect encoder: {:?}", info.inspect);
+    println!("GPU priority: {:?}", pipeline.setup().gpu_priority);
     for kind in [FrameKind::Context, FrameKind::Inspect] {
         let lb = pipeline.letterbox(kind);
         println!(
@@ -185,7 +186,11 @@ fn run(config: MediaConfig) {
         assert_eq!((lb.offset_x(), lb.offset_y()), (0, 0), "no bars");
     }
     for encoder in [&info.context, &info.inspect] {
-        assert!(!encoder.refused.contains(&"GOP size"), "{}: no GOP setting, so it may insert IDRs of its own", encoder.name);
+        assert!(
+            !encoder.refused.contains(portos_skydive_media::CodecSetting::GopSize),
+            "{}: no GOP setting, so it may insert IDRs of its own",
+            encoder.name
+        );
     }
     let run = take(&mut pipeline, CONTEXT_FRAMES, &[15, 40]);
     let warnings = pipeline.warnings();

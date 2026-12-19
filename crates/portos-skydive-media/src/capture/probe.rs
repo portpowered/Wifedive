@@ -25,7 +25,8 @@ impl DesktopPixelProbe {
         }
         let com = Com::new()?;
         let monitor = primary_monitor();
-        let gpu = Gpu::for_monitor(monitor)?;
+        // A probe keeps no deadline: Windows's default GPU priority (0).
+        let gpu = Gpu::for_monitor(monitor, 0)?;
         let staging = staging_pixel(&gpu)?;
         let capture = DisplayCapture::new(&gpu, monitor)?;
         let _ = capture.session.SetIsCursorCaptureEnabled(false);

@@ -130,6 +130,7 @@ fn the_installed_worker_is_idle_and_answers_get_status() {
         "pointer_quiet_period_ms": 50, "keyboard_quiet_period_ms": 0, "click_quiet_period_ms": 10000, "pointer_deadzone_px": 8,
         "secure_desktop_wait_ms": 5000, "context_bitrate_kbps": 1500, "inspect_bitrate_kbps": 20000, "input_step_ms": 16, "slow_action_threshold_ms": 250,
         "video_base_fps": 30, "video_max_fps": 60, "video_predict_refreshes": 2,
+        "encoder_quality_vs_speed": 0, "video_gpu_priority": 7,
     });
     assert_eq!(settings, &want, "{v}");
 

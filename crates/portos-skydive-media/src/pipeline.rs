@@ -28,6 +28,7 @@ use crate::geom::Letterbox;
 use crate::nal::level_for;
 use crate::pace::{InputHint, PacedFrame, Prediction, SendReason};
 use crate::schedule::{FrameJob, FrameScheduler, InflightMarks, KeyframeLatch};
+use crate::setup::MediaSetup;
 use crate::{
     CONTEXT_BITRATE, CaptureMark, Epoch, Fatal, FrameKind, INSPECT_BITRATE, MediaError, MediaWarnings, MonitorChoice, MonitorRect, Size,
     display_changed,
@@ -161,6 +162,7 @@ impl Lane<WindowsCapture> {
             gop: NO_PERIODIC_IDR,
             level: Some(u32::from(level)),
             wait_ms: config.encode_wait_ms,
+            quality_vs_speed: Some(config.quality_vs_speed),
         };
         let mut encoder = H264Encoder::new(with.gpu, with.manager, params, config.hardware)?;
         let scaler = Scaler::new(with.gpu, display, size, SURFACES)?;
@@ -168,7 +170,7 @@ impl Lane<WindowsCapture> {
         Ok(Self {
             kind,
             params,
-            info: encoder.info.clone(),
+            info: encoder.info,
             encoder: Some(encoder),
             scaler,
             letterbox,
@@ -250,7 +252,7 @@ impl MediaPipeline<WindowsCapture> {
     pub fn new(config: MediaConfig, first_frame_ms: u32) -> Result<Self, MediaError> {
         let mf = MfRuntime::start()?;
         let (monitor, rect) = resolve(config.monitor)?;
-        let gpu = Gpu::for_monitor(monitor)?;
+        let gpu = Gpu::for_monitor(monitor, config.gpu_priority)?;
         let mut capture = DisplayCapture::new(&gpu, monitor)?;
         let deadline = clock::now().add_ns(u64::from(first_frame_ms) * clock::NS_PER_MS);
         let first = loop {
@@ -352,9 +354,16 @@ impl MediaPipeline<WindowsCapture> {
         PipelineInfo {
             adapter: self.device.gpu.adapter.clone(),
             display: self.device.capture.size(),
-            context: self.context.info.clone(),
-            inspect: self.inspect.info.clone(),
+            context: self.context.info,
+            inspect: self.inspect.info,
         }
+    }
+
+    /// What took effect: both encoders (name, settings accepted and refused, MMCSS) and the
+    /// device's GPU priority. Fixed-size: the lane reads it every step without allocating.
+    #[must_use]
+    pub fn setup(&self) -> MediaSetup {
+        MediaSetup { context: self.context.info, inspect: self.inspect.info, gpu_priority: self.device.gpu.priority }
     }
 
     /// What the worker should log once when it changes.

@@ -114,6 +114,7 @@ impl Run {
         if let Some(r) = &report {
             log_loop(r);
         }
+        log_media_setup(&media);
         if !latency.stages.is_empty() {
             tracing::info!("skydive latency stages in us (p50/p90/p99/max, count): {}", stages_line(&latency));
         }
@@ -138,6 +139,17 @@ const NS_PER_US: u64 = 1_000;
 const US_PER_MS: u64 = 1_000;
 
 /// The call-end log lines from the loop: its own counts and timings, and the core's latencies.
+fn log_media_setup(media: &crate::edge::media::MediaStats) {
+    if let Some(setup) = &media.setup {
+        tracing::info!(
+            "skydive media setup: {}; lane thread above normal {}, unthrottled {}",
+            crate::edge::media::setup_line(setup),
+            media.thread_raised,
+            media.thread_unthrottled,
+        );
+    }
+}
+
 fn log_loop(r: &crate::run_loop::LoopReport) {
     let m = r.schedule.metrics();
     tracing::info!("skydive loop: {}", loop_line(&r.stats, m.overruns));

@@ -7,7 +7,14 @@
 //! Hardware encoders are asynchronous: they say when they want input and
 //! when output is ready through their event queue. The events are taken
 //! with `BeginGetEvent` and a callback that signals a Win32 event, so every
-//! wait has a deadline.
+//! wait has a deadline. The callback runs on an MMCSS work queue, and an
+//! encoder that offers `IMFRealTimeClientEx` is asked to register its own
+//! threads with MMCSS too; either may be refused, and what took effect is in
+//! [`EncoderInfo`].
+//!
+//! Every codec setting is optional (an encoder that refuses one keeps its
+//! default there); speed is preferred over quality
+//! (`CODECAPI_AVEncCommonQualityVsSpeed`, `encoder_quality_vs_speed`).
 //!
 //! Every `unsafe` block makes one COM or Win32 call or pointer access and
 //! says why it is sound.
@@ -17,6 +24,8 @@
 
 // The offline owner tool shares the receiver's MF source and existing Windows
 // bindings. No decoder or extra dependency in the shipping capture path.
+#[cfg(test)]
+mod bench;
 mod configure;
 mod events;
 mod media;
@@ -34,10 +43,10 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264EncoderMFT, CODECAPI_AVEncVideoForceKeyFrame, ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer,
-    IMFSample, IMFShutdown, IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFCreateDXGISurfaceBuffer,
-    MFCreateSample, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    IMFRealTimeClientEx, IMFSample, IMFShutdown, IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
+    MFCreateDXGISurfaceBuffer, MFCreateSample, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -45,19 +54,8 @@ use windows::core::{IUnknown, Interface};
 
 use crate::capture::{Gpu, os};
 use crate::clock::{self, MonoTime, NS_PER_MS};
+pub(crate) use crate::setup::EncoderInfo;
 use crate::{MediaError, Size};
-
-/// Which encoder runs and how.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EncoderInfo {
-    pub name: String,
-    pub hardware: bool,
-    /// An asynchronous (event-driven) transform, as hardware encoders are.
-    pub asynchronous: bool,
-    pub size: Size,
-    /// Codec settings the encoder refused (it runs with its defaults there).
-    pub refused: Vec<&'static str>,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct EncodeParams {
@@ -69,6 +67,32 @@ pub struct EncodeParams {
     pub level: Option<u32>,
     /// How long to wait for the encoder before giving the frame up for now.
     pub wait_ms: u32,
+    /// `CODECAPI_AVEncCommonQualityVsSpeed` (0 fastest to 100 best quality); `None` leaves the
+    /// encoder's default.
+    pub quality_vs_speed: Option<u32>,
+}
+
+/// The MMCSS task index `IMFRealTimeClientEx::RegisterThreadsEx` is given: 0 asks for a new one.
+const NEW_TASK: u32 = 0;
+/// The base priority of the encoder's MMCSS-registered threads and work items, relative to the
+/// task's: the task's own.
+const TASK_BASE_PRIORITY: i32 = 0;
+
+/// Asks an encoder that offers `IMFRealTimeClientEx` to register its threads with MMCSS and to
+/// run its work items on `queue` (the events' MMCSS queue). Whether the threads were registered.
+fn register_realtime(mft: &IMFTransform, queue: Option<u32>) -> bool {
+    if !events::mmcss_allowed() {
+        return false;
+    }
+    let Ok(client) = mft.cast::<IMFRealTimeClientEx>() else { return false };
+    let mut task = NEW_TASK;
+    // SAFETY: `task` is a valid place for the task index; the class name is a static string.
+    let registered = unsafe { client.RegisterThreadsEx(&raw mut task, events::MMCSS_TASK, TASK_BASE_PRIORITY) }.is_ok();
+    if let Some(queue) = queue {
+        // SAFETY: plain COM call with a queue we hold locked for the encoder's life.
+        let _ = unsafe { client.SetWorkQueueEx(queue, TASK_BASE_PRIORITY) };
+    }
+    registered
 }
 
 /// Where each access unit the encoder gives back goes, with its sample time.
@@ -159,7 +183,11 @@ impl H264Encoder {
         // SAFETY: the manager pointer stays valid: the encoder takes its own reference.
         unsafe { mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize) }.map_err(os("encoder Direct3D manager"))?;
         let events = if asynchronous { Some(Events::new(mft.cast().map_err(os("encoder events"))?)?) } else { None };
-        let mut encoder = Self::configure(mft, params, name, true, asynchronous, events)?;
+        let queue = events.as_ref().and_then(Events::queue);
+        let mmcss_threads = register_realtime(&mft, queue);
+        let mut encoder = Self::configure(mft, params, &name, true, asynchronous, events)?;
+        encoder.info.mmcss_events = queue.is_some();
+        encoder.info.mmcss_threads = mmcss_threads;
         encoder.activate = Some(activate);
         Ok(encoder)
     }
@@ -168,19 +196,22 @@ impl H264Encoder {
         // SAFETY: the CLSID is a valid static GUID and no outer object is given.
         let mft: IMFTransform = unsafe { CoCreateInstance(&CLSID_MSH264EncoderMFT, None::<&IUnknown>, CLSCTX_INPROC_SERVER) }
             .map_err(os("software encoder"))?;
-        Self::configure(mft, params, "Microsoft H.264 software encoder".to_owned(), false, false, None)
+        let mmcss_threads = register_realtime(&mft, None);
+        let mut encoder = Self::configure(mft, params, "Microsoft H.264 software encoder", false, false, None)?;
+        encoder.info.mmcss_threads = mmcss_threads;
+        Ok(encoder)
     }
 
     fn configure(
         mft: IMFTransform,
         params: EncodeParams,
-        name: String,
+        name: &str,
         hardware: bool,
         asynchronous: bool,
         events: Option<Events>,
     ) -> Result<Self, MediaError> {
         let codec: Option<ICodecAPI> = mft.cast().ok();
-        let refused = codec.as_ref().map_or_else(Vec::new, |codec| configure::apply_codec_settings(codec, params));
+        let (accepted, refused) = codec.as_ref().map_or_default(|codec| configure::apply_codec_settings(codec, params));
         configure::set_media_types(&mft, params)?;
         let out_sample = configure::output_sample(&mft, params)?;
         configure::start_streaming(&mft)?;
@@ -194,7 +225,16 @@ impl H264Encoder {
             activate: None,
             params,
             credits: 0,
-            info: EncoderInfo { name, hardware, asynchronous, size: params.size, refused },
+            info: EncoderInfo {
+                name: name.into(),
+                hardware,
+                asynchronous,
+                size: params.size,
+                accepted,
+                refused,
+                mmcss_events: false,
+                mmcss_threads: false,
+            },
         })
     }
 

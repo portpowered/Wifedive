@@ -1,5 +1,6 @@
 use super::{CONTEXT_BITRATE, ClockMap, ENCODE_WAIT_MS, INSPECT_BITRATE, MonitorChoice};
 use crate::pace::Pacing;
+use crate::setup::{GPU_PRIORITY, QUALITY_VS_SPEED};
 /// What the pipeline captures and how it encodes.
 #[derive(Debug, Clone, Copy)]
 pub struct MediaConfig {
@@ -17,10 +18,16 @@ pub struct MediaConfig {
     pub hardware: bool,
     /// How long one step waits for the encoder.
     pub encode_wait_ms: u32,
+    /// The encoders' `CODECAPI_AVEncCommonQualityVsSpeed`, 0 (fastest) to 100 (best quality)
+    /// (`encoder_quality_vs_speed`).
+    pub quality_vs_speed: u32,
+    /// The Direct3D device's GPU thread priority, 0 (Windows's default) to 7 (`video_gpu_priority`).
+    pub gpu_priority: u32,
 }
 
 impl MediaConfig {
-    /// The primary display, the default pacing (a steady 30 fps), hardware first, stamped with `clock`.
+    /// The primary display, the default pacing (a steady 30 fps), hardware first, the fastest encode
+    /// and the highest GPU priority, stamped with `clock`.
     #[must_use]
     pub fn new(clock: ClockMap) -> Self {
         Self {
@@ -31,6 +38,8 @@ impl MediaConfig {
             inspect_bitrate: INSPECT_BITRATE,
             hardware: true,
             encode_wait_ms: ENCODE_WAIT_MS,
+            quality_vs_speed: QUALITY_VS_SPEED,
+            gpu_priority: GPU_PRIORITY,
         }
     }
 }

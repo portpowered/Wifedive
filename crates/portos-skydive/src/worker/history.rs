@@ -92,6 +92,7 @@ fn add_counts(entry: &mut Value, status: Option<&SessionStatus>, report: &Sessio
         "succeeded": t.results_succeeded, "failed": t.results_failed,
         "skipped": t.results_skipped, "interrupted": t.results_interrupted,
     });
+    entry["media"] = json!({"setup": status.map_or(&report.media, |s| &s.media).setup_json()});
 }
 
 fn error_reason(error: &RpcError) -> Option<&str> {
@@ -144,5 +145,10 @@ mod tests {
         want.sort_unstable();
         assert_eq!(got, want);
         assert!(fields.iter().all(|f| entry["loop"][f] == 0), "{entry}");
+        // No pipeline: no encoders, nothing raised.
+        assert_eq!(
+            entry["media"]["setup"],
+            json!({"context": null, "inspect": null, "gpuPriority": null, "thread": {"aboveNormal": false, "unthrottled": false}})
+        );
     }
 }
