@@ -72,6 +72,11 @@ impl FrameScheduler {
         self.pacer.input_step(at);
     }
 
+    /// The executor injected a pointer move at `at` ([`FramePacer::input_move`]).
+    pub fn input_move(&mut self, at: MonoTime) {
+        self.pacer.input_move(at);
+    }
+
     /// The outcome of the latest input's prediction, once.
     pub fn take_prediction(&mut self) -> Option<Prediction> {
         self.pacer.take_prediction()

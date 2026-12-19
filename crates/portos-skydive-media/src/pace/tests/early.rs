@@ -1,0 +1,249 @@
+//! Holding changes composed too early to show a click or key press (`video_hold_early_changes`):
+//! the server's pointer move a few ms before a click no longer takes the slot the click's answer
+//! needs.
+
+use super::*;
+
+/// A click as the server makes it: a move onto the target at `at`, the click `press_ns` later, and
+/// the app's answer `answer` refreshes after the composite the pointer is drawn on (none: nothing
+/// visible).
+#[derive(Debug, Clone, Copy)]
+struct Click {
+    at: u64,
+    press_ns: u64,
+    answer: Option<u64>,
+}
+
+/// The first composite at or after `at` on the 60 Hz grid of [`run_click`].
+fn composite_at_or_after(at: u64, t: u64) -> u64 {
+    2 * MS + (at - 2 * MS).div_ceil(t) * t
+}
+
+/// A 60 Hz display whose grid the pacer learned from half a second of changes, still until the
+/// click (with `avatar`, our avatar redrawing on every composite), then `click`. With
+/// `hint_at_move` the pacer hears the press at the move (what a hint from the executor that a
+/// click follows would give) instead of when it is injected. Returns the sim, the composite the
+/// pointer was drawn on and the answer's.
+fn run_click(pacing: Pacing, avatar: bool, click: Click, hint_at_move: bool) -> (Sim, u64, Option<u64>) {
+    let t = hz(60.0);
+    let mut sim = Sim::new(pacing);
+    sim.pacer.classify(avatar);
+    let pointer = composite_at_or_after(click.at, t);
+    let answer = click.answer.map(|n| pointer + n * t);
+    for n in 0..2 * SECOND / t {
+        let c = 2 * MS + n * t;
+        let app = c < SECOND / 2 || c == pointer || Some(c) == answer;
+        if avatar {
+            sim.read(c, !app);
+        } else if app {
+            sim.change(c);
+        }
+    }
+    sim.step(click.at);
+    sim.input(if hint_at_move { click.at } else { click.at + click.press_ns });
+    sim.run(2 * SECOND);
+    check(&sim, pacing, Some(t));
+    (sim, pointer, answer)
+}
+
+/// From the arrival of the picture composed at `composed` to the frame that showed it.
+fn slot_wait(sim: &Sim, composed: u64) -> u64 {
+    let shown = sim.sent.iter().find(|s| s.send.source.0 >= composed).unwrap_or_else(|| panic!("{composed} never shown"));
+    shown.at.since(MonoTime(composed + LAG))
+}
+
+/// Clicks at 48 phases against the grid and the steady slots, each 0 to 5 ms after its move,
+/// answered `answer` refreshes after the pointer's composite: the click (whether the pointer's
+/// picture arrived before the press, so the pacer could not hold it) and its answer's slot wait.
+fn clicks_at_phases(pacing: Pacing, avatar: bool, answer: u64, hint_at_move: bool) -> Vec<(Click, bool, u64)> {
+    (0..48u64)
+        .map(|k| {
+            let click = Click { at: SECOND + k * 1_400_000 + 300_000, press_ns: (k * 7 % 6) * MS, answer: Some(answer) };
+            let (sim, pointer, answered) = run_click(pacing, avatar, click, hint_at_move);
+            let before_press = pointer + LAG < click.at + click.press_ns;
+            (click, before_press, slot_wait(&sim, answered.unwrap_or_default()))
+        })
+        .collect()
+}
+
+fn mean_ms(waits: impl Iterator<Item = u64>) -> f64 {
+    let w: Vec<u64> = waits.collect();
+    w.iter().sum::<u64>() as f64 / w.len().max(1) as f64 / 1e6
+}
+
+#[test]
+fn a_clicks_answer_finds_the_slot_the_pointer_move_would_have_taken() {
+    let off = Pacing { hold_early_changes: false, ..Pacing::default() };
+    let mut report = String::new();
+    for avatar in [false, true] {
+        let on = clicks_at_phases(Pacing::default(), avatar, 2, false);
+        let without = clicks_at_phases(off, avatar, 2, false);
+        let (avg_on, avg_off) = (mean_ms(on.iter().map(|c| c.2)), mean_ms(without.iter().map(|c| c.2)));
+        let missed = on.iter().filter(|c| c.1).count();
+        let _ = writeln!(
+            report,
+            "avatar {avatar}: answer's slot wait {avg_on:.2} ms with the rule, {avg_off:.2} ms without ({missed}/48 moves before the press)"
+        );
+        // With the avatar shown, the answer waits for its reading (`READ`, at most
+        // `CLASSIFY_WAIT_NS`), never for the slot; a pointer picture that arrived before the press
+        // was out of reach.
+        let reading = if avatar { READ.min(CLASSIFY_WAIT_NS) } else { 0 };
+        for (click, before_press, wait) in &on {
+            assert!(*before_press || *wait <= reading.max(LOCK_SLEW_NS), "{click:?}: the answer waited {wait} ns with the rule");
+        }
+        assert!(avg_on <= reading as f64 / 1e6 + 1.0, "{report}");
+        assert!(avg_off >= 5.0 && avg_off > avg_on + 4.0, "{report}");
+    }
+    eprintln!("{report}");
+}
+
+#[test]
+fn an_answer_a_refresh_after_the_pointer_also_goes_out_on_arrival() {
+    // The pointer drawn after the press: the composite after it is the first that can show the
+    // click.
+    let on: Vec<_> = clicks_at_phases(Pacing::default(), false, 1, false)
+        .into_iter()
+        .filter(|(c, ..)| composite_at_or_after(c.at, hz(60.0)) >= c.at + c.press_ns)
+        .collect();
+    assert!(on.len() > 30);
+    // At most the lock's margin when the frame before the move was less than a slot before.
+    assert!(on.iter().all(|c| c.2 <= LOCK_SLEW_NS), "{on:?}");
+    let off = clicks_at_phases(Pacing { hold_early_changes: false, ..Pacing::default() }, false, 1, false);
+    let off = mean_ms(off.iter().map(|c| c.2));
+    eprintln!("answer a refresh after the pointer: {off:.2} ms without the rule");
+    assert!(off >= 5.0, "without the rule the answer waits for the slot the pointer took: {off:.2} ms");
+}
+
+#[test]
+fn a_click_with_no_visible_change_sends_the_pointer_no_later_than_the_hold() {
+    for hold_ms in [50, 100, 250] {
+        let pacing = actions(hold_ms, 0);
+        let hold = u64::from(hold_ms) * MS;
+        for k in 0..12 {
+            let click = Click { at: SECOND + k * 5 * MS + 300_000, press_ns: 3 * MS, answer: None };
+            let (sim, pointer, _) = run_click(pacing, false, click, false);
+            let press = click.at + click.press_ns;
+            let shown = sim.sent.iter().find(|s| s.send.source.0 >= pointer).copied().unwrap_or_else(|| panic!("never shown"));
+            let last = sim.sent.iter().rev().find(|s| s.at.0 < click.at).map_or(0, |s| s.at.0);
+            // Out by the hold after the press, and by the hold past the steady slot.
+            assert!(shown.at.0 <= press + hold + LOCK_SLEW_NS, "{hold_ms} ms, {k}: {}", shown.at.0 - press);
+            assert!(shown.at.0 <= last + pacing.base_gap_ns() + hold + LOCK_SLEW_NS, "{hold_ms} ms, {k}");
+            if pointer + LAG >= press {
+                assert!(shown.at.0 > pointer + LAG, "{hold_ms} ms, {k}: the pointer took the slot");
+            }
+        }
+    }
+}
+
+/// The rule's cost: an app that answers on the very composite after the press (inside a refresh)
+/// and then stays still is held like the pointer, up to the hold.
+#[test]
+fn an_answer_on_the_next_composite_with_nothing_after_waits_at_most_the_hold() {
+    let pacing = Pacing::default();
+    let hold = u64::from(pacing.hold_steady_ms) * MS;
+    let t = hz(60.0);
+    let (mut sim, _) = still_after_60(pacing);
+    let press = SECOND + 7 * MS;
+    let answer = composite_at_or_after(press, t);
+    sim.input(press);
+    sim.change(answer);
+    sim.run(2 * SECOND);
+    check(&sim, pacing, Some(t));
+    let wait = slot_wait(&sim, answer);
+    assert!(wait > 0 && answer + LAG + wait <= press + hold + LOCK_SLEW_NS, "{wait}");
+    // A picture after it releases it at once.
+    let (mut sim, _) = still_after_60(pacing);
+    sim.input(press);
+    sim.change(answer);
+    sim.change(answer + t);
+    sim.run(2 * SECOND);
+    assert!(slot_wait(&sim, answer + t) <= LOCK_SLEW_NS);
+}
+
+#[test]
+fn a_run_of_presses_keeps_the_frames_coming() {
+    let pacing = Pacing::default();
+    let t = hz(60.0);
+    let (mut sim, _) = still_after_60(pacing);
+    // Typing faster than the display: a key every 8 ms for half a second, a change on every
+    // composite.
+    let mut at = SECOND + MS;
+    while at < SECOND + SECOND / 2 {
+        sim.input(at);
+        at += 8 * MS;
+    }
+    grid(&mut sim, t, 2 * MS, 1, SECOND, SECOND + SECOND / 2);
+    sim.run(2 * SECOND);
+    check(&sim, pacing, Some(t));
+    let typing: Vec<_> = sim.sent.iter().filter(|s| (SECOND + 50 * MS..SECOND + SECOND / 2).contains(&s.at.0)).collect();
+    // Never two slots in a row lost: a picture composed just before a key is held for the next.
+    assert!(typing.windows(2).all(|w| w[1].at.since(w[0].at) <= 2 * pacing.base_gap_ns() + LOCK_SLEW_NS), "{typing:?}");
+}
+
+/// Whether the executor should tell the pacer a click follows when it injects the move: the press
+/// heard at the move (an oracle) against the press heard when it is injected, over the phases.
+#[test]
+fn hearing_the_click_at_the_move_would_catch_only_the_moves_that_beat_the_press() {
+    let mut report = String::new();
+    for avatar in [false, true] {
+        for answer in [2, 3] {
+            let press = clicks_at_phases(Pacing::default(), avatar, answer, false);
+            let oracle = clicks_at_phases(Pacing::default(), avatar, answer, true);
+            let (p, o) = (mean_ms(press.iter().map(|c| c.2)), mean_ms(oracle.iter().map(|c| c.2)));
+            let missed = press.iter().filter(|c| c.1).count();
+            let missed_wait = mean_ms(press.iter().filter(|c| c.1).map(|c| c.2));
+            let _ = writeln!(
+                report,
+                "avatar {avatar}, answer {answer} refreshes after the pointer: {p:.2} ms at the press, {o:.2} ms at the move; \
+                 {missed}/48 pointer pictures came before the press (they wait {missed_wait:.2} ms)"
+            );
+            assert!(p <= o + 2.0, "{report}");
+        }
+    }
+    eprintln!("{report}");
+}
+
+#[test]
+fn holding_early_changes_keeps_the_invariants_over_random_runs() {
+    let mut rng = Rng(5150);
+    for _ in 0..200 {
+        let variable = rng.chance(20);
+        let t = rng.range(hz(240.0), hz(30.0));
+        let hold = [0, 50, 100, 250][usize::try_from(rng.range(0, 3)).unwrap_or(0)];
+        let max = [30, 30, 60, 120][usize::try_from(rng.range(0, 3)).unwrap_or(0)];
+        let pacing = Pacing {
+            max_fps: max,
+            hold_early_changes: rng.chance(80),
+            ..actions(hold, [0, 0, 100][usize::try_from(rng.range(0, 2)).unwrap_or(0)])
+        };
+        let classify = rng.chance(50);
+        let mut sim = Sim::new(pacing);
+        sim.pacer.classify(classify);
+        let end = 3 * SECOND;
+        // Clicks after moves, a few answered at once, later or never.
+        let mut app = std::collections::BTreeSet::new();
+        let mut at = rng.range(0, 50 * MS);
+        while at < end {
+            sim.step(at);
+            sim.input(at + rng.range(0, 5 * MS));
+            app.insert(at + rng.range(0, t));
+            if rng.chance(80) {
+                app.insert(at + rng.range(0, 6) * t);
+            }
+            at += rng.range(5 * MS, 300 * MS);
+        }
+        let busy = rng.range(0, 40);
+        let mut c = rng.range(0, t);
+        while c < end {
+            let changed = rng.chance(busy) || app.range(c.saturating_sub(t)..=c).next().is_some();
+            if classify {
+                sim.read(c, !changed);
+            } else if changed {
+                sim.change(c);
+            }
+            c += if variable { rng.range(hz(144.0), hz(40.0)) } else { t * rng.range(1, 2) };
+        }
+        sim.run(end + SECOND);
+        check(&sim, pacing, (!variable).then_some(t));
+    }
+}

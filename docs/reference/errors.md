@@ -468,7 +468,7 @@ Type `INVALID_CONFIG`. The Wifedive `endpoint` setting is for tests and must nam
 
 #### `SETTING_TYPE`
 
-Type `INVALID_CONFIG`. A Wifedive setting has the wrong type. `display`, `auth_file`, `endpoint` and `video_capture` are strings. `trace`, `analytics` and `record` are true or false. `hotkey` accepts strings and booleans. The quiet periods, `secure_desktop_wait_ms`, `context_bitrate_kbps`, `inspect_bitrate_kbps`, `video_base_fps`, `video_max_fps`, `video_predict_refreshes`, `encoder_quality_vs_speed`, `video_gpu_priority`, `input_step_ms`, `slow_action_threshold_ms`, `task_retention_days` and `done_tasks_max` are whole numbers. A non-boolean `record` in `start-call` or `say` returns `data.type = "INVALID_PARAMS"` with this reason (exit code 2).
+Type `INVALID_CONFIG`. A Wifedive setting has the wrong type. `display`, `auth_file`, `endpoint` and `video_capture` are strings. `trace`, `analytics`, `record` and `video_hold_early_changes` are true or false. `hotkey` accepts strings and booleans. The quiet periods, `secure_desktop_wait_ms`, `context_bitrate_kbps`, `inspect_bitrate_kbps`, `video_base_fps`, `video_max_fps`, `video_predict_refreshes`, `encoder_quality_vs_speed`, `video_gpu_priority`, `input_step_ms`, `slow_action_threshold_ms`, `task_retention_days` and `done_tasks_max` are whole numbers. A non-boolean `record` in `start-call` or `say` returns `data.type = "INVALID_PARAMS"` with this reason (exit code 2).
 
 #### `QUIET_PERIOD_RANGE`
 

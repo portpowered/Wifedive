@@ -523,6 +523,10 @@ impl MediaPipeline<WindowsCapture> {
         // The input first: a slot due now may be the one its prediction moves, and a picture that
         // arrived after it skips its reading's wait.
         if let Some(hint) = &self.input {
+            // A move first: the server moves the pointer onto its target just before it clicks.
+            if let Some(at) = hint.take_move() {
+                self.scheduler.input_move(at);
+            }
             if let Some(at) = hint.take() {
                 self.scheduler.input(at);
             }
