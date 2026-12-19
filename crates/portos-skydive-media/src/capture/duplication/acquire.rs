@@ -7,7 +7,9 @@
 //! desktop picture ([`Desktop`]) with the pointer drawn in: a pointer-only picture's own texture is
 //! not read (Windows may hand it unconverted, in 16-bit float). Between pictures the thread waits out
 //! 1/[`CAPTURE_MAX_RATE`] (Desktop Duplication has no rate cap of its own; what changes meanwhile is
-//! in the next picture).
+//! in the next picture). It asks for a picture without waiting ([`ACQUIRE_TIMEOUT_MS`]) and, when
+//! there is none, asks again [`POLL_NS`] later ([`next_ask`]): it never waits inside a Windows call
+//! that holds the device's lock.
 //!
 //! A failure drops the duplication and makes it again, as [`give_up`] decides: while Windows does not
 //! allow it for now (`DXGI_ERROR_ACCESS_LOST` on a mode change or a full-screen exclusive app,
@@ -45,11 +47,26 @@ use super::{RING, Shared, Stamp};
 use crate::clock::{self, MonoTime};
 use crate::{MediaError, Size};
 
-/// The longest `AcquireNextFrame` waits, and the pause between attempts to make the duplication
-/// again: the thread sees `stop` at least this often.
+/// The pause between attempts to make the duplication again, and the longest any wait of the thread
+/// lasts: it sees `stop` at least this often.
 pub(super) const WAIT_MS: u32 = 20;
+/// How long `AcquireNextFrame` may wait for a picture: not at all. DXGI holds the device's lock
+/// while it waits, and the device is shared (multithread-protected) with the encoder, which would
+/// then wait for the next composition too (measured: take to encoded p50 31–54 ms with a 20 ms
+/// wait, under 2 ms without).
+pub(super) const ACQUIRE_TIMEOUT_MS: u32 = 0;
+/// The pause between asking for a picture and asking again, holding no lock: about half of it is
+/// added to a picture's arrival on average, and a still desktop costs about 1000 wakeups a second
+/// (each an `AcquireNextFrame` that returns at once).
+pub(super) const POLL_NS: u64 = clock::NS_PER_MS;
 /// The shortest interval between pictures handed on.
-const MIN_INTERVAL_NS: u64 = clock::NS_PER_S / CAPTURE_MAX_RATE;
+pub(super) const MIN_INTERVAL_NS: u64 = clock::NS_PER_S / CAPTURE_MAX_RATE;
+
+/// When the thread next asks for a picture: [`POLL_NS`] after it last asked (`asked`), and not
+/// before [`MIN_INTERVAL_NS`] after the last picture handed on arrived (`last`).
+pub(super) fn next_ask(last: MonoTime, asked: MonoTime) -> MonoTime {
+    last.add_ns(MIN_INTERVAL_NS).max(asked.add_ns(POLL_NS))
+}
 
 /// The longest the duplication may stay lost after a failure Windows does not call temporary,
 /// counted from the outage's start: long enough for a display change to settle.
@@ -186,6 +203,8 @@ pub(super) struct Acquire {
     grid: Option<MonoTime>,
     /// When the last picture handed on arrived.
     last: MonoTime,
+    /// When the thread last asked for a picture.
+    asked: MonoTime,
     /// When the duplication first failed since the last picture handed on.
     outage_since: Option<MonoTime>,
 }
@@ -214,6 +233,7 @@ impl Acquire {
             refresh_ns: refresh_ns(monitor),
             grid: None,
             last: MonoTime(0),
+            asked: MonoTime(0),
             outage_since: None,
         };
         Ok((acquire, ring, size))
@@ -243,12 +263,14 @@ impl Acquire {
         if desktop::first_present_overdue(self.desktop.hdr(), self.desktop.ready(), self.opened, clock::now()) {
             return self.lost(Failed::lasting(MediaError::Unsupported(desktop::NO_HDR_PRESENT)));
         }
-        clock::sleep_until(self.last.add_ns(MIN_INTERVAL_NS));
+        // No lock is held here: the encoder runs on while the thread waits.
+        clock::sleep_until(next_ask(self.last, self.asked));
+        self.asked = clock::now();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         // SAFETY: both out pointers are valid places; the duplication holds no picture (each one
         // taken is released below before the next call).
-        let acquired = unsafe { duplication.AcquireNextFrame(WAIT_MS, &raw mut info, &raw mut resource) };
+        let acquired = unsafe { duplication.AcquireNextFrame(ACQUIRE_TIMEOUT_MS, &raw mut info, &raw mut resource) };
         let result = match acquired {
             Ok(()) => {
                 let copied = self.picture(shared, &duplication, &info, resource, clock::now());
