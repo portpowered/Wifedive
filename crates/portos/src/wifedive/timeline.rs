@@ -15,6 +15,7 @@ mod model;
 mod report;
 mod server;
 mod stats;
+mod summary;
 #[cfg(test)]
 mod tests;
 
@@ -37,13 +38,17 @@ pub(super) fn run(dir: &Path, out_path: Option<PathBuf>, out: Out) -> Result<(),
             rows.push(row);
         }
     }
+    let build = summary::build(&rows);
     let model = model::Model::read(rows);
     let title = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let html = render(&stats::page(&model, &title), &report::html(&stats::tables(&model)));
+    let tables = stats::tables(&model);
+    let html = render(&stats::page(&model, &title), &report::html(&tables));
     let path = out_path.unwrap_or_else(|| dir.join("timeline.html"));
     std::fs::write(&path, html).map_err(|e| exit::timeline_unwritable(format!("cannot write {}: {e}", path.display())))?;
     if out.json {
-        out.value(&json!({"path": path, "actions": model.actions.len(), "acks": model.acks.len(), "legacy": model.legacy}));
+        let mut summary = summary::json(&model, build, &tables.breakdowns);
+        summary["path"] = json!(path);
+        out.value(&summary);
     } else {
         println!("{}", path.display());
     }

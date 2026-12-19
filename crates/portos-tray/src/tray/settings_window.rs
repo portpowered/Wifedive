@@ -73,6 +73,7 @@ impl Tray {
             settings::Command::ChooseAgent => self.open_setup(target, View::Agents),
             settings::Command::OpenUrl(url) => open_url(url),
             settings::Command::OpenFolder => windows::open_folder(&self.home.instance_data_dir("wifedive")),
+            settings::Command::OpenTimings => self.open_timings(target),
             settings::Command::Close => self.settings = None,
         }
     }

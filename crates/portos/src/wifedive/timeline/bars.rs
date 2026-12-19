@@ -249,8 +249,9 @@ fn cells(p: &Part) -> String {
     }
 }
 
-/// The table view: one row per part and one for the measured whole.
-fn table(id: &str, b: &Breakdown) -> String {
+/// The table view: one row per part, the server-requested sleep (`sleep`: what it is in this chart)
+/// when the recording says how long its actions slept, and the measured whole.
+fn table(id: &str, b: &Breakdown, sleep: &str) -> String {
     let mut html = format!(
         r#"<table class="breakdown" id="{id}-table"><thead><tr><th>part</th><th>n</th><th>avg (ms)</th><th>median (ms)</th><th>p90 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>max (ms)</th></tr></thead><tbody>"#
     );
@@ -263,6 +264,9 @@ fn table(id: &str, b: &Breakdown) -> String {
             p.n,
             cells(p)
         );
+    }
+    if let Some(p) = b.sleep.as_ref().filter(|p| p.n > 0) {
+        let _ = write!(html, r#"<tr class="sleep"><td>{} ({sleep})</td><td>{}</td>{}</tr>"#, esc(p.name), p.n, cells(p));
     }
     let _ = write!(html, r#"<tr class="whole"><td>{}</td><td>{}</td>{}</tr>"#, esc(b.whole.name), b.whole.n, cells(&b.whole));
     html.push_str("</tbody></table>");
@@ -297,8 +301,18 @@ fn basis(b: &Breakdown) -> String {
     if parts.is_empty() { String::from(" No change measured.") } else { format!(" Change basis: {}.", parts.join("; ")) }
 }
 
+/// What a chart is: its id, heading, note, what its whole counts, and what its sleep row is.
+struct Chart {
+    id: &'static str,
+    title: &'static str,
+    note: &'static str,
+    unit: &'static str,
+    sleep: &'static str,
+}
+
 /// One chart: its heading, note, kind switch and, per kind, the legend, bars and table.
-fn chart(id: &str, title: &str, note: &str, unit: &str, breakdowns: &[Breakdown]) -> String {
+fn chart(c: &Chart, breakdowns: &[Breakdown]) -> String {
+    let Chart { id, title, note, unit, sleep } = *c;
     let selected = breakdowns.iter().find(|b| b.kind == DEFAULT_KIND).or_else(|| breakdowns.first()).map_or("", |b| b.kind);
     let mut html = format!(
         r#"<div class="breakdown-chart" id="{id}"><h3>{title}</h3><p class="note">{note}</p><div class="toolbar"><label>Action kind <select data-chart="{id}">"#
@@ -332,7 +346,7 @@ fn chart(id: &str, title: &str, note: &str, unit: &str, breakdowns: &[Breakdown]
             b.kind,
             basis(b),
             legend(b),
-            table(&view, b)
+            table(&view, b, sleep)
         );
     }
     html.push_str("</div>");
@@ -369,17 +383,23 @@ pub fn html(b: &Breakdowns) -> Option<String> {
         return None;
     }
     let owner = chart(
-        "owner-chart",
-        "Response cycle by owner",
-        "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole), counted only while that next command is part of the same model turn. The recording has no response ids, so a cycle is left out when the action is not the last command of its batch (<code>batch_seq</code>: the model sent the next one with it), when the next command's request turn differs (<code>e2e.command_ready</code> <code>turn</code>, where set), when user speech overlaps it (<code>e2e.speech_start</code>/<code>speech_end</code>), or when an <code>e2e.interrupted</code>, an <code>e2e.spoken_summary</code> or a <code>memory.update</code> that changes a task falls between the command and the next. A cycle whose server residual comes out negative (the next command arrived before our frame could have reached the server, so it cannot have answered that frame) is left out under its own reason. No time cutoff is applied. <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (residual)</b>: next command − frame sent − network, so it also holds anything unmeasured. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
-        "cycles",
+        &Chart {
+            id: "owner-chart",
+            title: "Response cycle by owner",
+            note: "One cycle per action whose change reached a sent frame: from receiving the command to the model's next command arriving after that frame went out (the measured whole), counted only while that next command is part of the same model turn. The recording has no response ids, so a cycle is left out when the action is not the last command of its batch (<code>batch_seq</code>: the model sent the next one with it), when the next command's request turn differs (<code>e2e.command_ready</code> <code>turn</code>, where set), when user speech overlaps it (<code>e2e.speech_start</code>/<code>speech_end</code>), or when an <code>e2e.interrupted</code>, an <code>e2e.spoken_summary</code> or a <code>memory.update</code> that changes a task falls between the command and the next. A cycle whose server residual comes out negative (the next command arrived before our frame could have reached the server, so it cannot have answered that frame) is left out under its own reason. No time cutoff is applied. <b>Us</b>: command received → last input returned, plus the changed frame's composition → handed to str0m (capture, send-slot pacing, encode, hand-off). <b>App / OS</b>: last input → the change's composition. <b>Network</b>: the ICE round trip (<code>e2e.ice_rtt</code>) last measured before the next command. <b>Server (agent)</b>: next command − frame sent − network, plus any server-requested sleep the action waited out before it was selected (<code>waits.sleep_ns</code>: the agent's own sleep command), so it also holds anything unmeasured; that sleep is left out of Us, and the table shows how much of the server's part it was. Each bar stacks the parts' own statistic; percentiles do not add, so the stack can differ from the whole.",
+            unit: "cycles",
+            sleep: "of Server (agent)",
+        },
         &b.owner,
     );
     let client = chart(
-        "client-chart",
-        "Our client time for one action, by stage",
-        "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps and the frame's arrival and encode times need <code>stages_version</code> 3. For versions 1 and 2 the queue is decoded → selected, dispatch is selected → first input, button down → up is first → last input (the button-down <code>SendInput</code> wait cannot be separated), and the frame is one combined stage from <code>frame_captured</code> to sent (on version 2 the composition → <code>frame_captured</code> part is shown as change → capture arrival). Those stamps could be taken after the capture, so an action with a negative stage is counted as invalid and left out of the chart, and its cycle out of the cycle chart. Each bar stacks the stages' own statistic; the whole is measured per action. The change is the action's app-specific change only if it came before the next action's first input and before the next command arrived; otherwise, and for actions without one, it is the first new composite after the input, and the note under each chart says how many of each. A change is taken as no later than its picture's arrival from capture: rows before <code>stages_version</code> 4 stamped it with Windows' present target, about a refresh after the composition.",
-        "actions",
+        &Chart {
+            id: "client-chart",
+            title: "Our client time for one action, by stage",
+            note: "From receiving the command to the frame showing its change handed to str0m (the measured whole), from <code>e2e.action_stages</code> joined with <code>e2e.visual_evidence</code> by action. <b>Dispatch → button down</b> runs from decode to the button-down <code>SendInput</code> call, less the time queued behind an earlier command (staging, selection and dispatch). For other kinds, button down is the main input step (the wheel, the key) and up the last step. <b>Encoder wait</b> is taken from capture → encoder submission: the wait for the send slot, plus scaling. Input steps and the frame's arrival and encode times need <code>stages_version</code> 3. For versions 1 and 2 the queue is decoded → selected, dispatch is selected → first input, button down → up is first → last input (the button-down <code>SendInput</code> wait cannot be separated), and the frame is one combined stage from <code>frame_captured</code> to sent (on version 2 the composition → <code>frame_captured</code> part is shown as change → capture arrival). Those stamps could be taken after the capture, so an action with a negative stage is counted as invalid and left out of the chart, and its cycle out of the cycle chart. Each bar stacks the stages' own statistic; the whole is measured per action. The change is the action's app-specific change only if it came before the next action's first input and before the next command arrived; otherwise, and for actions without one, it is the first new composite after the input, and the note under each chart says how many of each. A change is taken as no later than its picture's arrival from capture: rows before <code>stages_version</code> 4 stamped it with Windows' present target, about a refresh after the composition. A server-requested sleep (<code>waits.sleep_ns</code>: the agent's own sleep command, waited out before the action was selected) is the server's time, not ours: it is taken out of the queued and dispatch stages (version 3: the queue first when the action queued behind that sleep; older rows: the queue) and out of the measured whole, and shown as its own row under the stages, not stacked. The other waits before selection (an earlier command still running, our outbox, the guard waiting for your own input to go quiet) are ours and stay in.",
+            unit: "actions",
+            sleep: "the server's time: not stacked, not in the whole",
+        },
         &b.client,
     );
     Some(owner + &client)

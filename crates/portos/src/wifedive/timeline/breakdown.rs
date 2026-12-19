@@ -2,6 +2,13 @@
 //! network, the server), and our own time for one action split by stage. Each part is measured per
 //! action; a part with fewer than [`MIN_SAMPLES`] samples, or whose fields the recording lacks, is
 //! not recorded (never 0).
+//!
+//! Of the waits before an action is selected (`waits`), only `sleep_ns` is the server's: the agent
+//! asked for a sleep command and the action waited it out. It is taken out of our time (the queued
+//! and dispatch stages, the measured whole and Us) and counted as the server's. `in_flight_ns` (an
+//! earlier command of ours still running, or our drawings still being presented), `outbox_ns` (our
+//! outbox owing answers or full) and `quiet_ns` (our guard waiting for the person's own input to go
+//! quiet) are this client's own work or policy, so they stay ours.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +32,10 @@ pub const KINDS: [(&str, &[&str]); 5] = [
 ];
 
 /// The owners of one response cycle, in drawing order.
-pub const OWNERS: [&str; 4] = ["Us (client)", "App / OS", "Network (ICE round trip)", "Server (residual)"];
+pub const OWNERS: [&str; 4] = ["Us (client)", "App / OS", "Network (ICE round trip)", "Server (agent)"];
+/// The server-requested sleep an action waited out before it was selected: the server's time, shown
+/// beside each chart rather than stacked in it.
+pub const SLEEP: &str = "server-requested sleep";
 
 /// Our own time for one action, in drawing order. They tile command received → changed frame sent;
 /// the last is the four frame stages in one, for rows before version 3.
@@ -92,6 +102,9 @@ pub struct Breakdown {
     pub excluded: Vec<(&'static str, usize)>,
     /// Actions whose combined capture → sent came out negative and was not used (client chart).
     pub invalid: usize,
+    /// The [`SLEEP`] in it: of the server's part (owner chart), or taken out of our stages (client
+    /// chart). Its `n` counts the actions whose rows say how long they slept (0 before `waits`).
+    pub sleep: Option<Part>,
 }
 
 /// `owner`: the response cycle by owner, `client`: our time by stage; one breakdown per kind present.
@@ -262,20 +275,49 @@ fn input_start(a: &Action) -> Option<f64> {
 }
 
 /// One action's samples: its change's basis, its stages and the whole
-/// received → changed frame sent, and its cycle by owner and the whole received → next command, or
-/// why its cycle was left out. `invalid`: an older row's capture stage came out negative.
+/// received → changed frame sent (less any server-requested sleep, `sleep`), and its cycle by owner
+/// and the whole received → next command (`cycle_sleep`: the sleep in its server part), or why its
+/// cycle was left out. `invalid`: an older row's capture stage came out negative.
 struct Samples {
     basis: Option<Basis>,
     stages: [Option<f64>; STAGES.len()],
     whole: Option<f64>,
     invalid: bool,
+    sleep: Option<f64>,
     owners: [Option<f64>; OWNERS.len()],
     cycle: Option<f64>,
+    cycle_sleep: Option<f64>,
     excluded: Option<&'static str>,
 }
 
 /// The first `stages_version` whose rows split the input into steps and the frame into its stages.
 const SPLIT_VERSION: u64 = 3;
+/// [`STAGES`]' queue and dispatch, which hold the waits before selection.
+const QUEUED: usize = 1;
+const DISPATCH: usize = 2;
+const NS_PER_MS: f64 = 1_000_000.0;
+
+/// The server-requested sleep `a` waited out before it was selected (`waits.sleep_ns`), in ms: taken
+/// out of the stages that hold it, and how much was. Version 3 rows hold it in the queue when the
+/// action queued behind the sleep itself, the rest in dispatch (decode → button down, selection
+/// included); older rows in the queue (decoded → selected). `None`: the row has no `waits`.
+fn take_sleep(a: &Action, split: bool, stages: &mut [Option<f64>; STAGES.len()]) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    let asked = a.extra["waits"]["sleep_ns"].as_u64()? as f64 / NS_PER_MS;
+    let behind_sleep = a.extra["waited_for"]["kind"] == "sleep";
+    let from: &[(usize, bool)] = if split { &[(QUEUED, behind_sleep), (DISPATCH, true)] } else { &[(QUEUED, true)] };
+    let mut left = asked;
+    for &(i, holds) in from {
+        if let Some(stage) = stages.get_mut(i)
+            && let Some(v) = stage.filter(|_| holds)
+        {
+            let take = left.min(v.max(0.0));
+            *stage = Some(v - take);
+            left -= take;
+        }
+    }
+    Some(asked - left)
+}
 
 impl Samples {
     fn of(a: &Action, cx: &Context) -> Self {
@@ -329,9 +371,13 @@ impl Samples {
                 combined,
             ]
         };
+        let mut stages = stages;
+        let sleep = take_sleep(a, split, &mut stages);
+        let slept = sleep.unwrap_or(0.0);
         // An invalid action is counted, not used: none of its stages, so the rest still tile the whole.
-        let (stages, whole) = if invalid { ([None; STAGES.len()], None) } else { (stages, diff(sent, received)) };
-        let (mut owners, mut cycle, mut excluded) = ([None; OWNERS.len()], None, None);
+        let (stages, whole, sleep) =
+            if invalid { ([None; STAGES.len()], None, None) } else { (stages, diff(sent, received).map(|w| w - slept), sleep) };
+        let (mut owners, mut cycle, mut cycle_sleep, mut excluded) = ([None; OWNERS.len()], None, None, None);
         if let (Some(received), Some(sent), Some(at)) = (received, sent, at) {
             match cx.next_in_turn(a, received, sent) {
                 Err(why) => excluded = Some(why),
@@ -342,13 +388,16 @@ impl Samples {
                     if server.is_some_and(|s| s < 0.0) {
                         excluded = Some(NEGATIVE_RESIDUAL);
                     } else {
-                        owners = [input_end.map(|end| end - received + sent - at), input_end.map(|end| at - end), network, server];
+                        // The sleep the server asked for is its time, not ours.
+                        let us = input_end.map(|end| end - received + sent - at - slept);
+                        owners = [us, input_end.map(|end| at - end), network, server.map(|s| s + slept)];
                         cycle = Some(next - received);
+                        cycle_sleep = sleep;
                     }
                 }
             }
         }
-        Self { basis: c.map(|c| c.basis), stages, whole, invalid, owners, cycle, excluded }
+        Self { basis: c.map(|c| c.basis), stages, whole, invalid, sleep, owners, cycle, cycle_sleep, excluded }
     }
 }
 
@@ -379,6 +428,7 @@ fn breakdown<const N: usize>(
         after_next: count(Basis::AfterNext),
         excluded: Vec::new(),
         invalid: 0,
+        sleep: None,
     }
 }
 
@@ -405,9 +455,12 @@ pub fn breakdowns(model: &Model) -> Breakdowns {
         if chosen.is_empty() {
             continue;
         }
-        out.owner.push(Breakdown { excluded: excluded(&chosen), ..breakdown(kind, &chosen, &OWNERS, |s| s.owners, |s| s.cycle) });
+        let sleep = |pick: fn(&Samples) -> Option<f64>| Some(Part::new(SLEEP, &chosen.iter().filter_map(|s| pick(s)).collect::<Vec<_>>()));
+        let owner = breakdown(kind, &chosen, &OWNERS, |s| s.owners, |s| s.cycle);
+        out.owner.push(Breakdown { excluded: excluded(&chosen), sleep: sleep(|s| s.cycle_sleep), ..owner });
         let invalid = chosen.iter().filter(|s| s.invalid).count();
-        let mut client = Breakdown { invalid, ..breakdown(kind, &chosen, &STAGES, |s| s.stages, |s| s.whole) };
+        let client = breakdown(kind, &chosen, &STAGES, |s| s.stages, |s| s.whole);
+        let mut client = Breakdown { invalid, sleep: sleep(|s| s.sleep), ..client };
         // The combined stage only for older rows: a version 3 recording has none to show.
         if client.parts.last().is_some_and(|p| p.n == 0) && invalid == 0 {
             client.parts.pop();

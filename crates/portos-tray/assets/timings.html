@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'">
+<title>Call timings</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="error-card.css">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: var(--type-body); background: var(--color-background); color: var(--color-foreground); }
+  main { max-width: 720px; margin: auto; padding: var(--space-6); }
+  section { border: 1px solid var(--color-hairline); border-radius: var(--radius-2xl);
+    padding: var(--space-5); background: var(--color-card); margin-bottom: var(--space-4); }
+  h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+  h1, h2 { font: var(--type-heading); }
+  h3 { font: var(--type-label); margin-top: var(--space-5); }
+  .row { display: flex; gap: var(--space-2); align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .note, #loading, #none, .state { font: var(--type-caption); color: var(--color-muted-foreground); }
+  .note { margin-top: var(--space-2); }
+  table { width: 100%; border-collapse: collapse; margin-top: var(--space-2); font: var(--type-caption);
+    font-variant-numeric: tabular-nums; }
+  th, td { padding: var(--space-1) var(--space-2); text-align: right; border-bottom: 1px solid var(--color-hairline); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--color-muted-foreground); font-weight: inherit; }
+  tr.server td, tr.whole td { color: var(--color-muted-foreground); }
+  tr.whole td { border-bottom: 0; }
+  td .muted { color: var(--color-tertiary-foreground); }
+  #calls tbody tr { cursor: pointer; }
+  #calls tbody tr:hover td { background: var(--color-muted); }
+  #calls tbody tr[aria-selected="true"] td { background: var(--color-primary-subtle); }
+  #calls tbody tr:focus-visible { outline: 2px solid var(--color-ring); outline-offset: -2px; }
+  .bar { display: flex; gap: 2px; height: 10px; margin-top: var(--space-3); border-radius: 5px; overflow: hidden;
+    background: var(--color-muted); }
+  .bar span { min-width: 1px; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: var(--space-2); vertical-align: -1px; }
+  .legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin-top: var(--space-2); font: var(--type-caption); }
+  .c0 { background: var(--color-chart-1); }
+  .c1 { background: var(--color-chart-2); }
+  .c2 { background: var(--color-chart-3); }
+  .c3 { background: var(--color-chart-4); }
+  .c4 { background: var(--color-chart-5); }
+  .c5 { background: repeating-linear-gradient(45deg, var(--color-chart-1) 0 3px, var(--color-card) 3px 5px); }
+  .c6 { background: repeating-linear-gradient(45deg, var(--color-chart-2) 0 3px, var(--color-card) 3px 5px); }
+  .c7 { background: repeating-linear-gradient(45deg, var(--color-chart-3) 0 3px, var(--color-card) 3px 5px); }
+  .c8 { background: repeating-linear-gradient(45deg, var(--color-chart-4) 0 3px, var(--color-card) 3px 5px); }
+  .c9 { background: repeating-linear-gradient(45deg, var(--color-chart-5) 0 3px, var(--color-card) 3px 5px); }
+  .c10 { background: var(--color-accent); }
+  .cs { background: var(--color-card); border: 1px dashed var(--color-muted-foreground); }
+  label { font: var(--type-caption); color: var(--color-muted-foreground); }
+  select { font: var(--type-caption); color: var(--color-foreground); background: var(--color-card);
+    border: 1px solid var(--color-input); border-radius: var(--radius-lg); padding: var(--space-1) var(--space-2); margin-left: var(--space-1); }
+  button { font: var(--type-label); color: var(--color-primary-foreground); background: var(--color-primary);
+    border: 0; border-radius: var(--radius-lg); padding: var(--space-2) var(--space-4); cursor: pointer; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 3px; }
+  .error-card button { align-self: flex-end; margin-top: var(--space-4); }
+</style>
+</head>
+<body>
+<main aria-live="polite">
+  <section aria-labelledby="h-calls">
+    <h1 id="h-calls">Recorded calls</h1>
+    <p id="loading" role="status">Looking for recorded calls…</p>
+    <p id="none" role="status" hidden>No recorded calls yet. Turn on Record calls on this computer in Droid settings, then make a call.</p>
+    <table id="calls" aria-label="Recorded calls, newest first" hidden>
+      <thead><tr><th scope="col">Started</th><th scope="col">Length</th><th scope="col">Actions</th><th scope="col">Build</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+  <section aria-labelledby="h-call" id="call" hidden>
+    <div class="row">
+      <h2 id="h-call"></h2>
+      <button id="open" type="button" hidden>Open full timeline</button>
+    </div>
+    <p class="state" id="call-state" role="status"></p>
+    <div id="details" hidden>
+      <div class="row">
+        <p class="note" id="basis"></p>
+        <label>Action kind <select id="kind" aria-controls="owner stages"></select></label>
+      </div>
+      <div id="owner">
+        <h3 id="h-owner">Response cycle by owner</h3>
+        <p class="note">From receiving a command to the agent's next command after our changed frame went out. The bar stacks each owner's average.</p>
+        <div class="bar" role="img" aria-labelledby="h-owner" id="owner-bar"></div>
+        <div class="legend" id="owner-legend"></div>
+        <table id="owner-table" aria-labelledby="h-owner"></table>
+        <p class="note" id="owner-excluded"></p>
+      </div>
+      <div id="stages">
+        <h3 id="h-stages">Us (client), by stage</h3>
+        <p class="note">From receiving a command to the frame showing its change handed to the network. A server-requested sleep is the server's time: listed, not stacked.</p>
+        <div class="bar" role="img" aria-labelledby="h-stages" id="stages-bar"></div>
+        <div class="legend" id="stages-legend"></div>
+        <table id="stages-table" aria-labelledby="h-stages"></table>
+        <p class="note" id="stages-invalid"></p>
+      </div>
+    </div>
+    <div class="error-card" id="error" role="alert" hidden>
+      <h1 class="error-card-title">Couldn't work out this call's timings</h1>
+      <p class="error-card-text" id="error-text"></p>
+      <button id="retry" type="button">Try again</button>
+    </div>
+  </section>
+</main>
+<script src="timings.js"></script>
+</body>
+</html>

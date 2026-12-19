@@ -59,6 +59,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     // The Tasks and notes window.
     ("/tasks.html", "text/html; charset=utf-8", include_bytes!("../assets/tasks.html")),
     ("/tasks.js", "text/javascript", include_bytes!("../assets/tasks.js")),
+    // The Call timings window (`crate::timings`).
+    ("/timings.html", "text/html; charset=utf-8", include_bytes!("../assets/timings.html")),
+    ("/timings.js", "text/javascript", include_bytes!("../assets/timings.js")),
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
     ("/settings-wifedive.js", "text/javascript", include_bytes!("../assets/settings-wifedive.js")),
@@ -260,6 +263,8 @@ mod tests {
             "/settings.js",
             "/settings-wifedive.js",
             "/build.js",
+            "/timings.html",
+            "/timings.js",
         ] {
             let file = serve(path, &agents);
             assert_eq!(file.status, 200, "{path}");

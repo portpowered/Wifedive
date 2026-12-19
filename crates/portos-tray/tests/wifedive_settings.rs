@@ -312,6 +312,8 @@ fn the_wifedive_section_grants_the_screen_with_the_tick_and_saves_the_rest_toget
     saves_the_rest_in_one_save(&mut page, &th.home);
     eval(&mut page, "document.getElementById('wd-open-folder').click()");
     wait_for("Open folder did not ask the tray", || tray.commands.lock().unwrap().contains(&SettingsCommand::OpenFolder));
+    eval(&mut page, "document.getElementById('wd-open-timings').click()");
+    wait_for("Call timings did not ask the tray", || tray.commands.lock().unwrap().contains(&SettingsCommand::OpenTimings));
     eval(&mut page, "document.getElementById('wd-what').click()");
     wait_for("See exactly what is sent did not ask the tray", || {
         tray.commands.lock().unwrap().contains(&SettingsCommand::OpenUrl(STATISTICS_PAGE))
@@ -342,7 +344,7 @@ fn controls_share_the_tokens(page: &mut Cdp, home: &Home) {
     let look = r"(() => {
       const visible = (e) => e.getClientRects().length > 0;
       const css = (e) => { const c = getComputedStyle(e); return [c.borderTopColor, c.borderTopWidth, c.borderTopLeftRadius, c.backgroundColor].join('|'); };
-      const boxes = [...document.querySelectorAll('select, textarea, .stepper, input.short, button.icon, button.keys, #wd-hotkey-off, #wd-forget, #wd-delete, #wd-open-folder, #cancel')].filter(visible);
+      const boxes = [...document.querySelectorAll('select, textarea, .stepper, input.short, button.icon, button.keys, #wd-hotkey-off, #wd-forget, #wd-delete, #wd-open-folder, #wd-open-timings, #cancel')].filter(visible);
       return { names: boxes.map((e) => e.id || e.className || e.tagName), looks: [...new Set(boxes.map(css))] };
     })()";
     let found = eval(page, look);

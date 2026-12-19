@@ -6,6 +6,19 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **Call timings.** A new tray window (**Call timings…** in the tray menu, or **Call timings** in
+  Droid settings) lists the recorded calls with their start, length, number of actions and build,
+  and shows for one call, per action kind, where each response cycle went (Us, App / OS, Network,
+  Server (agent)) and our own time by stage, as thin stacked bars and tables (n, avg, p50, p90, p99,
+  max). **Open full timeline** opens the call's timeline page. The numbers come from
+  `portos wifedive timeline --json`, which now prints both breakdowns under stable keys, the
+  recording's length and the build that made it.
+- **A server-requested sleep is the server's time.** When an action waited out the agent's own sleep
+  command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
+  Server (agent), renamed from Server (residual), and shows as its own "server-requested sleep" row,
+  not stacked in our stages or in our measured whole. Our other waits (an earlier command still
+  running, the outbox, the guard waiting for your input to go quiet) stay ours.
+
 - **Each build says which commit it came from.** Droid settings has one quiet line under Save and
   Cancel, `Port OS Wifedive 0.8.2 · 3b84efb · built 2026-12-19 08:24` (local time, `+dirty` when the
   tree had uncommitted changes), so a locally built installer can be told apart from the last one.

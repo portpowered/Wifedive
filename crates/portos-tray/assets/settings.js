@@ -320,6 +320,7 @@
   });
   $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
   $("wd-open-folder").addEventListener("click", () => post({ cmd: "open-data-folder" }));
+  $("wd-open-timings").addEventListener("click", () => post({ cmd: "open-timings" }));
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
   wifedive.init(update, () => post({ cmd: "settings-hotkey" }), (cmd) => post({ cmd, confirmed: true }), () => $("save").click());
   $("save").addEventListener("click", () => {
