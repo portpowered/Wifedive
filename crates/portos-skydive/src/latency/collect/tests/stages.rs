@@ -109,6 +109,21 @@ fn a_memory_ack_row_follows_the_update_from_receipt_to_the_written_acknowledgeme
 }
 
 #[test]
+fn a_slow_tick_is_one_row_with_its_inputs_and_effects_by_name() {
+    let rows = recorded(|mut rig| {
+        let work = crate::run_loop::TickWork { inputs: [3, 0, 1, 0, 2, 0, 1], effects: [4, 1, 0, 2, 1, 0, 1], text_bytes: 40_960 };
+        rig.collector.slow_tick(MonoTime::from_ms(40), 2_750_000, &work);
+        rig.collector.finish_call(MonoTime::from_ms(50));
+    });
+    assert_eq!(rows.iter().filter(|r| r["type"] == "e2e.slow_tick").count(), 1);
+    let data = row(&rows, "e2e.slow_tick");
+    assert_eq!((data["at_ns"].as_u64(), data["duration_us"].as_u64()), (Some(40 * NS_PER_MS), Some(2_750)));
+    let inputs = serde_json::json!({"transport": 3, "job": 0, "capture": 1, "hooks": 0, "executor": 2, "store": 0, "ui": 1});
+    let effects = serde_json::json!({"transport": 4, "executor": 1, "capture": 0, "overlay": 2, "store": 1, "job": 0, "ui": 1});
+    assert_eq!((&data["inputs"], &data["effects"], data["text_bytes"].as_u64()), (&inputs, &effects, Some(40_960)));
+}
+
+#[test]
 fn only_protocol_ids_leave_the_process() {
     for (id, kept) in [("cmd:42", true), ("upd:4", true), ("unit-action", false), ("cmd:", false), ("Cmd:1", false), ("cmd:1x", false)] {
         assert_eq!(stamps::protocol_id(IdStr::new(id).unwrap()).is_some(), kept, "{id}");

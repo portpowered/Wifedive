@@ -184,7 +184,7 @@ impl CallStatus {
                 "speech_to_first_command": "Client-side estimate from the last voiced sample to the first command receipt",
                 "encoder_work_estimate": "Media Foundation estimate from successful submission to output, including internal buffering",
             });
-            v["loop"] = json!({ "ticks": s.stats.ticks, "lateTicks": s.stats.late_ticks, "missedBoundaries": s.stats.missed_boundaries, "wokenTicks": s.stats.woken_ticks });
+            v["loop"] = s.stats.to_json();
             if let Some(overflow) = s.overflow() {
                 v["overflow"] = json!(overflow);
             }
@@ -837,6 +837,31 @@ mod tests {
         assert_eq!(json["thinking"], false);
         assert_eq!(json["refused"]["count"], 2);
         assert_eq!(json["inkDrawn"], 3);
+    }
+
+    #[test]
+    fn get_status_reports_the_loops_tick_times_and_wake_lateness() {
+        let mut open = open_status(None);
+        let s = &mut open.stats;
+        s.ticks = 100;
+        for _ in 0..99 {
+            s.tick_times.record(200_000);
+        }
+        s.tick_times.record(6_000_000);
+        (s.slow_ticks, s.over_budget) = (1, 1);
+        s.wake_lateness.record(50_000);
+        s.wake_lateness.record(1_500_000);
+        (s.late_wakes, s.timer_fallbacks) = (1, 2);
+        let json = CallStatus { call_state: "open", session: Some(open) }.to_json();
+        assert_eq!(
+            json["loop"],
+            json!({
+                "ticks": 100, "lateTicks": 0, "missedBoundaries": 0, "wokenTicks": 0,
+                "tickP50Us": 209, "tickP99Us": 209, "tickMaxUs": 6_000, "ticksOver2ms": 1, "ticksOver5ms": 1,
+                "wakeLateP99Us": 1_500, "wakeLateMaxUs": 1_500, "wakesLateOver1ms": 1, "timerFallbacks": 2,
+            }),
+            "percentiles at bucket resolution, in µs"
+        );
     }
 
     /// Once closed (the worker shuts down), nothing starts a call: not `start`, not `say`.

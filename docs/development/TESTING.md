@@ -239,12 +239,13 @@ flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`.
 Diagnostic rows (`signal: diagnostic`) carry `data.version`, `data.sequence` and `data.at_ns`, nanoseconds
 on the call's session clock. `e2e.clock_origin` gives `mono_ns` and `rec_ns`, so a row's time on the
 recording axis is `at_ns + mono_ns - rec_ns` nanoseconds (the same axis as `dt_ns`). Two rows answer "how
-long until we answered it, and until it showed":
+long until we answered it, and until it showed", and a third flags a slow loop tick:
 
 | Row | When | Fields |
 | --- | --- | --- |
 | `e2e.action_stages` | Once per action, when it finishes or is given up on. | `stages_version` (1), `action` (the ordinal other `e2e.*` rows use), `command_id` (the protocol id, `null` when it is not one), `batch_seq` (the `computer.commands` batch), `kind`, `outcome`, `ticks_waited`, `waits` (`outbox_ns`, `in_flight_ns`, `quiet_ns`, `sleep_ns` the scheduler spent waiting), `waiting_for` (the stage still open when it was given up, else `null`), `frame_seq` (the `capture_mark.seq` of the video row that first showed it), and `stamps`. |
 | `e2e.memory_ack` | Once per `memory.updated` sent, when it was written (or given up on). | `ack_version` (1), `update_id`, `revision`, and `stamps`. |
+| `e2e.slow_tick` | Once per loop tick whose work took over 2 ms; `at_ns` is when the tick started. | `duration_us`, `inputs` (what it drained, by source: `transport`, `job`, `capture`, `hooks`, `executor`, `store`, `ui`), `effects` (what it routed, by sink: `transport`, `executor`, `capture`, `overlay`, `store`, `job`, `ui`), and `text_bytes` (data-channel and typed text it decoded). |
 
 The stamps are `*_ns` times on the `at_ns` clock, each `null` when the call never reached that point.
 For an action: `received` (its batch reached the transport), `decoded`, `staged`, `selected`, `dispatched`

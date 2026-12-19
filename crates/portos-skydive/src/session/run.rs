@@ -112,13 +112,7 @@ impl Run {
             media.frames_dropped,
         );
         if let Some(r) = &report {
-            let m = r.schedule.metrics();
-            tracing::info!(
-                "skydive latency: memory ack {}, command result {}, inspect {}",
-                spread(&m.ack_latency),
-                spread(&m.command_latency),
-                spread(&m.inspect_latency)
-            );
+            log_loop(r);
         }
         SessionReport {
             timeout: watch.timeline.timeout(reason),
@@ -139,6 +133,41 @@ impl Run {
 /// Nanoseconds in a microsecond, and microseconds in a millisecond, for the log's timings.
 const NS_PER_US: u64 = 1_000;
 const US_PER_MS: u64 = 1_000;
+
+/// The call-end log lines from the loop: its own counts and timings, and the core's latencies.
+fn log_loop(r: &crate::run_loop::LoopReport) {
+    let m = r.schedule.metrics();
+    tracing::info!("skydive loop: {}", loop_line(&r.stats, m.overruns));
+    tracing::info!(
+        "skydive latency: memory ack {}, command result {}, inspect {}",
+        spread(&m.ack_latency),
+        spread(&m.command_latency),
+        spread(&m.inspect_latency)
+    );
+}
+
+/// The loop's counts and timings for the call-end log line, as in `get-status`'s `loop`.
+fn loop_line(s: &crate::run_loop::LoopStats, overruns: u32) -> String {
+    let us = |ns: u64| ns / NS_PER_US;
+    format!(
+        "{} ticks, {} late, {} missed boundaries, {} woken; tick p50 {} us, p99 {} us, max {} us, {} over 2 ms, {} over 5 ms ({} overruns); \
+         wake late p99 {} us, max {} us, {} over 1 ms; {} timer fallbacks",
+        s.ticks,
+        s.late_ticks,
+        s.missed_boundaries,
+        s.woken_ticks,
+        us(s.tick_times.p50_ns()),
+        us(s.tick_times.p99_ns()),
+        us(s.tick_times.max_ns()),
+        s.slow_ticks,
+        s.over_budget,
+        overruns,
+        us(s.wake_lateness.p99_ns()),
+        us(s.wake_lateness.max_ns()),
+        s.late_wakes,
+        s.timer_fallbacks,
+    )
+}
 
 /// A histogram for the log: how many, their mean, and the upper edge of the slowest bucket.
 fn spread(h: &portos_skydive_core::metrics::Histogram) -> String {

@@ -75,11 +75,7 @@ fn loop_failed() -> RpcError {
 }
 
 fn add_counts(entry: &mut Value, status: Option<&SessionStatus>, report: &SessionReport, l: &LinkStats) {
-    let stats = status.map(|s| &s.stats);
-    entry["loop"] = json!({
-        "ticks": stats.map_or(0, |s| s.ticks), "lateTicks": stats.map_or(0, |s| s.late_ticks),
-        "missedBoundaries": stats.map_or(0, |s| s.missed_boundaries), "wokenTicks": stats.map_or(0, |s| s.woken_ticks),
-    });
+    entry["loop"] = status.map_or_else(|| crate::run_loop::LoopStats::default().to_json(), |s| s.stats.to_json());
     let t = status.map_or(&report.transport, |s| &s.transport);
     entry["transport"] = json!({
         "textsSent": t.texts_sent, "framesSent": t.frames_sent, "framesMissing": t.frames_missing,
@@ -121,5 +117,32 @@ mod tests {
     fn a_missing_loop_report_keeps_only_the_typed_error_fields() {
         let err = loop_failed().with_data("context", json!("a detail to omit"));
         assert_eq!(error_fields(&err), json!({"type": "OUTCOME_UNKNOWN", "reason": "CALL_LOOP_FAILED"}));
+    }
+
+    #[test]
+    fn an_entry_without_a_loop_has_every_loop_field_at_zero() {
+        let mut entry = json!({});
+        add_counts(&mut entry, None, &SessionReport::default(), &LinkStats::default());
+        let fields = [
+            "ticks",
+            "lateTicks",
+            "missedBoundaries",
+            "wokenTicks",
+            "tickP50Us",
+            "tickP99Us",
+            "tickMaxUs",
+            "ticksOver2ms",
+            "ticksOver5ms",
+            "wakeLateP99Us",
+            "wakeLateMaxUs",
+            "wakesLateOver1ms",
+            "timerFallbacks",
+        ];
+        let mut got: Vec<&str> = entry["loop"].as_object().unwrap().keys().map(String::as_str).collect();
+        got.sort_unstable();
+        let mut want = fields.to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        assert!(fields.iter().all(|f| entry["loop"][f] == 0), "{entry}");
     }
 }
