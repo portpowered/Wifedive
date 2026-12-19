@@ -135,7 +135,7 @@ impl Schedule {
         if self.memory.applied() != memory.0 {
             decode(crate::latency::Decode::MemoryApplied { received, revision: self.memory.applied().0 });
         }
-        if self.memory.committed() != memory.1 && matches!(input.kind, InputKind::StoreCommitted) {
+        if self.memory.committed() != memory.1 && matches!(input.kind, InputKind::StoreCommitted(_)) {
             decode(crate::latency::Decode::MemoryCommitted { committed: input.stamp, revision: self.memory.committed().0 });
         }
         if self.text_input.counters().accepted != before.0
@@ -281,7 +281,7 @@ impl Schedule {
                 .and_then(|u| u.body.slice(self.texts.get(r), &self.wire_arena))
                 .and_then(|body| decode_task_changes(body, &query)),
             MemoryInput::Assembled(a) => a.header.ok().map(|h| h.tasks),
-            MemoryInput::Start { .. } | MemoryInput::StoreCommitted | MemoryInput::StoreFailed => None,
+            MemoryInput::Start { .. } | MemoryInput::StoreCommitted(_) | MemoryInput::StoreFailed => None,
         };
         if let Some(tasks) = tasks {
             self.text_input.memory_tasks(now.mono, &tasks);

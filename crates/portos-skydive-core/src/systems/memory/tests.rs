@@ -100,7 +100,7 @@ fn an_inline_update_is_put_and_acknowledged_only_after_the_commit_with_base_plus
     assert_eq!((r.m.applied(), r.m.committed()), (Revision(REV + 1), Revision(REV)));
     r.update(2);
     assert!(r.effects().is_empty(), "nothing before the store commits");
-    r.input(3, MemoryInput::StoreCommitted);
+    r.input(3, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert_eq!(r.effects(), [ack("upd:1", REV + 1)]);
     assert_eq!(r.m.committed(), Revision(REV + 1));
 }
@@ -120,7 +120,7 @@ fn stale_missing_base_missing_id_both_and_no_body_are_refused_without_an_ack() {
     assert_eq!(r.refused(), 6);
     assert!(r.effects().is_empty());
     assert_eq!(r.m.applied(), Revision(REV));
-    r.input(2, MemoryInput::StoreCommitted);
+    r.input(2, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert!(r.effects().is_empty(), "a commit with nothing waiting sends nothing");
     assert_eq!(r.m.counts().unmatched, 1);
 }
@@ -132,8 +132,8 @@ fn acks_leave_in_update_order_when_the_store_commits_in_a_burst() {
         r.input(1, inline(Some(&format!("upd:{n}")), Some(REV + n)));
     }
     assert_eq!(r.effects().len(), 5);
-    for _ in 0..5 {
-        r.input(9, MemoryInput::StoreCommitted);
+    for n in 0..5 {
+        r.input(9, MemoryInput::StoreCommitted(Revision(REV + n + 1)));
     }
     let want: Vec<Effect> = (0..5).map(|n| ack(&format!("upd:{n}"), REV + n + 1)).collect();
     assert_eq!(r.effects(), want);
@@ -159,7 +159,7 @@ fn store_failed_closes_store_unreadable_and_nothing_more_is_acknowledged() {
     r.effects();
     r.input(2, MemoryInput::StoreFailed);
     assert_eq!(r.lane.take(), Some(CloseReason::StoreUnreadable));
-    r.input(3, MemoryInput::StoreCommitted);
+    r.input(3, MemoryInput::StoreCommitted(Revision(REV + 1)));
     r.input(3, inline(Some("upd:3"), Some(REV + 2)));
     assert!(r.effects().is_empty());
 }
@@ -175,8 +175,24 @@ fn chunks_go_to_the_job_and_the_joined_update_is_put_then_acknowledged() {
     r.input(4, assembled(0, Some("upd:c"), Some(REV)));
     assert_eq!(r.effects(), [put(REV + 1, JobRef::Assembly(0))]);
     assert_eq!(r.m.deadline(), None);
-    r.input(5, MemoryInput::StoreCommitted);
+    r.input(5, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert_eq!(r.effects(), [ack("upd:c", REV + 1)]);
+}
+
+#[test]
+fn a_commit_naming_another_revision_than_the_oldest_ack_breaks_commits_match_acks() {
+    let mut r = Rig::new();
+    r.input(1, inline(Some("upd:1"), Some(REV)));
+    r.input(1, inline(Some("upd:2"), Some(REV + 1)));
+    r.effects();
+    // A store that answered out of order: the ack still leaves in update order, and the check fails.
+    r.m.on_input(
+        now(2),
+        MemoryInput::StoreCommitted(Revision(REV + 2)),
+        &mut MemoryPorts { close: &mut r.lane, outbox: &mut r.out, tasks: None },
+    );
+    assert_eq!(r.effects(), [ack("upd:1", REV + 1)]);
+    assert_eq!(r.m.check(), Err(Violation::new("memory", "commits-match-acks")));
 }
 
 #[test]

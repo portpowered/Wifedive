@@ -2,8 +2,8 @@
 //! (spec 4.4).
 
 use crate::bounded::TextRef;
-use crate::ids::IdStr;
 use crate::ids::{Epoch, FrameSeq};
+use crate::ids::{IdStr, Revision};
 pub use crate::overflow::{Overflow, OverflowSource};
 use crate::time::{MonoTime, NtpMs};
 use crate::wire::types::{HeldKeys, RejectReason, Rejected, ResultCode, ResultStatus, TextSource, UpdateHeader};
@@ -117,7 +117,8 @@ pub enum InputKind {
     /// A mandatory effect could not be sent to its lane for a reason other than capacity.
     LaneFailed(FullRing),
     // Store.
-    StoreCommitted,
+    /// The put of this revision is durable (I6). Puts are answered in the order they were sent.
+    StoreCommitted(Revision),
     StoreFailed,
     HistoryFrames(FrameRange),
     /// One legacy event, charged by its encoded length including the JSON envelope.
@@ -150,7 +151,7 @@ impl InputKind {
             Self::CaptureMark(_) | Self::DisplayEpoch(_) => Source::Capture,
             Self::Physical(_) | Self::ReviewContinue(_) => Source::Hooks,
             Self::ExecReport(_) | Self::OverlayReport(_) | Self::OverlayRefused(_) => Source::Executor,
-            Self::StoreCommitted
+            Self::StoreCommitted(_)
             | Self::StoreFailed
             | Self::HistoryFrames(_)
             | Self::HistoryJson { .. }

@@ -173,7 +173,7 @@ impl FakeStore {
             None => self.bodiless = self.bodiless.saturating_add(1),
         }
         self.revisions.push(revision);
-        self.answer(t, InputKind::StoreCommitted);
+        self.answer(t, InputKind::StoreCommitted(revision));
     }
 
     fn take_assembly(&mut self, n: u32) -> Option<Vec<u8>> {

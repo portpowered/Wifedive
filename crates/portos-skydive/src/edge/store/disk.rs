@@ -8,8 +8,9 @@
 //!   in one step (`MoveFileEx` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` on
 //!   Windows). A crash leaves the last revision or the new one, never half of one. A temp file left
 //!   by a crash is dropped at the next open.
-//! - **Fast acks:** during a call an update's commit appends it to `state.log` ([`super::log`]),
-//!   written through to the disk, then the lane sends `StoreCommitted`, so `memory.updated` (I6).
+//! - **Fast acks:** during a call a commit appends the updates applied since the last one (one, or
+//!   the lane's group) to `state.log` ([`super::log`]) in one write, written through to the disk,
+//!   then the lane sends their `StoreCommitted`, so `memory.updated` (I6).
 //!   The server ends a call whose acks lag, and rewriting a large store per update did. The next
 //!   open replays the log onto `state.json`, rewrites it, and removes the log.
 //! - **Read at a call's start:** a file that cannot be read (not JSON, another version, a field
@@ -18,6 +19,10 @@
 //!   question 11). A failure to write during a call is `StoreFailed`, which ends it.
 //! - **Bounded:** the file is at most [`STORE_BYTES`]; an update that would take it past is refused
 //!   (`StoreFull`, so `StoreFailed`) and nothing of it is kept.
+//! - **Frozen for snapshots:** the opening archive and the state are shared by `Arc`, so a
+//!   snapshot's pages are built on the encoder thread from the state as it was selected
+//!   ([`Store::page_source`]). The opening archive never changes during a call; an update applied
+//!   while the encoder still reads the state copies the state first (copy on write).
 //!
 //! Nothing here logs the file's content: an item's ciphertext is opaque bytes, and the one warning
 //! names the error's kind only (I13).
@@ -31,7 +36,7 @@ use std::time::SystemTime;
 use portos_skydive_core::ids::Revision;
 
 use super::format::{Malformed, StoreState};
-use super::{STORE_BYTES, Store, StoreError, history, log, retention};
+use super::{PageSource, STORE_BYTES, Store, StoreError, history, log, retention};
 use crate::ledger_file::retried;
 
 /// The store's folder in the instance's data directory: all of it is the store's.
@@ -144,10 +149,11 @@ pub struct DiskStore<D: Disk = OsDisk> {
     dir: PathBuf,
     disk: D,
     /// Opening snapshot after any call-start pruning.
-    on_disk: Option<StoreState>,
+    on_disk: Option<Arc<StoreState>>,
     /// Opening archive for a fresh call without a loaded snapshot.
-    initial: Option<StoreState>,
-    state: StoreState,
+    initial: Option<Arc<StoreState>>,
+    /// Shared with the snapshots being built from it; changed copy on write.
+    state: Arc<StoreState>,
     /// At least the encoded state's length: the last commit's, plus the bodies applied since (an
     /// update's object is never shorter than what it adds to the file).
     bound: usize,
@@ -192,14 +198,15 @@ impl<D: Disk> DiskStore<D> {
         };
         // A crash between the write and the replace leaves it; it is not the state.
         let _ = fs::remove_file(dir.join(TEMP_FILE));
+        // A copy, so updates do not copy the opening archive's state on write.
         let state = on_disk.clone().unwrap_or_default();
         let bound = state.encode().len();
         let mut store = Self {
             dir,
             disk,
-            on_disk,
+            on_disk: on_disk.map(Arc::new),
             initial: None,
-            state,
+            state: Arc::new(state),
             bound,
             dirty: false,
             unlogged: Vec::new(),
@@ -249,13 +256,13 @@ impl<D: Disk> DiskStore<D> {
 
     /// Opening snapshot after any call-start pruning (`None`: no file, or an unreadable one).
     #[must_use]
-    pub const fn on_disk(&self) -> Option<&StoreState> {
-        self.on_disk.as_ref()
+    pub fn on_disk(&self) -> Option<&StoreState> {
+        self.on_disk.as_deref()
     }
 
     /// What the store holds now.
     #[must_use]
-    pub const fn state(&self) -> &StoreState {
+    pub fn state(&self) -> &StoreState {
         &self.state
     }
 
@@ -275,8 +282,8 @@ impl<D: Disk> DiskStore<D> {
     /// The state this call starts from: the snapshot its request sends.
     pub fn begin(&mut self, start: StoreState) {
         self.bound = start.encode().len();
-        self.initial = Some(start.clone());
-        self.state = start;
+        self.initial = Some(Arc::new(start.clone()));
+        self.state = Arc::new(start);
         self.dirty = false;
         self.base = Base::Unwritten;
     }
@@ -289,13 +296,13 @@ impl<D: Disk> DiskStore<D> {
     }
 
     pub(super) fn state_mut(&mut self) -> &mut StoreState {
-        &mut self.state
+        Arc::make_mut(&mut self.state)
     }
 
     /// The server refused the saved items: drops them, keeping the tasks and files, and rewrites
     /// the file, so no later call offers them.
     pub(super) fn drop_items(&mut self) -> Result<(), StoreError> {
-        self.state.items.clear();
+        Arc::make_mut(&mut self.state).items.clear();
         self.write_state()
     }
 
@@ -304,7 +311,7 @@ impl<D: Disk> DiskStore<D> {
     pub(super) fn set_aside(&mut self) -> io::Result<PathBuf> {
         let kept = keep_aside(&self.dir, REFUSED_PREFIX)?;
         log::remove(&self.dir)?;
-        (self.on_disk, self.state, self.base, self.dirty) = (None, StoreState::default(), Base::Unwritten, false);
+        (self.on_disk, self.state, self.base, self.dirty) = (None, Arc::default(), Base::Unwritten, false);
         Ok(kept)
     }
 }
@@ -322,19 +329,20 @@ impl<D: Disk> Store for DiskStore<D> {
         let bound = self.bound.saturating_add(body.len());
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
         if history::fits_bound(bound) {
-            self.state.apply(revision.0, &body).map_err(|Malformed| StoreError::Malformed)?;
-            retention::after_update(&mut self.state, now);
+            let state = Arc::make_mut(&mut self.state);
+            state.apply(revision.0, &body).map_err(|Malformed| StoreError::Malformed)?;
+            retention::after_update(state, now);
             self.bound = bound;
         } else {
             // Near the cap: measure what the file would be, keeping the state if it does not fit.
-            let mut next = self.state.clone();
+            let mut next = StoreState::clone(&self.state);
             next.apply(revision.0, &body).map_err(|Malformed| StoreError::Malformed)?;
             retention::after_update(&mut next, now);
             let len = next.encode().len();
             if !history::fits(&next, len) {
                 return Err(StoreError::Full);
             }
-            (self.state, self.bound) = (next, len);
+            (self.state, self.bound) = (Arc::new(next), len);
         }
         log::encode(&log::Record { revision: revision.0, at: now, update: &body }, &mut self.unlogged);
         self.dirty = true;
@@ -365,11 +373,23 @@ impl<D: Disk> Store for DiskStore<D> {
     }
 
     fn pages(&self, origin: Revision) -> Option<Vec<Vec<u8>>> {
+        self.page_source(origin).map(|build| build())
+    }
+
+    /// The opening archive, or the committed state, frozen by sharing it: building its pages (the
+    /// whole history, up to the session body's 8 MiB and more) is the encoder thread's work.
+    fn page_source(&self, origin: Revision) -> Option<PageSource> {
+        let items = !self.items_refused();
         let opening = self.initial.as_ref().or(self.on_disk.as_ref());
         if let Some(state) = opening.filter(|s| s.revision == origin.0) {
-            return Some(state.opening_pages(!self.items_refused()));
+            let state = Arc::clone(state);
+            return Some(Box::new(move || state.opening_pages(items)));
         }
-        (self.state.revision == origin.0 && !self.dirty).then(|| self.state.pages(!self.items_refused()))
+        if self.state.revision != origin.0 || self.dirty {
+            return None;
+        }
+        let state = Arc::clone(&self.state);
+        Some(Box::new(move || state.pages(items)))
     }
 }
 

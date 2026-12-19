@@ -4,13 +4,27 @@
 //!
 //! One FIFO takes `StoreSession`, `StorePut` and `Snapshot` from the loop (a 32-slot queue; full is a
 //! `RingFull(Store)`), in the order the schedule emitted them. Puts are applied to the store, then
-//! committed (for the disk store: one atomic replace of its file), and only then answered
-//! `StoreCommitted`, one replace per revision (I6). A refused put or failed commit answers
-//! `StoreFailed`, which ends the call. Later queued puts are refused without applying them. A
-//! dropped reply ring does not interrupt draining queued puts. A snapshot builds the history pages
-//! at the requested revision, encodes their frames on this thread, appends them to the
-//! [`FramePool`] (`edge/pool.rs`) and answers `HistoryFrames` or `HistoryJson`. An unavailable revision
-//! or invalid page is refused. A response that does not fit the pool gets an empty range.
+//! committed (for the disk store: one append written through to its log, see `disk.rs`), and only
+//! then answered `StoreCommitted(revision)` (I6).
+//!
+//! **Group commit.** After taking a put, the thread takes every put already queued behind it (at
+//! most [`STORE_QUEUE`]), applies them in order, commits once, and answers each, in order. A slow
+//! disk then costs one wait per group, not one per update: the updates that arrive during one
+//! commit all go in the next. Every put is still answered only after the commit that covers it.
+//! Anything else (`StoreSession`, `Snapshot`) is a barrier: it is served after the group before it
+//! is committed and answered. A refused put or failed commit answers `StoreFailed`, which ends the
+//! call: the puts applied before a refused one are committed and answered first; later queued puts
+//! are refused without applying them. A dropped reply ring does not interrupt draining queued puts.
+//!
+//! **Snapshots off the FIFO.** A snapshot selects the history pages at the requested revision on
+//! this thread, in FIFO order after the commits before it, as a [`PageSource`] that reads state
+//! frozen at that point (the disk store shares its opening archive and its committed state by
+//! `Arc`). The encoder thread ([`ENCODER_THREAD`]) builds those pages, encodes their frames, appends
+//! them to the [`FramePool`] (`edge/pool.rs`) and answers `HistoryFrames` or `HistoryJson`, one
+//! snapshot at a time in FIFO order, so the frame ranges stay contiguous. Puts after a snapshot are
+//! committed and answered meanwhile, so a snapshot's answer may come after theirs (the core's Memory
+//! and History do not depend on each other's answers). An unavailable revision or invalid page is
+//! refused. A response that does not fit the pool gets an empty range.
 //!
 //! The loop allocates nothing here (core spec 3.4, 4.3). A put of held text is copied into one of
 //! [`STORE_SLOTS`] buffers of [`STORE_SLOT_BYTES`] (an event's cap, so any update object fits),
@@ -37,7 +51,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use portos_skydive_core::effects::{Effect, JobRef};
 use portos_skydive_core::ids::Revision;
@@ -70,6 +85,12 @@ pub const STORE_BYTES: usize = 64 * 1024 * 1024;
 const SLOW_COMMIT: Duration = Duration::from_millis(50);
 /// The store thread's name.
 pub const THREAD_NAME: &str = "skydive-store";
+/// The thread that builds and encodes snapshots' history pages for the store thread.
+pub const ENCODER_THREAD: &str = "skydive-history";
+
+/// Builds a snapshot's raw pages from state frozen when the store thread selected it; the encoder
+/// thread runs it ([`Store::page_source`]).
+pub type PageSource = Box<dyn FnOnce() -> Vec<Vec<u8>> + Send>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -111,6 +132,14 @@ pub trait Store: Send + 'static {
     /// The raw pages at the requested origin, if that revision is available (Windows plan 5.3).
     fn pages(&self, origin: Revision) -> Option<Vec<Vec<u8>>>;
 
+    /// [`Store::pages`], selected now (on the store thread, after every earlier commit) and built
+    /// later by the encoder thread, so building them holds up no later put. The default builds them
+    /// now; a store with a large state hands over a frozen copy of it instead.
+    fn page_source(&self, origin: Revision) -> Option<PageSource> {
+        let pages = self.pages(origin)?;
+        Some(Box::new(move || pages))
+    }
+
     /// The instance data directory the store is kept under; `None` for one that keeps nothing.
     /// A call whose saved history the server refuses falls back there ([`fallback`]).
     fn data_dir(&self) -> Option<&Path> {
@@ -133,6 +162,10 @@ impl Store for Box<dyn Store> {
 
     fn pages(&self, origin: Revision) -> Option<Vec<Vec<u8>>> {
         (**self).pages(origin)
+    }
+
+    fn page_source(&self, origin: Revision) -> Option<PageSource> {
+        (**self).page_source(origin)
     }
 
     fn data_dir(&self) -> Option<&Path> {
@@ -178,6 +211,8 @@ impl StoreStart {
 pub struct StoreStats {
     /// Puts written; counted before `StoreCommitted` is sent.
     pub committed: AtomicU64,
+    /// Commits that wrote puts: one per group, so at most `committed`.
+    pub commits: AtomicU64,
     /// Puts refused: over the byte cap, or their bytes were gone (`StoreFailed`).
     pub failed: AtomicU64,
     /// Snapshots served, answered or refused; counted after `history_failed`.
@@ -306,14 +341,30 @@ impl<S: Store> StoreLane<S> {
         }
         let stats = Arc::new(StoreStats::default());
         let back = SlotsBack { slots: Arc::clone(&slots), free: free_tx };
-        let mut served = Served { deps, back, stats: Arc::clone(&stats), store, failed: false };
+        let encoder = Encoder { ring: deps.store_ring.clone(), pool: deps.pool.clone(), stats: Arc::clone(&stats) };
+        // As deep as the store's queue, which holds every snapshot that can be waiting.
+        let (encode, encodes) = sync_channel::<Encode>(STORE_QUEUE);
+        let encoding = std::thread::Builder::new().name(ENCODER_THREAD.into()).spawn(move || encoder.run(&encodes))?;
+        let encoder = EncoderThread { queue: Some(encode), thread: Some(encoding) };
+        let served = Served {
+            deps,
+            back,
+            stats: Arc::clone(&stats),
+            store,
+            failed: false,
+            group: Vec::with_capacity(STORE_QUEUE),
+            group_bytes: 0,
+            group_started: None,
+            encoder,
+        };
+        // If this thread does not start, `served` is dropped with its closure, which joins the
+        // encoder thread.
         let thread = spawn(THREAD_NAME, move |_exit| {
             let _guard = guard;
-            // Once the sink is gone, recv still returns any queued puts before disconnecting.
-            while let Ok(cmd) = rx.recv() {
-                served.serve(cmd);
-            }
-            served.store
+            // Dropped before the guard, also by a panic: the encoder thread is joined first.
+            let mut served = served;
+            served.run(&rx);
+            served.finish()
         })?;
         let sink = StoreSink { tx, slots, free, stats: Arc::clone(&stats) };
         Ok((Self { thread, stats }, sink))
@@ -363,10 +414,53 @@ struct Served<S> {
     stats: Arc<StoreStats>,
     store: S,
     failed: bool,
+    /// The revisions applied since the last commit, in order: the group the next commit covers.
+    group: Vec<Revision>,
+    /// The group's bytes, and when its first put was taken, for the slow-commit warning.
+    group_bytes: usize,
+    group_started: Option<Instant>,
+    encoder: EncoderThread,
 }
 
 impl<S: Store> Served<S> {
-    /// Drains queued puts even when the loop can no longer receive their replies.
+    /// Serves the queue until the sink is gone: once it is, recv still returns any queued puts
+    /// before disconnecting, so they are drained even when the loop can no longer receive their
+    /// replies.
+    fn run(&mut self, rx: &Receiver<StoreCmd>) {
+        let mut next = None;
+        while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
+            self.serve(cmd);
+            // Group commit: every put already queued joins the group; the first command that is not
+            // a put waits for the next turn, after the group is committed and answered.
+            let mut taken = 1;
+            while !self.group.is_empty() && taken < STORE_QUEUE {
+                match rx.try_recv() {
+                    Ok(cmd @ StoreCmd::Put { .. }) => {
+                        self.serve(cmd);
+                        taken += 1;
+                    }
+                    Ok(cmd) => {
+                        next = Some(cmd);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            self.commit();
+        }
+    }
+
+    /// Ends the encoder thread once it has answered every snapshot queued for it; returns the store.
+    fn finish(self) -> S {
+        let Self { mut encoder, store, .. } = self;
+        if let Err(panic) = encoder.join() {
+            // The lane's join reports it as the store thread's panic.
+            std::panic::resume_unwind(panic);
+        }
+        store
+    }
+
+    /// One command; a put is applied into the group, which [`Served::commit`] makes durable.
     fn serve(&mut self, cmd: StoreCmd) {
         #[cfg(any(test, feature = "test-util"))]
         panic_knob::panic_if_armed();
@@ -377,33 +471,59 @@ impl<S: Store> Served<S> {
                     let _ = deliver(&self.deps.store_ring, InputKind::StoreFailed);
                 }
             }
-            StoreCmd::Put { revision, body } => self.put(revision, body),
+            StoreCmd::Put { revision, body } => self.apply(revision, body),
             StoreCmd::Snapshot { origin, page, legacy } if !self.deps.store_ring.is_disconnected() => self.snapshot(origin, page, legacy),
             StoreCmd::Snapshot { .. } => {}
         }
     }
 
-    /// Commits before acknowledging; the first failure prevents any later revision being saved.
-    fn put(&mut self, revision: Revision, body: Body) {
+    /// Applies a put into the group. A refused one first commits and answers the group before it,
+    /// then answers `StoreFailed`; the first failure prevents any later revision being saved.
+    fn apply(&mut self, revision: Revision, body: Body) {
+        let started = Instant::now();
         let bytes = self.take_body(body);
         let len = bytes.as_ref().map_or(0, |b| b.len());
-        let started = std::time::Instant::now();
-        let committed =
-            !self.failed && bytes.is_some_and(|bytes| self.store.apply(revision, bytes).and_then(|()| self.store.commit()).is_ok());
+        if !self.failed && bytes.is_some_and(|bytes| self.store.apply(revision, bytes).is_ok()) {
+            self.group_started.get_or_insert(started);
+            self.group.push(revision);
+            self.group_bytes = self.group_bytes.saturating_add(len);
+        } else {
+            self.commit();
+            self.fail();
+        }
+    }
+
+    /// Commits the group (one commit for all of it) and answers each put in it, in order: counted
+    /// before answered, so the count never trails an acknowledgement.
+    fn commit(&mut self) {
+        let (Some(first), Some(last)) = (self.group.first().copied(), self.group.last().copied()) else { return };
+        let started = self.group_started.take().unwrap_or_else(Instant::now);
+        let committed = self.store.commit().is_ok();
         let took = started.elapsed();
         // The server ends calls whose acknowledgements lag: say which updates were slow here.
         if took > SLOW_COMMIT {
-            tracing::warn!(revision = revision.0, bytes = len, ms = took.as_millis(), "skydive store: slow commit");
+            let (updates, bytes) = (self.group.len(), self.group_bytes);
+            tracing::warn!(first = first.0, last = last.0, updates, bytes, ms = took.as_millis(), "skydive store: slow commit");
         }
-        let answer = if committed {
-            self.stats.committed.fetch_add(1, Ordering::Release);
-            InputKind::StoreCommitted
+        self.group_bytes = 0;
+        if committed {
+            self.stats.commits.fetch_add(1, Ordering::Release);
+            self.stats.committed.fetch_add(self.group.len() as u64, Ordering::Release);
+            for revision in self.group.drain(..) {
+                let _ = deliver(&self.deps.store_ring, InputKind::StoreCommitted(revision));
+            }
         } else {
-            self.failed = true;
-            self.stats.failed.fetch_add(1, Ordering::Release);
-            InputKind::StoreFailed
-        };
-        let _ = deliver(&self.deps.store_ring, answer);
+            for _ in 0..std::mem::take(&mut self.group).len() {
+                self.fail();
+            }
+        }
+    }
+
+    /// Answers a put `StoreFailed`; every later put is refused.
+    fn fail(&mut self) {
+        self.failed = true;
+        self.stats.failed.fetch_add(1, Ordering::Release);
+        let _ = deliver(&self.deps.store_ring, InputKind::StoreFailed);
     }
 
     /// Copies the put's bytes out and hands its slot back.
@@ -423,16 +543,89 @@ impl<S: Store> Served<S> {
         }
     }
 
-    /// Select the origin in FIFO order, after earlier commits.
+    /// Selects the origin in FIFO order, after earlier commits, and hands the pages to the encoder.
     fn snapshot(&self, origin: Revision, page: u64, legacy: bool) {
-        let pool = &self.deps.pool;
+        let selected =
+            if self.failed { Selected::Failed } else { self.store.page_source(origin).map_or(Selected::Unavailable, Selected::Pages) };
+        // A full encoder queue holds only this thread. Without the encoder (it panicked), the
+        // snapshot is answered here, so History still gets its answer.
+        if let Err(job) = self.encoder.send(Encode { origin, page, legacy, selected }) {
+            Encoder { ring: self.deps.store_ring.clone(), pool: self.deps.pool.clone(), stats: Arc::clone(&self.stats) }.encode(job);
+        }
+    }
+}
+
+/// What the store thread selected for a snapshot.
+enum Selected {
+    /// The pages at the requested revision, to build.
+    Pages(PageSource),
+    /// The revision is not available: `HistoryRefused`.
+    Unavailable,
+    /// The store has failed: an empty range.
+    Failed,
+}
+
+/// A snapshot for the encoder thread.
+struct Encode {
+    origin: Revision,
+    page: u64,
+    legacy: bool,
+    selected: Selected,
+}
+
+/// The encoder thread and its queue; dropping it ends and joins the thread.
+struct EncoderThread {
+    queue: Option<SyncSender<Encode>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl EncoderThread {
+    /// Queues a snapshot, waiting for room; gives it back when the thread is gone.
+    fn send(&self, job: Encode) -> Result<(), Encode> {
+        match &self.queue {
+            Some(queue) => queue.send(job).map_err(|std::sync::mpsc::SendError(job)| job),
+            None => Err(job),
+        }
+    }
+
+    /// Closes the queue and waits for the thread to answer what is in it.
+    fn join(&mut self) -> std::thread::Result<()> {
+        self.queue = None;
+        self.thread.take().map_or(Ok(()), JoinHandle::join)
+    }
+}
+
+impl Drop for EncoderThread {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+/// The encoder thread: builds and encodes snapshots in the order the store selected them, so their
+/// frame ranges are contiguous in the pool.
+struct Encoder {
+    ring: InRing<InputKind>,
+    pool: FramePool,
+    stats: Arc<StoreStats>,
+}
+
+impl Encoder {
+    fn run(&self, jobs: &Receiver<Encode>) {
+        while let Ok(job) = jobs.recv() {
+            // Nobody waits for the answer once the loop is gone.
+            if !self.ring.is_disconnected() {
+                self.encode(job);
+            }
+        }
+    }
+
+    fn encode(&self, job: Encode) {
+        let pool = &self.pool;
         let empty = || InputKind::HistoryFrames(FrameRange { first: pool.end(), count: 0 });
-        let answers = if self.failed {
-            vec![empty()]
-        } else if let Some(pages) = self.store.pages(origin) {
-            history::reply(pool, origin, page, legacy, &pages)
-        } else {
-            vec![InputKind::HistoryRefused]
+        let answers = match job.selected {
+            Selected::Failed => vec![empty()],
+            Selected::Unavailable => vec![InputKind::HistoryRefused],
+            Selected::Pages(build) => history::reply(pool, job.origin, job.page, job.legacy, &build()),
         };
         if !matches!(answers.first(), Some(InputKind::HistoryFrames(FrameRange { count: 1.., .. }) | InputKind::HistoryJson { .. })) {
             self.stats.history_failed.fetch_add(1, Ordering::Release);
@@ -440,7 +633,7 @@ impl<S: Store> Served<S> {
         // After the outcome: a reader that sees this count also sees its `history_failed`.
         self.stats.snapshots.fetch_add(1, Ordering::Release);
         for answer in answers {
-            if !deliver(&self.deps.store_ring, answer) {
+            if !deliver(&self.ring, answer) {
                 break;
             }
         }

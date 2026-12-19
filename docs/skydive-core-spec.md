@@ -712,8 +712,10 @@ struct ChunkAssembly { uid: IdStr, count: u8, next: u8, bytes: u32, job: u32, de
 
 - An update is accepted when it has exactly one of `update` or `chunk`, a string `update_id`, and
   `base_revision == applied`. Accepting it sets `applied += 1` and emits `StorePut`.
-- `StoreCommitted` pops the head of `acks` and emits `memory.updated { update_id, outcome: committed,
-  revision }` (I6). Acknowledgements therefore leave in update order and only after commit.
+- `StoreCommitted(revision)` pops the head of `acks` and emits `memory.updated { update_id, outcome: committed,
+  revision }` (I6). Acknowledgements therefore leave in update order and only after commit. The store
+  answers puts in the order it took them, so `revision` is always the popped one's; another is a
+  broken store, reported by the `commits-match-acks` check.
 - Chunks must arrive in order (`next`); each must be 1..=32 768 bytes; the decoded uid must match. The
   bytes go straight to the job thread's buffer (`ChunkPut` into assembly `job`): the loop keeps only
   the header. After the last chunk the job answers `Assembled { assembly, header }` with the joined
@@ -725,9 +727,11 @@ struct ChunkAssembly { uid: IdStr, count: u8, next: u8, bytes: u32, job: u32, de
 - A chunk of another update while one is being built is refused and the open one goes on (O-S9).
 - `StoreFailed` closes the session with `SKYDIVE_STORE_UNREADABLE`. No acknowledgement is sent for
   an update the store did not commit.
-- 16 pending acknowledgements is far more than the store needs: it commits in about 0.3 ms (an append
-  written through to the disk: `crates/portos-skydive/src/edge/store/disk.rs`). A full ring
-  closes with `CLIENT_OVERLOADED`. ≈ 1.3 KiB.
+- 16 pending acknowledgements is usually far more than the store needs: it commits in about 0.3 ms (an
+  append written through to the disk: `crates/portos-skydive/src/edge/store/disk.rs`), and every
+  put already queued behind a commit goes in the next one (one append for all of them). A disk that
+  stalls for longer than 16 updates take to arrive still fills the ring, which closes with
+  `CLIENT_OVERLOADED`. ≈ 1.3 KiB.
 
 ### 5.8 History (C12)
 
@@ -953,7 +957,7 @@ machines. They follow the same table style in the worker crate.
 | Hooks | `WH_MOUSE_LL`, `WH_KEYBOARD_LL` | `PhysicalInput`, `ReviewContinue` | — | 1,024 for key and button down/up events, with one reserved overflow-report slot. Motion uses two separate slots per scope (first and latest pointer, drag, wheel, gesture or modifier-change report). A discrete edge queue overflow closes the call because the core can no longer account for held input (§5.2) |
 | Executor | `SendInput`, ledger, W9, W10, W15, W19 | `ExecReport` | `Execute` | 128; cannot fill (one command at a time) |
 | Overlay | layered window, scene | — | `Draw`, `ShowReview`, `HideReview`, `ClearAnnotations` | 64; full → drop `Draw`, keep review |
-| Store | files under the private home | `StoreCommitted`, `StoreFailed`, `HistoryFrames`, `HistoryJson`, `HistoryRefused` | `StoreSession`, `StorePut`, `Snapshot` | 32 FIFO; full → `CLIENT_OVERLOADED`. Takes the bytes of a `StorePut` (held text in one of its 32 slots of 65,536 bytes, allocated once and passed by index as the job's are, handed back after the commit; an `Assembly(n)` from the job's buffer), in FIFO order, and frames each `Snapshot`'s pages into its frame pool itself, which keeps every frame until the transport has sent and released it; a response that does not fit its 64 MiB cap beside the unsent frames gets no frames (`history_failed`), and nothing is ever pushed out (§4.3, §5.8). A save that exceeds 8 MiB on disk or in the next session body returns `StoreFailed` |
+| Store | files under the private home | `StoreCommitted`, `StoreFailed`, `HistoryFrames`, `HistoryJson`, `HistoryRefused` | `StoreSession`, `StorePut`, `Snapshot` | 32 FIFO; full → `CLIENT_OVERLOADED`. Takes the bytes of a `StorePut` (held text in one of its 32 slots of 65,536 bytes, allocated once and passed by index as the job's are, handed back as soon as they are copied out; an `Assembly(n)` from the job's buffer), in FIFO order, and commits every put already queued together (one commit, then one `StoreCommitted(revision)` per put, in order). A `Snapshot` waits for the puts before it to commit and selects its revision then; the store's encoder thread builds and frames its pages, in `Snapshot` order, into the frame pool, so puts after it are not held up by the encoding. The pool keeps every frame until the transport has sent and released it; a response that does not fit its 64 MiB cap beside the unsent frames gets no frames (`history_failed`), and nothing is ever pushed out (§4.3, §5.8). A save that exceeds 8 MiB on disk or in the next session body returns `StoreFailed` |
 | Job | chunk assembly, update headers | `Assembled` | `ChunkPut`, `ChunkDrop` | 256 chunk buffers of 32,768 bytes (255 chunks is a largest update, the store's 8 MiB, and one more; about 8 MiB), allocated once at start and passed between the threads by index over two bounded channels (free: job to loop, filled: loop to job). The loop decodes each chunk's base64 into a free buffer with `try_lock` on a slot it owns (never contended; if it is, counted and refused), so the loop allocates and waits for nothing; none free → `CLIENT_OVERLOADED`. Chunks only. Holds each assembly's buffer until a `StorePut` moves it or `ChunkDrop` frees it (§4.3) |
 | UI bridge | local page API | `UserText`, `UserStop` | `UiState` | 16; `UiState` is a latest-value cell, not a queue |
 

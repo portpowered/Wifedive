@@ -120,7 +120,7 @@ pub(super) fn route(input: &Input) -> Routed {
         InputKind::ExecReport(r) => Routed::Commands(r, false),
         InputKind::OverlayRefused(r) => Routed::Commands(r, true),
         InputKind::OverlayReport(_) => Routed::Dropped(Dropped::Presented),
-        InputKind::StoreCommitted => Routed::Memory(MemoryInput::StoreCommitted),
+        InputKind::StoreCommitted(r) => Routed::Memory(MemoryInput::StoreCommitted(r)),
         InputKind::StoreFailed => Routed::Memory(MemoryInput::StoreFailed),
         InputKind::HistoryFrames(f) => Routed::History(HistoryInput::Frames(f)),
         InputKind::HistoryJson { index, bytes } => Routed::History(HistoryInput::Json { index, bytes }),
