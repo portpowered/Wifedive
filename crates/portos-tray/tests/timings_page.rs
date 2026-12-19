@@ -125,6 +125,15 @@ fn it_lists_the_calls_and_lays_out_one_calls_numbers_by_owner_and_stage() {
     page.eval(&format!("document.querySelector('#calls tbody tr[data-name=\"{NOW}\"]').click(); true")).unwrap();
     assert_eq!(text(&mut page, "#call-state"), json!(["This call is still being recorded. Its timings come once it ends."]));
     assert_eq!(page.eval("[document.querySelector('#open').hidden, actions.length]").unwrap(), json!([true, 1]), "nothing asked of it");
+
+    // The tray's pass said it was still being recorded; after a reload it has ended.
+    let still = json!({"call": {"name": NOW, "status": "in_progress"}});
+    let ended = json!({"recordings": [{"name": NOW, "start_unix": 1_797_693_826.0, "in_progress": false},
+                                      {"name": OLD, "start_unix": 1_797_568_942.3, "in_progress": false}]});
+    page.eval(&format!("portosTimings({still}); portosTimings({ended}); actions.length = 0; true")).unwrap();
+    assert_eq!(text(&mut page, "#call-state"), json!(["Working out timings…"]), "not read yet, so not blank");
+    page.eval(&format!("document.querySelector('#calls tbody tr[data-name=\"{NOW}\"]').click(); true")).unwrap();
+    assert_eq!(page.eval("actions").unwrap(), json!([json!({"cmd": "select", "name": NOW}).to_string()]), "asked for, now that it ended");
 }
 
 #[test]
@@ -145,10 +154,14 @@ fn a_call_whose_timings_failed_says_why_and_tries_again() {
         json!([false, true])
     );
     let list = json!({"recordings": [{"name": OLD, "start_unix": 1_797_568_942.3, "in_progress": false}]});
-    let failed =
-        json!({"call": {"name": OLD, "status": "failed", "error": {"reason": "TIMELINE_FAILED", "message": "cannot read index.jsonl"}}});
+    let error =
+        json!({"reason": "WIFEDIVE_RECORDING_UNREADABLE", "message": "This recording can’t be read: its rows are missing or damaged."});
+    let failed = json!({"call": {"name": OLD, "status": "failed", "error": error}});
     page.eval(&format!("portosTimings({list}); portosTimings({failed}); true")).unwrap();
-    assert_eq!(text(&mut page, "#error-text"), json!(["cannot read index.jsonl"]));
+    assert_eq!(
+        text(&mut page, "#error-text"),
+        json!(["This recording can’t be read: its rows are missing or damaged. (WIFEDIVE_RECORDING_UNREADABLE)"])
+    );
     assert_eq!(text(&mut page, "#calls tbody tr td:nth-child(2)"), json!(["couldn't read"]));
     let asked = page.eval("actions.length = 0; document.querySelector('#retry').click(); actions").unwrap();
     assert_eq!(asked, json!([json!({"cmd": "select", "name": OLD}).to_string()]));

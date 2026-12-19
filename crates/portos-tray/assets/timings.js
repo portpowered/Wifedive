@@ -64,11 +64,14 @@
     $("calls").tBodies[0].replaceChildren(...recordings.map(listRow));
   }
 
+  // A call that was still being recorded when last listed has not been read yet.
+  const loaded = (name) => Boolean(calls[name]) && calls[name].status !== "in_progress";
+
   function choose(name) {
     selected = name;
     showList();
     const r = recordings.find((x) => x.name === name);
-    if (r && !r.in_progress && !calls[name]) send({ cmd: "select", name });
+    if (r && !r.in_progress && !loaded(name)) send({ cmd: "select", name });
     showCall();
   }
 
@@ -174,10 +177,14 @@
     $("error").hidden = !failed;
     $("call-state").textContent = r.in_progress
       ? "This call is still being recorded. Its timings come once it ends."
-      : !c
+      : !loaded(r.name)
         ? "Working out timings…"
         : "";
-    if (failed) $("error-text").textContent = (c.error && c.error.message) || "portos wifedive timeline failed.";
+    // The tray sends a reason and a fixed message, never what portos printed.
+    if (failed) {
+      const e = c.error || {};
+      $("error-text").textContent = `${e.message || "Port OS couldn’t work out this call’s timings."}${e.reason ? ` (${e.reason})` : ""}`;
+    }
     if (ready) {
       kinds(c.timeline);
       details(c.timeline);

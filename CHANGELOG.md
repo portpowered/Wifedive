@@ -12,7 +12,9 @@ Each release also calls out every change to permissions, data retention, network
   Server (agent)) and our own time by stage, as thin stacked bars and tables (n, avg, p50, p90, p99,
   max). **Open full timeline** opens the call's timeline page. The numbers come from
   `portos wifedive timeline --json`, which now prints both breakdowns under stable keys, the
-  recording's length and the build that made it.
+  recording's length and the build that made it. The tray keeps the pages and numbers in its own
+  cache folder, never beside a recording, reuses them after a restart, and removes them with
+  **Delete my data**.
 - **A server-requested sleep is the server's time.** When an action waited out the agent's own sleep
   or wait command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
   Server (agent), renamed from Server (residual), and shows as its own "server-requested sleep" row,

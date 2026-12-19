@@ -97,6 +97,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
     ])
     .map_err(|e| e.to_string())?;
     let agents = Arc::new(Agents::beside(&cli.exe));
+    let timings_cache = Arc::new(portos_tray::timings::Cache::new(portos_tray::timings::cache_dir(&home)));
 
     let p = proxy.clone();
     let setup_stop = SetupStop::default();
@@ -118,7 +119,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         usage: None,
         tasks: None,
         timings: None,
-        timings_cache: Arc::default(),
+        timings_cache,
         runtime,
         start_at_sign_in,
         quit,

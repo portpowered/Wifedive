@@ -1,7 +1,8 @@
 //! The Call timings window: a standard Port OS window like Usage. The tray lists the recordings and
 //! runs `portos wifedive timeline --json` for each, off the event loop, newest first and the one the
 //! page selected before the rest ([`portos_tray::timings`]); the page gets the recordings' names and
-//! the numbers, never a path or a recording's contents.
+//! the numbers, never a path or a recording's contents. The pages and answers are kept in the
+//! tray's cache folder, never beside the recording.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -72,6 +73,7 @@ impl Tray {
                 let (generation, stop) = (open.generation, open.stop.clone());
                 self.runtime.spawn_blocking(move || {
                     let recordings = timings::list(&dir, SystemTime::now());
+                    cache.prune(&recordings);
                     let list: Vec<Value> = recordings.iter().map(timings::Recording::state).collect();
                     proxy.send(User::TimingsState(id, generation, serde_json::json!({"recordings": list})));
                     for r in &recordings {
@@ -90,9 +92,12 @@ impl Tray {
                 });
             }
             Some(Command::Open(name)) => {
-                if let Some(path) = timings::page(&dir, &name, SystemTime::now()) {
-                    windows::open_file(&path);
-                }
+                // Finding it reads the folder and the audio headers: off the event loop too.
+                self.runtime.spawn_blocking(move || {
+                    if let Some(path) = cache.page(&dir, &name, SystemTime::now()) {
+                        windows::open_file(&path);
+                    }
+                });
             }
             None => {}
         }

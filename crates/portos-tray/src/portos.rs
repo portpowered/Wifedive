@@ -34,6 +34,8 @@ const CODEX_MISSING: i32 = 69;
 pub const DAEMON_WAIT: Duration = Duration::from_secs(30);
 /// How long the droid's instance may take to start.
 pub const DROID_WAIT: Duration = Duration::from_secs(25);
+/// How often [`Portos::run_within`] looks whether its child has exited.
+const CHILD_POLL: Duration = Duration::from_millis(20);
 
 /// What one `portos` run printed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,6 +67,13 @@ impl Output {
 /// Runs `portos` and starts the daemon: the real one, or a fake in tests.
 pub trait Portos {
     fn run(&self, args: &[&str]) -> io::Result<Output>;
+    /// [`Portos::run`], stopped (and the child killed) after `within`: an
+    /// [`io::ErrorKind::TimedOut`] error then. A fake that answers at once
+    /// need not override it.
+    fn run_within(&self, args: &[&str], within: Duration) -> io::Result<Output> {
+        let _ = within;
+        self.run(args)
+    }
     /// Starts `portos daemon` for the home, detached, as the per-user
     /// service would; returns once it is started, not once it answers.
     fn start_daemon(&self) -> io::Result<()>;
@@ -122,6 +131,7 @@ impl Cli {
             || args.contains(&"--wifedive-default")
             || args == crate::wifedive_settings::DELETE_ARGS
             || args == crate::wifedive_settings::FORGET_ARGS
+            || args.starts_with(&crate::timings::TIMELINE_ARGS)
         {
             c.env("PORTOS_ERROR_FORMAT", "json");
         }
@@ -138,6 +148,21 @@ impl Portos for Cli {
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
         })
+    }
+
+    fn run_within(&self, args: &[&str], within: Duration) -> io::Result<Output> {
+        let mut command = self.command(args);
+        let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
+        let status = wait(within, CHILD_POLL, || child.try_wait());
+        let Ok(Some(status)) = status else {
+            // Hung or unknown: stopped and reaped, never left running behind the tray.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(status.err().unwrap_or_else(|| io::Error::from(io::ErrorKind::TimedOut)));
+        };
+        let text = |reader: std::thread::JoinHandle<String>| reader.join().unwrap_or_default();
+        Ok(Output { code: status.code().unwrap_or(-1), stdout: text(stdout), stderr: text(stderr) })
     }
 
     fn start_daemon(&self) -> io::Result<()> {
@@ -213,6 +238,17 @@ impl Report {
         m.insert("error".into(), self.problem.as_ref().map_or(Value::Null, Problem::to_json));
         Value::Object(m)
     }
+}
+
+/// Reads all of a child's pipe on its own thread, so a full pipe never stalls the child.
+fn reader(pipe: Option<impl io::Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }
 
 /// Waits until `check` gives a value, polling every `poll`, or `within` ends.

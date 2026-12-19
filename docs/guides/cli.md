@@ -593,10 +593,15 @@ recorded it (`unknown` for older recordings); a call still being recorded says s
 For the selected call it shows, per action kind, the response cycle by owner (Us, App / OS, Network,
 Server (agent), with how much of the server's part was server-requested sleep) and our own time by
 stage, each as a thin stacked bar of averages with a legend and a table of n, avg, p50, p90, p99
-and max. **Open full timeline** opens that call's `timeline.html` in the browser. Every number comes
-from `portos wifedive timeline --json`, which the tray runs off its event loop, one recording at a
-time, the selected one first, and keeps while the tray runs; the window shows numbers and field
-names only, never what was said or shown. It reads only the recording; see
+and max. **Open full timeline** opens that call's timeline page in the browser. Every number comes
+from `portos wifedive timeline --json --out <page>`, which the tray runs off its event loop, one
+recording at a time, the selected one first, and stops after a minute. Nothing is written beside a
+recording: the page and the numbers go to the tray's cache folder (`tray-timings` under the home's
+cache folder, one folder per recording), kept while the recording's `index.jsonl` keeps its size
+and time, so they are reused after a restart. A recording's cached files go when the recording is
+gone, and **Delete my data** removes them all. A call whose timings could not be worked out shows a
+short message and its reason (such as `WIFEDIVE_RECORDING_UNREADABLE`), never a path, with
+**Try again**. The window shows numbers and field names only, never what was said or shown; see
 [Timing rows](../development/TESTING.md#timing-rows) for the rows it draws.
 
 For a diagnostic trace, set `trace = true`. It keeps the last 10 files under the instance's
@@ -675,6 +680,8 @@ Wifedive keeps its saved history as the server's updates leave it, and offers it
 End the call, then open **Droid settings → Screen and microphone → Delete my data**. Review the warning and confirm. The result lists the data removed from this computer. Cancel leaves everything in place.
 
 Deletion clears saved tasks, notes and history (including previous and unreadable copies), traces, reports, **all recordings including screen, audio and text**, call and crash history, and the **See what is sent** event list. It removes the instance's log entries from the daemon and app-server logs, including rotated files, interrupted writes and the droid's Wifedive call diagnostics. Other droid logs stay in place. Queued statistics are discarded. An existing statistics ID is replaced with a new random ID when statistics are allowed and removed when they are off. This does not recall anything already sent.
+
+From Droid settings, the tray also removes its Call timings cache (the timeline pages and numbers it worked out from the recordings).
 
 The display grant, other settings, held-input ledger, protected window list and shared ChatGPT sign-in stay in place.
 

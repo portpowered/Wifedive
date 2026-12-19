@@ -57,8 +57,13 @@ impl Tray {
                 std::thread::spawn(move || proxy.send(User::SettingsState(portos_tray::wifedive_settings::forget_history(&cli))));
             }
             settings::Command::DeleteData => {
-                let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
-                std::thread::spawn(move || proxy.send(User::SettingsState(portos_tray::wifedive_settings::delete_data(&cli))));
+                let (cli, proxy, timings) = (self.cli.clone(), self.proxy.clone(), self.timings_cache.clone());
+                std::thread::spawn(move || {
+                    let result = portos_tray::wifedive_settings::delete_data(&cli);
+                    // The Call timings pages worked out from the recordings go with them.
+                    timings.forget();
+                    proxy.send(User::SettingsState(result));
+                });
             }
             settings::Command::Hotkey => {
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
