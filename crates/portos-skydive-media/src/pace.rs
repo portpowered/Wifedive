@@ -17,6 +17,13 @@
 //!   out the moment it arrives, provided `1/max_fps` has passed since the last frame. A held
 //!   steady frame goes out just after the first composite to arrive once the window ends: at most
 //!   `hold_steady_ms` and a refresh past its slot.
+//! - **Early changes.** With `hold_early_changes`, while a click or a key press waits for its
+//!   response, a change that cannot show it (composed before the press, or the pointer drawn by a
+//!   move just before it) does not take the slot either: the pointer move the server makes just
+//!   before a click would, and the click's result would wait for it. It is held, the newest replacing older ones,
+//!   until a picture that can show the press arrives (with the avatar shown, one whose reading
+//!   shows a changed tile), `hold_steady_ms` after the first press since the last frame, or the
+//!   prediction's expiry ([`early`]).
 //! - **After an action.** The first picture composed after an input, if it arrives within
 //!   `after_action_ms` of it, goes out without waiting for its change reading (see *Our own
 //!   avatar*), as `after_action`: the picture most likely to show the action never waits for the
@@ -52,6 +59,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::{MonoTime, NS_PER_MS, NS_PER_S};
 
+mod early;
+mod refresh;
+
+use early::Early;
+use refresh::Refresh;
+
 /// `video_base_fps` by default: today's steady 30 fps stream.
 pub const DEFAULT_BASE_FPS: u32 = 30;
 /// `video_max_fps` by default: no more than the steady rate unless raised.
@@ -63,6 +76,9 @@ pub const DEFAULT_PREDICT_REFRESHES: u32 = 1;
 /// refreshes), short enough that a click with no visible effect costs the stream at most a
 /// 133 ms gap at 30 fps.
 pub const DEFAULT_HOLD_STEADY_MS: u32 = 100;
+/// `video_hold_early_changes` by default: on. A click's result no longer waits for the slot the
+/// pointer move before it took.
+pub const DEFAULT_HOLD_EARLY_CHANGES: bool = true;
 /// `video_after_action_ms` by default: off. Skipping the reading's wait lets a picture where only
 /// the avatar redrew take the slot, so the input's real change waits a whole frame; with the slot
 /// held after input, waiting the reading's up to 2 ms is faster.
@@ -124,7 +140,7 @@ const EXPECT_REFRESHES: u64 = 30;
 const OUTCOMES_KEPT: usize = 4;
 
 /// The pacing settings (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`,
-/// `video_hold_steady_ms`, `video_after_action_ms`).
+/// `video_hold_steady_ms`, `video_hold_early_changes`, `video_after_action_ms`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pacing {
     pub base_fps: u32,
@@ -133,6 +149,9 @@ pub struct Pacing {
     /// For this long after any injected input step (a click, a key press, a move, a wheel notch,
     /// an up), a steady frame is held so the change finds its slot free. 0 turns it off.
     pub hold_steady_ms: u32,
+    /// While a click or key press waits for its response, a change composed too early to show it
+    /// is held too, for at most `hold_steady_ms` (none with that 0).
+    pub hold_early_changes: bool,
     /// The first picture composed after an input step goes out without waiting for its change
     /// reading if it arrives within this long of the input. 0 turns it off.
     pub after_action_ms: u32,
@@ -145,6 +164,7 @@ impl Default for Pacing {
             max_fps: DEFAULT_MAX_FPS,
             predict_refreshes: DEFAULT_PREDICT_REFRESHES,
             hold_steady_ms: DEFAULT_HOLD_STEADY_MS,
+            hold_early_changes: DEFAULT_HOLD_EARLY_CHANGES,
             after_action_ms: DEFAULT_AFTER_ACTION_MS,
         }
     }
@@ -201,11 +221,13 @@ impl Pacing {
 /// The latest input the executor injected, for the capture thread: the input lane notes it, the
 /// capture thread takes it at its next step, before it paces. A click or a key press (a button or
 /// key down, a character, typed text) is predicted and opens the after-action window; any other
-/// step (a move, a wheel notch, a button or key up) only opens the window.
+/// step (a move, a wheel notch, a button or key up) only opens the window. A pointer move is kept
+/// apart: its picture cannot show a click that follows it ([`early`]).
 #[derive(Debug, Default)]
 pub struct InputHint {
     press: AtomicU64,
     step: AtomicU64,
+    moved: AtomicU64,
 }
 
 impl InputHint {
@@ -214,9 +236,14 @@ impl InputHint {
         self.press.store(at.0.max(1), Ordering::Release);
     }
 
-    /// Another input step (a move, a wheel notch, a button or key up) is injected at `at`.
+    /// Another input step (a wheel notch, a button or key up) is injected at `at`.
     pub fn note_step(&self, at: MonoTime) {
         self.step.store(at.0.max(1), Ordering::Release);
+    }
+
+    /// A pointer move is injected at `at`.
+    pub fn note_move(&self, at: MonoTime) {
+        self.moved.store(at.0.max(1), Ordering::Release);
     }
 
     /// The latest click or key press noted since the last take.
@@ -228,6 +255,12 @@ impl InputHint {
     /// The latest other input step noted since the last take.
     pub fn take_step(&self) -> Option<MonoTime> {
         let at = self.step.swap(0, Ordering::AcqRel);
+        (at != 0).then_some(MonoTime(at))
+    }
+
+    /// The latest pointer move noted since the last take.
+    pub fn take_move(&self) -> Option<MonoTime> {
+        let at = self.moved.swap(0, Ordering::AcqRel);
         (at != 0).then_some(MonoTime(at))
     }
 }
@@ -302,166 +335,6 @@ pub struct Prediction {
     pub postponed: bool,
 }
 
-/// The display's refresh grid, as the composition stamps show it.
-#[derive(Debug, Clone, Copy, Default)]
-struct Refresh {
-    /// The period; 0 until two stamps gave one.
-    period: u64,
-    jitter: u64,
-    last: Option<MonoTime>,
-    /// From a composite to its picture's arrival here, and its mean deviation.
-    lag: Option<u64>,
-    lag_deviation: u64,
-    /// The composite a run of consistent gaps started at, and how many refreshes it spans.
-    anchor: (MonoTime, u64),
-    /// Inconsistent gaps in a row, and consistent ones since the estimate last changed course.
-    outliers: u32,
-    run: u32,
-}
-
-const fn smooth(old: u64, new: u64) -> u64 {
-    (old * (SMOOTHING - 1) + new) / SMOOTHING
-}
-
-impl Refresh {
-    fn observe(&mut self, composed: MonoTime, arrived: MonoTime) {
-        let delay = arrived.0.saturating_sub(composed.0);
-        if let Some(lag) = self.lag {
-            self.lag_deviation = smooth(self.lag_deviation, delay.abs_diff(lag));
-        }
-        self.lag = Some(self.lag.map_or(delay, |lag| smooth(lag, delay)));
-        let Some(previous) = self.last else {
-            self.last = Some(composed);
-            self.anchor = (composed, 0);
-            return;
-        };
-        if composed <= previous {
-            return;
-        }
-        self.last = Some(composed);
-        let gap = composed.since(previous);
-        let t = self.period;
-        // Unknown, or a gap clearly shorter than the estimate: a faster refresh (or a variable one).
-        if t == 0 || gap + t / OUTLIER_DIVISOR < t {
-            // A long first gap is a few refreshes: guess the fewest that fit, and let a later gap
-            // that does not fit a whole number of them divide the guess.
-            if gap >= MIN_REFRESH_NS {
-                self.reseed(gap / gap.div_ceil(MAX_REFRESH_NS));
-            }
-            self.anchor = (composed, 0);
-            return;
-        }
-        let k = (gap + t / 2) / t;
-        // Many refreshes fold reliably only once a long run of them pinned the period down.
-        if k > MAX_FOLD.max(self.anchor.1) {
-            self.anchor = (composed, 0);
-            return;
-        }
-        let residual = gap.abs_diff(k * t);
-        if residual * OUTLIER_DIVISOR <= t {
-            self.outliers = 0;
-            self.run = self.run.saturating_add(1);
-            self.jitter = smooth(self.jitter, residual);
-            self.anchor.1 += k;
-            self.period = if self.anchor.1 >= LONG_BASELINE { composed.since(self.anchor.0) / self.anchor.1 } else { smooth(t, gap / k) };
-        } else if let Some(sub) = (2..=MAX_PATTERN).map(|j| t / j).find(|&sub| {
-            let k = (gap + sub / 2) / sub;
-            sub >= MIN_REFRESH_NS && gap.abs_diff(k * sub) * OUTLIER_DIVISOR <= sub
-        }) {
-            // Changes came every few refreshes: the grid is a fraction of the estimate.
-            self.reseed(sub);
-            self.anchor = (composed, 0);
-        } else {
-            self.jitter = smooth(self.jitter, t);
-            self.anchor = (composed, 0);
-            self.run = 0;
-            self.outliers += 1;
-            if self.outliers >= RESEED_OUTLIERS && gap <= MAX_REFRESH_NS {
-                self.reseed(gap);
-            }
-        }
-    }
-
-    /// Starts over from one gap: unlocked until [`CONFIRMING_GAPS`] confirm it.
-    fn reseed(&mut self, gap: u64) {
-        self.period = gap;
-        self.jitter = 0;
-        self.outliers = 0;
-        self.run = 0;
-    }
-
-    fn stable(&self) -> bool {
-        self.period > 0 && self.run >= CONFIRMING_GAPS && self.jitter * STABLE_DIVISOR <= self.period && self.last.is_some()
-    }
-
-    /// From a composite to the slot that should carry it.
-    fn arrival_delay(&self) -> Option<u64> {
-        Some(self.lag? + (MIN_MARGIN_NS + 2 * self.lag_deviation).min(MAX_MARGIN_NS))
-    }
-
-    /// When the picture of the latest composite is there to send.
-    fn arrival_base(&self) -> Option<i128> {
-        Some(i128::from(self.last?.0) + i128::from(self.arrival_delay()?))
-    }
-
-    /// How long after the latest predicted arrival at or before `x` it is.
-    fn phase(&self, x: MonoTime) -> Option<u64> {
-        if !self.stable() {
-            return None;
-        }
-        let t = i128::from(self.period);
-        u64::try_from((i128::from(x.0) - self.arrival_base()?).rem_euclid(t)).ok()
-    }
-
-    /// The first moment at or after `x` just after a predicted arrival (`x` itself within
-    /// [`LOCK_GUARD_NS`] of one, or with no stable grid): later by less than a refresh.
-    fn after_arrival(&self, x: MonoTime) -> MonoTime {
-        match self.phase(x) {
-            Some(off) if off > LOCK_GUARD_NS.min(self.period / 2) => x.add_ns(self.period - off),
-            _ => x,
-        }
-    }
-
-    /// The next composite at or after `x` (its composition time, not its arrival).
-    fn next_composite(&self, x: MonoTime) -> Option<MonoTime> {
-        if !self.stable() {
-            return None;
-        }
-        let t = i128::from(self.period);
-        let ahead = (i128::from(self.last?.0) - i128::from(x.0)).rem_euclid(t);
-        u64::try_from(i128::from(x.0) + ahead).ok().map(MonoTime)
-    }
-
-    /// The slot for `nominal` with slots `period` apart: just after a predicted arrival when the
-    /// grid is stable and commensurate with the period, else `nominal`. When the slot period is
-    /// not a whole number of refreshes but `m` slots are (75 Hz at 30 fps: 2 slots, 5 refreshes),
-    /// the slots repeat `m` phases a refresh apart over `m`, and one of them is put just after an
-    /// arrival.
-    fn lock(&self, nominal: MonoTime, period: u64) -> MonoTime {
-        let t = self.period;
-        if t == 0 {
-            return nominal;
-        }
-        let commensurate = |m: u64| {
-            let span = m * period;
-            let k = (span + t / 2) / t;
-            k > 0 && (k * t).abs_diff(span) * COMMENSURATE_DIVISOR <= span
-        };
-        let Some(off) = self.phase(nominal) else { return nominal };
-        if let Some(m) = (1..=MAX_PATTERN).find(|&m| commensurate(m)) {
-            let sub = t / m;
-            let off = off % sub;
-            if off > LOCK_GUARD_NS.min(sub / 2) {
-                return nominal.add_ns((sub - off).min(LOCK_SLEW_NS));
-            }
-        } else if t - off <= LOCK_SLEW_NS {
-            // No pattern to follow, but a slot just before an arrival would miss it by a hair.
-            return nominal.add_ns(t - off);
-        }
-        nominal
-    }
-}
-
 /// What an injected input is expected to change.
 #[derive(Debug, Clone, Copy)]
 struct Expect {
@@ -508,6 +381,8 @@ pub struct FramePacer {
     pending_input: Option<MonoTime>,
     /// The first picture composed after an input, when it arrived within the after-action window.
     action_picture: Option<MonoTime>,
+    /// Changes composed too early to show a click or key press, held ([`early`]).
+    early: Early,
 }
 
 impl FramePacer {
@@ -532,6 +407,7 @@ impl FramePacer {
             last_input: None,
             pending_input: None,
             action_picture: None,
+            early: Early::new(pacing.hold_early_changes),
         }
     }
 
@@ -564,6 +440,7 @@ impl FramePacer {
         if self.classify && !still {
             self.first_change(composed);
         }
+        self.early.seen(composed, Some(!still), self.classify);
         if self.sent_source.is_some_and(|s| composed <= s) {
             return;
         }
@@ -595,6 +472,7 @@ impl FramePacer {
                 self.action_picture = Some(composed);
             }
         }
+        self.early.seen(composed, None, self.classify);
         if !self.classify {
             self.first_change(composed);
         }
@@ -619,10 +497,12 @@ impl FramePacer {
     }
 
     /// The executor is about to inject a click or a key press at `at`. Holds the steady slot and
-    /// opens the after-action window ([`Self::input_step`]), and predicts the composite it should first show on, when the refresh grid is known
-    /// and prediction is on. An earlier prediction that saw no change yet is a miss.
+    /// opens the after-action window ([`Self::input_step`]), holds changes composed too early to
+    /// show it ([`early`]), and predicts the composite it should first show on, when the refresh
+    /// grid is known and prediction is on. An earlier prediction that saw no change yet is a miss.
     pub fn input(&mut self, at: MonoTime) {
         self.input_step(at);
+        self.hold_early(at);
         if matches!(self.due(), Some((_, true))) && self.steady().is_some_and(|s| s < at) {
             self.late_slot = true;
         }
@@ -665,8 +545,10 @@ impl FramePacer {
         self.outcomes.push_back(p);
     }
 
-    /// A prediction whose composite passed long ago without a change is a miss.
+    /// A prediction whose composite passed long ago without a change is a miss; a hold of early
+    /// changes that reached its end is over.
     fn expire(&mut self, now: MonoTime) {
+        self.early.expire(now);
         if let Some(e) = self.expect
             && now.0 > e.composite.0.saturating_add(e.period * EXPECT_REFRESHES)
         {
@@ -691,6 +573,8 @@ impl FramePacer {
             // first picture.
             let wait = self.classify && !self.noisy && !self.after_action(composed);
             let read = if wait { arrived.add_ns(CLASSIFY_WAIT_NS) } else { arrived };
+            // Too early to show a pending press: the slot is kept for its response.
+            let read = self.early_until(composed, arrived).map_or(read, |until| until.max(read));
             let gap_end = last.add_ns(self.min_gap);
             if arrived >= gap_end {
                 // Later than the steady slot only while a postponed one waited.
@@ -741,6 +625,7 @@ impl FramePacer {
         self.late_slot = false;
         self.sent_source = Some(send.source);
         self.noisy = false;
+        self.early.sent();
         if send.reason.carries_change() && self.held.is_some_and(|(c, _)| c <= send.source) {
             self.held = None;
         }

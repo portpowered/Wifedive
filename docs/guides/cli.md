@@ -270,6 +270,9 @@ H.264 level is chosen for `video_max_fps`). With nothing changing, a frame still
 after any injected input, steady frames are held, so the input's change finds the slot free and
 goes out the moment it arrives once 1/`video_max_fps` has passed since the last frame; a held
 steady frame goes out just after the first composite once the hold ends. With
+`video_hold_early_changes` (default on), a change that cannot show a pending click or key press yet,
+such as the pointer the server's move just before a click draws, is held too (at most
+`video_hold_steady_ms`), so the click's result finds the slot free. With
 `video_after_action_ms` set (default 0, off), the first picture composed within that long of an
 input goes out without waiting for its change reading. `change_to_send` and `steady_to_send` measure from a sent frame's composition
 time to str0m accepting it, split by why it went out (`after_action` frames count as changes,

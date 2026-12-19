@@ -29,6 +29,14 @@ Each release also calls out every change to permissions, data retention, network
   `unknown`. The packaging scripts now read the version from `portos -V`. A release build is
   incremental again unless `PORTOS_BUILD_ID` is set (the release workflow sets it, so its binaries
   are always stamped afresh), and `SOURCE_DATE_EPOCH`, when set, is the build time.
+- **A click's result no longer waits for the slot its pointer move took.** The server moves the
+  pointer onto its target a few ms before it clicks, and the picture with the moved pointer went out
+  first, so the click's result waited for the next 1/30 s slot (7 to 9 ms a click in recordings).
+  The new `video_hold_early_changes` setting (default `true`) holds a change that cannot show a
+  pending click or key press yet, at most `video_hold_steady_ms`, until a picture that can show it
+  arrives. Offline, on a simulated 60 Hz call at 30 fps, the wait of a click's result after a move
+  falls from 6.8 ms average to 1.7 ms with the avatar hidden (7.8 to 3.7 ms with it shown, where
+  the result waits for its 2 ms change reading). Set it to `false` for the old pacing.
 
 - **Clicks are no longer held while the call captures the screen.** The call now captures the
   display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics

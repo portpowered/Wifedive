@@ -28,7 +28,7 @@ fn hz(rate: f64) -> u64 {
 /// input, every held picture waiting for its reading): the pacing before the slot was held after
 /// input, and what a call gets with `video_hold_steady_ms` and `video_after_action_ms` both 0.
 fn pacing(max_fps: u32, predict_refreshes: u32) -> Pacing {
-    Pacing { base_fps: DEFAULT_BASE_FPS, max_fps, predict_refreshes, hold_steady_ms: 0, after_action_ms: 0 }
+    Pacing { base_fps: DEFAULT_BASE_FPS, max_fps, predict_refreshes, hold_steady_ms: 0, hold_early_changes: false, after_action_ms: 0 }
 }
 
 /// The defaults, with a steady hold of `hold_ms` and an after-action window of `window_ms`.
@@ -71,8 +71,15 @@ struct Sim {
     /// `(composed, ready, still)`: change readings, in order.
     readings: VecDeque<(MonoTime, MonoTime, bool)>,
     inputs: VecDeque<MonoTime>,
-    /// Every input injected so far, in order.
+    /// Pointer moves, noted with [`FramePacer::input_move`] (or, `false`, other steps that are not
+    /// presses, with [`FramePacer::input_step`]).
+    steps: VecDeque<(MonoTime, bool)>,
+    /// Every input injected so far, presses and steps, in order.
     injected: Vec<MonoTime>,
+    /// Every click or key press injected so far, in order.
+    presses: Vec<MonoTime>,
+    /// Every pointer move injected so far, in order, with the pacer's pointer span then.
+    moves: Vec<(MonoTime, u64)>,
     /// Pictures whose readings say they were still.
     still: Vec<MonoTime>,
     sent: Vec<Sent>,
@@ -89,7 +96,10 @@ impl Sim {
             arrivals: VecDeque::new(),
             readings: VecDeque::new(),
             inputs: VecDeque::new(),
+            steps: VecDeque::new(),
             injected: Vec::new(),
+            presses: Vec::new(),
+            moves: Vec::new(),
             still: Vec::new(),
             sent: Vec::new(),
             delivered: Vec::new(),
@@ -111,24 +121,68 @@ impl Sim {
         }
     }
 
+    /// A picture composed at `composed` that arrives at `arrives`, put in arrival order (its
+    /// reading [`READ`] later when `still` says what it shows).
+    fn deliver(&mut self, composed: u64, arrives: u64, still: Option<bool>) {
+        let (composed, arrives) = (MonoTime(composed), MonoTime(arrives));
+        let at = self.arrivals.partition_point(|a| a.1 <= arrives);
+        self.arrivals.insert(at, (composed, arrives));
+        if let Some(still) = still {
+            let ready = arrives.add_ns(READ);
+            let at = self.readings.partition_point(|r| r.1 <= ready);
+            self.readings.insert(at, (composed, ready, still));
+            if still {
+                self.still.push(composed);
+            }
+        }
+    }
+
     fn input(&mut self, at: u64) {
         self.inputs.push_back(MonoTime(at));
+    }
+
+    /// A pointer move injected at `at`, in order.
+    fn step(&mut self, at: u64) {
+        self.steps.push_back((MonoTime(at), true));
+    }
+
+    /// Another step that is not a press (a release, a wheel notch, a move onto where the pointer
+    /// is), injected at `at`, in order.
+    fn plain_step(&mut self, at: u64) {
+        self.steps.push_back((MonoTime(at), false));
     }
 
     /// Wakes as the real loop would until `end`.
     fn run(&mut self, end: u64) {
         loop {
             let due = self.pacer.next_due().map(|d| d.max(self.now));
-            let next = [self.arrivals.front().map(|a| a.1), self.readings.front().map(|r| r.1), self.inputs.front().copied(), due]
-                .into_iter()
-                .flatten()
-                .min();
+            let next = [
+                self.arrivals.front().map(|a| a.1),
+                self.readings.front().map(|r| r.1),
+                self.inputs.front().copied(),
+                self.steps.front().map(|s| s.0),
+                due,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let Some(next) = next.filter(|n| n.0 <= end) else { break };
             self.now = next;
+            while self.steps.front().is_some_and(|s| s.0 <= self.now) {
+                let (at, moved) = self.steps.pop_front().unwrap_or_default();
+                if moved {
+                    self.moves.push((at, self.pacer.pointer_span()));
+                    self.pacer.input_move(at);
+                } else {
+                    self.pacer.input_step(at);
+                }
+                self.injected.push(at);
+            }
             while self.inputs.front().is_some_and(|&i| i <= self.now) {
                 let at = self.inputs.pop_front().unwrap_or_default();
                 self.pacer.input(at);
                 self.injected.push(at);
+                self.presses.push(at);
             }
             while self.arrivals.front().is_some_and(|a| a.1 <= self.now) {
                 let (composed, arrives) = self.arrivals.pop_front().unwrap_or_default();
@@ -161,6 +215,43 @@ impl Sim {
         let Some(&input) = self.injected.iter().rev().find(|&&i| i <= arrived) else { return false };
         let first = self.delivered.iter().find(|d| d.0 >= input).map(|d| d.0);
         window > 0 && composed >= input && first == Some(composed) && arrived.since(input) <= window
+    }
+
+    /// The first change (with the avatar shown, not read still) composed after the latest move at
+    /// or before `press`, if within the pacer's pointer span then: that move's pointer.
+    fn pointer_before(&self, press: MonoTime) -> Option<MonoTime> {
+        let (m, span) = *self.moves.iter().rev().find(|m| m.0 <= press)?;
+        let change = |c: &MonoTime| *c >= m && !(self.pacer.classify && self.still.contains(c));
+        self.delivered.iter().map(|d| d.0).find(change).filter(|c| c.since(m) <= span)
+    }
+
+    /// Whether the picture composed at `composed`, arrived at `arrived` and shown at `shown` may
+    /// have been held for a press's answer ([`super::early`]): it was still waiting (arrived after
+    /// the press, or waiting for its reading) but was composed before the press or is the pointer
+    /// of a move before it, and went out by the end of the
+    /// hold (the press's, or past the steady slot after the last frame) and `slack`.
+    fn held_early(&self, (composed, arrived): (MonoTime, MonoTime), shown: MonoTime, pacing: Pacing, slack: u64) -> bool {
+        let hold = u64::from(pacing.hold_steady_ms) * MS;
+        if !pacing.hold_early_changes || hold == 0 {
+            return false;
+        }
+        let reading = if self.pacer.classify { CLASSIFY_WAIT_NS } else { 0 };
+        self.presses.iter().any(|&p| {
+            let early = composed < p || self.pointer_before(p) == Some(composed);
+            let steady = self.sent.iter().rev().find(|s| s.at <= p).map_or(u64::MAX / 2, |s| s.at.0 + pacing.base_gap_ns());
+            early && arrived.0 + reading >= p.0 && shown.0 <= (p.0 + hold).min(steady + hold) + slack
+        })
+    }
+    /// Whether the picture composed at `composed`, arrived at `arrived`, may be the pointer of a
+    /// move before a press heard by then, as far as the pacer could tell before its reading: with
+    /// the rule on and the avatar shown, no change came between that move and it, within the move's
+    /// span. Such an action's first picture waits for its reading.
+    fn reading_pointer(&self, composed: MonoTime, arrived: MonoTime, pacing: Pacing) -> bool {
+        let on = pacing.hold_early_changes && pacing.hold_steady_ms > 0 && self.pacer.classify;
+        let change_between = |m: MonoTime| self.delivered.iter().any(|d| d.0 >= m && d.0 < composed && !self.still.contains(&d.0));
+        on && self.moves.iter().any(|&(m, span)| {
+            composed >= m && composed.since(m) <= span && self.presses.iter().any(|&p| p >= m && p <= arrived) && !change_between(m)
+        })
     }
 
     /// The time from each delivered picture's arrival to the first frame that shows it.
@@ -205,29 +296,66 @@ fn check(sim: &Sim, pacing: Pacing, refresh: Option<u64>) {
         let newest = sim.delivered.iter().filter(|d| d.1 <= s.at).map(|d| d.0).max();
         assert_eq!(Some(s.send.source), newest, "a frame at {:?} is not the newest picture", s.at);
     }
-    // A change that arrives once the gap has passed goes out on the wake it arrives, after its
-    // reading's wait at most, and an action's first picture with no wait.
-    for &(composed, arrived) in &sim.delivered {
-        let before = sim.sent.iter().rev().find(|s| s.at < arrived);
-        if before.is_some_and(|b| arrived.since(b.at) >= pacing.min_gap_ns()) {
-            let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
-            if sim.action_picture(composed, pacing) {
-                assert_eq!(shown, Some(arrived), "an action's first picture waited");
-            } else if sim.pacer.classify {
-                // Shown on the steady slot when still; a change waits for its reading at most.
-                let still = sim.still.contains(&composed);
-                assert!(still || shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS), "a picture after the gap waited");
-            } else {
-                assert_eq!(shown, Some(arrived), "a change after the gap waited");
-            }
-        }
-    }
+    check_pictures(sim, pacing, hold + base + postponed + wait, postponed + wait);
     // Only an action's first picture is sent as one.
     for s in sim.sent.iter().filter(|s| s.send.reason == SendReason::AfterAction) {
         assert!(sim.action_picture(s.send.source, pacing), "{:?} sent as an action's first picture", s.send);
     }
 }
 
+/// The invariants of each picture: every one goes out, and frames keep coming to the end of the
+/// run (`tail`: the longest a frame may wait). A change that arrives once the gap has passed goes
+/// out on the wake it arrives, after its reading's wait at most, and an action's first picture
+/// with no wait; unless it was held for a press's answer ([`Sim::held_early`], `slack` past the
+/// hold: the lock to the grid and the reading's wait).
+fn check_pictures(sim: &Sim, pacing: Pacing, tail: u64, slack: u64) {
+    let end = sim.now.0;
+    if let Some(last) = sim.sent.last() {
+        assert!(last.at.0 + tail >= end, "no frame since {:?}", last.at);
+    }
+    for &(composed, arrived) in &sim.delivered {
+        let shown = sim.sent.iter().find(|s| s.send.source >= composed).map(|s| s.at);
+        assert!(shown.is_some() || arrived.0 + tail > end, "the picture composed at {composed:?} never went out");
+        let before = sim.sent.iter().rev().find(|s| s.at < arrived);
+        if before.is_none_or(|b| arrived.since(b.at) < pacing.min_gap_ns()) {
+            continue;
+        }
+        if shown != Some(arrived) && shown.is_some_and(|at| sim.held_early((composed, arrived), at, pacing, slack)) {
+            continue;
+        }
+        if sim.action_picture(composed, pacing) {
+            // Unless it may be the pointer of the move before the click: then it waits for its
+            // reading, and goes out as it comes, or on the steady slot if still.
+            let pointer = sim.reading_pointer(composed, arrived, pacing);
+            let still = pointer && sim.still.contains(&composed);
+            let reading = if pointer { CLASSIFY_WAIT_NS } else { 0 };
+            assert!(
+                still || shown.is_some_and(|at| at.since(arrived) <= reading),
+                "an action's first picture waited: {composed:?}, shown {shown:?}"
+            );
+        } else if sim.pacer.classify {
+            // Shown on the steady slot when still; a change waits for its reading at most.
+            let still = sim.still.contains(&composed);
+            assert!(
+                still || shown.is_none_or(|at| at.since(arrived) <= CLASSIFY_WAIT_NS),
+                "a picture after the gap waited: {composed:?}, shown {shown:?}"
+            );
+        } else {
+            assert_eq!(shown, Some(arrived), "a change after the gap waited");
+        }
+    }
+}
+
+/// How a click's pointer reaches the pictures: drawn on the first composite after the move; on a
+/// later one (the compositor sampled the cursor up to half a refresh before it composed); or, as
+/// Desktop Duplication stamps a picture where only the pointer moved, stamped just after the move
+/// (off the grid) and arriving with the next composite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pointer {
+    Next,
+    Late,
+    OffGrid,
+}
 /// Changes on every `every`th composite of a `period` grid from `from` to `to`.
 fn grid(sim: &mut Sim, period: u64, phase: u64, every: u64, from: u64, to: u64) {
     let mut c = phase;
@@ -249,6 +377,7 @@ fn the_settings_default_to_a_steady_30_fps_with_prediction_on() {
     let p = Pacing::default();
     assert_eq!((p.base_fps, p.max_fps, p.predict_refreshes), (30, 30, 1));
     assert_eq!((p.hold_steady_ms, p.after_action_ms), (100, 0), "the slot held for 100 ms after input; the reading is never skipped");
+    assert!(p.hold_early_changes, "a change too early to show a press is held");
     assert_eq!(p.problem(), None);
     assert_eq!(pacing(30, 1).problem(), None, "both off");
     assert!(Pacing { hold_steady_ms: 1_001, ..p }.problem().is_some());
@@ -858,148 +987,6 @@ fn holding_the_slot_keeps_the_invariants_over_random_runs() {
     }
 }
 
-/// avg, p50, p90, p99 and max of `waits`, in ms.
-fn spread(waits: &[u64]) -> [f64; 5] {
-    let mut w = waits.to_vec();
-    w.sort_unstable();
-    let ms = |ns: u64| ns as f64 / 1e6;
-    let at = |p: f64| ms(w[((w.len() - 1) as f64 * p).round() as usize]);
-    [w.iter().map(|&n| ms(n)).sum::<f64>() / w.len() as f64, at(0.5), at(0.9), at(0.99), ms(w[w.len() - 1])]
-}
-
-/// 30 s of a call's screen on a 60 Hz display: the app changes on random composites, in short
-/// bursts (typing, a hover, a caret) or with `busy` also in long runs (scrolling, a page
-/// animating, a video); a click or key press every 0.3 to 1.5 s that the app answers one to three
-/// refreshes later; and with `avatar` our avatar redrawing on every composite between. Returns the
-/// slot wait (arrival to the encoder) of every sent frame that carried a change, as the trace's
-/// `arrived_to_encoder_us` has it, and for each input, how long the first picture the app changed
-/// after it waited from its arrival to the frame that showed it.
-fn call_screen(pacing: Pacing, avatar: bool, busy: bool, seed: u64) -> (Vec<u64>, Vec<u64>) {
-    let t = hz(60.0);
-    let mut rng = Rng(seed);
-    let mut sim = Sim::new(pacing);
-    sim.pacer.classify(avatar);
-    let end = 30 * SECOND;
-    let mut app = std::collections::BTreeSet::new();
-    let mut n = 0;
-    while n * t < end {
-        let run = if busy && rng.chance(2) {
-            rng.range(20, 90)
-        } else if rng.chance(8) {
-            rng.range(1, 6)
-        } else {
-            0
-        };
-        app.extend(n..n + run);
-        n += 1;
-    }
-    let mut at = rng.range(100 * MS, 300 * MS);
-    while at < end {
-        sim.input(at);
-        let next = (at - 2 * MS) / t + 1;
-        for k in 0..rng.range(1, 4) {
-            app.insert(next + rng.range(0, 2) + k);
-        }
-        at += rng.range(300 * MS, 1_500 * MS);
-    }
-    for n in 0..end / t {
-        let c = 2 * MS + n * t;
-        if avatar {
-            sim.read(c, !app.contains(&n));
-        } else if app.contains(&n) {
-            sim.change(c);
-        }
-    }
-    sim.run(end + SECOND);
-    check(&sim, pacing, Some(t));
-    // Skipping the first second while the grid is learned.
-    let arrival = |composed: MonoTime| sim.delivered.iter().find(|d| d.0 == composed).map(|d| d.1);
-    let changes = sim
-        .sent
-        .iter()
-        .filter(|s| s.at.0 > SECOND && s.send.reason.carries_change())
-        .filter_map(|s| arrival(s.send.source).map(|a| s.at.since(a)))
-        .collect();
-    let mut actions = Vec::new();
-    for &input in sim.injected.iter().filter(|i| i.0 > SECOND) {
-        let Some(&(composed, arrived)) = sim.delivered.iter().find(|d| d.0 >= input && !sim.still.contains(&d.0)) else { continue };
-        if let Some(shown) = sim.sent.iter().find(|s| s.send.source >= composed) {
-            actions.push(shown.at.since(arrived));
-        }
-    }
-    (changes, actions)
-}
-
-fn row(report: &mut String, name: &str, waits: &[u64]) -> [f64; 5] {
-    let s = spread(waits);
-    let _ = writeln!(report, "  {name:<56} {:6.2} {:6.2} {:6.2} {:6.2} {:6.2}  ({})", s[0], s[1], s[2], s[3], s[4], waits.len());
-    s
-}
-
-/// The gain, offline: the slot wait of changed pictures on a 60 Hz call at the 30 fps default,
-/// before (steady frames on their slots whatever the input, every picture waiting for its
-/// reading), with the slot held and the first picture's reading skipped for 100 ms after input,
-/// and the default (the slot held only), with and without our avatar on the screen; and with
-/// `video_max_fps` raised to 60.
-#[test]
-fn holding_the_slot_after_input_cuts_the_slot_wait_at_30_fps() {
-    let mut report =
-        String::from("arrived -> encode, 60 Hz display, 5 x 30 s, ms:                 avg    p50    p90    p99    max  (count)\n");
-    let variants = [
-        ("before (30 fps)", pacing(30, 1)),
-        ("hold + skip 100 ms", actions(100, 100)),
-        ("after, default: hold only (skip off)", Pacing::default()),
-        ("opt-in: video_max_fps 60", Pacing { max_fps: 60, ..Pacing::default() }),
-    ];
-    let mut checks = Vec::new();
-    for busy in [false, true] {
-        for avatar in [false, true] {
-            let _ = writeln!(
-                report,
-                "{} screen, avatar {}:",
-                if busy { "busy" } else { "typing/clicking" },
-                if avatar { "shown" } else { "hidden" }
-            );
-            let mut all = Vec::new();
-            let mut near = Vec::new();
-            for (_, pacing) in variants {
-                let (mut a, mut n) = (Vec::new(), Vec::new());
-                for seed in 1..=5 {
-                    let (changes, actions) = call_screen(pacing, avatar, busy, seed);
-                    a.extend(changes);
-                    n.extend(actions);
-                }
-                all.push(a);
-                near.push(n);
-            }
-            let mut s_all = Vec::new();
-            let mut s_near = Vec::new();
-            for (k, (name, _)) in variants.iter().enumerate() {
-                s_all.push(row(&mut report, &format!("changed frames, {name}"), &all[k]));
-            }
-            for (k, (name, _)) in variants.iter().enumerate() {
-                s_near.push(row(&mut report, &format!("input's first change, {name}"), &near[k]));
-            }
-            checks.push((s_all, s_near, avatar, busy));
-        }
-    }
-    eprintln!("{report}");
-    // Every run kept at least 1/30 s between frames at the default (`check`). Indexes: before,
-    // after, after with the hold only, `video_max_fps` 60; avg, p50, p90, p99, max.
-    for (all, near, avatar, busy) in checks {
-        // The hold cuts the wait of an input's first change, most on a screen that is otherwise
-        // quiet, and every change waits no more than a refresh (and its reading) longer than
-        // before at worst.
-        assert!(near[2][0] < near[0][0], "{report}");
-        if !busy && !avatar {
-            assert!(near[1][0] < near[0][0] / 2.0, "{report}");
-        }
-        assert!(all[1][4] <= all[0][4] + 2.0 && all[2][4] <= all[0][4] + 2.0, "{report}");
-        // A raised rate takes changes as they arrive, after at most their reading's 2 ms.
-        assert!(near[3][0] <= 2.2 && all[3][2] <= 2.2, "{report}");
-    }
-}
-
 #[test]
 fn the_stream_level_is_chosen_for_video_max_fps() {
     let size = crate::CONTEXT_SIZE;
@@ -1026,3 +1013,6 @@ fn send_reasons_name_themselves_for_the_trace() {
     assert!(SendReason::Change.carries_change() && SendReason::AfterAction.carries_change());
     assert!(!SendReason::Steady.carries_change() && !SendReason::Keyframe.carries_change());
 }
+
+mod bench;
+mod early;

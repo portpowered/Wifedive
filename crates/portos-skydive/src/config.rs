@@ -88,6 +88,10 @@ pub struct SkydiveConfig {
     /// For this long after any injected input step, a steady frame is held so the input's change
     /// finds the slot free; 0 turns it off.
     pub video_hold_steady_ms: u32,
+    /// While a click or key press waits for its result, a change composed too early to show it
+    /// (the pointer drawn by the move just before a click) is held, at most `video_hold_steady_ms`,
+    /// so the result finds the slot free.
+    pub video_hold_early_changes: bool,
     /// The first picture composed after an input step goes out without waiting for its change
     /// reading if it arrives within this long of the input; 0 turns it off.
     pub video_after_action_ms: u32,
@@ -135,6 +139,7 @@ impl Default for SkydiveConfig {
             video_gpu_priority: GPU_PRIORITY,
             video_capture: CaptureMethod::Duplication,
             video_hold_steady_ms: pace::DEFAULT_HOLD_STEADY_MS,
+            video_hold_early_changes: pace::DEFAULT_HOLD_EARLY_CHANGES,
             video_after_action_ms: pace::DEFAULT_AFTER_ACTION_MS,
             input_step_ms: STEP_MS,
             slow_action_threshold_ms: crate::latency::DEFAULT_SLOW_ACTION_MS,
@@ -267,6 +272,7 @@ struct VideoKeys {
     max_fps: u32,
     predict_refreshes: u32,
     hold_steady_ms: u32,
+    hold_early_changes: bool,
     after_action_ms: u32,
 }
 
@@ -288,6 +294,7 @@ impl VideoKeys {
                 "refreshes",
             )?,
             hold_steady_ms: ranged(config, "video_hold_steady_ms", pace::DEFAULT_HOLD_STEADY_MS, pace::HOLD_STEADY_RANGE, "milliseconds")?,
+            hold_early_changes: flag(config, "video_hold_early_changes", pace::DEFAULT_HOLD_EARLY_CHANGES)?,
             after_action_ms: ranged(
                 config,
                 "video_after_action_ms",
@@ -323,6 +330,7 @@ impl SkydiveConfig {
             video_max_fps: video.max_fps,
             video_predict_refreshes: video.predict_refreshes,
             video_hold_steady_ms: video.hold_steady_ms,
+            video_hold_early_changes: video.hold_early_changes,
             video_after_action_ms: video.after_action_ms,
             encoder_quality_vs_speed: ranged(config, "encoder_quality_vs_speed", QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE, "levels")?,
             video_gpu_priority: ranged(config, "video_gpu_priority", GPU_PRIORITY, GPU_PRIORITY_RANGE, "levels")?,
@@ -401,6 +409,7 @@ impl SkydiveConfig {
             max_fps: self.video_max_fps,
             predict_refreshes: self.video_predict_refreshes,
             hold_steady_ms: self.video_hold_steady_ms,
+            hold_early_changes: self.video_hold_early_changes,
             after_action_ms: self.video_after_action_ms,
         }
     }
@@ -430,6 +439,7 @@ impl SkydiveConfig {
             "video_gpu_priority": self.video_gpu_priority,
             "video_capture": self.video_capture.label(),
             "video_hold_steady_ms": self.video_hold_steady_ms,
+            "video_hold_early_changes": self.video_hold_early_changes,
             "video_after_action_ms": self.video_after_action_ms,
             "input_step_ms": self.input_step_ms,
             "slow_action_threshold_ms": self.slow_action_threshold_ms,
@@ -587,14 +597,15 @@ mod tests {
         assert_eq!(d.pacing(), Pacing::default());
         assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 1));
         assert_eq!((d.video_hold_steady_ms, d.video_after_action_ms), (100, 0), "a 100 ms hold, the after-action skip off");
+        assert!(d.video_hold_early_changes, "a change too early to show a click is held");
         let c = SkydiveConfig::from_value(&json!({
             "video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0,
-            "video_hold_steady_ms": 0, "video_after_action_ms": 0,
+            "video_hold_steady_ms": 0, "video_hold_early_changes": false, "video_after_action_ms": 0,
         }))
         .unwrap();
         assert_eq!(
             c.pacing(),
-            Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0, hold_steady_ms: 0, after_action_ms: 0 },
+            Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0, hold_steady_ms: 0, hold_early_changes: false, after_action_ms: 0 },
             "each behaviour turns off on its own"
         );
         assert!(c.pacing().problem().is_none());
@@ -613,6 +624,10 @@ mod tests {
                 assert_eq!(e.data.unwrap()["reason"], reason, "{key} {bad}");
             }
         }
+        assert_eq!(schema["properties"]["video_hold_early_changes"], json!({"type":"boolean","default":true}));
+        assert_eq!(SkydiveConfig::default().settings_json()["video_hold_early_changes"], true);
+        let e = SkydiveConfig::from_value(&json!({"video_hold_early_changes": "yes"})).unwrap_err();
+        assert_eq!(e.data.unwrap()["reason"], "SETTING_TYPE");
         assert_eq!(SkydiveConfig::from_value(&json!({"video_base_fps": 0})).unwrap_err().data.unwrap()["reason"], "SETTING_RANGE");
         // The steady rate above the maximum: raising the base alone is refused.
         let e = SkydiveConfig::from_value(&json!({"video_base_fps": 60})).unwrap_err();
