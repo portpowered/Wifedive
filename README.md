@@ -2,9 +2,7 @@
 
 An open source client for [OpenAI Skydive](https://openai.com/index/meet-skydive/) on Windows, using the real OpenAI Skydive API.
 
-[![WifeDive: open-source Skydive client. Watch the video](docs/media/wifedive-open-source.png)](docs/media/wifedive-open-source.mp4)
-
-*Click the picture to watch the video (31 s).*
+![WifeDive: open-source Skydive client](docs/media/wifedive-open-source.gif)
 
 As of this writing, it is the only open source client we know of that can actually use the Skydive API.
 
@@ -22,8 +20,6 @@ See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 - A ChatGPT subscription, signed in on this PC
 
 ## Compared with Skydive
-
-A one-minute click race (the replay below): a person, Skydive's own client, and WifeDive on Windows, each clicking the circle as it jumps around the grid. WifeDive is marginally faster than Skydive.
 
 ![Click race over 60 seconds. Human: 68 clicks a minute, 866 ms average reaction. Skydive (default): 115 clicks a minute, 515 ms. WifeDive (Windows): 131 clicks a minute, 446 ms.](docs/media/click-race.gif)
 
@@ -92,18 +88,19 @@ The image the agent sees should match what is on your screen. So WifeDive times 
 
 ## Timings
 
-One click, from the agent's command to the screen and back to the agent:
+### Single click
 
 ![One click cycle: command to result, result to visible, visible to the frame the agent used, and that frame to the next command](docs/media/timing/one-click-cycle-intervals.svg)
 
-The same cycle over a second, and our share of it (about 22 ms of each 575 ms cycle):
+### Clicks over a second
 
 ![Skydive click cycles: the agent waits and thinks; WifeDive acts in 22 ms](docs/media/timing/skydive-click-cycle-timing.svg)
 
-When a click really reaches the screen (about 25 ms), and when we can measure it (about 61 ms, because we sample the screen at 30 fps):
+### Click misfires
+Sometimes, the time when a command appears on the screen buffer isn't synced up to when the message gets sent to the agent, so the tick gets lost.
 
 ![A click's true time to the screen against the time we measure](docs/media/timing/click-to-screen-true-timing.svg)
 
-And from the click to the frame the agent gets:
+### From click to the frame the agent gets
 
 ![From a click to the screen, the next captured frame and the agent](docs/media/timing/click-to-screen-to-agent-timing.svg)
