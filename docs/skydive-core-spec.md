@@ -101,7 +101,7 @@ commands before `session.created`; we do not).
 | `OverlayReport` (a drawing presented, or not) | none: measured only (`overlay_present`) |
 | `computer.inspect.started`, `telemetry.frame`, `InspectSent` | Inspect |
 | `ReviewContinue` (Tab on the review card) | Review |
-| `memory.update`, `StoreCommitted`, `StoreFailed`, `Assembled` (job) | Memory |
+| `memory.update`, `ChunkReady` (a chunk decoded before the loop, §7), `StoreCommitted`, `StoreFailed`, `Assembled` (job) | Memory |
 | `memory.history.request`, `memory.attachment.*`, `HistoryFrames`, `HistoryJson`, `HistoryRefused`, `DcBuffered` | History |
 | `computer.safety.started`, `computer.safety.finished` | Safety |
 | `tool.call` | Tools |
@@ -393,29 +393,43 @@ The outbox is one ordered queue of 256 entries per tick. Phase C sends each entr
 | `StoreSession` | Lifecycle | store persists the accepted history number (W14) |
 | `StorePut { revision, update: JobRef }` | Memory | store commits the update (W14) |
 | `Snapshot { origin_revision, page, legacy }` | History | store selects the requested revision and encodes binary frames or legacy JSON chunks (W14) |
-| `ChunkPut { assembly, index, count, data: JobRef }`, `ChunkDrop { assembly }` | Memory | job |
+| `ChunkPut { assembly, index, count, data: JobRef }`, `ChunkDrop { assembly }`, `ChunkRelease { slot }` | Memory; `ChunkRelease` also phase A, for a `ChunkReady` Memory never sees | job |
 | `UiState` | Schedule, from views | droid page (W20) |
 
 `JobRef` says where the bytes of an update body or chunk are: `Text { at: TextAt, span }` is a span of
-a data-channel text, and `Assembly(n)` is the joined body of chunk assembly `n` in the job's buffer.
+a data-channel text, `Assembly(n)` is the joined body of chunk assembly `n` in the job's buffer, and
+`Slot { slot, len }` is a chunk's decoded bytes in job slot `slot` (a `ChunkPut` of a `ChunkReady`).
 `TextAt::Held(r)` is a text the schedule holds until the end of the tick (phase C hands its bytes over
-with `Emitted::Body`). Every event is at most 65,536 bytes, so the loop decodes every text itself and
-the job holds no decoded text. The loop copies held bytes into slots allocated once at start and never
-allocates (§3.4): a `ChunkPut`'s base64 is decoded into one of the job's 256 slots of 32,768 bytes, and
-a `StorePut`'s update object is copied into one of the store's 32 slots of 65,536 bytes. A slot passes
-between the threads by index over two bounded channels, and the loop `try_lock`s only a slot whose
-index it holds, so it never waits; no free slot, or a full queue, is `RingFull` and closes
-`CLIENT_OVERLOADED` (§7).
+with `Emitted::Body`). Every event is at most 65,536 bytes.
+
+**Chunks are decoded before the loop.** The transport pump recognises a `memory.update` chunk, decodes
+its base64 into a free job slot (256 of 32,768 bytes, allocated once at start) on its own thread, and
+hands the loop a fixed-size `ChunkReady { update_id, index, count, len, slot }` in the chunk's place on
+the transport ring, in wire order. The loop never holds a chunk's text, so a largest update's 255
+chunks no longer queue through the 128 KiB text hold and nothing behind them waits (perf review C1).
+Memory checks a `ChunkReady` exactly as a chunk text and answers it with exactly one of a `ChunkPut`
+of `JobRef::Slot` or a `ChunkRelease { slot }`; phase A releases the slot of one it drops (closing,
+closed, before the handshake, input buffer full), and applies one only while the outbox has room past
+the reserve for its two effects (`CHUNK_EFFECTS_MAX`), holding it and every later transport input until
+the next tick otherwise. A chunk the pump does not take (no free slot, bad base64, not a well-formed
+chunk) stays a text, and the loop handles it as before: the codec or Memory refuses it, or the loop
+decodes its base64 into a free slot itself, so every refusal is the same. The loop copies held bytes
+into slots and never allocates (§3.4): a held `ChunkPut`'s base64 into a job slot, a `StorePut`'s
+update object into one of the store's 32 slots of 65,536 bytes. Job slots are free bits in a lock-free
+set; store slots pass by index over a bounded channel; a thread `try_lock`s only a slot it holds, so
+none waits; no free slot, or a full queue, is `RingFull` and closes `CLIENT_OVERLOADED` (§7).
 
 **Who owns job-held bytes.** The job owns a chunk assembly's buffer. A `StorePut` naming `Assembly(n)`
 moves it to the store, which takes it from the job's buffer in its FIFO order (so before any later
 `Snapshot`) and frees it once written; `ChunkDrop { assembly: n }` frees it when the assembly is broken,
-stalled or refused. A `ChunkPut` of held text copies the data into the assembly's buffer.
+stalled or refused. A `ChunkPut` of held text copies the data into the assembly's buffer; one of a
+`Slot` joins the slot's bytes to it, and the job frees the slot.
 
-Phase C lets `ChunkDrop` and `UiState` through even after `session.close`, as bookkeeping, and
-`ReleaseAll` and `HideReview`, which clean up locally after the session (I9; the review card goes
-away). A `StorePut` of `Assembly(n)` it drops after the close is replaced by `ChunkDrop { assembly: n }`,
-so the job's buffer does not wait for the end of the session. Anything the job or store still holds
+Phase C lets `ChunkDrop`, `ChunkRelease` and `UiState` through even after `session.close`, as
+bookkeeping, and `ReleaseAll` and `HideReview`, which clean up locally after the session (I9; the review
+card goes away). A `StorePut` of `Assembly(n)` it drops after the close is replaced by
+`ChunkDrop { assembly: n }`, and a `ChunkPut` of `Slot { slot, .. }` by `ChunkRelease { slot }`, so the
+job's buffers do not wait for the end of the session. Anything the job or store still holds
 when the session ends is freed with it.
 
 **Text promises.** Phase C encodes each wire message into the outbox arena, after every text of the
@@ -716,7 +730,8 @@ struct ChunkAssembly { uid: IdStr, count: u8, next: u8, bytes: u32, job: u32, de
   revision }` (I6). Acknowledgements therefore leave in update order and only after commit.
 - Chunks must arrive in order (`next`); each must be 1..=32 768 bytes; the decoded uid must match. The
   bytes go straight to the job thread's buffer (`ChunkPut` into assembly `job`): the loop keeps only
-  the header. After the last chunk the job answers `Assembled { assembly, header }` with the joined
+  the header. A `ChunkReady` (decoded before the loop, §4.3) is checked the same way; put, its slot
+  goes to the job (`JobRef::Slot`), refused, it is released (`ChunkRelease`). After the last chunk the job answers `Assembled { assembly, header }` with the joined
   body's `update_id` and `base_revision`, and Memory accepts or refuses it as an inline update, the body
   going to the store as `StorePut { update: Assembly(job) }`. A broken stream ends without an ack
   (`ChunkDrop`). The stall deadline is 10 s after the last chunk received, and it holds until
@@ -947,14 +962,14 @@ machines. They follow the same table style in the worker crate.
 | Thread | Owns | Sends to the loop | Receives from the loop | Ring size, when full |
 |---|---|---|---|---|
 | Loop | `Schedule` | — | — | — |
-| Transport | str0m `Rtc`, UDP socket | DC messages, `InspectSent`, `DcOpen`, `DcBuffered { free, taken }`, `TransportLost`, `TransportOverflow` | `Wire`, `WireHistory` | The driver admits local reports first and retains at most 256 transport reports in the 512-slot input buffer. The worker ingress ring holds 512 reports and has a separate terminal overflow slot. The underlying link holds 256 reports inbound and 256 messages outbound, with a separate 8,192-event inbound backlog. A full transport queue reports `TransportOverflow` with its source, capacity and fill under the public `connection_lost` label. `DcBuffered`: `free` is the send buffer's room net of the frames handed to the transport and not yet queued on the channel, `taken` the `WireHistory` frames it has taken so far; sent whenever the buffered amount falls below a low-water mark, and at least once after each drain while frames are pending, so History never waits on a report that does not come. The str0m transport sets the send buffer to 256 KiB (`SEND_BUFFER`, History's credit before a report), the low-water mark to 64 KiB, and reports (`Inbound::Buffered`) after each turn that took or wrote a history reply and on str0m's `ChannelBufferedAmountLow`; one report waits for the caller at a time. Its log filter holds str0m, `is`, `dimpl` and `sctp_proto` at `info` whatever `PORTOS_LOG` or `RUST_LOG` says: at debug they print ICE credentials (I13) |
+| Transport | str0m `Rtc`, UDP socket | DC messages (a `memory.update` chunk as `ChunkReady`, decoded into a job slot by the pump, §4.3), `InspectSent`, `DcOpen`, `DcBuffered { free, taken }`, `TransportLost`, `TransportOverflow` | `Wire`, `WireHistory` | The driver admits local reports first and retains at most 256 transport reports in the 512-slot input buffer. The worker ingress ring holds 512 reports and has a separate terminal overflow slot. The underlying link holds 256 reports inbound and 256 messages outbound, with a separate 8,192-event inbound backlog. A full transport queue reports `TransportOverflow` with its source, capacity and fill under the public `connection_lost` label. `DcBuffered`: `free` is the send buffer's room net of the frames handed to the transport and not yet queued on the channel, `taken` the `WireHistory` frames it has taken so far; sent whenever the buffered amount falls below a low-water mark, and at least once after each drain while frames are pending, so History never waits on a report that does not come. The str0m transport sets the send buffer to 256 KiB (`SEND_BUFFER`, History's credit before a report), the low-water mark to 64 KiB, and reports (`Inbound::Buffered`) after each turn that took or wrote a history reply and on str0m's `ChannelBufferedAmountLow`; one report waits for the caller at a time. Its log filter holds str0m, `is`, `dimpl` and `sctp_proto` at `info` whatever `PORTOS_LOG` or `RUST_LOG` says: at debug they print ICE credentials (I13) |
 | Capture + encode | WGC, video processor, MF encoder | `CaptureMark`, `DisplayEpoch` | `InspectCapture` | 64 plus one failure slot. Full → drop the oldest mark. If a required display report cannot fit, report the overflow through the reserve. |
 | Audio up / down | WASAPI, AEC, Opus | — (audio goes straight to transport) | — | — |
 | Hooks | `WH_MOUSE_LL`, `WH_KEYBOARD_LL` | `PhysicalInput`, `ReviewContinue` | — | 1,024 for key and button down/up events, with one reserved overflow-report slot. Motion uses two separate slots per scope (first and latest pointer, drag, wheel, gesture or modifier-change report). A discrete edge queue overflow closes the call because the core can no longer account for held input (§5.2) |
 | Executor | `SendInput`, ledger, W9, W10, W15, W19 | `ExecReport` | `Execute` | 128; cannot fill (one command at a time) |
 | Overlay | layered window, scene | — | `Draw`, `ShowReview`, `HideReview`, `ClearAnnotations` | 64; full → drop `Draw`, keep review |
 | Store | files under the private home | `StoreCommitted`, `StoreFailed`, `HistoryFrames`, `HistoryJson`, `HistoryRefused` | `StoreSession`, `StorePut`, `Snapshot` | 32 FIFO; full → `CLIENT_OVERLOADED`. Takes the bytes of a `StorePut` (held text in one of its 32 slots of 65,536 bytes, allocated once and passed by index as the job's are, handed back after the commit; an `Assembly(n)` from the job's buffer), in FIFO order, and frames each `Snapshot`'s pages into its frame pool itself, which keeps every frame until the transport has sent and released it; a response that does not fit its 64 MiB cap beside the unsent frames gets no frames (`history_failed`), and nothing is ever pushed out (§4.3, §5.8). A save that exceeds 8 MiB on disk or in the next session body returns `StoreFailed` |
-| Job | chunk assembly, update headers | `Assembled` | `ChunkPut`, `ChunkDrop` | 256 chunk buffers of 32,768 bytes (255 chunks is a largest update, the store's 8 MiB, and one more; about 8 MiB), allocated once at start and passed between the threads by index over two bounded channels (free: job to loop, filled: loop to job). The loop decodes each chunk's base64 into a free buffer with `try_lock` on a slot it owns (never contended; if it is, counted and refused), so the loop allocates and waits for nothing; none free → `CLIENT_OVERLOADED`. Chunks only. Holds each assembly's buffer until a `StorePut` moves it or `ChunkDrop` frees it (§4.3) |
+| Job | chunk assembly, update headers | `Assembled` | `ChunkPut`, `ChunkDrop`, `ChunkRelease` | 256 chunk buffers of 32,768 bytes (255 chunks is a largest update, the store's 8 MiB, and one more; about 8 MiB), allocated once at start and passed between the threads by index (free: bits in a lock-free set; filled: a bounded channel, loop to job). The transport pump decodes each chunk's base64 into a free buffer with `try_lock` on a slot it took (never contended; if it is, counted and the chunk stays a text) and forwards `ChunkReady` (§4.3); a chunk text that reaches the loop is decoded there the same way, so the loop allocates and waits for nothing; none free when the loop needs one → `CLIENT_OVERLOADED`. Chunks only. Holds each assembly's buffer until a `StorePut` moves it or `ChunkDrop` frees it (§4.3) |
 | UI bridge | local page API | `UserText`, `UserStop` | `UiState` | 16; `UiState` is a latest-value cell, not a queue |
 
 The driver reports a mandatory queue overflow with `RingFull`, carrying the queue label,

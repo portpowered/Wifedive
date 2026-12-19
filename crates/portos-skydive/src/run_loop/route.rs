@@ -38,7 +38,7 @@ pub(super) const fn lane(e: &Emitted<'_>) -> Lane {
         Effect::InspectCapture { .. } => Lane::Capture,
         Effect::Draw(..) | Effect::ClearAnnotations | Effect::ShowReview { .. } | Effect::HideReview => Lane::Overlay,
         Effect::StorePut { .. } | Effect::Snapshot { .. } | Effect::StoreSession => Lane::Store,
-        Effect::ChunkPut { .. } | Effect::ChunkDrop { .. } => Lane::Job,
+        Effect::ChunkPut { .. } | Effect::ChunkDrop { .. } | Effect::ChunkRelease { .. } => Lane::Job,
         Effect::UiState(_) => Lane::Ui,
     }
 }
@@ -314,6 +314,7 @@ mod tests {
             (Effect::Snapshot { origin_revision: Revision(1), page: 0, legacy: false }, Lane::Store),
             (Effect::StorePut { revision: Revision(1), update: JobRef::Assembly(0) }, Lane::Store),
             (Effect::ChunkDrop { assembly: 0 }, Lane::Job),
+            (Effect::ChunkRelease { slot: 0 }, Lane::Job),
         ];
         for (effect, want) in cases {
             assert_eq!(lane(&Emitted::Effect { effect, arena }), want, "{effect:?}");

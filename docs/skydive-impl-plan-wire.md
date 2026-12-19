@@ -499,7 +499,8 @@ No large decodes remain (wire Task 6 fix round: the reference caps every event a
 its tests. The job thread carries chunks only: 256 chunk buffers of 32,768 bytes (255 chunks is a largest update, the store's 8 MiB, and one more), allocated
 once and passed between the threads by index over two bounded channels; the loop decodes each chunk's
 base64 into a free buffer (`try_lock` on a slot it owns, never contended) and allocates and waits for nothing;
-past that the session closes `CLIENT_OVERLOADED`. The store thread (cap 32) writes puts and frames each
+past that the session closes `CLIENT_OVERLOADED`. (Since then the transport pump decodes each chunk into a free buffer before the loop and
+forwards a fixed-size `ChunkReady`; the loop decodes only a chunk the pump left as text: core spec §4.3.) The store thread (cap 32) writes puts and frames each
 `Snapshot` into a frame pool that keeps every frame until the transport has sent and released it
 (`release_before`), never pushing one out; a response that does not fit the 64 MiB cap beside the unsent
 frames is answered with no frames (`history_failed`).

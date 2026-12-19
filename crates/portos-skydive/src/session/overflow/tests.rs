@@ -15,7 +15,7 @@ use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::FakeSink;
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::str0m_transport::INBOUND_BACKLOG;
-use portos_skydive_transport::transport::{CloseReason as LinkClose, LINK_CAPACITY, Outbound};
+use portos_skydive_transport::transport::{CloseReason as LinkClose, Inbound, LINK_CAPACITY, Outbound};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::dynamic_filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -181,7 +181,7 @@ impl Log {
     }
 }
 
-fn wait_for_disconnect(rx: &mut RingRx<Inbound>) {
+fn wait_for_disconnect(rx: &mut RingRx<crate::rings::TransportIn>) {
     let deadline = Instant::now() + LIMIT;
     while !rx.is_disconnected() {
         assert!(rx.try_queued().is_none());

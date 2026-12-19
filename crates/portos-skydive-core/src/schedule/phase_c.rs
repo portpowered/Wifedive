@@ -22,17 +22,15 @@ impl Schedule {
         while let Some(e) = self.outbox.pop() {
             match e {
                 // Local effects that clean up after the session pass the close rule (I9, spec 8).
-                Effect::UiState(_) | Effect::ChunkDrop { .. } | Effect::CancelSpotlight | Effect::ReleaseAll | Effect::HideReview => {
+                Effect::UiState(_)
+                | Effect::ChunkDrop { .. }
+                | Effect::ChunkRelease { .. }
+                | Effect::CancelSpotlight
+                | Effect::ReleaseAll
+                | Effect::HideReview => {
                     send(Emitted::Effect { effect: e, arena: self.outbox.arena().read() });
                 }
-                _ if self.close_sent => {
-                    self.counters.dropped_after_close = self.counters.dropped_after_close.saturating_add(1);
-                    // A dropped write would have moved job-held bytes on: free them instead, so
-                    // the job's buffer does not leak until the session ends (spec 4.3).
-                    if let Some(release) = release_for(&e) {
-                        send(Emitted::Effect { effect: release, arena: self.outbox.arena().read() });
-                    }
-                }
+                _ if self.close_sent => self.drop_after_close(&e, send),
                 Effect::WireHistory(_) => {
                     send(Emitted::Effect { effect: e, arena: self.outbox.arena().read() });
                     self.tally.frame();
@@ -98,6 +96,16 @@ impl Schedule {
         Ok(())
     }
 
+    /// An effect after `session.close` that the close rule does not pass: counted and dropped. A
+    /// dropped write would have moved job-held bytes on: they are freed instead, so the job's
+    /// buffers do not leak until the session ends (spec 4.3).
+    fn drop_after_close<F: FnMut(Emitted<'_>)>(&mut self, e: &Effect, send: &mut F) {
+        self.counters.dropped_after_close = self.counters.dropped_after_close.saturating_add(1);
+        if let Some(release) = release_for(e) {
+            send(Emitted::Effect { effect: release, arena: self.outbox.arena().read() });
+        }
+    }
+
     /// A store or job write: with its bytes when the schedule holds them. Texts are freed only after
     /// phase C, so a span decoded this tick still reads.
     fn send_body<F: FnMut(Emitted<'_>)>(&mut self, e: Effect, send: &mut F) {
@@ -115,7 +123,14 @@ impl Schedule {
     }
 }
 
-/// What frees the job-held bytes a dropped effect would have moved on: its assembly (`ChunkDrop`).
+/// What frees the job-held bytes a dropped effect would have moved on: its assembly (`ChunkDrop`),
+/// or the slot a decoded chunk is in (`ChunkRelease`).
 const fn release_for(e: &Effect) -> Option<Effect> {
-    if let Effect::StorePut { update: JobRef::Assembly(assembly), .. } = *e { Some(Effect::ChunkDrop { assembly }) } else { None }
+    if let Effect::StorePut { update: JobRef::Assembly(assembly), .. } = *e {
+        Some(Effect::ChunkDrop { assembly })
+    } else if let Effect::ChunkPut { data: JobRef::Slot { slot, .. }, .. } = *e {
+        Some(Effect::ChunkRelease { slot })
+    } else {
+        None
+    }
 }

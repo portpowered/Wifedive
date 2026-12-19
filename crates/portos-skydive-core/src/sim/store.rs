@@ -143,6 +143,8 @@ impl FakeStore {
             Effect::StorePut { revision, update } => self.put(t, revision, update, body),
             Effect::ChunkPut { assembly, index, count, tasks, .. } => self.chunk(t, assembly, index, count, body, &tasks),
             Effect::ChunkDrop { assembly } => self.assemblies.retain(|(n, _)| *n != assembly),
+            // The sim's transport sends chunks as text: it decodes none into slots.
+            Effect::ChunkRelease { .. } => {}
             Effect::Snapshot { origin_revision, page, legacy } => self.snapshot(t, origin_revision, page, legacy),
             Effect::Wire(_)
             | Effect::WireHistory(_)
@@ -166,7 +168,7 @@ impl FakeStore {
         let body = match (update, body) {
             (_, Some(b)) => Some(b.to_vec()),
             (JobRef::Assembly(n), None) => self.take_assembly(n),
-            (JobRef::Text { .. }, None) => None,
+            (JobRef::Text { .. } | JobRef::Slot { .. }, None) => None,
         };
         match body {
             Some(b) => self.bodies.push(b),

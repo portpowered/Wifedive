@@ -27,6 +27,12 @@ fn chunk(uid: &str, index: u32, count: u32, len: u32) -> MemoryInput {
     let c = UpdateChunk { update_id: id(uid), index, count, data: TextSpan::new(index, 4), len };
     MemoryInput::Update { msg: MemoryUpdate { update: None, chunk: Some(c) }, at: AT }
 }
+fn ready(uid: &str, index: u32, count: u32, len: u32, slot: u32) -> MemoryInput {
+    MemoryInput::Chunk(ChunkReady { update_id: id(uid), index, count, len, slot })
+}
+fn slot_part(job: u32, index: u8, count: u8, slot: u32, len: u32) -> Effect {
+    Effect::ChunkPut { assembly: job, index, count, data: JobRef::Slot { slot, len }, tasks: TaskQuery::default() }
+}
 fn assembled(job: u32, uid: Option<&str>, base: Option<u64>) -> MemoryInput {
     MemoryInput::Assembled(Assembled {
         assembly: job,
@@ -293,4 +299,31 @@ fn closing_cancels_the_assembly_deadline() {
     r.phase = Phase::Closing;
     r.update(2);
     assert_eq!(r.m.deadline(), None);
+}
+
+#[test]
+fn a_decoded_chunk_is_put_from_its_slot_and_a_refused_one_releases_its_slot() {
+    let mut r = Rig::new();
+    r.input(1, ready("upd:c", 0, 2, 32_768, 7));
+    assert_eq!(r.effects(), [slot_part(0, 0, 2, 7, 32_768)]);
+    // Interleaved: refused, the open assembly goes on, the slot goes back.
+    r.input(2, ready("upd:b", 0, 1, 10, 8));
+    assert_eq!(r.effects(), [Effect::ChunkRelease { slot: 8 }]);
+    r.input(3, ready("upd:c", 1, 2, 5, 9));
+    assert_eq!(r.effects(), [slot_part(0, 1, 2, 9, 5)]);
+    r.input(4, assembled(0, Some("upd:c"), Some(REV)));
+    assert_eq!(r.effects(), [put(REV + 1, JobRef::Assembly(0))]);
+    assert_eq!(r.refused(), 1);
+}
+
+#[test]
+fn a_decoded_chunk_out_of_order_breaks_the_assembly_and_releases_its_slot() {
+    let mut r = Rig::new();
+    r.input(1, ready("upd:c", 0, 3, 10, 1));
+    r.input(2, ready("upd:c", 2, 3, 10, 2));
+    assert_eq!(r.effects(), [slot_part(0, 0, 3, 1, 10), Effect::ChunkDrop { assembly: 0 }, Effect::ChunkRelease { slot: 2 }]);
+    r.input(3, ready("upd:c", 0, 0, 10, 3));
+    r.input(3, ready("upd:c", 1, 1, 10, 4));
+    assert_eq!(r.effects(), [Effect::ChunkRelease { slot: 3 }, Effect::ChunkRelease { slot: 4 }]);
+    assert_eq!((r.refused(), r.m.counts().assemblies_dropped), (3, 1));
 }

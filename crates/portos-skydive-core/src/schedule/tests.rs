@@ -54,6 +54,11 @@ fn report() -> ExecReport {
     ExecReport { id, status: ResultStatus::Succeeded, code: None, held: HeldKeys::new(), at: MonoTime(1) }
 }
 
+/// A chunk of update `u` decoded into job slot `slot`, as the driver gives it (spec 7).
+fn ready(index: u32, count: u32, slot: u32) -> InputKind {
+    InputKind::ChunkReady(crate::input::ChunkReady { update_id: crate::ids::IdStr::new("u").unwrap(), index, count, len: 10, slot })
+}
+
 /// A routing row: a decoded data-channel message (as phase A routes it after decoding), or an input kind.
 #[derive(Debug)]
 enum Row {
@@ -92,6 +97,7 @@ fn every_routing_row_has_its_owner() {
         (Row::Kind(InputKind::InspectSent(InspectSent { request: 1, capture: NtpMs(1), at: MonoTime(1) })), Some(SystemId::Inspect)),
         (Row::Kind(InputKind::ReviewContinue(1)), Some(SystemId::Review)),
         (dc(&format!(r#"{{"type":"memory.update",{id},"update":{UPDATE}}}"#)), Some(SystemId::Memory)),
+        (Row::Kind(ready(0, 1, 0)), Some(SystemId::Memory)),
         (Row::Kind(InputKind::StoreCommitted), Some(SystemId::Memory)),
         (Row::Kind(InputKind::StoreFailed), Some(SystemId::Memory)),
         (
@@ -221,6 +227,58 @@ fn a_full_input_buffer_is_counted_and_closes_with_client_overloaded() {
         Some(CloseReason::ClientOverloaded(crate::overflow::Overflow::full(crate::overflow::OverflowSource::InputBuffer, INPUT_CAP)))
     );
     assert_eq!(s.check(), Ok(()));
+}
+
+#[test]
+fn a_decoded_chunk_memory_never_sees_gives_its_slot_back() {
+    // Before the handshake: rejected, and the slot goes back.
+    let mut s = Schedule::new(cfg());
+    let mut released = Vec::new();
+    s.tick(now(0), [Input::new(MonoTime(0), 0, ready(0, 1, 4))], |e| {
+        if let Emitted::Effect { effect: Effect::ChunkRelease { slot }, .. } = e {
+            released.push(slot);
+        }
+    });
+    assert_eq!(released, [4]);
+    assert_eq!(s.metrics().rejections.iter().sum::<u32>(), 1, "PreHandshake");
+
+    // A full input buffer: the chunk that did not fit gives its slot back too.
+    let mut s = open();
+    let inputs = (0..=INPUT_CAP).map(|k| Input::new(MonoTime::from_ms(5), u32::try_from(k).unwrap(), ready(1, 2, 7)));
+    let mut released = 0usize;
+    s.tick(now(5), inputs, |e| released += usize::from(matches!(e, Emitted::Effect { effect: Effect::ChunkRelease { slot: 7 }, .. })));
+    assert_eq!(s.counters().inputs_dropped, 1);
+    assert!(released >= 1, "the dropped chunk's slot");
+}
+
+#[test]
+fn decoded_chunks_wait_for_outbox_room_and_no_later_transport_input_overtakes_them() {
+    let mut s = open();
+    let mut inputs: Vec<Input> = (0..255u32).map(|k| Input::new(MonoTime::from_ms(5), k, ready(k, 255, k))).collect();
+    let text = s.receive_text(r#"{"type":"telemetry.frame","event_id":"t"}"#).unwrap();
+    inputs.push(Input::new(MonoTime::from_ms(5), 255, text));
+    let mut ticks = Vec::new();
+    for (k, t) in [5u64, 10, 15].into_iter().enumerate() {
+        let mut puts = Vec::new();
+        let mut released = 0usize;
+        let batch = if k == 0 { core::mem::take(&mut inputs) } else { Vec::new() };
+        s.tick(now(t), batch, |e| match e {
+            Emitted::Effect { effect: Effect::ChunkPut { index, data: crate::effects::JobRef::Slot { slot, len: 10 }, .. }, .. } => {
+                assert_eq!(u32::from(index), slot);
+                puts.push(index);
+            }
+            Emitted::Effect { effect: Effect::ChunkRelease { .. }, .. } => released += 1,
+            Emitted::Wire { .. } | Emitted::Body { .. } | Emitted::Effect { .. } => {}
+        });
+        assert_eq!(released, 0, "every chunk is put, in order");
+        ticks.push((puts.len(), s.metrics().inputs[Source::Transport.rank() as usize]));
+        assert_eq!(s.check(), Ok(()));
+    }
+    let room = crate::effects::OUTBOX_CAP - crate::effects::OUTBOX_RESERVE - (phase_a::CHUNK_EFFECTS_MAX - 1);
+    assert_eq!(ticks[0].0, room, "as many as leave room for the reserve");
+    assert_eq!(ticks[0].0 + ticks[1].0, 255);
+    assert_eq!(ticks[2].0, 0);
+    assert_eq!(usize::try_from(ticks[1].1 - ticks[0].1).unwrap(), 255 - room + 1, "the text waited behind the chunks");
 }
 
 #[test]
