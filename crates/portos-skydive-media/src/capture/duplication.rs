@@ -4,9 +4,10 @@
 //! duplication runs, it does not.
 //!
 //! `AcquireNextFrame` blocks, and the desktop picture it lends is valid only until `ReleaseFrame`,
-//! one at a time. So a thread of its own ([`acquire`]) takes each new picture, copies it into one of
-//! a ring of [`RING`] textures this module owns, draws the cursor into the copy ([`super::cursor`]),
-//! lets the picture go at once and wakes the lane. [`Duplication::latest_each`] then hands on what
+//! one at a time. So a thread of its own ([`acquire`]) takes each new picture, keeps it as the last
+//! good desktop picture when it carries one ([`desktop`]), copies that into one of a ring of [`RING`]
+//! textures this module owns, draws the cursor into the copy ([`super::cursor`]), lets the picture
+//! go at once and wakes the lane. [`Duplication::latest_each`] then hands on what
 //! the thread produced, oldest first, as Graphics Capture's does.
 //!
 //! The ring's slots: the one the lane holds (its newest picture, which it may scale again), any it
@@ -18,6 +19,7 @@
 //! `portos-windows-desktop`'s `layered.rs`) out of a duplication as it does out of Graphics Capture.
 
 mod acquire;
+mod desktop;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -124,8 +126,9 @@ impl Duplication {
     /// Duplicates the output of `gpu`'s adapter that shows `monitor` and starts the thread. Fails
     /// (and the caller falls back to Graphics Capture) when the display is not on that adapter (a
     /// hybrid-GPU laptop), Windows refuses (`E_ACCESSDENIED`, `DXGI_ERROR_UNSUPPORTED`, too many
-    /// duplications), the desktop is not 8-bit BGRA or is rotated, or the cursor shader does not
-    /// compile.
+    /// duplications), the display is rotated, it is HDR and Windows has no `DuplicateOutput1`, or the
+    /// cursor or conversion shaders do not compile. A first picture in a format neither copied nor
+    /// converted, or on HDR no converted picture within 1 s, ends the thread with that reason.
     pub fn new(gpu: &Gpu, monitor: HMONITOR) -> Result<Self, MediaError> {
         let (acquire, ring, size) = acquire::Acquire::open(gpu, monitor)?;
         let state = State { ring, size, generation: 0, queue: VecDeque::with_capacity(QUEUE + 1), held: 0, resized: false, failed: None };

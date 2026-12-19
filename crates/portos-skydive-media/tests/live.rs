@@ -159,6 +159,16 @@ fn captures_a_non_primary_display_when_there_is_one() {
     println!("second display: {} access units, context {}x{}", run.records.len(), expected.width, expected.height);
 }
 
+/// Which capture method was asked for and which one runs, and why it fell back if it did.
+fn print_capture(when: &str, capture: portos_skydive_media::CaptureSetup) {
+    println!(
+        "{when}: asked {}, used {}, fallback {}",
+        capture.asked.label(),
+        capture.used.label(),
+        capture.fallback_reason().unwrap_or_else(|| "none".to_owned())
+    );
+}
+
 fn run(config: MediaConfig) {
     per_monitor_dpi_aware();
     let mut pipeline = MediaPipeline::new(config, 3_000).expect("start capture and encoders");
@@ -169,6 +179,7 @@ fn run(config: MediaConfig) {
     println!("context encoder: {:?}", info.context);
     println!("inspect encoder: {:?}", info.inspect);
     println!("GPU priority: {:?}", pipeline.setup().gpu_priority);
+    print_capture("capture at start", pipeline.setup().capture);
     for kind in [FrameKind::Context, FrameKind::Inspect] {
         let lb = pipeline.letterbox(kind);
         println!(
@@ -193,6 +204,8 @@ fn run(config: MediaConfig) {
         );
     }
     let run = take(&mut pipeline, CONTEXT_FRAMES, &[15, 40]);
+    // A duplication that fails during the run is rebuilt, and may fall back then.
+    print_capture("capture after the run", pipeline.setup().capture);
     let warnings = pipeline.warnings();
     drop(pipeline);
     println!("warnings: {warnings:?}");
