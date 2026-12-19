@@ -582,6 +582,8 @@ fn an_avatar_only_steady_frame_does_not_show_an_actions_change() {
     let frame = |captured_us: u64, reason: SendReason| {
         let tag = VideoTiming {
             captured: usec(captured_us).0,
+            marked: usec(captured_us).0,
+            arrived: usec(captured_us).0,
             submitted: usec(captured_us + 1).0,
             accepted: None,
             encoded: usec(captured_us + 2).0,
