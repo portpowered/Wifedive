@@ -6,6 +6,13 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **Each build says which commit it came from.** Droid settings has one quiet line under Save and
+  Cancel, `Port OS Wifedive 0.8.2 · 3b84efb · built 2026-12-19 08:24` (local time, `+dirty` when the
+  tree had uncommitted changes), so a locally built installer can be told apart from the last one.
+  `portos --version` prints the same stamp (`-V` the version alone), and each new call recording
+  notes it in its first row (`data.client` of the `signalling` row). Builds without git say
+  `unknown`.
+
 - **Clicks are no longer held while the call captures the screen.** The call now captures the
   display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics
   Capture session runs, Windows holds each mouse button press until the next display refresh, about

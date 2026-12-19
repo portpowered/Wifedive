@@ -342,5 +342,19 @@
     }
   });
 
+  // The running build (`window.portosBuild`, build.js): `Port OS Wifedive 0.8.2 · 3b84efb ·
+  // built 2026-12-19 08:24`, the time in local time, `+dirty` when the tree had uncommitted changes.
+  function showBuild(build) {
+    if (!build) return;
+    const pad = (n) => String(n).padStart(2, "0");
+    const parts = [`${build.name} ${build.version}`, `${build.sha}${build.dirty ? "+dirty" : ""}`];
+    if (build.built_unix) {
+      const t = new Date(build.built_unix * 1000);
+      parts.push(`built ${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`);
+    }
+    $("build-stamp").textContent = parts.join(" · ");
+  }
+
+  showBuild(window.portosBuild);
   post({ cmd: "settings-load" });
 })();
