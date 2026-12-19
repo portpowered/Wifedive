@@ -44,25 +44,20 @@ const LOAD_SIDE: u32 = 4096;
 /// Copies the load device queues before it waits for them.
 const LOAD_BATCH: usize = 32;
 
+/// Encode times in microseconds.
 #[derive(Debug, Default)]
 struct Spread {
-    avg_us: f64,
-    p50_us: u64,
-    p90_us: u64,
-    p99_us: u64,
-    max_us: u64,
+    avg: f64,
+    p50: u64,
+    p90: u64,
+    p99: u64,
+    max: u64,
 }
 
 fn spread(mut us: Vec<u64>) -> Spread {
     us.sort_unstable();
     let at = |q: f64| us[((us.len() as f64 * q).ceil() as usize).saturating_sub(1).min(us.len() - 1)];
-    Spread {
-        avg_us: us.iter().sum::<u64>() as f64 / us.len() as f64,
-        p50_us: at(0.50),
-        p90_us: at(0.90),
-        p99_us: at(0.99),
-        max_us: *us.last().unwrap(),
-    }
+    Spread { avg: us.iter().sum::<u64>() as f64 / us.len() as f64, p50: at(0.50), p90: at(0.90), p99: at(0.99), max: *us.last().unwrap() }
 }
 
 /// A picture taller than the frame, so each frame shows it scrolled a little further: text-like
@@ -187,9 +182,61 @@ fn load(luid: [u8; 8], stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
     })
 }
 
-/// Encodes `WARMUP + FRAMES` pictures at `FPS` and returns the last `FRAMES` frames' encode times,
-/// and the encoder's name.
-fn run(gpu: &Gpu, hardware: bool) -> (String, Spread) {
+/// What one run turns on: each of this change's measures, so their effects can be told apart.
+#[derive(Debug, Clone, Copy)]
+struct Variant {
+    label: &'static str,
+    quality_vs_speed: Option<u32>,
+    gpu_priority: u32,
+    mmcss: bool,
+    thread: bool,
+}
+
+const BEFORE: Variant = Variant { label: "before", quality_vs_speed: None, gpu_priority: 0, mmcss: false, thread: false };
+const AFTER: Variant = Variant {
+    label: "after",
+    quality_vs_speed: Some(crate::setup::QUALITY_VS_SPEED),
+    gpu_priority: crate::setup::GPU_PRIORITY,
+    mmcss: true,
+    thread: true,
+};
+const VARIANTS: [Variant; 6] = [
+    BEFORE,
+    Variant { label: "+speed", quality_vs_speed: AFTER.quality_vs_speed, ..BEFORE },
+    Variant { label: "+gpu priority", gpu_priority: AFTER.gpu_priority, ..BEFORE },
+    Variant { label: "+mmcss", mmcss: true, ..BEFORE },
+    Variant { label: "+thread", thread: true, ..BEFORE },
+    AFTER,
+];
+
+/// The bench thread raised as the lane's thread is (`portos-skydive`'s
+/// `TimeCritical::above_normal`): above-normal priority, out of power throttling.
+fn raise_thread(on: bool) {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
+        ThreadPowerThrottling,
+    };
+    let priority = if on { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
+    // SAFETY: no preconditions; the calling thread's pseudo handle.
+    let thread = unsafe { GetCurrentThread() };
+    // SAFETY: the calling thread's pseudo handle.
+    unsafe { SetThreadPriority(thread, priority) }.unwrap();
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: if on { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        StateMask: 0,
+    };
+    // SAFETY: the calling thread's pseudo handle and a structure of the class's type and size.
+    unsafe { SetThreadInformation(thread, ThreadPowerThrottling, (&raw const state).cast(), size_of_val(&state) as u32) }.unwrap();
+}
+
+/// Encodes `WARMUP + FRAMES` pictures at `FPS`; what ran, and the last `FRAMES` frames' encode
+/// times in microseconds.
+fn run(hardware: bool, v: Variant) -> (String, Vec<u64>) {
+    let gpu = &Gpu::for_monitor(primary_monitor(), v.gpu_priority).unwrap();
+    super::events::NO_MMCSS.store(!v.mmcss, Ordering::Relaxed);
+    raise_thread(v.thread);
     let manager = device_manager(gpu).unwrap();
     let params = EncodeParams {
         size: SIZE,
@@ -198,6 +245,7 @@ fn run(gpu: &Gpu, hardware: bool) -> (String, Spread) {
         gop: u32::MAX,
         level: Some(u32::from(level_for(SIZE, FPS))),
         wait_ms: 500,
+        quality_vs_speed: v.quality_vs_speed,
     };
     let mut encoder = H264Encoder::new(gpu, &manager, params, hardware).unwrap();
     let mut scaler = Scaler::new(gpu, SIZE, SIZE, SURFACES).unwrap();
@@ -233,7 +281,7 @@ fn run(gpu: &Gpu, hardware: bool) -> (String, Spread) {
                 out.get_or_insert_with(clock::now);
             }
         };
-        let time = (frame as i64 + 1) * 10_000_000 / i64::from(FPS);
+        let time = (i64::try_from(frame).unwrap() + 1) * 10_000_000 / i64::from(FPS);
         encoder.encode(gpu, index, &surface, time, frame == 0, false, &mut note).unwrap();
         let deadline = submitted.add_ns(500 * NS_PER_MS);
         while out.is_none() && clock::now() < deadline {
@@ -249,35 +297,60 @@ fn run(gpu: &Gpu, hardware: bool) -> (String, Spread) {
             times.push(encoded.since(submitted) / 1_000);
         }
     }
-    (encoder.info.name.clone(), spread(times))
+    let info = encoder.info;
+    let name = format!(
+        "{} [refused {:?}, mmcss events {} threads {}, gpu {:?}]",
+        info.name,
+        info.refused.iter().map(crate::CodecSetting::label).collect::<Vec<_>>(),
+        info.mmcss_events,
+        info.mmcss_threads,
+        gpu.priority
+    );
+    (name, times)
+}
+
+/// Runs of each variant, interleaved (every variant once, then again), so a GPU clock that drifts
+/// over the bench does not favour one variant; each variant's frames are pooled.
+const REPS: usize = 3;
+
+fn print(label: &str, hardware: bool, loaded: bool, s: &Spread, name: &str) {
+    println!(
+        "{label:<14}{}{}: avg {:.2} ms, p50 {:.2}, p90 {:.2}, p99 {:.2}, max {:.2}  {name}",
+        if hardware { "hw" } else { "sw" },
+        if loaded { " loaded" } else { " idle  " },
+        s.avg / 1_000.0,
+        s.p50 as f64 / 1_000.0,
+        s.p90 as f64 / 1_000.0,
+        s.p99 as f64 / 1_000.0,
+        s.max as f64 / 1_000.0,
+    );
 }
 
 #[test]
 #[ignore = "local only: encodes synthetic frames on this computer's GPU; run by hand"]
 fn local_only_encode_bench_1080p() {
     let _mf = MfRuntime::start().unwrap();
-    let gpu = Gpu::for_monitor(primary_monitor()).unwrap();
-    println!("adapter: {}", gpu.adapter);
-    for hardware in [true, false] {
+    let luid = Gpu::for_monitor(primary_monitor(), 0).unwrap().luid;
+    for (hardware, variants) in [(true, &VARIANTS[..]), (false, &[BEFORE, AFTER][..])] {
         for loaded in [false, true] {
+            let mut pooled: Vec<(Vec<u64>, String)> = variants.iter().map(|_| (Vec::new(), String::new())).collect();
             let stop = Arc::new(AtomicBool::new(false));
-            let worker = loaded.then(|| load(gpu.luid, Arc::clone(&stop)));
-            let (name, s) = run(&gpu, hardware);
+            let worker = loaded.then(|| load(luid, Arc::clone(&stop)));
+            for _ in 0..REPS {
+                for (v, (times, name)) in variants.iter().zip(&mut pooled) {
+                    let (n, t) = run(hardware, *v);
+                    times.extend(t);
+                    *name = n;
+                }
+            }
             stop.store(true, Ordering::Relaxed);
             if let Some(w) = worker {
                 w.join().unwrap();
             }
-            println!(
-                "{name}{}: {FRAMES} frames {}x{}: avg {:.2} ms, p50 {:.2}, p90 {:.2}, p99 {:.2}, max {:.2}",
-                if loaded { " (GPU loaded)" } else { "" },
-                SIZE.width,
-                SIZE.height,
-                s.avg_us / 1_000.0,
-                s.p50_us as f64 / 1_000.0,
-                s.p90_us as f64 / 1_000.0,
-                s.p99_us as f64 / 1_000.0,
-                s.max_us as f64 / 1_000.0,
-            );
+            for (v, (times, name)) in variants.iter().zip(pooled) {
+                print(v.label, hardware, loaded, &spread(times), &name);
+            }
         }
     }
+    super::events::NO_MMCSS.store(false, Ordering::Relaxed);
 }

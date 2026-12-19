@@ -60,8 +60,8 @@ For local `message/dispatch` to `wifedive/delete-data`, use target `wifedive/wif
 
 For `message/dispatch` to `wifedive/get-status`, `response.body.settings.hotkey` is a chord string or `"off"`. On Windows, when enabled, `hotkeyWorker` and `hotkeyChord` identify the worker process and native binding for the avatar. `hotkeyRegistration` reports `registered`, `taken`, or `native_failure` from the avatar's registration attempt. It is absent while waiting for a report. `hotkeyRegistered` is true after a successful report while the avatar is running. A refusal gives a [typed error](errors.md#hotkey_in_use) in `hotkeyError`, including `data.nativeCode`. Droid Settings sends `{"check_hotkey":"ctrl+alt+w"}` to probe a proposed chord before saving. `hotkeyProbe` reports whether the probe succeeded, with any refusal in `hotkeyError`. Ordinary status reads never reserve the shortcut.
 
-The Wifedive route's `get-status` response includes `media.captureRestarts` and
-`media.encoderRestarts` for the current or last call, and `hooks.physical`, `hooks.injected`,
+The Wifedive route's `get-status` response includes `media.captureRestarts`,
+`media.encoderRestarts` and `media.setup` (the [encoder setup](../guides/cli.md#encoder-setup)) for the current or last call, and `hooks.physical`, `hooks.injected`,
 `hooks.motionIgnored` (mouse movements inside the `pointer_deadzone_px` dead zone), and `hooks.callbackUs` and `hooks.lateMs` (our hook callbacks' work in µs and their start delay in ms: `count`, `p50`, `p90`, `p99`, `max`). Transport queue failures use `connection_lost`
 and carry the actual ingress, link backlog, or outbound queue in `overflow`. A call that ended because a required
 queue or arena ran out of room also reports `overflow` with `queue`, `capacity` and `fill`. An outbound

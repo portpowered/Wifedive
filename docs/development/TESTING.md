@@ -185,6 +185,26 @@ The gesture test (`l3_real_codex_waves_and_nods`) prints, for each request, when
 
 The card test (`l3_real_codex_shows_a_card_and_its_button_works`) uses no call (`voice = "off"`): it asks by text for "a card with the kitchen light status and a button to turn it off", waits for a card with a button on the page, clicks the button whose label says "off" once the turn is over, and waits for the mock light to go off. It prints the card's text, the surface tools the brain called and the timings.
 
+### Encode bench
+
+`local_only_encode_bench_1080p` in `crates/portos-skydive-media/src/encode/bench.rs` runs the call's
+real H.264 encoders (the hardware Media Foundation one, then the software one) on synthetic
+1920x1080 frames uploaded to this computer's GPU. It captures no screen and opens no call. It is
+ignored, so run it by hand, in release, on Windows:
+
+```powershell
+cargo test -p portos-skydive-media --release --lib local_only_encode_bench -- --ignored --nocapture --test-threads=1
+```
+
+It paces 300 frames at 30 fps after 60 to warm up, and times each from the scale's submission to
+the encoder's output, as the call's `encode_us`. It prints avg, p50, p90, p99 and max per variant:
+`before` (none of the speed settings), each setting alone (`+speed` for `encoder_quality_vs_speed`
+0, `+gpu priority` for `video_gpu_priority` 7, `+mmcss` for the "Games" work queue and the
+encoder's own threads, `+thread` for an above-normal, unthrottled thread), and `after` (all of
+them, as a call runs). Each variant runs three times, interleaved, idle and then with a second
+device keeping the GPU busy with copies. GPU clocks move between runs, so compare variants within
+one run.
+
 ### Record a live call
 
 Owner-run on Windows. Use your dev home with the Wifedive worker installed, a display granted

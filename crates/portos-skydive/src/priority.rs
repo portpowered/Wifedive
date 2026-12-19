@@ -1,8 +1,11 @@
-//! Threads that must keep a deadline: the loop's 5 ms tick (core spec 3.1) on a busy computer.
+//! Threads that must keep a deadline: the loop's 5 ms tick (core spec 3.1) on a busy computer, and
+//! the media lane, which waits on the encoder for every frame.
 //!
 //! [`TimeCritical::enter`] raises the calling thread until the guard is dropped, on that thread. On
 //! Windows it joins an MMCSS task (or runs at the highest normal priority when it cannot) and opts
 //! out of power throttling (`EcoQoS`, `os::TimeCritical`); elsewhere it does nothing.
+//! [`TimeCritical::above_normal`] raises it to above-normal priority instead of MMCSS, with the
+//! same opt-out.
 
 /// The MMCSS task a thread joins (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,21 @@ impl TimeCritical {
     pub const fn enter(_task: Task) -> Self {
         Self
     }
+
+    #[must_use]
+    pub const fn above_normal() -> Self {
+        Self
+    }
+
+    #[must_use]
+    pub const fn raised(&self) -> bool {
+        false
+    }
+
+    #[must_use]
+    pub const fn unthrottled(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -54,6 +72,9 @@ mod tests {
             // A second guard on the same thread works after the first was reverted.
             let again = TimeCritical::enter(Task::ProAudio);
             assert!(again.in_mmcss() || again.raised());
+            drop(again);
+            let above = TimeCritical::above_normal();
+            assert!(above.raised() && !above.in_mmcss(), "above normal, not MMCSS");
         })
         .join()
         .unwrap();

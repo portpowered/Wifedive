@@ -11,6 +11,7 @@ use portos_skydive_input::chord::{DEFAULT_SHORTCUT, shortcut};
 use portos_skydive_input::deadzone::DEFAULT_DEADZONE_PX;
 use portos_skydive_input::executor::{Config as ExecutorConfig, DEFAULT_STEP};
 use portos_skydive_media::pace::{self, Pacing};
+use portos_skydive_media::setup::{GPU_PRIORITY, GPU_PRIORITY_RANGE, QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE};
 use portos_skydive_media::{CONTEXT_BITRATE, INSPECT_BITRATE};
 use serde_json::{Value, json};
 
@@ -73,6 +74,12 @@ pub struct SkydiveConfig {
     /// The refresh, counted from the next one after an injected click or key press, whose
     /// composite a steady frame may wait for; 0 turns prediction off.
     pub video_predict_refreshes: u32,
+    /// The H.264 encoders' quality against speed, 0 (fastest) to 100 (best quality):
+    /// `CODECAPI_AVEncCommonQualityVsSpeed`.
+    pub encoder_quality_vs_speed: u32,
+    /// The GPU scheduling priority of the call's capture, scaling and encoding device, 0 (Windows's
+    /// default) to 7 (`IDXGIDevice::SetGPUThreadPriority`).
+    pub video_gpu_priority: u32,
     /// The pause between the steps of a drag or a long scroll.
     pub input_step_ms: u32,
     /// Log actions above this duration, or disable with 0.
@@ -113,6 +120,8 @@ impl Default for SkydiveConfig {
             video_base_fps: pace::DEFAULT_BASE_FPS,
             video_max_fps: pace::DEFAULT_MAX_FPS,
             video_predict_refreshes: pace::DEFAULT_PREDICT_REFRESHES,
+            encoder_quality_vs_speed: QUALITY_VS_SPEED,
+            video_gpu_priority: GPU_PRIORITY,
             input_step_ms: STEP_MS,
             slow_action_threshold_ms: crate::latency::DEFAULT_SLOW_ACTION_MS,
             data_dir: None,
@@ -249,11 +258,7 @@ impl SkydiveConfig {
         if microphone.as_ref().is_some_and(|m| m.chars().count() > MAX_MICROPHONE_CHARS) {
             return Err(invalid("SETTING_RANGE", format!("microphone must be at most {MAX_MICROPHONE_CHARS} characters")));
         }
-        let video_base_fps = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
-        let video_max_fps = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
-        if video_base_fps > video_max_fps {
-            return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
-        }
+        let (video_base_fps, video_max_fps) = video_fps(config)?;
         Ok(Self {
             video_base_fps,
             video_max_fps,
@@ -264,6 +269,8 @@ impl SkydiveConfig {
                 pace::PREDICT_RANGE,
                 "refreshes",
             )?,
+            encoder_quality_vs_speed: ranged(config, "encoder_quality_vs_speed", QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE, "levels")?,
+            video_gpu_priority: ranged(config, "video_gpu_priority", GPU_PRIORITY, GPU_PRIORITY_RANGE, "levels")?,
             display,
             auth_file: string(config, "auth_file")?.map(PathBuf::from),
             endpoint,
@@ -357,10 +364,22 @@ impl SkydiveConfig {
             "video_base_fps": self.video_base_fps,
             "video_max_fps": self.video_max_fps,
             "video_predict_refreshes": self.video_predict_refreshes,
+            "encoder_quality_vs_speed": self.encoder_quality_vs_speed,
+            "video_gpu_priority": self.video_gpu_priority,
             "input_step_ms": self.input_step_ms,
             "slow_action_threshold_ms": self.slow_action_threshold_ms,
         })
     }
+}
+
+/// `video_base_fps` and `video_max_fps`, the steady rate no higher than the maximum.
+fn video_fps(config: &Value) -> Result<(u32, u32), RpcError> {
+    let base = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
+    let max = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
+    if base > max {
+        return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
+    }
+    Ok((base, max))
 }
 
 #[cfg(test)]
@@ -531,6 +550,25 @@ mod tests {
         let e = SkydiveConfig::from_value(&json!({"video_base_fps": 60})).unwrap_err();
         assert_eq!(e.code, error_codes::INVALID_CONFIG);
         assert_eq!(e.data.unwrap()["reason"], "VIDEO_FPS_ORDER");
+    }
+
+    #[test]
+    fn the_encoder_defaults_to_the_fastest_encode_at_the_highest_gpu_priority() {
+        let d = SkydiveConfig::from_value(&json!({})).unwrap();
+        assert_eq!((d.encoder_quality_vs_speed, d.video_gpu_priority), (0, 7));
+        let c = SkydiveConfig::from_value(&json!({"encoder_quality_vs_speed": 100, "video_gpu_priority": 0})).unwrap();
+        assert_eq!((c.encoder_quality_vs_speed, c.video_gpu_priority), (100, 0));
+        let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
+        for (key, min, max, default) in [("encoder_quality_vs_speed", 0, 100, 0), ("video_gpu_priority", 0, 7, 7)] {
+            assert_eq!(schema["properties"][key], json!({"type":"integer","minimum":min,"maximum":max,"default":default}), "{key}");
+            assert_eq!(SkydiveConfig::default().settings_json()[key], default);
+            for (bad, reason) in
+                [(json!(max + 1), "SETTING_RANGE"), (json!(-1), "SETTING_TYPE"), (json!("7"), "SETTING_TYPE"), (json!(1.5), "SETTING_TYPE")]
+            {
+                let e = SkydiveConfig::from_value(&json!({key: bad})).unwrap_err();
+                assert_eq!(e.data.unwrap()["reason"], reason, "{key} {bad}");
+            }
+        }
     }
 
     #[test]

@@ -2,19 +2,21 @@
 //! software path needs, and the start-of-stream messages.
 
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVLowLatencyMode, ICodecAPI, IMFMediaType, IMFSample, IMFTransform, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MFCreateMediaType, MFMediaType_Video, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264, MFVideoInterlace_Progressive,
-    eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_Base,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFMediaType, IMFSample,
+    IMFTransform, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFCreateMediaType, MFMediaType_Video, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
+    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_Base,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::core::GUID;
 
 use super::EncodeParams;
 use super::media::{memory_sample, nv12_input_type, set_guid, set_u32, set_u64};
 use crate::MediaError;
 use crate::capture::os;
+use crate::setup::{CodecSetting, CodecSettings};
 
 /// Media Foundation packs a pair of u32s (width:height, numerator:denominator) as `high << 32 | low`.
 const HIGH_HALF: u32 = u32::BITS;
@@ -23,27 +25,44 @@ const SQUARE_PIXEL: u64 = (1 << HIGH_HALF) | 1;
 /// H.264 Baseline's `profile_idc` (ITU-T H.264 A.2.1), should the enum not convert.
 const BASELINE_PROFILE_IDC: u32 = 66;
 
-/// Applies the codec settings; the names of those the encoder refused (it runs with its defaults there).
-pub(super) fn apply_codec_settings(codec: &ICodecAPI, params: EncodeParams) -> Vec<&'static str> {
-    let settings: [(&'static str, _, VARIANT); _] = [
-        (
-            "rate control CBR",
-            &CODECAPI_AVEncCommonRateControlMode,
-            VARIANT::from(u32::try_from(eAVEncCommonRateControlMode_CBR.0).unwrap_or(0)),
-        ),
-        ("mean bitrate", &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(params.bitrate)),
-        ("low latency", &CODECAPI_AVLowLatencyMode, VARIANT::from(true)),
-        ("GOP size", &CODECAPI_AVEncMPVGOPSize, VARIANT::from(params.gop)),
-        ("no B-frames", &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32)),
-    ];
-    let mut refused = Vec::new();
-    for (what, key, value) in &settings {
+/// The codec API key of a setting.
+const fn key(setting: CodecSetting) -> &'static GUID {
+    match setting {
+        CodecSetting::RateControl => &CODECAPI_AVEncCommonRateControlMode,
+        CodecSetting::MeanBitrate => &CODECAPI_AVEncCommonMeanBitRate,
+        CodecSetting::LowLatency => &CODECAPI_AVLowLatencyMode,
+        CodecSetting::GopSize => &CODECAPI_AVEncMPVGOPSize,
+        CodecSetting::NoBFrames => &CODECAPI_AVEncMPVDefaultBPictureCount,
+        CodecSetting::QualityVsSpeed => &CODECAPI_AVEncCommonQualityVsSpeed,
+    }
+}
+
+/// The value `params` gives a setting; `None`: not set (the encoder's default).
+fn value(setting: CodecSetting, params: EncodeParams) -> Option<VARIANT> {
+    Some(match setting {
+        CodecSetting::RateControl => VARIANT::from(u32::try_from(eAVEncCommonRateControlMode_CBR.0).unwrap_or(0)),
+        CodecSetting::MeanBitrate => VARIANT::from(params.bitrate),
+        CodecSetting::LowLatency => VARIANT::from(true),
+        CodecSetting::GopSize => VARIANT::from(params.gop),
+        CodecSetting::NoBFrames => VARIANT::from(0u32),
+        CodecSetting::QualityVsSpeed => VARIANT::from(params.quality_vs_speed?),
+    })
+}
+
+/// Applies the codec settings, each on its own: those the encoder took, and those it refused (it
+/// runs with its defaults there).
+pub(super) fn apply_codec_settings(codec: &ICodecAPI, params: EncodeParams) -> (CodecSettings, CodecSettings) {
+    let (mut accepted, mut refused) = (CodecSettings::default(), CodecSettings::default());
+    for setting in CodecSetting::ALL {
+        let Some(value) = value(setting, params) else { continue };
         // SAFETY: the key is a valid static GUID and `value` outlives the call.
-        if unsafe { codec.SetValue(*key, value) }.is_err() {
-            refused.push(*what);
+        if unsafe { codec.SetValue(key(setting), &raw const value) }.is_ok() {
+            accepted.insert(setting);
+        } else {
+            refused.insert(setting);
         }
     }
-    refused
+    (accepted, refused)
 }
 
 /// Sets the H.264 output type, then the NV12 input type, at the picture size and frame rate.

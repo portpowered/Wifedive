@@ -6,6 +6,19 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **The screen video encodes faster.** The H.264 encoder now favours speed over quality
+  (`encoder_quality_vs_speed`, default `0`, the fastest), the device that captures, scales and
+  encodes asks Windows for the highest GPU priority (`video_gpu_priority`, default `7`), the
+  encoder's events are handled on Windows's "Games" multimedia work queue, and the media thread
+  runs above normal priority without power throttling. On an RTX 4090 the local encode bench
+  measured the hardware encoder at 1080p down from 4.5 ms to 3.6 ms on average when the GPU is
+  idle, and from 2.8 ms to 1.8 ms (p99 3.7 ms to 2.7 ms) when it is busy; nearly all of it comes
+  from the speed setting. A setting the
+  encoder or Windows refuses is skipped. `portos wifedive status --json` and each call history
+  entry give what took effect as `media.setup`: each encoder's name, the settings it took and
+  refused, the GPU priority and the thread's priority. A local-only bench
+  (`local_only_encode_bench_1080p`) runs the real encoder on synthetic frames.
+
 - **The character's avatar no longer counts as the screen changing.** Its window is still
   captured and sent, but change detection now leaves out the tiles it covers. A picture in which
   only the avatar redrew goes out as a steady frame, does not end a click's wait for the expected

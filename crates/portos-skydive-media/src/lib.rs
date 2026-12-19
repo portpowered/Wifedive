@@ -36,6 +36,7 @@ pub mod geom;
 pub mod nal;
 pub mod pace;
 pub mod schedule;
+pub mod setup;
 pub mod stime;
 
 #[cfg(windows)]
@@ -52,9 +53,8 @@ pub use capture::monitors;
 #[cfg(all(windows, feature = "test-util"))]
 pub use capture::probe::DesktopPixelProbe;
 #[cfg(windows)]
-pub use encode::EncoderInfo;
-#[cfg(windows)]
 pub use pipeline::{EncodedFrame, MediaConfig, PipelineInfo};
+pub use setup::{CodecSetting, CodecSettings, EncoderInfo, GpuPriority, MediaSetup};
 /// The video pipeline for Windows desktop capture.
 #[cfg(windows)]
 pub type MediaPipeline = pipeline::MediaPipeline<pipeline::WindowsCapture>;

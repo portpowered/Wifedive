@@ -40,6 +40,7 @@ use windows::core::{BOOL, IInspectable, Interface};
 
 use crate::clock::MonoTime;
 use crate::geom::Rect;
+use crate::setup::GpuPriority;
 use crate::{BASE_DPI, CONTEXT_FPS, MediaError, MonitorChoice, MonitorInfo, MonitorRect, Size};
 
 /// `sizeof(MONITORINFO)` (`WinUser.h`), should the conversion ever fail.
@@ -129,10 +130,27 @@ pub(crate) struct Gpu {
     /// The adapter's LUID, as Media Foundation's adapter filter takes it.
     pub luid: [u8; LUID_BYTES],
     pub adapter: String,
+    /// The device's GPU thread priority: asked and in effect.
+    pub priority: GpuPriority,
+}
+
+/// Raises the GPU scheduling priority of `device`'s work (`IDXGIDevice::SetGPUThreadPriority`,
+/// -7 to 7, 0 the default) to `asked`, and reads back what is in effect. A refusal (positive values
+/// may need a privilege) leaves the default and is recorded, nothing more. 0 calls nothing.
+fn raise_gpu_priority(device: &ID3D11Device, asked: u32) -> GpuPriority {
+    let asked = i32::try_from(asked).unwrap_or(0);
+    let Ok(dxgi) = device.cast::<IDXGIDevice>() else { return GpuPriority { asked, effective: None, refused: asked != 0 } };
+    // SAFETY: plain COM call; an out-of-range value is refused with E_INVALIDARG.
+    let refused = asked != 0 && unsafe { dxgi.SetGPUThreadPriority(asked) }.is_err();
+    // SAFETY: plain COM call.
+    let effective = unsafe { dxgi.GetGPUThreadPriority() }.ok();
+    GpuPriority { asked, effective, refused }
 }
 
 impl Gpu {
-    pub fn for_monitor(monitor: HMONITOR) -> Result<Self, MediaError> {
+    /// A device on the adapter that drives `monitor`, its GPU thread priority raised to
+    /// `priority` (`video_gpu_priority`; 0 leaves it).
+    pub fn for_monitor(monitor: HMONITOR, priority: u32) -> Result<Self, MediaError> {
         // SAFETY: plain call.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(os("DXGI factory"))?;
         let mut first: Option<IDXGIAdapter1> = None;
@@ -185,6 +203,7 @@ impl Gpu {
         let multithread: ID3D11Multithread = context.cast().map_err(os("Direct3D 11 multithread"))?;
         // SAFETY: plain COM call.
         let _ = unsafe { multithread.SetMultithreadProtected(true) };
+        let priority = raise_gpu_priority(&device, priority);
         Ok(Self {
             video_device: device.cast().map_err(os("Direct3D 11 video device"))?,
             video_context: context.cast().map_err(os("Direct3D 11 video context"))?,
@@ -192,6 +211,7 @@ impl Gpu {
             context,
             luid,
             adapter: String::from_utf16_lossy(&desc.Description[..name_len]),
+            priority,
         })
     }
 

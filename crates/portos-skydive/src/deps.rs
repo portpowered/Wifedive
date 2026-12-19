@@ -366,7 +366,13 @@ fn real_media(
     use crate::edge::capture::avatar::{AvatarWatch, POLL, look};
     let DisplayChoice::Primary = config.display else { return Err(named_display()) };
     let started = std::time::Instant::now();
-    let rates = VideoRates { context: config.context_bitrate(), inspect: config.inspect_bitrate(), pacing: config.pacing() };
+    let rates = VideoRates {
+        context: config.context_bitrate(),
+        inspect: config.inspect_bitrate(),
+        pacing: config.pacing(),
+        quality_vs_speed: config.encoder_quality_vs_speed,
+        gpu_priority: config.video_gpu_priority,
+    };
     // Without the watch nothing is masked: the call goes on as before.
     let watch = AvatarWatch::start(avatar, look, POLL)
         .inspect_err(|e| {

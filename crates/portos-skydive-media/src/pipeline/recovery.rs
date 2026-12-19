@@ -94,7 +94,7 @@ impl EncoderFactory for WindowsEncoderFactory<'_> {
     }
 
     fn info(&self, encoder: &H264Encoder) -> EncoderInfo {
-        encoder.info.clone()
+        encoder.info
     }
 }
 

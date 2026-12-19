@@ -10,7 +10,8 @@
 //! - [`replace_file`]: the store's atomic replace of its file (plan W14), written through to the disk.
 //! - [`LoopWaker`]: the loop's wait between ticks, which a ring sender can end early.
 //! - [`TimeCritical`]: a thread that must keep a deadline (the loop) joins an MMCSS task, or runs at
-//!   the highest normal priority, and opts out of power throttling (`EcoQoS`).
+//!   the highest normal priority, and opts out of power throttling (`EcoQoS`); the media lane's
+//!   thread, which waits on the encoder, runs above normal priority and opts out the same way.
 //! - [`NoticeThread`]: a message-only window registered for session notifications
 //!   (`WTSRegisterSessionNotification`: lock, logoff, disconnect) and for sleep and resume
 //!   (`RegisterSuspendResumeNotification`: a message-only window gets no broadcast, so no
@@ -49,7 +50,8 @@ use windows_sys::Win32::System::Threading::{
     CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, INFINITE, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, SetThreadInformation, SetThreadPriority, SetWaitableTimer,
     THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
-    THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, TIMER_ALL_ACCESS, ThreadPowerThrottling, WaitForMultipleObjects, WaitForSingleObject,
+    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, TIMER_ALL_ACCESS, ThreadPowerThrottling,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOTOWNER, GetAncestor,
@@ -350,6 +352,20 @@ fn failed_once(flag: &AtomicBool, what: &str) {
 }
 
 impl TimeCritical {
+    /// Raises the calling thread to `THREAD_PRIORITY_ABOVE_NORMAL`, without MMCSS, and opts it out
+    /// of power throttling: for a thread that waits on others' work (the media lane's, on the
+    /// encoder) and should wake promptly, but may run long enough at a time (a software encode)
+    /// that it must not compete with the loop's MMCSS thread.
+    #[must_use]
+    pub fn above_normal() -> Self {
+        // SAFETY: the pseudo handle of the calling thread, always valid; a failure returns 0.
+        let raised = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } != 0;
+        if !raised {
+            failed_once(&PRIORITY_FAILED, "raising the thread's priority");
+        }
+        Self { mmcss: ptr::null_mut(), raised, unthrottled: unthrottle() }
+    }
+
     /// Raises the calling thread as `task`.
     #[must_use]
     pub fn enter(task: crate::priority::Task) -> Self {
@@ -367,20 +383,7 @@ impl TimeCritical {
                 failed_once(&PRIORITY_FAILED, "raising the thread's priority");
             }
         }
-        let state = THREAD_POWER_THROTTLING_STATE {
-            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: 0,
-        };
-        let size = u32::try_from(size_of::<THREAD_POWER_THROTTLING_STATE>()).unwrap_or(u32::MAX);
-        // SAFETY: the calling thread's pseudo handle; `state` is the structure this class takes, of
-        // `size` bytes, and outlives the call; a failure returns 0.
-        let unthrottled =
-            unsafe { SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, (&raw const state).cast::<c_void>(), size) } != 0;
-        if !unthrottled {
-            failed_once(&THROTTLING_FAILED, "opting the thread out of power throttling");
-        }
-        Self { mmcss, raised, unthrottled }
+        Self { mmcss, raised, unthrottled: unthrottle() }
     }
 
     /// Whether the thread joined the MMCSS task.
@@ -400,6 +403,24 @@ impl TimeCritical {
     pub const fn unthrottled(&self) -> bool {
         self.unthrottled
     }
+}
+
+/// Opts the calling thread out of power throttling (`EcoQoS`); whether Windows took it.
+fn unthrottle() -> bool {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    let size = u32::try_from(size_of::<THREAD_POWER_THROTTLING_STATE>()).unwrap_or(u32::MAX);
+    // SAFETY: the calling thread's pseudo handle; `state` is the structure this class takes, of
+    // `size` bytes, and outlives the call; a failure returns 0.
+    let unthrottled =
+        unsafe { SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, (&raw const state).cast::<c_void>(), size) } != 0;
+    if !unthrottled {
+        failed_once(&THROTTLING_FAILED, "opting the thread out of power throttling");
+    }
+    unthrottled
 }
 
 impl Drop for TimeCritical {
