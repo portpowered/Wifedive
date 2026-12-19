@@ -318,8 +318,8 @@ impl MediaPipeline<WindowsCapture> {
     }
 
     /// Where the edge keeps our own avatar's windows. Their tiles are left out of every change
-    /// reading, and a picture in which only they changed is not a change for the pacer (it goes
-    /// out as a steady frame; nothing is left out of the pictures sent).
+    /// reading, and a picture with no changed tile outside them is not a change for the pacer (it
+    /// goes out as a steady frame; nothing is left out of the pictures sent).
     pub fn set_avatar(&mut self, avatar: std::sync::Arc<AvatarCell>) {
         self.avatar = Some(avatar);
     }
@@ -466,7 +466,7 @@ impl MediaPipeline<WindowsCapture> {
         }
         // `step` cleared the readings: these are this step's, oldest first.
         for c in changes.iter() {
-            scheduler.classified(MonoTime(c.source_ns), c.avatar_only);
+            scheduler.classified(MonoTime(c.source_ns), c.still);
         }
         Ok(())
     }

@@ -26,12 +26,13 @@
 //!   its first change land on the predicted composite) is reported once.
 //! - **Our own avatar.** The pacer hears each picture's change reading
 //!   ([`FramePacer::classified`]). While our avatar's window is on the display
-//!   ([`FramePacer::classify`]), a held picture whose reading, and that of every picture since the
-//!   last sent frame, says only the avatar redrew is not a change: it goes out at the next steady
-//!   slot as the newest picture. A held picture not read yet waits for its reading up to
-//!   [`CLASSIFY_WAIT_NS`] after it arrived (never past the lock's slew); one sent before its
-//!   reading came stays a change. A prediction then resolves on the first picture that is not the
-//!   avatar's alone.
+//!   ([`FramePacer::classify`]), its tiles are left out of the readings, and a held picture whose
+//!   reading, and that of every picture since the last sent frame, shows no changed tile is not a
+//!   change: it goes out at the next steady slot as the newest picture. Noise below a tile's
+//!   threshold outside the avatar does not make a picture a change. A held picture not read yet
+//!   waits for its reading up to [`CLASSIFY_WAIT_NS`] after it arrived (never past the lock's
+//!   slew); one sent before its reading came stays a change. A prediction then resolves on the
+//!   first picture with a changed tile.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,8 +53,10 @@ pub const PREDICT_RANGE: std::ops::RangeInclusive<u32> = 0..=8;
 /// The most a locked slot moves later to land just after a composite.
 pub const LOCK_SLEW_NS: u64 = 2 * NS_PER_MS;
 /// While the avatar is on the display, a held picture's slot waits up to this long after the
-/// picture arrived for its change reading. No more than [`LOCK_SLEW_NS`], so the slots keep their
-/// bound.
+/// picture arrived for its change reading, also when it arrived after the gap (with the slots
+/// locked just after a composite's arrival, it mostly does). A picture whose reading shows no
+/// changed tile then goes out at the steady slot; one with a changed tile at once. A frame can
+/// thus come this much past the steady bound while the avatar is shown.
 pub const CLASSIFY_WAIT_NS: u64 = LOCK_SLEW_NS;
 /// A slot this soon after a predicted arrival already counts as just after it.
 const LOCK_GUARD_NS: u64 = 2 * NS_PER_MS;
@@ -385,7 +388,7 @@ pub struct FramePacer {
     /// The picture the last sent frame carried: readings of it and older pictures are of frames
     /// already sent.
     sent_source: Option<MonoTime>,
-    /// Since the last sent frame, a picture was not our avatar's redraw alone.
+    /// Since the last sent frame, a picture's reading showed a changed tile.
     noisy: bool,
 }
 
@@ -410,23 +413,23 @@ impl FramePacer {
     }
 
     /// Whether our avatar's window is on the display. While it is, a prediction waits for a
-    /// reading that is not the avatar's alone instead of resolving on arrival, and a picture
-    /// whose readings say only the avatar redrew is not a change.
+    /// reading with a changed tile instead of resolving on arrival, and a picture whose readings
+    /// show no changed tile is not a change.
     pub fn classify(&mut self, on: bool) {
         self.classify = on;
     }
 
-    /// The change reading of the picture composed at `composed`, oldest first: whether it showed
-    /// only our avatar's window redrawing. A held picture that, with every picture since the last
-    /// sent frame, did is no longer a change.
-    pub fn classified(&mut self, composed: MonoTime, avatar_only: bool) {
-        if self.classify && !avatar_only {
+    /// The change reading of the picture composed at `composed`, oldest first: whether it was
+    /// still (no tile outside the avatar's changed, [`crate::change::Change::still`]). A held
+    /// picture that, with every picture since the last sent frame, was still is no longer a change.
+    pub fn classified(&mut self, composed: MonoTime, still: bool) {
+        if self.classify && !still {
             self.first_change(composed);
         }
         if self.sent_source.is_some_and(|s| composed <= s) {
             return;
         }
-        self.noisy |= !avatar_only;
+        self.noisy |= !still;
         if self.classify && !self.noisy && self.held.is_some_and(|(c, _)| c == composed) {
             self.held = None;
         }
@@ -524,17 +527,14 @@ impl FramePacer {
             return self.held.map(|_| (MonoTime(0), false));
         };
         if let Some((_, arrived)) = self.held {
+            // Not read yet, and maybe still: a moment for its reading.
+            let read = if self.classify && !self.noisy { arrived.add_ns(CLASSIFY_WAIT_NS) } else { arrived };
             let gap_end = last.add_ns(self.min_gap);
             if arrived >= gap_end {
                 // Later than the steady slot only while a postponed one waited.
-                return Some((arrived, arrived > steady));
+                return Some((read, arrived > steady));
             }
-            let slot = self.refresh.lock(gap_end, self.min_gap);
-            // Not read yet, and maybe only the avatar: a moment for its reading.
-            if self.classify && !self.noisy {
-                return Some((slot.max(arrived.add_ns(CLASSIFY_WAIT_NS)), false));
-            }
-            return Some((slot, false));
+            return Some((self.refresh.lock(gap_end, self.min_gap).max(read), false));
         }
         self.newest?;
         // Postpone onto the predicted composite: once, and by no more than a refresh past the

@@ -295,12 +295,14 @@ further. `portos wifedive timeline` shows the first sends, and these splits for 
 The character's own avatar window is captured and sent like any other window, but its redraws
 are not counted as the screen changing. About four times a second the worker looks up where the
 avatar's visible window is (the process the character names in `own_processes`), and the change
-detector leaves out the tiles it covers, with a one-sample margin. A picture in which only the
-avatar redrew goes out at the next steady slot as `send_reason` `steady`, not `change`, and it
-neither ends a prediction (`video_predict_refreshes`) nor counts as an action's visible effect. A
-picture waits for its change reading at most a few milliseconds before its slot; one sent before
-its reading arrives still counts as a change, so with `video_max_fps` well above the avatar's
-redraw rate some avatar redraws still go out as `change`. While the avatar is hidden, minimized
+detector leaves out the tiles it covers, with a one-sample margin. A picture with no changed tile
+outside the avatar's (only the avatar redrew, or the rest moved by less than a tile's threshold:
+scaling and dithering noise, the cursor) goes out at the next steady slot as `send_reason`
+`steady`, not `change`, and it neither ends a prediction (`video_predict_refreshes`) nor counts as
+an action's visible effect. A picture waits for its change reading at most 2 ms after it arrived,
+also when it arrives after the gap, so while the avatar is shown a frame can come up to 2 ms past
+its steady slot; one sent before its reading arrives still counts as a change, so with
+`video_max_fps` well above the avatar's redraw rate some avatar redraws still go out as `change`. While the avatar is hidden, minimized
 or not found, nothing is left out. A recording's `e2e.frame_sample` rows give the number of
 tiles left out as `masked`.
 

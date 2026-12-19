@@ -56,8 +56,8 @@ impl FrameScheduler {
     }
 
     /// The change reading of the picture composed at `composed` ([`FramePacer::classified`]).
-    pub fn classified(&mut self, composed: MonoTime, avatar_only: bool) {
-        self.pacer.classified(composed, avatar_only);
+    pub fn classified(&mut self, composed: MonoTime, still: bool) {
+        self.pacer.classified(composed, still);
     }
 
     /// The executor injected a click or a key press at `at`.

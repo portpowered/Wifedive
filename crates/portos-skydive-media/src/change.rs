@@ -30,10 +30,12 @@ pub struct Change {
     pub dropped: u64,
     /// Tiles left out of the comparison because the avatar's window covers them.
     pub masked: u8,
-    /// Something changed under the avatar's window and nothing else changed at all (not one
-    /// sample outside its tiles moved by a single luma level): the avatar redrew, the screen
-    /// did not change.
-    pub avatar_only: bool,
+    /// Compared with the picture before, no tile outside the avatar's changed (`tiles` is empty):
+    /// whatever moved, the screen did not change. Small differences below a tile's threshold
+    /// (video and dither noise, the scaler blending the avatar's edge into the samples next to
+    /// it, a blinking caret or the cursor) do not count, nor does a picture in which nothing
+    /// moved at all. False for a first reading, a gap, and while the fixture is armed.
+    pub still: bool,
 }
 
 /// A window's visible rectangle on the virtual desktop, in the pixels of [`MonitorRect`]
@@ -148,18 +150,10 @@ impl Detector {
                     return result;
                 }
                 let mut counts = [0_u8; GRID * GRID];
-                // Tiles with any sample that moved at all.
-                let mut touched = 0_u64;
                 for (y, (a, b)) in image.iter().zip(before).enumerate() {
                     for (x, (v, w)) in a.iter().zip(b).enumerate() {
-                        let delta = v.abs_diff(*w);
-                        if delta == 0 {
-                            continue;
-                        }
-                        let tile = y / TILE_HEIGHT * GRID + x / TILE_WIDTH;
-                        touched |= 1 << tile;
-                        if delta >= LUMA_DELTA {
-                            counts[tile] += 1;
+                        if v.abs_diff(*w) >= LUMA_DELTA {
+                            counts[y / TILE_HEIGHT * GRID + x / TILE_WIDTH] += 1;
                         }
                     }
                 }
@@ -169,7 +163,7 @@ impl Detector {
                     }
                 }
                 result.tiles &= !exclude;
-                result.avatar_only = touched & exclude != 0 && touched & !exclude == 0;
+                result.still = result.tiles == 0;
             }
         }
         self.previous = Some((source_ns, epoch, image, armed));
