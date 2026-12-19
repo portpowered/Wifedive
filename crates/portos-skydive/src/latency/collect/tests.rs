@@ -549,6 +549,33 @@ fn delaying_a_fake_input_call_grows_executor_work_without_adding_pacing() {
     assert_eq!(get(&sample.timings, Stage::InputPacingRequested), Some(0));
 }
 
+/// A fresh frame sent as steady carries a picture in which only our own avatar redrew: it does
+/// not show the action's change. The next change frame does.
+#[test]
+fn an_avatar_only_steady_frame_does_not_show_an_actions_change() {
+    use portos_skydive_media::pace::SendReason;
+    let frame = |captured_us: u64, reason: SendReason| {
+        let tag = VideoTiming {
+            captured: usec(captured_us).0,
+            submitted: usec(captured_us + 1).0,
+            accepted: None,
+            encoded: usec(captured_us + 2).0,
+            inspect_selected: None,
+            inspect_for: None,
+            inspect_size: None,
+            fresh: true,
+            seq: captured_us,
+            reason: Some(reason.as_str()),
+            postponed: false,
+        };
+        (tag, usec(captured_us + 3))
+    };
+    let frames: std::collections::VecDeque<_> =
+        [frame(1_000, SendReason::Change), frame(20_000, SendReason::Steady), frame(40_000, SendReason::Change)].into();
+    let found = action::matching_frame(&frames, Some(usec(500)), None, Some(usec(10_000))).map(|(tag, _)| tag.captured);
+    assert_eq!(found, Some(usec(40_000).0), "not the frame before the input, not the avatar's steady frame");
+}
+
 #[path = "tests/requests.rs"]
 mod requests;
 

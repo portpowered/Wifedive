@@ -17,6 +17,8 @@ use super::*;
 const MS: u64 = NS_PER_MS;
 /// Composite to arrival here.
 const LAG: u64 = 1_200_000;
+/// Arrival to the picture's change reading.
+const READ: u64 = 2_000_000;
 
 fn hz(rate: f64) -> u64 {
     (1e9 / rate).round() as u64
@@ -58,6 +60,8 @@ struct Sim {
     now: MonoTime,
     /// `(composed, arrives)`, in arrival order.
     arrivals: VecDeque<(MonoTime, MonoTime)>,
+    /// `(composed, ready, avatar_only)`: change readings, in order.
+    readings: VecDeque<(MonoTime, MonoTime, bool)>,
     inputs: VecDeque<MonoTime>,
     sent: Vec<Sent>,
     /// `(composed, arrived)` of every picture delivered.
@@ -71,6 +75,7 @@ impl Sim {
             pacer: FramePacer::new(pacing),
             now: MonoTime(0),
             arrivals: VecDeque::new(),
+            readings: VecDeque::new(),
             inputs: VecDeque::new(),
             sent: Vec::new(),
             delivered: Vec::new(),
@@ -82,6 +87,13 @@ impl Sim {
         self.arrivals.push_back((MonoTime(composed), MonoTime(composed + LAG)));
     }
 
+    /// A picture whose change reading comes [`READ`] after it: only the avatar redrew in it, or
+    /// not.
+    fn read(&mut self, composed: u64, avatar_only: bool) {
+        self.change(composed);
+        self.readings.push_back((MonoTime(composed), MonoTime(composed + LAG + READ), avatar_only));
+    }
+
     fn input(&mut self, at: u64) {
         self.inputs.push_back(MonoTime(at));
     }
@@ -90,7 +102,10 @@ impl Sim {
     fn run(&mut self, end: u64) {
         loop {
             let due = self.pacer.next_due().map(|d| d.max(self.now));
-            let next = [self.arrivals.front().map(|a| a.1), self.inputs.front().copied(), due].into_iter().flatten().min();
+            let next = [self.arrivals.front().map(|a| a.1), self.readings.front().map(|r| r.1), self.inputs.front().copied(), due]
+                .into_iter()
+                .flatten()
+                .min();
             let Some(next) = next.filter(|n| n.0 <= end) else { break };
             self.now = next;
             while self.inputs.front().is_some_and(|&i| i <= self.now) {
@@ -101,6 +116,10 @@ impl Sim {
                 let (composed, arrives) = self.arrivals.pop_front().unwrap_or_default();
                 self.pacer.arrived(composed, arrives);
                 self.delivered.push((composed, arrives));
+            }
+            while self.readings.front().is_some_and(|r| r.1 <= self.now) {
+                let (composed, _, avatar_only) = self.readings.pop_front().unwrap_or_default();
+                self.pacer.classified(composed, avatar_only);
             }
             if let Some(send) = self.pacer.poll(self.now) {
                 assert!(send.source.0 <= self.now.0, "a picture from the future");
@@ -457,4 +476,66 @@ fn a_locked_slot_halves_the_wait_at_60_hz() {
         }
     }
     eprintln!("{report}");
+}
+
+/// The avatar redrawing every `period` from `from` to `to` (exclusive), its readings saying so,
+/// except at `app`, where the app changed too.
+fn avatar(sim: &mut Sim, period: u64, from: u64, to: u64, app: Option<u64>) {
+    let mut c = from;
+    while c < to {
+        sim.read(c, Some(c) != app);
+        c += period;
+    }
+}
+
+#[test]
+fn the_avatar_redrawing_alone_goes_out_steady_and_an_app_change_still_counts() {
+    let pacing = pacing(30, 2);
+    let mut sim = Sim::new(pacing);
+    sim.pacer.classify(true);
+    // The droid animates at 50 Hz; the app changes once, at 500 ms.
+    let app = 500 * MS;
+    avatar(&mut sim, 20 * MS, 0, SECOND, Some(app));
+    sim.run(SECOND);
+    check(&sim, pacing, None);
+    let changes: Vec<_> = sim.sent.iter().filter(|s| s.send.reason == SendReason::Change).collect();
+    // The first picture went out before its reading came; after it only the app's change is one.
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[0].send.source.0, 0);
+    assert_eq!(changes[1].send.source.0, app);
+    // The steady frames still carry the avatar's newest picture, at the steady rate.
+    assert!(sim.sent.iter().all(|s| s.send.reason == SendReason::Change || s.send.source.0 % (20 * MS) == 0));
+    assert!(sim.gaps().all(|(gap, _)| gap >= pacing.base_gap_ns() - LOCK_SLEW_NS));
+
+    // Unclassified, every redraw is a change.
+    let mut sim = Sim::new(pacing);
+    avatar(&mut sim, 20 * MS, 0, SECOND, Some(app));
+    sim.run(SECOND);
+    assert!(sim.sent.iter().all(|s| s.send.reason == SendReason::Change));
+}
+
+#[test]
+fn an_avatar_redraw_does_not_resolve_a_prediction_but_the_apps_change_does() {
+    let t = hz(60.0);
+    for classify in [true, false] {
+        let mut sim = Sim::new(pacing(30, 2));
+        if classify {
+            sim.pacer.classify(true);
+        }
+        // The avatar redraws on every composite of a 60 Hz grid; five composites after the click
+        // the page responds.
+        let input = 2 * MS + 30 * t + MS;
+        let app = 2 * MS + 36 * t;
+        sim.input(input);
+        avatar(&mut sim, t, 2 * MS, 2 * MS + 60 * t, Some(app));
+        sim.run(SECOND + 100 * MS);
+        assert_eq!(sim.outcomes.len(), 1);
+        let o = sim.outcomes[0];
+        let shown = i128::from(o.composite.0) + i128::from(o.offset_ns.unwrap_or_default());
+        if classify {
+            assert_eq!(shown, i128::from(app), "resolved by the app's change");
+        } else {
+            assert_eq!(shown, i128::from(2 * MS + 31 * t), "resolved by the next redraw");
+        }
+    }
 }

@@ -160,7 +160,7 @@ impl Engine {
                     a.result = Some((at, outcome));
                 }
             }
-            Data::FrameSample { frame, epoch, fresh: true, baseline, tiles, marker } => {
+            Data::FrameSample { frame, epoch, fresh: true, baseline, tiles, marker, .. } => {
                 self.frame(Frame { at, ordinal: frame, epoch, baseline, tiles, marker, gap: false });
             }
             Data::FrameGap { frame, epoch } => {

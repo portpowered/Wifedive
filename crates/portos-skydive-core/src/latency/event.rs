@@ -45,8 +45,19 @@ pub enum Data {
     InputLast { action: u64, accepted: u64 },
     #[serde(rename = "e2e.result")]
     Result { action: u64, outcome: Outcome },
+    /// A change reading. `tiles` leaves out the tiles our own avatar window covers; `masked`
+    /// counts them (0 in recordings made before it).
     #[serde(rename = "e2e.frame_sample")]
-    FrameSample { frame: u64, epoch: u32, fresh: bool, baseline: bool, tiles: u64, marker: bool },
+    FrameSample {
+        frame: u64,
+        epoch: u32,
+        fresh: bool,
+        baseline: bool,
+        tiles: u64,
+        marker: bool,
+        #[serde(default)]
+        masked: u8,
+    },
     #[serde(rename = "e2e.frame_gap")]
     FrameGap { frame: u64, epoch: u32 },
     #[serde(rename = "e2e.interrupted")]

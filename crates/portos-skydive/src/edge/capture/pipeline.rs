@@ -8,6 +8,7 @@ use portos_skydive_media::geom::Letterbox;
 use portos_skydive_media::pace::{InputHint, Pacing};
 use portos_skydive_media::{EncodedFrame, FrameKind, MediaConfig, MediaError, MediaPipeline, MediaWarnings, MonitorChoice, MonitorRect};
 
+use super::avatar::AvatarWatch;
 use super::{CaptureLane, FIRST_FRAME_MS, Frame, FrameSource};
 use crate::clock::SessionClock;
 use crate::edge::MediaLane;
@@ -119,11 +120,19 @@ impl MediaLane {
     /// thread before this returns (it waits up to [`FIRST_FRAME_MS`] for the first picture). Its
     /// marks are stamped with the session's clock once the call starts the lane. The process must
     /// be per-monitor DPI aware (V2) before this, or the monitor's rect and DPI are logical.
+    /// `avatar`, when given, says where the droid's avatar window is: its tiles are left out of
+    /// change detection. It lives as long as the lane's thread.
     ///
     /// # Errors
     /// `MediaError::Unsupported` when this computer has no display capture or H.264 encoder, or
     /// the system's error.
-    pub fn real(monitor: MonitorChoice, rates: VideoRates, maps: Arc<EpochMaps>, hint: Arc<InputHint>) -> Result<CaptureLane, MediaError> {
+    pub fn real(
+        monitor: MonitorChoice,
+        rates: VideoRates,
+        maps: Arc<EpochMaps>,
+        hint: Arc<InputHint>,
+        avatar: Option<AvatarWatch>,
+    ) -> Result<CaptureLane, MediaError> {
         // Replaced by the session's own clock when the call starts the lane (`FrameSource::set_clock`).
         let clock = SessionClock::sample().media;
         let config = MediaConfig {
@@ -137,6 +146,9 @@ impl MediaLane {
             move || {
                 let mut pipeline = MediaPipeline::new(config, FIRST_FRAME_MS)?;
                 pipeline.set_input_hint(Arc::clone(&hint));
+                if let Some(watch) = &avatar {
+                    pipeline.set_avatar(watch.cell());
+                }
                 Ok(pipeline)
             },
             maps,

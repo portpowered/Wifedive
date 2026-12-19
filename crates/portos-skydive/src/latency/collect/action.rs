@@ -11,6 +11,8 @@ use portos_skydive_transport::timing::VideoTiming;
 
 use super::{ExecTiming, Key, Sample, SlowSample, Snapshot, Stage, duration, get, put, us};
 
+const STEADY: &str = portos_skydive_media::pace::SendReason::Steady.as_str();
+
 #[derive(Clone)]
 pub(super) struct Action {
     pub(super) trace: CommandTrace,
@@ -156,7 +158,8 @@ pub(super) fn matching_frame(
         if let Some(inspect) = inspect {
             tag.inspect_for == Some(inspect) && dispatch.is_some_and(|d| tag.submitted >= d.0)
         } else {
-            tag.fresh && input_done.is_some_and(|done| tag.captured > done.0)
+            // A fresh steady frame carries a picture in which only our own avatar redrew.
+            tag.fresh && tag.reason != Some(STEADY) && input_done.is_some_and(|done| tag.captured > done.0)
         }
     })
 }

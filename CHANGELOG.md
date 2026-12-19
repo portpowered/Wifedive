@@ -6,6 +6,12 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **The character's avatar no longer counts as the screen changing.** Its window is still
+  captured and sent, but change detection now leaves out the tiles it covers. A picture in which
+  only the avatar redrew goes out as a steady frame, does not end a click's wait for the expected
+  picture, and is not taken for an action's visible effect. Recorded `e2e.frame_sample` rows give
+  the number of tiles left out as `masked`.
+
 - **A large memory update no longer holds up the call.** The chunks of a big update from the
   model are now decoded off the call's loop as they arrive, so a command sent right behind an
   8 MiB update starts within two loop steps instead of waiting about 0.7 s, and the loop's step

@@ -120,7 +120,8 @@ fn measure(events: &[Audio]) -> Vec<Measurement> {
     }
     let c = scene::evidence(CommandKind::Click);
     for (action, (t, decision)) in (1..).zip(decisions.into_iter().take(4)) {
-        let frame = |at: u64, tiles, marker| (at, Data::FrameSample { frame: at, epoch: 0, fresh: true, baseline: true, tiles, marker });
+        let frame =
+            |at: u64, tiles, marker| (at, Data::FrameSample { frame: at, epoch: 0, fresh: true, baseline: true, tiles, marker, masked: 0 });
         timeline.extend([
             frame(decision - MS, 0, false),
             (decision, Data::BatchReceived { turn: Some(t), batch: action, ready: true }),

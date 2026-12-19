@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
 
 use crate::capture::{DisplayCapture, Gpu, Scaler, describe, resolve};
+use crate::change::AvatarCell;
 use crate::clock::{self, ClockMap, MonoTime};
 use crate::encode::{EncodeParams, EncoderInfo, H264Encoder, MfRuntime, device_manager};
 use crate::flow::{Full, StreamGate, SurfaceRing};
@@ -224,6 +225,8 @@ pub struct MediaPipeline<D: EncoderDevice> {
     resized: bool,
     /// Clicks and key presses the executor injected.
     input: Option<std::sync::Arc<InputHint>>,
+    /// Where our own avatar's windows are: their tiles are left out of change detection.
+    avatar: Option<std::sync::Arc<AvatarCell>>,
 }
 
 impl MediaPipeline<WindowsCapture> {
@@ -282,6 +285,7 @@ impl MediaPipeline<WindowsCapture> {
             last_source: MonoTime(0),
             resized: false,
             input: None,
+            avatar: None,
         })
     }
 
@@ -298,6 +302,13 @@ impl MediaPipeline<WindowsCapture> {
     /// change).
     pub fn set_input_hint(&mut self, hint: std::sync::Arc<InputHint>) {
         self.input = Some(hint);
+    }
+
+    /// Where the edge keeps our own avatar's windows. Their tiles are left out of every change
+    /// reading, and a picture in which only they changed is not a change for the pacer (it goes
+    /// out as a steady frame; nothing is left out of the pictures sent).
+    pub fn set_avatar(&mut self, avatar: std::sync::Arc<AvatarCell>) {
+        self.avatar = Some(avatar);
     }
 
     /// The outcome of the latest input's prediction, once.
@@ -419,8 +430,15 @@ impl MediaPipeline<WindowsCapture> {
     /// composition time and goes to change detection, so a change is stamped with the composite
     /// that first showed it. Readings the GPU finished go to the lane.
     fn take_pictures(&mut self, now: MonoTime) -> Result<(), MediaError> {
+        // A copy of a few rects under an uncontended lock: no system call on this thread.
+        let exclude = self.avatar.as_ref().map_or(0, |a| a.get().tiles(self.rect));
         let WindowsCapture { reduction, changes, capture, gpu, .. } = &mut self.device;
         let (epoch, scheduler) = (self.epoch.0, &mut self.scheduler);
+        // Without readings nothing is classified: every picture is a change.
+        scheduler.classify(exclude != 0 && reduction.is_some());
+        if let Some(r) = reduction.as_mut() {
+            r.exclude(exclude);
+        }
         let latest = capture.latest_each(&mut |texture, time| {
             scheduler.arrived(time, now);
             match reduction {
@@ -432,6 +450,10 @@ impl MediaPipeline<WindowsCapture> {
         self.resized |= latest.is_none();
         if let Some(r) = reduction {
             r.poll(gpu, changes);
+        }
+        // `step` cleared the readings: these are this step's, oldest first.
+        for c in changes.iter() {
+            scheduler.classified(MonoTime(c.source_ns), c.avatar_only);
         }
         Ok(())
     }
