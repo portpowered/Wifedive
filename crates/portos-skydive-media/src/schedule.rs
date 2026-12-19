@@ -50,6 +50,16 @@ impl FrameScheduler {
         self.pacer.arrived(composed, now);
     }
 
+    /// Whether our avatar's window is on the display ([`FramePacer::classify`]).
+    pub fn classify(&mut self, on: bool) {
+        self.pacer.classify(on);
+    }
+
+    /// The change reading of the picture composed at `composed` ([`FramePacer::classified`]).
+    pub fn classified(&mut self, composed: MonoTime, avatar_only: bool) {
+        self.pacer.classified(composed, avatar_only);
+    }
+
     /// The executor injected a click or a key press at `at`.
     pub fn input(&mut self, at: MonoTime) {
         self.pacer.input(at);

@@ -292,6 +292,18 @@ backlog, each frame a new picture. `capture_to_send_us` (from the capture mark, 
 further. `portos wifedive timeline` shows the first sends, and these splits for new pictures, in a
 "Video pacing and network" table.
 
+The character's own avatar window is captured and sent like any other window, but its redraws
+are not counted as the screen changing. About four times a second the worker looks up where the
+avatar's visible window is (the process the character names in `own_processes`), and the change
+detector leaves out the tiles it covers, with a one-sample margin. A picture in which only the
+avatar redrew goes out at the next steady slot as `send_reason` `steady`, not `change`, and it
+neither ends a prediction (`video_predict_refreshes`) nor counts as an action's visible effect. A
+picture waits for its change reading at most a few milliseconds before its slot; one sent before
+its reading arrives still counts as a change, so with `video_max_fps` well above the avatar's
+redraw rate some avatar redraws still go out as `change`. While the avatar is hidden, minimized
+or not found, nothing is left out. A recording's `e2e.frame_sample` rows give the number of
+tiles left out as `masked`.
+
 Capture recovery stalls start at the first due frame without fresh output accepted by
 the transport queue. An immediately due inspect uses the start of its capture turn as its due
 time. A reused or dropped frame leaves the stall running. The next accepted fresh frame or lane
@@ -325,6 +337,7 @@ The detector looks for a change of at least 24 luma levels in four of 32 samples
 click tile or across at least three tiles spanning multiple rows for scrolling. It ignores
 recently moving tiles and excludes ordinary changes for 100 ms after local ink or review
 effects. While the test scene is armed, only the exact response marker transition counts.
+The tiles under the character's avatar window are left out (see video pacing above).
 
 For later actions, add the command offset between the first and current ready batches
 to the first two intervals to explain the total. Read the overall percentile directly.

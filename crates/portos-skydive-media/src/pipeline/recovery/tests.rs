@@ -119,6 +119,7 @@ fn stalled_pipeline(kind: FrameKind, fail_at: Operation) -> MediaPipeline<FakeDe
         last_source: now,
         resized: false,
         input: None,
+        avatar: None,
     }
 }
 

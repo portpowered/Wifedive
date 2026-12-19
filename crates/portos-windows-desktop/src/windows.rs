@@ -181,6 +181,27 @@ pub fn window_info(handle: WindowHandle) -> Option<TopWindow> {
     Some(TopWindow { handle, pid, title, exe, rect, minimized })
 }
 
+/// The visible frame of the window behind `handle` (DWM's extended frame bounds, without the
+/// invisible resize borders), if it is still a window that shows: not hidden, cloaked or
+/// minimized. Unlike [`window_info`], tool windows and untitled windows count.
+#[must_use]
+pub fn visible_frame(handle: WindowHandle) -> Option<ScreenRect> {
+    let hwnd = handle.hwnd();
+    // SAFETY: user32 validates the handle (module docs).
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    if unsafe { IsIconic(hwnd) } != 0 || is_cloaked(hwnd) {
+        return None;
+    }
+    frame_rect(hwnd)
+}
+
 fn is_frame_host(exe: &std::path::Path) -> bool {
     exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
 }

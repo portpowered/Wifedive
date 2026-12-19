@@ -234,6 +234,7 @@ impl Bridge {
                         baseline: c.baseline,
                         tiles: if overlay { 0 } else { c.tiles },
                         marker: c.marker,
+                        masked: c.masked,
                     },
                 );
             }

@@ -30,6 +30,7 @@
 //! The lane logs the pipeline's warnings (not DPI aware, keyframe give-ups) once whenever they
 //! change, and nothing else but counts and error kinds: no id, token or header ever reaches it.
 
+pub mod avatar;
 pub(crate) mod change;
 mod delivery;
 mod epochs;

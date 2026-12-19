@@ -113,6 +113,11 @@ impl Reduction {
         }
     }
 
+    /// Tiles left out of later readings (the avatar's window covers them).
+    pub fn exclude(&mut self, tiles: u64) {
+        self.pending.exclude = tiles;
+    }
+
     /// Every reading still in flight, ready or not.
     pub fn drain(&mut self, gpu: &Gpu, out: &mut std::collections::VecDeque<Change>) {
         self.pending.drain(|i| self.ring.get(i)?.read(gpu), out);
@@ -143,6 +148,8 @@ struct Pending {
     head: usize,
     len: usize,
     detector: Detector,
+    /// The avatar's tiles, left out of the comparison.
+    exclude: u64,
 }
 
 impl Pending {
@@ -178,7 +185,7 @@ impl Pending {
         self.head = (i + 1) % DEPTH;
         self.len -= 1;
         if let Some((image, color)) = sample {
-            return Some(self.detector.observe(at, epoch, image, color == ARMED, color == RESPONSE));
+            return Some(self.detector.observe_masked(at, epoch, image, color == ARMED, color == RESPONSE, self.exclude));
         }
         self.detector = Detector::default();
         Some(Change { source_ns: at, epoch, dropped: 1, ..Change::default() })

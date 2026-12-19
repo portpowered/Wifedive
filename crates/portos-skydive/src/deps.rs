@@ -27,6 +27,7 @@ use crate::config::DisplayChoice;
 use crate::edge::audio::AudioStart;
 #[cfg(windows)]
 use crate::edge::audio::SystemAudio;
+use crate::edge::capture::avatar::Pids as AvatarPids;
 use crate::edge::desktop::{DesktopStart, NoDesktop};
 use crate::edge::hooks::{HookStart, NoHooks};
 use crate::edge::input::{InputStart, SinkLane};
@@ -89,8 +90,13 @@ pub type ConfigCell = Arc<Mutex<Option<SkydiveConfig>>>;
 /// Makes each call's deps from the settings in `config` at the time the call starts.
 pub fn make_deps(config: ConfigCell) -> MakeDeps {
     Box::new(move || {
-        let config = config.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        config.map_or_else(|| Err(NOT_CONFIGURED.to_rpc_error()), |c| session_deps(&c))
+        let snapshot = config.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // The avatar's process as the droid last said, read again while the call runs.
+        let cell = Arc::clone(&config);
+        let pids: AvatarPids = Arc::new(move || {
+            cell.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map_or_else(Vec::new, |c| c.own_processes.clone())
+        });
+        snapshot.map_or_else(|| Err(NOT_CONFIGURED.to_rpc_error()), |c| deps_for(&c, captures_screen(&c), pids))
     })
 }
 
@@ -139,6 +145,13 @@ fn named_display() -> RpcError {
 
 /// A call's deps, its video the real screen and its input the real desktop when `capture` says so.
 fn deps_with(config: &SkydiveConfig, capture: bool) -> Result<SessionDeps, RpcError> {
+    let own = config.own_processes.clone();
+    deps_for(config, capture, Arc::new(move || own.clone()))
+}
+
+/// [`deps_with`], the droid's avatar process read from `avatar` while the call runs (its window's
+/// tiles are left out of change detection).
+fn deps_for(config: &SkydiveConfig, capture: bool, avatar: AvatarPids) -> Result<SessionDeps, RpcError> {
     if config.display == DisplayChoice::Off {
         return Err(DISPLAY_OFF.to_rpc_error());
     }
@@ -154,7 +167,7 @@ fn deps_with(config: &SkydiveConfig, capture: bool) -> Result<SessionDeps, RpcEr
     let (media, (input, desktop), overlay) = if capture {
         let maps = Arc::new(EpochMaps::new());
         let hint = Arc::new(portos_skydive_media::pace::InputHint::default());
-        let media = real_media(config, maps.clone(), Arc::clone(&hint))?;
+        let media = real_media(config, maps.clone(), Arc::clone(&hint), avatar)?;
         let (input, overlay) = real_input(config, maps, hint)?;
         (media, input, Box::new(overlay) as Box<dyn OverlayStart>)
     } else {
@@ -345,14 +358,22 @@ fn real_media(
     config: &SkydiveConfig,
     maps: Arc<EpochMaps>,
     hint: Arc<portos_skydive_media::pace::InputHint>,
+    avatar: AvatarPids,
 ) -> Result<Box<dyn MediaStart>, RpcError> {
     use portos_skydive_media::MonitorChoice;
 
     use crate::edge::capture::VideoRates;
+    use crate::edge::capture::avatar::{AvatarWatch, POLL, look};
     let DisplayChoice::Primary = config.display else { return Err(named_display()) };
     let started = std::time::Instant::now();
     let rates = VideoRates { context: config.context_bitrate(), inspect: config.inspect_bitrate(), pacing: config.pacing() };
-    let lane = MediaLane::real(MonitorChoice::Primary, rates, maps, hint).map_err(|e| capture_unavailable(&e))?;
+    // Without the watch nothing is masked: the call goes on as before.
+    let watch = AvatarWatch::start(avatar, look, POLL)
+        .inspect_err(|e| {
+            tracing::warn!("skydive media: the avatar window cannot be followed ({:?}); its redraws count as changes", e.kind());
+        })
+        .ok();
+    let lane = MediaLane::real(MonitorChoice::Primary, rates, maps, hint, watch).map_err(|e| capture_unavailable(&e))?;
     // Before the call's clock starts: the connect timings do not include it.
     tracing::info!("skydive media: screen capture ready in {} ms", started.elapsed().as_millis());
     Ok(Box::new(lane))
@@ -364,6 +385,7 @@ fn real_media(
     config: &SkydiveConfig,
     _maps: Arc<EpochMaps>,
     _hint: Arc<portos_skydive_media::pace::InputHint>,
+    _avatar: AvatarPids,
 ) -> Result<Box<dyn MediaStart>, RpcError> {
     match config.display {
         DisplayChoice::Monitor(_) => Err(named_display()),
