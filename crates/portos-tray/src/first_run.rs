@@ -168,9 +168,23 @@ pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
         None => json!({"state": "error", "message": "portos agent doctor did not run.", "login": null}),
     };
     let config = droid_config(home);
-    let skip_codex = config.as_ref().is_some_and(|config| config.get("voice").and_then(Value::as_str) == Some("wifedive"))
-        && home.instance_data_dir(INSTANCE).join("codex/auth.json").is_file();
+    let skip_codex = skips_codex(config.as_ref(), home, own_codex_home().as_deref());
     json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "skipCodex": skip_codex})
+}
+
+/// Whether a Skydive droid's setup leaves out the Codex step: it has a sign-in already, the
+/// droid's own or the person's (`own`, their Codex home), which its calls then use. GPT-Live and
+/// the other voices always show the step: their Codex is the droid's.
+fn skips_codex(config: Option<&serde_json::Map<String, Value>>, home: &Home, own: Option<&std::path::Path>) -> bool {
+    let skydive = config.is_some_and(|config| config.get("voice").and_then(Value::as_str) == Some("wifedive"));
+    let signed_in = |dir: &std::path::Path| dir.join("auth.json").is_file();
+    skydive && (signed_in(&home.instance_data_dir(INSTANCE).join("codex")) || own.is_some_and(signed_in))
+}
+
+/// The person's own Codex home: `$CODEX_HOME`, else `~/.codex`.
+fn own_codex_home() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    var("CODEX_HOME").or_else(|| var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| h.join(".codex")))
 }
 
 #[cfg(test)]
@@ -225,16 +239,30 @@ mod tests {
     }
 
     #[test]
-    fn wifedive_setup_skips_codex_only_when_the_droids_file_exists() {
+    fn wifedive_setup_skips_codex_when_the_droids_file_exists() {
         let (_dir, home) = home();
-        let portos = Recorder(RefCell::new(vec![]), 0);
         std::fs::create_dir_all(home.instances_dir()).unwrap();
         std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"wifedive\"\n").unwrap();
-        assert_eq!(page_state(&portos, &home)["skipCodex"], false);
+        let skips = || skips_codex(droid_config(&home).as_ref(), &home, None);
+        assert!(!skips());
         let codex = home.instance_data_dir(INSTANCE).join("codex");
         std::fs::create_dir_all(&codex).unwrap();
         std::fs::write(codex.join("auth.json"), b"{}").unwrap();
-        assert_eq!(page_state(&portos, &home)["skipCodex"], true);
+        assert!(skips());
+    }
+
+    #[test]
+    fn skydive_setup_skips_codex_when_the_person_is_signed_in_to_codex_already() {
+        let (dir, home) = home();
+        let own = dir.path().join("own-codex");
+        let voice = |v: &str| json!({"voice": v}).as_object().cloned().unwrap();
+        let skydive = voice("wifedive");
+        assert!(!skips_codex(Some(&skydive), &home, Some(&own)), "no sign-in anywhere: the step shows");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("auth.json"), b"{}").unwrap();
+        assert!(skips_codex(Some(&skydive), &home, Some(&own)));
+        assert!(!skips_codex(Some(&voice("live")), &home, Some(&own)), "GPT-Live signs the droid in");
+        assert!(!skips_codex(None, &home, Some(&own)));
     }
 
     struct Recorder(RefCell<Vec<Vec<String>>>, i32);

@@ -164,6 +164,7 @@ fn a_refused_continuation_starts_again_without_its_items_and_keeps_the_tasks() {
     let call = worker(&config);
     call.say("hello".into()).unwrap();
     assert_eq!(call.status().call_state, "open");
+    wait("the call's offers", || server.offers() >= 2);
     assert_eq!(server.offers(), 2, "one refused offer, one retry");
     assert_eq!(offered(&server, 0), (REVISION, NUMBER + 1, 3), "the first offer had the saved items");
     assert_eq!(offered(&server, 1), (REVISION, NUMBER + 2, 0), "the retry offers the same snapshot without them");
@@ -188,6 +189,7 @@ fn a_refusal_after_a_memory_update_still_starts_again_without_the_items() {
     let call = worker(&config);
     call.say("hello".into()).unwrap();
     assert_eq!(call.status().call_state, "open");
+    wait("the call's offers", || server.offers() >= 2);
     assert_eq!(server.offers(), 2, "one refused offer, one retry");
     assert_eq!(offered(&server, 1).2, 0, "the retry offers no items");
     assert_eq!(notice(&call).as_deref(), Some(HISTORY_REFUSED));
@@ -208,6 +210,7 @@ fn a_later_call_offers_the_tasks_without_the_refused_items() {
     call.say("first".into()).unwrap();
     assert!(call.end().is_some());
     call.say("second".into()).unwrap();
+    wait("the call's offers", || server.offers() >= 3);
     assert_eq!(server.offers(), 3);
     assert_eq!(offered(&server, 2), (REVISION, NUMBER + 3, 0), "no refused item is offered again");
     assert_eq!(notice(&call), None, "the later call needed no fallback");
@@ -225,6 +228,7 @@ fn refused_twice_starts_fresh_and_keeps_the_old_file_aside() {
     seed(&dir);
     let call = worker(&config);
     call.say("hello".into()).unwrap();
+    wait("the call's offers", || server.offers() >= 3);
     assert_eq!(server.offers(), 3);
     assert_eq!(offered(&server, 1), (REVISION, NUMBER + 2, 0));
     let (revision, number, items) = offered(&server, 2);
@@ -249,6 +253,7 @@ fn a_third_refusal_fails_the_call_as_any_server_close() {
     let call = worker(&config);
     let e = call.say("hello".into()).unwrap_err();
     assert_eq!(reason(&e), Some("SKYDIVE_CALL_ENDED"));
+    wait("the call's offers", || server.offers() >= 3);
     assert_eq!(server.offers(), 3, "at most two retries");
     wait("the refused call to end", || call.status().call_state == "idle");
     assert_eq!(call.status().attributes().reason.as_deref(), Some("server"));
@@ -319,6 +324,7 @@ fn after_a_fallback_later_calls_offer_no_items_and_are_not_held() {
     assert_eq!(offered(&server, 2), (REVISION + 1, NUMBER + 3, 0), "the saved item is not offered");
     assert_eq!(notice(&call), None);
     hang_up(call);
+    wait("the call's offers", || server.offers() >= 3);
     assert_eq!(server.offers(), 3, "no retry");
     assert_eq!(store(&dir)["items"].as_array().unwrap().len(), 1);
 }
