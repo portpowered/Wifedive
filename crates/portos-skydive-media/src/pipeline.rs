@@ -6,7 +6,7 @@
 //!
 //! The pictures are fitted to the captured display ([`crate::geom`]): the
 //! encoders are made at the fitted sizes, each at the lowest level that fits
-//! (`level_for`), and made again when a display change changes them.
+//! (`Pacing::level`, from `video_max_fps`), and made again when a display change changes them.
 //! Keyframes come only from events (the first frame, an inspect, a display
 //! change, a new encoder, [`MediaPipeline::request_keyframe`] for PLI/FIR),
 //! never periodically; an asked-for IDR is asked again until one comes out.
@@ -25,7 +25,6 @@ use crate::clock::{self, ClockMap, MonoTime};
 use crate::encode::{EncodeParams, EncoderInfo, H264Encoder, MfRuntime, device_manager};
 use crate::flow::{Full, StreamGate, SurfaceRing};
 use crate::geom::Letterbox;
-use crate::nal::level_for;
 use crate::pace::{InputHint, PacedFrame, Prediction, SendReason};
 use crate::schedule::{FrameJob, FrameScheduler, InflightMarks, KeyframeLatch};
 use crate::setup::MediaSetup;
@@ -148,16 +147,17 @@ impl Lane<WindowsCapture> {
         let config = with.config;
         let letterbox = Letterbox::new(display, kind, dpi_scale, epoch);
         let size = letterbox.picture;
-        // The lowest level that fits the picture and rate; the SPS is
-        // rewritten to the same level.
-        let level = level_for(size, config.pacing.max_fps);
+        // The most frames a second the pacer sends (`video_max_fps`), and the lowest level that
+        // fits the picture at that rate; the SPS is rewritten to the same level.
+        let fps = config.pacing.encoder_fps();
+        let level = config.pacing.level(size);
         let bitrate = match kind {
             FrameKind::Context => config.context_bitrate,
             FrameKind::Inspect => config.inspect_bitrate,
         };
         let params = EncodeParams {
             size,
-            fps: config.pacing.max_fps,
+            fps,
             bitrate,
             gop: NO_PERIODIC_IDR,
             level: Some(u32::from(level)),
@@ -313,8 +313,9 @@ impl MediaPipeline<WindowsCapture> {
         self.device.capture.on_arrival(wake)
     }
 
-    /// Where the executor notes the clicks and key presses it injects (the pacer predicts their
-    /// change).
+    /// Where the executor notes the input it injects (the pacer predicts the change of a click or
+    /// a key press, holds steady frames after any input so its change finds the slot free, and
+    /// sends the first picture after it without waiting for its reading).
     pub fn set_input_hint(&mut self, hint: std::sync::Arc<InputHint>) {
         self.input = Some(hint);
     }
@@ -520,9 +521,15 @@ impl MediaPipeline<WindowsCapture> {
 
     fn step_once(&mut self, on_frame: &mut dyn FnMut(EncodedFrame<'_>)) -> Result<u32, MediaError> {
         let now = clock::now();
-        // The input first: a slot due now may be the one its prediction moves.
-        if let Some(at) = self.input.as_ref().and_then(|hint| hint.take()) {
-            self.scheduler.input(at);
+        // The input first: a slot due now may be the one its prediction moves, and a picture that
+        // arrived after it skips its reading's wait.
+        if let Some(hint) = &self.input {
+            if let Some(at) = hint.take() {
+                self.scheduler.input(at);
+            }
+            if let Some(at) = hint.take_step() {
+                self.scheduler.input_step(at);
+            }
         }
         self.take_pictures(now)?;
         let Some(job) = self.scheduler.poll(now) else { return Ok(0) };

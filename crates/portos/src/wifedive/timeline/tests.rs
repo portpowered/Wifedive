@@ -431,6 +431,36 @@ fn the_latencies_split_into_a_client_section_and_an_agent_section() {
 }
 
 #[test]
+fn every_send_reason_gets_its_composition_and_slot_wait_rows() {
+    let video = |at_ms: u64, reason: &str, arrived_to_encoder_us: u64| {
+        json!({"signal": "client_media_out", "type": "video.h264", "dt_ns": at_ms * MS,
+               "data": {"bytes": 1, "capture_mark": {"seq": at_ms, "ntp_ms": at_ms}, "send_reason": reason,
+                        "composition_to_send_us": 3_000, "capture_to_send_us": 4_000, "capture_to_encoder_us": 1_000,
+                        "composed_to_arrived_us": 1_000, "arrived_to_encoder_us": arrived_to_encoder_us,
+                        "encode_us": 2_000, "encoded_to_send_us": 1_000}})
+    };
+    let rows = vec![
+        origin(),
+        video(10, "change", 2_000),
+        video(27, "after_action", 0),
+        video(44, "after_action", 500),
+        video(78, "steady", 9_000),
+        video(111, "keyframe", 7_000),
+        video(140, "burst", 1_000),
+    ];
+    let m = Model::read(rows);
+    let reasons: Vec<_> = m.frames.iter().map(|f| f.reason).collect();
+    assert_eq!(reasons, [Some("change"), Some("after_action"), Some("after_action"), Some("steady"), Some("keyframe"), None]);
+    let t = tables(&m);
+    for (reason, count, max) in [("change", 1, 2.0), ("after_action", 2, 0.5), ("steady", 1, 9.0), ("keyframe", 1, 7.0)] {
+        let slot = row(&t.video, &format!("taken from capture → encoder ({reason})")).spread.map(|s| (s.count, s.max));
+        assert_eq!(slot, Some((count, max)), "{reason}");
+        assert_eq!(row(&t.video, &format!("composition → send ({reason})")).spread.map(|s| s.count), Some(count), "{reason}");
+    }
+    assert_eq!(row(&t.video, "taken from capture → encoder (new pictures)").spread.map(|s| s.count), Some(6), "every reason, known or not");
+}
+
+#[test]
 fn paced_sends_round_trips_and_predictions_get_their_table() {
     let video = |at_ms: u64, reason: &str, us: u64| {
         json!({"signal": "client_media_out", "type": "video.h264", "dt_ns": at_ms * MS,
@@ -463,6 +493,8 @@ fn paced_sends_round_trips_and_predictions_get_their_table() {
     assert_eq!(arrival, Some((1, 2.0)), "the repeat has none");
     assert_eq!(row(&t.video, "taken from capture → encoder (new pictures)").spread.map(|s| s.max), Some(3.0));
     assert_eq!(row(&t.video, "encode").spread.map(|s| s.max), Some(4.0));
+    assert_eq!(row(&t.video, "taken from capture → encoder (change)").spread.map(|s| (s.count, s.max)), Some((1, 3.0)));
+    assert!(t.video.iter().all(|r| !r.name.contains("after_action") && !r.name.contains("keyframe")), "no such frames: no rows");
     assert_eq!(t.predictions, (1, 2));
     let html = super::report::html(&t);
     assert!(html.contains(r#"id="video-table""#) && html.contains("1 of 2 landed"), "{html}");

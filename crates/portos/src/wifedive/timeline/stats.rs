@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::model::{ACK_STAMPS, Action, CATEGORIES, Model, STAMPS};
+use super::model::{ACK_STAMPS, Action, CATEGORIES, Model, SEND_REASONS, STAMPS};
 use super::server;
 
 const PERCENT: f64 = 100.0;
@@ -86,7 +86,8 @@ pub struct Tables {
     /// Agent: our visible change → the next command to arrive after it, per command type of our action.
     pub react: Vec<Row>,
     pub cycles: Vec<Row>,
-    /// Paced frames' composition → send, by why they went out, and the ICE round trips.
+    /// Paced frames' composition → send and send-slot wait (taken from capture → encoder), by why
+    /// they went out, the frames' stages, and the ICE round trips.
     pub video: Vec<Row>,
     /// Inputs whose change landed on the predicted composite, and all inputs predicted.
     pub predictions: (usize, usize),
@@ -193,17 +194,21 @@ pub fn tables(model: &Model) -> Tables {
         .collect();
     let sent = |reason: &str| model.sends.iter().filter(|(r, _)| r == reason).map(|(_, ms)| *ms).collect();
     let frames = |pick: fn(&super::model::FrameTimes) -> Option<f64>| model.frames.iter().filter_map(pick).collect();
-    let mut video = vec![
-        Row::new("composition → send (change)", sent("change")),
-        Row::new("composition → send (steady)", sent("steady")),
+    // The send-slot wait (taken from capture → encoder, new pictures) by why the frame went out.
+    let slot = |reason: &str| model.frames.iter().filter(|f| f.reason == Some(reason)).filter_map(|f| f.arrived_to_encoder).collect();
+    let mut video: Vec<Row> = SEND_REASONS.iter().map(|r| Row::new(format!("composition → send ({r})"), sent(r))).collect();
+    video.extend([
         Row::new("capture → send (every frame)", frames(|f| f.capture_to_send)),
         Row::new("capture → encoder", frames(|f| f.capture_to_encoder)),
         Row::new("composition → taken from capture (new pictures)", frames(|f| f.composed_to_arrived)),
         Row::new("taken from capture → encoder (new pictures)", frames(|f| f.arrived_to_encoder)),
+    ]);
+    video.extend(SEND_REASONS.iter().map(|r| Row::new(format!("taken from capture → encoder ({r})"), slot(r))));
+    video.extend([
         Row::new("encode", frames(|f| f.encode)),
         Row::new("encoded → send", frames(|f| f.encoded_to_send)),
         Row::new("ICE round trip", model.rtt.iter().map(|(_, ms)| *ms).collect()),
-    ];
+    ]);
     video.retain(|r| r.spread.is_some());
     let predictions = (model.predictions.iter().filter(|hit| **hit).count(), model.predictions.len());
     let breakdowns = super::breakdown::breakdowns(model);

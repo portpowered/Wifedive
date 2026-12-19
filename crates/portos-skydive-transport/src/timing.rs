@@ -51,7 +51,8 @@ pub struct VideoTiming {
     pub fresh: bool,
     /// The frame's `capture_mark.seq`, as recorded.
     pub seq: u64,
-    /// Why the frame pacer sent a context frame (`change` or `steady`); `None` for an inspect.
+    /// Why the frame pacer sent a context frame (`change`, `after_action`, `steady` or `keyframe`);
+    /// `None` for an inspect.
     pub reason: Option<&'static str>,
     /// A steady slot moved onto a predicted composite.
     pub postponed: bool,

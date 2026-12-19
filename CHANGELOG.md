@@ -6,6 +6,22 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+- **A click's change no longer waits behind a steady frame.** The screen video stays at 30 fps
+  by default, but for `video_hold_steady_ms` (default 100) after the executor injects input no
+  steady frame goes out, so the change the input brings goes out the moment it arrives once 1/30 s
+  has passed since the last frame. A held steady frame goes out just after the first composite
+  once the hold ends. Setting `video_after_action_ms` (default 0, off) lets the first picture
+  composed after an input skip its up-to-2 ms change reading; it is off because a picture where
+  only the avatar redrew would then take the slot. Set `video_hold_steady_ms` to `0` for the old
+  pacing. The encoders' H.264 level follows `video_max_fps`, so raising it
+  keeps the stream in spec. Recorded `send_reason` is now `change`, `after_action`, `steady` or
+  `keyframe`, and `portos wifedive timeline` shows composition → send and the send-slot wait
+  (`arrived_to_encoder_us`) for each. Offline, on a simulated 60 Hz call at 30 fps, the wait
+  from an input's first changed picture arriving to its encode falls from 9.5 ms average to
+  4.6 ms on a quiet screen with the avatar hidden; on a busy screen, or with the avatar redrawing
+  on every composite, the gain is small (about 9 to 10 ms either way). The wait of all changed
+  frames is unchanged at 30 fps; at `video_max_fps` 60 it falls to under 0.5 ms average.
+
 - **Recording a call no longer works on the call's threads.** The transport thread now hands the
   recording the frame and microphone samples it sends instead of copying them, the writer no longer
   has to be woken for each packet, and the files are written in batches about once a second instead

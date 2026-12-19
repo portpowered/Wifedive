@@ -42,9 +42,17 @@ pub const TASK_UPDATE: &str = "task changed in between";
 /// The message lanes, in drawing order: what a message is about.
 pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"];
 
+/// Why a paced context frame went out (`send_reason`), in the order the tables list them: a
+/// change sent as it arrived (or at the first slot the gap allowed), an input's first picture sent
+/// without waiting for its change reading, the steady stream, and a steady slot that carried a
+/// forced IDR. Older recordings know only `change` and `steady`.
+pub const SEND_REASONS: [&str; 4] = ["change", "after_action", "steady", "keyframe"];
+
 /// One `video.h264` row's stages, in ms.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameTimes {
+    /// Why it went out, one of [`SEND_REASONS`] (absent for an inspect still or an unknown reason).
+    pub reason: Option<&'static str>,
     /// The picture's composition time on the recording axis (`composed_mono_ns`, recordings since it was added).
     pub composed: Option<f64>,
     /// A frame that sent an earlier picture again.
@@ -194,8 +202,8 @@ pub struct Model {
     pub end: f64,
     /// Rows from before `e2e.action_stages` and `e2e.memory_ack`: bars come from the messages.
     pub legacy: bool,
-    /// Each paced context frame written: why it went out (`change` or `steady`), and its composition
-    /// to send in milliseconds.
+    /// Each paced context frame written: why it went out (one of [`SEND_REASONS`]), and its
+    /// composition to send in milliseconds.
     pub sends: Vec<(String, f64)>,
     /// ICE round trips of the selected pair: when (recording axis, if the row had a time), and the
     /// round trip, in milliseconds.
@@ -253,6 +261,7 @@ impl Model {
                     if data["capture_to_send_us"].is_number() {
                         composed_mono.push(data["composed_mono_ns"].as_i64());
                         m.frames.push(FrameTimes {
+                            reason: data["send_reason"].as_str().and_then(|r| SEND_REASONS.into_iter().find(|&k| k == r)),
                             composed: None,
                             repeat: data["repeat"] == true,
                             composition_to_send: ms("composition_to_send_us"),

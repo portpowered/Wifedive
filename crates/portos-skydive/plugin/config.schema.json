@@ -26,6 +26,8 @@
     "video_predict_refreshes": {"type": "integer", "minimum": 0, "maximum": 8, "default": 1},
     "encoder_quality_vs_speed": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0},
     "video_gpu_priority": {"type": "integer", "minimum": 0, "maximum": 7, "default": 7},
+    "video_hold_steady_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 100},
+    "video_after_action_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 0},
     "input_step_ms": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
     "slow_action_threshold_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "default": 250}
   }

@@ -131,6 +131,7 @@ fn the_installed_worker_is_idle_and_answers_get_status() {
         "secure_desktop_wait_ms": 5000, "context_bitrate_kbps": 1500, "inspect_bitrate_kbps": 20000, "input_step_ms": 16, "slow_action_threshold_ms": 250,
         "video_base_fps": 30, "video_max_fps": 60, "video_predict_refreshes": 1,
         "encoder_quality_vs_speed": 0, "video_gpu_priority": 7,
+        "video_hold_steady_ms": 100, "video_after_action_ms": 0,
     });
     assert_eq!(settings, &want, "{v}");
 
