@@ -40,7 +40,7 @@ rebuild; `a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head` in
 
 - three.js: MIT (Copyright 2010-2026 three.js authors)
 - @pixiv/three-vrm: MIT (Copyright 2019-2026 pixiv Inc.)
-- Port OS VRM runtime: Apache-2.0
+- Port OS VRM runtime: MIT OR Apache-2.0
 
 The bundle keeps the libraries' license comments at the end of the file (`--legal-comments=eof`).
 
