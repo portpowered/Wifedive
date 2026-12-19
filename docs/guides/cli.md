@@ -470,8 +470,10 @@ Global options work with every command:
 `portos -V` prints the version (`portos 0.8.2`); `portos --version` adds the build it came from:
 `portos 0.8.2 (3b84efb+dirty, built 2026-12-19 08:24 UTC)`, the short commit (`+dirty` when tracked
 files had uncommitted changes, `unknown` for a build without git, such as one from a source tarball)
-and the build time in UTC. A release build always records it afresh; a debug build records it again
-when the commit changes or the crate's own files change.
+and the build time in UTC (`SOURCE_DATE_EPOCH` when that was set). Scripts that want the version
+alone read `-V`, as the packaging scripts do. A build records the stamp again when the commit changes
+or the crate's own files change, and on every build when `PORTOS_BUILD_ID` is set, as the release
+workflow sets it.
 
 Wifedive accepts zero-padded F-key names such as `fn+f00000000000000001`. Ink points use the same
 format whether the server sends commas and coordinates literally or as JSON escapes. A malformed

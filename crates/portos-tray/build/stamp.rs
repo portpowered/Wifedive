@@ -4,17 +4,20 @@
 // - `PORTOS_BUILD_SHA`: the short commit (`3b84efb`), or `unknown` without git or a `.git`
 //   (a source tarball);
 // - `PORTOS_BUILD_DIRTY`: `1` when tracked files had uncommitted changes, else `0`;
-// - `PORTOS_BUILD_UNIX`: the build time, seconds since the Unix epoch;
+// - `PORTOS_BUILD_UNIX`: the build time, seconds since the Unix epoch (`SOURCE_DATE_EPOCH` when
+//   that is set, for a reproducible build);
 // - `PORTOS_BUILD_UTC`: the same time as `2026-12-19 08:24 UTC`;
 // - `PORTOS_BUILD_STAMP`: `3b84efb+dirty, built 2026-12-19 08:24 UTC`.
 //
-// It never fails the build. The script runs again when HEAD moves (the HEAD file and the ref it
-// names, in a worktree's own git directory and the common one, or `packed-refs`) and when the
-// crate's own files change; a release build runs it every time, so an installer's binaries always
-// say what they were built from. A debug build's `+dirty` and time can be stale after edits in
-// other crates only (watching the whole tree would rebuild these crates on every edit). Untracked
-// files do not count as dirty. Read at run time with `build/build_info.rs`. Shared by
-// `portos-tray`, `portos` and `portos-skydive` with `include!`.
+// It never fails the build. The script runs again when HEAD moves (the worktree's `HEAD` and
+// `logs/HEAD`, the branch's loose ref and `packed-refs`: only those that exist, since cargo runs a
+// script every time for a watched path that does not), when the crate's own files change and when
+// `SOURCE_DATE_EPOCH` or `PORTOS_BUILD_ID` changes. With `PORTOS_BUILD_ID` set (the release
+// workflow sets it) it runs on every build, so an installer's binaries always say what they were
+// built from; without it a release build is incremental like a debug one. Otherwise `+dirty` and
+// the time can be stale after edits in other crates only (watching the whole tree would rebuild
+// these crates on every edit). Untracked files do not count as dirty. Read at run time with
+// `build/build_info.rs`. Shared by `portos-tray`, `portos` and `portos-skydive` with `include!`.
 
 /// `git <args>` in the crate's directory: its trimmed output, or `None` when git is missing or fails.
 fn stamp_git(dir: &std::path::Path, args: &[&str]) -> Option<String> {
@@ -42,17 +45,32 @@ fn stamp_utc(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
 }
 
-/// Tells cargo to run the script again when HEAD moves.
+/// Tells cargo to run the script again when HEAD moves: the files git changes when it does, those
+/// that exist only (a missing one would make cargo run the script on every build).
 fn stamp_rerun(dir: &std::path::Path) {
-    let path = |args: &[&str]| stamp_git(dir, args).filter(|p| !p.is_empty()).map(|p| dir.join(p));
-    let (Some(git_dir), Some(common)) = (path(&["rev-parse", "--git-dir"]), path(&["rev-parse", "--git-common-dir"])) else {
+    // Absolute (git 2.31 and later); older git prints them relative to `dir`.
+    let path = |what: &str| {
+        stamp_git(dir, &["rev-parse", "--path-format=absolute", what])
+            .or_else(|| stamp_git(dir, &["rev-parse", what]))
+            .filter(|p| !p.is_empty())
+            .map(|p| dir.join(p))
+    };
+    let (Some(git_dir), Some(common)) = (path("--git-dir"), path("--git-common-dir")) else {
         return;
     };
-    println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
-    println!("cargo:rerun-if-changed={}", common.join("packed-refs").display());
+    let mut watched = vec![git_dir.join("HEAD"), git_dir.join("logs").join("HEAD"), common.join("packed-refs")];
     if let Some(head_ref) = stamp_git(dir, &["symbolic-ref", "-q", "HEAD"]).filter(|r| !r.is_empty()) {
-        println!("cargo:rerun-if-changed={}", common.join(head_ref).display());
+        watched.push(common.join(head_ref));
     }
+    for file in watched.iter().filter(|p| p.is_file()) {
+        println!("cargo:rerun-if-changed={}", file.display());
+    }
+}
+
+/// The build time: `SOURCE_DATE_EPOCH` when set, else now.
+fn stamp_time() -> u64 {
+    let given = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.trim().parse().ok());
+    given.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// Sets the `PORTOS_BUILD_*` variables for the crate (see the top of this file).
@@ -61,14 +79,16 @@ fn build_stamp() {
     stamp_rerun(&dir);
     println!("cargo:rerun-if-changed={}", dir.join("src").display());
     println!("cargo:rerun-if-changed={}", dir.join("Cargo.toml").display());
-    if std::env::var("PROFILE").is_ok_and(|p| p == "release") {
-        // A path that never exists: cargo runs the script on every release build.
-        println!("cargo:rerun-if-changed={}", dir.join("build").join("always-stamp-a-release-build").display());
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    println!("cargo:rerun-if-env-changed=PORTOS_BUILD_ID");
+    if std::env::var_os("PORTOS_BUILD_ID").is_some_and(|id| !id.is_empty()) {
+        // A path that never exists: cargo runs the script on every build.
+        println!("cargo:rerun-if-changed={}", dir.join("build").join("always-stamp-this-build").display());
     }
     let sha = stamp_git(&dir, &["rev-parse", "--short=7", "HEAD"]).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
     let dirty = sha.is_some() && stamp_git(&dir, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
     let sha = sha.unwrap_or_else(|| "unknown".to_owned());
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = stamp_time();
     let utc = stamp_utc(secs);
     println!("cargo:rustc-env=PORTOS_BUILD_SHA={sha}");
     println!("cargo:rustc-env=PORTOS_BUILD_DIRTY={}", u8::from(dirty));

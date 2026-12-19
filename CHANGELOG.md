@@ -24,7 +24,9 @@ Each release also calls out every change to permissions, data retention, network
   tree had uncommitted changes), so a locally built installer can be told apart from the last one.
   `portos --version` prints the same stamp (`-V` the version alone), and each new call recording
   notes it in its first row (`data.client` of the `signalling` row). Builds without git say
-  `unknown`.
+  `unknown`. The packaging scripts now read the version from `portos -V`. A release build is
+  incremental again unless `PORTOS_BUILD_ID` is set (the release workflow sets it, so its binaries
+  are always stamped afresh), and `SOURCE_DATE_EPOCH`, when set, is the build time.
 
 - **Clicks are no longer held while the call captures the screen.** The call now captures the
   display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics

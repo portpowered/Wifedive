@@ -1,7 +1,7 @@
 """Builds the standalone `portos` CLI archive for this platform from a cargo
 build (release plan §6), and records its checksum in SHA256SUMS.
 
-    cargo build --workspace --release
+    PORTOS_BUILD_ID=1 cargo build --workspace --release
     python scripts/package.py --profile release
 
 Writes ``dist/portos-<version>-<platform>.zip`` on Windows and ``.tar.gz``
@@ -10,6 +10,8 @@ archive is unsigned: signing, notarization, SBOM and provenance belong to
 the release workflow (release plan §5); its signing jobs sign the
 executables and run this again on them (scripts/signing.py). Archives are reproducible: entries
 are sorted and timestamped with ``SOURCE_DATE_EPOCH`` (default 1980-01-01).
+``PORTOS_BUILD_ID`` (any value) makes the build take the build stamp afresh
+(``portos --version``; crates/portos-tray/build/stamp.rs), as the release workflow does.
 
 Layout (one top-level directory, named like the archive):
 
@@ -97,6 +99,13 @@ AGENTS = REPO / "assets" / "agents"
 # (IPADIC, Unicode, MIT) ask for their text with every copy.
 PLUGIN_NOTICES = {"agent": REPO / "third_party" / "portos-ruby-data"}
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+
+
+def built_version(portos: Path) -> str:
+    """The version a built `portos` reports. `-V` prints just `portos 0.8.2`;
+    `--version` adds the build stamp (commit and build time), so it does not
+    end with the version."""
+    return subprocess.run([str(portos), "-V"], capture_output=True, text=True, check=True).stdout.split()[-1]
 
 
 def host_platform() -> str:
@@ -382,7 +391,7 @@ def main(argv=None) -> int:
             print(f"package: {problem}", file=sys.stderr)
         if problems:
             return 1
-    version = subprocess.run([str(build / f"portos{EXE}"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    version = built_version(build / f"portos{EXE}")
     root = f"portos-{version}-{name}"
     mtime = float(os.environ.get("SOURCE_DATE_EPOCH", 315532800))
     args.out.mkdir(parents=True, exist_ok=True)
