@@ -11,9 +11,15 @@
 //!
 //! The thread never blocks on the caller: outbound messages reach it through
 //! [`crate::link_io`] (with every datagram), inbound ones are handed over with
-//! `try_send` and held back (up to [`INBOUND_BACKLOG`]) while the caller is
-//! slow. Nothing reads the socket with a timeout (W7b): a helper thread blocks
-//! on it and the link thread waits on a channel up to str0m's next deadline.
+//! `try_send` and held back (up to [`INBOUND_BACKLOG`] events and
+//! [`INBOUND_BACKLOG_BYTES`]) while the caller is slow. Nothing reads the socket
+//! with a timeout (W7b): a helper thread blocks on it and the link thread waits
+//! on a channel up to str0m's next deadline. It counts on its own copy of the
+//! [`LinkStats`] and publishes it without waiting on readers.
+//!
+//! Data-channel texts (acks, results, NACKs, telemetry, typed text) go out ahead of history
+//! frames waiting for the channel, each kind in its own order (`outbound`): the core's wire-order
+//! guarantees (core spec 8) order history only among itself.
 
 mod outbound;
 mod timing;
@@ -22,7 +28,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,11 +44,26 @@ use crate::error::SkydiveError;
 pub use crate::link_io::receive_threads;
 use crate::link_io::{Datagram, LinkIo, Wake};
 use crate::profile::{AudioShape, Profile, VideoShape};
-use crate::transport::{CloseReason, Inbound, LINK_CAPACITY, Link, LinkStats, Outbound, Transport};
+use crate::transport::{CloseReason, Inbound, LINK_CAPACITY, Link, LinkStats, Outbound, PhaseStamps, Transport};
 
 /// The most inbound events held back for a slow caller before the session
 /// is failed rather than grow without bound.
 pub const INBOUND_BACKLOG: usize = 8192;
+/// The most bytes of inbound events (texts, binaries, audio) held back for a slow caller: a text
+/// can be 256 KiB, so the event count alone would allow 2 GiB.
+pub const INBOUND_BACKLOG_BYTES: usize = 64 << 20;
+/// The most bytes of data-channel texts (everything but history, which the core paces by the
+/// send buffer's room) waiting for the channel. More means the channel stopped draining while
+/// ICE still answers: the session ends ([`CloseReason::OutboundBacklog`]) rather than grow.
+pub const OUTBOUND_TEXT_BYTES: usize = 1 << 20;
+/// History goes on the channel only while it buffers less than this; the rest of History's credit
+/// waits in the transport, where a text can still overtake it. On the ordered channel a text
+/// waits for everything buffered before it, so this bounds an ack's wait behind history to about
+/// this plus one frame (96 KiB: 150 ms at 5 Mbit/s), not the whole 256 KiB credit.
+pub const HISTORY_IN_CHANNEL: usize = SEND_LOW_WATER;
+/// The send buffer asked of the system, so a burst of datagrams (a keyframe) is queued by the
+/// system rather than block `send_to` on the link thread.
+const SEND_SOCKET_BUFFER: usize = 1 << 20;
 /// The longest a close waits for str0m to send its goodbyes.
 const CLOSE_DRAIN: Duration = Duration::from_millis(250);
 /// The receive buffer asked of the system: a keyframe burst both ways.
@@ -89,6 +110,9 @@ pub struct Str0mConfig {
     /// Drop the socket without a DTLS/SCTP goodbye on the next pump iteration.
     #[cfg(feature = "test-util")]
     pub cut_link: Option<Arc<AtomicBool>>,
+    /// While set, nothing is written to the data channel, as if SCTP never drained.
+    #[cfg(feature = "test-util")]
+    pub hold_channel: Option<Arc<AtomicBool>>,
 }
 
 /// How soon a silent peer is noticed: the cap on the STUN retransmission
@@ -136,6 +160,8 @@ impl Str0mConfig {
             reject_media_writes: None,
             #[cfg(feature = "test-util")]
             cut_link: None,
+            #[cfg(feature = "test-util")]
+            hold_channel: None,
         }
     }
 }
@@ -269,17 +295,21 @@ impl Transport for Str0mTransport {
             reject_media_writes: config.reject_media_writes,
             #[cfg(feature = "test-util")]
             cut_link: config.cut_link,
+            #[cfg(feature = "test-util")]
+            hold_channel: config.hold_channel,
             audio_mid,
             video_mid,
             channel,
             channel_open: false,
             connected: false,
             inbound: in_tx,
-            backlog: VecDeque::new(),
-            pending_messages: VecDeque::new(),
+            backlog: Backlog::default(),
+            pending: outbound::Pending::default(),
             timing,
             history_taken: 0,
             report_due: false,
+            counts: LinkStats::default(),
+            unpublished: Unpublished::Nothing,
             stats: Arc::clone(&stats),
             stop: Arc::clone(&stop),
             tap,
@@ -287,7 +317,10 @@ impl Transport for Str0mTransport {
         };
         let thread = thread::Builder::new()
             .name("skydive-rtc".into())
-            .spawn(move || driver.run())
+            .spawn(move || {
+                crate::os::favour_this_thread();
+                driver.run();
+            })
             .map_err(|e| SkydiveError::Transport(format!("start the session thread: {e}")))?;
         Ok(Link::new(out_tx, in_rx, stop, stats, thread).with_timing(timing_rx).with_stop_waker(Box::new(move || stop_waker.wake())))
     }
@@ -309,6 +342,8 @@ struct Driver {
     reject_media_writes: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(feature = "test-util")]
     cut_link: Option<Arc<AtomicBool>>,
+    #[cfg(feature = "test-util")]
+    hold_channel: Option<Arc<AtomicBool>>,
     audio_mid: Option<Mid>,
     video_mid: Option<Mid>,
     channel: Option<ChannelId>,
@@ -316,14 +351,18 @@ struct Driver {
     connected: bool,
     inbound: SyncSender<Inbound>,
     /// Inbound events the caller has not taken yet.
-    backlog: VecDeque<Inbound>,
+    backlog: Backlog,
     /// Data-channel messages waiting for the channel to open or for room.
-    pending_messages: VecDeque<outbound::DcMessage>,
+    pending: outbound::Pending,
     /// History messages taken (wrapping), for [`Inbound::Buffered`].
     history_taken: u32,
     timing: crate::timing::ObservationSender<crate::timing::Timing>,
     /// A history packet was taken or written, or the buffer ran low: report the room.
     report_due: bool,
+    /// The counters as this thread keeps them; `stats` is the copy readers see.
+    counts: LinkStats,
+    /// What changed in `counts` since it was last published.
+    unpublished: Unpublished,
     stats: Arc<Mutex<LinkStats>>,
     stop: Arc<AtomicBool>,
     tap: Option<WireTap>,
@@ -335,6 +374,14 @@ impl Driver {
     fn run(&mut self) {
         let reason = self.pump();
         self.close_gracefully();
+        let (turn, send) = (self.counts.longest_turn, self.counts.longest_send);
+        tracing::info!(
+            longest_turn_us = u64::try_from(turn.as_micros()).unwrap_or(u64::MAX),
+            longest_send_us = u64::try_from(send.as_micros()).unwrap_or(u64::MAX),
+            "skydive transport: the link thread's longest turn and UDP send this call"
+        );
+        self.unpublished = self.unpublished.max(Unpublished::Counts);
+        self.publish(true);
         // Best effort, in order: what the caller has not taken, then the end.
         while let Some(event) = self.backlog.pop_front() {
             if self.inbound.send(event).is_err() {
@@ -346,6 +393,8 @@ impl Driver {
 
     fn pump(&mut self) -> CloseReason {
         let connect_by = Instant::now() + self.connect_timeout;
+        // When this turn began: the last wake.
+        let mut woke = Instant::now();
         loop {
             #[cfg(feature = "test-util")]
             if self.link_cut() {
@@ -361,19 +410,31 @@ impl Driver {
                 return CloseReason::Failed(e);
             }
             self.report_buffered();
+            // Before the datagrams go: a peer that saw a message finds it counted.
+            self.publish(false);
             let timeout = match self.poll() {
                 Ok(t) => t,
                 Err(reason) => return reason,
             };
+            // Before the events go: a caller that took one finds it counted.
+            self.publish(self.unpublished == Unpublished::Phases);
             if let Err(reason) = self.hand_over() {
                 return reason;
             }
+            let busy = woke.elapsed();
+            if busy > self.counts.longest_turn {
+                self.count(|s| s.longest_turn = busy);
+            }
             let deadline = if self.connected { timeout } else { timeout.min(connect_by) };
-            let handled = match self.io.next(deadline) {
+            let wake = self.io.next(deadline);
+            woke = Instant::now();
+            let handled = match wake {
                 None => self.rtc.handle_input(Input::Timeout(Instant::now())).map_err(|e| format!("rtc: {e}")),
                 Some(Wake::Datagram(datagram)) => self.receive(datagram),
                 Some(Wake::Outbound(message)) => {
-                    self.take(message);
+                    if let Err(reason) = self.take(message) {
+                        return reason;
+                    }
                     // A steady stream of messages must not hold str0m's timers back.
                     let now = Instant::now();
                     if now < deadline {
@@ -431,12 +492,16 @@ impl Driver {
         handled
     }
 
-    /// Sends one datagram str0m made, counting it (and a refusal: a full send buffer).
-    fn transmit(&self, t: &Transmit) {
+    /// Sends one datagram str0m made, counting it (and a refusal: a full send buffer) and timing
+    /// the send.
+    fn transmit(&mut self, t: &Transmit) {
+        let started = Instant::now();
         let failed = self.socket.send_to(&t.contents, t.destination).is_err();
+        let took = started.elapsed();
         self.count(|s| {
             s.datagrams_sent += 1;
             s.datagrams_send_failed += u64::from(failed);
+            s.longest_send = s.longest_send.max(took);
         });
     }
 
@@ -449,7 +514,7 @@ impl Driver {
             Event::Connected => {
                 self.connected = true;
                 let now = Instant::now();
-                self.count(|s| _ = s.phases.dtls_connected.get_or_insert(now));
+                self.stamp(|p| _ = p.dtls_connected.get_or_insert(now));
                 self.backlog.push_back(Inbound::Connected { at: now });
                 if self.channel_open {
                     self.channel_opened(now);
@@ -461,7 +526,7 @@ impl Driver {
                     channel.set_buffered_amount_low_threshold(SEND_LOW_WATER);
                 }
                 let now = Instant::now();
-                self.count(|s| _ = s.phases.sctp_up.get_or_insert(now));
+                self.stamp(|p| _ = p.sctp_up.get_or_insert(now));
                 if self.connected {
                     self.channel_opened(now);
                 }
@@ -492,7 +557,7 @@ impl Driver {
             Event::KeyframeRequest(r) if Some(r.mid) == self.video_mid => self.backlog.push_back(Inbound::KeyframeRequest),
             Event::IceConnectionStateChange(IceConnectionState::Connected | IceConnectionState::Completed) => {
                 let now = Instant::now();
-                self.count(|s| _ = s.phases.ice_connected.get_or_insert(now));
+                self.stamp(|p| _ = p.ice_connected.get_or_insert(now));
             }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Some(CloseReason::Remote),
             _ => {}
@@ -526,6 +591,9 @@ impl Driver {
         }
         if self.backlog.len() > INBOUND_BACKLOG {
             return Err(CloseReason::InboundBacklog { capacity: INBOUND_BACKLOG, fill: self.backlog.len() });
+        }
+        if self.backlog.bytes > INBOUND_BACKLOG_BYTES {
+            return Err(CloseReason::InboundBacklog { capacity: INBOUND_BACKLOG_BYTES, fill: self.backlog.bytes });
         }
         Ok(())
     }
@@ -570,10 +638,90 @@ impl Driver {
         self.cut_link.as_ref().is_some_and(|cut| cut.load(Ordering::Acquire))
     }
 
-    fn count(&self, f: impl FnOnce(&mut LinkStats)) {
-        if let Ok(mut stats) = self.stats.lock() {
-            f(&mut stats);
+    fn count(&mut self, f: impl FnOnce(&mut LinkStats)) {
+        f(&mut self.counts);
+        self.unpublished = self.unpublished.max(Unpublished::Counts);
+    }
+
+    fn stamp(&mut self, f: impl FnOnce(&mut PhaseStamps)) {
+        f(&mut self.counts.phases);
+        self.unpublished = Unpublished::Phases;
+    }
+
+    /// Publishes the counters if they changed: waiting for the lock when `wait`, else skipped
+    /// (and tried again next turn) while a reader holds it. The link thread never waits on a
+    /// status read but for the phase stamps and the final counters.
+    fn publish(&mut self, wait: bool) {
+        if self.unpublished == Unpublished::Nothing {
+            return;
         }
+        let mut stats = if wait {
+            self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+        } else {
+            match self.stats.try_lock() {
+                Ok(stats) => stats,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            }
+        };
+        stats.clone_from(&self.counts);
+        drop(stats);
+        self.unpublished = Unpublished::Nothing;
+    }
+}
+
+/// What the link thread's counters hold that readers have not seen, least to most urgent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unpublished {
+    Nothing,
+    Counts,
+    /// A phase stamp: published before the event that reports it, waiting for the lock.
+    Phases,
+}
+
+/// Inbound events the caller has not taken yet, and the bytes they hold.
+#[derive(Default)]
+struct Backlog {
+    events: VecDeque<Inbound>,
+    bytes: usize,
+}
+
+impl Backlog {
+    fn push_back(&mut self, event: Inbound) {
+        self.bytes = self.bytes.saturating_add(inbound_bytes(&event));
+        self.events.push_back(event);
+    }
+
+    fn push_front(&mut self, event: Inbound) {
+        self.bytes = self.bytes.saturating_add(inbound_bytes(&event));
+        self.events.push_front(event);
+    }
+
+    fn pop_front(&mut self) -> Option<Inbound> {
+        let event = self.events.pop_front()?;
+        self.bytes = self.bytes.saturating_sub(inbound_bytes(&event));
+        Some(event)
+    }
+
+    fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Queues a send-buffer report, replacing one the caller has not taken yet if it is last.
+    fn report(&mut self, report: Inbound) {
+        match self.events.back_mut() {
+            Some(last @ Inbound::Buffered { .. }) => *last = report,
+            _ => self.push_back(report),
+        }
+    }
+}
+
+/// The payload bytes an inbound event holds.
+fn inbound_bytes(event: &Inbound) -> usize {
+    match event {
+        Inbound::Text(text) | Inbound::ReceivedText { text, .. } => text.len(),
+        Inbound::Binary(bytes) | Inbound::Audio { opus: bytes, .. } => bytes.len(),
+        _ => 0,
     }
 }
 
@@ -588,8 +736,9 @@ fn default_route_address() -> Option<IpAddr> {
 /// A UDP socket with a larger receive buffer, which std cannot set.
 fn bind_udp(address: SocketAddr) -> std::io::Result<UdpSocket> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    // Best effort: the system may cap it, and the default still works.
+    // Best effort: the system may cap them, and the defaults still work.
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
+    let _ = socket.set_send_buffer_size(SEND_SOCKET_BUFFER);
     socket.bind(&address.into())?;
     Ok(socket.into())
 }

@@ -352,9 +352,17 @@ impl Pump {
     /// ring is full (the cause is reported on the terminal channel, core spec 7) or the
     /// loop is gone.
     fn forward(&self, i: Inbound) -> bool {
-        if let Inbound::Closed(CloseReason::InboundBacklog { capacity, fill }) = i {
-            let _ = self.failure.send(Overflow::at(OverflowSource::TransportBacklog, capacity, fill));
-            return false;
+        match i {
+            Inbound::Closed(CloseReason::InboundBacklog { capacity, fill }) => {
+                let _ = self.failure.send(Overflow::at(OverflowSource::TransportBacklog, capacity, fill));
+                return false;
+            }
+            // Texts waiting for a data channel that stopped draining (bytes).
+            Inbound::Closed(CloseReason::OutboundBacklog { capacity, fill }) => {
+                let _ = self.failure.send(Overflow::at(OverflowSource::TransportOutput, capacity, fill));
+                return false;
+            }
+            _ => {}
         }
         let sent = match self.stamp(&i) {
             Some(at) => self.ring.send_at(at, i),
@@ -459,6 +467,17 @@ mod tests {
         let c = counts.snapshot();
         assert!(c.ring_full, "{c:?}");
         assert_eq!(c.forwarded, 2, "the third report was never taken: {c:?}");
+    }
+
+    /// Texts piling up for a data channel that stopped draining end the call as a transport
+    /// output overflow, in bytes.
+    #[test]
+    fn an_outbound_backlog_reports_the_transport_output_overflow() {
+        let (pump, link, mut ring, mut failure, _) = pump(4);
+        link.send(Inbound::Closed(CloseReason::OutboundBacklog { capacity: 1 << 20, fill: (1 << 20) + 7 })).unwrap();
+        let _ = pump.run();
+        assert!(ring.try_next().is_none());
+        assert_eq!(failure.try_next().map(|item| item.item), Some(Overflow::at(OverflowSource::TransportOutput, 1 << 20, (1 << 20) + 7)));
     }
 
     /// The server's messages are counted by kind: spoken input and stops are what the live tests see.

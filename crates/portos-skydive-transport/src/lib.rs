@@ -19,7 +19,7 @@
 //! - [`synthetic`]: a still H.264 picture with the app's STIME SEI, enough
 //!   video for the server to start the session (it waits for RTP).
 //!
-//! Pure logic everywhere: nothing here is Windows-only yet.
+//! Pure logic everywhere but `os`, which raises the rtc thread's priority on Windows.
 
 pub mod connect;
 pub mod credentials;
@@ -27,6 +27,7 @@ pub mod error;
 pub mod events;
 mod link_io;
 pub mod log;
+mod os;
 pub mod profile;
 pub mod signalling;
 pub mod str0m_transport;

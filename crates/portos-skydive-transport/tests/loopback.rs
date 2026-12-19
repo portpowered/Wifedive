@@ -450,3 +450,84 @@ fn a_text_over_64_kib_arrives_whole() {
     assert_eq!(got, text);
     close_within(link, LIMIT);
 }
+
+/// History waiting for the channel does not hold a text back: a result sent mid-reply goes out
+/// ahead of the frames still waiting, and the frames keep their own order.
+#[test]
+fn a_text_overtakes_waiting_history_frames() {
+    const FRAMES: usize = 64;
+    const FRAME: usize = 32 * 1024;
+    let (link, peer, _) = connected_pair(Script::default());
+    wait_for(&link, |e| matches!(e, Inbound::ChannelOpen { .. }).then_some(()));
+    for n in 0..FRAMES {
+        link.send(Outbound::Binary(vec![u8::try_from(n).unwrap(); FRAME])).unwrap();
+    }
+    let result = r#"{"type":"computer.command.results","event_id":"e1"}"#;
+    link.send(Outbound::Text(result.into())).unwrap();
+    let seen = peer.wait_for(LIMIT, |s| s.binaries.len() == FRAMES && !s.texts.is_empty());
+    assert_eq!(seen.texts, [result]);
+    // 2 MiB of frames take many round trips; the channel holds at most `HISTORY_IN_CHANNEL` of
+    // them (and one more frame) when the text is taken, so the text cannot be last.
+    let before = seen.binaries_before_text[0];
+    assert!(before < FRAMES / 2, "the text waited behind {before} of {FRAMES} frames");
+    let order: Vec<u8> = seen.binaries.iter().map(|b| b[0]).collect();
+    assert!(order.iter().enumerate().all(|(n, &b)| usize::from(b) == n), "frames out of order: {order:?}");
+    close_within(link, LIMIT);
+}
+
+/// `session.close` is not sent ahead of history already waiting (core spec 8, O7: nothing after
+/// it), and texts taken after it stay behind it.
+#[test]
+fn session_close_waits_behind_history() {
+    const FRAMES: usize = 32;
+    const FRAME: usize = 32 * 1024;
+    let (link, peer, _) = connected_pair(Script::default());
+    wait_for(&link, |e| matches!(e, Inbound::ChannelOpen { .. }).then_some(()));
+    for n in 0..FRAMES {
+        link.send(Outbound::Binary(vec![u8::try_from(n).unwrap(); FRAME])).unwrap();
+    }
+    let close = portos_skydive_transport::events::session_close();
+    link.send(Outbound::Text(close.clone())).unwrap();
+    link.send(Outbound::Text(r#"{"type":"late"}"#.into())).unwrap();
+    let seen = peer.wait_for(LIMIT, |s| s.texts.len() == 2);
+    assert_eq!(seen.texts, [close, r#"{"type":"late"}"#.to_owned()]);
+    assert_eq!(seen.binaries_before_text, [FRAMES, FRAMES], "{} frames", seen.binaries.len());
+    close_within(link, LIMIT);
+}
+
+/// A data channel that never drains does not let texts pile up without bound: past
+/// `OUTBOUND_TEXT_BYTES` the link closes with the backlog's size.
+#[test]
+fn texts_for_a_channel_that_never_drains_overflow() {
+    use portos_skydive_transport::str0m_transport::OUTBOUND_TEXT_BYTES;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const TEXT: usize = 64 * 1024;
+    let profile = Profile::macos_recorded().unwrap();
+    let mut config = loopback_config(&profile);
+    let hold = Arc::new(AtomicBool::new(false));
+    config.hold_channel = Some(Arc::clone(&hold));
+    let mut transport = Str0mTransport::new(config).unwrap();
+    let offer = transport.offer().unwrap();
+    let peer = Peer::answer(&offer, Script::default());
+    let link = Box::new(transport).start(&peer.answer).unwrap();
+    wait_for(&link, |e| matches!(e, Inbound::ChannelOpen { .. }).then_some(()));
+    hold.store(true, Ordering::Release);
+    let text = format!(r#"{{"type":"telemetry.report","pad":"{}"}}"#, "x".repeat(TEXT));
+    let mut sent = 0;
+    let deadline = Instant::now() + LIMIT;
+    let reason = loop {
+        assert!(Instant::now() < deadline, "no overflow after {sent} bytes");
+        // The link stops taking messages once it has closed.
+        if sent <= 2 * OUTBOUND_TEXT_BYTES && link.send(Outbound::Text(text.clone())).is_ok() {
+            sent += text.len();
+        }
+        if let Some(Inbound::Closed(reason)) = link.recv_timeout(Duration::from_millis(1)) {
+            break reason;
+        }
+    };
+    let CloseReason::OutboundBacklog { capacity, fill } = reason else { panic!("closed for another reason: {reason:?}") };
+    assert_eq!(capacity, OUTBOUND_TEXT_BYTES);
+    assert!(fill > OUTBOUND_TEXT_BYTES && fill <= OUTBOUND_TEXT_BYTES + text.len(), "{fill}");
+    close_within(link, LIMIT);
+}
