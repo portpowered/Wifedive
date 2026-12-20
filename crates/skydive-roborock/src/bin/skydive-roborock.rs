@@ -62,7 +62,8 @@ struct Args {
     /// Drive with a script instead of the model (see `--script`).
     #[arg(long)]
     no_agent: bool,
-    /// The script for `--no-agent` (a built-in demo when not given).
+    /// The script for `--no-agent`, one step a line: `click <button>`, `hold <button> <ms>`,
+    /// `wait <ms>`, `line <tokens>`, `stop`, `home` (a built-in demo when not given).
     #[arg(long)]
     script: Option<PathBuf>,
     /// Stop after this many seconds.

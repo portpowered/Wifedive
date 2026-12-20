@@ -5,9 +5,12 @@
 //! click forward        # one step (or one sound: happy, sad, alarm)
 //! hold left 1500       # hold a move button for 1.5 s
 //! wait 500             # do nothing for 0.5 s
+//! line F0.6 L45        # run a move line, as typed into MOVE
+//! stop                 # STOP: clear the queue and halt
+//! home                 # GO HOME
 //! ```
 //!
-//! Buttons: `forward`, `back`, `left`, `right`, `around`, `happy`, `sad`, `alarm`.
+//! Buttons: `forward`, `back`, `left`, `right`, `around`, `happy`, `sad`, `alarm`, `stop`, `home`.
 
 use std::time::Duration;
 
@@ -17,11 +20,15 @@ use crate::panel::PanelButton;
 use crate::sounds::Sound;
 
 /// One line of a script.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Click(PanelButton),
     Hold(PanelButton, Duration),
     Wait(Duration),
+    /// A move line, its tokens joined by single spaces.
+    Line(String),
+    Stop,
+    Home,
 }
 
 /// Reads a script.
@@ -36,12 +43,20 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
-        let bad = || format!("line {}: expected `click <button>`, `hold <button> <ms>` or `wait <ms>`, not `{line}`", n + 1);
+        let bad = || {
+            format!(
+                "line {}: expected `click <button>`, `hold <button> <ms>`, `wait <ms>`, `line <tokens>`, `stop` or `home`, not `{line}`",
+                n + 1
+            )
+        };
         let ms = |w: &str| w.parse::<u64>().map(Duration::from_millis).map_err(|_| bad());
         let step = match words.as_slice() {
             ["click", b] => Step::Click(button(b).ok_or_else(bad)?),
             ["hold", b, t] => Step::Hold(button(b).ok_or_else(bad)?, ms(t)?),
             ["wait", t] => Step::Wait(ms(t)?),
+            ["line", tokens @ ..] if !tokens.is_empty() => Step::Line(tokens.join(" ")),
+            ["stop"] => Step::Stop,
+            ["home"] => Step::Home,
             _ => return Err(bad()),
         };
         steps.push(step);
@@ -61,6 +76,8 @@ pub fn button(name: &str) -> Option<PanelButton> {
         "happy" => PanelButton::Sound(Sound::Happy),
         "sad" => PanelButton::Sound(Sound::Sad),
         "alarm" => PanelButton::Sound(Sound::Alarm),
+        "stop" => PanelButton::Stop,
+        "home" => PanelButton::GoHome,
         _ => return None,
     })
 }
@@ -71,14 +88,17 @@ pub fn run(app: &App, steps: &[Step], stopped: impl Fn() -> bool) {
         if stopped() {
             return;
         }
-        match *step {
-            Step::Click(b) => app.click(b),
+        match step {
+            Step::Click(b) => app.click(*b),
             Step::Hold(b, t) => {
-                app.press(b);
-                sleep_unless(t, &stopped);
-                app.release(b);
+                app.press(*b);
+                sleep_unless(*t, &stopped);
+                app.release(*b);
             }
-            Step::Wait(t) => sleep_unless(t, &stopped),
+            Step::Wait(t) => sleep_unless(*t, &stopped),
+            Step::Line(text) => app.run_line(text),
+            Step::Stop => app.click(PanelButton::Stop),
+            Step::Home => app.click(PanelButton::GoHome),
         }
     }
 }
@@ -121,5 +141,22 @@ mod tests {
         assert!(bad.as_ref().is_err_and(|e| e.starts_with("line 2:")), "{bad:?}");
         assert!(parse("hold forward soon").is_err());
         assert!(parse(DEMO).is_ok());
+    }
+
+    #[test]
+    fn a_script_runs_lines_stops_and_goes_home() {
+        let steps = parse("line F0.6  L45 # square corner\nstop\nhome\nclick stop\nclick home\n");
+        assert_eq!(
+            steps,
+            Ok(vec![
+                Step::Line("F0.6 L45".into()),
+                Step::Stop,
+                Step::Home,
+                Step::Click(PanelButton::Stop),
+                Step::Click(PanelButton::GoHome),
+            ])
+        );
+        assert!(parse("line").is_err(), "a line needs tokens");
+        assert!(parse("stop now").is_err());
     }
 }

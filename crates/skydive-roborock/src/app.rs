@@ -1,5 +1,6 @@
 //! The controller as a Skydive host: the panel is the surface the model sees, its input sink
-//! presses the panel's buttons, and every move, sound and input goes on the timeline.
+//! presses the panel's buttons and types into its MOVE and NOTES lines, and every move, sound and
+//! input goes on the timeline.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,16 +10,51 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
-use crate::controls::Controls;
+use crate::controls::{Controls, Resolver};
 use crate::keys::{key_action, key_holds};
+use crate::line::Item;
 use crate::moves::Motion;
-use crate::panel::{Panel, PanelButton, PanelState};
+use crate::panel::{FIELD_MAX, Field, Panel, PanelButton, PanelState};
 use crate::robot::{Camera, Robot, RobotError, Speaker};
-use crate::sounds::{SAMPLE_RATE, Sound, pcm};
+use crate::sounds::{SAMPLE_RATE, Sound, notes, pcm};
 use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
+const VK_BACKSPACE: u16 = 0x08;
+const VK_ENTER: u16 = 0x0D;
+const VK_SPACE: u16 = 0x20;
+
+/// The built-in sounds by name for `♪name` in a move line (`♪happy`, `♪sad`, `♪alarm`); no
+/// macros yet.
+struct BuiltInSounds;
+
+impl Resolver for BuiltInSounds {
+    fn moves(&self, name: &str, _scale: f64) -> Result<Vec<Item>, String> {
+        Err(format!("no macro named {name}"))
+    }
+
+    fn sound(&self, name: &str) -> Result<Vec<i16>, String> {
+        Sound::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(name)).map(pcm).ok_or_else(|| format!("no sound named {name}"))
+    }
+}
+
+/// The MOVE and NOTES lines and which has focus.
+#[derive(Default)]
+struct Fields {
+    move_text: String,
+    notes_text: String,
+    focus: Option<Field>,
+}
+
+impl Fields {
+    fn text_mut(&mut self, f: Field) -> &mut String {
+        match f {
+            Field::Move => &mut self.move_text,
+            Field::Notes => &mut self.notes_text,
+        }
+    }
+}
 
 /// The robot the panel drives: its moves, camera and speaker.
 #[derive(Clone)]
@@ -37,6 +73,7 @@ struct Shared {
     /// The sound playing, and until when.
     sound: Mutex<Option<(Sound, Instant)>>,
     note: Mutex<Option<String>>,
+    fields: Mutex<Fields>,
     inputs: AtomicU64,
     /// Moves finished whose effect has not been seen on camera yet: `(seq, done)`.
     unseen: Arc<Mutex<Vec<(u64, Instant)>>>,
@@ -59,6 +96,8 @@ impl App {
         parts.robot.start_session()?;
         timeline.row("session", json!({ "what": "remote control started" }));
         let controls = Controls::start(Arc::clone(&parts.robot));
+        controls.set_resolver(Arc::new(BuiltInSounds));
+        controls.set_speaker(Arc::clone(&parts.speaker));
         let unseen = Arc::new(Mutex::new(Vec::new()));
         {
             let (timeline, unseen) = (Arc::clone(&timeline), Arc::clone(&unseen));
@@ -77,6 +116,7 @@ impl App {
             timeline,
             sound: Mutex::new(None),
             note: Mutex::new(None),
+            fields: Mutex::new(Fields::default()),
             inputs: AtomicU64::new(0),
             unseen,
             stop: AtomicBool::new(false),
@@ -133,10 +173,21 @@ impl App {
         self.shared.release(b, "script");
     }
 
-    /// Presses and releases: one step, or one sound.
+    /// Presses and releases: one step, one sound, STOP, GO HOME, Go or Play.
     pub fn click(&self, b: PanelButton) {
         self.shared.press(b, "script");
         self.shared.release(b, "script");
+    }
+
+    /// Runs a move line, as if typed into MOVE (a bad token shows on the status line).
+    pub fn run_line(&self, text: &str) {
+        self.shared.run_line(text, "script");
+    }
+
+    /// The text in field `f`.
+    #[must_use]
+    pub fn field_text(&self, f: Field) -> String {
+        self.shared.fields().text_mut(f).clone()
     }
 
     /// Stops: releases everything (no new move is sent), waits for a running move, ends remote
@@ -169,17 +220,97 @@ impl Drop for App {
 }
 
 impl Shared {
+    /// Notes an input on the timeline; any input counts as an action (a line keeps driving).
     fn input_row(&self, by: &str, what: String) {
+        self.controls.action();
         let seq = self.inputs.fetch_add(1, Ordering::Relaxed) + 1;
         self.timeline.row("input", json!({ "seq": seq, "by": by, "what": what }));
     }
 
+    fn fields(&self) -> std::sync::MutexGuard<'_, Fields> {
+        self.fields.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn press(&self, b: PanelButton, by: &str) {
+        match b {
+            PanelButton::Field(f) => {
+                self.input_row(by, format!("focus {}", f.label()));
+                self.fields().focus = Some(f);
+                return;
+            }
+            PanelButton::Go => return self.enter(Field::Move, by),
+            PanelButton::Play => return self.enter(Field::Notes, by),
+            _ => {}
+        }
         self.input_row(by, format!("press {}", b.label()));
         match b {
             PanelButton::Move(m) => self.controls.press(m),
             PanelButton::Sound(s) => self.play(s),
+            PanelButton::Stop => self.controls.stop(),
+            PanelButton::GoHome => self.controls.go_home(),
+            PanelButton::Go | PanelButton::Play | PanelButton::Field(_) => {}
         }
+    }
+
+    /// Runs the MOVE line or plays the NOTES line: Go, Play, or Enter in the field. A line that
+    /// runs is cleared; a refused one stays to be fixed.
+    fn enter(&self, f: Field, by: &str) {
+        let text = self.fields().text_mut(f).trim().to_owned();
+        let ok = match f {
+            Field::Move => self.run_line(&text, by),
+            Field::Notes => self.play_notes(&text, by),
+        };
+        if ok {
+            self.fields().text_mut(f).clear();
+        }
+    }
+
+    fn run_line(&self, text: &str, by: &str) -> bool {
+        self.input_row(by, format!("line {text}"));
+        match self.controls.run_line(text) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!(error = %e, "move line refused");
+                false
+            }
+        }
+    }
+
+    fn play_notes(&self, text: &str, by: &str) -> bool {
+        self.input_row(by, format!("notes {text}"));
+        let played = notes(text).and_then(|samples| self.parts.speaker.play(&samples).map_err(|e| e.to_string()));
+        self.timeline.row("sound", json!({ "notes": text, "ok": played.is_ok() }));
+        match played {
+            Ok(()) => true,
+            Err(e) => {
+                *self.note.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("NOTES: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Edits the focused field: typed text, Enter, Backspace. False when no field has focus.
+    fn type_into(&self, text: &str, by: &str) -> bool {
+        let Some(f) = self.fields().focus else {
+            return false;
+        };
+        for c in text.chars() {
+            match c {
+                '\n' | '\r' => self.enter(f, by),
+                '\u{8}' => {
+                    self.fields().text_mut(f).pop();
+                }
+                c if !c.is_control() => {
+                    let mut fields = self.fields();
+                    let field = fields.text_mut(f);
+                    if field.chars().count() < FIELD_MAX {
+                        field.push(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     fn release(&self, b: PanelButton, by: &str) {
@@ -230,6 +361,10 @@ fn paint(s: &Shared) {
             }
             sound.map(|(s, _)| s)
         };
+        let (move_text, notes_text, focus) = {
+            let fields = s.fields();
+            (fields.move_text.clone(), fields.notes_text.clone(), fields.focus)
+        };
         let state = PanelState {
             status: s.controls.status(),
             camera_age_ms: camera
@@ -237,6 +372,9 @@ fn paint(s: &Shared) {
                 .map(|f| u64::try_from(now.saturating_duration_since(f.captured).as_millis()).unwrap_or(u64::MAX)),
             note: s.note.lock().unwrap_or_else(PoisonError::into_inner).clone(),
             sound_playing: sound,
+            move_text,
+            notes_text,
+            focus,
         };
         s.panel.draw(&mut buf, camera.as_ref(), &state);
         let seen = s.controls.acknowledged().unwrap_or(0);
@@ -253,7 +391,9 @@ fn paint(s: &Shared) {
 }
 
 /// The model's input on the panel: a left click on a button presses it until the button comes
-/// up, the arrow keys hold moves, other mapped keys (and the digits 1–3 typed) click.
+/// up, the arrow keys hold moves, other mapped keys (and the digits 1–3 typed) click. A click on
+/// MOVE or NOTES focuses it: typed text then goes into it, Enter runs it and Backspace deletes; a
+/// click on anything else but Go and Play takes the focus away. Esc is STOP, always.
 pub struct PanelInput {
     shared: Arc<Shared>,
     pointer: (u32, u32),
@@ -275,9 +415,13 @@ impl InputSink for PanelInput {
         }
         if down {
             let Some(b) = self.shared.panel.hit(self.pointer.0, self.pointer.1) else {
+                self.shared.fields().focus = None;
                 self.shared.input_row("model", format!("click at {},{} (no button)", self.pointer.0, self.pointer.1));
                 return Ok(());
             };
+            if !matches!(b, PanelButton::Field(_) | PanelButton::Go | PanelButton::Play) {
+                self.shared.fields().focus = None;
+            }
             if let Some(held) = self.mouse.take() {
                 self.shared.release(PanelButton::Move(held), "model");
             }
@@ -297,6 +441,17 @@ impl InputSink for PanelInput {
 
     fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
         let vk = key.vk();
+        if self.shared.fields().focus.is_some() && matches!(vk, VK_ENTER | VK_BACKSPACE | VK_SPACE) {
+            if down {
+                let typed = match vk {
+                    VK_ENTER => "\n",
+                    VK_BACKSPACE => "\u{8}",
+                    _ => " ",
+                };
+                self.shared.type_into(typed, "model");
+            }
+            return Ok(());
+        }
         let Some(b) = key_action(vk) else {
             return Ok(());
         };
@@ -316,6 +471,9 @@ impl InputSink for PanelInput {
     }
 
     fn text(&mut self, text: &str) -> Result<(), InputError> {
+        if self.shared.type_into(text, "model") {
+            return Ok(());
+        }
         for c in text.chars() {
             if c.is_ascii_digit()
                 && let Some(b) = key_action(u16::from(c as u8))
@@ -332,9 +490,10 @@ impl InputSink for PanelInput {
     }
 }
 
-/// What the model is told the panel is, before the owner's own instructions.
-pub const PANEL_GUIDE: &str = "You are driving a robot vacuum through its camera. The screen shows the camera picture and a row \
-of buttons: Forward, Back, Turn left, Turn right, Turn around, and three sounds (Happy, Sad, Alarm). Click a move button for one \
-step (about 30 cm, or 30 degrees for a turn). Press and hold a move button, or hold an arrow key, to keep moving; the robot \
-stops within one step of letting go. Keys 1, 2 and 3 play the sounds. Only one move runs at a time: the status line under the \
-picture says which move is running and which finished last. Wait for a move to finish before judging where you are.";
+/// What the model is told the panel is, before the owner's own instructions (under 600
+/// characters).
+pub const PANEL_GUIDE: &str = "You drive a robot vacuum through its camera. Buttons: Forward/Back (30 cm), Turn left/right \
+(30 deg), Turn around, STOP, GO HOME, sounds; hold one (or an arrow key) to keep going. For exact moves click MOVE, type tokens, \
+press Enter: F0.6 forward 0.6 m, B0.3 back, L45/R90 turn degrees, AL0.5/AR0.5 quarter arc of radius 0.5 m, M0.2,0,0.5 raw \
+move (m/s, rad/s, s), W2 wait 2 s. At most 12 tokens and 6 s queued. NOTES plays notes like C5 E5 G5 /fast. The status line \
+shows the move running, what is queued and errors. Esc is STOP. STOP when unsure.";

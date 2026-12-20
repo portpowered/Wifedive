@@ -68,6 +68,26 @@ By default a call uses Codex's sign-in (`$CODEX_HOME/auth.json` or `~/.codex/aut
 `crates/skydive-roborock` is a full host: a simulated robot whose camera arrives over local
 WebRTC, a panel with move and sound buttons, a per-action timeline and optional recording.
 
+The panel shows the camera, two columns of buttons (Forward, Back, Turn left, Turn right, Turn
+around, STOP, GO HOME and the sounds), and under the camera two text lines:
+
+- **MOVE** takes a move line: click it, type, press Enter (or Go). `F0.6` forward 0.6 m, `B0.3`
+  back, `L45`/`R90` turn in degrees, `AL0.5`/`AR0.5` a quarter circle of that radius, `M0.2,0,0.5`
+  one raw robot move (m/s, rad/s, s), `W2` wait 2 s, `♪happy` a sound. Each token becomes the
+  shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
+  bad token, or one that would queue more, refuses the whole line and the status line names it
+  (`token 1 "X1": ...`). A refused line stays in the field to be fixed.
+- **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, `/slow`, `/normal` or
+  `/fast`. At most 16 notes and 4 s.
+- **STOP** (or Esc, always) clears the queue and halts the robot at once. **GO HOME** clears the
+  queue and sends the robot to its dock; the next move enters remote control again.
+- A line's moves go out 150 ms before the one running ends, so the robot does not stop between
+  them. If the model does nothing for 10 s, the current move finishes and the rest of the line is
+  dropped.
+
+A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <button> <ms>`,
+`wait <ms>`, `line <tokens>`, `stop` and `home`.
+
 ```sh
 skydive-roborock --robot sim --no-agent                      # a scripted demo, no model
 skydive-roborock --robot sim --instructions "explore the room" --record ./run
@@ -89,13 +109,18 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
 - **Start:** `remote-control/start-session`, then the camera session
   (`rtc-session/initiate-session-with-offer`; the offer carries the public address STUN reports,
   because the robot's side has no trickle ICE), the first picture, then the call.
-- **Moves:** one `move` at a time, each waiting for its reply. The robot's refusals show on the
-  panel's status line (another move running, a move that was not carried out, a value out of
-  range, remote control not active). A move whose reply is lost is reported as outcome unknown
-  and is never sent again by itself.
+- **Moves:** a `move` is answered once the robot accepts it, and a newer move takes over the one
+  running. A button step is held for its length, so a hold drives without stopping; a move line's
+  moves are chained the same way, or sent as `move-batch` when the route offers it. `seqNum`
+  keeps counting for the robot's whole life. The robot's refusals show on the panel's status line
+  (a move that was not carried out, a value out of range, remote control not active). A move
+  whose reply is lost is reported as outcome unknown and is never sent again by itself.
+- **STOP** sends `stop-session` at once, without waiting for a move's reply; remote control stays
+  on. **GO HOME** sends `stop-session`, `end-session` and `robotic-vacuum-cleaner/return-to-dock`,
+  each even if one before it failed.
 - **Sounds:** over the camera session when the robot takes its audio, otherwise as a WAV through
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
-- **Stop** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
+- **Ending a run** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
   finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
 - **IDs:** `--endpoint` and `--route` take the short IDs Port OS shows (`me/ep/...`, `me/r/...`),
   a bare UUID, or the full `port1/principals/...` ID. Short ones are the linked account's.

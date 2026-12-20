@@ -1,13 +1,15 @@
 //! The panel as a Skydive host, against the simulated robot over loopback WebRTC: a fake model
-//! server clicks the Forward button and the robot moves; a sound reaches the robot's speaker.
+//! server clicks the Forward button and the robot moves; a sound reaches the robot's speaker; the
+//! model's typed move line drives the robot, Esc stops it and Go home docks it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::json;
-use skydive::{Config, Credentials, Size};
-use skydive_roborock::app::App;
+use skydive::{Button, Config, Credentials, InputSink, Key, Size};
+use skydive_roborock::app::{App, PANEL_GUIDE, PanelInput};
+use skydive_roborock::panel::{Field, PanelState, status_lines};
 use skydive_roborock::rtc::SimRig;
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::{Bounds, Motion, Panel, PanelButton, Robot, Sound, World};
@@ -113,6 +115,86 @@ fn a_sound_goes_over_the_camera_session_and_a_second_is_refused_while_it_plays()
     assert_eq!(sounds.len(), 2, "{sounds:?}");
     assert_eq!(sounds[0]["ok"], true);
     assert_eq!(sounds[1]["ok"], false, "the second sound is refused while the first plays");
+    app.stop();
+    rig.stop();
+}
+
+/// Clicks the centre of `b` as the model would.
+fn click(input: &mut PanelInput, app: &App, b: PanelButton) {
+    let (x, y, w, h) = app.panel().button_rect(b);
+    assert_eq!(input.pointer(x + w / 2, y + h / 2), Ok(()));
+    assert_eq!(input.button(Button::Left, true), Ok(()));
+    assert_eq!(input.button(Button::Left, false), Ok(()));
+}
+
+fn press_key(input: &mut PanelInput, key: Key) {
+    assert_eq!(input.key(key, true), Ok(()));
+    assert_eq!(input.key(key, false), Ok(()));
+}
+
+#[test]
+fn the_model_types_a_move_line_stops_it_with_esc_and_sends_the_robot_home() {
+    let (rig, app, _surface, timeline) = rig_and_app();
+    let mut input = app.input();
+    let start = rig.sim.pose();
+
+    click(&mut input, &app, PanelButton::Field(Field::Move));
+    assert_eq!(input.text("F0.6 L45"), Ok(()));
+    press_key(&mut input, Key::ENTER);
+    until("the line to finish", || {
+        let s = app.controls().status();
+        s.last_done == Some(2) && s.queued_ms == 0 && s.running.is_none() && !rig.sim.moving()
+    });
+    let pose = rig.sim.pose();
+    let moved = (pose.x - start.x).hypot(pose.y - start.y);
+    // The turn is sent 150 ms early and takes over the last 150 ms of the drive.
+    assert!(moved > 0.54 && moved < 0.62, "moved {moved} m: {pose:?}");
+    assert!(((pose.heading - start.heading).to_degrees() - 45.0).abs() < 3.0, "{pose:?}");
+    assert_eq!(app.controls().status().last_error, None);
+    let inputs = timeline.rows("input");
+    assert!(inputs.iter().any(|r| r["what"] == "line F0.6 L45"), "{inputs:?}");
+
+    // Esc stops the robot halfway through a line, even with the MOVE line focused.
+    click(&mut input, &app, PanelButton::Field(Field::Move));
+    assert_eq!(input.text("F1.5"), Ok(()));
+    press_key(&mut input, Key::ENTER);
+    let before = rig.sim.pose();
+    until("the robot to drive", || rig.sim.pose().x.hypot(rig.sim.pose().y) > before.x.hypot(before.y) + 0.05);
+    press_key(&mut input, Key::ESCAPE);
+    until("the robot to stop", || !rig.sim.moving());
+    let stopped = rig.sim.pose();
+    assert!((stopped.x - before.x).hypot(stopped.y - before.y) < 1.0, "stopped well short of 1.5 m: {stopped:?}");
+    assert_eq!(app.controls().status().queued_ms, 0);
+
+    click(&mut input, &app, PanelButton::GoHome);
+    assert!(app.controls().status().going_home);
+    until("the robot to dock", || rig.sim.docked() == Ok(Some(true)));
+    until("the panel to see it docked", || !app.controls().status().going_home);
+    app.stop();
+    rig.stop();
+}
+
+#[test]
+fn a_bad_token_is_named_on_the_status_line_and_the_guide_is_short() {
+    let (rig, app, _surface, _timeline) = rig_and_app();
+    let mut input = app.input();
+    click(&mut input, &app, PanelButton::Field(Field::Move));
+    assert_eq!(input.text("X1 F0.3\n"), Ok(()), "a typed newline is Enter");
+    until("the error", || app.controls().status().last_error.is_some());
+    let state = PanelState { status: app.controls().status(), ..PanelState::default() };
+    let lines = status_lines(&state);
+    assert!(lines.iter().any(|l| l.contains(r#"token 1 "X1""#)), "{lines:?}");
+    assert_eq!(app.controls().status().last_done, None, "nothing of the line was sent");
+    assert_eq!(app.field_text(Field::Move), "X1 F0.3", "a refused line stays to be fixed");
+    // Backspace edits the focused line; digits typed into it do not play sounds.
+    press_key(&mut input, Key::BACKSPACE);
+    assert_eq!(input.text("6"), Ok(()));
+    assert_eq!(app.field_text(Field::Move), "X1 F0.6");
+
+    assert!(PANEL_GUIDE.len() < 600, "{} characters", PANEL_GUIDE.len());
+    for needle in ["F0.6", "L45", "AL0.5", "M0.2,0,0.5", "W2", "STOP when unsure"] {
+        assert!(PANEL_GUIDE.contains(needle), "the guide names {needle}");
+    }
     app.stop();
     rig.stop();
 }
