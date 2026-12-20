@@ -217,4 +217,25 @@ mod tests {
         let f = Failure::from(skydive::sessions::show(tmp.path(), "nope").unwrap_err());
         assert_eq!((f.code(), f.reason()), (USAGE, Some("SESSION_NOT_FOUND")));
     }
+
+    #[test]
+    fn session_refusals_have_their_codes_and_reasons() {
+        use skydive::sessions::{Request, SESSION_FILE, open};
+        let tmp = tempfile::tempdir().unwrap();
+        let refused = |store: std::path::PathBuf| {
+            let req = Request { session: Some("t".into()), new: false, fresh: false, store: Some(store) };
+            Failure::from(open(&req, std::time::UNIX_EPOCH).map(drop).unwrap_err())
+        };
+        // A store that is a file cannot be written.
+        let file = tmp.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let f = refused(file);
+        assert_eq!((f.code(), f.reason()), (FAILURE, Some("STORE_UNWRITABLE")));
+        // A session saved by a newer version is left alone.
+        let newer = tmp.path().join("newer");
+        std::fs::create_dir_all(newer.join("t")).unwrap();
+        std::fs::write(newer.join("t").join(SESSION_FILE), r#"{"format": 99}"#).unwrap();
+        let f = refused(newer);
+        assert_eq!((f.code(), f.reason()), (USAGE, Some("SESSION_NEWER")));
+    }
 }

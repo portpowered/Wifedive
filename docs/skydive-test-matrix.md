@@ -247,6 +247,12 @@ shutdown while the fixture still holds the home lock. The installed-product and 
 | errors | `CALL_LOOP_FAILED` | — | automated | `crates/portos-skydive/src/worker/history.rs::a_missing_loop_report_keeps_only_the_typed_error_fields` | Covers the diagnostic projection. |
 | errors | `WORKER_CRASHED` | — | automated | `crates/portos/tests/wifedive.rs::the_daemon_records_a_worker_crash_and_keeps_the_last_thousand_calls` | |
 | errors | `TOKEN_EXPIRED` | — | automated | `crates/portos-cloud/src/controller/tests.rs::an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loops`; `crates/portos-cloud/src/token_source.rs::a_token_inside_the_refresh_margin_is_expired` |  |
+| errors | `PLATFORM_UNSUPPORTED` | — | automated | `crates/skydive-cli/src/exit.rs::each_failure_has_its_code_and_reason`; `crates/skydive-cli/tests/cli.rs::desktop_is_refused_off_windows_with_its_own_code_and_reason` | The process test runs off Windows only. |
+| errors | `DESKTOP_POLICY_MISSING` | — | automated | `crates/skydive-cli/src/exit.rs::each_failure_has_its_code_and_reason`; `crates/skydive-cli/tests/cli.rs::desktop_with_the_model_is_refused_until_it_has_a_policy_layer` | The process test runs on Windows only. |
+| errors | `NOT_SIGNED_IN` | — | automated | `crates/skydive-cli/src/exit.rs::not_signed_in_keeps_the_engines_reason_as_the_cause` |  |
+| errors | `SESSION_NOT_FOUND` | — | automated | `crates/skydive-cli/src/exit.rs::not_signed_in_keeps_the_engines_reason_as_the_cause`; `crates/skydive-cli/tests/cli.rs::sessions_are_listed_shown_and_refused_while_in_use` |  |
+| errors | `STORE_UNWRITABLE` | — | automated | `crates/skydive-cli/src/exit.rs::session_refusals_have_their_codes_and_reasons` |  |
+| errors | `SESSION_NEWER` | — | automated | `crates/skydive-cli/src/exit.rs::session_refusals_have_their_codes_and_reasons` |  |
 
 ## W14 store invariants
 
