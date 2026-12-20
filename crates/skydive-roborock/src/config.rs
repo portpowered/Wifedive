@@ -12,7 +12,8 @@
 //! pin_file = "/run/secrets/pin"                     # only when the camera asks for a PIN
 //! codex_auth = "/run/secrets/codex/auth.json"
 //! stun = ["stun.l.google.com:19302"]
-//! turn = "relay.example.net:3478"                   # for `check`
+//! turn = "relay.example.net:3478"                   # for `check`, `answer` and `join`
+//! turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in, for `answer` and `join`
 //! log = "json"                                      # or "text"
 //! macros = "/data/macros.json"                      # the owner's macros, read only
 //!
@@ -75,6 +76,7 @@ pub struct RobotConfig {
     pub codex_auth: Option<PathBuf>,
     pub stun: Option<Vec<String>>,
     pub turn: Option<String>,
+    pub turn_credentials: Option<PathBuf>,
     pub log: Option<LogFormat>,
     pub macros: Option<PathBuf>,
     pub steps: Option<StepsConfig>,
@@ -129,6 +131,7 @@ impl RobotConfig {
         fix(&mut self.pin_file);
         fix(&mut self.codex_auth);
         fix(&mut self.macros);
+        fix(&mut self.turn_credentials);
         if let Some(rest) = self.instructions.as_deref().and_then(|i| i.strip_prefix('@'))
             && Path::new(rest).is_relative()
         {
@@ -152,6 +155,8 @@ pub struct Flags {
     pub codex_auth: Option<PathBuf>,
     pub stun: Vec<String>,
     pub turn: Option<String>,
+    /// `--turn-credentials`.
+    pub turn_credentials: Option<PathBuf>,
     pub log: Option<LogFormat>,
     /// `--macros`.
     pub macros: Option<PathBuf>,
@@ -171,6 +176,8 @@ pub struct Settings {
     pub codex_auth: Option<PathBuf>,
     pub stun: Vec<String>,
     pub turn: Option<String>,
+    /// The file holding the relay's username and password (`answer`, `join`).
+    pub turn_credentials: Option<PathBuf>,
     pub log: LogFormat,
     /// The owner's read-only macros file.
     pub macros: Option<PathBuf>,
@@ -204,6 +211,7 @@ impl Settings {
             codex_auth: flags.codex_auth.or(config.codex_auth),
             stun,
             turn: flags.turn.or(config.turn),
+            turn_credentials: flags.turn_credentials.or(config.turn_credentials),
             log: flags.log.or(config.log).unwrap_or_default(),
             macros: flags.macros.or(config.macros),
             steps,
@@ -225,6 +233,7 @@ portos_token_file = "/run/secrets/portos/token"
 stun = ["a:1", "b:2"]
 log = "json"
 macros = "shapes.json"
+turn_credentials = "turn.json"
 
 [steps]
 drive_m = 0.5
@@ -245,6 +254,7 @@ turn_deg = 45
         assert_eq!(s.stun, ["a:1", "b:2"]);
         assert_eq!(s.log, LogFormat::Json);
         assert_eq!(s.macros, Some(Path::new("cfg").join("shapes.json")));
+        assert_eq!(s.turn_credentials, Some(Path::new("cfg").join("turn.json")));
         assert_eq!(s.steps, Steps { drive_m: 0.5, turn_deg: 45.0 });
     }
 

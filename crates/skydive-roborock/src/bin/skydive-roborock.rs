@@ -12,6 +12,8 @@
 //! skydive-roborock sessions                                           # list saved sessions
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --hear robot   # the model hears the robot only
 //! skydive-roborock --robot sim --view                                 # watch what the model sees
+//! skydive-roborock join vm --container robot-kitchen -- --config /config/robot.toml
+//!                                                    # talk to a run on a VM, see its panel
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -47,6 +49,7 @@ use skydive_roborock::mic::{self, MicPump, OwnerFeed, OwnerMic, TalkKey};
 use skydive_roborock::mixer::{self, HeardSpeaker, Mixer, SourceHandle};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id, is_sign_in_error};
 use skydive_roborock::recorder::Recorder;
+use skydive_roborock::relay::{self, AnswerSession, Answerer, JoinSession, Joiner, RelayConfig, RelayError, TurnCredentials};
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::sessions::{self, RunLine};
 use skydive_roborock::timeline::Timeline;
@@ -100,9 +103,12 @@ struct Args {
     /// [default: stun.l.google.com:19302].
     #[arg(long, global = true)]
     stun: Vec<String>,
-    /// `check`: a TURN relay (`host:port`) to reach.
+    /// The TURN relay (`host:port`): reached by `check`, and the media path of `answer` and `join`.
     #[arg(long, global = true)]
     turn: Option<String>,
+    /// `answer` and `join`: a file holding the relay's `{"username": ..., "password": ...}`.
+    #[arg(long, global = true)]
+    turn_credentials: Option<PathBuf>,
     /// `--robot portos`: the Port OS home holding this computer's link.
     #[arg(long, global = true)]
     portos_home: Option<PathBuf>,
@@ -187,6 +193,13 @@ fn check_hearing(args: &Args) -> Result<(), Failure> {
     if args.no_agent {
         return Ok(());
     }
+    if matches!(args.command, Some(Command::Answer)) {
+        // The owner's voice comes from `join`; the VM has no microphone of its own.
+        return match args.owner_mic {
+            Some(OwnerMicArg::On | OwnerMicArg::Hold) => Err(Failure::usage("answer hears the owner through join: drop --owner-mic")),
+            _ => Ok(()),
+        };
+    }
     match args.owner_mic() {
         OwnerMic::Hold if !args.view => Err(Failure::usage("--owner-mic hold needs --view: hold Space in its window to talk")),
         OwnerMic::On | OwnerMic::Hold if !cfg!(windows) => {
@@ -253,6 +266,41 @@ enum Command {
     /// Check everything a run needs, without moving the robot: the sign-ins, the robot's endpoint,
     /// chatgpt.com, STUN and the TURN relay. Prints each round trip.
     Check,
+    /// Run with the owner far away (started by `join` over SSH): read one offer line on standard
+    /// input, write one answer line on standard output, then send the panel to the owner and hand
+    /// their voice to the model, through the TURN relay. The run's own flags go before `answer`.
+    /// The run stops when standard input ends.
+    Answer,
+    /// Talk to a run on a VM and watch its panel: runs `<ssh> -T <target> docker exec -i
+    /// <container> skydive-roborock <args after --> answer`, swaps the offer and the answer over
+    /// that pipe, then sends this computer's microphone and shows the panel, through the TURN relay.
+    Join(JoinArgs),
+}
+
+/// `join`'s own arguments.
+#[derive(clap::Args, Debug)]
+struct JoinArgs {
+    /// The VM, as SSH takes it (`user@host`, or a name from ~/.ssh/config).
+    target: String,
+    /// The container running `skydive-roborock` on the VM.
+    #[arg(long, default_value = "skydive-roborock")]
+    container: String,
+    /// The SSH program.
+    #[arg(long, default_value = "ssh")]
+    ssh: String,
+    /// This computer's microphone: `on`, `hold` (only while Space is held in the window) or
+    /// `off`. Windows only for now; `on` there, `off` elsewhere.
+    #[arg(long, value_enum)]
+    mic: Option<OwnerMicArg>,
+    /// No window: only talk.
+    #[arg(long)]
+    no_view: bool,
+    /// A test tone instead of the microphone (for tests).
+    #[arg(long, hide = true)]
+    test_tone: bool,
+    /// The far run's flags, before its `answer` (`-- --config /config/robot.toml`).
+    #[arg(last = true)]
+    args: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -306,6 +354,8 @@ struct Hearing {
     ours: Option<SourceHandle>,
     owner: Option<Arc<OwnerFeed>>,
     mode: OwnerMic,
+    /// `answer`: the owner's voice comes from `join` through the relay, not a microphone here.
+    peer: bool,
     #[cfg(windows)]
     owner_mic: Option<skydive::Microphone>,
 }
@@ -317,7 +367,8 @@ impl Hearing {
     /// window to hold it in.
     fn new(args: &Args, talk: Option<&TalkKey>) -> Result<Hearing, Failure> {
         check_hearing(args)?;
-        let mode = args.owner_mic();
+        let peer = matches!(args.command, Some(Command::Answer));
+        let mode = if peer { OwnerMic::On } else { args.owner_mic() };
         let talk = talk.cloned().unwrap_or_default();
         let (audio, samples) = skydive::audio_in(mixer::RATE);
         let mixer = Mixer::into_audio_in(audio);
@@ -337,6 +388,7 @@ impl Hearing {
             ours,
             owner,
             mode,
+            peer,
             #[cfg(windows)]
             owner_mic: None,
         })
@@ -349,6 +401,9 @@ impl Hearing {
         let Some(feed) = &self.owner else {
             return Ok(());
         };
+        if self.peer {
+            return Ok(());
+        }
         #[cfg(windows)]
         {
             let feed = Arc::clone(feed);
@@ -408,9 +463,19 @@ impl Hearing {
 }
 
 /// What the model hears and the robot's microphone pump: none without the model; the robot's
-/// microphone, shut while it plays a sound, goes into the mixer's `robot` source.
-fn listen(args: &Args, rig: &Rig, view: Option<&View>) -> Result<(Option<Hearing>, Option<MicPump>), Failure> {
+/// microphone, shut while it plays a sound, goes into the mixer's `robot` source, and `answer`'s
+/// peer (the owner far away) into its `owner` source.
+fn listen(
+    args: &Args,
+    rig: &Rig,
+    view: Option<&View>,
+    peer: Option<&Peer>,
+    log: &Log,
+) -> Result<(Option<Hearing>, Option<MicPump>), Failure> {
     let hearing = if args.no_agent { None } else { Some(Hearing::new(args, view.map(View::talk))?) };
+    if let Some(p) = peer {
+        p.hear_owner(hearing.as_ref(), log)?;
+    }
     let robot_source = hearing.as_ref().and_then(|h| h.robot.clone());
     let microphone = match rig {
         Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), move |pcm: &[i16]| {
@@ -454,7 +519,9 @@ fn main() -> ExitCode {
             let m = MeasureArgs { check, robot: *robot, out: out.as_deref(), idle_secs: *idle_secs, threshold: *threshold };
             measure_main(&args, &settings, &log, &m)
         }
-        None => run(&args, &settings, &log, view.as_ref()),
+        Some(Command::Answer) => answer_main(&args, &settings, &log),
+        Some(Command::Join(j)) => join_main(&settings, &log, j),
+        None => run(&args, &settings, &log, view.as_ref(), None),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -499,6 +566,7 @@ fn settings(args: &Args) -> Result<Settings, Failure> {
         codex_auth: args.codex_auth.clone(),
         stun: args.stun.clone(),
         turn: args.turn.clone(),
+        turn_credentials: args.turn_credentials.clone(),
         log: args.log,
         macros: args.macros.clone(),
     };
@@ -573,7 +641,7 @@ fn recording(args: &Args) -> Result<(Arc<Timeline>, Option<Arc<Recorder>>), Fail
     Ok((timeline, Some(recorder)))
 }
 
-fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Result<(), Failure> {
+fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: Option<&Peer>) -> Result<(), Failure> {
     // Flags that cannot work are refused before the session or the robot starts.
     check_hearing(args)?;
     let portos = preflight(args, settings, log)?;
@@ -589,7 +657,8 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
         }
     }
     let started = (sessions::wall_now(), Instant::now());
-    let stop = Stop::new();
+    // `answer`: `join` closing the pipe stops the run too.
+    let stop = peer.map_or_else(Stop::new, |p| p.stop.clone());
     watch_ctrl_c(&stop, log);
     if let Some(s) = args.seconds {
         let stop = stop.clone();
@@ -614,7 +683,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
         let rec = Arc::clone(rec);
         rig.camera().on_packet(move |p| rec.packet(&p));
     }
-    let (mut hearing, mut microphone) = listen(args, &rig, view).inspect_err(|_| rig.stop())?;
+    let (mut hearing, mut microphone) = listen(args, &rig, view, peer, log).inspect_err(|_| rig.stop())?;
     if !first_picture(&rig, &stop, messenger.as_deref(), log)? {
         return Ok(());
     }
@@ -630,7 +699,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
             return Err(e.into());
         }
     };
-    set_up_panel(&app, &timeline, settings, log, view);
+    set_up_panel(&app, &timeline, settings, log, view, peer);
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
@@ -687,11 +756,16 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
 
 /// Tells the macro files' problems and gives the controls the run's step sizes (the one source the
 /// buttons, Rec and the model's guide read), warning when one robot move cannot cover a step;
-/// `--view` gets every panel picture from now on.
-fn set_up_panel(app: &App, timeline: &Timeline, settings: &Settings, log: &Log, view: Option<&View>) {
+/// `--view` (or `answer`'s peer) gets every panel picture from now on.
+fn set_up_panel(app: &App, timeline: &Timeline, settings: &Settings, log: &Log, view: Option<&View>, peer: Option<&Peer>) {
     if let Some(v) = view {
         let v = v.clone();
         app.on_frame(move |w, h, rgba| v.show(w, h, rgba));
+    }
+    // `answer` has no window: the panel goes to `join` instead.
+    if let Some(p) = peer {
+        let session = Arc::clone(&p.session);
+        app.on_frame(move |w, h, rgba| session.push_frame(w, h, rgba));
     }
     for row in timeline.rows("macros") {
         log.warn("macros", row["problem"].as_str().unwrap_or_default());
@@ -1212,6 +1286,409 @@ async fn interrupted() -> bool {
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await.is_ok()
+    }
+}
+
+/// `answer`'s side of the session, handed to [`run`]: the panel goes to it, the owner's voice comes
+/// from it, and the run stops when `join`'s pipe closes.
+struct Peer {
+    session: Arc<AnswerSession>,
+    /// The run's stop, set when standard input ends (`join` went away or closed the pipe).
+    stop: Stop,
+}
+
+impl Peer {
+    fn new(session: Arc<AnswerSession>, hangup: std::sync::mpsc::Receiver<()>, log: &Log) -> Peer {
+        let stop = Stop::new();
+        let (watch, log) = (stop.clone(), log.clone());
+        std::thread::spawn(move || {
+            // A message or a closed channel: either way the pipe has ended.
+            let _ = hangup.recv();
+            if !watch.is_stopped() {
+                log.say("relay", "join closed the pipe: stopping");
+            }
+            watch.stop();
+        });
+        Peer { session, stop }
+    }
+
+    /// The owner's voice into the mixer's `owner` source, told once when it first arrives.
+    fn hear_owner(&self, hearing: Option<&Hearing>, log: &Log) -> Result<(), Failure> {
+        let Some(feed) = hearing.and_then(|h| h.owner.clone()) else {
+            return Ok(());
+        };
+        let told = log.clone();
+        self.session
+            .voice_into(move |pcm| feed.push(pcm), move || told.say("mic", "the owner's voice from join reaches the model"))
+            .map_err(|e| Failure::other("AUDIO_FAILED", format!("the relay's voice thread: {e}")))
+    }
+}
+
+/// The relay `--turn` and `--turn-credentials` (or the config) name; the credentials are redacted
+/// from every later line.
+fn relay_config(settings: &Settings, log: &Log, command: &str) -> Result<RelayConfig, Failure> {
+    let (Some(turn), Some(file)) = (&settings.turn, &settings.turn_credentials) else {
+        return Err(relay::needs_relay(command));
+    };
+    let credentials = TurnCredentials::load(file)?;
+    log.redact(&credentials.password);
+    log.redact(&credentials.username);
+    Ok(RelayConfig { server: relay::resolve(turn)?, credentials })
+}
+
+/// Reads standard input on a thread: its first line, then a message (or a dropped sender) when it
+/// ends.
+fn read_stdin_lines() -> (std::sync::mpsc::Receiver<Option<String>>, std::sync::mpsc::Receiver<()>) {
+    use std::io::BufRead as _;
+    let (first_tx, first) = std::sync::mpsc::channel();
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::stdin().lock().lines();
+        let _ = first_tx.send(lines.next().and_then(Result::ok));
+        // Nothing more is read from `join`; only the end of the pipe matters.
+        for line in lines {
+            if line.is_err() {
+                break;
+            }
+        }
+        let _ = ended_tx.send(());
+    });
+    (first, ended)
+}
+
+/// `skydive-roborock [run flags] answer`: one offer line in, one answer line out, then the run with
+/// the owner far away.
+fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
+    check_hearing(args)?;
+    let relay = relay_config(settings, log, "answer")?;
+    let (first, hangup) = read_stdin_lines();
+    let offer = match first.recv_timeout(relay::SWAP_TIMEOUT) {
+        Ok(Some(line)) => line,
+        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(relay::no_offer("standard input ended before an offer line"));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return Err(relay::no_offer(&format!("no offer line on standard input within {} s", relay::SWAP_TIMEOUT.as_secs())));
+        }
+    };
+    let offer = relay::parse_offer(&offer).map_err(|why| Failure::from(RelayError::BadLine(format!("answer: {why}"))))?;
+    let (session, line) = Answerer::answer(&relay, &offer)?;
+    {
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+    log.say("relay", "answered join: the panel goes to the owner and their voice to the model, through the relay");
+    let session = Arc::new(session);
+    {
+        let (session, log) = (Arc::clone(&session), log.clone());
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+            while !session.connected() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
+            }
+            if session.connected() {
+                log.say("relay", "the owner is connected through the relay");
+            } else {
+                log.warn("relay", &format!("{}; the run goes on without the owner", relay::not_connected()));
+            }
+        });
+    }
+    let peer = Peer::new(session, hangup, log);
+    run(args, settings, log, None, Some(&peer))
+}
+
+/// What `join`'s output reader saw on the far side's standard output.
+enum Far {
+    Answer(Result<String, String>),
+    Ended,
+}
+
+/// `skydive-roborock join <target>`: the far run answers over SSH, then its panel shows here and
+/// this computer's microphone goes to its call, through the relay.
+fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure> {
+    let mode = match j.mic {
+        Some(OwnerMicArg::On) => OwnerMic::On,
+        Some(OwnerMicArg::Hold) => OwnerMic::Hold,
+        Some(OwnerMicArg::Off) => OwnerMic::Off,
+        // The test tone stands in for the microphone, so it is on like the microphone on Windows.
+        None if cfg!(windows) || j.test_tone => OwnerMic::On,
+        None => OwnerMic::Off,
+    };
+    if mode == OwnerMic::Hold && j.no_view {
+        return Err(Failure::usage("--mic hold needs the window: hold Space in it to talk (drop --no-view)"));
+    }
+    if mode != OwnerMic::Off && !cfg!(windows) && !j.test_tone {
+        return Err(Failure::usage("this computer's microphone opens only on Windows for now: use --mic off"));
+    }
+    let relay = relay_config(settings, log, "join")?;
+    let (joiner, offer) = Joiner::offer(&relay)?;
+
+    let mut ssh = std::process::Command::new(&j.ssh)
+        .arg("-T")
+        .arg(&j.target)
+        .arg(relay::remote_command(&j.container, &j.args))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| relay::ssh_failed(&j.ssh, &e))?;
+    log.say("relay", &format!("asking {} to answer over {} ...", j.target, j.ssh));
+    let far = forward_far_lines(&mut ssh, log);
+    let mut to_far = ssh.stdin.take();
+    {
+        use std::io::Write as _;
+        if let Some(pipe) = to_far.as_mut() {
+            // A pipe that already closed shows as the far side ending, below.
+            let _ = writeln!(pipe, "{offer}").and_then(|()| pipe.flush());
+        }
+    }
+    let answer = match far.recv_timeout(relay::SWAP_TIMEOUT) {
+        Ok(Far::Answer(a)) => a,
+        Ok(Far::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            drop(to_far);
+            return Err(relay::no_answer(end_child(&mut ssh).and_then(|s| s.code())));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let _ = ssh.kill();
+            let _ = ssh.wait();
+            return Err(relay::no_answer(None));
+        }
+    };
+    let session = match answer.map_err(|why| RelayError::BadLine(format!("join: {why}"))).and_then(|sdp| joiner.accept(&sdp)) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            drop(to_far);
+            end_child(&mut ssh);
+            return Err(e.into());
+        }
+    };
+    log.say("relay", "the robot's run answered; connecting through the relay ...");
+
+    let stop = Stop::new();
+    watch_ctrl_c(&stop, log);
+    let view = (!j.no_view).then(|| View::new(mode == OwnerMic::Hold));
+    let shown = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let frames = show_frames(&session, view.clone(), Arc::clone(&shown), log);
+    let voice = send_voice(&session, mode, j.test_tone, view.as_ref().map(View::talk), &stop, log)?;
+
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| watch_join(&session, &mut ssh, &stop, log));
+        if let Some(v) = &view {
+            if let Err(why) = v.run_window(|| worker.is_finished()) {
+                log.warn("view", &format!("{why}; join goes on without its window (Ctrl-C to stop)"));
+            } else if !worker.is_finished() {
+                stop.stop();
+            }
+        }
+        worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    stop.stop();
+    drop(voice);
+    // Closing the pipe ends the far run, which ends the SSH session.
+    drop(to_far);
+    let ended = end_child(&mut ssh);
+    let sent = session.samples_sent();
+    drop(session);
+    let _ = frames.join();
+    let pictures = shown.load(std::sync::atomic::Ordering::Relaxed);
+    #[allow(clippy::cast_precision_loss)]
+    let voice_s = sent as f64 / f64::from(mixer::RATE);
+    log.numbers("summary", json!({ "pictures": pictures, "voice_samples": sent }), || {
+        format!("join ended: {pictures} pictures received, {voice_s:.1} s of your voice sent")
+    });
+    match result {
+        // The far run ended by itself: its code says how.
+        Ok(true) => match ended.and_then(|s| s.code()) {
+            Some(0) => Ok(()),
+            code => Err(relay::remote_failed(code)),
+        },
+        Ok(false) => Ok(()),
+        Err(f) => Err(f),
+    }
+}
+
+/// Reads the far side's standard output: the answer line is sent on, every other line (its log) is
+/// shown here.
+fn forward_far_lines(ssh: &mut std::process::Child, log: &Log) -> std::sync::mpsc::Receiver<Far> {
+    use std::io::BufRead as _;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = ssh.stdout.take();
+    let log = log.clone();
+    std::thread::spawn(move || {
+        let Some(out) = out else {
+            let _ = tx.send(Far::Ended);
+            return;
+        };
+        let mut answered = false;
+        for line in std::io::BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            match relay::parse_answer(&line) {
+                Some(answer) if !answered => {
+                    answered = true;
+                    let _ = tx.send(Far::Answer(answer));
+                }
+                _ if line.trim().is_empty() => {}
+                _ => log.say("remote", &line),
+            }
+        }
+        let _ = tx.send(Far::Ended);
+    });
+    rx
+}
+
+/// Shows each picture in the window (when there is one) and counts it; tells the first.
+fn show_frames(
+    session: &JoinSession,
+    view: Option<View>,
+    shown: Arc<std::sync::atomic::AtomicU64>,
+    log: &Log,
+) -> std::thread::JoinHandle<()> {
+    let frames = session.frames();
+    let log = log.clone();
+    std::thread::spawn(move || {
+        // Ends when the session closes.
+        for f in frames {
+            if shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                log.say("view", &format!("the first picture from the robot's run arrived ({}x{})", f.width, f.height));
+            }
+            if let Some(v) = &view {
+                v.show(f.width, f.height, &f.rgba);
+            }
+        }
+    })
+}
+
+/// What sends this computer's voice: the microphone (Windows), or a test tone.
+struct Voice {
+    #[cfg(windows)]
+    mic: Option<skydive::Microphone>,
+    tone: Option<std::thread::JoinHandle<()>>,
+    stop: Stop,
+}
+
+impl Drop for Voice {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(m) = &mut self.mic {
+            m.stop();
+        }
+        self.stop.stop();
+        if let Some(t) = self.tone.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Starts sending this computer's voice (`--mic`), and tells the owner it is going to the robot's
+/// call.
+fn send_voice(
+    session: &Arc<JoinSession>,
+    mode: OwnerMic,
+    test_tone: bool,
+    talk: Option<&TalkKey>,
+    stop: &Stop,
+    log: &Log,
+) -> Result<Voice, Failure> {
+    let talk = talk.cloned().unwrap_or_default();
+    let pass = move || match mode {
+        OwnerMic::On => true,
+        OwnerMic::Hold => talk.held(),
+        OwnerMic::Off => false,
+    };
+    let mut voice = Voice {
+        #[cfg(windows)]
+        mic: None,
+        tone: None,
+        stop: stop.clone(),
+    };
+    if mode == OwnerMic::Off {
+        log.say("mic", "this computer's microphone is off: the robot's call does not hear you");
+        return Ok(voice);
+    }
+    if test_tone {
+        let (session, stop) = (Arc::clone(session), stop.clone());
+        voice.tone = Some(std::thread::spawn(move || {
+            let mut n = 0usize;
+            while !stop.is_stopped() {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                let block: Vec<i16> =
+                    (n..n + 960).map(|i| ((i as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 8000.0) as i16).collect();
+                n += 960;
+                if pass() {
+                    session.send_audio(&block);
+                }
+                std::thread::sleep(Duration::from_millis(20)); // the tone's own pace: 20 ms a block
+            }
+        }));
+    } else {
+        #[cfg(windows)]
+        {
+            let session = Arc::clone(session);
+            let told = log.clone();
+            let mic = skydive::microphone(
+                move |block| {
+                    if pass() {
+                        session.send_audio(block);
+                    }
+                },
+                move |state| {
+                    if let Some(line) = mic_state_line(&state).filter(|_| !matches!(state, skydive::MicState::Live(_))) {
+                        told.warn("mic", &line);
+                    }
+                },
+            )
+            .map_err(|e| Failure::other("OWNER_MIC_FAILED", format!("this computer's microphone: {e}")))?;
+            voice.mic = Some(mic);
+        }
+        #[cfg(not(windows))]
+        let _ = pass;
+    }
+    let line = match mode {
+        OwnerMic::Hold => "this computer's microphone goes to the robot's call while you hold Space in the window (--mic off to stop)",
+        _ => "this computer's microphone is going to the robot's call: the model hears it (--mic off to stop)",
+    };
+    log.say("mic", line);
+    Ok(voice)
+}
+
+/// Watches the joined session until a stop, or the far run ends: `Ok(true)` when the far run ended
+/// by itself, `Ok(false)` on a stop here. Media must connect within [`relay::SWAP_TIMEOUT`].
+fn watch_join(session: &JoinSession, ssh: &mut std::process::Child, stop: &Stop, log: &Log) -> Result<bool, Failure> {
+    let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+    let mut connected = false;
+    loop {
+        if stop.is_stopped() {
+            return Ok(false);
+        }
+        if matches!(ssh.try_wait(), Ok(Some(_))) {
+            return Ok(true);
+        }
+        if !connected && session.connected() {
+            connected = true;
+            log.say("relay", "connected through the relay (Ctrl-C or close the window to stop)");
+        }
+        if !connected && Instant::now() > deadline {
+            return Err(relay::not_connected());
+        }
+        std::thread::sleep(Duration::from_millis(50)); // a poll interval
+    }
+}
+
+/// Waits for the SSH child to end after its input closed, killing it past
+/// [`relay::SWAP_TIMEOUT`]: no child outlives `join`.
+fn end_child(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)), // a poll interval
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                return child.wait().ok();
+            }
+        }
     }
 }
 

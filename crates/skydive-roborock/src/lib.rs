@@ -28,6 +28,7 @@ pub mod moves;
 pub mod panel;
 pub mod portos;
 pub mod recorder;
+pub mod relay;
 pub mod robot;
 pub mod rtc;
 pub mod script;

@@ -27,6 +27,10 @@ path = "src/bin/fake_tray.rs"
 name = "portos-fake-portos"
 path = "src/bin/fake_portos.rs"
 
+[[bin]]
+name = "portos-fake-ssh"
+path = "src/bin/fake_ssh.rs"
+
 [dependencies]
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true
