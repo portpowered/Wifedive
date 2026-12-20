@@ -80,6 +80,17 @@ jobs:
       # what depends on it for the tests.
       - run: cargo build --workspace --all-targets --locked
         timeout-minutes: 15
+      # Smokes of the built binaries, with no model: no sign-in and no network beyond loopback.
+      # The robot simulator drives itself for 10 seconds; a scripted walker plays the grid game
+      # (three doors). Neither writes a file (no --session).
+      - name: smoke skydive-roborock (simulator)
+        shell: bash
+        run: target/debug/skydive-roborock --robot sim --no-agent --seconds 10
+        timeout-minutes: 2
+      - name: smoke skydive (grid)
+        shell: bash
+        run: target/debug/skydive run --grid --no-agent
+        timeout-minutes: 2
       # Every test runs, so one failure does not hide the rest. A test that
       # hangs is killed (.config/nextest.toml) rather than stalling the job.
       # Wifedive (the portos-skydive crates) ships on Windows only: on macOS its
@@ -94,3 +105,13 @@ jobs:
       - run: python tests/python/parallel.py --timeout 240
         timeout-minutes: 6
 
+  # The skydive-roborock container image builds (docker/skydive-roborock/README.md). Nothing is
+  # pushed or tagged for a registry; the image is thrown away with the runner.
+  docker:
+    name: docker build (skydive-roborock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f docker/skydive-roborock/Dockerfile -t skydive-roborock:ci .
+        timeout-minutes: 22
