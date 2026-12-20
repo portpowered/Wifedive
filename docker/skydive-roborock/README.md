@@ -32,7 +32,8 @@ docker run --rm -it \
 ```
 
 - `--route <route-id>` picks one of the endpoint's routes; without it Port OS picks.
-- The camera's PIN, when the robot asks for one, comes from `SKYDIVE_ROBOROCK_PIN` (or `--pin`,
+- A PIN saved on the endpoint in Port OS needs nothing here. Only when none is saved, the
+  camera's PIN comes from `SKYDIVE_ROBOROCK_PIN` (or `--pin`,
   which other users of the machine can see in the process list).
 - `--record /rec` with a mounted `/rec` keeps the camera, what the model saw and the timeline;
   without it nothing is written.

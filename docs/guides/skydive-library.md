@@ -97,7 +97,9 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
 - **Stop** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
   finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
-- **PIN:** when the robot's camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
+- **PIN:** usually not needed. A PIN saved on the robot's endpoint in Port OS (its
+  `authorization-requirements` status is `CONFIGURED`) is applied by Port OS. Only when none is
+  saved and the camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
 - **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
