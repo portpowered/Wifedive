@@ -299,8 +299,9 @@ impl<D: Disk> DiskStore<D> {
         Arc::make_mut(&mut self.state)
     }
 
-    /// The server refused the saved items: drops them, keeping the tasks and files, and rewrites
-    /// the file, so no later call offers them.
+    /// Drops the saved items, keeping the tasks and files, and rewrites the file, so no later call
+    /// offers them: after the server refused them, or when the host asks for a fresh conversation
+    /// ([`super::fallback`]).
     pub(super) fn drop_items(&mut self) -> Result<(), StoreError> {
         Arc::make_mut(&mut self.state).items.clear();
         self.write_state()

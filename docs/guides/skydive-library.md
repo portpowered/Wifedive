@@ -2,7 +2,8 @@
 
 The `skydive` crate lets a program of yours give the model a screen and a pair of hands. You draw
 pictures into a **surface**; the model watches them and acts through an **input sink** you write.
-Nothing is written to disk and nothing is sent anywhere but the model's server.
+Nothing is written to disk unless you give the call a [store](#saved-stores), and nothing is sent
+anywhere but the model's server.
 
 ```rust
 use skydive::{Config, Frame, Size, Stop};
@@ -55,7 +56,40 @@ the model is told that the step failed.
   the network round trip (`network_ms`, from the ICE round trip), the model's own estimated
   part (`model_ms`, agent minus network) and ours (`action_ms`).
 - Errors have a kind: `InvalidConfig`, `NotSignedIn`, `Unavailable` (safe to retry),
-  `OutcomeUnknown` (the offer may have reached the server), `Transport`, `Ended` or `Internal`.
+  `OutcomeUnknown` (the offer may have reached the server), `Transport`, `Ended`, `StoreInUse`,
+  `StoreUnwritable` or `Internal`.
+
+## Saved stores
+
+By default a call keeps the agent's tasks, notes and conversation in memory, and they are gone
+when it ends. To keep them between calls, give the call a store:
+
+```rust
+let mut store = skydive::Store::on(Path::new("sessions/kitchen-tour"))?; // dir/store/state.json
+println!("{:?}", store.summary()); // tasks_open, tasks_done, notes, items, last_saved
+// store.fresh_start()?;           // keep the tasks and notes, forget the conversation
+let config = Config::builder().surface(surface).input(game).store(store).build()?;
+```
+
+- `Store::on(dir)` opens the engine's own disk store in `dir/store` (`state.json`, its append log
+  `state.log`, at most 64 MiB) and takes its lock, `state.lock`. While one run holds it, a second
+  `Store::on` on the same folder fails with `StoreInUse` ("in use by another run"). A folder that
+  cannot be made or written fails with `StoreUnwritable`. Both happen before any call starts.
+- The call continues what the store holds and saves what the agent writes. The lock passes to
+  the call, without being let go in between, and is let go when the call ends.
+- `skydive::store::list(dir)` lists every session folder under `dir` with its summary, and
+  `skydive::store::contents(dir)` gives one folder's tasks and note titles. Neither takes a lock.
+- Only the agent writes tasks and history into a store. The server checks an offered state
+  against the states its own updates produced, so it refuses a store that was edited. To steer a
+  session, use the instructions.
+- When the server refuses the saved conversation, the call starts again without it, keeping the
+  tasks and notes; `Call::notice()` is then `StoreNotice::HistoryDropped`. If it refuses that too,
+  the call starts fresh, the old file is kept aside as `state.json.refused-<n>`, and the notice is
+  `StartedFresh`. A store that cannot be read is kept aside as `state.json.unreadable-<n>`, and the
+  notice is `Unreadable`; `Store::notice()` says so before any call. The server refuses with a
+  `protocol_error` close soon after the history frames went out (the engine's own rule,
+  `portos_skydive::worker::RefusalWatch`); any other close keeps the saved conversation. If the
+  store cannot be changed after a refusal, `start` fails with `StoreUnwritable`.
 
 ## Sign-in
 
@@ -74,7 +108,44 @@ skydive-roborock --robot sim --instructions "explore the room" --record ./run
 ```
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
-(what the model saw), all on one clock. Without it nothing is written.
+(what the model saw), all on one clock. Without it, and without `--session`, nothing is written.
+
+### Saved sessions
+
+A **session** is one named, saved agent: its tasks, its notes and the conversation so far. A
+**run** is one invocation. `--session` is the opt-in to save. Without it nothing is read or
+written.
+
+```sh
+skydive-roborock --robot sim --session kitchen-tour            # start, or continue, a session
+  ✓ continuing "kitchen-tour": 3 runs, last 2026-12-20 09:14 UTC, 2 open tasks
+skydive-roborock --robot sim --session hallway --new           # a new one; refused if the name exists
+skydive-roborock --robot sim --new                             # a new one named run-YYYYMMDD-HHMM (UTC)
+skydive-roborock --robot sim --session kitchen-tour --fresh    # keep tasks and notes, forget the conversation
+skydive-roborock sessions                                      # list: runs, last run, tasks, notes, items
+skydive-roborock sessions show kitchen-tour                    # tasks, notes and the run log
+skydive-roborock sessions rm kitchen-tour                      # asks first; --yes does not
+```
+
+- **Names** are 1 to 40 lower-case letters, digits and `-`, unique within the store.
+- **Where:** `%LOCALAPPDATA%\Skydive\sessions` on Windows, `~/.local/share/skydive/sessions` on
+  Linux, `~/Library/Application Support/Skydive/sessions` on macOS. `--store DIR` or
+  `SKYDIVE_STORE` puts sessions elsewhere (as the container does). Neither writes anything
+  without `--session`.
+- **One run at a time:** the engine's `state.lock` holds a session while a run has it. A second
+  run on the same session, or a store that cannot be written, is refused before the robot starts
+  ("in use by another run").
+- **On disk:** `<store>/<name>/store/` is the engine's (`state.json`, `state.log`, `state.lock`; see
+  [Saved stores](#saved-stores)). `session.json` (`name`, `created`, `runs`, `format`) and
+  `runs.jsonl` (one line a run: `start`, `seconds`, `end_reason`, `moves`, `reaction_ms` and the
+  `recording` path) are the CLI's. `moves` counts the moves the robot answered. A recording stays
+  where `--record` put it; the run log only notes its path. A new session whose run never got the
+  robot started is not kept, so `--new` with the same name works next time.
+- **Steering:** only the agent writes tasks and history into a session, and the server refuses
+  an edited one. Seed a session with `--instructions`.
+- When the server refuses the saved conversation, the run says "the saved conversation was
+  dropped; tasks and notes kept" and goes on without it. A session that cannot be read is kept
+  aside and the run says so at the start, with or without `--no-agent`.
 
 ### The real robot through Port OS
 

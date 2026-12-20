@@ -37,13 +37,15 @@ struct Inner {
     rows: Vec<Value>,
     out: Option<BufWriter<File>>,
     failed: bool,
+    /// Moves whose reply came (carried out or refused), however many rows are kept.
+    moves: u64,
 }
 
 impl Timeline {
     /// A timeline kept in memory only.
     #[must_use]
     pub fn memory() -> Timeline {
-        Timeline { epoch: Instant::now(), inner: Mutex::new(Inner { rows: Vec::new(), out: None, failed: false }) }
+        Timeline { epoch: Instant::now(), inner: Mutex::new(Inner { rows: Vec::new(), out: None, failed: false, moves: 0 }) }
     }
 
     /// A timeline also written to `dir/timeline.jsonl`.
@@ -94,8 +96,15 @@ impl Timeline {
         inner.rows.push(row);
     }
 
+    /// Moves whose reply came (carried out or refused by the robot) since the start.
+    #[must_use]
+    pub fn moves_answered(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).moves
+    }
+
     /// Adds a finished move.
     pub fn moved(&self, m: &MoveRecord) {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).moves += 1;
         let (ok, error, distance, turned) = match &m.result {
             Ok(r) => (true, Value::Null, json!(r.distance_m), json!(r.turned_deg)),
             Err(e) => (false, json!(e.to_string()), Value::Null, Value::Null),

@@ -89,6 +89,10 @@ pub enum Step {
     /// (`protocol_error`, "Invalid session stream.") and `session.closed` (`protocol_error`). If no
     /// frame comes the script stops with an error.
     RefuseHistory,
+    /// As [`Step::RefuseHistory`], but once a history frame has come back the server only sends
+    /// `session.closed` with a reason too long to keep, so the client sees a server close with no
+    /// code: a close that is not a refusal.
+    CloseAfterHistory,
 }
 
 /// What the fake server does after the call is up.

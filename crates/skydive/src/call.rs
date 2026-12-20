@@ -1,11 +1,13 @@
 //! Starting a call, talking to it, watching it and ending it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive::edge::PicturesLane;
+use portos_skydive::edge::store::fallback::{self, Fallback};
 use portos_skydive::session::{OutputOptions, Session, SessionDeps, SessionHandle, SessionStatus};
+use portos_skydive::worker::RefusalWatch;
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::latency::Stage;
@@ -14,15 +16,21 @@ use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 
-use crate::config::Config;
+use crate::config::{Config, SentTap};
 use crate::encode::SurfacePictures;
 use crate::error::{Error, ErrorKind};
+use crate::store::{Store, StoreNotice};
 use crate::surface::Size;
 
 /// How long [`start`] waits for the call to open after the connection is set up, by default.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long [`run`] sleeps between looks at its stop flag.
 const WATCH: Duration = Duration::from_millis(50);
+/// How often a refusal wait looks again (history frames are no status change).
+const LOOK: Duration = Duration::from_millis(20);
+/// How long a closing attempt may take to end (so the server's close code is in) and let its
+/// store go.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Ends a [`run`] from another thread.
 #[derive(Debug, Clone, Default)]
@@ -114,44 +122,120 @@ pub struct Call {
     handle: Option<SessionHandle>,
     last: Status,
     connect: Option<Duration>,
+    notice: Option<StoreNotice>,
 }
 
 /// Connects a call, waits for it to open and sends the instructions as its first message.
+///
+/// With a [`crate::Store`] the call continues what the store holds. When the server refuses the
+/// saved conversation, the call starts again without it (tasks and notes kept), then fresh; see
+/// [`Call::notice`].
 ///
 /// It blocks: call it from a thread of your own (or `spawn_blocking`).
 ///
 /// # Errors
 /// `InvalidConfig`, `NotSignedIn`, `Unavailable` (safe to retry), `OutcomeUnknown` (the offer may
-/// have reached the server), `Transport`.
+/// have reached the server), `Transport`, `StoreInUse` (another run took the store),
+/// `StoreUnwritable` (the store could not be changed after the server refused its history).
 pub fn start(config: Config) -> Result<Call, Error> {
     let started = Instant::now();
     let instructions = config.instructions.clone();
     let open_timeout = config.connect_timeout.unwrap_or(OPEN_TIMEOUT);
-    let deps = deps(config)?;
-    let handle = Session::start(deps)?;
+    let mut parts = Parts::new(config);
+    let mut step: Option<Fallback> = None;
+    loop {
+        let (deps, offered) = parts.deps(step)?;
+        // The engine's own rule for a refused history (its worker retries by it too).
+        let refusal = RefusalWatch::new(step, parts.store.is_some(), offered);
+        let handle = Session::start(deps)?;
+        if let Err(e) = open(&handle, open_timeout) {
+            drop(handle.stop());
+            return Err(e);
+        }
+        if refusal.next().is_some()
+            && let Some(next) = refusal.refused(&await_refusal(&handle, &refusal), true)
+        {
+            drop(handle.stop());
+            fall_back(parts.store_dir(), next)?;
+            tracing::warn!(step = ?next, "skydive: the server refused the saved history; the call starts again");
+            step = Some(next);
+            continue;
+        }
+        if let Some(text) = instructions.filter(|t| !t.trim().is_empty()) {
+            handle.say(text, TextSource::Typed)?;
+        }
+        let notice = match step {
+            Some(Fallback::WithoutItems) => Some(StoreNotice::HistoryDropped),
+            Some(Fallback::Fresh) => Some(StoreNotice::StartedFresh),
+            None => handle.status().notice.map(|_| StoreNotice::Unreadable),
+        };
+        return Ok(Call { handle: Some(handle), last: Status::default(), connect: Some(started.elapsed()), notice });
+    }
+}
+
+/// Waits for the call to open.
+fn open(handle: &SessionHandle, open_timeout: Duration) -> Result<(), Error> {
     let deadline = Instant::now() + open_timeout;
     let mut seen = 0;
     loop {
         let s = handle.status();
         if s.phase == Phase::Open {
-            break;
+            return Ok(());
         }
         if s.ended || s.phase == Phase::Closed {
             let reason = s.reason.map_or("closed", label);
-            drop(handle.stop());
             return Err(Error::new(ErrorKind::Transport, format!("the call ended before it opened ({reason})")));
         }
         let now = Instant::now();
         if now >= deadline {
-            drop(handle.stop());
             return Err(Error::new(ErrorKind::Unavailable, "the call did not open in time"));
         }
         seen = handle.watch().wait_change(seen, deadline - now);
     }
-    if let Some(text) = instructions.filter(|t| !t.trim().is_empty()) {
-        handle.say(text, TextSource::Typed)?;
+}
+
+/// Waits while the server may still refuse the offered history ([`RefusalWatch::pending`]). If
+/// the call is closing then, waits (up to [`STOP_WAIT`]) for it to end, so the status carries the
+/// server's close code. Returns the status then.
+fn await_refusal(handle: &SessionHandle, refusal: &RefusalWatch) -> SessionStatus {
+    let watch = handle.watch();
+    let mut seen = 0;
+    let mut s = handle.status();
+    while refusal.pending(&s) {
+        seen = watch.wait_change(seen, LOOK);
+        s = handle.status();
     }
-    Ok(Call { handle: Some(handle), last: Status::default(), connect: Some(started.elapsed()) })
+    if s.phase != Phase::Open && !s.ended {
+        let deadline = Instant::now() + STOP_WAIT;
+        while !s.ended && Instant::now() < deadline {
+            seen = watch.wait_change(seen, LOOK);
+            s = handle.status();
+        }
+    }
+    s
+}
+
+/// Changes the store for the next attempt, retrying while the ended attempt's writer still holds
+/// it.
+fn fall_back(dir: Option<&std::path::Path>, step: Fallback) -> Result<(), Error> {
+    let Some(dir) = dir else { return Ok(()) };
+    let deadline = Instant::now() + STOP_WAIT;
+    loop {
+        match fallback::fall_back(dir, step) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(LOOK); // a poll interval inside a deadline loop: the writer is ending
+            }
+            Err(e) => {
+                let mut err = Error::new(
+                    ErrorKind::StoreUnwritable,
+                    format!("the server refused the saved history and the store could not be changed ({:?})", e.kind()),
+                );
+                err.reason = Some("SKYDIVE_STORE_UNWRITABLE".into());
+                return Err(err);
+            }
+        }
+    }
 }
 
 /// Runs a call until the server ends it or `stop` is set, then ends it.
@@ -197,6 +281,14 @@ impl Call {
             out.push(Event::Closed { reason: now.reason.clone().unwrap_or_else(|| "closed".into()) });
         }
         self.last = now;
+    }
+
+    /// What the call found about its store at the start and went on despite: the saved
+    /// conversation dropped (tasks and notes kept), a fresh start, or an unreadable store kept
+    /// aside. `None` without a store, or when the store was continued as it was.
+    #[must_use]
+    pub fn notice(&self) -> Option<StoreNotice> {
+        self.notice
     }
 
     #[must_use]
@@ -273,40 +365,84 @@ fn label(reason: CloseReason) -> &'static str {
     }
 }
 
-/// The engine's deps for `config`: the surface's pictures as the video, the host's sink as the
-/// executor, memory only, no hooks, no desktop watch, no audio, no recording.
-fn deps(config: Config) -> Result<SessionDeps, Error> {
-    let Size { width, height } = config.surface.picture_size();
-    let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
-    profile.screen = portos_skydive_transport::profile::Size { width, height };
-    if let Some(endpoint) = config.endpoint {
-        profile.endpoint = endpoint;
+/// What a call is made of, kept so that a refused attempt can be made again.
+struct Parts {
+    surface: crate::surface::Surface,
+    input: crate::config::MakeInput,
+    credentials: crate::credentials::Credentials,
+    endpoint: Option<String>,
+    loopback: bool,
+    connect_timeout: Option<Duration>,
+    sent: Option<Arc<Mutex<SentTap>>>,
+    store: Option<Store>,
+}
+
+impl Parts {
+    fn new(config: Config) -> Self {
+        Self {
+            surface: config.surface,
+            input: config.input,
+            credentials: config.credentials,
+            endpoint: config.endpoint,
+            loopback: config.loopback,
+            connect_timeout: config.connect_timeout,
+            sent: config.sent.map(|tap| Arc::new(Mutex::new(tap))),
+            store: config.store,
+        }
     }
-    let mut transport = Str0mConfig::from_profile(&profile);
-    if config.loopback {
-        transport.host = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+
+    fn store_dir(&self) -> Option<&std::path::Path> {
+        self.store.as_ref().map(Store::dir)
     }
-    if let Some(timeout) = config.connect_timeout {
-        transport.connect_timeout = timeout;
+
+    /// The engine's deps for an attempt: the surface's pictures as the video, the host's sink as
+    /// the executor, the store (or memory), no hooks, no desktop watch, no audio, no recording.
+    /// Also the saved items the attempt offers.
+    fn deps(&mut self, step: Option<Fallback>) -> Result<(SessionDeps, u64), Error> {
+        let Size { width, height } = self.surface.picture_size();
+        let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
+        profile.screen = portos_skydive_transport::profile::Size { width, height };
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.clone_into(&mut profile.endpoint);
+        }
+        let mut transport = Str0mConfig::from_profile(&profile);
+        if self.loopback {
+            transport.host = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        }
+        if let Some(timeout) = self.connect_timeout {
+            transport.connect_timeout = timeout;
+        }
+        let input = (self.input)(self.surface.size())?;
+        let credentials = self.credentials.source()?;
+        let mut pictures = SurfacePictures::new(self.surface.shared.clone());
+        pictures.tap = self
+            .sent
+            .clone()
+            .map(|tap| Box::new(move |unit: &[u8], key: bool| (tap.lock().unwrap_or_else(PoisonError::into_inner))(unit, key)) as SentTap);
+        let (init, mut store) = match &mut self.store {
+            Some(saved) => saved.for_call(&profile)?,
+            None => (profile.first_run_init(1), portos_skydive::edge::StoreStart::memory()),
+        };
+        if step.is_some() {
+            store.notice = store.notice.or(Some(portos_skydive::edge::store::StoreNotice::HistoryRefused));
+        }
+        let offered = init.history.remaining_items;
+        let deps = SessionDeps {
+            overlay: Some(Box::<portos_skydive::deps::FakeOverlay>::default()),
+            init,
+            store,
+            media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures))),
+            transport,
+            profile,
+            credentials,
+            quiet: QuietPeriods::default(),
+            slow_action_threshold_ms: portos_skydive::latency::DEFAULT_SLOW_ACTION_MS,
+            input,
+            hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
+            desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
+            audio: None,
+            output: OutputOptions::default(),
+        };
+        Ok((deps, offered))
     }
-    let input = (config.input)(config.surface.size())?;
-    let credentials = config.credentials.source()?;
-    let mut pictures = SurfacePictures::new(config.surface.shared.clone());
-    pictures.tap = config.sent;
-    Ok(SessionDeps {
-        overlay: Some(Box::<portos_skydive::deps::FakeOverlay>::default()),
-        init: profile.first_run_init(1),
-        store: portos_skydive::edge::StoreStart::memory(),
-        media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures))),
-        transport,
-        profile,
-        credentials,
-        quiet: QuietPeriods::default(),
-        slow_action_threshold_ms: portos_skydive::latency::DEFAULT_SLOW_ACTION_MS,
-        input,
-        hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
-        desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
-        audio: None,
-        output: OutputOptions::default(),
-    })
 }

@@ -5,6 +5,8 @@
 //! skydive-roborock --robot sim --no-agent --script moves.txt          # a script drives it instead
 //! skydive-roborock --robot sim --record run1                          # also record into ./run1
 //! skydive-roborock --robot portos --endpoint me/ep/<id>                # the owner's Roborock
+//! skydive-roborock --robot sim --session kitchen-tour                 # save the agent's session
+//! skydive-roborock sessions                                           # list saved sessions
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -14,15 +16,15 @@
 //! Start: remote control, the camera session, the first picture, then the call. Stop with Ctrl-C,
 //! `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move finishes),
 //! remote control ends and the camera disconnects. Nothing is written unless `--record` names a
-//! directory.
+//! directory or `--session` names a session (see `skydive_roborock::sessions`).
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use portos_cloud::controller::BlockingController;
 use portos_cloud::{FileGrantStore, GrantStore as _};
 use serde_json::json;
@@ -32,6 +34,7 @@ use skydive_roborock::mic::{self, MicPump};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
+use skydive_roborock::sessions::{self, RunLine};
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::{Bounds, Panel, World, script};
 use skydive_rtc::UdpPath;
@@ -87,6 +90,47 @@ struct Args {
     /// `--robot portos`: the Port OS home holding this computer's link.
     #[arg(long)]
     portos_home: Option<PathBuf>,
+    /// Start or continue the saved session with this name (lower-case letters, digits and `-`,
+    /// up to 40). Without it nothing is saved.
+    #[arg(long)]
+    session: Option<String>,
+    /// Start a new session; refused if the name exists. Without `--session` it is named
+    /// `run-YYYYMMDD-HHMM`.
+    #[arg(long)]
+    new: bool,
+    /// Keep the session's tasks and notes and forget its conversation.
+    #[arg(long)]
+    fresh: bool,
+    /// Where sessions are saved (or `SKYDIVE_STORE`); the platform's data folder otherwise.
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
+    /// A test model server on this computer, with made-up credentials (for tests).
+    #[arg(long, hide = true)]
+    test_server: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// List the saved sessions (or show or remove one).
+    Sessions {
+        #[command(subcommand)]
+        action: Option<SessionsAction>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionsAction {
+    /// A session's tasks, notes and run log.
+    Show { name: String },
+    /// Remove a session (asks first).
+    Rm {
+        name: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// The robot the panel drives.
@@ -131,6 +175,20 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), String> {
+    if let Some(Command::Sessions { action }) = &args.command {
+        return sessions_command(args, action.as_ref());
+    }
+    // The session first: one in use, or a store that cannot be written, is refused before the
+    // robot starts.
+    let request = sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: args.store.clone() };
+    let mut session = sessions::open(&request, SystemTime::now())?;
+    if let Some(s) = &session {
+        eprintln!("{}", s.banner());
+        if let Some(notice) = s.notice() {
+            eprintln!("{}", sessions::notice_line(notice));
+        }
+    }
+    let started = (SystemTime::now(), Instant::now());
     let stop = Stop::new();
     watch_ctrl_c(&stop);
     if let Some(s) = args.seconds {
@@ -188,8 +246,10 @@ fn run(args: &Args) -> Result<(), String> {
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
+            .map(|()| Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), reaction_ms: None })
     } else {
-        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop)
+        let store = session.as_mut().and_then(sessions::Session::take_store);
+        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, store)
     };
 
     // Stop: the call has ended; no new move, remote control off, camera off.
@@ -204,7 +264,63 @@ fn run(args: &Args) -> Result<(), String> {
         rec.flush();
     }
     println!("{}", timeline.summary());
-    result
+    if let Some(s) = session {
+        let ended = result.as_ref().ok();
+        let line = RunLine {
+            start: started.0,
+            seconds: started.1.elapsed().as_secs_f64(),
+            end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
+            moves: timeline.moves_answered(),
+            reaction_ms: ended.and_then(|e| e.reaction_ms),
+            recording: args.record.clone(),
+        };
+        s.finish(&line)?;
+    }
+    result.map(drop)
+}
+
+/// How a run's driving ended, for the session's run log.
+struct Ended {
+    reason: String,
+    reaction_ms: Option<u64>,
+}
+
+/// `skydive-roborock sessions [show <name> | rm <name> [--yes]]`.
+fn sessions_command(args: &Args, action: Option<&SessionsAction>) -> Result<(), String> {
+    let root = sessions::store_root(args.store.as_deref());
+    let out = match action {
+        None => sessions::list(&root),
+        Some(SessionsAction::Show { name }) => sessions::show(&root, name)?,
+        Some(SessionsAction::Rm { name, yes }) => sessions::remove(&root, name, *yes, ask)?,
+    };
+    print!("{out}");
+    Ok(())
+}
+
+/// Asks on the terminal; anything but `y` or `yes` is no.
+fn ask(question: &str) -> bool {
+    use std::io::Write as _;
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// `--test-server`: only a server on this computer: an `http` or `https` URL whose host is
+/// `localhost`, an address in 127.0.0.0/8 or `[::1]`, with no user part.
+fn test_server(url: &str) -> Result<&str, String> {
+    let refused = || format!("--test-server takes a server on this computer, not {url}");
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).ok_or_else(refused)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(refused());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(h, _)| h).ok_or_else(refused)?,
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback { Ok(url) } else { Err(refused()) }
 }
 
 /// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud.
@@ -271,7 +387,8 @@ fn drive_by_model(
     recorder: Option<&Recorder>,
     rig: &Rig,
     stop: &Stop,
-) -> Result<(), String> {
+    store: Option<skydive::Store>,
+) -> Result<Ended, String> {
     let instructions = match args.instructions.strip_prefix('@') {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
         None => args.instructions.clone(),
@@ -280,13 +397,24 @@ fn drive_by_model(
     if let Some(path) = &args.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
     }
+    if let Some(url) = &args.test_server {
+        builder = builder.credentials(Credentials::Fake).endpoint(test_server(url)?).loopback();
+    }
+    if let Some(store) = store {
+        builder = builder.store(store);
+    }
     if let Some(rec) = recorder {
         builder = builder.on_sent(rec.sent_tap());
     }
     let config = builder.build().map_err(|e| e.to_string())?;
     eprintln!("connecting to the model ...");
     let mut call = skydive::start(config).map_err(|e| e.to_string())?;
+    // An unreadable store was told at the start.
+    if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
+        eprintln!("{}", sessions::notice_line(notice));
+    }
     eprintln!("the call is open: the model is driving (Ctrl-C to stop)");
+    let mut reaction_ms = None;
     let mut events = Vec::new();
     let mut last_row = Instant::now();
     while !stop.is_stopped() && !call.is_finished() {
@@ -301,6 +429,7 @@ fn drive_by_model(
             last_row = Instant::now();
             let s = call.status();
             let t = s.timing;
+            reaction_ms = t.reaction_ms.or(reaction_ms);
             // A round trip is a few hundred milliseconds at most: clamped and non-negative.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let camera_rtt = rig.camera().stats().rtt_ms.map(|ms| ms.clamp(0.0, 1e9).round() as u64);
@@ -329,7 +458,7 @@ fn drive_by_model(
         report.actions,
         report.frames_sent
     );
-    Ok(())
+    Ok(Ended { reason: report.reason.unwrap_or_else(|| "closed".into()), reaction_ms })
 }
 
 fn show(ms: Option<u64>) -> String {
@@ -384,5 +513,29 @@ async fn interrupted() -> bool {
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_server;
+
+    #[test]
+    fn the_test_server_must_be_on_this_computer() {
+        for ok in ["http://127.0.0.1:8080/", "http://127.9.0.1:1", "http://localhost:1/x", "http://[::1]:9/", "https://LOCALHOST"] {
+            assert_eq!(test_server(ok), Ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://localhost:1@example.com/",
+            "http://user@127.0.0.1:1/",
+            "http://example.com/http://127.0.0.1:1",
+            "http://localhost.example.com:1/",
+            "http://128.0.0.1:1/",
+            "http://[::2]:1/",
+            "ftp://127.0.0.1/",
+            "127.0.0.1:1",
+        ] {
+            assert!(test_server(bad).is_err(), "{bad}");
+        }
     }
 }

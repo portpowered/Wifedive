@@ -1,7 +1,7 @@
-//! What a call needs, built with [`Config::builder`]. Nothing is written to disk unless a path is
-//! given here.
+//! What a call needs, built with [`Config::builder`]. Nothing is written to disk unless a
+//! [`Store`] is given here.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use portos_skydive::edge::input::{InputStart, SinkLane};
@@ -11,14 +11,17 @@ use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
 
 use crate::credentials::Credentials;
 use crate::error::Error;
-use crate::input::{InputSink, SinkAdapter};
+use crate::input::{Button, InputError, InputSink, Key, SinkAdapter};
+use crate::store::Store;
 use crate::surface::{Size, Surface};
 
 /// The smallest and largest surface side the encoder takes.
 const MIN_SIDE: u32 = 64;
 const MAX_SIDE: u32 = 4096;
 
-type MakeInput = Box<dyn FnOnce(Size) -> Result<Box<dyn InputStart>, Error> + Send>;
+/// Makes the call's input lane: again for each attempt, when a refused history starts the call
+/// again (every lane drives the same host sink).
+pub(crate) type MakeInput = Box<dyn FnMut(Size) -> Result<Box<dyn InputStart>, Error> + Send>;
 /// Sees each access unit sent to the model, and whether it is a keyframe.
 pub(crate) type SentTap = Box<dyn FnMut(&[u8], bool) + Send>;
 
@@ -32,6 +35,7 @@ pub struct Config {
     pub(crate) loopback: bool,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) sent: Option<SentTap>,
+    pub(crate) store: Option<Store>,
 }
 
 impl std::fmt::Debug for Config {
@@ -41,6 +45,7 @@ impl std::fmt::Debug for Config {
             .field("instructions", &self.instructions.as_ref().map(String::len))
             .field("credentials", &self.credentials)
             .field("loopback", &self.loopback)
+            .field("store", &self.store.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -63,6 +68,7 @@ pub struct ConfigBuilder {
     loopback: bool,
     connect_timeout: Option<Duration>,
     sent: Option<SentTap>,
+    store: Option<Store>,
 }
 
 impl ConfigBuilder {
@@ -84,11 +90,12 @@ impl ConfigBuilder {
     /// Where the model's input goes.
     #[must_use]
     pub fn input(mut self, sink: impl InputSink) -> Self {
+        let sink = Shared(Arc::new(Mutex::new(sink)));
         self.input = Some(Box::new(move |size: Size| {
             let rect = DisplayRect::new(0, 0, size.width, size.height, 96);
             let mapper = Mapper::new(rect).ok_or_else(|| Error::config("the surface cannot be mapped"))?;
             let lane = SinkLane {
-                sink: SinkAdapter::new(sink, size.width, size.height),
+                sink: SinkAdapter::new(sink.clone(), size.width, size.height),
                 maps: Arc::new(FixedMap(mapper)),
                 epoch: InputEpoch::new(),
                 config: ExecutorConfig::default(),
@@ -127,6 +134,15 @@ impl ConfigBuilder {
         self
     }
 
+    /// Keeps the agent's tasks, notes and conversation in `store` (see [`crate::store`]): the call
+    /// continues what the store holds and saves what the agent writes. Default: memory only,
+    /// nothing written.
+    #[must_use]
+    pub fn store(mut self, store: Store) -> Self {
+        self.store = Some(store);
+        self
+    }
+
     /// How long connecting may take before the call fails.
     #[must_use]
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
@@ -157,7 +173,44 @@ impl ConfigBuilder {
             loopback: self.loopback,
             connect_timeout: self.connect_timeout,
             sent: self.sent,
+            store: self.store,
         })
+    }
+}
+
+/// The host's sink, shared by the input lanes of a call's attempts (one at a time).
+struct Shared<S>(Arc<Mutex<S>>);
+
+impl<S> Clone for Shared<S> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<S> Shared<S> {
+    fn with<T>(&self, f: impl FnOnce(&mut S) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl<S: InputSink> InputSink for Shared<S> {
+    fn pointer(&mut self, x: u32, y: u32) -> Result<(), InputError> {
+        self.with(|s| s.pointer(x, y))
+    }
+    fn button(&mut self, button: Button, down: bool) -> Result<(), InputError> {
+        self.with(|s| s.button(button, down))
+    }
+    fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        self.with(|s| s.wheel(dx, dy))
+    }
+    fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
+        self.with(|s| s.key(key, down))
+    }
+    fn text(&mut self, text: &str) -> Result<(), InputError> {
+        self.with(|s| s.text(text))
+    }
+    fn acknowledged(&self) -> u64 {
+        self.with(|s| s.acknowledged())
     }
 }
 
