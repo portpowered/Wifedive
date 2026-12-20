@@ -263,6 +263,15 @@ mod tests {
                 Err(_) => Err(RobotError::OutcomeUnknown("the test sent no reply".into())),
             }
         }
+        fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+            self.move_and_wait(seq, m).map(|_| ())
+        }
+        fn stop(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn go_home(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
         fn end_session(&self) -> Result<(), RobotError> {
             Ok(())
         }

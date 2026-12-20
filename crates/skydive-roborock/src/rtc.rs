@@ -329,7 +329,7 @@ impl SimRig {
     pub fn stop(&self) {
         self.camera.close();
         drop(self.streamer.lock().unwrap_or_else(PoisonError::into_inner).take());
-        self.sim.stop();
+        self.sim.shutdown();
     }
 }
 

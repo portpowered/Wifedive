@@ -53,15 +53,40 @@ pub enum RobotError {
     OutcomeUnknown(String),
 }
 
-/// A robot that takes one move at a time. Calls block; a move cannot be preempted.
+/// A robot under remote control. Calls block until the robot answers.
+///
+/// The robot's own rules (spec 3.1): a move is answered once it is accepted, a newer move takes
+/// over a running one, and stopping halts at once, even mid-move.
 pub trait Robot: Send + Sync {
     /// The limits a move must respect.
     fn bounds(&self) -> Bounds;
     /// Opens (or refreshes) the remote-control session.
     fn start_session(&self) -> Result<(), RobotError>;
-    /// Sends one move and waits for its reply. A move while another runs fails with
-    /// [`RobotError::MoveInProgress`] at once.
+    /// Sends one move and waits until it is done (the drive buttons' one-step-at-a-time). A move
+    /// while another of these runs may fail with [`RobotError::MoveInProgress`] at once.
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError>;
+    /// Sends one move and returns once the robot accepts it. A newer move takes over a running one,
+    /// so the caller times a chain of moves itself.
+    fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError>;
+    /// Halts at once, even mid-move, without waiting for a running move's reply. The robot stays in
+    /// remote control, so the next move drives again.
+    fn stop(&self) -> Result<(), RobotError>;
+    /// Halts, leaves remote control and drives back to the dock. The next move needs
+    /// [`start_session`](Robot::start_session) first.
+    fn go_home(&self) -> Result<(), RobotError>;
+    /// Whether the robot is on its dock, when it says (`None` when it does not).
+    fn docked(&self) -> Result<Option<bool>, RobotError> {
+        Ok(None)
+    }
+    /// Whether [`send_batch`](Robot::send_batch) works: the robot runs a list of moves back to back.
+    fn supports_batch(&self) -> bool {
+        false
+    }
+    /// Sends `moves` to be run back to back, answered once accepted; it takes over a running move.
+    fn send_batch(&self, seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
+        let _ = (seq, moves);
+        Err(RobotError::Unavailable("no move-batch".into()))
+    }
     /// Closes the remote-control session. A running move still finishes.
     fn end_session(&self) -> Result<(), RobotError>;
 }

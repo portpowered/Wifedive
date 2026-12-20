@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use skydive_roborock::{Bounds, Camera, ControlStatus, Controls, LocalSim, Motion, Panel, PanelState, Robot, World};
+use skydive_roborock::{Bounds, Camera, ControlStatus, Controls, LocalSim, Motion, MoveCmd, Panel, PanelState, Robot, World};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -46,5 +46,55 @@ fn a_click_drives_the_simulated_robot_one_step_and_a_turn_turns_it() {
 
     controls.stop();
     assert_eq!(sim.end_session(), Ok(()));
-    sim.stop();
+    sim.shutdown();
+}
+
+fn wait(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_newer_move_takes_over_on_the_simulator() {
+    let sim = LocalSim::start(World::demo(), Bounds::default());
+    assert_eq!(sim.start_session(), Ok(()));
+    let started = Instant::now();
+    assert_eq!(sim.send_move(1, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 3000 }), Ok(()));
+    assert!(started.elapsed() < Duration::from_millis(500), "send_move answers on accept");
+    wait("the first move to drive", || sim.pose().x > 1.05);
+    assert_eq!(sim.send_move(2, MoveCmd { velocity: 0.0, omega: 1.5, duration_ms: 1000 }), Ok(()));
+    let x = sim.pose().x;
+    wait("the second move to end", || !sim.moving());
+    let pose = sim.pose();
+    assert!((pose.x - x).abs() < 0.01, "the second move turns in place: {pose:?}");
+    assert!((pose.heading.to_degrees() - 86.0).abs() < 2.0, "{pose:?}");
+    assert!(pose.x < 1.6, "the first move was cut short: {pose:?}");
+    sim.shutdown();
+}
+
+#[test]
+fn stop_halts_the_simulator_mid_move_and_go_home_docks_it() {
+    let sim = LocalSim::start(World::demo(), Bounds::default());
+    assert_eq!(sim.docked(), Ok(Some(true)));
+    assert_eq!(sim.start_session(), Ok(()));
+    assert_eq!(sim.send_move(1, MoveCmd { velocity: 0.3, omega: 0.2, duration_ms: 5000 }), Ok(()));
+    wait("the move to drive", || sim.pose().x > 1.2);
+    assert_eq!(Robot::stop(sim.as_ref()), Ok(()));
+    assert!(!sim.moving());
+    let halted = sim.pose();
+    assert_eq!(sim.docked(), Ok(Some(false)));
+    // A camera frame later, the robot has not moved on.
+    let frame = sim.latest().map(|f| f.captured);
+    wait("a later camera frame", || sim.latest().map(|f| f.captured) > frame);
+    assert!((sim.pose().x - halted.x).abs() < 0.004, "{halted:?} then {:?}", sim.pose());
+
+    assert_eq!(sim.go_home(), Ok(()));
+    wait("the robot to dock", || sim.docked() == Ok(Some(true)));
+    let home = sim.pose();
+    assert!((home.x - 1.0).abs() < 0.01 && (home.y - 1.0).abs() < 0.01 && home.heading.abs() < 0.02, "{home:?}");
+    assert_eq!(sim.send_move(2, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 }), Err(skydive_roborock::RobotError::NotActive));
+    sim.shutdown();
 }

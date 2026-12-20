@@ -1,6 +1,8 @@
 //! The simulated robot vacuum: unicycle kinematics in 10 ms steps and the rules of the Port OS
-//! remote-control capability.
+//! remote-control capability: a newer move takes over a running one, `stop` halts at once, and
+//! going home drives back to where the robot started.
 
+use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 use std::time::Duration;
 
@@ -21,8 +23,12 @@ const MIN_DISTANCE_M: f64 = 0.05;
 const MIN_TURN_DEG: f64 = 5.0;
 /// Slack for the summed 10 ms steps when comparing with the minimums.
 const EPS: f64 = 1e-9;
-/// Where the robot starts.
+/// Where the robot starts, and where going home takes it.
 const START: Pose = Pose { x: 1.0, y: 1.0, heading: 0.0 };
+/// Going home is there when this close, in metres.
+const HOME_TOLERANCE_M: f64 = 0.005;
+/// Going home faces the dock to within this before driving, in radians.
+const HOME_AIM_RAD: f64 = 0.05;
 
 /// The limits a move must respect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +60,14 @@ impl Default for Bounds {
     }
 }
 
+/// How the simulated robot behaves beyond its bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SimOptions {
+    /// How long a move from standstill takes to start moving, in milliseconds (a takeover starts at
+    /// once). 0 by default; milestone R0 measures the real robot's.
+    pub start_delay_ms: u32,
+}
+
 /// Where the robot is and which way it faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
@@ -68,9 +82,6 @@ pub struct Pose {
 /// Why a call or a move failed.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum SimError {
-    /// Another move is running; nothing was changed.
-    #[error("another move is in progress")]
-    MoveInProgress,
     /// No remote-control session: call `start_session` first.
     #[error("remote control is not active: start a session first")]
     NotActive,
@@ -85,7 +96,8 @@ pub enum SimError {
     SoundBusy,
 }
 
-/// The reply to a move, once its duration has passed.
+/// The reply to a move, once its duration has passed (or a newer move, `stop` or going home cut it
+/// short).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveOutcome {
     pub seq: u64,
@@ -122,47 +134,78 @@ struct Running {
 pub struct SimRobot {
     world: World,
     bounds: Bounds,
+    options: SimOptions,
     pose: Pose,
     /// `Some(last)` while a remote-control session is open: `last` is when it last saw activity
     /// (the session's start or the end of the last move), for the 30 s drop.
     session: Option<Duration>,
     running: Option<Running>,
+    /// Outcomes not yet handed out by [`advance`](Self::advance), oldest first.
+    done: VecDeque<MoveOutcome>,
+    /// `Some(t)` while driving home: the trip is integrated up to `t`.
+    homing: Option<Duration>,
+    docked: bool,
     sound_until: Option<Duration>,
 }
 
 impl SimRobot {
-    /// A robot at (1.0, 1.0) facing +x, with no session.
+    /// A robot on its dock at (1.0, 1.0) facing +x, with no session.
     #[must_use]
     pub fn new(world: World, bounds: Bounds) -> Self {
-        SimRobot { world, bounds, pose: START, session: None, running: None, sound_until: None }
+        SimRobot::with_options(world, bounds, SimOptions::default())
     }
 
-    /// Opens (or refreshes) the remote-control session. Refused while a move runs.
+    /// [`new`](Self::new) with `options`.
+    #[must_use]
+    pub fn with_options(world: World, bounds: Bounds, options: SimOptions) -> Self {
+        SimRobot {
+            world,
+            bounds,
+            options,
+            pose: START,
+            session: None,
+            running: None,
+            done: VecDeque::new(),
+            homing: None,
+            docked: true,
+            sound_until: None,
+        }
+    }
+
+    /// Opens (or refreshes) the remote-control session. A running move keeps running; a trip home
+    /// is abandoned where the robot is.
     pub fn start_session(&mut self, now: Duration) -> Result<(), SimError> {
-        if self.running.is_some() {
-            return Err(SimError::MoveInProgress);
+        if self.homing.is_some() {
+            self.drive_home(now);
+            self.homing = None;
         }
         self.session = Some(now);
         Ok(())
     }
 
-    /// Closes the remote-control session. A running move cannot be preempted: it finishes.
+    /// Closes the remote-control session. A running move still finishes.
     pub fn end_session(&mut self) {
         self.session = None;
     }
 
-    /// Starts a move of `velocity` m/s and `omega` rad/s for `duration_ms`. Its reply comes from
-    /// [`advance`](Self::advance) once the duration (plus the 2 s re-entry delay after 30 s without
-    /// a move) has passed.
+    /// Starts a move of `velocity` m/s and `omega` rad/s for `duration_ms`. A move still running
+    /// is cut short where it is (its reply comes first) and the new one takes over at once.
+    /// Otherwise the motion starts after the start delay (plus the 2 s re-entry delay after 30 s
+    /// without a move). The reply comes from [`advance`](Self::advance) once the duration has
+    /// passed. A refused move changes nothing.
     pub fn begin_move(&mut self, now: Duration, velocity: f64, omega: f64, duration_ms: u32, seq: u64) -> Result<(), SimError> {
-        if self.running.is_some() {
-            return Err(SimError::MoveInProgress);
-        }
         let Some(last) = self.session else {
             return Err(SimError::NotActive);
         };
         self.check_bounds(velocity, omega, duration_ms)?;
-        let delay = if now.saturating_sub(last) >= IDLE_DROP { REENTRY } else { Duration::ZERO };
+        let delay = if self.running.is_some() {
+            self.cut(now);
+            Duration::ZERO
+        } else {
+            let reentry = if now.saturating_sub(last) >= IDLE_DROP { REENTRY } else { Duration::ZERO };
+            reentry.saturating_add(Duration::from_millis(u64::from(self.options.start_delay_ms)))
+        };
+        self.docked = false;
         self.running = Some(Running {
             seq,
             velocity,
@@ -176,23 +219,98 @@ impl SimRobot {
         Ok(())
     }
 
-    /// Integrates the running move up to `now` in 10 ms steps and returns its outcome once, when
-    /// its duration has passed. The result does not depend on how often this is called.
+    /// Halts at once, even mid-move (the move's reply comes from [`advance`](Self::advance) with
+    /// what it covered), and stays in remote control. A trip home stops too.
+    pub fn stop(&mut self, now: Duration) {
+        if self.running.is_some() {
+            self.cut(now);
+        }
+        if self.homing.is_some() {
+            self.drive_home(now);
+            self.homing = None;
+        }
+        if let Some(last) = self.session.as_mut() {
+            *last = now;
+        }
+    }
+
+    /// Stops, leaves remote control and drives back to where the robot started, turning to face
+    /// +x there; [`docked`](Self::docked) once it arrives. The trip is no move: it has no reply.
+    pub fn go_home(&mut self, now: Duration) {
+        self.stop(now);
+        self.end_session();
+        if !self.docked {
+            self.homing = Some(now);
+        }
+    }
+
+    /// Whether the robot is on its dock (where it started).
+    #[must_use]
+    pub fn docked(&self) -> bool {
+        self.docked
+    }
+
+    /// Whether the robot is driving home.
+    #[must_use]
+    pub fn going_home(&self) -> bool {
+        self.homing.is_some()
+    }
+
+    /// Integrates the running move (or the trip home) up to `now` in 10 ms steps and returns each
+    /// move's outcome once: a cut move's first, then a move whose duration has passed. The result
+    /// does not depend on how often this is called.
     pub fn advance(&mut self, now: Duration) -> Option<MoveOutcome> {
-        let mut run = self.running.take()?;
+        if self.homing.is_some() {
+            self.drive_home(now);
+        }
+        if let Some(mut run) = self.running.take() {
+            self.integrate(&mut run, now);
+            if run.integrated < run.duration {
+                self.running = Some(run);
+            } else {
+                let outcome = self.finish(&run);
+                self.done.push_back(outcome);
+            }
+        }
+        self.done.pop_front()
+    }
+
+    /// Integrates `run` up to `now` (at most its duration).
+    fn integrate(&mut self, run: &mut Running, now: Duration) {
         let target = now.saturating_sub(run.motion_start).min(run.duration);
         loop {
             let dt = run.duration.saturating_sub(run.integrated).min(STEP);
             if dt.is_zero() || run.integrated.saturating_add(dt) > target {
                 break;
             }
-            self.step(&mut run, dt.as_secs_f64());
+            self.step(run, dt.as_secs_f64());
             run.integrated = run.integrated.saturating_add(dt);
         }
-        if run.integrated < run.duration {
-            self.running = Some(run);
-            return None;
-        }
+    }
+
+    /// Ends the running move at `now` where it is: its outcome is what it covered (cut on purpose,
+    /// so never "not carried out").
+    fn cut(&mut self, now: Duration) {
+        let Some(mut run) = self.running.take() else {
+            return;
+        };
+        self.integrate(&mut run, now);
+        let outcome = if run.integrated >= run.duration {
+            self.finish(&run)
+        } else {
+            if let Some(last) = self.session.as_mut() {
+                *last = now;
+            }
+            MoveOutcome {
+                seq: run.seq,
+                result: Ok(MoveResult { pose: self.pose, distance_m: run.distance, turned_deg: run.turned.to_degrees() }),
+            }
+        };
+        self.done.push_back(outcome);
+    }
+
+    /// The outcome of a move that ran its whole duration.
+    fn finish(&mut self, run: &Running) -> MoveOutcome {
         if let Some(last) = self.session.as_mut() {
             *last = run.motion_start.saturating_add(run.duration);
         }
@@ -204,7 +322,7 @@ impl SimRobot {
         } else {
             Err(SimError::NotCarriedOut { distance_m: run.distance, turned_deg, pose: self.pose })
         };
-        Some(MoveOutcome { seq: run.seq, result })
+        MoveOutcome { seq: run.seq, result }
     }
 
     /// The robot's pose now (as of the last [`advance`](Self::advance)).
@@ -256,6 +374,51 @@ impl SimRobot {
     #[must_use]
     pub fn bounds(&self) -> Bounds {
         self.bounds
+    }
+
+    /// The trip home up to `now`, in 10 ms steps: turn to face the start, drive there at the
+    /// bounds' speed, then turn to face +x. Blocked on the way, it gives up where it is.
+    fn drive_home(&mut self, now: Duration) {
+        let Some(mut at) = self.homing else {
+            return;
+        };
+        let (v_max, w_max) = (self.bounds.max_velocity.max(0.0), self.bounds.max_omega.max(0.0));
+        while at.saturating_add(STEP) <= now {
+            at = at.saturating_add(STEP);
+            let dt = STEP.as_secs_f64();
+            let (dx, dy) = (START.x - self.pose.x, START.y - self.pose.y);
+            let dist = dx.hypot(dy);
+            let turn_by = |heading: f64, want: f64| {
+                let err = normalize(want - heading);
+                normalize(heading + err.signum() * err.abs().min(w_max * dt))
+            };
+            if dist > HOME_TOLERANCE_M {
+                let bearing = dy.atan2(dx);
+                let aimed = normalize(bearing - self.pose.heading).abs() <= HOME_AIM_RAD;
+                self.pose.heading = turn_by(self.pose.heading, bearing);
+                if aimed {
+                    let travel = dist.min(v_max * dt);
+                    let (nx, ny) = (self.pose.x + travel * bearing.cos(), self.pose.y + travel * bearing.sin());
+                    if !self.world.is_free(nx, ny, ROBOT_RADIUS) {
+                        self.homing = None;
+                        return;
+                    }
+                    self.pose.x = nx;
+                    self.pose.y = ny;
+                }
+            } else {
+                self.pose.x = START.x;
+                self.pose.y = START.y;
+                self.pose.heading = turn_by(self.pose.heading, START.heading);
+                if normalize(self.pose.heading - START.heading).abs() < 1e-3 {
+                    self.pose.heading = START.heading;
+                    self.docked = true;
+                    self.homing = None;
+                    return;
+                }
+            }
+        }
+        self.homing = Some(at);
     }
 
     fn check_bounds(&self, velocity: f64, omega: f64, duration_ms: u32) -> Result<(), SimError> {
@@ -413,18 +576,101 @@ mod tests {
     }
 
     #[test]
-    fn move_in_progress_leaves_the_running_move_untouched() {
+    fn a_newer_move_takes_over() {
+        let mut r = active();
+        assert_eq!(r.begin_move(Duration::ZERO, 0.2, 0.0, 2000, 1), Ok(()));
+        assert_eq!(r.advance(ms(1000)), None);
+        // Accepted mid-move: the first ends where it is and reports what it covered.
+        assert_eq!(r.begin_move(ms(1000), 0.0, 0.785, 2000, 2), Ok(()));
+        assert_eq!(r.running_seq(), Some(2));
+        let cut = finish(&mut r, ms(1000));
+        assert_eq!(cut.seq, 1);
+        assert!((done(&cut).distance_m - 0.2).abs() < 0.01, "{cut:?}");
+        let o = finish(&mut r, ms(3000));
+        assert_eq!(o.seq, 2);
+        let m = done(&o);
+        assert!((m.turned_deg - 90.0).abs() < 1.0, "the pose follows the second move: {m:?}");
+        assert!((m.pose.x - 1.2).abs() < 0.01 && (m.pose.heading - PI / 2.0).abs() < 0.02, "{m:?}");
+        assert_eq!(r.advance(secs(10)), None, "nothing else was queued");
+    }
+
+    #[test]
+    fn start_session_during_a_move_keeps_it_running() {
         let mut r = active();
         assert_eq!(r.begin_move(Duration::ZERO, 0.2, 0.0, 1000, 1), Ok(()));
+        assert_eq!(r.start_session(ms(500)), Ok(()));
+        assert_eq!(finish(&mut r, secs(1)).seq, 1);
+    }
+
+    #[test]
+    fn stop_halts_within_one_step() {
+        let mut r = active();
+        assert_eq!(r.begin_move(Duration::ZERO, 0.3, 0.0, 5000, 1), Ok(()));
+        assert_eq!(r.advance(ms(1000)), None);
+        r.stop(ms(1000));
+        assert!(!r.moving());
+        let halted = r.pose();
+        assert!((halted.x - 1.3).abs() < 0.004, "halted within one 10 ms step: {halted:?}");
+        let cut = finish(&mut r, ms(1000));
+        assert_eq!(cut.seq, 1, "the stopped move still answers");
+        assert_eq!(r.advance(secs(5)), None);
+        assert_eq!(r.pose(), halted, "no motion after the stop");
+        // Still in remote control: the next move drives without a new session.
+        assert_eq!(r.begin_move(secs(5), 0.2, 0.0, 1000, 2), Ok(()));
+        assert_eq!(finish(&mut r, secs(6)).seq, 2);
+        r.stop(secs(7)); // stopping a robot standing still is fine
+    }
+
+    #[test]
+    fn go_home_returns_to_the_dock_pose() {
+        let mut r = active();
+        assert!(r.docked(), "it starts on its dock");
+        assert_eq!(r.begin_move(Duration::ZERO, 0.3, 0.5, 3000, 1), Ok(()));
+        assert!(!r.docked());
+        assert_eq!(r.advance(ms(2000)), None);
+        r.go_home(ms(2000));
+        assert!(r.going_home() && !r.moving() && !r.docked());
+        assert_eq!(finish(&mut r, ms(2000)).seq, 1, "the cut move answers");
+        assert_eq!(r.begin_move(ms(2000), 0.2, 0.0, 1000, 2), Err(SimError::NotActive), "remote control ended");
+        let mut t = 2000;
+        while !r.docked() {
+            t += 100;
+            assert!(t < 60_000, "not home after 58 s: {:?}", r.pose());
+            assert_eq!(r.advance(ms(t)), None, "the trip home is no move");
+        }
+        let home = r.pose();
+        assert!((home.x - START.x).abs() < 0.01 && (home.y - START.y).abs() < 0.01 && home.heading.abs() < 0.02, "{home:?}");
+        assert!(!r.going_home());
+    }
+
+    #[test]
+    fn a_session_while_going_home_abandons_the_trip() {
+        let mut r = active();
+        assert_eq!(r.begin_move(Duration::ZERO, 0.3, 0.0, 2000, 1), Ok(()));
+        assert!(finish(&mut r, secs(2)).result.is_ok());
+        r.go_home(secs(2));
+        assert_eq!(r.advance(ms(2500)), None);
+        assert_eq!(r.start_session(ms(2500)), Ok(()));
+        assert!(!r.going_home());
+        let here = r.pose();
+        assert_eq!(r.advance(secs(10)), None);
+        assert_eq!(r.pose(), here, "the trip was abandoned");
+    }
+
+    #[test]
+    fn a_start_delay_holds_a_move_from_standstill_but_not_a_takeover() {
+        let mut r = SimRobot::with_options(World::demo(), Bounds::default(), SimOptions { start_delay_ms: 500 });
+        assert_eq!(SimOptions::default().start_delay_ms, 0);
+        assert_eq!(r.start_session(Duration::ZERO), Ok(()));
+        assert_eq!(r.begin_move(Duration::ZERO, 0.2, 0.0, 1000, 1), Ok(()));
         assert_eq!(r.advance(ms(500)), None);
-        assert_eq!(r.begin_move(ms(500), -0.3, 1.0, 5000, 2), Err(SimError::MoveInProgress));
-        assert_eq!(r.start_session(ms(500)), Err(SimError::MoveInProgress));
-        assert_eq!(r.running_seq(), Some(1));
-        let o = finish(&mut r, ms(1000));
-        assert_eq!(o.seq, 1);
-        let m = done(&o);
-        assert!((m.distance_m - 0.2).abs() < 0.01 && m.turned_deg.abs() < 1e-9, "{m:?}");
-        assert_eq!(r.advance(secs(10)), None, "no second move was queued");
+        assert_eq!(r.pose(), START, "no motion during the start delay");
+        assert_eq!(r.advance(ms(1000)), None);
+        assert_eq!(r.begin_move(ms(1000), 0.2, 0.0, 1000, 2), Ok(()));
+        assert_eq!(finish(&mut r, ms(1000)).seq, 1);
+        let o = finish(&mut r, ms(2000));
+        assert_eq!(o.seq, 2, "a takeover starts at once");
+        assert!((r.pose().x - 1.3).abs() < 0.01, "{:?}", r.pose());
     }
 
     #[test]
@@ -558,7 +804,6 @@ mod tests {
 
     #[test]
     fn errors_read_well() {
-        assert_eq!(SimError::MoveInProgress.to_string(), "another move is in progress");
         let e = SimError::NotCarriedOut { distance_m: 0.012, turned_deg: -1.26, pose: Pose::default() };
         assert_eq!(e.to_string(), "move not carried out: covered 0.012 m and turned -1.3 degrees");
     }

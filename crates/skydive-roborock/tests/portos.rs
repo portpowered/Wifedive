@@ -14,7 +14,7 @@ use base64::Engine as _;
 use portos_cloud::controller::ControllerError;
 use serde_json::{Value, json};
 use skydive_roborock::app::App;
-use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker};
+use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, remote_control_from_endpoint};
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::{Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
@@ -108,7 +108,7 @@ impl FakeRoborock {
 impl Drop for FakeRoborock {
     fn drop(&mut self) {
         drop(self.streamer.lock().unwrap().take());
-        self.sim.stop();
+        self.sim.shutdown();
     }
 }
 
@@ -340,4 +340,104 @@ fn with_session_audio_a_sound_goes_over_the_camera_session_and_shuts_the_microph
     until("the sound to finish", || !rig.speaker.playing());
     assert!(gate.admit(Instant::now()), "the microphone opens again");
     rig.stop();
+}
+
+#[test]
+fn stop_is_sent_while_a_move_is_running() {
+    // The fake holds the move's reply: stop goes out at once and returns before it.
+    let (release, wait): (Sender<()>, Receiver<()>) = channel();
+    let wait = Mutex::new(wait);
+    let fake = FakeMessenger::new(move |name, _| {
+        if name == "remote-control/move" {
+            let _ = wait.lock().unwrap().recv_timeout(DEADLINE);
+        }
+        Ok(move_reply())
+    });
+    let robot = Arc::new(PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default()));
+    robot.start_session().unwrap();
+    let mover = std::thread::spawn({
+        let robot = Arc::clone(&robot);
+        move || robot.send_move(1, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 3000 })
+    });
+    until("the move to be sent", || fake.count("remote-control/move") == 1);
+    robot.stop().unwrap();
+    assert!(!mover.is_finished(), "stop returned before the move's reply");
+    assert_eq!(fake.names().last().map(String::as_str), Some("remote-control/stop-session"));
+    release.send(()).unwrap();
+    assert!(mover.join().unwrap().is_ok());
+    assert!(robot.started(), "stop stays in remote control");
+}
+
+#[test]
+fn go_home_sends_three_messages_in_order() {
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    robot.start_session().unwrap();
+    robot.go_home().unwrap();
+    assert_eq!(
+        fake.names(),
+        [
+            "remote-control/start-session",
+            "remote-control/stop-session",
+            "remote-control/end-session",
+            "robotic-vacuum-cleaner/return-to-dock"
+        ]
+    );
+    assert!(!robot.started(), "the next drive re-enters remote control");
+    robot.start_session().unwrap();
+    assert_eq!(fake.count("remote-control/start-session"), 2);
+}
+
+#[test]
+fn seq_keeps_counting_after_idle() {
+    // The robot dropped remote control after 30 s idle: one move is answered "not active", and the
+    // next re-enters it on its own, with a higher seqNum and no start-session.
+    let replies: Arc<Mutex<Vec<Result<Value, ControllerError>>>> =
+        Arc::new(Mutex::new(vec![Ok(move_reply()), Err(refused("remote_control_not_active")), Ok(move_reply())]));
+    let script = Arc::clone(&replies);
+    let fake =
+        FakeMessenger::new(move |name, _| if name == "remote-control/move" { script.lock().unwrap().remove(0) } else { Ok(Value::Null) });
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    robot.start_session().unwrap();
+    let step = MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 };
+    let started = Instant::now();
+    assert_eq!(robot.send_move(1, step), Ok(()));
+    assert!(started.elapsed() < Duration::from_millis(500), "send_move answers on accept, not after the move");
+    assert_eq!(robot.send_move(2, step), Err(RobotError::NotActive));
+    robot.start_session().unwrap();
+    assert_eq!(robot.send_move(3, step), Ok(()));
+    assert_eq!(fake.count("remote-control/start-session"), 1, "no start-session after idle");
+    let seqs: Vec<u64> = fake.bodies("remote-control/move").iter().map(|b| b["seqNum"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+}
+
+#[test]
+fn a_move_batch_is_sent_only_when_the_endpoint_offers_it() {
+    let rc = |messages: Value| json!({"interfaces": [{"name": "remote-control", "configuration": {"maxVelocity": 0.3, "durationIncrement": 500}, "messages": messages}]});
+    let plain = remote_control_from_endpoint(&rc(json!(["start-session", "move", "stop-session"])), None).unwrap();
+    assert!(!plain.move_batch);
+    assert_eq!(plain.bounds.duration_increment_ms, 500);
+    let offered = remote_control_from_endpoint(&rc(json!(["move", {"name": "move-batch"}])), None).unwrap();
+    assert!(offered.move_batch);
+
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let without = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    assert!(!without.supports_batch());
+    let moves = [MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 2000 }, MoveCmd { velocity: 0.0, omega: 0.785, duration_ms: 1000 }];
+    assert!(matches!(without.send_batch(1, &moves), Err(RobotError::Unavailable(_))));
+    assert_eq!(fake.count("remote-control/move-batch"), 0);
+
+    let with = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, offered.bounds).with_move_batch(offered.move_batch);
+    assert!(with.supports_batch());
+    with.start_session().unwrap();
+    with.send_batch(1, &moves).unwrap();
+    assert_eq!(
+        fake.bodies("remote-control/move-batch"),
+        [json!({"seqNum": 1, "elements": [
+            {"velocity": 0.3, "omega": 0.0, "duration": 2000},
+            {"velocity": 0.0, "omega": 0.785, "duration": 1000}]})]
+    );
+    let bad = [MoveCmd { velocity: 0.9, omega: 0.0, duration_ms: 1000 }];
+    assert!(matches!(with.send_batch(2, &bad), Err(RobotError::OutOfRange(_))), "checked before it is sent");
+    assert_eq!(fake.count("remote-control/move-batch"), 1);
 }

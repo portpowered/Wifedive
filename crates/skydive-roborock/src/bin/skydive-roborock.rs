@@ -228,9 +228,9 @@ fn start_portos(args: &Args) -> Result<PortOsRig, String> {
     let endpoint = full_id(&endpoint, IdKind::Endpoint, principal.as_deref())?;
     let route = args.route.as_deref().map(|r| full_id(r, IdKind::Route, principal.as_deref())).transpose()?;
     let messenger = Arc::new(EndpointMessenger::new(controller, endpoint, route));
-    let bounds = messenger.bounds().unwrap_or_else(|| {
+    let remote_control = messenger.remote_control().unwrap_or_else(|| {
         eprintln!("warning: the robot's remote-control bounds are unknown; using the defaults");
-        Bounds::default()
+        Bounds::default().into()
     });
 
     // No trickle ICE: the offer must already carry the public address the robot can reach.
@@ -249,7 +249,7 @@ fn start_portos(args: &Args) -> Result<PortOsRig, String> {
     let pin = args.pin.clone().or_else(|| std::env::var("SKYDIVE_ROBOROCK_PIN").ok().filter(|p| !p.is_empty()));
     let opts = CameraOptions { pin, ..CameraOptions::default() };
     eprintln!("starting remote control and the robot's camera ...");
-    PortOsRig::start(messenger, bounds, Box::new(path), &opts).map_err(|e| e.to_string())
+    PortOsRig::start(messenger, remote_control, Box::new(path), &opts).map_err(|e| e.to_string())
 }
 
 fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), String> {
