@@ -1,0 +1,25 @@
+[package]
+name = "skydive-rtc"
+description = "Blocking-thread WebRTC camera peers on str0m: a viewer that offers and decodes H.264 and Opus, and a streamer that answers and encodes them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# WebRTC (ICE, DTLS, SRTP, RTP packetizing) as a sans-IO state machine, driven here by one
+# blocking thread per peer. Pure-Rust crypto. Already in Cargo.lock.
+str0m.workspace = true
+# H.264 encode and decode on every platform, built from the bundled OpenH264 source (already in
+# Cargo.lock through portos-rtc-receiver). Cisco's H.264 patent licence does not cover a build
+# from source: see the design's section 11.1.
+openh264 = "0.9"
+# Opus, the WebRTC audio codec, from the bundled libopus source (already in Cargo.lock).
+opus = "0.4"
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
