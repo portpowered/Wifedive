@@ -300,12 +300,9 @@ impl<D: Disk> DiskStore<D> {
     }
 
     /// Drops the saved items, keeping the tasks and files, and rewrites the file, so no later call
-    /// offers them: after the server refused them ([`super::fallback`]), or when the host asks for
-    /// a fresh conversation with the same tasks and notes (the `skydive` facade's `fresh_start`).
-    ///
-    /// # Errors
-    /// The file could not be rewritten.
-    pub fn drop_items(&mut self) -> Result<(), StoreError> {
+    /// offers them: after the server refused them, or when the host asks for a fresh conversation
+    /// ([`super::fallback`]).
+    pub(super) fn drop_items(&mut self) -> Result<(), StoreError> {
         Arc::make_mut(&mut self.state).items.clear();
         self.write_state()
     }

@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use portos_skydive::edge::StoreStart;
 use portos_skydive::edge::store::disk::{self, DiskStore, Opened, OsDisk, STATE_FILE, STORE_DIR};
 use portos_skydive::edge::store::format::StoreState;
-use portos_skydive::edge::store::history;
+use portos_skydive::edge::store::{fallback, history};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::profile::SessionInit;
 
@@ -76,8 +76,8 @@ pub enum StoreNotice {
 /// A saved store, open and locked (see the module's notes).
 pub struct Store {
     dir: PathBuf,
-    /// The engine's store, holding its lock until a call takes over.
-    held: Option<DiskStore>,
+    /// The engine's store, holding its lock until a call takes over, and what opening it found.
+    held: Option<(DiskStore, Opened)>,
     unreadable: bool,
 }
 
@@ -95,7 +95,16 @@ impl Store {
     /// or opened.
     pub fn on(dir: &Path) -> Result<Store, Error> {
         let (held, opened) = open(dir)?;
-        Ok(Store { dir: dir.to_path_buf(), held: Some(held), unreadable: matches!(opened, Opened::Unreadable(_)) })
+        let unreadable = matches!(opened, Opened::Unreadable(_));
+        Ok(Store { dir: dir.to_path_buf(), held: Some((held, opened)), unreadable })
+    }
+
+    /// [`StoreNotice::Unreadable`] when the saved state could not be read: it was kept aside and
+    /// the store starts empty. A call on the store reports it too ([`crate::Call::notice`]); a host
+    /// that runs without a call can show it from here.
+    #[must_use]
+    pub fn notice(&self) -> Option<StoreNotice> {
+        self.unreadable.then_some(StoreNotice::Unreadable)
     }
 
     /// The folder the store was opened on (its files are in `store/` under it).
@@ -108,7 +117,7 @@ impl Store {
     #[must_use]
     pub fn summary(&self) -> Summary {
         match &self.held {
-            Some(store) => summarize(store.state(), last_saved(&self.dir)),
+            Some((store, _)) => summarize(store.state(), last_saved(&self.dir)),
             None => read(&self.dir).summary,
         }
     }
@@ -118,27 +127,19 @@ impl Store {
     /// # Errors
     /// `StoreUnwritable` when the store could not be rewritten; `Ended` once a call has used it.
     pub fn fresh_start(&mut self) -> Result<(), Error> {
-        let store = self.held.as_mut().ok_or_else(|| Error::new(ErrorKind::Ended, "a call has already used this store"))?;
-        if store.state().items.is_empty() {
-            return Ok(());
-        }
-        store.drop_items().map_err(|e| Error::new(ErrorKind::StoreUnwritable, format!("the store could not be rewritten ({e:?})")))
+        let (store, _) = self.held.as_mut().ok_or_else(|| Error::new(ErrorKind::Ended, "a call has already used this store"))?;
+        fallback::forget_conversation(store).map_err(|e| unwritable(&format!("the store could not be rewritten ({:?})", e.kind())))
     }
 
-    /// The call request and the engine's store for a call: the held store is let go and opened
-    /// again by the engine under the same lock rules.
+    /// The call request and the engine's store for a call. The first call takes the held store
+    /// over, lock and all; a later attempt (after the server refused the history) opens it again,
+    /// refused as [`Store::on`] is.
     pub(crate) fn for_call(&mut self, profile: &Profile) -> Result<(SessionInit, StoreStart), Error> {
-        drop(self.held.take());
-        let (init, mut start) = history::for_call(&self.dir, profile, FIRST_HISTORY).map_err(Error::from)?;
-        // The engine starts a call it could not open the store for anyway ("the first save will
-        // fail"); here that is another run that took it in between.
-        if start.store.data_dir().is_none() {
-            return Err(in_use());
-        }
-        if std::mem::take(&mut self.unreadable) {
-            start.notice = start.notice.or(Some(portos_skydive::edge::store::StoreNotice::Unreadable));
-        }
-        Ok((init, start))
+        let (store, opened) = match self.held.take() {
+            Some(held) => held,
+            None => open(&self.dir)?,
+        };
+        history::for_store(store, &opened, profile, FIRST_HISTORY).map_err(Error::from)
     }
 }
 
@@ -153,11 +154,15 @@ fn open(dir: &Path) -> Result<(DiskStore, Opened), Error> {
         if e.kind() == io::ErrorKind::WouldBlock {
             in_use()
         } else {
-            let mut err = Error::new(ErrorKind::StoreUnwritable, format!("the store folder cannot be written ({:?})", e.kind()));
-            err.reason = Some("SKYDIVE_STORE_UNWRITABLE".into());
-            err
+            unwritable(&format!("the store folder cannot be written ({:?})", e.kind()))
         }
     })
+}
+
+fn unwritable(message: &str) -> Error {
+    let mut err = Error::new(ErrorKind::StoreUnwritable, message);
+    err.reason = Some("SKYDIVE_STORE_UNWRITABLE".into());
+    err
 }
 
 /// Every session folder under `dir` (a folder with a `store/` in it), by name, with what its

@@ -184,6 +184,9 @@ fn run(args: &Args) -> Result<(), String> {
     let mut session = sessions::open(&request, SystemTime::now())?;
     if let Some(s) = &session {
         eprintln!("{}", s.banner());
+        if let Some(notice) = s.notice() {
+            eprintln!("{}", sessions::notice_line(notice));
+        }
     }
     let started = (SystemTime::now(), Instant::now());
     let stop = Stop::new();
@@ -267,7 +270,7 @@ fn run(args: &Args) -> Result<(), String> {
             start: started.0,
             seconds: started.1.elapsed().as_secs_f64(),
             end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
-            moves: app.controls().status().last_done.unwrap_or(0),
+            moves: timeline.moves_answered(),
             reaction_ms: ended.and_then(|e| e.reaction_ms),
             recording: args.record.clone(),
         };
@@ -303,10 +306,21 @@ fn ask(question: &str) -> bool {
     std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// `--test-server`: only a server on this computer.
+/// `--test-server`: only a server on this computer: an `http` or `https` URL whose host is
+/// `localhost`, an address in 127.0.0.0/8 or `[::1]`, with no user part.
 fn test_server(url: &str) -> Result<&str, String> {
-    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"].iter().any(|p| url.starts_with(p));
-    if local { Ok(url) } else { Err(format!("--test-server takes a server on this computer, not {url}")) }
+    let refused = || format!("--test-server takes a server on this computer, not {url}");
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).ok_or_else(refused)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(refused());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(h, _)| h).ok_or_else(refused)?,
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback { Ok(url) } else { Err(refused()) }
 }
 
 /// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud.
@@ -395,7 +409,8 @@ fn drive_by_model(
     let config = builder.build().map_err(|e| e.to_string())?;
     eprintln!("connecting to the model ...");
     let mut call = skydive::start(config).map_err(|e| e.to_string())?;
-    if let Some(notice) = call.notice() {
+    // An unreadable store was told at the start.
+    if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
         eprintln!("{}", sessions::notice_line(notice));
     }
     eprintln!("the call is open: the model is driving (Ctrl-C to stop)");
@@ -498,5 +513,29 @@ async fn interrupted() -> bool {
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_server;
+
+    #[test]
+    fn the_test_server_must_be_on_this_computer() {
+        for ok in ["http://127.0.0.1:8080/", "http://127.9.0.1:1", "http://localhost:1/x", "http://[::1]:9/", "https://LOCALHOST"] {
+            assert_eq!(test_server(ok), Ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://localhost:1@example.com/",
+            "http://user@127.0.0.1:1/",
+            "http://example.com/http://127.0.0.1:1",
+            "http://localhost.example.com:1/",
+            "http://128.0.0.1:1/",
+            "http://[::2]:1/",
+            "ftp://127.0.0.1/",
+            "127.0.0.1:1",
+        ] {
+            assert!(test_server(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -41,6 +41,19 @@ pub enum Fallback {
     Fresh,
 }
 
+/// Forgets the saved conversation of a store the host holds, keeping its tasks and files, when
+/// the owner asks for a fresh one (the `skydive` facade's `fresh_start`). Unlike [`fall_back`] it
+/// leaves no [`REFUSED_MARKER`]: the server refused nothing.
+///
+/// # Errors
+/// The file could not be rewritten.
+pub fn forget_conversation(store: &mut DiskStore) -> io::Result<()> {
+    if store.state().items.is_empty() {
+        return Ok(());
+    }
+    store.drop_items().map_err(|e| io::Error::other(format!("the store could not be rewritten: {e:?}")))
+}
+
 /// Changes the store under `data_dir` for the next call, after the server refused this one's
 /// history, and leaves [`REFUSED_MARKER`]. Nothing saved (or a file that cannot be read, which opening keeps aside) leaves the
 /// next call fresh anyway.

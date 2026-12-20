@@ -76,7 +76,7 @@ let config = Config::builder().surface(surface).input(game).store(store).build()
   `Store::on` on the same folder fails with `StoreInUse` ("in use by another run"). A folder that
   cannot be made or written fails with `StoreUnwritable`. Both happen before any call starts.
 - The call continues what the store holds and saves what the agent writes. The lock passes to
-  the call and is let go when the call ends.
+  the call, without being let go in between, and is let go when the call ends.
 - `skydive::store::list(dir)` lists every session folder under `dir` with its summary, and
   `skydive::store::contents(dir)` gives one folder's tasks and note titles. Neither takes a lock.
 - Only the agent writes tasks and history into a store. The server checks an offered state
@@ -86,7 +86,10 @@ let config = Config::builder().surface(surface).input(game).store(store).build()
   tasks and notes; `Call::notice()` is then `StoreNotice::HistoryDropped`. If it refuses that too,
   the call starts fresh, the old file is kept aside as `state.json.refused-<n>`, and the notice is
   `StartedFresh`. A store that cannot be read is kept aside as `state.json.unreadable-<n>`, and the
-  notice is `Unreadable`.
+  notice is `Unreadable`; `Store::notice()` says so before any call. The server refuses with a
+  `protocol_error` close soon after the history frames went out (the engine's own rule,
+  `portos_skydive::worker::RefusalWatch`); any other close keeps the saved conversation. If the
+  store cannot be changed after a refusal, `start` fails with `StoreUnwritable`.
 
 ## Sign-in
 
@@ -135,12 +138,14 @@ skydive-roborock sessions rm kitchen-tour                      # asks first; --y
 - **On disk:** `<store>/<name>/store/` is the engine's (`state.json`, `state.log`, `state.lock`; see
   [Saved stores](#saved-stores)). `session.json` (`name`, `created`, `runs`, `format`) and
   `runs.jsonl` (one line a run: `start`, `seconds`, `end_reason`, `moves`, `reaction_ms` and the
-  `recording` path) are the CLI's. A recording stays where `--record` put it; the run log only
-  notes its path.
+  `recording` path) are the CLI's. `moves` counts the moves the robot answered. A recording stays
+  where `--record` put it; the run log only notes its path. A new session whose run never got the
+  robot started is not kept, so `--new` with the same name works next time.
 - **Steering:** only the agent writes tasks and history into a session, and the server refuses
   an edited one. Seed a session with `--instructions`.
 - When the server refuses the saved conversation, the run says "the saved conversation was
-  dropped; tasks and notes kept" and goes on without it.
+  dropped; tasks and notes kept" and goes on without it. A session that cannot be read is kept
+  aside and the run says so at the start, with or without `--no-agent`.
 
 ### The real robot through Port OS
 

@@ -55,6 +55,17 @@ pub(super) struct Retry {
     plan: Plan,
     /// The store's instance data directory; `None` for a call that keeps nothing.
     data_dir: Option<PathBuf>,
+    refusal: RefusalWatch,
+}
+
+/// Whether the server refused the saved history a call offered, decided as the worker decides it,
+/// for a host that starts calls itself (the `skydive` facade): make one just before the call starts,
+/// wait while [`RefusalWatch::pending`], and once the call has ended ask [`RefusalWatch::refused`].
+pub struct RefusalWatch {
+    /// The fallback this attempt already is; `None` for the first.
+    step: Option<Fallback>,
+    /// The call keeps a store (a refusal can be fallen back from).
+    stored: bool,
     /// The saved items the call offered (`remaining_items`).
     items: u64,
     started: Instant,
@@ -74,15 +85,26 @@ pub(super) fn connect(make: &MakeDeps, plan: Plan, timings: &mut ConnectTimings)
     }
     let (data_dir, items) = (deps.store.store.data_dir().map(Path::to_path_buf), deps.init.history.remaining_items);
     let checkpoint = plan.checkpoint.clone();
-    let retry = Retry { plan, data_dir, items, started: Instant::now(), frames_at: OnceLock::new() };
+    let refusal = RefusalWatch::new(plan.step, data_dir.is_some(), items);
+    let retry = Retry { plan, data_dir, refusal };
     session::Session::start_with_timings(deps, timings, checkpoint).map(|handle| (handle, Arc::new(retry)))
 }
 
-impl Retry {
+impl RefusalWatch {
+    /// For an attempt about to start: `step` is the fallback it already is (`None` for the first),
+    /// `stored` whether it keeps a store, `items` the saved items it offers.
+    #[must_use]
+    pub fn new(step: Option<Fallback>, stored: bool, items: u64) -> Self {
+        RefusalWatch { step, stored, items, started: Instant::now(), frames_at: OnceLock::new() }
+    }
+
     /// The fallback a refusal of this call leads to, if one is left.
-    fn next(&self) -> Option<Fallback> {
-        self.data_dir.as_ref()?;
-        match self.plan.step {
+    #[must_use]
+    pub fn next(&self) -> Option<Fallback> {
+        if !self.stored {
+            return None;
+        }
+        match self.step {
             None => (self.items > 0).then_some(Fallback::WithoutItems),
             Some(Fallback::WithoutItems) => Some(Fallback::Fresh),
             Some(Fallback::Fresh) => None,
@@ -93,16 +115,20 @@ impl Retry {
     /// after the history frames went out, within [`REFUSED_WITHIN`] of the call opening. The live
     /// server sends memory updates, and may send a command, before it asks for the history and
     /// refuses it, so those do not rule a refusal out. Until the call has ended its status lacks
-    /// the server's code; `strict` refuses a server close then.
-    fn refused(&self, s: &SessionStatus, strict: bool) -> Option<Fallback> {
+    /// the server's code; `strict` refuses a server close then: pass `true` for the status of an
+    /// ended call.
+    #[must_use]
+    pub fn refused(&self, s: &SessionStatus, strict: bool) -> Option<Fallback> {
         let Some(CloseReason::Server(code)) = s.reason else { return None };
         let protocol = code.map_or(!strict, |c| c.as_str() == PROTOCOL_ERROR);
         let soon = s.timings.session_created.is_some_and(|opened| Instant::now() < self.started + opened + REFUSED_WITHIN);
         (protocol && soon && s.transport.frames_sent > 0).then(|| self.next()).flatten()
     }
 
-    /// The call is open, but the server may still refuse its history.
-    pub(super) fn pending(&self, s: &SessionStatus) -> bool {
+    /// The call is open, but the server may still refuse its history: until [`REFUSAL_WAIT`] after
+    /// the history frames went out, or [`REQUEST_WAIT`] after the call opened if they never did.
+    #[must_use]
+    pub fn pending(&self, s: &SessionStatus) -> bool {
         let t = &s.transport;
         // Memory updates and commands come before the server asks for the history, so they end
         // no wait.
@@ -116,6 +142,13 @@ impl Retry {
         let opened = s.timings.session_created.map_or(now, |d| self.started + d);
         now < opened + REQUEST_WAIT
     }
+}
+
+impl Retry {
+    /// The call is open, but the server may still refuse its history.
+    pub(super) fn pending(&self, s: &SessionStatus) -> bool {
+        self.refusal.pending(s)
+    }
 
     /// The call may still be refused, or was and is about to start again: the route says
     /// `connecting`.
@@ -125,7 +158,7 @@ impl Retry {
 
     /// The call has ended (or is ending) refused, and a fallback is left.
     pub(super) fn due(&self, s: &SessionStatus) -> bool {
-        self.refused(s, false).is_some()
+        self.refusal.refused(s, false).is_some()
     }
 }
 
@@ -138,7 +171,7 @@ impl Session {
         let watch = handle.watch();
         let report = handle.join();
         let status = watch.status();
-        let step = retry.refused(&status, true).filter(|_| !self.closed.load(Ordering::SeqCst));
+        let step = retry.refusal.refused(&status, true).filter(|_| !self.closed.load(Ordering::SeqCst));
         guard.last = Some(Box::new(status.clone()));
         let fallen = step.zip(retry.data_dir.as_deref()).map(|(step, dir)| fall_back(dir, step).map(|()| step));
         let step = match fallen {

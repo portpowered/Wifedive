@@ -248,6 +248,31 @@ fn refuses_history() -> Script {
     Script { steps: vec![Step::SessionCreated, Step::RefuseHistory], accept_text: false }
 }
 
+/// A server close after the history frames that gives no reason is not a refusal: the call is
+/// not started again and the saved conversation is kept.
+#[test]
+fn a_close_without_a_code_does_not_drop_the_history() {
+    let _one = one_call();
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let closes = Script { steps: vec![Step::SessionCreated, Step::CloseAfterHistory], accept_text: false };
+    let fake = FakeSkydive::start_sessions([closes, Script::input_text()]);
+
+    let (config, painter) = call_config(&fake, Store::on(tmp.path()).unwrap());
+    // The call opened and then ended: either it is reported ended, or saying the instructions failed.
+    if let Ok(call) = skydive::start(config) {
+        assert_eq!(call.notice(), None);
+        wait_until("the call ends", || call.is_finished());
+        drop(call.end());
+    }
+    drop(painter);
+    assert_eq!(fake.offers(), 1, "the call did not start again");
+    assert_eq!(fake.script_error(), None);
+    let summary = Store::on(tmp.path()).unwrap().summary();
+    assert_eq!(summary.items, 3, "the saved conversation is kept: {summary:?}");
+    assert!(!tmp.path().join("store").join("history.refused").exists(), "no refusal marker");
+}
+
 #[test]
 fn a_refused_history_is_dropped_and_the_tasks_and_notes_are_kept() {
     let _one = one_call();

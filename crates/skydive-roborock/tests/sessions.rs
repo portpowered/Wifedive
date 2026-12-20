@@ -84,6 +84,9 @@ fn session_continues() {
     for key in ["start", "seconds", "end_reason", "moves", "reaction_ms", "recording"] {
         assert!(line.get(key).is_some(), "{key} missing from {line}");
     }
+    // `moves` counts the answered moves, as the run's summary does.
+    let summary = first.lines().find_map(|l| l.strip_prefix("moves: ")).and_then(|r| r.split(' ').next()?.parse::<u64>().ok());
+    assert_eq!(line["moves"].as_u64(), summary, "{first}");
 
     let second = ok(&sim_run(tmp.path(), &["--session", "t"]));
     assert!(second.contains("continuing \"t\": 1 runs"), "{second}");
@@ -224,4 +227,28 @@ fn a_refused_history_is_reported() {
     let mut log = String::new();
     fs::File::open(tmp.path().join("t").join("runs.jsonl")).unwrap().read_to_string(&mut log).unwrap();
     assert_eq!(log.lines().count(), 1, "{log}");
+}
+
+#[test]
+fn a_new_session_whose_run_did_not_start_is_not_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    // `--robot portos` without `--endpoint` stops before anything is sent anywhere.
+    for _ in 0..2 {
+        let out = run(&["--robot", "portos", "--store", store, "--session", "t", "--new"]);
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("--endpoint"), "{t}");
+        assert!(!t.contains("already exists"), "the failed run kept nothing: {t}");
+        assert!(!tmp.path().join("t").exists(), "{t}");
+    }
+}
+
+#[test]
+fn an_unreadable_session_is_told_without_a_model_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = tmp.path().join("t");
+    fs::create_dir_all(session.join("store")).unwrap();
+    fs::write(session.join("store").join("state.json"), b"not json").unwrap();
+    let t = ok(&sim_run(tmp.path(), &["--session", "t"]));
+    assert!(t.contains("the saved session could not be read; it is kept aside and this run starts fresh"), "{t}");
 }

@@ -99,7 +99,8 @@ impl Driver {
                 }
                 Step::AwaitClient { type_, timeout } => self.await_client(type_, *timeout, since, seen),
                 Step::AwaitHistory { inflate } => self.await_history(*inflate, since, seen, outbox),
-                Step::RefuseHistory => self.refuse_history(since, seen, outbox),
+                Step::RefuseHistory => self.refuse_history(true, since, seen, outbox),
+                Step::CloseAfterHistory => self.refuse_history(false, since, seen, outbox),
             };
             if !done {
                 break;
@@ -130,7 +131,9 @@ impl Driver {
         false
     }
 
-    fn refuse_history(&mut self, since: Instant, seen: &mut Seen, outbox: &mut Vec<String>) -> bool {
+    /// Asks for the history and, once a frame of it has come, closes: as the live server refuses it
+    /// (`refuse`), or with a bare `session.closed`.
+    fn refuse_history(&mut self, refuse: bool, since: Instant, seen: &mut Seen, outbox: &mut Vec<String>) -> bool {
         let Some(asked) = seen.history_asked else {
             seen.history_asked = Some(seen.binaries.len());
             outbox.push(
@@ -140,6 +143,12 @@ impl Driver {
             );
             return false;
         };
+        if seen.binaries.len() > asked && !refuse {
+            // A reason longer than an id is kept as none: a close with no code.
+            let reason = "a server reason that is too long to be kept as an id, so the client has none";
+            outbox.push(json!({"type": "session.closed", "event_id": "event_bare_closed_000000001", "reason": reason}).to_string());
+            return true;
+        }
         if seen.binaries.len() > asked {
             outbox.push(
                 json!({"type": "error", "event_id": "event_refused_history_000001", "error": {"type": "server_error",

@@ -104,6 +104,10 @@ pub struct Session {
     fresh: bool,
     summary: Summary,
     last_run: Option<String>,
+    /// This run made the session's folder and has not finished: if the run does not get as far
+    /// as [`Session::finish`] (the robot did not start), the folder goes again, so `--new` with
+    /// the same name works next time.
+    unused_new: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -132,14 +136,33 @@ pub fn open(req: &Request, now: SystemTime) -> Result<Option<Session>, String> {
         return Err(format!("session \"{name}\" already exists: leave out --new to continue it, or pick another name"));
     }
     let meta = if exists { read_meta(&dir, &name)? } else { None };
-    let mut store = Store::on(&dir).map_err(|e| store_error(&name, &e))?;
+    let made_here = !dir.exists();
+    let mut store = match Store::on(&dir) {
+        Ok(store) => store,
+        Err(e) => {
+            if made_here {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            return Err(store_error(&name, &e));
+        }
+    };
     if req.fresh {
         store.fresh_start().map_err(|e| store_error(&name, &e))?;
     }
     let summary = store.summary();
     let (created, runs) = meta.unwrap_or_else(|| (rfc3339(now), count_runs(&dir)));
-    let session =
-        Session { name, last_run: last_run(&dir), dir, store: Some(store), created, runs, continuing: exists, fresh: req.fresh, summary };
+    let session = Session {
+        name,
+        last_run: last_run(&dir),
+        dir,
+        store: Some(store),
+        created,
+        runs,
+        continuing: exists,
+        fresh: req.fresh,
+        summary,
+        unused_new: made_here,
+    };
     if !exists {
         session.write_meta(session.runs).map_err(|e| format!("cannot write session \"{}\": {e}", session.name))?;
     }
@@ -167,19 +190,28 @@ impl Session {
         s
     }
 
+    /// [`StoreNotice::Unreadable`] when the saved session could not be read (it is kept aside and
+    /// this run starts fresh): shown at the start, with or without a model.
+    #[must_use]
+    pub fn notice(&self) -> Option<StoreNotice> {
+        self.store.as_ref().and_then(Store::notice)
+    }
+
     /// The store, for the call (which takes over its lock). A run without a model keeps it
     /// until [`Session::finish`].
     pub fn take_store(&mut self) -> Option<Store> {
         self.store.take()
     }
 
-    /// Notes the run: a line in `runs.jsonl` and the run count in `session.json`. Lets the store
-    /// go.
+    /// Notes the run: a line in `runs.jsonl` and the run count in `session.json`, under the
+    /// store's lock (taken again when the call had it, if no other run took it meanwhile), then lets
+    /// the store go.
     ///
     /// # Errors
     /// The files could not be written.
     pub fn finish(mut self, run: &RunLine) -> Result<(), String> {
-        drop(self.store.take());
+        self.unused_new = false;
+        let held = self.store.take().or_else(|| Store::on(&self.dir).ok());
         let line = json!({
             "start": rfc3339(run.start),
             "seconds": (run.seconds * 10.0).round() / 10.0,
@@ -193,7 +225,9 @@ impl Session {
             writeln!(f, "{line}")?;
             self.write_meta(self.runs + 1)
         };
-        write().map_err(|e| format!("cannot note the run in session \"{}\": {e}", self.name))
+        let written = write().map_err(|e| format!("cannot note the run in session \"{}\": {e}", self.name));
+        drop(held);
+        written
     }
 
     fn write_meta(&self, runs: u64) -> std::io::Result<()> {
@@ -201,6 +235,17 @@ impl Session {
         let tmp = self.dir.join("session.json.tmp");
         fs::write(&tmp, format!("{meta:#}\n"))?;
         fs::rename(&tmp, self.dir.join(SESSION_FILE))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.unused_new {
+            drop(self.store.take());
+            if let Err(e) = fs::remove_dir_all(&self.dir) {
+                tracing::warn!(error = %e, "could not remove the session the run made but did not use");
+            }
+        }
     }
 }
 

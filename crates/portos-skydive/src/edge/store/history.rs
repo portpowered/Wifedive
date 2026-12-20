@@ -29,13 +29,27 @@ const HISTORY_EXHAUSTED: Refusal = Refusal {
 /// # Errors
 /// The history number cannot be advanced.
 pub fn for_call(data_dir: &Path, profile: &Profile, first_number: u64) -> Result<(SessionInit, StoreStart), RpcError> {
-    let (mut store, opened) = match DiskStore::open(data_dir, OsDisk) {
-        Ok(opened) => opened,
+    match DiskStore::open(data_dir, OsDisk) {
+        Ok((store, opened)) => for_store(store, &opened, profile, first_number),
         Err(e) => {
             tracing::warn!("skydive store: the store could not be opened ({:?}); the first save will fail", e.kind());
-            return Ok((profile.first_run_init(first_number), StoreStart { store: Box::new(UnavailableStore), notice: None }));
+            Ok((profile.first_run_init(first_number), StoreStart { store: Box::new(UnavailableStore), notice: None }))
         }
-    };
+    }
+}
+
+/// As [`for_call`], for a store the host opened itself and holds the lock of (the `skydive`
+/// facade's `Store`), with what opening it found: it is not opened again, so no other run can
+/// take it in between.
+///
+/// # Errors
+/// The history number cannot be advanced.
+pub fn for_store(
+    mut store: DiskStore,
+    opened: &Opened,
+    profile: &Profile,
+    first_number: u64,
+) -> Result<(SessionInit, StoreStart), RpcError> {
     let init = match opened {
         Opened::Loaded => continue_call(&mut store, profile, first_number)?,
         Opened::Empty | Opened::Unreadable(_) => {

@@ -30,7 +30,9 @@ use crate::session::{self, Refusal, STOP_GRACE, SessionDeps, SessionHandle, Sess
 
 mod history;
 mod retry;
+
 use history::Attempt;
+pub use retry::RefusalWatch;
 use retry::{Plan, Retry};
 
 /// Whether this process runs on the interactive desktop a call can see and drive.
