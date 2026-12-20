@@ -12,6 +12,7 @@ pub mod app;
 pub mod controls;
 pub mod font;
 pub mod keys;
+pub mod letters;
 pub mod line;
 pub mod macros;
 pub mod mic;
