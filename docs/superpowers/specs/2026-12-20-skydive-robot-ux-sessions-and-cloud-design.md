@@ -64,7 +64,7 @@ remember what it did and run unattended next to the services it talks to, the sa
 | Arcs | The robot takes velocity and turn rate together, but no button uses both. | `moves.rs` |
 | Sounds | Three fixed clips, sent over the call's audio track (`media-player/play-audio` as a fallback). | `sounds.rs`, `portos.rs` |
 | Agent audio in | **None.** The facade has no audio input. The engine's audio lanes and Opus build only on Windows and macOS, and system devices open only on Windows: on Linux, so in the container, there is no audio at all. The robot's microphone goes through `MicGate` into a sink that only counts. | `skydive/src/call.rs` (`audio: None`), `mic.rs` |
-| Agent audio out | **None.** The model's voice goes nowhere. | same |
+| Agent audio out | None, and none needed: the model has no voice. | same |
 | History | **None.** `StoreStart::memory()`. The engine's disk store (Wifedive's: one `state.json` plus `state.log`, locked by `state.lock`, capped at 64 MiB) is not reachable from the facade. | `skydive/src/call.rs`, `portos-skydive/src/edge/store/` |
 | CLIs | `skydive-roborock` (robot, simulator). No generic `skydive` CLI, no `skydive-windows` add-on yet: the facade still depends on `portos-windows-desktop`, which compiles to nothing off Windows. | `crates/` |
 | Linux | `skydive-roborock` builds and its tests pass natively on Linux (checked in WSL, Rust 1.100). CI's Ubuntu and macOS jobs pass on main. Cross-checking from Windows stops at `ring`'s C build. | CI `ci.yml` matrix |
@@ -136,8 +136,29 @@ and the instructions. No new tool types are needed: everything is a click, a key
 | `AL<m>`, `AR<m>` | a quarter-circle arc left or right with that radius | 0.5 m |
 | `W<s>` | wait (the queue pauses) | 1 s |
 
-Each token is rounded to whole-second moves within the robot's bounds. The status line shows the
-rounding (`F0.5 → 0.6 m`), because the robot's moves come in whole seconds.
+**How a token becomes Roborock moves.** The robot takes one message, `remote-control/move` with
+`velocity` (m/s, + is forward), `omega` (rad/s, + is left), `duration` (ms) and `seqNum`. The live
+robot allows ±0.3 m/s, ±0.8 rad/s and 1–5 s in whole seconds. Speed is continuous and only the time
+is stepped, so the controller picks the shortest whole-second time that fits, then lowers the speed
+to land exactly. No token is rounded.
+
+| Token | Moves sent (`velocity`, `omega`, `duration`) | Why |
+|---|---|---|
+| `F0.6` | (0.3, 0, 2000) | 0.6 m at full speed is exactly 2 s |
+| `F0.5` | (0.25, 0, 2000) | 0.5 m needs 1.67 s at full speed, so 2 s at a lower speed |
+| `B0.3` | (−0.3, 0, 1000) | |
+| `F2` | (0.286, 0, 5000) then (0.286, 0, 2000) | 6.7 s rounds up to 7 s, more than one move's 5 s cap, so it is split |
+| `L45` | (0, 0.785, 1000) | 0.785 rad in 1 s is within ±0.8 |
+| `R90` | (0, −0.785, 2000) | |
+| `L180` | (0, 0.785, 4000) | today's Turn around |
+| `AR0.5` | (0.262, −0.524, 3000) | a quarter circle of radius 0.5 m is 0.785 m and 1.571 rad; `velocity ÷ omega` = radius |
+| `AL0.2` | (0.157, 0.785, 2000) | at a tight radius the turn-rate limit sets the time, not the speed |
+| `W1` | nothing for 1 s | the robot stays in remote control and does not move |
+| pad click | one arc move (up to 5 s) or a split arc, after a turn on the spot when the point is behind | the same arc formula |
+
+Each move in a chain is sent 150 ms before the last ends, as a held button is today, so the robot
+does not stop between tokens. The `seqNum` counts up across the whole chain. The robot's limits are
+read from the endpoint, not hard-coded, so another robot with other limits gets other numbers.
 
 **Note line grammar (call):** notes `C4`–`C7` with `#` and `b`, `-` for a rest, and a tempo suffix
 `/slow` (400 ms), `/normal` (250 ms) or `/fast` (150 ms). At most 16 notes and 4 s. The synthesized
@@ -272,11 +293,11 @@ the agent did overnight: `docker exec … skydive-roborock sessions show <name>`
 
 - Talk to the agent during a robot call, and have it hear **both** the owner's voice and the robot's
   microphone.
-- See the picture the agent sees, live, on their own screen.
-- Possibly show the agent something from the owner's side (their webcam or a window) beside the robot's
-  camera.
+- See the picture the agent sees, live, on their own screen. That picture already holds the robot's
+  camera feed (owner: no second picture is needed).
+- The model has no voice (owner): audio flows only toward the model.
 
-### 5.2 Audio: one mixed input, chosen outputs
+### 5.2 Audio: one mixed input
 
 The model takes one audio input. Muxing therefore means **mixing**: several sources summed into one
 48 kHz mono stream before the engine's up lane.
@@ -285,16 +306,14 @@ The model takes one audio input. Muxing therefore means **mixing**: several sour
 robot microphone (Opus from the camera session) ─▶ decode ─▶ gain ─┐
 owner microphone (OS device, or a WebRTC peer)  ─▶ resample ─▶ gain ─┼─▶ mixer ─▶ skydive audio_in ─▶ model
 droid sounds and notes (what we play) ──────────────────────────────┘  (optional: off by default)
-
-model's voice ─▶ skydive AudioOut ─▶ owner's speaker   (default)
-                                  └▶ robot's speaker   (option: the robot "talks")
 ```
 
-- **The facade gains audio (call):** `audio_in(rate) -> (AudioIn, Samples)` and an `AudioOut` trait,
-  as sketched in 5.6, wired to the engine's existing up and down lanes (`portos-skydive/src/edge/
+- **The facade gains audio input (call):** `audio_in(rate) -> (AudioIn, Samples)` as sketched in 5.6,
+  wired to the engine's existing up lane. The model has no voice, so this design adds no `AudioOut` and
+  opens no down lane (`portos-skydive/src/edge/
   audio.rs`). Today the lanes and their Opus coder build only on Windows and macOS, and open system
-  devices only on Windows. They gain a "host pushes samples" source and a "host pulls samples" sink,
-  and the lanes and Opus are built on Linux too: the container needs them.
+  devices only on Windows. They gain a "host pushes samples" source, and the up lane and Opus are
+  built on Linux too: the container needs them.
 - **The mixer lives in the robot app (call),** as the first design placed the mixer: `skydive-roborock::
   mixer`. Per-source gain and mute, a soft limiter, and 20 ms blocks.
 - **Motor noise and the model's turn-taking (call):** the robot's microphone carries motor noise
@@ -306,37 +325,41 @@ model's voice ─▶ skydive AudioOut ─▶ owner's speaker   (default)
 - **Owner microphone, by place:**
   - on the desktop, the OS's default microphone (WASAPI today; CoreAudio and PipeWire with their
     add-ons), with the OS's echo cancellation where it has one;
-  - in the cloud, the container has no sound devices, so the owner's voice arrives over WebRTC from
-    a browser or the desktop app (5.4).
+  - in the cloud, the container has no sound devices, so the owner's voice arrives over a WebRTC
+    session through the relay (5.4).
 - **Push-to-talk (call):** off by default. `--owner-mic hold` sends the owner's microphone only while a
   key is held, which avoids feedback when the owner hears the robot.
 - **Echo (owner):** no echo canceller in the engine. The robot hears its own beeps and motors and the
-  agent hears that, which is fine for full duplex. If the model's voice is routed to the robot's
-  speaker, the robot's microphone hears it too. That route is off by default for this reason.
+  agent hears that, which is fine for full duplex.
 - **The microphone gate stays as it is (owner).** It shuts only while we play a sound.
 
-### 5.3 Video: see what the agent sees, and add a second picture
+### 5.3 Video: see what the agent sees
 
-- **Viewer (call, first):** `--view` opens a window on the desktop with exactly the panel the agent
-  gets, plus the status line. It is a read-only copy of the frames the call already encodes. On the
-  VM, `--view-rtc` offers the same picture as a receive-only WebRTC stream (5.4).
-- **Picture-in-picture (open):** a second video source, such as the owner's webcam or a window,
-  composed into a corner of the camera area. Owner, is this what "read it from our side" meant? It
-  costs a slot in the panel and some of the model's picture budget (about 768 blocks of 32×32 per
-  picture), so the corner would be small (about 240×135 at the sent size).
+- **Viewer:** `--view` opens a window on the desktop with exactly the panel the agent gets, the
+  robot's camera feed included, plus the status line. It is a read-only copy of the frames the call
+  already encodes. From the VM, the same picture goes to the owner over WebRTC (5.4).
+- No picture-in-picture (owner): the robot's feed is the picture.
 
-### 5.4 Reaching the owner from a VM with no inbound port
+### 5.4 The owner and the VM: one WebRTC session through the relay
 
-The container keeps "outbound only". For the owner's voice in and the viewer out, it uses the same
-trick as the robot's camera: both sides dial out to a relay.
+The owner's voice goes to the VM and the agent's picture comes back over **one WebRTC session**,
+with media through the TURN relay. The relay already works for the robot's camera, and both sides
+dial out to it, so the container keeps "outbound only".
 
-- **Signalling (call):** through Port OS Cloud. The VM's Skydive registers a "skydive-session"
-  endpoint, and the owner's desktop app or a browser page asks it for a session, as Port OS does for
-  the robot's camera.
-- **Media:** a TURN relay that both sides reach outbound, from the `skydive-turn` client we already
-  have.
-- This is the `skydive-relay` add-on from the first design, pointed the other way. **(call)** It is
-  the last phase; the desktop gets mixing and the viewer first.
+WebRTC needs one more thing before media flows: the two sides swap a short offer and answer (each
+side's codecs and relay addresses). The relay carries media, not this swap, and the VM has no open
+port for the owner to send it to. Two ways to carry it:
+
+- **Over SSH (call, first):** the owner already reaches the VM over SSH to drop in the tokens.
+  `skydive-roborock join <vm>` on the desktop runs `ssh <vm> docker exec … skydive-roborock answer`,
+  swaps offer and answer over that SSH pipe, then closes it. Media then flows through the relay. No
+  backend work.
+- **Through Port OS Cloud (later):** the VM shows up as an endpoint, and the desktop asks it for a
+  session the way Port OS asks the robot for its camera. This needs backend work and is not planned
+  here.
+
+This is the `skydive-relay` add-on from the first design. It comes after mixing and the viewer work
+on the desktop.
 
 ## 6. Packages per OS, and the CLI that uses them
 
@@ -392,13 +415,13 @@ Linux image never silently breaks. First, fix the red Windows job on main (secti
 
 ### 7.1 Shape
 
-One small Linux VM (2 vCPUs, general purpose, not burstable: 11.1) running Docker, with one container
+One small Azure Linux VM (owner) (2 vCPUs, general purpose, not burstable: 11.1) running Docker, with one container
 per robot session:
 
 ```text
 VM (Ubuntu LTS, Docker)
 └─ container skydive-roborock (non-root, read-only root filesystem, outbound only)
-   ├─ /portos    volume: this VM's own Port OS link        (read-write: the grant rotates)
+   ├─ /run/secrets/portos  read-only secret: a short-lived Port OS access token (7.2)
    ├─ /run/secrets/codex   read-only secret: a short-lived ChatGPT access token (7.2)
    ├─ /data      volume: sessions and optional recordings
    └─ /config    read-only: robot.toml (endpoint, instructions, step sizes, session name)
@@ -406,20 +429,24 @@ VM (Ubuntu LTS, Docker)
 
 ### 7.2 The two secrets
 
-Neither secret puts a second holder on one refresh token (anti-goal). Port OS gets the VM's own link.
-ChatGPT gets only a short-lived access token.
+**(owner)** Both secrets are short-lived access tokens with temporary permission, injected per run and
+never refreshed. No refresh token reaches the VM, so nothing there can rotate or spend one (anti-goal).
 
-**Port OS (call):** link the VM once with the device-code flow: `docker run … portos cloud link`
-prints a code, and the owner approves it on portoperatingsystem.com. The grant lands on the `/portos`
-volume, and the controller refreshes it from then on. "Injected" here means the first link. After
-that, the volume is the secret, so it should sit on an encrypted disk and be backed up only encrypted.
+**Port OS (owner): an access token with temporary permission.**
 
-- **Later option (open):** Port OS's sign-in server can issue `client_credentials` tokens to clients
-  that sign with their own key pair (`private_key_jwt`). A key pair injected from the cloud's secret
-  store (for example Azure Key Vault, mounted as a file) would never rotate, so no writable secret
-  volume. To check with the backend: whether such a client may act on the owner's robot with
-  `endpoint:read endpoint:write message:send`, and how the owner grants that. `portos-cloud` would
-  need the grant type.
+- **What is injected:** the access token from the desktop's Port OS link, alone: no refresh token
+  and no DPoP key. The controller already calls Port OS with a plain bearer token, so the token alone
+  works. Its lifetime is whatever Port OS gives it (`expires_at` in the grant). The short-ID support
+  keeps working, because the principal comes from the token itself.
+- **How (call):** `portos cloud token --export` (new) prints the current access token, refreshing it
+  on the desktop first if it is close to expiring. It goes to the VM the same way as the ChatGPT token.
+  The container reads it from `/run/secrets/portos/token`. The controller gains a "token only" source
+  that never refreshes: when the token expires, calls fail with "not signed in" and the run ends with
+  that exit code.
+- **Narrower permission (open, backend):** today's token carries everything the desktop's link may do.
+  Better would be a token limited to one robot and a short lifetime (for example 2 hours), minted on
+  request. Port OS's API has no such exchange today. Until it has, the token is the desktop's own and
+  the lifetime is the limit.
 
 **ChatGPT (owner): pulled in for a short time, never refreshed.** Skydive already never refreshes
 the sign-in, and on the VM nothing else does either. For a run, the owner injects a sign-in made on
@@ -454,7 +481,7 @@ when it is not saved, `SKYDIVE_ROBOROCK_PIN` comes from the secret store as a fi
 docker run -d --name robot-kitchen --restart on-failure:3 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cpus 2 --memory 1g \
-  -v portos-link:/portos -v skydive-data:/data \
+  -v /run/skydive/portos:/run/secrets/portos:ro -v skydive-data:/data \
   -v /run/skydive/auth.json:/run/secrets/codex/auth.json:ro -e CODEX_HOME=/run/secrets/codex \
   -v /etc/skydive/robot.toml:/config/robot.toml:ro \
   skydive-roborock:<tag> --config /config/robot.toml
@@ -464,8 +491,8 @@ docker run -d --name robot-kitchen --restart on-failure:3 \
   tokens or audio. `docker logs` is the operator's view.
 - **Exit codes** say why it stopped (call ended, robot unavailable, not signed in, link revoked), so a
   restart policy does not spin on an expired sign-in: exit codes for sign-in problems do not restart.
-- **Updates:** pull a new tag and recreate the container. The volumes keep the link, the sign-in and
-  the sessions.
+- **Updates:** pull a new tag and recreate the container. The data volume keeps the sessions. Tokens
+  are injected again for each run.
 
 ### 7.4 The validation ladder
 
@@ -494,26 +521,25 @@ Rungs 6 and 7 need the owner's go-ahead each time, as today.
    microphone on the desktop. Then `--view`.
 5. **`skydive-cli` and `skydive-windows`:** split the Windows parts out of the facade and empty the
    dependency allowlist.
-6. **Cloud:** the `check` command, JSON logs, exit codes, the sign-in export script, the VM runbook,
+6. **Cloud:** the `check` command, JSON logs, exit codes, the token export commands, the VM runbook,
    and the validation ladder.
 7. **Remote owner audio and viewer** over Port OS signalling and TURN (`skydive-relay`).
 
 Steps 2 and 3 can run side by side (different files). Step 4 touches the facade, and so does step 3,
 so they go one after the other.
 
-## 9. Open questions for the owner
+## 9. Decisions from the owner (2026-12-20)
 
-1. ~~ChatGPT on the VM~~ Decided: a short-lived access token pulled in per run, no refresh (7.2).
-2. **"Read the video from our side":** a viewer of what the agent sees (planned first), a second
-   picture such as your webcam composed into the agent's view, or both?
-3. **Where the model's voice goes:** your speaker only (planned), or also the robot's speaker?
-4. **Port OS on the VM:** a device-code link on a volume (planned), or pursue the key-pair
-   (`client_credentials`) client with the backend?
-5. **Which cloud:** the first design assumed Azure. Confirm, or name another.
-6. **Talking from afar (phase 7):** can Port OS Cloud host an endpoint the VM registers
-   ("skydive-session") that your desktop app asks for a WebRTC session, the way it does for the
-   robot's camera? And should the client be the Port OS desktop app (my pick, since a web UI is a
-   non-goal) or a page? If the backend cannot, phase 7 needs backend work first.
+1. ChatGPT on the VM: a short-lived access token per run, never refreshed (7.2).
+2. Video from our side: the viewer of the agent's picture, which already holds the robot's feed. No
+   picture-in-picture (5.3).
+3. The model has no voice: audio goes only toward the model (5.2).
+4. Port OS on the VM: an access token with temporary permission, never refreshed (7.2).
+5. Cloud: Azure.
+6. The owner's link to the VM: one WebRTC session through the relay. The offer and answer go over SSH
+   first (5.4).
+
+Still open: a Port OS token limited to one robot (backend), and the two robot unknowns in 3.4.
 
 ## 10. Left to the builder
 
