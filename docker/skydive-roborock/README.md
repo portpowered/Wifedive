@@ -3,46 +3,33 @@
 The model drives the owner's Roborock through its camera: Port OS Cloud carries the moves and the
 camera session, OpenAI carries the call. The container makes outbound connections only.
 
+The deployment on a cloud VM, with the injected tokens and the validation ladder, is in
+[`docs/guides/skydive-cloud-vm.md`](../../docs/guides/skydive-cloud-vm.md). This page is the image.
+
 ## Build
 
 From the repository root:
 
 ```sh
-docker build -f docker/skydive-roborock/Dockerfile -t skydive-roborock .
+docker build -f docker/skydive-roborock/Dockerfile -t skydive-roborock:dev .
+docker run --rm skydive-roborock:dev --version
+docker image ls skydive-roborock:dev   # size
 ```
 
-## Run
+## Layout
 
-Two things are mounted, never baked in:
+Run it non-root (UID 10001) with `--read-only`; only `/data` is written.
 
-- **The Port OS link:** the `private/cloud` directory of this computer's Port OS home (made by
-  `portos cloud link`; the home is `%LOCALAPPDATA%\PortOS` on Windows, `~/.local/share/portos` on
-  Linux). Mount the directory **read-write**: a token refresh rewrites `grant.json`, and the
-  desktop runtime and the container share it, each picking up the other's refreshed grant. Do not
-  mount a copy; a copy's refresh token goes stale as soon as either side refreshes.
-- **Codex's sign-in:** `auth.json` from `~/.codex`, read-only.
+| Path | Mode | What |
+|---|---|---|
+| `/run/secrets/portos/token` | read-only file | The Port OS access token, alone. |
+| `/run/secrets/codex/auth.json` | read-only file | The ChatGPT sign-in: `access_token` and `account_id` only (`CODEX_HOME=/run/secrets/codex`). |
+| `/config` | read-only directory | `robot.toml`. |
+| `/data` | volume | Sessions and optional recordings (`--record`). Nothing is written without a flag that asks for it. |
 
-```sh
-docker run --rm -it \
-  -v "$HOME/.local/share/portos/private/cloud:/portos/private/cloud" \
-  -v "$HOME/.codex/auth.json:/codex/auth.json:ro" \
-  -e SKYDIVE_ROBOROCK_PIN \
-  skydive-roborock --robot portos --endpoint <endpoint-id> \
-    --instructions "Look around and drive to the kitchen."
-```
+## What works today, and what is next
 
-- `--endpoint` takes `me/ep/...` as Port OS shows it, a UUID or the full ID.
-- `--route <route-id>` picks one of the endpoint's routes; without it Port OS picks.
-- A PIN saved on the endpoint in Port OS needs nothing here. Only when none is saved, the
-  camera's PIN comes from `SKYDIVE_ROBOROCK_PIN` (or `--pin`,
-  which other users of the machine can see in the process list).
-- `--record /rec` with a mounted `/rec` keeps the camera, what the model saw and the timeline;
-  without it nothing is written.
-- `docker stop` (`SIGTERM`) stops cleanly: the call ends, no new move is sent, remote control
-  ends and the camera session disconnects. The robot stays where it is.
-- On Linux, if the mounted link is not writable by the container's user (UID 10001), add
-  `--user "$(id -u):$(id -g)"`.
-
-The camera offer carries the container's public address from STUN (`--stun`, by default
-`stun.l.google.com:19302`), because the robot's side has no trickle ICE. If no STUN server
-answers, the robot may not reach the camera.
+The binary in this image still reads the Port OS link from a home directory and takes its
+settings as flags. These come with `check` and the config file, and the guide uses them already
+where it says so: `--config`, `--portos-token-file`, `--log json`, `check`, and the sign-in exit
+codes. Until then, `--version` and `--help` are what the image can be checked with.

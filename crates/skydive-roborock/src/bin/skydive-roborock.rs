@@ -48,7 +48,7 @@ enum RobotKind {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "skydive-roborock", about = "The model drives a robot vacuum through its camera.")]
+#[command(name = "skydive-roborock", version, about = "The model drives a robot vacuum through its camera.")]
 struct Args {
     /// Which robot.
     #[arg(long, value_enum, default_value = "sim")]
