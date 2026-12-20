@@ -111,8 +111,11 @@ around, STOP, GO HOME and the sounds), and under the camera two text lines:
   shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
   bad token, or one that would queue more, refuses the whole line and the status line names it
   (`token 1 "X1": ...`). A refused line stays in the field to be fixed.
-- **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, `/slow`, `/normal` or
-  `/fast`. At most 16 notes and 4 s.
+- **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, a glide `C5~G6`, a
+  length `C5:2` (twice the tempo's note) or `-:1`, and `/slow` (400 ms a note), `/normal` (250 ms)
+  or `/fast` (150 ms). At most 16 notes and 4 s. Or a droid phrase on its own,
+  `droid <happy|sad|curious|alarm> <seconds> [#seed]`, up to 10 s: the same seed always gives the
+  same sound.
 - **STOP** (or Esc, always) clears the queue and halts the robot at once. **GO HOME** clears the
   queue and sends the robot to its dock; the next move enters remote control again.
 - A line's moves go out 150 ms before the one running ends, so the robot does not stop between
