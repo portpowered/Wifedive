@@ -306,6 +306,19 @@ pub trait Pictures: Send + 'static {
     fn request_keyframe(&mut self);
     /// The coded picture's size, for an inspect keyframe's report.
     fn coded_size(&self) -> Option<[u32; 2]>;
+    /// What the host knows about the access unit just made, for the reaction measure: `None`
+    /// when it knows nothing (the default), so no change readings are sent at all.
+    fn change(&mut self) -> Option<PictureChange> {
+        None
+    }
+}
+
+/// A host's reading of one picture, sent to the latency lane as a change reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PictureChange {
+    /// The first picture that shows the effect of a newer input: the engine takes it as the
+    /// visible response to the clicks before it, as it does an exact fixture transition.
+    pub marker: bool,
 }
 
 impl Pictures for StillPicture {
@@ -382,6 +395,8 @@ struct Synthetic {
     /// An inspect taken from the cell whose frame has not left yet.
     pending: Option<(u64, MonoTime)>,
     start: MonoTime,
+    /// The last change reading's sequence number (consecutive from 1, as the bridge expects).
+    change_seq: u64,
 }
 
 impl Synthetic {
@@ -398,6 +413,7 @@ impl Synthetic {
             counts: ctx.counts,
             pending: None,
             start: MonoTime(0),
+            change_seq: 0,
         }
     }
 
@@ -480,6 +496,7 @@ impl Synthetic {
             }
             Err(TrySendError::Disconnected(_)) => return false,
         }
+        self.observe_change(mono);
         let inspect = self.pending.take();
         let mark = CaptureMark { seq: FrameSeq(slot), ntp, mono, epoch: SYNTHETIC_EPOCH, inspect: inspect.is_some() };
         if !self.tell(mono, InputKind::CaptureMark(mark)) {
@@ -489,6 +506,22 @@ impl Synthetic {
             bump(&self.counts.inspects_sent);
         }
         true
+    }
+
+    /// Sends the host's reading of the frame that just left, if it gives one.
+    fn observe_change(&mut self, mono: MonoTime) {
+        let Some(tx) = &self.counts.changes.0 else { return };
+        let Some(c) = self.picture.change() else { return };
+        self.change_seq += 1;
+        let reading = portos_skydive_media::change::Change {
+            source_ns: mono.0,
+            epoch: SYNTHETIC_EPOCH.0,
+            fresh: true,
+            baseline: true,
+            marker: c.marker,
+            ..Default::default()
+        };
+        tx.observe((self.change_seq, reading));
     }
 
     /// An inspect keyframe's encoded size, from its SPS.

@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use openh264::OpenH264API;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode, UsageType};
 use openh264::formats::{RgbaSliceU8, YUVBuffer};
-use portos_skydive::edge::Pictures;
+use portos_skydive::edge::{PictureChange, Pictures};
 use portos_skydive_media::clock::NtpMs;
 use portos_skydive_media::nal::{level_for, write_access_unit};
 use portos_skydive_media::stime::{Stime, ntp64_from_ms};
@@ -37,6 +37,9 @@ pub(crate) struct SurfacePictures {
     keyframe: bool,
     failed: bool,
     pub(crate) tap: Option<crate::config::SentTap>,
+    /// The `seen` of the picture being encoded, and of the last one reported as a change.
+    seen: u64,
+    reported: u64,
 }
 
 impl SurfacePictures {
@@ -65,6 +68,8 @@ impl SurfacePictures {
             fallback: StillPicture::new(size.width, size.height),
             failed: encoder.is_none(),
             tap: None,
+            seen: 0,
+            reported: 0,
             encoder,
             shared,
             size,
@@ -75,6 +80,7 @@ impl SurfacePictures {
 
     fn encode(&mut self, capture_ntp_ms: u64, clock_us: u64) -> Option<(Vec<u8>, bool)> {
         if let Some(picture) = self.shared.take() {
+            self.seen = self.seen.max(picture.seen);
             self.yuv.read_rgba8(RgbaSliceU8::new(&picture.rgba, (self.size.width as usize, self.size.height as usize)));
         }
         let encoder = self.encoder.as_mut()?;
@@ -121,6 +127,14 @@ impl Pictures for SurfacePictures {
 
     fn coded_size(&self) -> Option<[u32; 2]> {
         Some([self.size.width, self.size.height])
+    }
+
+    /// A picture whose `seen` grew is the first to show those inputs: the engine measures the
+    /// model's reaction from it.
+    fn change(&mut self) -> Option<PictureChange> {
+        let marker = self.seen > self.reported;
+        self.reported = self.seen;
+        Some(PictureChange { marker })
     }
 }
 
@@ -171,5 +185,25 @@ mod tests {
         assert!(pictures.next_access_unit(1_066, 71_000).1, "a keyframe on request");
         drop(pictures);
         assert!(!frames.wanted(), "no lane, no pictures wanted");
+    }
+
+    #[test]
+    fn the_first_picture_showing_a_newer_input_is_a_marker() {
+        let (surface, frames) = surface(Size::new(320, 240));
+        let mut pictures = SurfacePictures::new(surface.shared.clone());
+        let px = vec![90; 320 * 240 * 4];
+        let picture = Frame::Rgba { width: 320, height: 240, stride: 320 * 4, pixels: &px };
+        let mut next = |seen: Option<u64>| {
+            if let Some(seen) = seen {
+                frames.push_seen(picture, std::time::Instant::now(), seen);
+            }
+            pictures.next_access_unit(0, 0);
+            pictures.change().map(|c| c.marker)
+        };
+        assert_eq!(next(Some(0)), Some(false), "nothing acknowledged yet");
+        assert_eq!(next(Some(1)), Some(true), "input 1 is on screen");
+        assert_eq!(next(None), Some(false), "the same picture again is no news");
+        assert_eq!(next(Some(1)), Some(false), "a new picture of the same input is not either");
+        assert_eq!(next(Some(3)), Some(true));
     }
 }

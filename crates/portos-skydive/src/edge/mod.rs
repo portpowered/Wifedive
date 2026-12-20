@@ -50,7 +50,7 @@ pub use job::{Assemblies, ChunkDecoder, JobDeps, JobLane, JobSink, JobStats};
 pub use lane::JoinError;
 #[cfg(any(test, feature = "test-util"))]
 pub use manual_clock::ManualClock;
-pub use media::{InspectCell, InspectSink, MediaCounts, MediaLane, MediaStats, Pictures, PicturesLane};
+pub use media::{InspectCell, InspectSink, MediaCounts, MediaLane, MediaStats, PictureChange, Pictures, PicturesLane};
 pub use pool::{FramePool, PoolBusy, PoolFull};
 pub use store::{MemStore, Store, StoreDeps, StoreLane, StoreSink, StoreStart, StoreStats};
 
