@@ -20,6 +20,7 @@ pub mod recorder;
 pub mod robot;
 pub mod rtc;
 pub mod script;
+pub mod sessions;
 pub mod sim;
 pub mod sounds;
 pub mod timeline;

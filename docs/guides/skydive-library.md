@@ -105,7 +105,42 @@ skydive-roborock --robot sim --instructions "explore the room" --record ./run
 ```
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
-(what the model saw), all on one clock. Without it nothing is written.
+(what the model saw), all on one clock. Without it, and without `--session`, nothing is written.
+
+### Saved sessions
+
+A **session** is one named, saved agent: its tasks, its notes and the conversation so far. A
+**run** is one invocation. `--session` is the opt-in to save. Without it nothing is read or
+written.
+
+```sh
+skydive-roborock --robot sim --session kitchen-tour            # start, or continue, a session
+  ✓ continuing "kitchen-tour": 3 runs, last 2026-12-20 09:14 UTC, 2 open tasks
+skydive-roborock --robot sim --session hallway --new           # a new one; refused if the name exists
+skydive-roborock --robot sim --new                             # a new one named run-YYYYMMDD-HHMM (UTC)
+skydive-roborock --robot sim --session kitchen-tour --fresh    # keep tasks and notes, forget the conversation
+skydive-roborock sessions                                      # list: runs, last run, tasks, notes, items
+skydive-roborock sessions show kitchen-tour                    # tasks, notes and the run log
+skydive-roborock sessions rm kitchen-tour                      # asks first; --yes does not
+```
+
+- **Names** are 1 to 40 lower-case letters, digits and `-`, unique within the store.
+- **Where:** `%LOCALAPPDATA%\Skydive\sessions` on Windows, `~/.local/share/skydive/sessions` on
+  Linux, `~/Library/Application Support/Skydive/sessions` on macOS. `--store DIR` or
+  `SKYDIVE_STORE` puts sessions elsewhere (as the container does). Neither writes anything
+  without `--session`.
+- **One run at a time:** the engine's `state.lock` holds a session while a run has it. A second
+  run on the same session, or a store that cannot be written, is refused before the robot starts
+  ("in use by another run").
+- **On disk:** `<store>/<name>/store/` is the engine's (`state.json`, `state.log`, `state.lock`; see
+  [Saved stores](#saved-stores)). `session.json` (`name`, `created`, `runs`, `format`) and
+  `runs.jsonl` (one line a run: `start`, `seconds`, `end_reason`, `moves`, `reaction_ms` and the
+  `recording` path) are the CLI's. A recording stays where `--record` put it; the run log only
+  notes its path.
+- **Steering:** only the agent writes tasks and history into a session, and the server refuses
+  an edited one. Seed a session with `--instructions`.
+- When the server refuses the saved conversation, the run says "the saved conversation was
+  dropped; tasks and notes kept" and goes on without it.
 
 ### The real robot through Port OS
 
