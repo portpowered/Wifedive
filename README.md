@@ -37,7 +37,8 @@ One click, from a recorded call (median):
 - ~367 ms is the model
 - ~40 ms is network (round trip)
 - ~16 ms is the app and Windows drawing the click
-- ~10 ms is Wifedive (12.5 ms on average), including up to 33 ms of waiting for the next 30 FPS frame (~6 ms on average)
+- ~6 ms is Wifedive (average)
+- ~6 ms is waiting for the next 30 FPS frame (average, up to 33 ms)
 
 
 ## Application timing graph
@@ -46,7 +47,7 @@ You can see in the timing graph above that Wifedive is faster than Skydive by ab
 
 Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
 
-![Computer use cycle graph, to scale: a 32 ms frame on the computer, about 20 ms of network each way and about 367 ms of model inference, with frames at 30 FPS, so a cycle is about 439 ms. In a single click our own code is 12.5 ms on average (20.6 ms at p90); the rest is the app and the screen's refresh at 60 Hz.](docs/media/timing/application-timing.svg)
+![Computer use cycle graph, to scale: a 32 ms frame on the computer, about 20 ms of network each way and about 367 ms of model inference, with frames at 30 FPS, so a cycle is about 439 ms. In a single click our own code is 5.9 ms on average, waiting for the next 30 FPS frame is 6 ms, and the rest is the app and the screen's refresh at 60 Hz.](docs/media/timing/application-timing.svg)
 
 Treat the computer, the network and the model as one application. Each cycle, the computer sends a frame, the network carries it up, the model decides, and the network carries the command back for the computer to act on and send the next frame.
 
