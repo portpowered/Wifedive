@@ -1098,7 +1098,9 @@ and on a small cloud VM.
 - **Image:** a slim Debian base with the `skydive-roborock` binary (Linux, openh264 for decode and
   encode). No GPU, no display, no sound devices, no ffmpeg, no `port`.
 - **Mounts:** the config (robot endpoint, instructions, step sizes) read-only; the Codex `auth.json`
-  read-only (`Credentials::codex_file`); the Port OS link read-only. Skydive itself writes nothing
+  read-only (`Credentials::codex_file`); the Port OS link read-write and shared with the desktop,
+  never copied: a token refresh rewrites the grant, and two holders of a spent refresh token can get
+  the link revoked (found while building M4). Skydive itself writes nothing
   unless a recording or store directory is mounted and named in the config (5.12).
 - **Network:** outbound only: chatgpt.com over HTTPS and OpenAI's WebRTC media over UDP; Port OS Cloud
   over HTTPS; the robot's camera through Roborock's TURN server. No inbound port.
