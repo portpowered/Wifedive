@@ -77,7 +77,8 @@ fn turn_relay() -> Udp {
     Udp::start(|req| {
         let mut reply = req.get(..20)?.to_vec();
         reply[0..2].copy_from_slice(&0x0113u16.to_be_bytes());
-        reply[2..4].copy_from_slice(&0u16.to_be_bytes());
+        reply[2..4].copy_from_slice(&8u16.to_be_bytes());
+        reply.extend_from_slice(&[0, 9, 0, 4, 0, 0, 4, 1]); // ERROR-CODE 401
         Some(reply)
     })
 }

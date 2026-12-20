@@ -2,9 +2,11 @@
 //! stdout (`docker logs` is the view). A JSON line carries timings, states and errors; never a
 //! body, a token, a PIN, an ID or audio.
 //!
-//! Every JSON line also goes through a [`Redactor`] that knows the run's secrets and IDs (the
-//! tokens it read, the PIN, the endpoint and route IDs and their parts) and replaces any that a
-//! message would carry with `[redacted]`.
+//! Every line (JSON and text) also goes through a [`Redactor`] that knows the run's secrets and
+//! IDs (the tokens it read, the endpoint and route IDs and their parts) and replaces any that a
+//! message would carry with `[redacted]`. A short secret such as the camera's PIN is an exact-match
+//! rule: it is replaced where it stands as a whole word in a string, so `1234` goes but `12345`,
+//! and a number such as `"t_ms":1234`, stay.
 //!
 //! ```json
 //! {"t_ms":1520,"level":"info","event":"state","msg":"starting remote control and the robot's camera ..."}
@@ -34,6 +36,8 @@ const ID_WORDS: [&str; 6] = ["port1", "principals", "endpoints", "routes", "syst
 #[derive(Debug, Default, Clone)]
 pub struct Redactor {
     secrets: Vec<String>,
+    /// Secrets of any length, replaced only as whole words.
+    exact: Vec<String>,
 }
 
 impl Redactor {
@@ -56,9 +60,28 @@ impl Redactor {
         }
     }
 
-    /// `text` with every known secret replaced.
+    /// Keeps `secret` out of every later line where it stands as a whole word (bounded by
+    /// anything but a letter or digit), whatever its length: the camera's PIN.
+    pub fn add_exact(&mut self, secret: &str) {
+        let secret = secret.trim();
+        if !secret.is_empty() && !self.exact.iter().any(|s| s == secret) {
+            self.exact.push(secret.to_owned());
+        }
+    }
+
+    /// `text` with every known secret replaced: exact-match secrets as whole words, the others
+    /// wherever they appear.
     #[must_use]
     pub fn scrub(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        for s in &self.exact {
+            out = replace_words(&out, s);
+        }
+        self.scrub_long(&out)
+    }
+
+    /// `text` with the long secrets replaced wherever they appear (not the exact-match ones).
+    fn scrub_long(&self, text: &str) -> String {
         let mut out = text.to_owned();
         for s in &self.secrets {
             if out.contains(s.as_str()) {
@@ -66,6 +89,35 @@ impl Redactor {
             }
         }
         out
+    }
+}
+
+/// `text` with each whole-word `word` replaced by [`REDACTED`].
+fn replace_words(text: &str, word: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(word) {
+        let (before, after) = (rest.get(..at).unwrap_or_default(), rest.get(at + word.len()..).unwrap_or_default());
+        let bounded = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+        out.push_str(before);
+        if bounded(before.chars().next_back()) && bounded(after.chars().next()) {
+            out.push_str(REDACTED);
+        } else {
+            out.push_str(word);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `value` with the redactor applied to every string in it (keys and numbers stay).
+fn scrub_strings(value: Value, r: &Redactor) -> Value {
+    match value {
+        Value::String(s) => Value::String(r.scrub(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| scrub_strings(v, r)).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, scrub_strings(v, r))).collect()),
+        other => other,
     }
 }
 
@@ -116,6 +168,16 @@ impl Log {
         self.inner.redactor.write().unwrap_or_else(PoisonError::into_inner).add(secret);
     }
 
+    /// Keeps a short secret (the camera's PIN) out of every later line, as a whole word.
+    pub fn redact_exact(&self, secret: &str) {
+        self.inner.redactor.write().unwrap_or_else(PoisonError::into_inner).add_exact(secret);
+    }
+
+    /// `text` redacted, for a text line.
+    fn scrub(&self, text: &str) -> String {
+        self.inner.redactor.read().unwrap_or_else(PoisonError::into_inner).scrub(text)
+    }
+
     /// Keeps a Port OS ID and its parts out of every later line.
     pub fn redact_id(&self, id: &str) {
         self.inner.redactor.write().unwrap_or_else(PoisonError::into_inner).add_id(id);
@@ -124,7 +186,7 @@ impl Log {
     /// A state change for people: a text line on stderr, or `{"event": event, "msg": ...}`.
     pub fn say(&self, event: &str, msg: &str) {
         match self.inner.format {
-            LogFormat::Text => eprintln!("{msg}"),
+            LogFormat::Text => eprintln!("{}", self.scrub(msg)),
             LogFormat::Json => self.line("info", event, json!({"msg": msg})),
         }
     }
@@ -132,7 +194,7 @@ impl Log {
     /// A warning for people: `warning: ...` on stderr, or a `warn` line.
     pub fn warn(&self, event: &str, msg: &str) {
         match self.inner.format {
-            LogFormat::Text => eprintln!("warning: {msg}"),
+            LogFormat::Text => eprintln!("warning: {}", self.scrub(msg)),
             LogFormat::Json => self.line("warn", event, json!({"msg": msg})),
         }
     }
@@ -140,7 +202,7 @@ impl Log {
     /// Numbers for programs (timings, counts): only in JSON; `text` is what people see instead.
     pub fn numbers(&self, event: &str, fields: Value, text: impl FnOnce() -> String) {
         match self.inner.format {
-            LogFormat::Text => eprintln!("{}", text()),
+            LogFormat::Text => eprintln!("{}", self.scrub(&text())),
             LogFormat::Json => self.line("info", event, fields),
         }
     }
@@ -148,7 +210,7 @@ impl Log {
     /// Why the run failed: `skydive-roborock: ...` on stderr, or an `exit` line with the typed error.
     pub fn failure(&self, f: &Failure) {
         match self.inner.format {
-            LogFormat::Text => eprintln!("skydive-roborock: {f}"),
+            LogFormat::Text => eprintln!("skydive-roborock: {}", self.scrub(&f.to_string())),
             LogFormat::Json => self.line("error", "exit", f.json()),
         }
     }
@@ -162,8 +224,12 @@ impl Log {
         if let Value::Object(f) = fields {
             map.extend(f);
         }
-        let text = Value::Object(map).to_string();
-        let text = self.inner.redactor.read().unwrap_or_else(PoisonError::into_inner).scrub(&text);
+        let redactor = self.inner.redactor.read().unwrap_or_else(PoisonError::into_inner);
+        // Strings first (whole-word rules cannot break the JSON there), then the whole line for
+        // secrets that would sit across a key or an escape.
+        let text = scrub_strings(Value::Object(map), &redactor).to_string();
+        let text = redactor.scrub_long(&text);
+        drop(redactor);
         let mut out = self.inner.out.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(out, "{text}");
         let _ = out.flush();
@@ -290,5 +356,17 @@ mod tests {
         r.add_id("me/ep/AbCdEfGhIjKl");
         assert_eq!(r.scrub("1234 me/ep/x principals endpoints"), "1234 me/ep/x principals endpoints");
         assert_eq!(r.scrub("me/ep/AbCdEfGhIjKl and AbCdEfGhIjKl"), "[redacted] and [redacted]");
+    }
+
+    #[test]
+    fn a_pin_is_redacted_as_a_whole_word_and_the_json_stays_valid() {
+        let buf = Buf::default();
+        let log = Log::new(LogFormat::Json, Box::new(buf.clone()));
+        log.redact_exact("1234");
+        log.say("state", "pin 1234, PIN=1234; not 12345 or a1234");
+        log.numbers("status", json!({"reaction_ms": 1234, "note": "1234"}), String::new);
+        let lines = buf.lines();
+        assert_eq!(lines[0]["msg"], "pin [redacted], PIN=[redacted]; not 12345 or a1234");
+        assert_eq!((lines[1]["reaction_ms"].as_u64(), lines[1]["note"].as_str()), (Some(1234), Some("[redacted]")));
     }
 }

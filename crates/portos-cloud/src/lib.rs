@@ -117,8 +117,8 @@ pub const SCOPES: [&str; 4] = ["endpoint:read", "endpoint:write", "message:read"
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
-/// Refresh this long before the access token expires.
-const EXPIRY_MARGIN_SECS: u64 = 60;
+/// Refresh this long before the access token expires; a token with less left counts as expired.
+pub const EXPIRY_MARGIN_SECS: u64 = 60;
 
 /// The token service's slowest polling interval we accept, so a bad
 /// `interval` cannot stall a link for longer than its code lives.

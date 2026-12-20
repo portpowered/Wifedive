@@ -269,3 +269,32 @@ fn no_link_is_not_signed_in() {
     assert_eq!(code(&out), i32::from(exit::NOT_SIGNED_IN), "{}", text(&out));
     assert!(text(&out).contains("portos cloud link"), "{}", text(&out));
 }
+
+/// A stop (here `--seconds 0`) before the first camera picture is a stop, not a robot fault.
+#[test]
+fn a_stop_before_the_first_picture_exits_zero() {
+    let s = Scratch::new();
+    let out = s.run(&["--robot", "sim", "--no-agent", "--seconds", "0"]);
+    assert_eq!(code(&out), i32::from(exit::CALL_ENDED), "{}", text(&out));
+}
+
+/// A PIN in the file is kept out of the log however short, while numbers stay numbers.
+#[test]
+fn a_short_pin_is_redacted_from_json_lines() {
+    let s = Scratch::new();
+    let pin = s.write("pin", "4821\n");
+    // A token file that is not there, in a folder named like the PIN: the sign-in error names the
+    // path, and only the PIN rule can take the PIN out of it.
+    let token = s.path("4821").join("token");
+    let args =
+        ["--robot", "portos", "--endpoint", &endpoint(), "--portos-token-file", token.to_str().unwrap(), "--no-agent", "--log", "json"];
+    let out = s.run_with(&args, |c| {
+        c.env("SKYDIVE_ROBOROCK_PIN_FILE", &pin);
+    });
+    assert_eq!(code(&out), i32::from(exit::NOT_SIGNED_IN), "{}", text(&out));
+    let lines = json_lines(&out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("4821"), "{stdout}");
+    let message = lines.last().unwrap()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("[redacted]") && message.contains("token"), "{message}");
+}

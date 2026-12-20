@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::robot::RobotError;
 use crate::sessions::{SessionError, SessionErrorKind};
 
-/// The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), or
-/// `check` passed.
+/// The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop
+/// came before the first camera picture, or `check` passed.
 pub const CALL_ENDED: u8 = 0;
 /// Anything not listed below (the network, the model's service, a recording that cannot be written).
 pub const FAILURE: u8 = 1;
@@ -110,8 +110,11 @@ impl From<ControllerError> for Failure {
             ControllerError::NotLinked => Self::new(NOT_SIGNED_IN, error_codes::NOT_FOUND, "NOT_LINKED", message),
             ControllerError::TokenExpired => Self::new(NOT_SIGNED_IN, error_codes::DENIED, "TOKEN_EXPIRED", message),
             ControllerError::Unauthorized => Self::new(LINK_REVOKED, error_codes::DENIED, "LINK_REVOKED", message),
-            ControllerError::Timeout | ControllerError::Http(_) => Self::robot_unavailable(message),
-            ControllerError::OutcomeUnknown => Self::new(OUTCOME_UNKNOWN, error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", message),
+            ControllerError::Http(_) => Self::robot_unavailable(message),
+            // A request that timed out may have reached the robot: never a retry-safe code.
+            ControllerError::Timeout | ControllerError::OutcomeUnknown => {
+                Self::new(OUTCOME_UNKNOWN, error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", message)
+            }
             ControllerError::Refused { .. } => Self::robot_unavailable(message),
         }
     }
@@ -173,6 +176,8 @@ mod tests {
         assert_eq!(Failure::from(RobotError::LinkRevoked("x".into())).exit, LINK_REVOKED);
         assert_eq!(Failure::from(RobotError::Unavailable("x".into())).exit, ROBOT_UNAVAILABLE);
         assert_eq!(Failure::from(RobotError::OutcomeUnknown("x".into())).exit, OUTCOME_UNKNOWN);
+        assert_eq!(Failure::from(ControllerError::Timeout).exit, OUTCOME_UNKNOWN, "a timed-out request may have arrived");
+        assert_eq!(Failure::from(ControllerError::Http("x".into())).exit, ROBOT_UNAVAILABLE);
         let codes = [CALL_ENDED, FAILURE, USAGE, INVALID_CONFIG, OUTCOME_UNKNOWN, ROBOT_UNAVAILABLE, NOT_SIGNED_IN, LINK_REVOKED];
         let more = [SESSION_IN_USE, STORE_UNWRITABLE, STORE_UNREADABLE];
         let all: std::collections::HashSet<u8> = codes.iter().chain(&more).copied().collect();

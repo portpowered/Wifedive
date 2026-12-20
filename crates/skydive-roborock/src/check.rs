@@ -241,13 +241,14 @@ pub fn read_chatgpt(path: &Path) -> Result<ChatGptSignIn, Failure> {
 }
 
 impl ChatGptSignIn {
-    /// Refuses a token whose `exp` has passed.
+    /// Refuses a token whose `exp` has passed or is within the margin the Port OS token gets
+    /// (`portos_cloud::EXPIRY_MARGIN_SECS`).
     ///
     /// # Errors
     /// `CHATGPT_TOKEN_EXPIRED`.
     pub fn valid_at(&self, now: u64) -> Result<(), Failure> {
         match self.exp {
-            Some(exp) if exp <= now => Err(Failure::chatgpt_not_signed_in(
+            Some(exp) if exp <= now + portos_cloud::EXPIRY_MARGIN_SECS => Err(Failure::chatgpt_not_signed_in(
                 "CHATGPT_TOKEN_EXPIRED",
                 "the ChatGPT sign-in has expired; inject a fresh one (scripts/skydive-signin.py)",
             )),
@@ -355,19 +356,57 @@ pub fn allocate_request(id: &[u8; 12]) -> Vec<u8> {
     out
 }
 
-/// Whether `data` answers the Allocate request `id`: `Some(true)` allocated, `Some(false)` refused
-/// (as a relay refuses a request without credentials).
+/// ERROR-CODE (RFC 5389).
+const ERROR_CODE: u16 = 0x0009;
+
+/// How a relay answered an Allocate request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllocateAnswer {
+    /// A relay was allocated (it took the request without credentials).
+    Allocated,
+    /// Refused, with its ERROR-CODE when it named one (401: it asks for credentials).
+    Refused(Option<u16>),
+}
+
+/// How `data` answers the Allocate request `id`; `None` when it is not an answer to it.
 #[must_use]
-pub fn allocate_answer(data: &[u8], id: &[u8; 12]) -> Option<bool> {
+pub fn allocate_answer(data: &[u8], id: &[u8; 12]) -> Option<AllocateAnswer> {
     let kind = u16::from_be_bytes([*data.first()?, *data.get(1)?]);
     let cookie = u32::from_be_bytes(data.get(4..8)?.try_into().ok()?);
     if cookie != MAGIC_COOKIE || data.get(8..20)? != id {
         return None;
     }
     match kind {
-        ALLOCATE_SUCCESS => Some(true),
-        ALLOCATE_ERROR => Some(false),
+        ALLOCATE_SUCCESS => Some(AllocateAnswer::Allocated),
+        ALLOCATE_ERROR => Some(AllocateAnswer::Refused(error_code(data))),
         _ => None,
+    }
+}
+
+/// The ERROR-CODE attribute's code (class * 100 + number), if the message carries one.
+fn error_code(data: &[u8]) -> Option<u16> {
+    let length = usize::from(u16::from_be_bytes(data.get(2..4)?.try_into().ok()?));
+    let mut attrs = data.get(20..20 + length)?;
+    while attrs.len() >= 4 {
+        let kind = u16::from_be_bytes([attrs[0], attrs[1]]);
+        let len = usize::from(u16::from_be_bytes([attrs[2], attrs[3]]));
+        let value = attrs.get(4..4 + len)?;
+        if kind == ERROR_CODE {
+            let (class, number) = (value.get(2)? & 0x07, *value.get(3)?);
+            return Some(u16::from(class) * 100 + u16::from(number));
+        }
+        attrs = attrs.get(4 + len.div_ceil(4) * 4..).unwrap_or_default();
+    }
+    None
+}
+
+/// What the TURN rung prints for an answer.
+fn describe_answer(answer: AllocateAnswer) -> String {
+    match answer {
+        AllocateAnswer::Allocated => "relay allocated".into(),
+        AllocateAnswer::Refused(Some(401)) => "relay answered (asks for credentials)".into(),
+        AllocateAnswer::Refused(Some(code)) => format!("relay answered with {code}"),
+        AllocateAnswer::Refused(None) => "relay answered with an error and no code".into(),
     }
 }
 
@@ -397,9 +436,9 @@ fn turn_rung(relay: &str) -> Outcome {
             }
             if let Ok((n, from)) = socket.recv_from(&mut buf)
                 && addrs.contains(&from)
-                && let Some(allocated) = buf.get(..n).and_then(|d| allocate_answer(d, &id))
+                && let Some(answer) = buf.get(..n).and_then(|d| allocate_answer(d, &id))
             {
-                return Outcome::Ok(if allocated { "relay allocated".into() } else { "relay answered (asks for credentials)".into() });
+                return Outcome::Ok(describe_answer(answer));
             }
         }
     }
@@ -418,6 +457,36 @@ mod tests {
         assert_eq!(time_left(5, 10), "0 s left");
     }
 
+    /// An Allocate error response carrying ERROR-CODE `class`/`number`, after a SOFTWARE attribute
+    /// of odd length (padded), so the walk must skip it.
+    fn error_answer(id: &[u8; 12], class: u8, number: u8) -> Vec<u8> {
+        let mut attrs = vec![0x80, 0x22, 0, 3, b'r', b'l', b'y', 0];
+        attrs.extend_from_slice(&[0, 9, 0, 4, 0, 0, class, number]);
+        let mut out = ALLOCATE_ERROR.to_be_bytes().to_vec();
+        out.extend_from_slice(&u16::try_from(attrs.len()).unwrap_or_default().to_be_bytes());
+        out.extend_from_slice(&MAGIC_COOKIE.to_be_bytes());
+        out.extend_from_slice(id);
+        out.extend_from_slice(&attrs);
+        out
+    }
+
+    #[test]
+    fn only_a_401_asks_for_credentials() {
+        let id = [3u8; 12];
+        let say =
+            |class, number| describe_answer(allocate_answer(&error_answer(&id, class, number), &id).unwrap_or(AllocateAnswer::Allocated));
+        assert_eq!(say(4, 1), "relay answered (asks for credentials)");
+        assert_eq!(say(4, 38), "relay answered with 438");
+        assert_eq!(say(4, 37), "relay answered with 437");
+    }
+
+    #[test]
+    fn a_chatgpt_token_inside_the_margin_is_expired() {
+        let sign_in = |exp| ChatGptSignIn { access_token: "t".into(), account_id: None, exp: Some(exp) };
+        assert!(sign_in(1000 + portos_cloud::EXPIRY_MARGIN_SECS).valid_at(1000).is_err());
+        assert!(sign_in(1001 + portos_cloud::EXPIRY_MARGIN_SECS).valid_at(1000).is_ok());
+    }
+
     #[test]
     fn an_allocate_answer_must_match_its_request() {
         let id = [7u8; 12];
@@ -425,7 +494,11 @@ mod tests {
         assert_eq!(req.len(), 28);
         let mut refused = req.clone();
         refused[0..2].copy_from_slice(&ALLOCATE_ERROR.to_be_bytes());
-        assert_eq!(allocate_answer(&refused, &id), Some(false));
+        assert_eq!(allocate_answer(&refused, &id), Some(AllocateAnswer::Refused(None)), "REQUESTED-TRANSPORT is no ERROR-CODE");
+        assert_eq!(allocate_answer(&error_answer(&id, 4, 1), &id), Some(AllocateAnswer::Refused(Some(401))));
+        let mut ok = req.clone();
+        ok[0..2].copy_from_slice(&ALLOCATE_SUCCESS.to_be_bytes());
+        assert_eq!(allocate_answer(&ok, &id), Some(AllocateAnswer::Allocated));
         assert_eq!(allocate_answer(&refused, &[8u8; 12]), None, "another request's answer");
         assert_eq!(allocate_answer(&req, &id), None, "the request itself");
         assert_eq!(allocate_answer(&[1, 2], &id), None);

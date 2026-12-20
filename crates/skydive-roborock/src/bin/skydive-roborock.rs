@@ -259,6 +259,9 @@ fn preflight(args: &Args, settings: &Settings, log: &Log) -> Result<Option<PortO
     let portos = match settings.robot {
         RobotKind::Portos => {
             let pin = read_pin(settings.pin_file.as_deref())?;
+            if let Some(pin) = &pin {
+                log.redact_exact(pin);
+            }
             Some((portos_controller(args, settings, log)?, pin))
         }
         RobotKind::Sim => None,
@@ -326,11 +329,8 @@ fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
         Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), |_pcm: &[i16]| {}).ok(),
         Rig::Sim(_) => None,
     };
-    let first = Duration::from_secs(30);
-    if wait_for(&stop, first, || rig.camera().frames_received() > 0).is_none() {
-        rig.stop();
-        return Err(signed_out(messenger.as_deref())
-            .unwrap_or_else(|| Failure::robot_unavailable(format!("no camera picture within {} s", first.as_secs()))));
+    if !first_picture(&rig, &stop, messenger.as_deref(), log)? {
+        return Ok(());
     }
     timeline.row("camera", json!({ "what": "first picture" }));
 
@@ -343,6 +343,9 @@ fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
         }
     };
     app.controls().set_steps(settings.steps);
+    if let Some(warning) = skydive_roborock::steps_beyond(settings.steps, &app.controls().bounds()) {
+        log.warn("steps", &format!("{warning}; the step is cut to that"));
+    }
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
@@ -391,6 +394,25 @@ fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
         Some(f) => Err(f),
         None => result.map(drop),
     }
+}
+
+/// Waits up to 30 s for the camera's first picture: true when it came, false when a stop
+/// (Ctrl-C, `SIGTERM`, `--seconds`) came first, which is a stop and not a fault. The rig is stopped
+/// unless the picture came.
+fn first_picture(rig: &Rig, stop: &Stop, messenger: Option<&EndpointMessenger>, log: &Log) -> Result<bool, Failure> {
+    let first = Duration::from_secs(30);
+    if wait_for(stop, first, || rig.camera().frames_received() > 0).is_some() {
+        return Ok(true);
+    }
+    rig.stop();
+    if let Some(f) = signed_out(messenger) {
+        return Err(f);
+    }
+    if stop.is_stopped() {
+        log.say("state", "stopped before the first camera picture");
+        return Ok(false);
+    }
+    Err(Failure::robot_unavailable(format!("no camera picture within {} s", first.as_secs())))
 }
 
 /// The robot's sign-in failure, if one ended the run.

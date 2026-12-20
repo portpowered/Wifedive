@@ -386,14 +386,20 @@ impl Controls {
         *self.shared.resolver.lock().unwrap_or_else(PoisonError::into_inner) = r;
     }
 
-    /// The speaker a line's or macro's sounds play on (by default none: they fail when reached).
     /// How far one button step goes from now on (0.3 m and 30 degrees until set).
     pub fn set_steps(&self, steps: Steps) {
         *self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner) = steps;
     }
 
+    /// The speaker a line's or macro's sounds play on (by default none: they fail when reached).
     pub fn set_speaker(&self, s: Arc<dyn Speaker>) {
         *self.shared.speaker.lock().unwrap_or_else(PoisonError::into_inner) = Some(s);
+    }
+
+    /// The robot's bounds, as it reported them when the panel started.
+    #[must_use]
+    pub fn bounds(&self) -> Bounds {
+        self.shared.bounds
     }
 
     /// The limits a line's moves are fitted to: the robot's bounds.

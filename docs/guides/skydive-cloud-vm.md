@@ -51,15 +51,34 @@ When a token expires, the run ends. Inject a fresh one and start it again; Skydi
 
 ## 3. Run it
 
-```sh
-docker run -d --name robot-kitchen --restart on-failure:3 \
+Run the container under systemd with Docker's own restart off (`--restart no`), so systemd decides from the exit code whether a restart can help. `/etc/systemd/system/skydive-robot-kitchen.service` on the VM:
+
+```ini
+[Unit]
+Description=Skydive robot session (kitchen)
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/bin/docker run --rm --name robot-kitchen --restart no \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cpus 2 --memory 1g \
   -v /run/skydive/portos:/run/secrets/portos:ro -v skydive-data:/data \
   -v /run/skydive/codex:/run/secrets/codex:ro -e CODEX_HOME=/run/secrets/codex \
   -v /etc/skydive/robot.toml:/config/robot.toml:ro \
-  skydive-roborock:<tag> --config /config/robot.toml
+  skydive-roborock:<tag> --config /config/robot.toml --log json
+ExecStop=/usr/bin/docker stop robot-kitchen
+Restart=on-failure
+RestartSec=10
+# Usage, config, outcome unknown, not signed in, link revoked and the session errors: a restart
+# cannot help (and after 6, look at the robot first).
+RestartPreventExitStatus=2 3 6 11 12 13 14 15
+
+[Install]
+WantedBy=multi-user.target
 ```
+
+`docker run` without `-d` exits with the container's code, which is what systemd sees. Start it with `sudo systemctl daemon-reload && sudo systemctl start skydive-robot-kitchen`; `journalctl -u skydive-robot-kitchen` shows the JSON lines.
 
 `/etc/skydive/robot.toml` on the VM holds the run's settings; the paths are the container's:
 
@@ -73,10 +92,12 @@ codex_auth = "/run/secrets/codex/auth.json"
 log = "json"
 ```
 
-- Logs go to stdout as JSON lines (`log = "json"` or `--log json`): timings, states and errors, never bodies, IDs, tokens or audio. `docker logs` is the view.
-- Exit codes say why it stopped ([the table](skydive-library.md#checks-settings-and-exit-codes)). An expired or refused sign-in exits 11 (a revoked link 12) at start, before anything is sent, and nothing retries inside the run. Docker's `on-failure` restarts on any non-zero code, so with `on-failure:3` an expired token costs three quick exits and then the container stays down. Under systemd, `RestartPreventExitStatus=2 3 11 12 13 14 15` stops it at once.
-- To update, pull or load a new tag and recreate the container. The data volume keeps the sessions; tokens are injected again for each run.
+- Logs go to stdout as JSON lines: timings, states and errors, never bodies, IDs, tokens or audio. The command passes `--log json` as well as the file's `log = "json"`, so a `robot.toml` that cannot be read is still reported as a JSON line.
+- Exit codes say why it stopped ([the tables](skydive-library.md#checks-settings-and-exit-codes)). An expired or refused sign-in exits 11 (a revoked link 12) at start, before anything is sent, and nothing retries inside the run.
+- To update, load a new tag, change `<tag>` in the unit and restart it. The data volume keeps the sessions; tokens are injected again for each run.
 - A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file, mount it read-only and name it with `pin_file` in `robot.toml` (or `-e SKYDIVE_ROBOROCK_PIN_FILE=/run/secrets/pin/pin`); never an argument.
+
+**Without systemd.** Docker's own policy is simpler but cannot tell the codes apart: `docker run -d --restart on-failure:3 ...` (the same flags and arguments as above) restarts on any non-zero exit. An expired token then costs three quick offline exits before the container stays down, and an outcome-unknown exit (6) is restarted without anyone looking at the robot.
 
 ## 4. The validation ladder
 

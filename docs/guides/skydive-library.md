@@ -279,15 +279,22 @@ drive_m = 0.3                                     # Forward and Back, up to 2 m
 turn_deg = 30                                     # Turn left and right, up to 180
 ```
 
+A step longer than one robot move can cover (the robot's longest move at the step speed) is cut
+to that move, and the run says so at the start (`warning: a step is longer than one robot move
+can go: ...`, or a `warn` line with event `steps`).
+
 `--log json` writes one JSON object a line to stdout instead of text: `t_ms`, `level`, `event`
 (`state`, `status`, `session`, `call`, `summary`, `check`, `exit`, ...) and its fields. Tokens,
 the ChatGPT account, the PIN, endpoint, route and principal IDs are never in it; where a message
-would name one it says `[redacted]`. The last line of a failed run is
+would name one it says `[redacted]` (text lines too). The PIN is redacted wherever it stands as a
+whole word, however short. A `--config` that cannot be read or parsed is reported in the format
+`--log` asks for (text without it): the file's own `log` key is not known yet. Pass `--log json`
+on the command line where a program reads the output, as the container does. The last line of a failed run is
 `{"event":"exit","exit":11,"error":{"code":...,"type":"DENIED","reason":"TOKEN_EXPIRED",...}}`.
 
 | Exit | Why | Restart helps? |
 |---|---|---|
-| 0 | The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), or `check` passed | - |
+| 0 | The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop came before the first camera picture, or `check` passed | - |
 | 1 | Anything else: the network, the model's service, a recording that cannot be written | yes |
 | 2 | The command line is wrong (a bad ID, `--new` on an existing name, `SKYDIVE_ROBOROCK_PIN`) | no |
 | 3 | `--config`, or a file it names (the PIN file), cannot be read or is not valid | no |
@@ -299,6 +306,42 @@ would name one it says `[redacted]`. The last line of a failed run is
 | 14 | The session store cannot be made or written | no |
 | 15 | The session was saved by a newer version | no |
 | 130 | A second Ctrl-C | - |
+
+#### Error reasons
+
+The `exit` line's `error.reason`, its exit code, what it means and what to do.
+
+| Reason | Exit | Means | What to do |
+|---|---|---|---|
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script` | Fix the command; the message names the flag |
+| `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
+| `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
+| `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
+| `CONFIG_INVALID` | 3 | `--config` is not valid TOML, has an unknown key, or a step size out of range | Fix the line the message names |
+| `PIN_FILE_UNREADABLE` | 3 | The PIN file cannot be read | Check `SKYDIVE_ROBOROCK_PIN_FILE` or `pin_file` |
+| `PIN_FILE_INVALID` | 3 | The PIN file is empty | Put the PIN in it |
+| `PORTOS_HOME_INVALID` | 3 | The Port OS home (`--portos-home`, `PORTOS_HOME`) cannot be used | Point it at a Port OS home, or use `--portos-token-file` |
+| `INVALID_CONFIG` | 3 | The call's settings are refused, when the engine gives no reason of its own | Check `--codex-auth` and `--instructions` |
+| `OUTCOME_UNKNOWN` | 6 | A message to the robot may have arrived but no reply came (or a request timed out) | Look at the robot before starting again |
+| `ROBOT_UNAVAILABLE` | 10 | The robot cannot be reached, refused remote control, or sent no camera picture within 30 s | Check the robot is on and online, then start again |
+| `NOT_LINKED` | 11 | No Port OS link in the home, or it cannot be read; or the `--portos-token-file` cannot be read | `portos cloud link`, or `--portos-token-file` |
+| `TOKEN_EXPIRED` | 11 | The injected Port OS token has expired (or has under a minute left), or Port OS refused it twice | Inject a fresh one: `portos cloud token --export` |
+| `NOT_SIGNED_IN` | 11 | A robot message was refused because the sign-in went away | Link again, or inject a fresh token |
+| `CHATGPT_NOT_SIGNED_IN` | 11 | No ChatGPT sign-in (no Codex `auth.json`, or no access token in it) | Sign in with Codex, or inject `auth.json` (`scripts/skydive-signin.py`) |
+| `CHATGPT_TOKEN_EXPIRED` | 11 | The ChatGPT access token has expired or has under a minute left | Inject a fresh `auth.json` |
+| `LINK_REVOKED` | 12 | Port OS no longer accepts this computer's link | `portos cloud link` again |
+| `SESSION_IN_USE` | 13 | Another run holds the session | Wait for it to end, or use another session |
+| `STORE_UNWRITABLE` | 14 | The session store cannot be made or written | Check `--store` (or `SKYDIVE_STORE`) and its permissions |
+| `STORE_UNREADABLE` | 15 | The session was saved by a newer version | Use that version, or another session |
+| `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
+| `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
+| `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
+| `RECORD_FAILED` | 1 | `--record` cannot be created or written | Check the directory and the free space |
+| `CALL_FAILED` | 1 | The call failed and the engine gave no reason of its own | Start again; `--log json` shows what led to it |
+
+A failure of the call itself (exit 1, 3, 6 or 11) carries the engine's own reason, upper-cased,
+when it gives one (its `Error::reason`, see [Calls](#calls)); the rows above for `INVALID_CONFIG`,
+`CHATGPT_NOT_SIGNED_IN`, `OUTCOME_UNKNOWN` and `CALL_FAILED` are what it says when it does not.
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
 `PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;

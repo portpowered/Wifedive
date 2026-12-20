@@ -103,6 +103,26 @@ pub fn step_with(m: Motion, b: &Bounds, steps: Steps) -> MoveCmd {
     }
 }
 
+/// What a button step of `steps` falls short by on a robot with bounds `b`, when one move cannot
+/// cover it (the step is then clamped to the longest move): a warning for people, `None` when
+/// both step sizes fit.
+#[must_use]
+pub fn steps_beyond(steps: Steps, b: &Bounds) -> Option<String> {
+    let travelled = |m: MoveCmd| (m.velocity.abs() + m.omega.abs()) * f64::from(m.duration_ms) / 1000.0;
+    let mut short = Vec::new();
+    for (motion, wanted, unit, scale) in [
+        (Motion::Forward, steps.drive_m, "m", 1.0),
+        (Motion::Back, steps.drive_m, "m", 1.0),
+        (Motion::TurnLeft, steps.turn_deg, "deg", PI / 180.0),
+    ] {
+        let got = travelled(step_with(motion, b, steps)) / scale;
+        if got + 1e-6 < wanted * 0.99 {
+            short.push(format!("{motion:?} {wanted} {unit} goes only {got:.2} {unit}"));
+        }
+    }
+    (!short.is_empty()).then(|| format!("a step is longer than one robot move can go: {}", short.join(", ")))
+}
+
 /// The duration and rate that cover `amount` at up to `speed` within `min_rate..=max_rate`.
 fn fit(amount: f64, speed: f64, min_rate: f64, max_rate: f64, b: &Bounds) -> (u32, f64) {
     let limit = if amount >= 0.0 { max_rate } else { -min_rate };
@@ -146,6 +166,16 @@ mod tests {
         for (d, t) in [(0.0, 30.0), (2.5, 30.0), (0.3, 0.0), (0.3, 181.0), (f64::NAN, 30.0)] {
             assert!(Steps::new(d, t).is_err(), "{d} {t}");
         }
+    }
+
+    #[test]
+    fn a_step_one_move_cannot_cover_is_named() {
+        let b = Bounds::default();
+        assert_eq!(steps_beyond(Steps::default(), &b), None);
+        let short = Bounds { max_duration_ms: 1000, ..b };
+        let warning = steps_beyond(Steps::new(1.0, 30.0).unwrap_or_else(|e| unreachable!("{e}")), &short);
+        let warning = warning.unwrap_or_else(|| unreachable!("1 m in at most 1 s at 0.3 m/s"));
+        assert!(warning.contains("Forward 1 m goes only 0.30 m") && !warning.contains("TurnLeft"), "{warning}");
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub mod timeline;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
 pub use keys::{key_action, key_holds};
-pub use moves::{Motion, Steps, step, step_with};
+pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use panel::{Panel, PanelButton, PanelState, status_line};
 pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
 pub use sim::LocalSim;
