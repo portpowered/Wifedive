@@ -47,10 +47,11 @@ pub const DEFAULT_PINS: [&str; 3] = ["happy", "sad", "alarm"];
 pub const FORMAT: u64 = 1;
 
 /// What a macro plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A move line.
+    #[default]
     Moves,
     /// A note line.
     Sound,

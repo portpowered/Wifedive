@@ -1,9 +1,11 @@
 //! The controller as a Skydive host: the panel is the surface the model sees, its input sink
-//! presses the panel's buttons and types into its MOVE and NOTES lines, and every move, sound and
-//! input goes on the timeline.
+//! presses the panel's buttons and types into its MOVE and NOTES lines and the macro writer, and
+//! every move, sound and input goes on the timeline. Macros (spec 3.4) live in a [`Book`]: the
+//! built-in sounds and letters, the session's own, and the owner's shared ones.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,11 +14,14 @@ use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
 use crate::controls::{Controls, Resolver};
 use crate::keys::{key_action, key_holds};
-use crate::line::Item;
+use crate::letters::font;
+use crate::line::{Item, Limits};
+use crate::macros::{Book, Filter, Kind, MAX_NAME, Macro, MacroError};
 use crate::moves::Motion;
-use crate::panel::{FIELD_MAX, Field, Panel, PanelButton, PanelState};
+use crate::panel::writer::{TEXT_MAX, Writer};
+use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
 use crate::robot::{Camera, Robot, RobotError, Speaker};
-use crate::sounds::{SAMPLE_RATE, Sound, notes, pcm};
+use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes};
 use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
@@ -25,34 +30,66 @@ const VK_BACKSPACE: u16 = 0x08;
 const VK_ENTER: u16 = 0x0D;
 const VK_SPACE: u16 = 0x20;
 
-/// The built-in sounds by name for `♪name` in a move line (`♪happy`, `♪sad`, `♪alarm`); no
-/// macros yet.
-struct BuiltInSounds;
-
-impl Resolver for BuiltInSounds {
-    fn moves(&self, name: &str, _scale: f64) -> Result<Vec<Item>, String> {
-        Err(format!("no macro named {name}"))
-    }
-
-    fn sound(&self, name: &str) -> Result<Vec<i16>, String> {
-        Sound::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(name)).map(pcm).ok_or_else(|| format!("no sound named {name}"))
-    }
+/// Where macros are kept: the session's own file (read, and written on every change) and the
+/// owner's shared file (read only). Without either, macros last for the run only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroFiles {
+    /// `<session dir>/macros.json`.
+    pub own: Option<PathBuf>,
+    /// `--macros <file>`.
+    pub shared: Option<PathBuf>,
 }
 
-/// The MOVE and NOTES lines and which has focus.
+/// The built-in macros for a robot with these limits: the sounds (happy, sad, alarm, twinkle)
+/// and the letter font (A to Z, 0 to 9, gap).
+#[must_use]
+pub fn builtins(limits: &Limits) -> Vec<Macro> {
+    let mut all = builtin_sounds();
+    all.extend(font(limits));
+    all
+}
+
+/// The panel's text lines, the macro row's filter, page and modes, and the open writer.
 #[derive(Default)]
-struct Fields {
+struct Ui {
     move_text: String,
     notes_text: String,
     focus: Option<Field>,
+    filter: Filter,
+    page: usize,
+    edit: bool,
+    writer: Option<Writer>,
 }
 
-impl Fields {
-    fn text_mut(&mut self, f: Field) -> &mut String {
+impl Ui {
+    /// The text of field `f`, if it is shown.
+    fn text_mut(&mut self, f: Field) -> Option<&mut String> {
         match f {
-            Field::Move => &mut self.move_text,
-            Field::Notes => &mut self.notes_text,
+            Field::Move => Some(&mut self.move_text),
+            Field::Notes => Some(&mut self.notes_text),
+            Field::Name => self.writer.as_mut().map(|w| &mut w.name),
+            Field::Text => self.writer.as_mut().map(|w| &mut w.text),
         }
+    }
+}
+
+/// The most characters field `f` holds.
+fn field_max(f: Field) -> usize {
+    match f {
+        Field::Move | Field::Notes => FIELD_MAX,
+        Field::Name => MAX_NAME,
+        Field::Text => TEXT_MAX,
+    }
+}
+
+/// A drive button's step as move-line text, for Rec.
+fn step_token(m: Motion) -> &'static str {
+    match m {
+        Motion::Forward => "F0.3",
+        Motion::Back => "B0.3",
+        Motion::TurnLeft => "L30",
+        Motion::TurnRight => "R30",
+        Motion::TurnAround => "L180",
     }
 }
 
@@ -64,16 +101,21 @@ pub struct Parts {
     pub speaker: Arc<dyn Speaker>,
 }
 
+/// What Rec has recorded so far, while it is on.
+type Recording = Arc<Mutex<Option<Vec<String>>>>;
+
 struct Shared {
     parts: Parts,
     controls: Controls,
     panel: Panel,
     frames: Frames,
     timeline: Arc<Timeline>,
-    /// The sound playing, and until when.
-    sound: Mutex<Option<(Sound, Instant)>>,
+    book: Arc<Mutex<Book>>,
+    /// The sound macro playing, and until when.
+    sound: Mutex<Option<(String, Instant)>>,
     note: Mutex<Option<String>>,
-    fields: Mutex<Fields>,
+    ui: Mutex<Ui>,
+    rec: Recording,
     inputs: AtomicU64,
     /// Moves finished whose effect has not been seen on camera yet: `(seq, done)`.
     unseen: Arc<Mutex<Vec<(u64, Instant)>>>,
@@ -87,24 +129,49 @@ pub struct App {
     painter: Mutex<Option<JoinHandle<()>>>,
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl App {
-    /// Starts remote control, the controls, and the painter drawing the panel into `frames`.
+    /// Starts remote control, the controls, and the painter drawing the panel into `frames`,
+    /// with the built-in macros only (nothing is written).
     ///
     /// # Errors
     /// The robot refused to start remote control.
     pub fn start(parts: Parts, frames: Frames, panel: Panel, timeline: Arc<Timeline>) -> Result<App, RobotError> {
+        App::start_with(parts, frames, panel, timeline, &MacroFiles::default())
+    }
+
+    /// [`App::start`] with the session's and the owner's macro files. A file that cannot be read
+    /// is shown on the panel and noted on the timeline; the run goes on without it.
+    ///
+    /// # Errors
+    /// The robot refused to start remote control.
+    pub fn start_with(parts: Parts, frames: Frames, panel: Panel, timeline: Arc<Timeline>, files: &MacroFiles) -> Result<App, RobotError> {
         parts.robot.start_session()?;
         timeline.row("session", json!({ "what": "remote control started" }));
         let controls = Controls::start(Arc::clone(&parts.robot));
-        controls.set_resolver(Arc::new(BuiltInSounds));
+        let limits = controls.limits();
+        let (mut book, problems) = Book::load(builtins(&limits), files.own.as_deref(), files.shared.as_deref());
+        book.set_limits(limits);
+        for p in &problems {
+            timeline.row("macros", json!({ "problem": p }));
+        }
+        let book = Arc::new(Mutex::new(book));
+        controls.set_resolver(Arc::clone(&book) as Arc<dyn Resolver>);
         controls.set_speaker(Arc::clone(&parts.speaker));
         let unseen = Arc::new(Mutex::new(Vec::new()));
+        let rec: Recording = Arc::new(Mutex::new(None));
         {
-            let (timeline, unseen) = (Arc::clone(&timeline), Arc::clone(&unseen));
+            let (timeline, unseen, rec) = (Arc::clone(&timeline), Arc::clone(&unseen), Arc::clone(&rec));
             controls.on_move(move |m| {
                 timeline.moved(&m);
                 if m.result.is_ok() {
-                    unseen.lock().unwrap_or_else(PoisonError::into_inner).push((m.seq, m.done));
+                    lock(&unseen).push((m.seq, m.done));
+                    if let (Some(motion), Some(tokens)) = (m.motion, lock(&rec).as_mut()) {
+                        tokens.push(step_token(motion).to_owned());
+                    }
                 }
             });
         }
@@ -114,9 +181,11 @@ impl App {
             panel,
             frames,
             timeline,
+            book,
             sound: Mutex::new(None),
-            note: Mutex::new(None),
-            fields: Mutex::new(Fields::default()),
+            note: Mutex::new(problems.first().map(|p| format!("macros: {p}"))),
+            ui: Mutex::new(Ui::default()),
+            rec,
             inputs: AtomicU64::new(0),
             unseen,
             stop: AtomicBool::new(false),
@@ -153,6 +222,24 @@ impl App {
         &self.shared.timeline
     }
 
+    /// The macro book (hold the guard briefly: the queue looks macros up in it).
+    pub fn book(&self) -> MutexGuard<'_, Book> {
+        lock(&self.shared.book)
+    }
+
+    /// What the panel shows now, but the camera's age.
+    #[must_use]
+    pub fn state(&self) -> PanelState {
+        self.shared.state(None)
+    }
+
+    /// What the model is told the panel is, before the owner's own instructions: see
+    /// [`panel_guide`].
+    #[must_use]
+    pub fn guide(&self) -> String {
+        panel_guide(&self.book())
+    }
+
     /// Panels drawn so far.
     #[must_use]
     pub fn painted(&self) -> u64 {
@@ -161,7 +248,7 @@ impl App {
 
     /// A line shown under the status line (`None` clears it).
     pub fn set_note(&self, note: Option<String>) {
-        *self.shared.note.lock().unwrap_or_else(PoisonError::into_inner) = note;
+        *lock(&self.shared.note) = note;
     }
 
     /// Presses a button (a move button stays held until [`App::release`]).
@@ -184,10 +271,10 @@ impl App {
         self.shared.run_line(text, "script");
     }
 
-    /// The text in field `f`.
+    /// The text in field `f` (empty for a writer field while the writer is closed).
     #[must_use]
     pub fn field_text(&self, f: Field) -> String {
-        self.shared.fields().text_mut(f).clone()
+        lock(&self.shared.ui).text_mut(f).map_or_else(String::new, |t| t.clone())
     }
 
     /// Stops: releases everything (no new move is sent), waits for a running move, ends remote
@@ -203,7 +290,7 @@ impl App {
             Ok(()) => s.timeline.row("session", json!({ "what": "remote control ended" })),
             Err(e) => s.timeline.row("session", json!({ "what": "remote control end failed", "error": e.to_string() })),
         }
-        let painter = self.painter.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let painter = lock(&self.painter).take();
         if let Some(p) = painter
             && p.join().is_err()
         {
@@ -227,48 +314,370 @@ impl Shared {
         self.timeline.row("input", json!({ "seq": seq, "by": by, "what": what }));
     }
 
-    fn fields(&self) -> std::sync::MutexGuard<'_, Fields> {
-        self.fields.lock().unwrap_or_else(PoisonError::into_inner)
+    fn ui(&self) -> MutexGuard<'_, Ui> {
+        lock(&self.ui)
+    }
+
+    fn book(&self) -> MutexGuard<'_, Book> {
+        lock(&self.book)
+    }
+
+    fn set_note(&self, note: String) {
+        *lock(&self.note) = Some(note);
+    }
+
+    /// Adds move-line tokens to the recording, while Rec is on.
+    fn record(&self, tokens: &str) {
+        if let Some(r) = lock(&self.rec).as_mut() {
+            r.extend(tokens.split_whitespace().map(str::to_owned));
+        }
+    }
+
+    /// What the panel shows (locks: the UI, then the book, then the leaves).
+    fn state(&self, camera_age_ms: Option<u64>) -> PanelState {
+        let now = Instant::now();
+        let sound = {
+            let mut sound = lock(&self.sound);
+            if sound.as_ref().is_some_and(|(_, until)| *until <= now) {
+                *sound = None;
+            }
+            sound.as_ref().map(|(s, _)| s.clone())
+        };
+        let mut ui = self.ui();
+        let book = self.book();
+        let page = book.page(ui.filter, ui.page);
+        ui.page = page.page;
+        let buttons = page
+            .items
+            .iter()
+            .filter_map(|n| book.get(n).map(|m| MacroButton { name: m.name.clone(), kind: m.kind, pinned: book.is_pinned(&m.name) }))
+            .collect();
+        let macros = MacroRow { buttons, filter: ui.filter, page_label: page.label(), edit: ui.edit, rec: lock(&self.rec).is_some() };
+        let writer = ui.writer.as_ref().map(|w| w.view(&book));
+        PanelState {
+            status: self.controls.status(),
+            camera_age_ms,
+            note: lock(&self.note).clone(),
+            sound_playing: sound,
+            move_text: ui.move_text.clone(),
+            notes_text: ui.notes_text.clone(),
+            focus: ui.focus,
+            macros,
+            writer,
+        }
+    }
+
+    /// What a press is called on the timeline: the button's label, or the macro's name.
+    fn press_label(&self, b: PanelButton) -> String {
+        match b {
+            PanelButton::Macro(i) => {
+                let ui = self.ui();
+                let book = self.book();
+                book.page(ui.filter, ui.page).items.get(i).map_or_else(|| format!("macro slot {}", i + 1), |n| format!("macro {n}"))
+            }
+            PanelButton::Filter(f) => format!("filter {}", f.label()),
+            PanelButton::Tab(k) => format!("tab {}", k.label()),
+            b => b.label().to_owned(),
+        }
     }
 
     fn press(&self, b: PanelButton, by: &str) {
+        // A first click on Delete or Save waits for a second one; any other press forgets it.
+        if let Some(w) = self.ui().writer.as_mut() {
+            if b != PanelButton::Delete {
+                w.delete_armed = false;
+            }
+            if b != PanelButton::Save {
+                w.replace_armed = None;
+            }
+        }
         match b {
             PanelButton::Field(f) => {
                 self.input_row(by, format!("focus {}", f.label()));
-                self.fields().focus = Some(f);
+                let mut ui = self.ui();
+                if ui.text_mut(f).is_some() {
+                    ui.focus = Some(f);
+                }
                 return;
             }
             PanelButton::Go => return self.enter(Field::Move, by),
             PanelButton::Play => return self.enter(Field::Notes, by),
             _ => {}
         }
-        self.input_row(by, format!("press {}", b.label()));
+        self.input_row(by, format!("press {}", self.press_label(b)));
         match b {
             PanelButton::Move(m) => self.controls.press(m),
-            PanelButton::Sound(s) => self.play(s),
+            PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => self.controls.stop(),
             PanelButton::GoHome => self.controls.go_home(),
+            PanelButton::MacroNew => {
+                let mut ui = self.ui();
+                let kind = if ui.filter == Filter::Sounds { Kind::Sound } else { Kind::Moves };
+                ui.writer = Some(Writer::new(kind));
+                ui.focus = Some(Field::Text);
+                ui.edit = false;
+            }
+            PanelButton::MacroEdit => {
+                let mut ui = self.ui();
+                ui.edit = !ui.edit;
+            }
+            PanelButton::MacroRec => self.toggle_rec(),
+            PanelButton::Filter(f) => {
+                let mut ui = self.ui();
+                ui.filter = f;
+                ui.page = 0;
+            }
+            PanelButton::PagePrev => {
+                let mut ui = self.ui();
+                ui.page = ui.page.saturating_sub(1);
+            }
+            PanelButton::PageNext => {
+                let mut ui = self.ui();
+                let page = self.book().page(ui.filter, ui.page);
+                ui.page = (page.page + 1).min(page.pages - 1);
+            }
+            PanelButton::Macro(i) => self.macro_clicked(i),
+            PanelButton::Tab(k) => {
+                let mut ui = self.ui();
+                let book = self.book();
+                if let Some(w) = ui.writer.as_mut() {
+                    w.kind = k;
+                    w.check(&book);
+                }
+            }
+            PanelButton::Preview => self.check_writer(),
+            PanelButton::Try => self.try_writer(),
+            PanelButton::Save => self.save_writer(),
+            PanelButton::Cancel => {
+                let mut ui = self.ui();
+                ui.writer = None;
+                ui.focus = None;
+            }
+            PanelButton::Delete => self.delete_writer(),
+            PanelButton::Pin => self.pin_writer(),
             PanelButton::Go | PanelButton::Play | PanelButton::Field(_) => {}
         }
     }
 
+    /// A macro button: plays it, or in edit mode opens it in the writer.
+    fn macro_clicked(&self, i: usize) {
+        let name = {
+            let mut ui = self.ui();
+            let book = self.book();
+            let Some(name) = book.page(ui.filter, ui.page).items.get(i).cloned() else {
+                return;
+            };
+            if ui.edit {
+                if let Some(m) = book.get(&name) {
+                    ui.writer = Some(Writer::open(m, book.is_own(&name), &book));
+                    ui.focus = Some(Field::Text);
+                }
+                ui.edit = false;
+                return;
+            }
+            name
+        };
+        self.play_macro(&name);
+    }
+
+    /// Plays macro `name`: a sound at once, moves through the queue (after what is queued).
+    fn play_macro(&self, name: &str) {
+        let kind = self.book().get(name).map(|m| m.kind);
+        match kind {
+            None => self.set_note(format!("{name} is missing")),
+            Some(Kind::Sound) => {
+                self.record(&format!("\u{266a}{name}"));
+                let samples = self.book().sound(name);
+                self.play_samples(name, samples);
+            }
+            Some(Kind::Moves) => {
+                self.record(&format!("@{name}"));
+                if let Err(e) = self.controls.run_macro(vec![Item::Macro { name: name.to_owned(), scale: 1.0 }]) {
+                    tracing::debug!(error = %e, "macro refused");
+                }
+            }
+        }
+    }
+
+    /// Rec: starts recording, or stops and opens what was recorded in the writer.
+    fn toggle_rec(&self) {
+        let recorded = {
+            let mut rec = lock(&self.rec);
+            let Some(tokens) = rec.take() else {
+                *rec = Some(Vec::new());
+                drop(rec);
+                self.set_note("recording: drive, then click Rec again".to_owned());
+                return;
+            };
+            tokens
+        };
+        if recorded.is_empty() {
+            self.set_note("Rec: nothing was recorded".to_owned());
+            return;
+        }
+        let mut ui = self.ui();
+        let book = self.book();
+        ui.writer = Some(Writer::recorded(&recorded, &book));
+        ui.focus = Some(Field::Name);
+        drop(book);
+        drop(ui);
+        self.set_note("recorded: name it and Save".to_owned());
+    }
+
+    /// Preview: checks the writer's text and draws it.
+    fn check_writer(&self) {
+        let mut ui = self.ui();
+        let book = self.book();
+        if let Some(w) = ui.writer.as_mut() {
+            w.check(&book);
+        }
+    }
+
+    /// Try on robot: plays the writer's text without saving it.
+    fn try_writer(&self) {
+        let Some((kind, name, text)) = self.ui().writer.as_ref().map(|w| (w.kind, w.draft_name().to_owned(), w.text.clone())) else {
+            return;
+        };
+        self.check_writer();
+        match kind {
+            Kind::Moves => {
+                let items = self.book().expand(&text);
+                let queued = items.map_err(|e| e.to_string()).and_then(|items| self.controls.run_macro(items));
+                if let Err(e) = queued
+                    && let Some(w) = self.ui().writer.as_mut()
+                {
+                    w.summary = e;
+                    w.ok = false;
+                }
+            }
+            Kind::Sound => self.play_samples(&name, notes(&text)),
+        }
+    }
+
+    /// Save: stores the open macro (a name taken asks first) and closes the writer.
+    fn save_writer(&self) {
+        let mut ui = self.ui();
+        let mut book = self.book();
+        let Some(w) = ui.writer.as_mut() else {
+            return;
+        };
+        let name = w.name.trim().to_owned();
+        let m = match w.kind {
+            Kind::Moves => match book.draft_moves(&name, &w.text) {
+                Ok(m) => m,
+                Err(e) => {
+                    w.check(&book);
+                    w.summary = e.to_string();
+                    return;
+                }
+            },
+            Kind::Sound => Macro::sound(&name, w.text.trim()),
+        };
+        let same = |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+        let replace = same(&w.replace_armed) || same(&w.editing);
+        match book.save(m, replace) {
+            Ok(()) => {
+                let pinned = if w.pin && !book.is_pinned(&name) { book.pin(&name, true).err() } else { None };
+                ui.writer = None;
+                ui.focus = None;
+                drop(book);
+                drop(ui);
+                self.timeline.row("macro", json!({ "saved": name }));
+                self.set_note(match pinned {
+                    Some(e) => format!("saved {name}, not pinned: {e}"),
+                    None => format!("saved {name}"),
+                });
+            }
+            Err(e) => {
+                w.check(&book);
+                if matches!(e, MacroError::Exists(_)) {
+                    w.replace_armed = Some(name);
+                }
+                w.summary = e.to_string();
+                w.ok = false;
+            }
+        }
+    }
+
+    /// Delete: the first click asks, the second deletes the open saved macro.
+    fn delete_writer(&self) {
+        let mut ui = self.ui();
+        let mut book = self.book();
+        let Some(w) = ui.writer.as_mut() else {
+            return;
+        };
+        let Some(name) = w.editing.clone().filter(|n| book.is_own(n)) else {
+            return;
+        };
+        if !w.delete_armed {
+            w.delete_armed = true;
+            return;
+        }
+        match book.delete(&name) {
+            Ok(users) => {
+                ui.writer = None;
+                ui.focus = None;
+                drop(book);
+                drop(ui);
+                self.timeline.row("macro", json!({ "deleted": name, "used_by": users }));
+                self.set_note(if users.is_empty() {
+                    format!("deleted {name}")
+                } else {
+                    format!("deleted {name} · {} played it and now say {name} is missing", users.join(", "))
+                });
+            }
+            Err(e) => {
+                w.delete_armed = false;
+                w.summary = e.to_string();
+                w.ok = false;
+            }
+        }
+    }
+
+    /// Pin: pins or unpins the open macro (a draft, once it is saved).
+    fn pin_writer(&self) {
+        let mut ui = self.ui();
+        let mut book = self.book();
+        let Some(w) = ui.writer.as_mut() else {
+            return;
+        };
+        let name = w.name.trim().to_owned();
+        if book.get(&name).is_none() {
+            w.pin = !w.pin;
+            return;
+        }
+        let on = !book.is_pinned(&name);
+        if let Err(e) = book.pin(&name, on) {
+            w.summary = e.to_string();
+            w.ok = false;
+        }
+    }
+
     /// Runs the MOVE line or plays the NOTES line: Go, Play, or Enter in the field. A line that
-    /// runs is cleared; a refused one stays to be fixed.
+    /// runs is cleared; a refused one stays to be fixed. Enter in the writer is Preview.
     fn enter(&self, f: Field, by: &str) {
-        let text = self.fields().text_mut(f).trim().to_owned();
+        if f.in_writer() {
+            return self.check_writer();
+        }
+        let Some(text) = self.ui().text_mut(f).map(|t| t.trim().to_owned()) else {
+            return;
+        };
         let ok = match f {
             Field::Move => self.run_line(&text, by),
-            Field::Notes => self.play_notes(&text, by),
+            _ => self.play_notes(&text, by),
         };
-        if ok {
-            self.fields().text_mut(f).clear();
+        if ok && let Some(t) = self.ui().text_mut(f) {
+            t.clear();
         }
     }
 
     fn run_line(&self, text: &str, by: &str) -> bool {
         self.input_row(by, format!("line {text}"));
         match self.controls.run_line(text) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.record(text);
+                true
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "move line refused");
                 false
@@ -283,7 +692,7 @@ impl Shared {
         match played {
             Ok(()) => true,
             Err(e) => {
-                *self.note.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("NOTES: {e}"));
+                self.set_note(format!("NOTES: {e}"));
                 false
             }
         }
@@ -291,19 +700,23 @@ impl Shared {
 
     /// Edits the focused field: typed text, Enter, Backspace. False when no field has focus.
     fn type_into(&self, text: &str, by: &str) -> bool {
-        let Some(f) = self.fields().focus else {
+        let Some(f) = self.ui().focus else {
             return false;
         };
         for c in text.chars() {
             match c {
                 '\n' | '\r' => self.enter(f, by),
-                '\u{8}' => {
-                    self.fields().text_mut(f).pop();
-                }
-                c if !c.is_control() => {
-                    let mut fields = self.fields();
-                    let field = fields.text_mut(f);
-                    if field.chars().count() < FIELD_MAX {
+                c if c == '\u{8}' || !c.is_control() => {
+                    let mut ui = self.ui();
+                    if let Some(w) = ui.writer.as_mut() {
+                        w.disarm();
+                    }
+                    let Some(field) = ui.text_mut(f) else {
+                        return true;
+                    };
+                    if c == '\u{8}' {
+                        field.pop();
+                    } else if field.chars().count() < field_max(f) {
                         field.push(c);
                     }
                 }
@@ -320,18 +733,18 @@ impl Shared {
         }
     }
 
-    fn play(&self, s: Sound) {
-        let samples = pcm(s);
-        let result = self.parts.speaker.play(&samples);
+    /// Plays a sound's samples now (refused while another plays) and shows it playing.
+    fn play_samples(&self, name: &str, samples: Result<Vec<i16>, String>) {
+        let result = samples.and_then(|s| self.parts.speaker.play(&s).map(|()| s.len()).map_err(|e| e.to_string()));
         let ok = result.is_ok();
         match result {
-            Ok(()) => {
-                let len = Duration::from_millis(u64::try_from(samples.len()).unwrap_or(0) * 1000 / u64::from(SAMPLE_RATE));
-                *self.sound.lock().unwrap_or_else(PoisonError::into_inner) = Some((s, Instant::now() + len));
+            Ok(len) => {
+                let len = Duration::from_millis(u64::try_from(len).unwrap_or(0) * 1000 / u64::from(SAMPLE_RATE));
+                *lock(&self.sound) = Some((name.to_owned(), Instant::now() + len));
             }
-            Err(e) => *self.note.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{}: {e}", s.label())),
+            Err(e) => self.set_note(format!("{name}: {e}")),
         }
-        self.timeline.row("sound", json!({ "sound": s.label(), "ok": ok }));
+        self.timeline.row("sound", json!({ "sound": name, "ok": ok }));
     }
 }
 
@@ -344,7 +757,7 @@ fn paint(s: &Shared) {
         let camera = s.parts.camera.latest();
         let now = Instant::now();
         if let Some(frame) = &camera {
-            s.unseen.lock().unwrap_or_else(PoisonError::into_inner).retain(|&(seq, done)| {
+            lock(&s.unseen).retain(|&(seq, done)| {
                 if frame.captured > done {
                     let after = u64::try_from(frame.captured.duration_since(done).as_millis()).unwrap_or(u64::MAX);
                     s.timeline.row("visible", json!({ "seq": seq, "after_ms": after }));
@@ -354,28 +767,8 @@ fn paint(s: &Shared) {
                 }
             });
         }
-        let sound = {
-            let mut sound = s.sound.lock().unwrap_or_else(PoisonError::into_inner);
-            if sound.is_some_and(|(_, until)| until <= now) {
-                *sound = None;
-            }
-            sound.map(|(s, _)| s)
-        };
-        let (move_text, notes_text, focus) = {
-            let fields = s.fields();
-            (fields.move_text.clone(), fields.notes_text.clone(), fields.focus)
-        };
-        let state = PanelState {
-            status: s.controls.status(),
-            camera_age_ms: camera
-                .as_ref()
-                .map(|f| u64::try_from(now.saturating_duration_since(f.captured).as_millis()).unwrap_or(u64::MAX)),
-            note: s.note.lock().unwrap_or_else(PoisonError::into_inner).clone(),
-            sound_playing: sound,
-            move_text,
-            notes_text,
-            focus,
-        };
+        let age = camera.as_ref().map(|f| u64::try_from(now.saturating_duration_since(f.captured).as_millis()).unwrap_or(u64::MAX));
+        let state = s.state(age);
         s.panel.draw(&mut buf, camera.as_ref(), &state);
         let seen = s.controls.acknowledged().unwrap_or(0);
         s.frames.push_seen(Frame::Rgba { width: w, height: h, stride: w as usize * 4, pixels: &buf }, now, seen);
@@ -392,8 +785,9 @@ fn paint(s: &Shared) {
 
 /// The model's input on the panel: a left click on a button presses it until the button comes
 /// up, the arrow keys hold moves, other mapped keys (and the digits 1–3 typed) click. A click on
-/// MOVE or NOTES focuses it: typed text then goes into it, Enter runs it and Backspace deletes; a
-/// click on anything else but Go and Play takes the focus away. Esc is STOP, always.
+/// a text line (MOVE, NOTES, the writer's name and text) focuses it: typed text then goes into it,
+/// Enter runs it (Preview in the writer) and Backspace deletes; a click on anything else but Go,
+/// Play and the writer's buttons takes the focus away. Esc is STOP, always.
 pub struct PanelInput {
     shared: Arc<Shared>,
     pointer: (u32, u32),
@@ -414,13 +808,26 @@ impl InputSink for PanelInput {
             return Ok(());
         }
         if down {
-            let Some(b) = self.shared.panel.hit(self.pointer.0, self.pointer.1) else {
-                self.shared.fields().focus = None;
+            let state = self.shared.state(None);
+            let Some(b) = self.shared.panel.hit(self.pointer.0, self.pointer.1, &state) else {
+                self.shared.ui().focus = None;
                 self.shared.input_row("model", format!("click at {},{} (no button)", self.pointer.0, self.pointer.1));
                 return Ok(());
             };
-            if !matches!(b, PanelButton::Field(_) | PanelButton::Go | PanelButton::Play) {
-                self.shared.fields().focus = None;
+            let keeps_focus = matches!(
+                b,
+                PanelButton::Field(_)
+                    | PanelButton::Go
+                    | PanelButton::Play
+                    | PanelButton::Tab(_)
+                    | PanelButton::Preview
+                    | PanelButton::Try
+                    | PanelButton::Save
+                    | PanelButton::Delete
+                    | PanelButton::Pin
+            );
+            if !keeps_focus {
+                self.shared.ui().focus = None;
             }
             if let Some(held) = self.mouse.take() {
                 self.shared.release(PanelButton::Move(held), "model");
@@ -441,7 +848,7 @@ impl InputSink for PanelInput {
 
     fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
         let vk = key.vk();
-        if self.shared.fields().focus.is_some() && matches!(vk, VK_ENTER | VK_BACKSPACE | VK_SPACE) {
+        if self.shared.ui().focus.is_some() && matches!(vk, VK_ENTER | VK_BACKSPACE | VK_SPACE) {
             if down {
                 let typed = match vk {
                     VK_ENTER => "\n",
@@ -490,10 +897,34 @@ impl InputSink for PanelInput {
     }
 }
 
-/// What the model is told the panel is, before the owner's own instructions (under 600
-/// characters).
-pub const PANEL_GUIDE: &str = "You drive a robot vacuum through its camera. Buttons: Forward/Back (30 cm), Turn left/right \
-(30 deg), Turn around, STOP, GO HOME, sounds; hold one (or an arrow key) to keep going. For exact moves click MOVE, type tokens, \
-press Enter: F0.6 forward 0.6 m, B0.3 back, L45/R90 turn degrees, AL0.5/AR0.5 quarter arc of radius 0.5 m, M0.2,0,0.5 raw \
-move (m/s, rad/s, s), W2 wait 2 s. At most 12 tokens and 6 s queued. NOTES plays notes like C5 E5 G5 /fast. The status line \
-shows the move running, what is queued and errors. Esc is STOP. STOP when unsure.";
+/// What the model is told the panel is, before the owner's own instructions: the buttons, the
+/// move line, the macros (the pinned ones by name, and how many others there are) and the writer,
+/// in under 600 characters.
+#[must_use]
+pub fn panel_guide(book: &Book) -> String {
+    const HEAD: &str = "You drive a robot vacuum through its camera. Buttons: Forward/Back 30 cm, Turn left/right 30 deg, \
+Turn around, STOP, GO HOME; hold one (or an arrow key) to repeat. Click MOVE, type, Enter: F0.6 forward m, B0.3 back, L45/R90 \
+turn deg, AL0.5/AR0.5 quarter arc radius m, M0.2,0,0.5 raw (m/s, rad/s, s), W2 wait s, @name macro, \u{266a}name sound; 12 \
+tokens, 6 s. NOTES: C5 E5 G5 /fast. ";
+    const TAIL: &str = "Esc is STOP. STOP when unsure.";
+    let pinned: Vec<&str> = book.pinned().iter().map(String::as_str).collect();
+    let others = book.page(Filter::All, 0).total.saturating_sub(pinned.len());
+    let letters = book.page(Filter::Letters, 0).total;
+    let macros = |names: &[&str], cut: usize| {
+        let more = if cut > 0 { format!(" +{cut}") } else { String::new() };
+        format!(
+            "Macros: click to play; New opens the writer: type, Preview, look, fix, Save. Pinned: {}{more}; {others} more and \
+{letters} letters under the filters and < >. ",
+            if names.is_empty() { "none".to_owned() } else { names.join(", ") }
+        )
+    };
+    // Long pinned names are cut from the end, so the guide stays short.
+    let mut shown = pinned.len();
+    loop {
+        let guide = format!("{HEAD}{}{TAIL}", macros(&pinned[..shown], pinned.len() - shown));
+        if guide.len() < 600 || shown == 0 {
+            return guide;
+        }
+        shown -= 1;
+    }
+}
