@@ -122,7 +122,7 @@ thing with no estimate. It can come back later if the model turns out to be good
 │                                              │ [Slow|Normal]   [ STOP ]  │
 │                                              │ [ ⌂ GO HOME ]             │
 │                                              ├───────────────────────────┤
-│                                              │ MACROS          [● Rec]   │
+│                                              │ MACROS   [✎ New] [● Rec]  │
 │                                              │ [square] [s-curve] [peek] │
 │                                              │ [back-out] [ … ] [ … ]    │
 ├──────────────────────────────────────────────┤ ♪ Happy  Sad  Alarm       │
@@ -161,25 +161,60 @@ between tokens. Limits are read from the endpoint, so another robot gets other n
 
 A bad token refuses the whole line, and the status line says which token. At most 12 tokens per line.
 
-### 3.4 Macros: named moves the robot remembers (call)
+### 3.4 Macros, and the writer the agent makes them with (call)
 
-A **macro** is a named list of moves, stored as exactly the moves Port OS receives:
+A **macro** is a named move or sound the robot remembers. **The agent makes its own macros**, as well
+as playing them. It keeps both what was written (so it can be edited) and what it compiles to (exactly
+the moves Port OS receives, or the clip the speaker plays):
 
 ```json
-{ "name": "square", "moves": [[0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000],
-                               [0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000]] }
+{ "name": "square", "kind": "moves", "text": "F0.6 L90 F0.6 L90 F0.6 L90 F0.6 L90",
+  "moves": [[0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000],
+            [0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000]] }
 ```
 
-- **Save from a line:** type `save square: F0.6 L90 F0.6 L90 F0.6 L90 F0.6 L90` in the move line.
-- **Record:** click ● Rec, drive with buttons or lines, click ● Rec again and type a name. What was
-  sent is saved.
-- **Play:** click its button or type `@square` (it can sit inside a line: `F0.3 @square B0.3`).
-  `delete square` removes it.
+**The writer.** "✎ New" on the macro row (or a click on a macro with "✎ Edit" lit) opens the writer
+in place of the bottom move and note lines. The camera stays in view.
+
+```text
+├──────────────────────────────────────────────┬───────────────────────────┤
+│ WRITER  [Moves|Sound]   name [ P            ] │ PREVIEW (top-down, 2×2 m) │
+│ ┌──────────────────────────────────────────┐ │        ┌─╮               │
+│ │ F0.6 R90 F0.1 AR0.15 AR0.15 F0.1         │ │        │ │ ← start ▲     │
+│ │ L90 F0.3 L90 F0.45 L90                   │ │        ├─╯               │
+│ └──────────────────────────────────────────┘ │        │                 │
+│ ✓ 11 moves · 2.0 m · 15 s · ends 0.45 m right │        └────▶ end       │
+│ [Preview] [▶ Try on robot] [Save] [Cancel]    │                           │
+├──────────────────────────────────────────────┴───────────────────────────┤
+```
+
+- **Moves tab:** the text is a move line of any length (the same tokens, `@macro` included). The
+  preview draws the path the moves describe, worked out from the moves themselves, with start and end
+  marked and the scale shown. It updates on Preview (or Enter). The summary line gives moves, distance,
+  time and where it ends, or names the first bad token. This is how the agent sees that its P is a P
+  before the robot moves.
+- **Sound tab:** the text is a note line (notes, glides, lengths, `droid …`). The preview is a piano
+  roll: one bar per note, its pitch up the side, glides as slopes, the length along the bottom. The
+  model cannot hear its own sound unless the robot's microphone picks it up, so the roll is what it
+  checks.
+- **▶ Try on robot:** plays the draft through the normal queue (moves) or the speaker (sound) without
+  saving it. Stop clears it like anything else.
+- **Save:** stores it under the name (letters, digits and `-`, up to 16), replacing an earlier macro
+  of that name only after a second Save click ("replace P?"). It then gets a button on the macro row.
+- **Record:** ● Rec still records driving into a new draft in the writer, ready to name and tidy.
+- **Delete:** with a macro open in the writer, "🗑 Delete" and a second click.
+
+The writer is plain text and clicks, so the model needs no new tool: it clicks ✎ New, types, clicks
+Preview, looks at the drawing, fixes the text and saves. The instructions block says so in one line.
+
+- **Play:** click its button or type `@square` in the move line (it can sit inside: `F0.3 @square B0.3`).
 - **Where they live:** with `--session`, in `<store>/<session>/macros.json`, so the same session
   remembers them run after run. `--macros <file>` also loads read-only macros the owner wrote, shared
-  by every session. Without either, macros last for the run only (nothing is written, 5.12).
-- **Limits:** 12 macro buttons, names up to 16 characters, at most 60 s of moves per macro. A
-  macro is played like a line, through the same queue, so Stop clears it like anything else.
+  by every session; the writer may open them but saves a copy under a new name. Without either, macros
+  last for the run only (nothing is written, 5.12).
+- **Limits:** 12 macro buttons (more saved macros are played by name), names up to 16 characters, at
+  most 60 s of moves per macro (120 s for one built from other macros), 10 s per sound. A macro is
+  played like a line, through the same queue, so Stop clears it like anything else.
 - The agent's own notes can say what a macro is for ("peek: turn left 90°, look, turn back"). The
   names are in the instructions block, so a continued session knows them from the start.
 
@@ -193,7 +228,7 @@ list of `{velocity, omega, duration}` run back to back by the provider), the con
 or a line as one batch instead of a chain of moves. That removes the network gap between moves, which
 is what makes shapes come out true. Without it, the controller chains moves as above.
 
-**Macros inside macros.** A macro may play other macros (`save PORTOS: @P @O @R @T @gap @O @S`).
+**Macros inside macros.** A macro may play other macros (`PORTOS`: `@P @O @R @T @gap @O @S`).
 Names are resolved when played; a cycle or more than 4 levels is refused when saved.
 
 **Scale.** `@PORTOS*0.5` plays any macro at half size: distances scale, angles do not, and times are
@@ -218,8 +253,8 @@ F0.45 L90     along the bottom to the next letter (0.25 m letter + 0.2 m gap), f
 That is about 2 m of driving and 4 quarter turns, about 15 s at full speed. "PORT OS" is about 90 s and
 3.5 m wide at full size, or 1.8 m wide at `*0.5`. A word macro may run up to 120 s.
 
-**Zig-zags and curves** are lines: `save zigzag: L45 F0.4 R90 F0.4 L90 F0.4 R90 F0.4 L45`,
-`save s-curve: AL0.5 AR0.5`.
+**Zig-zags and curves** are lines: `zigzag`: `L45 F0.4 R90 F0.4 L90 F0.4 R90 F0.4 L45`;
+`s-curve`: `AL0.5 AR0.5`.
 
 **Sounds and songs.** The note line gains:
 
@@ -228,12 +263,12 @@ That is about 2 m of driving and 4 quarter turns, about 15 s at full speed. "POR
 - `droid <mood> <seconds> [#seed]`: an original droid-style phrase (sweeps, warbles and blips) made
   from a seed, so the same seed always gives the same sound. Moods: happy, sad, curious, alarm.
 
-A sound is saved like a move macro (`save sound twinkle: C5 C5 G5 G5 A5 A5 G5:2 /normal`), played by
-its button or `♪twinkle`, and kept in the same `macros.json`. A sound is synthesized into one clip of
+A sound is made in the writer's Sound tab like a move macro (`twinkle`: `C5 C5 G5 G5 A5 A5 G5:2
+/normal`), played by its button or `♪twinkle`, and kept in the same `macros.json`. A sound is synthesized into one clip of
 up to 10 s and sent over the call's audio, as today. Shipped songs are public-domain tunes only.
 
 **Moves and sounds together.** `♪name` inside a move line or macro starts that sound at that point and
-does not wait for it: `save hello: ♪droid-happy L30 R60 L30` wiggles while it chirps.
+does not wait for it: `hello`: `♪droid-happy L30 R60 L30` wiggles while it chirps.
 
 **How it is checked.**
 
@@ -272,6 +307,7 @@ does not wait for it: `save hello: ♪droid-happy L30 R60 L30` wiggles while it 
 | Panel layout, macro row, text fields | `skydive-roborock::panel` | changed |
 | Token → moves, splitting | `skydive-roborock::script` | changed; pure functions |
 | Macros: save, record, load, store, nesting, scale | `skydive-roborock::macros` | new |
+| The writer: text box, Moves and Sound tabs, path preview, piano roll | `skydive-roborock::panel::writer` | new |
 | Letter font and path compiler (strokes → moves) | `skydive-roborock::font` | new; pure functions |
 | Sending a line or macro as one `move-batch` when offered | `skydive-roborock::portos` | changed |
 | Queue, Stop, Go home, idle drop | `skydive-roborock::controls` | changed |
@@ -640,6 +676,8 @@ simulator's start delay and turn error.
   exceeds the limits.
 - **Macros:** save, record, play, delete; reading back `macros.json` gives the same moves; `@name`
   inside a line; the 12-button and 60 s limits; nothing written without `--session` or `--macros`.
+- **Writer:** the path preview of every letter in the font matches its strokes; a bad token is named;
+  Save asks before replacing; the piano roll of a note line shows each note's pitch and length.
 - **Controller against a fake Port OS:** the exact messages and their order for a chain, a macro,
   Stop (sent at once, while a move is still running, and the queue is empty afterwards) and Go home
   (`stop-session`, `end-session`, `return-to-dock`). The `seqNum` keeps counting across idle
@@ -654,6 +692,9 @@ simulator's start delay and turn error.
   success, time and moves per task, against a baseline from the previous milestone.
 - Memory: run 1 is told to save a macro called `peek`; run 2, same session, is told only "peek",
   and passes if it plays the macro.
+- Making macros: told "write the letter A and save it", the model opens the writer, previews, fixes
+  and saves; it passes if the simulator's trail of `@A` reads as an A (the trail test in 3.5). The
+  same with "make a happy three-note jingle" (it passes if the saved sound is 3 notes going up).
 
 **On the robot (supervised):** R0's checks again after each milestone that touches moving, so a
 change that makes driving worse shows up as a number.
