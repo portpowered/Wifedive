@@ -18,6 +18,10 @@ pub enum ErrorKind {
     OutcomeUnknown,
     /// The call has already ended.
     Ended,
+    /// The saved store is held by another run (its `state.lock`): one run per store.
+    StoreInUse,
+    /// The saved store's folder cannot be made, opened or written.
+    StoreUnwritable,
     Internal,
 }
 

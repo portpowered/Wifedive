@@ -21,7 +21,8 @@
 //! # Ok::<(), skydive::Error>(())
 //! ```
 //!
-//! Nothing is written to disk and nothing is sent anywhere but the model's server.
+//! Nothing is written to disk unless the config is given a [`Store`], and nothing is sent anywhere
+//! but the model's server.
 
 mod call;
 mod config;
@@ -29,6 +30,7 @@ mod credentials;
 mod encode;
 mod error;
 mod input;
+pub mod store;
 mod surface;
 
 pub use call::{Call, Event, Report, Status, Stop, Timing, run, start};
@@ -36,4 +38,5 @@ pub use config::{Config, ConfigBuilder};
 pub use credentials::Credentials;
 pub use error::{Error, ErrorKind};
 pub use input::{Button, InputError, InputSink, Key};
+pub use store::{Store, StoreNotice, Summary};
 pub use surface::{Frame, Frames, Size, Surface, fitted, surface};

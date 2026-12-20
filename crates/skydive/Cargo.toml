@@ -27,6 +27,8 @@ tracing.workspace = true
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
 serde_json.workspace = true
+# Temporary store folders for the store tests (already in Cargo.lock).
+tempfile.workspace = true
 
 [lints]
 workspace = true

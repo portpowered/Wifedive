@@ -2,7 +2,8 @@
 
 The `skydive` crate lets a program of yours give the model a screen and a pair of hands. You draw
 pictures into a **surface**; the model watches them and acts through an **input sink** you write.
-Nothing is written to disk and nothing is sent anywhere but the model's server.
+Nothing is written to disk unless you give the call a [store](#saved-stores), and nothing is sent
+anywhere but the model's server.
 
 ```rust
 use skydive::{Config, Frame, Size, Stop};
@@ -55,7 +56,37 @@ the model is told that the step failed.
   the network round trip (`network_ms`, from the ICE round trip), the model's own estimated
   part (`model_ms`, agent minus network) and ours (`action_ms`).
 - Errors have a kind: `InvalidConfig`, `NotSignedIn`, `Unavailable` (safe to retry),
-  `OutcomeUnknown` (the offer may have reached the server), `Transport`, `Ended` or `Internal`.
+  `OutcomeUnknown` (the offer may have reached the server), `Transport`, `Ended`, `StoreInUse`,
+  `StoreUnwritable` or `Internal`.
+
+## Saved stores
+
+By default a call keeps the agent's tasks, notes and conversation in memory, and they are gone
+when it ends. To keep them between calls, give the call a store:
+
+```rust
+let mut store = skydive::Store::on(Path::new("sessions/kitchen-tour"))?; // dir/store/state.json
+println!("{:?}", store.summary()); // tasks_open, tasks_done, notes, items, last_saved
+// store.fresh_start()?;           // keep the tasks and notes, forget the conversation
+let config = Config::builder().surface(surface).input(game).store(store).build()?;
+```
+
+- `Store::on(dir)` opens the engine's own disk store in `dir/store` (`state.json`, its append log
+  `state.log`, at most 64 MiB) and takes its lock, `state.lock`. While one run holds it, a second
+  `Store::on` on the same folder fails with `StoreInUse` ("in use by another run"). A folder that
+  cannot be made or written fails with `StoreUnwritable`. Both happen before any call starts.
+- The call continues what the store holds and saves what the agent writes. The lock passes to
+  the call and is let go when the call ends.
+- `skydive::store::list(dir)` lists every session folder under `dir` with its summary, and
+  `skydive::store::contents(dir)` gives one folder's tasks and note titles. Neither takes a lock.
+- Only the agent writes tasks and history into a store. The server checks an offered state
+  against the states its own updates produced, so it refuses a store that was edited. To steer a
+  session, use the instructions.
+- When the server refuses the saved conversation, the call starts again without it, keeping the
+  tasks and notes; `Call::notice()` is then `StoreNotice::HistoryDropped`. If it refuses that too,
+  the call starts fresh, the old file is kept aside as `state.json.refused-<n>`, and the notice is
+  `StartedFresh`. A store that cannot be read is kept aside as `state.json.unreadable-<n>`, and the
+  notice is `Unreadable`.
 
 ## Sign-in
 
