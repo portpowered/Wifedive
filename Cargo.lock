@@ -4433,6 +4433,7 @@ dependencies = [
  "portos-cloud",
  "portos-config",
  "portos-testkit",
+ "serde",
  "serde_json",
  "skydive",
  "skydive-rtc",

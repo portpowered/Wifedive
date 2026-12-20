@@ -24,6 +24,8 @@ clap.workspace = true
 # The platform's data folder for saved sessions (`sessions::default_store`); already in Cargo.lock
 # through portos-config, nothing is downloaded.
 dirs.workspace = true
+# macros.json (Track B): derive for the file's macros; already in Cargo.lock, nothing is downloaded.
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # Only the CLI's Ctrl-C watch (already in Cargo.lock); the library has no async runtime.

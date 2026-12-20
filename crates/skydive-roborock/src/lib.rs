@@ -13,6 +13,7 @@ pub mod controls;
 pub mod font;
 pub mod keys;
 pub mod line;
+pub mod macros;
 pub mod mic;
 pub mod moves;
 pub mod panel;
