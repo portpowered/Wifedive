@@ -28,6 +28,7 @@
 //! press or line works. An error from a batch that a later send already took over is ignored.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -236,6 +237,8 @@ struct Shared {
     robot: Arc<dyn Robot>,
     bounds: Bounds,
     batch: Option<BatchLimits>,
+    /// There is no halt thread: the worker sends a halt asked for by a reply.
+    inline_halts: AtomicBool,
     resolver: Mutex<Arc<dyn Resolver>>,
     speaker: Mutex<Option<Arc<dyn Speaker>>>,
 }
@@ -297,6 +300,12 @@ impl Controls {
     /// [`start`](Self::start) on `clock`.
     #[must_use]
     pub fn start_with_clock(robot: Arc<dyn Robot>, clock: Arc<dyn Clock>) -> Controls {
+        Controls::start_inner(robot, clock, true)
+    }
+
+    /// [`start_with_clock`](Self::start_with_clock); without the halt thread when `with_halter` is
+    /// false (as when it cannot start: tests).
+    fn start_inner(robot: Arc<dyn Robot>, clock: Arc<dyn Clock>, with_halter: bool) -> Controls {
         let now = clock.now();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -324,6 +333,7 @@ impl Controls {
             clock,
             bounds: robot.bounds(),
             batch: robot.batch_limits(),
+            inline_halts: AtomicBool::new(false),
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
             speaker: Mutex::new(None),
@@ -341,10 +351,16 @@ impl Controls {
             }
         };
         let for_halter = Arc::clone(&shared);
-        let halter = match std::thread::Builder::new().name("skydive-halt".into()).spawn(move || halter(&for_halter)) {
+        let spawned = if with_halter {
+            std::thread::Builder::new().name("skydive-halt".into()).spawn(move || halter(&for_halter))
+        } else {
+            Err(std::io::Error::other("no halt thread asked for"))
+        };
+        let halter = match spawned {
             Ok(handle) => Some(handle),
             Err(e) => {
                 tracing::error!(error = %e, "could not start the halt thread: stops are sent inline");
+                shared.inline_halts.store(true, Ordering::Release);
                 None
             }
         };
@@ -353,18 +369,12 @@ impl Controls {
 
     /// Asks for `halt` to be sent: by the halt thread, or here if there is none.
     fn send_halt(&self, halt: Halt) {
-        self.shared.lock().halt_pending = Some(halt);
-        self.shared.wake.notify_all();
-        if self.halter.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
-            let taken = {
-                let mut state = self.shared.lock();
-                let taken = state.halt_pending.take();
-                state.halting = taken;
-                taken
-            };
-            if let Some(halt) = taken {
-                do_halt(&self.shared, halt);
-            }
+        if self.shared.inline_halts.load(Ordering::Acquire) {
+            self.shared.lock().halting = Some(halt);
+            do_halt(&self.shared, halt);
+        } else {
+            self.shared.lock().halt_pending = Some(halt);
+            self.shared.wake.notify_all();
         }
     }
 
@@ -721,6 +731,16 @@ fn next_job(shared: &Shared) -> Option<Job> {
         {
             state.status.last_done = Some(seq);
         }
+        if shared.inline_halts.load(Ordering::Acquire)
+            && let Some(halt) = state.halt_pending.take()
+        {
+            // No halt thread: a halt a reply asked for is sent here, before anything new.
+            state.halting = Some(halt);
+            drop(state);
+            do_halt(shared, halt);
+            state = shared.lock();
+            continue;
+        }
         if state.halt_pending.is_some() || state.halting.is_some() {
             // Nothing new goes to the robot before a stop or go home is answered.
             state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -849,13 +869,28 @@ fn halted_since(state: &mut State, generation: u64, activity: u64) -> bool {
     true
 }
 
+/// A job started under `activity` sent nothing after all: a late reply of what went before it
+/// may still repeat a halt.
+fn put_back(state: &mut State, activity: u64) {
+    if state.activity == activity {
+        state.activity = activity.saturating_sub(1);
+    }
+}
+
 /// One button step: sent and waited for.
 fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64, activity: u64) {
     if !enter_again(shared) {
+        put_back(&mut shared.lock(), activity);
         return;
     }
     let seq = {
         let mut state = shared.lock();
+        if state.generation != generation {
+            // A stop or go home came before this went out (while remote control started again):
+            // it is not sent.
+            put_back(&mut state, activity);
+            return;
+        }
         let seq = state.next_seq;
         state.next_seq += 1;
         state.status.running = Some(seq);
@@ -916,6 +951,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
         }
     };
     if !enter_again(shared) {
+        put_back(&mut shared.lock(), activity);
         return;
     }
     let ms = moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add);
@@ -924,6 +960,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
         if state.generation != generation {
             // A stop or go home came before this went out: it is not sent.
             state.in_flight_ms = 0;
+            put_back(&mut state, activity);
             return;
         }
         let seq = state.next_seq;
@@ -1345,6 +1382,8 @@ mod tests {
         docked: Mutex<Option<bool>>,
         /// The n-th send (1-based) fails.
         fail_at: Mutex<Option<usize>>,
+        /// Holds the next `start-session` until the test releases it.
+        start_hold: Mutex<Option<Receiver<()>>>,
     }
 
     impl Recording {
@@ -1389,6 +1428,10 @@ mod tests {
         }
         fn start_session(&self) -> Result<(), RobotError> {
             self.log(Call::Start);
+            let held = self.start_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(release) = held {
+                let _ = release.recv_timeout(DEADLINE);
+            }
             Ok(())
         }
         fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
@@ -1446,9 +1489,18 @@ mod tests {
             accept: Duration::from_millis(accept_ms),
             docked: Mutex::new(Some(false)),
             fail_at: Mutex::new(None),
+            start_hold: Mutex::new(None),
         });
         let controls = Controls::start_with_clock(Arc::clone(&robot) as Arc<dyn Robot>, Arc::clone(&clock) as Arc<dyn Clock>);
         Queue { release: hold_at.map(|_| release), controls, robot, clock }
+    }
+
+    /// [`queue`] whose controls have no halt thread (as if it could not start).
+    fn queue_without_halter(hold_at: Option<usize>) -> Queue {
+        let mut q = queue(None, hold_at, 0);
+        q.controls.shutdown();
+        q.controls = Controls::start_inner(Arc::clone(&q.robot) as Arc<dyn Robot>, Arc::clone(&q.clock) as Arc<dyn Clock>, false);
+        q
     }
 
     impl Queue {
@@ -1648,6 +1700,39 @@ mod tests {
         assert_eq!(q.count(&Call::Home), 1, "the trip home was abandoned: {:?}", q.robot.calls());
         assert_eq!(q.count(&Call::Stop), 0);
         assert!(!q.controls.shared.lock().needs_session, "still in remote control");
+    }
+
+    #[test]
+    fn a_stop_while_remote_control_starts_again_sends_no_step() {
+        let q = queue(None, None, 0);
+        q.controls.go_home();
+        q.until("go home", |q| q.count(&Call::Home) == 1 && q.halts_done());
+        let (release, held) = channel();
+        *q.robot.start_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+        q.controls.click(Motion::Forward);
+        q.until("start-session to be out", |q| q.count(&Call::Start) == 1);
+        q.controls.stop();
+        q.until("the stop", |q| q.count(&Call::Stop) == 1);
+        assert!(release.send(()).is_ok());
+        q.until("the step to be dropped", |q| q.controls.shared.lock().activity == 0 && q.halts_done());
+        assert!(q.robot.moves().is_empty(), "no step after the stop: {:?}", q.robot.calls());
+        // Remote control is on again: the next click drives without another start-session.
+        q.controls.click(Motion::Forward);
+        q.until("the next step", |q| !q.robot.moves().is_empty());
+        assert_eq!(q.count(&Call::Start), 1);
+    }
+
+    #[test]
+    fn without_a_halt_thread_halts_are_sent_inline_and_nothing_wedges() {
+        let mut q = queue_without_halter(Some(1));
+        q.controls.click(Motion::Forward);
+        q.until("the step to be out", |q| q.robot.moves().len() == 1);
+        q.controls.stop();
+        assert_eq!(q.count(&Call::Stop), 1, "sent inline");
+        q.release();
+        q.until("the repeated stop, sent by the worker", |q| q.count(&Call::Stop) == 2);
+        q.controls.click(Motion::Back);
+        q.until("the next step", |q| q.robot.moves().len() >= 2);
     }
 
     #[test]

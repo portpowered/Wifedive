@@ -363,6 +363,9 @@ impl Robot for PortOsRobot {
     }
 
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        // Taken first: a stop from here on ends the hold (the controls drop a step whose stop came
+        // before they decided to send it).
+        let stops = self.state().stops;
         self.check(m)?;
         if self.moving.swap(true, Ordering::AcqRel) {
             return Err(RobotError::MoveInProgress);
@@ -372,7 +375,6 @@ impl Robot for PortOsRobot {
         let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": seq_num });
         let length = Duration::from_millis(u64::from(m.duration_ms));
         let sent = Instant::now();
-        let stops = self.state().stops;
         match self.messenger.send("remote-control", "move", body, length + MOVE_MARGIN) {
             Ok(reply) => {
                 // `move` answers once the robot accepts it, not when it is done, and a newer move
