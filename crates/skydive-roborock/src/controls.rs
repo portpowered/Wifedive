@@ -11,7 +11,8 @@
 //! them: as few as its batch limits allow, each sent 150 ms before the last one's planned end
 //! without waiting for its reply (a batch answers after it has run). The queue holds at most 6 s
 //! of driving ([`QUEUE_CAP_MS`]); a macro played on its own may queue up to 60 s
-//! ([`MACRO_CAP_MS`]). Waits count as driving time. A line or macro that would go
+//! ([`MACRO_CAP_MS`]), or 120 s for one built from other macros, a word
+//! ([`NESTED_MACRO_CAP_MS`], see [`Controls::run_macro_within`]). Waits count as driving time. A line or macro that would go
 //! past its cap is refused whole and the queue stays as it was. If the model makes no action for
 //! 10 s while the robot drives a line ([`IDLE_DROP`]), the current move finishes and the rest of
 //! the line is dropped; a macro is never dropped.
@@ -43,6 +44,8 @@ use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 pub const QUEUE_CAP_MS: u32 = 6000;
 /// The most a macro played on its own may queue, in milliseconds.
 pub const MACRO_CAP_MS: u32 = 60_000;
+/// The most a macro built from other macros (a word) may queue when played on its own.
+pub const NESTED_MACRO_CAP_MS: u32 = 120_000;
 /// A line's rest is dropped after this long without an action of the model.
 pub const IDLE_DROP: Duration = Duration::from_secs(10);
 /// How early a chained move is sent before the one running ends.
@@ -500,14 +503,24 @@ impl Controls {
     /// An unknown macro or sound inside it, or more than 60 s queued ("queue full"). The error
     /// also shows as `last_error`.
     pub fn run_macro(&self, items: Vec<Item>) -> Result<(), String> {
+        self.run_macro_within(items, MACRO_CAP_MS)
+    }
+
+    /// Queues a macro's items as [`Controls::run_macro`] does, up to `cap_ms` of driving queued:
+    /// the macro's own cap ([`MACRO_CAP_MS`], or [`NESTED_MACRO_CAP_MS`] for a word).
+    ///
+    /// # Errors
+    /// An unknown macro or sound inside it, or more than `cap_ms` queued ("queue full"). The error
+    /// also shows as `last_error`.
+    pub fn run_macro_within(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String> {
         let resolver = Arc::clone(&self.shared.resolver.lock().unwrap_or_else(PoisonError::into_inner));
         let mut steps = Vec::new();
         let result = expand(items, resolver.as_ref(), 0, &mut steps).and_then(|()| {
             let now = self.shared.clock.now();
             let mut state = self.shared.lock();
             let total = state.ahead_ms(now).saturating_add(steps_ms(&steps));
-            if total > MACRO_CAP_MS {
-                return Err(format!("queue full: {} s of driving, at most {} s", secs(total), secs(MACRO_CAP_MS)));
+            if total > cap_ms {
+                return Err(format!("queue full: {} s of driving, at most {} s", secs(total), secs(cap_ms)));
             }
             let entries = entries(steps.into_iter().map(|s| ("macro".to_owned(), s)), self.shared.batch, false, Instant::now());
             enqueue(&mut state, entries, now);
@@ -1780,6 +1793,17 @@ mod tests {
         let over = q.controls.run_macro(vec![Item::Wait(1000)]);
         assert!(over.is_err_and(|e| e.contains("queue full")), "61 s is too much");
         assert!(q.controls.run_line("F0.3").is_err_and(|e| e.reason.contains("queue full")), "a line is held to 6 s");
+    }
+
+    #[test]
+    fn a_word_may_queue_its_own_cap() {
+        let q = queue(None, Some(1), 0);
+        let five_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 5000 });
+        assert_eq!(q.controls.run_macro_within(vec![five_s.clone(); 20], NESTED_MACRO_CAP_MS), Ok(()), "100 s");
+        q.until("the first move to be out", |q| q.robot.moves().len() == 1);
+        let over = q.controls.run_macro_within(vec![five_s; 7], NESTED_MACRO_CAP_MS);
+        assert!(over.is_err_and(|e| e.contains("at most 120.0 s")), "135 s is too much");
+        assert!(q.controls.run_macro(vec![Item::Wait(1000)]).is_err_and(|e| e.contains("at most 60.0 s")));
     }
 
     #[test]

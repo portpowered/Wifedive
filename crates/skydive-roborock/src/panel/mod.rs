@@ -1012,6 +1012,48 @@ mod tests {
     }
 
     #[test]
+    fn the_path_preview_marks_start_and_end_and_names_its_grid() {
+        let panel = Panel::default();
+        let mut out = Vec::new();
+        let preview = panel.preview_rect();
+        let mut state = open(None);
+        if let Some(w) = state.writer.as_mut() {
+            w.preview = Preview::Path((0..=30).map(|i| (f64::from(i) * 0.01, 0.0)).collect());
+        }
+        panel.draw(&mut out, None, &state);
+        // A 7x7 dot and its letter each.
+        assert!(count_in(&out, 1280, preview, super::writer::START) > 49 + 10, "S");
+        assert!(count_in(&out, 1280, preview, super::writer::END) > 49 + 10, "E");
+        // The title names the grid: wider than "path" alone.
+        let title = (preview.0, preview.1, preview.2, 22);
+        let title_px = count_in(&out, 1280, title, ROW_LABEL);
+        assert!(title_px > 4 * 60, "{title_px}");
+    }
+
+    #[test]
+    fn the_piano_roll_names_its_pitches_and_length() {
+        assert_eq!(super::writer::note_name(72), "C5");
+        assert_eq!(super::writer::note_name(66), "F#4");
+        assert_eq!(super::writer::note_name(96), "C7");
+        let panel = Panel::default();
+        let mut out = Vec::new();
+        let preview = panel.preview_rect();
+        let twinkle = parse_notes("C5 C5 G5 G5 A5 A5 G5:2 /normal").unwrap_or_else(|e| unreachable!("{e}"));
+        let mut state = open(None);
+        if let Some(w) = state.writer.as_mut() {
+            w.kind = Kind::Sound;
+            w.preview = Preview::Notes(twinkle.notes);
+        }
+        panel.draw(&mut out, None, &state);
+        // Labels down the left side (A5 and C5) and along the bottom (0 and 2.0 s).
+        let left = (preview.0 + 4, preview.1 + 24, 40, preview.3 - 30);
+        assert!(count_in(&out, 1280, left, ROW_LABEL) > 60, "pitch labels");
+        let bottom = (preview.0 + 44, preview.1 + preview.3 - 22, preview.2 - 50, 18);
+        assert!(count_in(&out, 1280, bottom, ROW_LABEL) > 60, "time axis");
+        assert_eq!(count_in(&out, 1280, left, BAR), 0, "bars stay right of the labels");
+    }
+
+    #[test]
     fn the_camera_is_scaled_to_fit_and_letterboxed() {
         let panel = Panel::default();
         let mut out = Vec::new();

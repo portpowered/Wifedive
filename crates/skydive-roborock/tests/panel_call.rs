@@ -346,6 +346,15 @@ fn edit_then_delete_needs_two_clicks() {
     let w = writer(&app);
     assert_eq!((w.name.as_str(), w.text.as_str(), w.delete), ("zz", "F0.1", Some(false)));
     assert!(state.visible().contains(&PanelButton::Delete));
+    // Saving it again under its own name asks first, too.
+    type_into(&mut input, &app, Field::Text, " F0.1");
+    click(&mut input, &app, PanelButton::Save);
+    assert!(writer(&app).summary.contains("replace zz?"), "{}", writer(&app).summary);
+    assert_eq!(app.book().get("zz").map(|m| m.text.clone()), Some("F0.1".into()), "not replaced on the first Save");
+    click(&mut input, &app, PanelButton::Save);
+    assert_eq!(app.book().get("zz").map(|m| m.text.clone()), Some("F0.1 F0.1".into()), "replaced on the second");
+    click(&mut input, &app, PanelButton::MacroEdit);
+    click(&mut input, &app, PanelButton::Macro(slot(&app, "zz")));
     click(&mut input, &app, PanelButton::Delete);
     assert_eq!(writer(&app).delete, Some(true));
     assert_eq!(app.state().label(PanelButton::Delete), "Click again to delete");
@@ -564,6 +573,121 @@ fn a_session_keeps_its_macros_in_macros_json() {
     rig.stop();
     let (rig, app, _surface, _timeline) = rig_and_app_with(Bounds::default(), &files);
     assert_eq!(app.book().get("kept").map(|m| m.text.clone()), Some("F0.1 L90".into()));
+    app.stop();
+    rig.stop();
+}
+
+/// `PORTOS` (spec 3.5): about 90 s of driving at full size, more than a plain macro's 60 s.
+fn save_portos(app: &App) {
+    let mut book = app.book();
+    let word = book.draft_moves("PORTOS", "@P @O @R @T @gap @O @S").unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(word.moves_ms() > 60_000 && word.moves_ms() <= 120_000, "{} ms", word.moves_ms());
+    book.save(word, false).unwrap_or_else(|e| unreachable!("{e}"));
+}
+
+/// Waits for a macro to be queued and driving, with more than `ms` still to go and no error, then
+/// stops it and waits for the robot to stand still.
+fn queued_then_stop(app: &App, rig: &SimRig, what: &str, ms: u32) {
+    until(what, || {
+        let s = app.controls().status();
+        assert_eq!(s.last_error, None, "{what}");
+        s.queued_ms > ms && s.running.is_some()
+    });
+    app.controls().stop();
+    until("the queue to clear", || {
+        let s = app.controls().status();
+        s.queued_ms == 0 && s.running.is_none() && !rig.sim.moving()
+    });
+}
+
+#[test]
+fn a_word_over_60_s_plays_from_its_button() {
+    let (rig, app, _surface, _timeline) = rig_and_app();
+    let mut input = app.input();
+    save_portos(&app);
+    click(&mut input, &app, PanelButton::Macro(slot(&app, "PORTOS")));
+    queued_then_stop(&app, &rig, "PORTOS queued from its button", 60_000);
+    app.stop();
+    rig.stop();
+}
+
+#[test]
+fn a_lone_at_name_plays_as_a_macro_and_a_mixed_line_keeps_the_line_cap() {
+    let (rig, app, _surface, _timeline) = rig_and_app();
+    let mut input = app.input();
+    save_portos(&app);
+    type_into(&mut input, &app, Field::Move, "@P");
+    press_key(&mut input, Key::ENTER);
+    queued_then_stop(&app, &rig, "@P queued (about 15 s)", 6_000);
+    assert_eq!(app.field_text(Field::Move), "");
+    type_into(&mut input, &app, Field::Move, "@PORTOS*0.5");
+    press_key(&mut input, Key::ENTER);
+    queued_then_stop(&app, &rig, "@PORTOS*0.5 queued", 6_000);
+    type_into(&mut input, &app, Field::Move, "F0.3 @P");
+    press_key(&mut input, Key::ENTER);
+    until("the line refused", || app.controls().status().last_error.is_some());
+    let e = app.controls().status().last_error.unwrap_or_default();
+    assert!(e.contains("queue full") && e.contains("@P"), "{e}");
+    assert_eq!(app.field_text(Field::Move), "F0.3 @P", "a refused line stays to be fixed");
+    app.stop();
+    rig.stop();
+}
+
+#[test]
+fn new_over_an_unsaved_draft_asks_first() {
+    let (rig, app, _surface, _timeline) = rig_and_app();
+    let mut input = app.input();
+    click(&mut input, &app, PanelButton::MacroNew);
+    click(&mut input, &app, PanelButton::MacroNew);
+    assert_eq!(app.state().note, None, "an empty draft is not asked about");
+    assert_eq!(input.text("F0.3 L90"), Ok(()));
+    click(&mut input, &app, PanelButton::MacroNew);
+    assert_eq!(writer(&app).text, "F0.3 L90", "the draft stays");
+    assert!(app.state().note.unwrap_or_default().contains("click New again"));
+    click(&mut input, &app, PanelButton::MacroNew);
+    assert_eq!(writer(&app).text, "", "dropped on the second click");
+    // Anything in between forgets the first click.
+    assert_eq!(input.text("F0.1"), Ok(()));
+    click(&mut input, &app, PanelButton::MacroNew);
+    click(&mut input, &app, PanelButton::Preview);
+    click(&mut input, &app, PanelButton::MacroNew);
+    assert_eq!(writer(&app).text, "F0.1");
+    app.stop();
+    rig.stop();
+}
+
+#[test]
+fn a_saved_sound_may_last_10_s_but_the_notes_line_4_s() {
+    let (rig, app, _surface, _timeline) = rig_and_app();
+    let mut input = app.input();
+    let long = ["C5"; 40].join(" ");
+    click(&mut input, &app, PanelButton::MacroNew);
+    click(&mut input, &app, PanelButton::Tab(Kind::Sound));
+    type_into(&mut input, &app, Field::Text, &long);
+    click(&mut input, &app, PanelButton::Preview);
+    assert_eq!(writer(&app).summary, "40 notes · 10.0 s");
+    type_into(&mut input, &app, Field::Name, "long");
+    click(&mut input, &app, PanelButton::Save);
+    assert!(app.book().get("long").is_some());
+    type_into(&mut input, &app, Field::Notes, &["C5"; 17].join(" "));
+    press_key(&mut input, Key::ENTER);
+    assert!(app.state().note.unwrap_or_default().contains("at most 16"), "{:?}", app.state().note);
+    app.stop();
+    rig.stop();
+}
+
+#[test]
+fn a_bad_macros_file_is_named_on_the_panel() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let path = dir.path().join("macros.json");
+    std::fs::write(&path, r#"{"version":1,"macros":[{"name":"x","#).unwrap_or_else(|e| unreachable!("{e}"));
+    let files = MacroFiles { own: Some(path.clone()), shared: None };
+    let (rig, app, _surface, timeline) = rig_and_app_with(Bounds::default(), &files);
+    let note = app.state().note.unwrap_or_default();
+    assert!(note.contains("macros.json") && note.contains("not valid JSON"), "{note}");
+    let rows = timeline.rows("macros");
+    assert!(rows.iter().any(|r| r.to_string().contains("not valid JSON")), "{rows:?}");
+    assert_eq!(app.book().names().len(), 4 + 37, "the built-ins only");
     app.stop();
     rig.stop();
 }

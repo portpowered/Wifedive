@@ -15,13 +15,13 @@ use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 use crate::controls::{Controls, Resolver};
 use crate::keys::{key_action, key_holds};
 use crate::letters::font;
-use crate::line::{Item, Limits};
-use crate::macros::{Book, Filter, Kind, MAX_NAME, Macro, MacroError};
+use crate::line::{Item, Limits, compile_token};
+use crate::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroError, Snapshot};
 use crate::moves::Motion;
 use crate::panel::writer::{TEXT_MAX, Writer};
 use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
 use crate::robot::{Camera, Robot, RobotError, Speaker};
-use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes};
+use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
 use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
@@ -59,6 +59,8 @@ struct Ui {
     page: usize,
     edit: bool,
     writer: Option<Writer>,
+    /// New was clicked once over an unsaved draft.
+    new_armed: bool,
 }
 
 impl Ui {
@@ -382,13 +384,19 @@ impl Shared {
     }
 
     fn press(&self, b: PanelButton, by: &str) {
-        // A first click on Delete or Save waits for a second one; any other press forgets it.
-        if let Some(w) = self.ui().writer.as_mut() {
-            if b != PanelButton::Delete {
-                w.delete_armed = false;
+        // A first click on Delete, Save or New waits for a second one; any other press forgets it.
+        {
+            let mut ui = self.ui();
+            if b != PanelButton::MacroNew {
+                ui.new_armed = false;
             }
-            if b != PanelButton::Save {
-                w.replace_armed = None;
+            if let Some(w) = ui.writer.as_mut() {
+                if b != PanelButton::Delete {
+                    w.delete_armed = false;
+                }
+                if b != PanelButton::Save {
+                    w.replace_armed = None;
+                }
             }
         }
         match b {
@@ -412,10 +420,18 @@ impl Shared {
             PanelButton::GoHome => self.controls.go_home(),
             PanelButton::MacroNew => {
                 let mut ui = self.ui();
+                // An unsaved draft is dropped only on a second click.
+                if ui.writer.as_ref().is_some_and(Writer::unsaved) && !ui.new_armed {
+                    ui.new_armed = true;
+                    drop(ui);
+                    self.set_note("New: the open draft is not saved; click New again to drop it".to_owned());
+                    return;
+                }
                 let kind = if ui.filter == Filter::Sounds { Kind::Sound } else { Kind::Moves };
                 ui.writer = Some(Writer::new(kind));
                 ui.focus = Some(Field::Text);
                 ui.edit = false;
+                ui.new_armed = false;
             }
             PanelButton::MacroEdit => {
                 let mut ui = self.ui();
@@ -492,11 +508,18 @@ impl Shared {
             }
             Some(Kind::Moves) => {
                 self.record(&format!("@{name}"));
-                if let Err(e) = self.controls.run_macro(vec![Item::Macro { name: name.to_owned(), scale: 1.0 }]) {
+                if let Err(e) = self.queue_macro(name, 1.0) {
                     tracing::debug!(error = %e, "macro refused");
                 }
             }
         }
+    }
+
+    /// Queues move macro `name` at `scale`, played on its own: up to its own cap (60 s, or 120 s
+    /// for a word built from other macros), not a line's 6 s.
+    fn queue_macro(&self, name: &str, scale: f64) -> Result<(), String> {
+        let cap = self.book().get(name).map_or(MAX_MOVES_MS, Macro::cap_ms);
+        self.controls.run_macro_within(vec![Item::Macro { name: name.to_owned(), scale }], cap)
     }
 
     /// Rec: starts recording, or stops and opens what was recorded in the writer.
@@ -541,8 +564,9 @@ impl Shared {
         self.check_writer();
         match kind {
             Kind::Moves => {
+                let cap = Macro::moves(&name, &text, &[]).cap_ms();
                 let items = self.book().expand(&text);
-                let queued = items.map_err(|e| e.to_string()).and_then(|items| self.controls.run_macro(items));
+                let queued = items.map_err(|e| e.to_string()).and_then(|items| self.controls.run_macro_within(items, cap));
                 if let Err(e) = queued
                     && let Some(w) = self.ui().writer.as_mut()
                 {
@@ -550,7 +574,16 @@ impl Shared {
                     w.ok = false;
                 }
             }
-            Kind::Sound => self.play_samples(&name, notes(&text)),
+            Kind::Sound => self.play_samples(&name, saved_notes(&text)),
+        }
+    }
+
+    /// Writes the macros file after a change, outside the UI and book locks; a failure is shown
+    /// (the change holds for this run).
+    fn write_macros(&self, snapshot: Option<Snapshot>, what: &str) {
+        if let Some(Err(e)) = snapshot.map(Snapshot::write) {
+            self.timeline.row("macros", json!({ "problem": e.to_string() }));
+            self.set_note(format!("{what} for this run only: {e}"));
         }
     }
 
@@ -573,11 +606,18 @@ impl Shared {
             },
             Kind::Sound => Macro::sound(&name, w.text.trim()),
         };
-        let same = |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
-        let replace = same(&w.replace_armed) || same(&w.editing);
-        match book.save(m, replace) {
-            Ok(()) => {
-                let pinned = if w.pin && !book.is_pinned(&name) { book.pin(&name, true).err() } else { None };
+        // A name taken (the open macro's own included) is replaced only on a second Save.
+        let replace = w.replace_armed.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+        match book.save_staged(m, replace) {
+            Ok(saved) => {
+                let (pinned, pin_snapshot) = if w.pin && !book.is_pinned(&name) {
+                    match book.pin_staged(&name, true) {
+                        Ok(s) => (None, s),
+                        Err(e) => (Some(e), None),
+                    }
+                } else {
+                    (None, None)
+                };
                 ui.writer = None;
                 ui.focus = None;
                 drop(book);
@@ -587,6 +627,8 @@ impl Shared {
                     Some(e) => format!("saved {name}, not pinned: {e}"),
                     None => format!("saved {name}"),
                 });
+                // The pin's snapshot is newer and holds the save too.
+                self.write_macros(pin_snapshot.or(saved), &format!("saved {name}"));
             }
             Err(e) => {
                 w.check(&book);
@@ -613,8 +655,8 @@ impl Shared {
             w.delete_armed = true;
             return;
         }
-        match book.delete(&name) {
-            Ok(users) => {
+        match book.delete_staged(&name) {
+            Ok((users, snapshot)) => {
                 ui.writer = None;
                 ui.focus = None;
                 drop(book);
@@ -625,6 +667,7 @@ impl Shared {
                 } else {
                     format!("deleted {name} · {} played it and now say {name} is missing", users.join(", "))
                 });
+                self.write_macros(snapshot, &format!("deleted {name}"));
             }
             Err(e) => {
                 w.delete_armed = false;
@@ -647,9 +690,16 @@ impl Shared {
             return;
         }
         let on = !book.is_pinned(&name);
-        if let Err(e) = book.pin(&name, on) {
-            w.summary = e.to_string();
-            w.ok = false;
+        match book.pin_staged(&name, on) {
+            Ok(snapshot) => {
+                drop(book);
+                drop(ui);
+                self.write_macros(snapshot, if on { "pinned" } else { "unpinned" });
+            }
+            Err(e) => {
+                w.summary = e.to_string();
+                w.ok = false;
+            }
         }
     }
 
@@ -673,6 +723,20 @@ impl Shared {
 
     fn run_line(&self, text: &str, by: &str) -> bool {
         self.input_row(by, format!("line {text}"));
+        // A line of one `@name` (or `@name*0.5`) is a macro played on its own (spec 3.6): it may
+        // queue up to the macro's own cap, not a line's 6 s.
+        if let Some((name, scale)) = self.lone_macro(text) {
+            return match self.queue_macro(&name, scale) {
+                Ok(()) => {
+                    self.record(text);
+                    true
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "macro refused");
+                    false
+                }
+            };
+        }
         match self.controls.run_line(text) {
             Ok(()) => {
                 self.record(text);
@@ -683,6 +747,20 @@ impl Shared {
                 false
             }
         }
+    }
+
+    /// The move macro and scale of a line that is one `@name[*scale]` token and nothing else.
+    fn lone_macro(&self, text: &str) -> Option<(String, f64)> {
+        let mut tokens = text.split_whitespace();
+        let (Some(tok), None) = (tokens.next(), tokens.next()) else {
+            return None;
+        };
+        let book = self.book();
+        let items = compile_token(tok, &book.limits()).ok()?;
+        let [Item::Macro { name, scale }] = items.as_slice() else {
+            return None;
+        };
+        book.get(name).filter(|m| m.kind == Kind::Moves).map(|m| (m.name.clone(), *scale))
     }
 
     fn play_notes(&self, text: &str, by: &str) -> bool {

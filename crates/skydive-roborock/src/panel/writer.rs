@@ -8,10 +8,10 @@
 
 use skydive_sim::trail;
 
-use super::{BORDER, Canvas, ERROR_TEXT, FIELD_FILL, GLYPH_H, OUTLINE, PanelButton, ROW_LABEL, SMALL_SCALE, narrow};
+use super::{ADVANCE, BORDER, Canvas, ERROR_TEXT, FIELD_FILL, GLYPH_H, OUTLINE, PanelButton, ROW_LABEL, SMALL_SCALE, narrow, text_width};
 use crate::macros::{Book, Kind, MAX_NAME, Macro};
 use crate::robot::MoveCmd;
-use crate::sounds::{Note, NoteLine, parse_notes};
+use crate::sounds::{Note, NoteLine, parse_saved_notes};
 
 /// The preview box, in design pixels.
 pub(super) const PREVIEW: (u32, u32, u32, u32) = (536, 478, 296, 176);
@@ -28,8 +28,10 @@ pub const TEXT_MAX: usize = 600;
 const OK_TEXT: [u8; 4] = [120, 220, 120, 255];
 const GRID: [u8; 4] = [60, 60, 68, 255];
 const PATH: [u8; 4] = [90, 160, 255, 255];
-const START: [u8; 4] = [120, 220, 120, 255];
-const END: [u8; 4] = [255, 140, 60, 255];
+/// The path's start mark (a dot and S).
+pub const START: [u8; 4] = [110, 230, 110, 255];
+/// The path's end mark (a dot and E).
+pub const END: [u8; 4] = [255, 140, 60, 255];
 /// A note's bar in the piano roll.
 pub const BAR: [u8; 4] = [90, 160, 255, 255];
 
@@ -86,9 +88,10 @@ pub struct Writer {
     pub kind: Kind,
     pub name: String,
     pub text: String,
-    /// The saved macro of the session that was opened with Edit: Delete shows, and Save under the
-    /// same name replaces it without asking.
+    /// The saved macro of the session that was opened with Edit: Delete shows.
     pub editing: Option<String>,
+    /// The kind and text as opened (empty for a new draft): anything else is an unsaved change.
+    pub opened: (Kind, String),
     /// Delete was clicked once.
     pub delete_armed: bool,
     /// Save found this name taken; a second Save replaces it.
@@ -104,7 +107,14 @@ impl Writer {
     /// An empty draft.
     #[must_use]
     pub fn new(kind: Kind) -> Writer {
-        Writer { kind, ..Writer::default() }
+        Writer { kind, opened: (kind, String::new()), ..Writer::default() }
+    }
+
+    /// The text or kind changed since it was opened (a recording counts as a change).
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        let (kind, text) = &self.opened;
+        self.text.trim() != text.trim() || (self.kind != *kind && !self.text.trim().is_empty())
     }
 
     /// `m` opened with Edit: the session's own macro itself, or a copy (a built-in or shared
@@ -113,7 +123,8 @@ impl Writer {
     pub fn open(m: &Macro, own: bool, book: &Book) -> Writer {
         let name = if own { m.name.clone() } else { copy_name(&m.name, book) };
         let text = if m.text.is_empty() { raw_moves(&m.move_cmds()) } else { m.text.clone() };
-        let mut w = Writer { kind: m.kind, name, text, editing: own.then(|| m.name.clone()), ..Writer::default() };
+        let opened = (m.kind, text.clone());
+        let mut w = Writer { kind: m.kind, name, text, editing: own.then(|| m.name.clone()), opened, ..Writer::default() };
         w.check(book);
         if !own {
             w.summary = format!("{} · a copy of {}: save it under a new name", w.summary, m.name);
@@ -148,7 +159,7 @@ impl Writer {
                 Err(e) => (e.to_string(), false, Preview::Empty),
             },
             Kind::Sound if text.is_empty() => ("type notes like C5 E5 G5 /fast or droid happy 1.5".to_owned(), false, Preview::Empty),
-            Kind::Sound => match parse_notes(text) {
+            Kind::Sound => match parse_saved_notes(text) {
                 Ok(line) => (notes_summary(text, &line), true, Preview::Notes(line.notes)),
                 Err(e) => (e, false, Preview::Empty),
             },
@@ -274,26 +285,29 @@ impl super::Panel {
         let border = self.sx(BORDER).max(1);
         c.fill(px, py, pw, ph, OUTLINE);
         c.fill(px + border, py + border, pw.saturating_sub(2 * border), ph.saturating_sub(2 * border), FIELD_FILL);
-        let title = match &w.preview {
-            Preview::Notes(_) => "piano roll",
-            _ => "path, top-down",
-        };
         let pad = 3 * border;
-        c.text_within(px + pad, py + pad, pw.saturating_sub(2 * pad), scale, ROW_LABEL, title);
         let top = py + pad + (GLYPH_H + 3) * scale;
         let inner = (px + pad, top, pw.saturating_sub(2 * pad), (py + ph).saturating_sub(top + pad));
-        match &w.preview {
-            Preview::Empty => {}
-            Preview::Path(points) => draw_path(c, inner, points),
-            Preview::Notes(notes) => draw_roll(c, inner, notes),
-        }
+        let title = match &w.preview {
+            Preview::Empty => "preview".to_owned(),
+            Preview::Path(points) => match draw_path(c, inner, points, scale) {
+                Some(step) => format!("path · grid {step} m"),
+                None => "path".to_owned(),
+            },
+            Preview::Notes(notes) => {
+                draw_roll(c, inner, notes, scale);
+                "piano roll".to_owned()
+            }
+        };
+        c.text_within(px + pad, py + pad, pw.saturating_sub(2 * pad), scale, ROW_LABEL, &title);
     }
 }
 
-/// The path inside `rect`, fitted and centred, with a 0.1 m grid, the start and the end.
-fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(f64, f64)]) {
+/// The path inside `rect`, fitted and centred, on a grid, with the start (S, green) and the end
+/// (E, orange) marked; the grid's size in metres, for the title.
+fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(f64, f64)], text: u32) -> Option<f64> {
     if w < 4 || h < 4 {
-        return;
+        return None;
     }
     let (mut x0, mut x1, mut y0, mut y1) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for (px, py) in points {
@@ -328,23 +342,46 @@ fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(
             c.fill(sx.saturating_sub(1), sy.saturating_sub(1), 3, 3, PATH);
         }
     }
-    let mut dot = |p: (f64, f64), rgba| {
+    let mut mark = |p: (f64, f64), rgba, label: &str, right: bool| {
         if let Some((sx, sy)) = to_px(p.0, p.1) {
             c.fill(sx.saturating_sub(3), sy.saturating_sub(3), 7, 7, rgba);
+            // The letter beside the dot, kept inside the box.
+            let lw = text_width(label, text);
+            let lx = if right { (sx + 6).min((x + w).saturating_sub(lw)) } else { sx.saturating_sub(6 + lw).max(x) };
+            let ly = sy.saturating_sub(GLYPH_H * text / 2).clamp(y, (y + h).saturating_sub(GLYPH_H * text));
+            c.text(lx, ly, text, rgba, label);
         }
     };
     if let Some(end) = points.last() {
-        dot(*end, END);
+        mark(*end, END, "E", true);
     }
-    dot((0.0, 0.0), START);
+    mark((0.0, 0.0), START, "S", false);
+    Some(step)
 }
 
-/// The piano roll inside `rect`: one bar a note; a glide is drawn as a stair from one note to the
-/// other.
-fn draw_roll(c: &mut Canvas<'_>, rect: (u32, u32, u32, u32), notes: &[Note]) {
+/// The piano roll inside `rect`: the highest and lowest notes named up the side, the length
+/// along the bottom (`0` and `2.0 s`), one bar a note; a glide is drawn as a stair from one note to
+/// the other.
+fn draw_roll(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), notes: &[Note], text: u32) {
     let Some((lo, hi, total)) = roll_range(notes) else {
         return;
     };
+    let pitches = notes.iter().filter(|n| !n.is_rest()).flat_map(|n| [n.midi_from, n.midi_to]);
+    let (top, bottom) = (pitches.clone().max().unwrap_or(hi), pitches.min().unwrap_or(lo));
+    let label_w = 3 * ADVANCE * text + 2;
+    let axis_h = (GLYPH_H + 2) * text;
+    let rect = (x + label_w, y, w.saturating_sub(label_w), h.saturating_sub(axis_h));
+    // Pitch labels beside their rows, the time axis under the bars.
+    for midi in if top == bottom { vec![top] } else { vec![top, bottom] } {
+        let (_, by, _, bh) = bar(rect, lo, hi, total, 0, 0, midi);
+        let ly = (by + bh / 2).saturating_sub(GLYPH_H * text / 2).clamp(y, (y + rect.3).saturating_sub(GLYPH_H * text));
+        c.text(x, ly, text, ROW_LABEL, &note_name(midi));
+    }
+    let axis_y = y + rect.3 + 1;
+    c.fill(rect.0, axis_y, rect.2, 1, GRID);
+    c.text(rect.0, axis_y + 2, text, ROW_LABEL, "0");
+    let end = format!("{:.1} s", f64::from(total) / 1000.0);
+    c.text((rect.0 + rect.2).saturating_sub(text_width(&end, text)), axis_y + 2, text, ROW_LABEL, &end);
     let mut at = 0_u32;
     for n in notes {
         if n.midi_from == n.midi_to || n.is_rest() {
@@ -364,6 +401,13 @@ fn draw_roll(c: &mut Canvas<'_>, rect: (u32, u32, u32, u32), notes: &[Note]) {
         }
         at += n.ms;
     }
+}
+
+/// `C5`, `F#4`: a MIDI pitch's name.
+#[must_use]
+pub fn note_name(midi: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[usize::from(midi % 12)], i32::from(midi / 12) - 1)
 }
 
 /// A pixel coordinate already checked to be on the panel.

@@ -8,20 +8,27 @@
 //! The session's macros live in `<session dir>/macros.json`
 //! (`{"version":1,"pinned":[names],"macros":[...]}`), written atomically on save, delete and pin,
 //! and only when a path was given (5.12). A file that cannot be read starts the book with the
-//! built-ins only, names the problem, and is left alone until the next write (which first keeps a
-//! copy as `macros.json.bad`).
+//! built-ins only, names the problem, and is left alone until the next write, which first keeps a
+//! copy as `macros.json.bad` (or `.bad.1`, `.bad.2`... when an earlier copy is there). So does a
+//! readable file with entries the book could not take (a name `--macros` also has, a second macro
+//! of one name, more than 200): nothing the book did not load is lost.
+//!
+//! A change happens in memory under the book's lock and returns a [`Snapshot`] of the file; the
+//! caller writes it after letting the lock go, so a slow disk never holds up the queue or the
+//! panel. Snapshots are written in order: an older one never overwrites a newer one.
 //!
 //! Names are letters, digits and `-`, up to 16, and compared without case (`@p` plays `P`). The
 //! order never changes by itself: pinned macros first, in pin order, then the rest A to Z.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use skydive_sim::Bounds;
 
-use crate::controls::Resolver;
+use crate::controls::{MACRO_CAP_MS, NESTED_MACRO_CAP_MS, Resolver};
 use crate::line::{Item, Limits, LineError, compile_token, fit};
 use crate::robot::MoveCmd;
 
@@ -33,14 +40,14 @@ pub const MAX_PINS: usize = 8;
 pub const MAX_MACROS: usize = 200;
 /// The longest name.
 pub const MAX_NAME: usize = 16;
-/// The most driving one macro may hold, in milliseconds.
-pub const MAX_MOVES_MS: u32 = 60_000;
-/// The most driving a macro built from other macros may hold, in milliseconds.
-pub const MAX_NESTED_MS: u32 = 120_000;
+/// The most driving one macro may hold, in milliseconds (also what its button may queue).
+pub const MAX_MOVES_MS: u32 = MACRO_CAP_MS;
+/// The most driving a macro built from other macros may hold, in milliseconds (a word: also what
+/// its button may queue).
+pub const MAX_NESTED_MS: u32 = NESTED_MACRO_CAP_MS;
 /// How deep macros may nest: a macro playing one playing one playing one.
 pub const MAX_DEPTH: usize = 4;
-/// The longest sound, in milliseconds.
-pub const MAX_SOUND_MS: u32 = 10_000;
+pub use crate::sounds::{MAX_SAVED_NOTES, MAX_SOUND_MS};
 /// The pins a book starts with when no file says otherwise.
 pub const DEFAULT_PINS: [&str; 3] = ["happy", "sad", "alarm"];
 /// The `version` of `macros.json` this code reads and writes.
@@ -120,6 +127,13 @@ impl Macro {
     #[must_use]
     pub fn move_cmds(&self) -> Vec<MoveCmd> {
         self.moves.iter().map(|[v, w, ms]| MoveCmd { velocity: *v, omega: *w, duration_ms: whole_ms(*ms) }).collect()
+    }
+
+    /// The most this macro may drive, and so queue when played on its own: 60 s, or 120 s for one
+    /// built from other macros (a word).
+    #[must_use]
+    pub fn cap_ms(&self) -> u32 {
+        if self.refs().is_empty() { MAX_MOVES_MS } else { MAX_NESTED_MS }
     }
 
     /// The driving its moves hold, in milliseconds.
@@ -210,6 +224,10 @@ pub enum MacroError {
     ReadOnly(String),
     #[error("replace {0}? Save again to replace it")]
     Exists(String),
+    #[error("{0} is also in --macros, which wins")]
+    InShared(String),
+    #[error("{0} is in the file twice; the first is kept")]
+    Twice(String),
     #[error("no macro named {0}")]
     NotFound(String),
     #[error("{MAX_MACROS} macros already: delete one first")]
@@ -249,9 +267,72 @@ pub struct Book {
     pinned: Vec<String>,
     /// Where the session's macros are written; `None` writes nothing.
     path: Option<PathBuf>,
-    /// The file at `path` could not be read: keep a copy before it is first overwritten.
-    keep_bad: bool,
+    /// Bumped by every change; a snapshot older than what is on disk is not written.
+    generation: u64,
+    disk: Arc<Disk>,
     limits: Limits,
+}
+
+/// The file's side of the book, shared by its clones and snapshots.
+#[derive(Debug, Default)]
+struct Disk {
+    /// The generation last written; held while writing, so writes go one at a time.
+    written: Mutex<u64>,
+    /// The file holds what the book did not load: copy it aside before it is first overwritten.
+    keep_bad: AtomicBool,
+}
+
+/// The session's file after a change, to be written once the book's lock is let go.
+#[derive(Debug)]
+#[must_use = "a snapshot does nothing until it is written"]
+pub struct Snapshot {
+    path: PathBuf,
+    text: Result<String, String>,
+    generation: u64,
+    disk: Arc<Disk>,
+}
+
+impl Snapshot {
+    /// Writes the file (atomically: a temp file renamed over it), after keeping a copy of a file
+    /// that held what the book did not load. A snapshot older than what is on disk is skipped.
+    ///
+    /// # Errors
+    /// The file or its copy could not be written.
+    pub fn write(self) -> Result<(), MacroError> {
+        let io = |e: std::io::Error| MacroError::Io(e.to_string());
+        let mut written = self.disk.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.generation <= *written {
+            return Ok(());
+        }
+        let text = self.text.map_err(MacroError::Io)?;
+        if self.disk.keep_bad.load(Ordering::SeqCst) && self.path.exists() {
+            std::fs::copy(&self.path, free_backup(&self.path)?).map_err(io)?;
+        }
+        let mut tmp = self.path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, text + "\n").map_err(io)?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            io(e)
+        })?;
+        self.disk.keep_bad.store(false, Ordering::SeqCst);
+        *written = self.generation;
+        Ok(())
+    }
+}
+
+/// `macros.json.bad`, or the first of `.bad.1`, `.bad.2`... not there yet: an earlier copy is
+/// never overwritten.
+fn free_backup(path: &Path) -> Result<PathBuf, MacroError> {
+    (0..1000)
+        .map(|i| {
+            let mut bad = path.as_os_str().to_owned();
+            bad.push(if i == 0 { ".bad".to_owned() } else { format!(".bad.{i}") });
+            PathBuf::from(bad)
+        })
+        .find(|p| !p.exists())
+        .ok_or_else(|| MacroError::Io(format!("{}.bad to .bad.999 are all there: move some away", path.display())))
 }
 
 impl Book {
@@ -267,7 +348,8 @@ impl Book {
             own: Vec::new(),
             pinned,
             path: None,
-            keep_bad: false,
+            generation: 0,
+            disk: Arc::default(),
             limits: Limits::from(&Bounds::default()),
         }
     }
@@ -297,12 +379,22 @@ impl Book {
             if rw.exists() {
                 match read_file(rw) {
                     Ok(file) => {
+                        let mut skipped = false;
                         for m in file.macros {
-                            match book.admit(&m) {
-                                Ok(()) if book.own.len() < MAX_MACROS => book.own.push(Macro { builtin: false, ..m }),
-                                Ok(()) => problems.push(format!("{}: skipped {}: {}", rw.display(), m.name, MacroError::Full)),
-                                Err(e) => problems.push(format!("{}: skipped: {e}", rw.display())),
-                            }
+                            let why = match book.admit(&m) {
+                                Ok(()) if book.own.len() < MAX_MACROS => {
+                                    book.own.push(Macro { builtin: false, ..m });
+                                    continue;
+                                }
+                                Ok(()) => format!("skipped {}: {}", m.name, MacroError::Full),
+                                Err(e) => format!("skipped: {e}"),
+                            };
+                            skipped = true;
+                            problems.push(format!("{}: {why}", rw.display()));
+                        }
+                        if skipped {
+                            problems.push(format!("{}: a copy is kept as macros.json.bad at the next save", rw.display()));
+                            book.disk.keep_bad.store(true, Ordering::SeqCst);
                         }
                         let mut pinned: Vec<String> = Vec::new();
                         for p in file.pinned {
@@ -316,9 +408,12 @@ impl Book {
                         book.pinned = pinned;
                     }
                     Err(e) => {
-                        problems
-                            .push(format!("{} {e}; starting with the built-in macros, the file is kept until the next save", rw.display()));
-                        book.keep_bad = true;
+                        problems.push(format!(
+                            "{} {e}; starting with the built-in macros, the file is kept until the next save and then copied to \
+                             macros.json.bad",
+                            rw.display()
+                        ));
+                        book.disk.keep_bad.store(true, Ordering::SeqCst);
                     }
                 }
             }
@@ -335,8 +430,11 @@ impl Book {
         if self.builtins.iter().any(|b| same(&b.name, &m.name)) {
             return Err(MacroError::BuiltIn(m.name.clone()));
         }
-        if self.shared.iter().chain(&self.own).any(|b| same(&b.name, &m.name)) {
-            return Err(MacroError::Exists(m.name.clone()));
+        if self.shared.iter().any(|b| same(&b.name, &m.name)) {
+            return Err(MacroError::InShared(m.name.clone()));
+        }
+        if self.own.iter().any(|b| same(&b.name, &m.name)) {
+            return Err(MacroError::Twice(m.name.clone()));
         }
         Ok(())
     }
@@ -407,14 +505,33 @@ impl Book {
         out
     }
 
-    /// Saves `m` as the session's own macro. A macro of that name is replaced only with
-    /// `replace` (the writer's second Save click).
+    /// Saves `m` as the session's own macro and writes the file. A macro of that name is replaced
+    /// only with `replace` (the writer's second Save click).
+    ///
+    /// # Errors
+    /// As [`Book::save_staged`], or the file could not be written (nothing changes then).
+    pub fn save(&mut self, m: Macro, replace: bool) -> Result<(), MacroError> {
+        self.write_through(|next| next.save_staged(m, replace).map(|s| ((), s)))
+    }
+
+    /// Changes a copy of the book with `change`, writes it, then becomes it.
+    fn write_through<T>(&mut self, change: impl FnOnce(&mut Book) -> Result<(T, Option<Snapshot>), MacroError>) -> Result<T, MacroError> {
+        let mut next = self.clone();
+        let (out, snapshot) = change(&mut next)?;
+        if let Some(s) = snapshot {
+            s.write()?;
+        }
+        *self = next;
+        Ok(out)
+    }
+
+    /// Saves `m` in memory; the file is the returned snapshot's to write.
     ///
     /// # Errors
     /// A bad name, a built-in or shared name, an existing name without `replace`, a full book, too
-    /// much driving (60 s, 120 s for one playing other macros), a sound longer than 10 s, a cycle
-    /// or nesting deeper than 4, or the file could not be written (nothing changes then).
-    pub fn save(&mut self, m: Macro, replace: bool) -> Result<(), MacroError> {
+    /// much driving (60 s, 120 s for one playing other macros), a bad sound or one longer than
+    /// 10 s, a cycle or nesting deeper than 4 (nothing changes then).
+    pub fn save_staged(&mut self, m: Macro, replace: bool) -> Result<Option<Snapshot>, MacroError> {
         let name = m.name.clone();
         if !is_name(&name) {
             return Err(MacroError::BadName(name));
@@ -448,13 +565,12 @@ impl Book {
             }
         }
         self.check_nesting(&m)?;
-        let mut next = self.clone();
         let m = Macro { builtin: false, ..m };
         match existing {
-            Some(i) => next.own[i] = m,
-            None => next.own.push(m),
+            Some(i) => self.own[i] = m,
+            None => self.own.push(m),
         }
-        self.commit(next)
+        Ok(self.snapshot())
     }
 
     /// Refuses a macro that would play itself, or nest more than [`MAX_DEPTH`] deep, once saved.
@@ -482,12 +598,20 @@ impl Book {
         Ok(())
     }
 
-    /// Deletes the session's macro `name`; the macros that play it (they refuse with "name is
-    /// missing" until it is made again) are returned A to Z.
+    /// Deletes the session's macro `name` and writes the file; the macros that play it (they
+    /// refuse with "name is missing" until it is made again) are returned A to Z.
     ///
     /// # Errors
     /// No such macro, a built-in or shared one, or the file could not be written.
     pub fn delete(&mut self, name: &str) -> Result<Vec<String>, MacroError> {
+        self.write_through(|next| next.delete_staged(name))
+    }
+
+    /// Deletes in memory (see [`Book::delete`]); the file is the returned snapshot's to write.
+    ///
+    /// # Errors
+    /// No such macro, or a built-in or shared one.
+    pub fn delete_staged(&mut self, name: &str) -> Result<(Vec<String>, Option<Snapshot>), MacroError> {
         if let Some(b) = self.builtins.iter().find(|b| same(&b.name, name)) {
             return Err(MacroError::BuiltIn(b.name.clone()));
         }
@@ -497,62 +621,53 @@ impl Book {
         let Some(i) = self.own.iter().position(|m| same(&m.name, name)) else {
             return Err(MacroError::NotFound(name.to_owned()));
         };
-        let mut next = self.clone();
-        next.own.remove(i);
-        next.pinned.retain(|p| !same(p, name));
+        self.own.remove(i);
+        self.pinned.retain(|p| !same(p, name));
         let mut users: Vec<String> =
-            next.own.iter().chain(&next.shared).filter(|m| m.refs().iter().any(|r| same(r, name))).map(|m| m.name.clone()).collect();
+            self.own.iter().chain(&self.shared).filter(|m| m.refs().iter().any(|r| same(r, name))).map(|m| m.name.clone()).collect();
         users.sort_by_key(|a| a.to_lowercase());
-        self.commit(next)?;
-        Ok(users)
+        Ok((users, self.snapshot()))
     }
 
-    /// Pins (`on`) or unpins `name`. Pinning a pinned macro changes nothing (it keeps its place).
+    /// Pins (`on`) or unpins `name` and writes the file. Pinning a pinned macro changes nothing
+    /// (it keeps its place).
     ///
     /// # Errors
     /// No such macro, a ninth pin, or the file could not be written.
     pub fn pin(&mut self, name: &str, on: bool) -> Result<(), MacroError> {
+        self.write_through(|next| next.pin_staged(name, on).map(|s| ((), s)))
+    }
+
+    /// Pins or unpins in memory (see [`Book::pin`]); the file is the returned snapshot's to write.
+    ///
+    /// # Errors
+    /// No such macro, or a ninth pin.
+    pub fn pin_staged(&mut self, name: &str, on: bool) -> Result<Option<Snapshot>, MacroError> {
         let Some(m) = self.get(name) else {
             return Err(MacroError::NotFound(name.to_owned()));
         };
         let canonical = m.name.clone();
         if on == self.is_pinned(name) {
-            return Ok(());
+            return Ok(None);
         }
         if on && self.pinned.len() >= MAX_PINS {
             return Err(MacroError::TooManyPins);
         }
-        let mut next = self.clone();
         if on {
-            next.pinned.push(canonical);
+            self.pinned.push(canonical);
         } else {
-            next.pinned.retain(|p| !same(p, name));
+            self.pinned.retain(|p| !same(p, name));
         }
-        self.commit(next)
+        Ok(self.snapshot())
     }
 
-    /// Writes `next` (when the book has a path), then becomes it.
-    fn commit(&mut self, mut next: Book) -> Result<(), MacroError> {
-        if let Some(path) = &next.path {
-            if next.keep_bad && path.exists() {
-                let mut bad = path.clone().into_os_string();
-                bad.push(".bad");
-                std::fs::copy(path, PathBuf::from(bad)).map_err(|e| MacroError::Io(e.to_string()))?;
-            }
-            next.keep_bad = false;
-            let file = File { version: FORMAT, pinned: next.pinned.clone(), macros: next.own.clone() };
-            let text = serde_json::to_string_pretty(&file).map_err(|e| MacroError::Io(e.to_string()))?;
-            let mut tmp = path.clone().into_os_string();
-            tmp.push(".tmp");
-            let tmp = PathBuf::from(tmp);
-            std::fs::write(&tmp, text + "\n").map_err(|e| MacroError::Io(e.to_string()))?;
-            std::fs::rename(&tmp, path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                MacroError::Io(e.to_string())
-            })?;
-        }
-        *self = next;
-        Ok(())
+    /// The file as the book now is (when it has a path), for writing after the lock is let go.
+    fn snapshot(&mut self) -> Option<Snapshot> {
+        self.generation += 1;
+        let path = self.path.clone()?;
+        let file = File { version: FORMAT, pinned: self.pinned.clone(), macros: self.own.clone() };
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string());
+        Some(Snapshot { path, text, generation: self.generation, disk: Arc::clone(&self.disk) })
     }
 
     /// A move line of any length as flat items (moves, waits and sounds), its macros looked up in
@@ -605,7 +720,9 @@ impl Resolver for Book {
         if m.kind == Kind::Sound {
             return Ok(vec![Item::Sound(m.name.clone())]);
         }
-        let items: Vec<Item> = if m.text.trim().is_empty() {
+        // A built-in (a letter) plays the moves it was compiled to for this robot; the rest are
+        // compiled from their text, so the macros they play are looked up when played.
+        let items: Vec<Item> = if m.builtin || m.text.trim().is_empty() {
             m.move_cmds().into_iter().map(Item::Move).collect()
         } else {
             let mut items = Vec::new();
@@ -649,9 +766,9 @@ impl Resolver for Mutex<Book> {
     }
 }
 
-/// The samples of a sound macro's note line.
+/// The samples of a sound macro's note line (up to 64 notes and 10 s).
 fn sound_samples(text: &str) -> Result<Vec<i16>, String> {
-    crate::sounds::notes(text)
+    crate::sounds::saved_notes(text)
 }
 
 /// Reads `macros.json`, or says what is wrong with it (worded to follow the path).
@@ -950,6 +1067,90 @@ mod tests {
                 assert_eq!(again.pinned(), Vec::<String>::new());
             }
         }
+    }
+
+    /// A session file of `n` macros named m000.., plus `extra` entries.
+    fn file_of(n: usize, extra: &str) -> String {
+        let mut macros: Vec<String> = (0..n).map(|i| format!(r#"{{"name":"m{i:03}","kind":"moves","text":"F0.1"}}"#)).collect();
+        if !extra.is_empty() {
+            macros.push(extra.to_owned());
+        }
+        format!(r#"{{"version":1,"pinned":[],"macros":[{}]}}"#, macros.join(","))
+    }
+
+    #[test]
+    fn a_name_also_in_shared_macros_is_skipped_and_kept_in_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, shared) = (dir.path().join("macros.json"), dir.path().join("owner.json"));
+        std::fs::write(&shared, r#"{"version":1,"macros":[{"name":"peek","kind":"moves","text":"L90 R90"}]}"#).unwrap();
+        let original = file_of(2, r#"{"name":"PEEK","kind":"moves","text":"L45 R45"}"#);
+        std::fs::write(&path, &original).unwrap();
+        let (mut b, problems) = Book::load(Vec::new(), Some(&path), Some(&shared));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("skipped: PEEK is also in --macros, which wins"), "{problems:?}");
+        assert!(problems.iter().all(|p| !p.contains("Save again")), "not the writer's words: {problems:?}");
+        assert!(problems[1].contains("macros.json.bad"), "{problems:?}");
+        assert_eq!(b.get("peek").map(|m| m.text.as_str()), Some("L90 R90"), "the shared one wins");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original, "not touched on start");
+        b.save(moves(&b, "new", "F0.1"), false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad")).unwrap(), original, "nothing is lost");
+        b.save(moves(&b, "newer", "F0.1"), false).unwrap();
+        assert!(!dir.path().join("macros.json.bad.1").exists(), "one copy, before the first overwrite only");
+        // Twice in one file: the first is kept, the second goes to the copy.
+        let twice = file_of(1, r#"{"name":"M000","kind":"moves","text":"F0.2"}"#);
+        std::fs::write(&path, &twice).unwrap();
+        let (mut b, problems) = Book::load(Vec::new(), Some(&path), None);
+        assert!(problems[0].contains("skipped: M000 is in the file twice; the first is kept"), "{problems:?}");
+        b.pin("m000", true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad.1")).unwrap(), twice, "the earlier copy is kept too");
+        assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad")).unwrap(), original);
+    }
+
+    #[test]
+    fn more_than_200_macros_are_kept_in_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("macros.json");
+        let original = file_of(MAX_MACROS + 2, "");
+        std::fs::write(&path, &original).unwrap();
+        let (mut b, problems) = Book::load(Vec::new(), Some(&path), None);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("skipped m200: 200 macros already"), "{problems:?}");
+        assert_eq!(b.names().len(), MAX_MACROS);
+        b.delete("m000").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad")).unwrap(), original, "m200 and m201 are not lost");
+    }
+
+    #[test]
+    fn a_change_is_written_by_its_snapshot_and_an_old_snapshot_never_overwrites_a_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("macros.json");
+        let (mut b, _) = Book::load(Vec::new(), Some(&path), None);
+        let first = b.save_staged(moves(&b, "one", "F0.1"), false).unwrap();
+        assert!(b.get("one").is_some() && !path.exists(), "in memory, not yet on disk");
+        let second = b.save_staged(moves(&b, "two", "F0.1"), false).unwrap();
+        second.unwrap().write().unwrap();
+        first.unwrap().write().unwrap();
+        let (again, _) = Book::load(Vec::new(), Some(&path), None);
+        assert!(again.get("one").is_some() && again.get("two").is_some(), "the newer file stays");
+        let none = Book::new(Vec::new()).save_staged(Macro::sound("s", "C5"), false).unwrap();
+        assert!(none.is_none(), "nothing to write without a path");
+    }
+
+    #[test]
+    fn a_saved_sound_may_last_10_s() {
+        let mut b = book();
+        b.save(Macro::sound("long", &["C5"; 40].join(" ")), false).unwrap();
+        assert_eq!(b.sound("long").map(|s| s.len()), Ok(crate::sounds::SAMPLE_RATE as usize * 10));
+        let e = b.save(Macro::sound("longer", &["C5"; 41].join(" ")), false);
+        assert!(matches!(&e, Err(MacroError::BadSound(m)) if m.contains("at most 10 s")), "{e:?}");
+    }
+
+    #[test]
+    fn a_word_may_play_120_s_and_a_plain_macro_60_s() {
+        let b = book();
+        assert_eq!(moves(&b, "plain", "F0.1").cap_ms(), MAX_MOVES_MS);
+        assert_eq!(moves(&b, "word", "@A @B").cap_ms(), MAX_NESTED_MS);
+        assert_eq!(Macro::sound("s", "C5").cap_ms(), MAX_MOVES_MS);
     }
 
     #[test]

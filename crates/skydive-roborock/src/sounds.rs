@@ -75,10 +75,12 @@ pub fn mix_into(dst: &mut [i16], src: &[i16]) {
     }
 }
 
-/// The most notes (and rests) a typed note line plays.
+/// The most notes (and rests) a typed NOTES line plays.
 pub const MAX_NOTES: usize = 16;
-/// The longest a typed note line plays, in milliseconds.
+/// The longest a typed NOTES line plays, in milliseconds.
 pub const MAX_NOTES_MS: u32 = 4000;
+/// The most notes (and rests) a saved sound macro holds.
+pub const MAX_SAVED_NOTES: usize = 64;
 /// The longest sound (a droid phrase, or any sound macro), in milliseconds.
 pub const MAX_SOUND_MS: u32 = 10_000;
 
@@ -143,13 +145,27 @@ impl NoteLine {
 /// Reads a note line (spec 3.5): notes `C4` to `C7` with `#` or `b` (`C5 E5 G5`), `-` for a rest,
 /// glides `C5~G6`, lengths `C5:2` (twice the tempo's note, `-:1` a rest of one) and a tempo
 /// `/slow` (400 ms a note), `/normal` (250 ms, the default) or `/fast` (150 ms) for the whole line.
-/// At most 16 notes and 4 s. Or a droid phrase on its own: `droid <mood> <seconds> [#seed]`
+/// At most 16 notes and 4 s (the live NOTES line; a saved sound macro may hold more, see
+/// [`parse_saved_notes`]). Or a droid phrase on its own: `droid <mood> <seconds> [#seed]`
 /// (moods happy, sad, curious, alarm; up to 10 s; seed 0 when not given).
 ///
 /// # Errors
 /// The first token that is not a note, glide, rest or tempo; a line too long or empty; a bad
 /// droid phrase.
 pub fn parse_notes(text: &str) -> Result<NoteLine, String> {
+    parse_notes_within(text, MAX_NOTES, MAX_NOTES_MS)
+}
+
+/// A saved sound macro's note line: as [`parse_notes`], but up to [`MAX_SAVED_NOTES`] notes and
+/// 10 s ([`MAX_SOUND_MS`]).
+///
+/// # Errors
+/// As [`parse_notes`].
+pub fn parse_saved_notes(text: &str) -> Result<NoteLine, String> {
+    parse_notes_within(text, MAX_SAVED_NOTES, MAX_SOUND_MS)
+}
+
+fn parse_notes_within(text: &str, max_notes: usize, max_ms: u32) -> Result<NoteLine, String> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.first().is_some_and(|t| t.eq_ignore_ascii_case("droid")) {
         return parse_droid(&tokens[1..]);
@@ -171,14 +187,14 @@ pub fn parse_notes(text: &str) -> Result<NoteLine, String> {
     if parts.is_empty() {
         return Err("no notes: type notes like C5 E5 G5".into());
     }
-    if parts.len() > MAX_NOTES {
-        return Err(format!("{} notes: at most {MAX_NOTES}", parts.len()));
+    if parts.len() > max_notes {
+        return Err(format!("{} notes: at most {max_notes}", parts.len()));
     }
     let notes: Vec<Note> =
         parts.into_iter().map(|(from, to, len)| Note { midi_from: from, midi_to: to, ms: whole(f64::from(tempo_ms) * len) }).collect();
     let line = NoteLine { notes };
-    if line.ms() > MAX_NOTES_MS {
-        return Err(format!("{:.1} s of notes: at most 4 s", f64::from(line.ms()) / 1000.0));
+    if line.ms() > max_ms {
+        return Err(format!("{:.1} s of notes: at most {} s", f64::from(line.ms()) / 1000.0, max_ms / 1000));
     }
     Ok(line)
 }
@@ -250,6 +266,14 @@ pub fn render(line: &NoteLine) -> Vec<i16> {
 /// Why the line does not parse.
 pub fn notes(line: &str) -> Result<Vec<i16>, String> {
     parse_notes(line).map(|l| render(&l))
+}
+
+/// The samples of a saved sound macro's note line (see [`parse_saved_notes`] and [`render`]).
+///
+/// # Errors
+/// Why the line does not parse.
+pub fn saved_notes(line: &str) -> Result<Vec<i16>, String> {
+    parse_saved_notes(line).map(|l| render(&l))
 }
 
 /// An original droid-style phrase (sweeps, warbles and blips) of `seconds`, made from `seed`: the
@@ -659,6 +683,11 @@ mod tests {
         // A droid phrase may last up to 10 s, the cap on every sound.
         assert_eq!(line("droid alarm 10").ms(), MAX_SOUND_MS);
         assert!(parse_notes("droid alarm 10.5").is_err_and(|e| e.contains("at most 10 s")));
+        // A saved sound macro may hold up to 64 notes and 10 s.
+        assert_eq!(parse_saved_notes(&["C5"; 40].join(" ")).map(|l| l.ms()), Ok(10_000));
+        assert!(parse_saved_notes(&["C5"; 41].join(" ")).is_err_and(|e| e.contains("at most 10 s")));
+        assert_eq!(parse_saved_notes(&(["C5"; 64].join(" ") + " /fast")).map(|l| l.notes.len()), Ok(64));
+        assert!(parse_saved_notes(&(["C5"; 65].join(" ") + " /fast")).is_err_and(|e| e.contains("at most 64")));
         for bad in ["droid", "droid happy", "droid grumpy 1", "droid happy x", "droid happy 1 7", "droid happy 1 #7 #8"] {
             assert!(parse_notes(bad).is_err_and(|e| e.contains("droid <happy|sad|curious|alarm>")), "{bad}");
         }

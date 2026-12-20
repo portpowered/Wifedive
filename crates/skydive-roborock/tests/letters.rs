@@ -5,7 +5,8 @@
 use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
 
-use skydive_roborock::letters::{self, GLYPHS, Stroke, advance, compile, font, outline, strokes, text};
+use skydive_roborock::controls::Resolver;
+use skydive_roborock::letters::{self, GLYPHS, Stroke, advance, compile, font, name, outline, strokes, text};
 use skydive_roborock::line::{Item, Limits};
 use skydive_roborock::macros::Book;
 use skydive_roborock::{Bounds, MoveCmd};
@@ -151,6 +152,23 @@ fn portos_at_full_and_half_size() {
         assert!((x - width).abs() < 0.02 && y.abs() < 0.02 && degrees_off(h, 90.0) < 1.0, "{line} ends at ({x}, {y}) facing {h}");
         let o = overlap(&trail(&triples(&moves)), &word_outline("PORT OS", scale), 0.05);
         assert!(o >= 0.7, "{line}: overlap {o:.3}");
+    }
+}
+
+#[test]
+fn a_letter_played_from_the_book_ends_where_its_strokes_do() {
+    // What the queue gets for `@P` is what was compiled from P's strokes, on every route.
+    for limits in routes() {
+        let mut book = Book::new(font(&limits));
+        book.set_limits(limits);
+        for c in GLYPHS.chars() {
+            let want = end_pose(&compile(&strokes(c).unwrap_or_default(), &limits));
+            let items = book.moves(&name(c), 1.0).unwrap_or_else(|e| unreachable!("{c:?}: {e}"));
+            let played: Vec<MoveCmd> = items.into_iter().filter_map(|i| if let Item::Move(m) = i { Some(m) } else { None }).collect();
+            let got = end_pose(&played);
+            let off = (got.0 - want.0).hypot(got.1 - want.1);
+            assert!(off < 0.01 && degrees_off(got.2, want.2) < 1.0, "{c:?} on {limits:?}: ends {got:?}, strokes end {want:?}");
+        }
     }
 }
 
