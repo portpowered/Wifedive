@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -15,7 +15,9 @@ use portos_cloud::controller::ControllerError;
 use serde_json::{Value, json};
 use skydive_roborock::app::App;
 use skydive_roborock::measure::{self, Check};
-use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, remote_control_from_endpoint};
+use skydive_roborock::portos::{
+    CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint,
+};
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::{BatchLimits, Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
@@ -94,17 +96,29 @@ impl FakeRoborock {
 
     /// [`FakeRoborock::messenger`], with `on_move` answering every move.
     fn messenger_with(&self, on_move: impl Fn() -> Result<Value, ControllerError> + Send + Sync + 'static) -> Arc<FakeMessenger> {
+        self.messenger_hook(move |name, _| (name == "remote-control/move").then(&on_move))
+    }
+
+    /// [`FakeRoborock::messenger`], with `hook` answering first: `None` leaves a message to the
+    /// fake robot.
+    fn messenger_hook(
+        &self,
+        hook: impl Fn(&str, &Value) -> Option<Result<Value, ControllerError>> + Send + Sync + 'static,
+    ) -> Arc<FakeMessenger> {
         let (sim, streamer) = (Arc::clone(&self.sim), Arc::clone(&self.streamer));
-        FakeMessenger::new(move |name, body| match name {
-            "rtc-session/initiate-session-with-offer" => {
-                let offer = body["offer"]["value"].as_str().unwrap_or_default();
-                let (s, answer) = SimStreamer::answer(Arc::clone(&sim), offer).map_err(|e| ControllerError::Http(e.to_string()))?;
-                *streamer.lock().unwrap() = Some(s);
-                Ok(json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
+        FakeMessenger::new(move |name, body| match hook(name, body) {
+            Some(answer) => answer,
+            None => match name {
+                "rtc-session/initiate-session-with-offer" => {
+                    let offer = body["offer"]["value"].as_str().unwrap_or_default();
+                    let (s, answer) = SimStreamer::answer(Arc::clone(&sim), offer).map_err(|e| ControllerError::Http(e.to_string()))?;
+                    *streamer.lock().unwrap() = Some(s);
+                    Ok(json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
                     "body": {"answer": {"format": "SDP", "value": {"sdp": answer, "streamToken": "fake"}}}}))
-            }
-            "remote-control/move" => on_move(),
-            _ => Ok(Value::Null),
+                }
+                "remote-control/move" => Ok(move_reply()),
+                _ => Ok(Value::Null),
+            },
         })
     }
 
@@ -533,4 +547,107 @@ fn a_move_with_no_reply_mid_measure_exits_outcome_unknown() {
     let f = measure_start(|_| Err(ControllerError::Timeout)).unwrap_err();
     assert_eq!((f.exit, f.reason()), (skydive_roborock::exit::OUTCOME_UNKNOWN, Some("OUTCOME_UNKNOWN")), "{f}");
     assert_eq!(measure_start(|_| Ok(move_reply())), Ok(()), "a check that went through exits 0");
+}
+
+/// A rig on a route that offers `move-batch`, whose batches stay out (as a long one runs) until a
+/// `stop-session` or `end-session` comes, or the deadline passes.
+fn batch_rig(robot: &FakeRoborock) -> (Arc<FakeMessenger>, PortOsRig) {
+    let halted = Arc::new((Mutex::new(false), Condvar::new()));
+    let fake = robot.messenger_hook(move |name, _| match name {
+        "remote-control/stop-session" | "remote-control/end-session" => {
+            *halted.0.lock().unwrap() = true;
+            halted.1.notify_all();
+            Some(Ok(Value::Null))
+        }
+        "remote-control/move-batch" => {
+            let (flag, cv) = &*halted;
+            drop(cv.wait_timeout_while(flag.lock().unwrap(), DEADLINE, |h| !*h).unwrap());
+            Some(Ok(Value::Null))
+        }
+        _ => None,
+    });
+    let rc = RemoteControl { bounds: Bounds::default(), move_batch: Some(BatchLimits { max_moves: 50, max_ms: 15_000 }) };
+    let rig = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, rc, loopback(), &CameraOptions::default()).unwrap();
+    (fake, rig)
+}
+
+fn position(names: &[String], name: &str) -> usize {
+    names.iter().position(|n| n == name).unwrap_or_else(|| unreachable!("no {name} in {names:?}"))
+}
+
+#[test]
+fn ending_a_run_halts_the_robot_before_remote_control_ends() {
+    let robot = FakeRoborock::new();
+    let (fake, rig) = batch_rig(&robot);
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(rig.parts(), frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+
+    app.run_line("F0.6 F0.6");
+    until("a batch in flight", || fake.count("remote-control/move-batch") == 1);
+    app.stop();
+    let names = fake.names();
+    let (stop, end) = (position(&names, "remote-control/stop-session"), position(&names, "remote-control/end-session"));
+    assert!(stop < end, "stop-session goes before end-session: {names:?}");
+    assert!(names[stop..].iter().all(|n| !n.starts_with("remote-control/move")), "nothing moves after the stop: {names:?}");
+    let session: Vec<String> = timeline.rows("session").iter().map(|r| r["what"].as_str().unwrap_or_default().to_owned()).collect();
+    let (halted, ended) = (position(&session, "robot stopped"), position(&session, "remote control ended"));
+    assert!(halted < ended, "{session:?}");
+
+    // The batch out at the stop may earn the same stop again, never after end-session.
+    assert!(names[end..].iter().all(|n| n != "remote-control/stop-session"), "{names:?}");
+    rig.stop();
+    assert_eq!(fake.names().len(), names.len() + 1, "the rig only disconnects: {:?}", fake.names());
+    assert_eq!(fake.count("remote-control/end-session"), 1);
+}
+
+#[test]
+fn the_stop_flag_clears_the_queue_at_once_and_takes_no_new_move() {
+    let robot = FakeRoborock::new();
+    let (fake, rig) = batch_rig(&robot);
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(rig.parts(), frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+
+    // A batch out, a wait and more moves queued behind it.
+    app.run_line("F0.6 F0.3 W1 F0.3");
+    until("a batch in flight", || fake.count("remote-control/move-batch") == 1);
+    assert!(app.controls().status().queued_ms > 0);
+    app.halt();
+    let status = app.controls().status();
+    assert_eq!((status.queued_ms, status.held), (0, None), "{status:?}");
+    assert!(fake.count("remote-control/stop-session") >= 1, "sent before halt returns");
+    assert_eq!(fake.count("remote-control/end-session"), 0, "still in remote control until the run stops");
+
+    // The model may still act while the call ends: nothing new is taken.
+    app.run_line("F0.3");
+    app.click(PanelButton::Move(Motion::Forward));
+    app.controls().go_home();
+    assert!(app.controls().status().last_error.is_some_and(|e| e.contains("ending")), "a line is refused");
+    app.halt();
+    app.stop();
+    rig.stop();
+    let names = fake.names();
+    let stop = position(&names, "remote-control/stop-session");
+    assert!(names[stop..].iter().all(|n| !n.starts_with("remote-control/move") && !n.starts_with("robotic-vacuum-cleaner")), "{names:?}");
+    assert_eq!(fake.count("remote-control/move-batch"), 1);
+}
+
+#[test]
+fn the_rig_halts_a_robot_still_in_remote_control_before_ending_it() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let rig = start_rig(&fake);
+    rig.stop();
+    rig.stop();
+    let names = fake.names();
+    assert_eq!(
+        names[1..],
+        [
+            "rtc-session/initiate-session-with-offer",
+            "remote-control/stop-session",
+            "remote-control/end-session",
+            "rtc-session/disconnect-session"
+        ]
+    );
 }

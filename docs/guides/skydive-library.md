@@ -297,8 +297,11 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
 - **What the model hears:** the robot's microphone (shut while the robot plays a sound) and this
   computer's microphone, mixed (see [Hearing](#hearing)).
-- **Ending a run** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
-  finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
+- **Ending a run** (Ctrl-C, `SIGTERM`, `--seconds`, or the model hanging up): the queue is cleared
+  and `stop-session` is sent at once, before the call winds down, so a long batch or macro does not
+  play on; nothing new is taken from the model. Then the call ends, `end-session`, then
+  `disconnect-session`. The robot stays where it stopped; one sent home (GO HOME) is left to dock.
+  A second Ctrl-C sends `stop-session` again, waits at most 1 s for it, and exits with 130.
 - **IDs:** `--endpoint` and `--route` take the short IDs Port OS shows (`me/ep/...`, `me/r/...`),
   a bare UUID, or the full `port1/principals/...` ID. Short ones are the linked account's.
 - **PIN:** usually not needed. A PIN saved on the robot's endpoint in Port OS (its
@@ -408,7 +411,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `LINK_REVOKED` | 12 | Port OS no longer accepts this computer's link | `portos cloud link` again |
 | `SESSION_IN_USE` | 13 | Another run holds the session | Wait for it to end, or use another session |
 | `STORE_UNWRITABLE` | 14 | The session store cannot be made or written | Check `--store` (or `SKYDIVE_STORE`) and its permissions |
-| `STORE_UNREADABLE` | 15 | The session was saved by a newer version | Use that version, or another session |
+| `SESSION_NEWER` | 15 | The session was saved by a newer version | Use that version, or another session |
 | `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
 | `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
 | `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |

@@ -20,16 +20,18 @@
 //! comes from the file `SKYDIVE_ROBOROCK_PIN_FILE` names. Secrets come only from files.
 //!
 //! Start: the sign-ins, remote control, the camera session, the first picture, then the call. Stop
-//! with Ctrl-C, `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move
-//! finishes), remote control ends and the camera disconnects. Nothing is written unless `--record`
-//! names a directory or `--session` names a session (see `skydive_roborock::sessions`); a session
-//! keeps its macros in `macros.json` in its folder. The exit code says why it stopped
-//! (`skydive_roborock::exit`); `measure` exits through the same codes.
+//! with Ctrl-C, `SIGTERM` or `--seconds` (or the model hangs up): the queue is cleared and the
+//! robot halted (`stop-session`) at once, then the call ends, remote control ends and the camera
+//! disconnects. A second Ctrl-C halts the robot again (waiting at most 1 s) and exits. Nothing is
+//! written unless `--record` names a directory or `--session` names a session (see
+//! `skydive_roborock::sessions`); a session keeps its macros in `macros.json` in its folder, and
+//! every run that got as far as opening it, failed or not, adds a line to its run log. The exit
+//! code says why it stopped (`skydive_roborock::exit`); `measure` exits through the same codes.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -47,11 +49,12 @@ use skydive_roborock::mic::{self, MicPump, OwnerFeed, OwnerMic, TalkKey};
 use skydive_roborock::mixer::{self, HeardSpeaker, Mixer, SourceHandle};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id, is_sign_in_error};
 use skydive_roborock::recorder::Recorder;
+use skydive_roborock::robot::stop_within;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::sessions::{self, RunLine};
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::view::View;
-use skydive_roborock::{Bounds, LocalSim, Panel, World, script};
+use skydive_roborock::{Bounds, LocalSim, Panel, Robot as _, World, script};
 use skydive_rtc::UdpPath;
 
 /// The panel the model sees: a size the model is sent unscaled (`skydive::fitted` keeps it).
@@ -562,13 +565,14 @@ fn portos_preflight(args: &Args, settings: &Settings, log: &Log) -> Result<PortO
 }
 
 /// `--record DIR`: the timeline written there and the recorder; the timeline in memory otherwise.
-fn recording(args: &Args) -> Result<(Arc<Timeline>, Option<Arc<Recorder>>), Failure> {
+/// Its rows are redacted by the run's log.
+fn recording(args: &Args, log: &Log) -> Result<(Arc<Timeline>, Option<Arc<Recorder>>), Failure> {
     let failed = |e: std::io::Error| Failure::other("RECORD_FAILED", format!("cannot record: {e}"));
     let Some(dir) = &args.record else {
-        return Ok((Arc::new(Timeline::memory()), None));
+        return Ok((Arc::new(Timeline::memory().redacted_by(log)), None));
     };
     std::fs::create_dir_all(dir).map_err(|e| Failure::other("RECORD_FAILED", format!("cannot create {}: {e}", dir.display())))?;
-    let timeline = Arc::new(Timeline::recording(dir).map_err(failed)?);
+    let timeline = Arc::new(Timeline::recording(dir).map_err(failed)?.redacted_by(log));
     let recorder = Arc::new(Recorder::create(dir, Arc::clone(&timeline)).map_err(failed)?);
     Ok((timeline, Some(recorder)))
 }
@@ -590,7 +594,8 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
     }
     let started = (sessions::wall_now(), Instant::now());
     let stop = Stop::new();
-    watch_ctrl_c(&stop, log);
+    let last_stop = LastStop::default();
+    watch_ctrl_c(&stop, &last_stop, log);
     if let Some(s) = args.seconds {
         let stop = stop.clone();
         std::thread::spawn(move || {
@@ -598,25 +603,70 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
             stop.stop();
         });
     }
-    let (timeline, recorder) = recording(args)?;
+    // From here on every run, failed or not, is noted in the session's run log.
+    let mut moves = 0;
+    let result = drive_run(args, settings, log, view, portos, &stop, &last_stop, session.as_mut(), &mut moves);
+    if let Some(s) = session {
+        let ended = result.as_ref().ok();
+        let end_reason = match &result {
+            Ok(e) => e.reason.clone(),
+            // A sign-in that went away is why the run ended, whatever the call said.
+            Err(f) if f.exit == skydive_roborock::exit::NOT_SIGNED_IN || f.exit == skydive_roborock::exit::LINK_REVOKED => {
+                f.reason().unwrap_or("signed_out").to_ascii_lowercase()
+            }
+            Err(_) => "error".to_owned(),
+        };
+        let line = RunLine {
+            start: started.0,
+            seconds: started.1.elapsed().as_secs_f64(),
+            end_reason,
+            moves,
+            reaction_ms: ended.and_then(|e| e.reaction_ms),
+            recording: args.record.clone(),
+        };
+        match (s.finish(&line), &result) {
+            (Err(e), Ok(_)) => return Err(e.into()),
+            // The run's own failure decides the exit code; the lost run line is a warning.
+            (Err(e), Err(_)) => log.warn("session", &format!("the session's run log was not saved: {e}")),
+            (Ok(()), _) => {}
+        }
+    }
+    result.map(drop)
+}
+
+/// The run once its session is open: start, drive, stop. `moves` gets the moves answered.
+#[allow(clippy::too_many_arguments)]
+fn drive_run(
+    args: &Args,
+    settings: &Settings,
+    log: &Log,
+    view: Option<&View>,
+    portos: Option<PortOsStart>,
+    stop: &Stop,
+    last_stop: &LastStop,
+    session: Option<&mut sessions::Session>,
+    moves: &mut u64,
+) -> Result<Ended, Failure> {
+    let (timeline, recorder) = recording(args, log)?;
 
     // Start: remote control and the camera, the first picture, then the panel and the call.
     let mut messenger = None;
     let rig = if let Some((signed_in, pin)) = portos {
-        let (rig, m) = start_portos(settings, log, signed_in, pin, &stop)?;
+        let (rig, m) = start_portos(settings, log, signed_in, pin, stop)?;
         messenger = Some(m);
         Rig::PortOs(rig)
     } else {
         log.say("state", "starting the simulated robot and its camera ...");
         Rig::Sim(SimRig::start(World::demo(), Bounds::default())?)
     };
+    last_stop.arm(&rig);
     if let Some(rec) = &recorder {
         let rec = Arc::clone(rec);
         rig.camera().on_packet(move |p| rec.packet(&p));
     }
     let (mut hearing, mut microphone) = listen(args, &rig, view).inspect_err(|_| rig.stop())?;
-    if !first_picture(&rig, &stop, messenger.as_deref(), log)? {
-        return Ok(());
+    if !first_picture(&rig, stop, messenger.as_deref(), log)? {
+        return Ok(Ended { reason: "user_stop".into(), reaction_ms: None });
     }
     timeline.row("camera", json!({ "what": "first picture" }));
 
@@ -633,15 +683,15 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
     set_up_panel(&app, &timeline, settings, log, view);
 
     let result = if args.no_agent {
-        drive_by_script(args, &app, &stop)
+        drive_by_script(args, &app, stop)
             .map(|()| Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), reaction_ms: None })
     } else {
-        let store = session.as_mut().and_then(sessions::Session::take_store);
+        let store = session.and_then(sessions::Session::take_store);
         let call = CallParts { store, hearing: hearing.as_mut(), view };
-        drive_by_model(args, settings, log, &app, surface, recorder.as_deref(), &rig, &stop, call)
+        drive_by_model(args, settings, log, &app, surface, recorder.as_deref(), &rig, stop, call)
     };
 
-    // Stop: the call has ended; no new move, remote control off, camera off.
+    // Stop: the call has ended; the robot halted, no new move, remote control off, camera off.
     app.stop();
     rig.stop();
     if let Some(m) = &mut microphone {
@@ -660,28 +710,40 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>) -> Resu
         LogFormat::Text => println!("{summary}"),
         LogFormat::Json => log.line("info", "summary", json!({ "msg": summary, "moves": timeline.moves_answered() })),
     }
+    *moves = timeline.moves_answered();
     // A sign-in that went away mid-run is why the run ended, whatever the call said.
-    let lost = signed_out(messenger.as_deref());
-    if let Some(s) = session {
-        let ended = result.as_ref().ok();
-        let end_reason = match (&lost, ended) {
-            (Some(f), _) => f.reason().unwrap_or("signed_out").to_ascii_lowercase(),
-            (None, Some(e)) => e.reason.clone(),
-            (None, None) => "error".to_owned(),
-        };
-        let line = RunLine {
-            start: started.0,
-            seconds: started.1.elapsed().as_secs_f64(),
-            end_reason,
-            moves: timeline.moves_answered(),
-            reaction_ms: ended.and_then(|e| e.reaction_ms),
-            recording: args.record.clone(),
-        };
-        s.finish(&line)?;
-    }
-    match lost {
+    match signed_out(messenger.as_deref()) {
         Some(f) => Err(f),
-        None => result.map(drop),
+        None => result,
+    }
+}
+
+/// How a second Ctrl-C halts the robot before the process exits, once the robot has started.
+type Halt = Arc<dyn Fn() -> Result<(), skydive_roborock::RobotError> + Send + Sync>;
+
+/// The [`Halt`] for the robot of this run, set once it has started.
+#[derive(Clone, Default)]
+struct LastStop(Arc<Mutex<Option<Halt>>>);
+
+impl LastStop {
+    /// The rig's robot: the simulated one, or the real one while it is in remote control (one sent
+    /// home is left to dock).
+    fn arm(&self, rig: &Rig) {
+        let halt: Halt = match rig {
+            Rig::Sim(_) => {
+                let robot = rig.parts().robot;
+                Arc::new(move || robot.stop())
+            }
+            Rig::PortOs(r) => {
+                let robot = Arc::clone(&r.robot);
+                Arc::new(move || if robot.started() { robot.stop() } else { Ok(()) })
+            }
+        };
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(halt);
+    }
+
+    fn halt(&self) -> Option<Halt> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -969,7 +1031,7 @@ fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>
         (_, None) => settings.robot,
     };
     let stop = Stop::new();
-    watch_ctrl_c(&stop, log);
+    watch_ctrl_c(&stop, &LastStop::default(), log);
     let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold: m.threshold, stop, ..measure::Options::default() };
     measure_command(args, settings, log, robot, m, &options)
 }
@@ -1146,6 +1208,8 @@ fn drive_by_model(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Stopped or hung up: the robot halts now, not after the call has wound down.
+    app.halt();
     let report = call.end();
     log.say(
         "call",
@@ -1175,10 +1239,14 @@ fn wait_for(stop: &Stop, limit: Duration, done: impl Fn() -> bool) -> Option<()>
     done().then_some(())
 }
 
-/// Ctrl-C (or `SIGTERM`, as `docker stop` sends) sets `stop` the first time; a second one ends the
-/// process.
-fn watch_ctrl_c(stop: &Stop, log: &Log) {
+/// How long a second Ctrl-C waits for the robot to take its stop before the process exits.
+const LAST_STOP: Duration = Duration::from_secs(1);
+
+/// Ctrl-C (or `SIGTERM`, as `docker stop` sends) sets `stop` the first time; a second one sends the
+/// robot `stop-session` (waiting at most [`LAST_STOP`]) and ends the process.
+fn watch_ctrl_c(stop: &Stop, last_stop: &LastStop, log: &Log) {
     let stop = stop.clone();
+    let last_stop = last_stop.clone();
     let log = log.clone();
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
@@ -1186,10 +1254,17 @@ fn watch_ctrl_c(stop: &Stop, log: &Log) {
         };
         rt.block_on(async {
             if interrupted().await {
-                log.say("state", "stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
+                log.say("state", "stopping: the robot halts, then remote control off and camera off (Ctrl-C again to quit now)");
                 stop.stop();
             }
             if interrupted().await {
+                if let Some(halt) = last_stop.halt() {
+                    match stop_within(move || halt(), LAST_STOP) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => log.warn("state", &format!("the robot did not take the stop: {e}")),
+                        None => log.warn("state", &format!("the robot did not answer the stop within {} s", LAST_STOP.as_secs())),
+                    }
+                }
                 std::process::exit(130);
             }
         });

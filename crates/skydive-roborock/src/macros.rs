@@ -29,7 +29,7 @@ use serde_json::Value;
 use skydive_sim::Bounds;
 
 use crate::controls::{MACRO_CAP_MS, NESTED_MACRO_CAP_MS, Resolver};
-use crate::line::{Item, Limits, LineError, compile_token, fit};
+use crate::line::{Item, Limits, LineError, MAX_EXPANDED, compile_token, fit, too_long_expanded};
 use crate::robot::MoveCmd;
 
 /// Macro buttons on one page of the macro row.
@@ -335,6 +335,11 @@ fn free_backup(path: &Path) -> Result<PathBuf, MacroError> {
         .ok_or_else(|| MacroError::Io(format!("{}.bad to .bad.999 are all there: move some away", path.display())))
 }
 
+/// The name of the copy [`free_backup`] would make of `path` now (`macros.json.bad`, `.bad.1`...).
+fn backup_name(path: &Path) -> String {
+    free_backup(path).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "macros.json.bad".into())
+}
+
 impl Book {
     /// A book of built-ins only, written nowhere. Happy, sad and alarm start pinned when they are
     /// among the built-ins.
@@ -393,7 +398,7 @@ impl Book {
                             problems.push(format!("{}: {why}", rw.display()));
                         }
                         if skipped {
-                            problems.push(format!("{}: a copy is kept as macros.json.bad at the next save", rw.display()));
+                            problems.push(format!("{}: a copy is kept as {} at the next save", rw.display(), backup_name(rw)));
                             book.disk.keep_bad.store(true, Ordering::SeqCst);
                         }
                         let mut pinned: Vec<String> = Vec::new();
@@ -409,9 +414,9 @@ impl Book {
                     }
                     Err(e) => {
                         problems.push(format!(
-                            "{} {e}; starting with the built-in macros, the file is kept until the next save and then copied to \
-                             macros.json.bad",
-                            rw.display()
+                            "{} {e}; starting with the built-in macros, the file is kept until the next save and then copied to {}",
+                            rw.display(),
+                            backup_name(rw)
                         ));
                         book.disk.keep_bad.store(true, Ordering::SeqCst);
                     }
@@ -671,29 +676,32 @@ impl Book {
     }
 
     /// A move line of any length as flat items (moves, waits and sounds), its macros looked up in
-    /// this book and played at their scale, nested at most [`MAX_DEPTH`] deep.
+    /// this book and played at their scale, nested at most [`MAX_DEPTH`] deep and coming to at most
+    /// [`MAX_EXPANDED`] items.
     ///
     /// # Errors
-    /// The first bad token, or a macro inside it that is missing or nests too deep.
+    /// The first bad token, a macro inside it that is missing or nests too deep, or too many items.
     pub fn expand(&self, text: &str) -> Result<Vec<Item>, LineError> {
-        let mut out = Vec::new();
+        let (mut out, mut budget) = (Vec::new(), MAX_EXPANDED);
         for (index, tok) in text.split_whitespace().enumerate() {
             let refuse = |reason: String| LineError { index, token: tok.to_owned(), reason };
             let items = compile_token(tok, &self.limits).map_err(refuse)?;
-            self.flatten(items, 0, &mut out).map_err(refuse)?;
+            self.flatten(items, 0, &mut budget, &mut out).map_err(refuse)?;
         }
         Ok(out)
     }
 
-    fn flatten(&self, items: Vec<Item>, depth: usize, out: &mut Vec<Item>) -> Result<(), String> {
+    /// Each item looked at takes one from `budget`: none left is too long.
+    fn flatten(&self, items: Vec<Item>, depth: usize, budget: &mut usize, out: &mut Vec<Item>) -> Result<(), String> {
         for item in items {
+            *budget = budget.checked_sub(1).ok_or_else(too_long_expanded)?;
             match item {
                 Item::Macro { name, scale } => {
                     if depth >= MAX_DEPTH {
                         return Err(format!("macros nest more than {MAX_DEPTH} deep at @{name}"));
                     }
                     let inner = self.moves(&name, scale)?;
-                    self.flatten(inner, depth + 1, out)?;
+                    self.flatten(inner, depth + 1, budget, out)?;
                 }
                 other => out.push(other),
             }
@@ -806,7 +814,7 @@ fn whole_ms(ms: f64) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn limits() -> Limits {
@@ -1101,6 +1109,7 @@ mod tests {
         std::fs::write(&path, &twice).unwrap();
         let (mut b, problems) = Book::load(Vec::new(), Some(&path), None);
         assert!(problems[0].contains("skipped: M000 is in the file twice; the first is kept"), "{problems:?}");
+        assert!(problems[1].contains("kept as macros.json.bad.1 at the next save"), "the real file name: {problems:?}");
         b.pin("m000", true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad.1")).unwrap(), twice, "the earlier copy is kept too");
         assert_eq!(std::fs::read_to_string(dir.path().join("macros.json.bad")).unwrap(), original);
@@ -1182,5 +1191,31 @@ mod tests {
         let nested = moves(&b, "nested", "@half @half @half");
         assert!(nested.moves_ms() > MAX_MOVES_MS);
         b.save(nested, false).unwrap();
+    }
+
+    /// Twenty of `token`, as one macro's text.
+    fn wide(token: &str) -> String {
+        vec![token; 20].join(" ")
+    }
+
+    /// Four levels of twenty: `l1` plays 20^4 zero-length sounds.
+    pub(crate) fn wide_nest(b: &mut Book) {
+        b.save(Macro::moves("l4", &wide("♪happy"), &[]), false).unwrap();
+        b.save(Macro::moves("l3", &wide("@l4"), &[]), false).unwrap();
+        b.save(Macro::moves("l2", &wide("@l3"), &[]), false).unwrap();
+        b.save(Macro::moves("l1", &wide("@l2"), &[]), false).unwrap();
+    }
+
+    #[test]
+    fn a_wide_nest_of_zero_length_macros_is_refused_before_it_fans_out() {
+        let mut b = book();
+        wide_nest(&mut b);
+        let started = std::time::Instant::now();
+        let e = b.expand("@l1");
+        assert!(e.as_ref().is_err_and(|e| e.reason.contains("too long") && e.reason.contains("4096")), "{:?}", e.map(|i| i.len()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "refused early: {:?}", started.elapsed());
+        assert_eq!(b.expand("@l3").map(|i| i.len()), Ok(400), "twenty by twenty is fine");
+        let draft = b.draft_moves("l0", "@l1");
+        assert!(draft.is_err_and(|e| e.reason.contains("too long")), "the writer refuses it too");
     }
 }

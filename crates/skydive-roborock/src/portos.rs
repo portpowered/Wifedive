@@ -835,9 +835,14 @@ impl PortOsRig {
         Arc::new(MicGate::new(move || speaker.playing(), tail))
     }
 
-    /// Ends remote control if the panel has not already, then closes the camera session
-    /// (`disconnect-session`). Twice is fine.
+    /// Halts the robot (`stop-session`) and ends remote control if the panel has not already,
+    /// then closes the camera session (`disconnect-session`). Twice is fine.
     pub fn stop(&self) {
+        if self.robot.started()
+            && let Err(e) = self.robot.stop()
+        {
+            tracing::warn!(error = %e, "the robot did not take the stop");
+        }
         if let Err(e) = self.robot.end_session() {
             tracing::warn!(error = %e, "remote control did not end cleanly");
         }

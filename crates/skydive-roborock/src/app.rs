@@ -128,6 +128,8 @@ struct Shared {
     /// Moves finished whose effect has not been seen on camera yet: `(seq, done)`.
     unseen: Arc<Mutex<Vec<(u64, Instant)>>>,
     stop: AtomicBool,
+    /// [`App::halt`] has run.
+    halted: AtomicBool,
     painted: AtomicU64,
     frame_tap: Mutex<Option<FrameTap>>,
 }
@@ -198,6 +200,7 @@ impl App {
             inputs: AtomicU64::new(0),
             unseen,
             stop: AtomicBool::new(false),
+            halted: AtomicBool::new(false),
             painted: AtomicU64::new(0),
             frame_tap: Mutex::new(None),
         });
@@ -293,14 +296,34 @@ impl App {
         lock(&self.shared.ui).text_mut(f).map_or_else(String::new, |t| t.clone())
     }
 
-    /// Stops: releases everything (no new move is sent), waits for a running move, ends remote
-    /// control and stops the painter. Twice is fine.
-    pub fn stop(&self) {
-        if self.shared.stop.swap(true, Ordering::AcqRel) {
+    /// Halts the robot for the end of the run, as soon as the run is told to stop: clears the
+    /// queue, takes no new move from the model or a script, and sends `stop-session` (noted on the
+    /// timeline) unless the robot was sent home. Remote control stays on until [`App::stop`].
+    /// Twice is fine.
+    pub fn halt(&self) {
+        if self.shared.halted.swap(true, Ordering::AcqRel) {
             return;
         }
         let s = &self.shared;
         s.controls.release_all();
+        match s.controls.stop_for_good() {
+            Ok(true) => s.timeline.row("session", json!({ "what": "robot stopped" })),
+            Ok(false) => s.timeline.row("session", json!({ "what": "robot going home: no stop sent" })),
+            Err(e) => {
+                tracing::warn!(error = %e, "the robot did not take the stop");
+                s.timeline.row("session", json!({ "what": "robot stop failed", "error": e.to_string() }));
+            }
+        }
+    }
+
+    /// Stops: halts the robot ([`App::halt`]: the queue cleared, `stop-session`), waits for a
+    /// running move's reply, ends remote control and stops the painter. Twice is fine.
+    pub fn stop(&self) {
+        if self.shared.stop.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.halt();
+        let s = &self.shared;
         s.controls.shutdown();
         match s.parts.robot.end_session() {
             Ok(()) => s.timeline.row("session", json!({ "what": "remote control ended" })),

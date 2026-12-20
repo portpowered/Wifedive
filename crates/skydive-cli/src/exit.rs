@@ -214,6 +214,7 @@ mod tests {
         assert_eq!((f.code(), f.reason()), (NOT_SIGNED_IN, Some("NOT_SIGNED_IN")));
         assert_eq!(f.0.data.as_ref().and_then(|d| d["cause"].as_str()), Some("UNAUTHORIZED"));
         let tmp = tempfile::tempdir().unwrap();
+        // Not a sign-in failure: the session refusal that maps to `NOT_FOUND`, checked here too.
         let f = Failure::from(skydive::sessions::show(tmp.path(), "nope").unwrap_err());
         assert_eq!((f.code(), f.reason()), (USAGE, Some("SESSION_NOT_FOUND")));
     }

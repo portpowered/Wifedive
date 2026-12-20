@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 /// The longest a run may take: the simulated robot starts, then `--seconds`.
 const RUN_LIMIT: Duration = Duration::from_secs(90);
 
-/// Every run here passes `--owner-mic off` too: a test never opens the developer's microphone.
+/// Every run here passes `--no-agent` or `--owner-mic off`: a test never opens the developer's
+/// microphone.
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_skydive-roborock"));
     // Nothing from the environment: the store is always named by the test.
@@ -254,4 +255,22 @@ fn an_unreadable_session_is_told_without_a_model_too() {
     fs::write(session.join("store").join("state.json"), b"not json").unwrap();
     let t = ok(&sim_run(tmp.path(), &["--session", "t"]));
     assert!(t.contains("the saved session could not be read; it is kept aside and this run starts fresh"), "{t}");
+}
+
+#[test]
+fn a_run_that_fails_after_the_session_opens_is_noted_as_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    // `--record` under a file cannot be made: the run fails once its session is open.
+    let file = tmp.path().join("a-file");
+    fs::write(&file, b"not a folder").unwrap();
+    let record = file.join("rec");
+    let store = tmp.path().join("store");
+    let out = sim_run(&store, &["--session", "t", "--record", record.to_str().unwrap()]);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(i32::from(skydive_roborock::exit::FAILURE)), "the run's own failure decides: {t}");
+    assert!(t.contains("cannot create"), "{t}");
+    let log = fs::read_to_string(store.join("t").join("runs.jsonl")).unwrap();
+    let line: Value = serde_json::from_str(log.trim()).unwrap();
+    assert_eq!((line["end_reason"].as_str(), line["moves"].as_u64()), (Some("error"), Some(0)), "{line}");
+    assert_eq!(session_json(&store, "t")["runs"], 1);
 }

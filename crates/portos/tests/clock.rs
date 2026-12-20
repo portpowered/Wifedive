@@ -27,8 +27,9 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 }
 
 /// Wall-clock reads that are fine: a timestamp on a result, a hash seed.
-/// `fn wall_now() -> SystemTime`: the tray's one read of the wall clock, to compare with file times
-/// (a recording's age); it never sets a deadline.
+/// `fn wall_now() -> SystemTime`: one read of the wall clock each in the tray (to compare with file
+/// times: a recording's age) and in `skydive::sessions` (a run's start and a session's dates, as
+/// written to disk); neither sets a deadline.
 const ALLOWED_RUST: [&str; 3] = [
     "rfc3339(SystemTime::now())",
     "SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)",

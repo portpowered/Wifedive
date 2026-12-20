@@ -140,7 +140,7 @@ impl From<SessionError> for Failure {
             Refusal::NotFound => Self::new(USAGE, error_codes::NOT_FOUND, "SESSION_NOT_FOUND", message),
             Refusal::InUse => Self::new(SESSION_IN_USE, error_codes::CONFLICT, "SESSION_IN_USE", message),
             Refusal::Unwritable => Self::new(STORE_UNWRITABLE, error_codes::UNAVAILABLE, "STORE_UNWRITABLE", message),
-            Refusal::Newer => Self::new(STORE_UNREADABLE, error_codes::INVALID_CONFIG, "STORE_UNREADABLE", message),
+            Refusal::Newer => Self::new(STORE_UNREADABLE, error_codes::INVALID_CONFIG, "SESSION_NEWER", message),
         }
     }
 }
@@ -173,6 +173,7 @@ mod tests {
         assert_eq!(Failure::from(ControllerError::Unauthorized).exit, LINK_REVOKED);
         assert_eq!(Failure::from(ControllerError::Http("down".into())).exit, ROBOT_UNAVAILABLE);
         assert_eq!(Failure::from(RobotError::NotSignedIn("x".into())).exit, NOT_SIGNED_IN);
+        assert_eq!(Failure::from(RobotError::NotSignedIn("x".into())).reason(), Some("NOT_SIGNED_IN"));
         assert_eq!(Failure::from(RobotError::LinkRevoked("x".into())).exit, LINK_REVOKED);
         assert_eq!(Failure::from(RobotError::Unavailable("x".into())).exit, ROBOT_UNAVAILABLE);
         assert_eq!(Failure::from(RobotError::OutcomeUnknown("x".into())).exit, OUTCOME_UNKNOWN);
@@ -182,6 +183,18 @@ mod tests {
         let more = [SESSION_IN_USE, STORE_UNWRITABLE, STORE_UNREADABLE];
         let all: std::collections::HashSet<u8> = codes.iter().chain(&more).copied().collect();
         assert_eq!(all.len(), codes.len() + more.len(), "distinct");
+    }
+
+    #[test]
+    fn a_session_saved_by_a_newer_version_is_session_newer() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        let dir = tmp.path().join("t");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("{e}"));
+        std::fs::write(dir.join("session.json"), r#"{"format": 99}"#).unwrap_or_else(|e| unreachable!("{e}"));
+        let request = crate::sessions::Request { session: Some("t".into()), new: false, fresh: false, store: Some(tmp.path().into()) };
+        let refused = crate::sessions::open(&request, std::time::UNIX_EPOCH).map(drop);
+        let f = Failure::from(refused.err().unwrap_or_else(|| unreachable!("a newer session opened")));
+        assert_eq!((f.exit, f.reason()), (STORE_UNREADABLE, Some("SESSION_NEWER")));
     }
 
     #[test]

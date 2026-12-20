@@ -11,7 +11,8 @@
 //! - `sound`: a sound sent to the robot's speaker: `sound`, `ok`.
 //!
 //! Rows are kept in memory for [`Timeline::summary`] and, when a recording directory was given,
-//! written to `timeline.jsonl` there. Nothing is written anywhere else.
+//! written to `timeline.jsonl` there. Nothing is written anywhere else. A run's timeline is
+//! redacted by its log ([`Timeline::redacted_by`]): no token, PIN or ID reaches a row.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -23,6 +24,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::controls::MoveRecord;
+use crate::log::Log;
 
 /// Rows kept in memory at most (a long run keeps its newest).
 const KEPT: usize = 20_000;
@@ -31,6 +33,8 @@ const KEPT: usize = 20_000;
 pub struct Timeline {
     epoch: Instant,
     inner: Mutex<Inner>,
+    /// Whose secrets and IDs are kept out of every row (`--record` writes them to disk).
+    redact: Option<Log>,
 }
 
 struct Inner {
@@ -45,7 +49,15 @@ impl Timeline {
     /// A timeline kept in memory only.
     #[must_use]
     pub fn memory() -> Timeline {
-        Timeline { epoch: Instant::now(), inner: Mutex::new(Inner { rows: Vec::new(), out: None, failed: false, moves: 0 }) }
+        Timeline { epoch: Instant::now(), inner: Mutex::new(Inner { rows: Vec::new(), out: None, failed: false, moves: 0 }), redact: None }
+    }
+
+    /// This timeline with every row's strings redacted by `log` (the secrets and IDs it knows when
+    /// the row is added): a robot's error may name an endpoint.
+    #[must_use]
+    pub fn redacted_by(mut self, log: &Log) -> Timeline {
+        self.redact = Some(log.clone());
+        self
     }
 
     /// A timeline also written to `dir/timeline.jsonl`.
@@ -78,6 +90,10 @@ impl Timeline {
 
     /// Adds a row of `kind` with `fields`, stamped `at`.
     pub fn row_at(&self, at: Instant, kind: &str, fields: Value) {
+        let fields = match &self.redact {
+            Some(log) => log.redacted(fields),
+            None => fields,
+        };
         let mut row = json!({ "t_ms": self.ms(at), "kind": kind });
         if let (Some(row), Value::Object(fields)) = (row.as_object_mut(), fields) {
             row.extend(fields);
@@ -216,5 +232,33 @@ mod tests {
         assert_eq!(lines[1]["ok"], true);
         assert_eq!(lines[2]["error"], "another move is in progress");
         assert!(t.summary().starts_with("moves: 2 (1 carried out) · press to send 2 ms · robot 1000 ms"), "{}", t.summary());
+    }
+
+    #[test]
+    fn rows_are_redacted_with_the_runs_log() {
+        const ID: &str = "port1/principals/p1/endpoints/11111111-2222-4333-8444-555555555555";
+        let dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        let log = crate::log::Log::new(crate::log::LogFormat::Json, Box::new(io::sink()));
+        let t = Timeline::recording(dir.path()).unwrap_or_else(|e| unreachable!("{e}")).redacted_by(&log);
+        // An ID learnt after the timeline was made is still kept out.
+        log.redact_id(ID);
+        let at = t.epoch();
+        t.moved(&MoveRecord {
+            seq: 1,
+            motion: Some(Motion::Forward),
+            steps: crate::moves::Steps::default(),
+            what: Motion::Forward.label().to_owned(),
+            pressed: at,
+            sent: at,
+            done: at,
+            result: Err(RobotError::NotCarriedOut(format!("{ID} is not in remote control"))),
+        });
+        t.row("session", json!({ "what": "remote control end failed", "error": format!("refused by {ID}") }));
+        t.flush();
+        let text = std::fs::read_to_string(dir.path().join("timeline.jsonl")).unwrap_or_default();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(!text.contains("11111111-2222"), "{text}");
+        assert!(text.contains(crate::log::REDACTED), "{text}");
+        assert!(!t.rows("move")[0]["error"].as_str().unwrap_or_default().contains("11111111"), "the rows kept are redacted too");
     }
 }

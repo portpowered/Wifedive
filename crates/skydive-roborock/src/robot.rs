@@ -1,7 +1,7 @@
 //! The robot interface both robots implement: moves, the camera and the speaker.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use skydive_sim::{Bounds, Pose};
 
@@ -114,6 +114,21 @@ pub trait Robot: Send + Sync {
     fn end_session(&self) -> Result<(), RobotError>;
 }
 
+/// Runs `halt` (a robot's `stop`) on its own thread and waits at most `limit` for its answer: the
+/// last thing a process does before it exits (a second Ctrl-C). `None` when no answer came in time.
+#[must_use]
+pub fn stop_within(halt: impl FnOnce() -> Result<(), RobotError> + Send + 'static, limit: Duration) -> Option<Result<(), RobotError>> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("skydive-last-stop".into()).spawn(move || {
+        let _ = tx.send(halt());
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "could not send the last stop");
+        return None;
+    }
+    rx.recv_timeout(limit).ok()
+}
+
 /// One picture from the robot's camera.
 #[derive(Clone, Debug)]
 pub struct CameraFrame {
@@ -156,6 +171,50 @@ mod tests {
         assert!(frame(4, 3, 48).is_complete());
         assert!(!frame(4, 3, 47).is_complete());
         assert!(!frame(0, 3, 48).is_complete());
+    }
+
+    /// A robot whose `stop` waits until the sender of `release` is dropped.
+    struct SlowStop {
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Robot for SlowStop {
+        fn bounds(&self) -> Bounds {
+            Bounds::default()
+        }
+        fn start_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn move_and_wait(&self, seq: u64, _m: MoveCmd) -> Result<Moved, RobotError> {
+            Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, pose: None })
+        }
+        fn send_move(&self, _seq: u64, _m: MoveCmd) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), RobotError> {
+            let release = self.release.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = release.recv_timeout(Duration::from_secs(30));
+            Ok(())
+        }
+        fn go_home(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn end_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_last_stop_waits_only_so_long() {
+        let (release, waits) = std::sync::mpsc::channel();
+        let slow = Arc::new(SlowStop { release: std::sync::Mutex::new(waits) });
+        let started = Instant::now();
+        let robot = Arc::clone(&slow);
+        assert!(stop_within(move || robot.stop(), Duration::from_millis(100)).is_none(), "no answer in time");
+        assert!(started.elapsed() < Duration::from_secs(10), "it gave up: {:?}", started.elapsed());
+        drop(release);
+        let answered = stop_within(move || slow.stop(), Duration::from_secs(30));
+        assert_eq!(answered, Some(Ok(())), "a stop answered in time is reported");
     }
 
     #[test]

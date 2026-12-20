@@ -249,10 +249,10 @@ shutdown while the fixture still holds the home lock. The installed-product and 
 | errors | `TOKEN_EXPIRED` | — | automated | `crates/portos-cloud/src/controller/tests.rs::an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loops`; `crates/portos-cloud/src/token_source.rs::a_token_inside_the_refresh_margin_is_expired` |  |
 | errors | `PLATFORM_UNSUPPORTED` | — | automated | `crates/skydive-cli/src/exit.rs::each_failure_has_its_code_and_reason`; `crates/skydive-cli/tests/cli.rs::desktop_is_refused_off_windows_with_its_own_code_and_reason` | The process test runs off Windows only. |
 | errors | `DESKTOP_POLICY_MISSING` | — | automated | `crates/skydive-cli/src/exit.rs::each_failure_has_its_code_and_reason`; `crates/skydive-cli/tests/cli.rs::desktop_with_the_model_is_refused_until_it_has_a_policy_layer` | The process test runs on Windows only. |
-| errors | `NOT_SIGNED_IN` | — | automated | `crates/skydive-cli/src/exit.rs::not_signed_in_keeps_the_engines_reason_as_the_cause` |  |
+| errors | `NOT_SIGNED_IN` | — | automated | `crates/skydive-cli/src/exit.rs::not_signed_in_keeps_the_engines_reason_as_the_cause`; `crates/skydive-roborock/src/exit.rs::sign_in_failures_have_their_own_codes` | `skydive` exits 3; `skydive-roborock` exits 11 (a robot message refused because the sign-in went away). |
 | errors | `SESSION_NOT_FOUND` | — | automated | `crates/skydive-cli/src/exit.rs::not_signed_in_keeps_the_engines_reason_as_the_cause`; `crates/skydive-cli/tests/cli.rs::sessions_are_listed_shown_and_refused_while_in_use` |  |
 | errors | `STORE_UNWRITABLE` | — | automated | `crates/skydive-cli/src/exit.rs::session_refusals_have_their_codes_and_reasons` |  |
-| errors | `SESSION_NEWER` | — | automated | `crates/skydive-cli/src/exit.rs::session_refusals_have_their_codes_and_reasons` |  |
+| errors | `SESSION_NEWER` | — | automated | `crates/skydive-cli/src/exit.rs::session_refusals_have_their_codes_and_reasons`; `crates/skydive-roborock/src/exit.rs::a_session_saved_by_a_newer_version_is_session_newer` | `skydive` exits 2; `skydive-roborock` exits 15. |
 
 ## W14 store invariants
 

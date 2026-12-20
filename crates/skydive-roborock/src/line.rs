@@ -27,6 +27,15 @@ pub const MAX_WAIT_MS: u32 = 60_000;
 /// The longest one move token (F, B, L, R, AL, AR) may drive, in milliseconds: a longer one is
 /// refused before it is fitted.
 pub const MAX_TOKEN_MS: u32 = 60_000;
+/// The most items (moves, waits, sounds and the macros that hold them) one line or macro may come
+/// to as its macros are looked up: a wide nest of short macros is refused before it fans out.
+pub const MAX_EXPANDED: usize = 4096;
+
+/// Why a line or macro past [`MAX_EXPANDED`] is refused.
+#[must_use]
+pub fn too_long_expanded() -> String {
+    format!("too long: more than {MAX_EXPANDED} moves, waits and sounds once its macros are played")
+}
 
 /// What a move may be: the fastest speed and turn rate (either way), the shortest and longest
 /// duration, and the step every duration is a multiple of.

@@ -264,14 +264,24 @@ impl Session {
     }
 
     /// Notes the run: a line in `runs.jsonl` and the run count in `session.json`, under the
-    /// store's lock (taken again when the call had it, if no other run took it meanwhile), then lets
-    /// the store go.
+    /// store's lock (taken again when the call had it), then lets the store go. If another run took
+    /// the lock meanwhile, nothing is written and a warning is logged.
     ///
     /// # Errors
     /// The files could not be written.
     pub fn finish(mut self, run: &RunLine) -> Result<(), SessionError> {
         self.unused_new = false;
-        let held = self.store.take().or_else(|| Store::on(&self.dir).ok());
+        let held = match self.store.take() {
+            Some(store) => Some(store),
+            None => match Store::on(&self.dir) {
+                Ok(store) => Some(store),
+                Err(e) if e.kind == ErrorKind::StoreInUse => {
+                    tracing::warn!(session = %self.name, "another run holds the session: this run is not noted in its run log");
+                    return Ok(());
+                }
+                Err(_) => None,
+            },
+        };
         let line = json!({
             "start": rfc3339(run.start),
             "seconds": (run.seconds * 10.0).round() / 10.0,
@@ -568,5 +578,21 @@ mod tests {
         assert_eq!(refusal(open(&in_file, UNIX_EPOCH)), Err(Refusal::Unwritable));
 
         assert_eq!(show(tmp.path(), "nope").map_err(|e| e.refusal), Err(Refusal::NotFound));
+    }
+
+    #[test]
+    fn a_run_line_is_not_written_under_another_runs_lock() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        let req = Request { session: Some("t".into()), new: false, fresh: false, store: Some(tmp.path().into()) };
+        let mut session = open(&req, UNIX_EPOCH).unwrap_or_else(|e| unreachable!("{e}")).unwrap_or_else(|| unreachable!());
+        // The call took the store and let it go; another run took the lock meanwhile.
+        drop(session.take_store());
+        let other = Store::on(&session.dir).unwrap_or_else(|e| unreachable!("{e}"));
+        let dir = session.dir.clone();
+        let line =
+            RunLine { start: UNIX_EPOCH, seconds: 1.0, end_reason: "user_stop".into(), moves: 0, reaction_ms: None, recording: None };
+        assert_eq!(session.finish(&line), Ok(()), "a warning, not a failure");
+        assert!(!dir.join(RUNS_FILE).exists(), "nothing written while the other run holds the lock");
+        drop(other);
     }
 }
