@@ -91,7 +91,7 @@ fn the_microphone_card_shows_text_only_and_clears_in_the_same_call() {
     page.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).unwrap();
     page.call("Emulation.setDeviceMetricsOverride", json!({"width": 240, "height": 200, "deviceScaleFactor": 1, "mobile": false})).unwrap();
     page.open_with("", &server.url()).unwrap();
-    wait_for(&mut page, "document.body.classList.contains('problem')");
+    wait_for(&mut page, "document.body.classList.contains('problem') && !document.body.classList.contains('loading')");
     let card = page.eval("document.getElementById('problem').textContent").unwrap();
     let words = card.as_str().unwrap();
     assert!(words.contains("Couldn't use the microphone"));
@@ -101,7 +101,7 @@ fn the_microphone_card_shows_text_only_and_clears_in_the_same_call() {
     frame.call_notice = None;
     server.publish(frame.clone());
     wait_for(&mut page, "!document.body.classList.contains('problem')");
-    assert_eq!(page.eval("document.body.dataset.state").unwrap(), "listening");
+    wait_for(&mut page, "document.body.dataset.state === 'listening'");
     frame.call_notice = Some(CallNotice::MicrophoneUnavailable);
     server.publish(frame);
     wait_for(&mut page, "document.body.classList.contains('problem')");
@@ -125,21 +125,19 @@ fn wait_for(page: &mut browser::Cdp, expr: &str) {
 
 /// Hit-test in the headless viewport. Focusing the field from script would bypass an overlapping card.
 fn submit_under_card(page: &mut browser::Cdp, runtime: &tokio::runtime::Runtime, rx: &mut tokio::sync::mpsc::Receiver<AvatarRequest>) {
-    let point = page
-        .eval(
-            "(() => {
-                const field = document.querySelector('#line-text').getBoundingClientRect();
-                const card = document.querySelector('#problem').getBoundingClientRect();
-                return {x: field.x + field.width / 2, y: field.y + field.height / 2, clear: card.bottom < field.top};
-            })()",
-        )
-        .unwrap();
-    assert_eq!(point["clear"], true);
+    const HIT: &str = "(() => {
+        const field = document.querySelector('#line-text').getBoundingClientRect();
+        const card = document.querySelector('#problem').getBoundingClientRect();
+        return {x: field.x + field.width / 2, y: field.y + field.height / 2, clear: card.bottom < field.top};
+    })()";
+    // The layout settles after the card shows; wait for the field to clear it before aiming.
+    wait_for(page, &format!("{HIT}.clear === true"));
+    let point = page.eval(HIT).unwrap();
     for kind in ["mousePressed", "mouseReleased"] {
         let click = json!({"type": kind, "x": point["x"], "y": point["y"], "button": "left", "clickCount": 1});
         page.call("Input.dispatchMouseEvent", click).unwrap();
     }
-    assert_eq!(page.eval("document.activeElement.id").unwrap(), "line-text");
+    wait_for(page, "document.activeElement.id === 'line-text'");
     page.call("Input.insertText", json!({"text": "continue"})).unwrap();
     page.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter"})).unwrap();
     let request = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap() });
