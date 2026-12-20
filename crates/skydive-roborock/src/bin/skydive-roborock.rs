@@ -43,7 +43,7 @@ use skydive_rtc::UdpPath;
 /// The panel the model sees: a size the model is sent unscaled (`skydive::fitted` keeps it).
 const PANEL: Size = Size::new(1024, 576);
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum RobotKind {
     /// The simulated room, with the camera over local WebRTC.
     Sim,
@@ -54,9 +54,9 @@ enum RobotKind {
 #[derive(Parser, Debug)]
 #[command(name = "skydive-roborock", version, about = "The model drives a robot vacuum through its camera.")]
 struct Args {
-    /// Which robot.
-    #[arg(long, value_enum, default_value = "sim")]
-    robot: RobotKind,
+    /// Which robot (`sim` unless given).
+    #[arg(long, value_enum)]
+    robot: Option<RobotKind>,
     /// What the model should do: text, or @file to read it from a file.
     #[arg(long, default_value = "Look around the room and drive to the red ball. Play Happy when you reach it.")]
     instructions: String,
@@ -125,9 +125,10 @@ enum Command {
     Measure {
         /// start, stop, takeover, short-moves, turn, square, chain, idle or home.
         check: String,
-        /// The robot to measure; `portos` needs the connection options before `measure`.
-        #[arg(long, value_enum, default_value = "sim")]
-        robot: RobotKind,
+        /// The robot to measure (`sim` unless given); `portos` needs the connection options before
+        /// `measure`. If `--robot` is also given before `measure`, the two must agree.
+        #[arg(long, value_enum)]
+        robot: Option<RobotKind>,
         /// Write the JSON report here; it goes to standard output otherwise.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -196,8 +197,7 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> Result<(), String> {
     if let Some(Command::Measure { check, robot, out, idle_secs, threshold }) = &args.command {
-        let options = measure::Options { idle: Duration::from_secs(*idle_secs), threshold: *threshold, ..measure::Options::default() };
-        return measure_command(args, check, *robot, out.as_deref(), &options);
+        return measure_main(args, check, *robot, out.as_deref(), *idle_secs, *threshold);
     }
     if let Some(Command::Sessions { action }) = &args.command {
         return sessions_command(args, action.as_ref());
@@ -235,7 +235,7 @@ fn run(args: &Args) -> Result<(), String> {
     };
 
     // Start: remote control and the camera, the first picture, then the panel and the call.
-    let rig = match args.robot {
+    let rig = match args.robot.unwrap_or(RobotKind::Sim) {
         RobotKind::Sim => {
             eprintln!("starting the simulated robot and its camera ...");
             Rig::Sim(SimRig::start(World::demo(), Bounds::default()).map_err(|e| e.to_string())?)
@@ -392,11 +392,35 @@ fn start_portos(args: &Args) -> Result<PortOsRig, String> {
     PortOsRig::start(messenger, remote_control, Box::new(path), &opts).map_err(|e| e.to_string())
 }
 
+/// `measure`: settles which robot, installs the Ctrl-C stop hook and runs the check.
+fn measure_main(
+    args: &Args,
+    check: &str,
+    robot: Option<RobotKind>,
+    out: Option<&Path>,
+    idle_secs: u64,
+    threshold: f64,
+) -> Result<(), String> {
+    let robot = match (args.robot, robot) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(format!("--robot {a:?} before measure and --robot {b:?} after it disagree; give it once"));
+        }
+        (a, b) => a.or(b).unwrap_or(RobotKind::Sim),
+    };
+    let stop = Stop::new();
+    watch_ctrl_c(&stop);
+    let options = measure::Options { idle: Duration::from_secs(idle_secs), threshold, stop, ..measure::Options::default() };
+    measure_command(args, check, robot, out, &options)
+}
+
 /// `skydive-roborock measure <check>`: runs the check on the simulator, or (when the owner asks) the
-/// robot behind `--endpoint`, and prints the JSON report or writes it to `out`.
+/// robot behind `--endpoint`, and prints the JSON report or writes it to `out`. A failed check still
+/// reports what it measured, then fails; a check stopped by Ctrl-C reports and succeeds.
 fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path>, options: &measure::Options) -> Result<(), String> {
     let check = measure::Check::parse(check)?;
-    let report = match robot {
+    // The report's file first: a path that cannot be written is found before the robot moves.
+    let mut file = out.map(|path| std::fs::File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))).transpose()?;
+    let outcome = match robot {
         RobotKind::Sim => {
             let sim = LocalSim::start(World::demo(), Bounds::default());
             let pose = Arc::clone(&sim);
@@ -406,26 +430,29 @@ fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path
                 pose: Some(Arc::new(move || pose.pose())),
                 label: "sim".into(),
             };
-            let report = measure::run(check, &rig, options);
+            let outcome = measure::run(check, &rig, options);
             sim.shutdown();
-            report?
+            outcome
         }
         RobotKind::Portos => {
             eprintln!("measuring on the real robot: it will drive");
             let rig = start_portos(args)?;
             let parts = rig.parts();
             let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
-            let report = measure::run(check, &measured, options);
+            let outcome = measure::run(check, &measured, options);
             rig.stop();
-            report?
+            outcome
         }
     };
-    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-    if let Some(path) = out {
-        return std::fs::write(path, text + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()));
+    let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| e.to_string())?;
+    match (&mut file, out) {
+        (Some(f), Some(path)) => {
+            use std::io::Write as _;
+            f.write_all(format!("{text}\n").as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        _ => println!("{text}"),
     }
-    println!("{text}");
-    Ok(())
+    outcome.error.map_or(Ok(()), |e| Err(format!("the {} check failed: {e}", check.name())))
 }
 
 fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), String> {

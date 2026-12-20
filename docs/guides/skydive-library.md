@@ -254,12 +254,20 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
 | `square` | `F0.6 L90` four times | the last picture against the first; offset and heading error (simulator only) |
 | `chain` | `F0.6 F0.6 F0.6` | `still_pictures` and `longest_still_ms` between the moves |
 | `idle` | a move, `--idle-secs` still (35), a move with no `start-session` | whether the second move was accepted and moved |
-| `home` | 1 m out, then Go home | `docked_before`, `docked`, `docked_ms` (null when the robot does not say) |
+| `home` | 1 m out, then Go home | `docked_before`, `docked`, `docked_ms` (null when the robot does not say; asked every 500 ms) |
 
 - **The report** holds `results`, every `messages` entry with its time (`at_ms` since the check
   began, `took_ms`, any error; for line checks each move's `pressed_ms`, `sent_ms` and `done_ms`)
   and `frames`: each picture's time and difference from the one before. It is written only to the
   `--out` path you give, or to standard output; nothing else is saved.
+- **Ending:** the check always halts the robot (`stop-session`) and ends remote control
+  (`end-session`) before it returns, also after a failed call. Ctrl-C or `SIGTERM` ends the
+  check early the same way and writes the report so far with `"stopped": true` (exit 0). A
+  failed check writes its partial report with `error` set and exits non-zero. A `home` that
+  reached the dock sends neither. `noise_floor` is the largest picture difference over the
+  second of standing still before the first move. `--out` is created before anything drives, so
+  an unwritable path is refused at once. `--robot` may come before or after `measure`, but not
+  with two different values.
 - **A picture differs** when more than `--threshold` percent of its pixels changed by more than
   a small step per colour channel (0.05 by default, which suits the simulator's still picture).
   Run `start` on a robot standing still first and look at `frames`: if standing pictures show

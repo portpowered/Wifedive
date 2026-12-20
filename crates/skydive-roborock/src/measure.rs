@@ -99,11 +99,14 @@ pub struct Options {
     pub threshold: f64,
     /// The longest Go home may take before the check gives up.
     pub home_deadline: Duration,
+    /// Set from another thread (Ctrl-C, `SIGTERM`) to end the check early: the robot is halted and
+    /// the report so far is returned, marked stopped.
+    pub stop: skydive::Stop,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { idle: Duration::from_secs(35), threshold: 0.05, home_deadline: Duration::from_secs(120) }
+        Options { idle: Duration::from_secs(35), threshold: 0.05, home_deadline: Duration::from_secs(120), stop: skydive::Stop::new() }
     }
 }
 
@@ -231,6 +234,78 @@ fn robot_err(what: &str) -> impl FnOnce(RobotError) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
+/// The message that ends a check early because the user asked to stop.
+const STOPPED: &str = "stopped";
+
+/// Leaves the robot standing when a check ends however it ends: on success, on an early `?` return
+/// and on a panic (the drop). It halts the robot and ends remote control, unless the check says
+/// the robot has already done both (Go home that reached the dock).
+struct Guard {
+    robot: Arc<dyn Robot>,
+    origin: Instant,
+    /// Send `stop-session`.
+    halt: bool,
+    /// Send `end-session`.
+    end: bool,
+    done: bool,
+}
+
+impl Guard {
+    /// Runs the cleanup once; the messages it sent, for the report.
+    fn cleanup(&mut self) -> Vec<Value> {
+        let mut events = Vec::new();
+        if std::mem::replace(&mut self.done, true) {
+            return events;
+        }
+        let mut send = |what: &str, f: &dyn Fn(&dyn Robot) -> Result<(), RobotError>| {
+            let at = self.origin.elapsed().as_secs_f64() * 1000.0;
+            let result = f(self.robot.as_ref());
+            let took = self.origin.elapsed().as_secs_f64() * 1000.0 - at;
+            events.push(json!({ "at_ms": round(at), "what": what, "took_ms": round(took), "error": result.err().map(|e| e.to_string()) }));
+        };
+        if self.halt {
+            send("stop-session", &|r| r.stop());
+        }
+        if self.end {
+            send("end-session", &|r| r.end_session());
+        }
+        events
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        drop(self.cleanup());
+    }
+}
+
+/// The controls of a line check, shut down however the check ends.
+struct Driver(Controls);
+
+impl std::ops::Deref for Driver {
+    type Target = Controls;
+
+    fn deref(&self) -> &Controls {
+        &self.0
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// What a check came to. The report is always there (partial when the check failed or was stopped).
+#[derive(Debug)]
+pub struct Outcome {
+    pub report: Value,
+    /// Why the check failed, when it did.
+    pub error: Option<String>,
+    /// The user stopped the check (Ctrl-C): the report holds what was measured so far.
+    pub stopped: bool,
+}
+
 struct Run<'a> {
     rig: &'a Rig,
     opts: &'a Options,
@@ -239,6 +314,7 @@ struct Run<'a> {
     events: Vec<Value>,
     moves: Arc<Mutex<Vec<Value>>>,
     seq: u64,
+    guard: Guard,
 }
 
 impl Run<'_> {
@@ -262,24 +338,32 @@ impl Run<'_> {
     }
 
     /// Waits `ms` (measuring is waiting; there is no state to wait for).
-    fn pause(&self, ms: f64) {
+    fn pause(&self, ms: f64) -> Result<(), String> {
         let until = self.now_ms() + ms;
         while self.now_ms() < until {
+            self.check_stop()?;
             std::thread::sleep(Duration::from_millis(2));
         }
+        Ok(())
+    }
+
+    /// `Err(STOPPED)` once the user has asked to stop.
+    fn check_stop(&self) -> Result<(), String> {
+        if self.opts.stop.is_stopped() { Err(STOPPED.into()) } else { Ok(()) }
     }
 
     /// Waits until at least `min_wait_ms` have passed since `since_ms` and no picture has changed for
     /// `quiet_ms`; gives up after `max_ms`. Whether it settled.
-    fn wait_still(&self, since_ms: f64, min_wait_ms: f64, quiet_ms: f64, max_ms: f64) -> bool {
+    fn wait_still(&self, since_ms: f64, min_wait_ms: f64, quiet_ms: f64, max_ms: f64) -> Result<bool, String> {
         loop {
+            self.check_stop()?;
             let now = self.now_ms();
             let last = last_change(&self.sampler.samples(), since_ms, self.opts.threshold).unwrap_or(since_ms);
             if now >= since_ms + min_wait_ms && now - last >= quiet_ms {
-                return true;
+                return Ok(true);
             }
             if now >= since_ms + max_ms {
-                return false;
+                return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -297,7 +381,7 @@ impl Run<'_> {
     }
 
     /// Controls with every move they make written into the report's message times.
-    fn controls(&self) -> Controls {
+    fn controls(&self) -> Driver {
         let controls = Controls::start(Arc::clone(&self.rig.robot));
         let (moves, origin) = (Arc::clone(&self.moves), self.origin);
         controls.on_move(move |r: MoveRecord| {
@@ -310,7 +394,7 @@ impl Run<'_> {
                 "seq": r.seq, "what": r.what, "pressed_ms": ms(r.pressed), "sent_ms": ms(r.sent), "done_ms": ms(r.done), "result": result,
             }));
         });
-        controls
+        Driver(controls)
     }
 
     /// Types `text` into the controls and waits until it has all been driven and the picture is still.
@@ -324,6 +408,7 @@ impl Run<'_> {
             if s.queued_ms == 0 && s.running.is_none() {
                 break;
             }
+            self.check_stop()?;
             if Instant::now() >= deadline {
                 return Err(format!("line {text:?} did not finish within 60 s"));
             }
@@ -332,7 +417,7 @@ impl Run<'_> {
         if let Some(e) = controls.status().last_error {
             return Err(format!("line {text:?}: {e}"));
         }
-        self.wait_still(self.now_ms(), 0.0, 400.0, 3000.0);
+        self.wait_still(self.now_ms(), 0.0, 400.0, 3000.0)?;
         Ok(())
     }
 
@@ -357,32 +442,47 @@ impl Run<'_> {
     }
 }
 
-/// Runs one check and returns its report.
-///
-/// # Errors
-/// The robot refused remote control or a move the check needs, or no camera picture came.
-pub fn run(check: Check, rig: &Rig, opts: &Options) -> Result<Value, String> {
+/// Runs one check and returns its report. Whatever happens (a failed call, Ctrl-C through
+/// `opts.stop`, a panic) the robot is halted and remote control ended before this returns.
+#[must_use]
+pub fn run(check: Check, rig: &Rig, opts: &Options) -> Outcome {
     let origin = Instant::now();
-    let sampler = Sampler::start(Arc::clone(&rig.camera), origin)?;
-    let mut run = Run { rig, opts, origin, sampler, events: Vec::new(), moves: Arc::new(Mutex::new(Vec::new())), seq: 0 };
-    run.start_session()?;
-    let results = match check {
-        Check::Start => start(&mut run),
-        Check::Stop => stop(&mut run),
-        Check::Takeover => takeover(&mut run),
-        Check::ShortMoves => Ok(short_moves(&mut run)),
-        Check::Turn => turn(&mut run),
-        Check::Square => square(&mut run),
-        Check::Chain => chain(&mut run),
-        Check::Idle => idle(&mut run),
-        Check::Home => home(&mut run),
+    let guard = Guard { robot: Arc::clone(&rig.robot), origin, halt: true, end: true, done: false };
+    let sampler = match Sampler::start(Arc::clone(&rig.camera), origin) {
+        Ok(s) => s,
+        Err(e) => {
+            let report = json!({ "check": check.name(), "robot": rig.label, "error": e, "results": null, "messages": [], "frames": [] });
+            return Outcome { report, error: Some(e), stopped: false };
+        }
     };
-    // Whatever happened, leave the robot standing (a failed check may have left a move running).
-    let _ = run.call("stop-session", || rig.robot.stop());
-    if check != Check::Home {
-        let _ = run.call("end-session", || rig.robot.end_session());
-    }
-    let results = results?;
+    let mut run = Run { rig, opts, origin, sampler, events: Vec::new(), moves: Arc::new(Mutex::new(Vec::new())), seq: 0, guard };
+    let mut noise_floor = None;
+    let result = (|| {
+        run.start_session()?;
+        // Standing still: how much the pictures differ with nothing moving.
+        let from = run.now_ms();
+        run.pause(1000.0)?;
+        noise_floor = Some(run.sampler.samples().iter().filter(|s| s.at_ms >= from).map(|s| s.diff).fold(0.0, f64::max));
+        match check {
+            Check::Start => start(&mut run),
+            Check::Stop => stop(&mut run),
+            Check::Takeover => takeover(&mut run),
+            Check::ShortMoves => short_moves(&mut run),
+            Check::Turn => turn(&mut run),
+            Check::Square => square(&mut run),
+            Check::Chain => chain(&mut run),
+            Check::Idle => idle(&mut run),
+            Check::Home => home(&mut run),
+        }
+    })();
+    // Leave the robot standing (a failed check may have left a move running).
+    let cleanup = run.guard.cleanup();
+    run.events.extend(cleanup);
+    let (results, error, stopped) = match result {
+        Ok(v) => (v, None, false),
+        Err(e) if e == STOPPED => (Value::Null, None, true),
+        Err(e) => (Value::Null, Some(e), false),
+    };
     let mut events = std::mem::take(&mut run.events);
     events.extend(run.moves.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned());
     events.sort_by(|a, b| {
@@ -391,21 +491,25 @@ pub fn run(check: Check, rig: &Rig, opts: &Options) -> Result<Value, String> {
     });
     let frames: Vec<Value> =
         run.sampler.samples().iter().map(|s| json!({ "at_ms": round(s.at_ms), "diff": round(s.diff * 1000.0) / 1000.0 })).collect();
-    Ok(json!({
+    let report = json!({
         "check": check.name(),
         "robot": rig.label,
         "started_unix_s": wall_now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         "threshold": opts.threshold,
+        "noise_floor": noise_floor,
+        "stopped": stopped,
+        "error": error,
         "results": results,
         "messages": events,
         "frames": frames,
-    }))
+    });
+    Outcome { report, error, stopped }
 }
 
 fn start(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     run.send("send-move 0.2 m/s 1000 ms", 0.2, 0.0, 1000).map_err(robot_err("move"))?;
-    let settled = run.wait_still(at, 1500.0, 300.0, 8000.0);
+    let settled = run.wait_still(at, 1500.0, 300.0, 8000.0)?;
     let samples = run.sampler.samples();
     let first = first_change(&samples, at, run.opts.threshold);
     Ok(json!({
@@ -419,11 +523,11 @@ fn start(run: &mut Run) -> Result<Value, String> {
 fn stop(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     run.send("send-move 0.2 m/s 3000 ms", 0.2, 0.0, 3000).map_err(robot_err("move"))?;
-    run.pause(1000.0);
+    run.pause(1000.0)?;
     let stopped_at = run.now_ms();
     let rig = run.rig;
     run.call("stop-session", || rig.robot.stop()).map_err(robot_err("stop"))?;
-    let settled = run.wait_still(stopped_at, 0.0, 500.0, 5000.0);
+    let settled = run.wait_still(stopped_at, 0.0, 500.0, 5000.0)?;
     let samples = run.sampler.samples();
     let last = last_change(&samples, at, run.opts.threshold);
     let moved_before = first_change(&samples, at, run.opts.threshold).is_some_and(|f| f < stopped_at);
@@ -438,7 +542,7 @@ fn takeover(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     let before = run.pose();
     run.send("send-move 0.2 m/s 3000 ms", 0.2, 0.0, 3000).map_err(robot_err("move"))?;
-    run.pause(1000.0);
+    run.pause(1000.0)?;
     let heading = run.pose().map(|p| p.heading);
     let turned_at = run.now_ms();
     run.send("send-move turn 0.8 rad/s 1500 ms", 0.0, 0.8, 1500).map_err(robot_err("turn"))?;
@@ -448,6 +552,7 @@ fn takeover(run: &mut Run) -> Result<Value, String> {
     if let Some(h0) = heading {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
+            run.check_stop()?;
             if run.pose().is_some_and(|p| (p.heading - h0).abs() > 0.05) {
                 turn_start = Some(run.now_ms() - turned_at);
                 break;
@@ -455,7 +560,7 @@ fn takeover(run: &mut Run) -> Result<Value, String> {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    let settled = run.wait_still(turned_at, 1500.0, 400.0, 8000.0);
+    let settled = run.wait_still(turned_at, 1500.0, 400.0, 8000.0)?;
     let samples = run.sampler.samples();
     let end = last_change(&samples, turned_at, run.opts.threshold).unwrap_or(turned_at);
     Ok(json!({
@@ -468,7 +573,7 @@ fn takeover(run: &mut Run) -> Result<Value, String> {
     }))
 }
 
-fn short_moves(run: &mut Run) -> Value {
+fn short_moves(run: &mut Run) -> Result<Value, String> {
     let max_v = run.rig.robot.bounds().max_velocity;
     let mut out = Vec::new();
     for ms in [500_u32, 250, 100] {
@@ -479,7 +584,7 @@ fn short_moves(run: &mut Run) -> Value {
         let mut entry = json!({ "duration_ms": ms, "velocity": v, "asked_m": v * f64::from(ms) / 1000.0 });
         match sent {
             Ok(()) => {
-                run.wait_still(at, f64::from(ms) + 500.0, 300.0, 5000.0);
+                run.wait_still(at, f64::from(ms) + 500.0, 300.0, 5000.0)?;
                 let samples = run.sampler.samples();
                 entry["accepted"] = json!(true);
                 entry["moved"] = json!(first_change(&samples, at, run.opts.threshold).is_some());
@@ -495,14 +600,12 @@ fn short_moves(run: &mut Run) -> Value {
         }
         out.push(entry);
     }
-    json!({ "moves": out })
+    Ok(json!({ "moves": out }))
 }
 
 fn turn(run: &mut Run) -> Result<Value, String> {
     let controls = run.controls();
-    let result = turn_with(run, &controls);
-    controls.shutdown();
-    result
+    turn_with(run, &controls)
 }
 
 fn turn_with(run: &mut Run, controls: &Controls) -> Result<Value, String> {
@@ -519,24 +622,18 @@ fn turn_with(run: &mut Run, controls: &Controls) -> Result<Value, String> {
 
 fn square(run: &mut Run) -> Result<Value, String> {
     let controls = run.controls();
-    let result = (|| {
-        let (reference, pose) = (run.sampler.last(), run.pose());
-        for _ in 0..4 {
-            run.line(&controls, "F0.6")?;
-            run.line(&controls, "L90")?;
-        }
-        Ok(json!({ "square_0_6_m": run.against(reference.as_ref(), pose) }))
-    })();
-    controls.shutdown();
-    result
+    let (reference, pose) = (run.sampler.last(), run.pose());
+    for _ in 0..4 {
+        run.line(&controls, "F0.6")?;
+        run.line(&controls, "L90")?;
+    }
+    Ok(json!({ "square_0_6_m": run.against(reference.as_ref(), pose) }))
 }
 
 fn chain(run: &mut Run) -> Result<Value, String> {
     let controls = run.controls();
     let at = run.now_ms();
-    let result = run.line(&controls, "F0.6 F0.6 F0.6");
-    controls.shutdown();
-    result?;
+    run.line(&controls, "F0.6 F0.6 F0.6")?;
     let samples = run.sampler.samples();
     let thr = run.opts.threshold;
     let (first, last) = (first_change(&samples, at, thr), last_change(&samples, at, thr));
@@ -555,12 +652,12 @@ fn chain(run: &mut Run) -> Result<Value, String> {
 fn idle(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     run.send("send-move 0.2 m/s 500 ms", 0.2, 0.0, 500).map_err(robot_err("first move"))?;
-    run.wait_still(at, 1000.0, 300.0, 5000.0);
-    run.pause(run.opts.idle.as_secs_f64() * 1000.0);
+    run.wait_still(at, 1000.0, 300.0, 5000.0)?;
+    run.pause(run.opts.idle.as_secs_f64() * 1000.0)?;
     let again = run.now_ms();
     // No start-session first: remote control is re-entered by the robot itself.
     let second = run.send("send-move -0.2 m/s 500 ms", -0.2, 0.0, 500);
-    run.wait_still(again, 1000.0, 300.0, 5000.0);
+    run.wait_still(again, 1000.0, 300.0, 5000.0)?;
     let samples = run.sampler.samples();
     let first = first_change(&samples, again, run.opts.threshold);
     Ok(json!({
@@ -572,25 +669,35 @@ fn idle(run: &mut Run) -> Result<Value, String> {
     }))
 }
 
+/// How often Go home asks whether the robot is docked (each is a message to the robot).
+const DOCK_POLL: Duration = Duration::from_millis(500);
+
 fn home(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     run.send("send-move 0.3 m/s 3300 ms", 0.3, 0.0, 3300).map_err(robot_err("move"))?;
-    run.wait_still(at, 3800.0, 400.0, 10_000.0);
+    run.wait_still(at, 3800.0, 400.0, 10_000.0)?;
     let rig = run.rig;
     let before = rig.robot.docked().map_err(robot_err("docked"))?;
     let at = run.now_ms();
     run.call("go-home", || rig.robot.go_home()).map_err(robot_err("go home"))?;
+    // Go home itself halts and ends remote control.
+    run.guard.end = false;
     let deadline = Instant::now() + run.opts.home_deadline;
     let mut docked = None;
     while Instant::now() < deadline {
+        run.check_stop()?;
         docked = rig.robot.docked().map_err(robot_err("docked"))?;
         if docked != Some(false) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(DOCK_POLL);
     }
     let took = run.now_ms() - at;
     run.events.push(json!({ "at_ms": round(run.now_ms()), "what": "docked poll ended", "docked": docked }));
+    if docked == Some(true) {
+        // Docked: nothing is left to halt.
+        run.guard.halt = false;
+    }
     Ok(json!({
         "docked_before": before,
         "docked": docked,
