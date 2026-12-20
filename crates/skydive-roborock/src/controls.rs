@@ -430,16 +430,26 @@ impl Controls {
     /// it stays held. Pressing the button already held does nothing (key repeat). A press takes
     /// over a queued line or macro, and abandons a trip home.
     pub fn press(&self, m: Motion) {
+        self.press_as(m, true);
+    }
+
+    /// A press that holds `m` (`hold`), or a click: a press and its release under one lock, so the
+    /// worker never sees a click's button held and cannot repeat it, however late the caller's
+    /// thread runs again.
+    fn press_as(&self, m: Motion, hold: bool) {
         let now = self.shared.clock.now();
         let mut state = self.shared.lock();
         state.last_action = now;
         if state.stopping || state.status.held == Some(m) {
+            if !hold && state.status.held == Some(m) {
+                state.status.held = None;
+            }
             return;
         }
         state.queue.clear();
         state.status.going_home = false;
         state.status.queued_ms = state.ahead_ms(now);
-        state.status.held = Some(m);
+        state.status.held = hold.then_some(m);
         if state.pending.is_some() {
             state.dropped_clicks += 1;
             tracing::debug!(motion = ?m, "a step is already pending: press dropped");
@@ -458,10 +468,9 @@ impl Controls {
         }
     }
 
-    /// One step of `m`: a press and its release.
+    /// One step of `m`: a press and its release, taken at once (a click never holds the button).
     pub fn click(&self, m: Motion) {
-        self.press(m);
-        self.release(m);
+        self.press_as(m, false);
     }
 
     /// Releases whatever is held and drops a pending click: no new step is sent (the running one
@@ -1224,6 +1233,68 @@ mod tests {
         rig.wait_for("move 1 done", |s| s.last_done == Some(1) && s.running.is_none());
         assert_eq!(rig.controls.acknowledged(), Some(1));
         assert_eq!(rig.stop_and_drain(), Vec::<u64>::new());
+    }
+
+    /// A robot that answers every move at once and notes whether the controls held a button
+    /// while the move went out.
+    #[derive(Default)]
+    struct AtOnce {
+        controls: Mutex<std::sync::Weak<Shared>>,
+        moves: Mutex<Vec<(u64, Option<Motion>)>>,
+    }
+
+    impl Robot for AtOnce {
+        fn bounds(&self) -> Bounds {
+            Bounds::default()
+        }
+        fn start_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn move_and_wait(&self, seq: u64, _m: MoveCmd) -> Result<Moved, RobotError> {
+            let shared = self.controls.lock().unwrap_or_else(PoisonError::into_inner).upgrade();
+            let held = shared.and_then(|s| s.lock().status.held);
+            self.moves.lock().unwrap_or_else(PoisonError::into_inner).push((seq, held));
+            ok(seq)
+        }
+        fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+            self.move_and_wait(seq, m).map(|_| ())
+        }
+        fn stop(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn go_home(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn end_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_click_never_holds_its_button_so_a_robot_that_answers_at_once_gets_one_step() {
+        // A click used to be a press and then a release: a worker that finished the step before
+        // the release found the button held and sent it again (the Port OS test's flake).
+        let robot = Arc::new(AtOnce::default());
+        let controls = Controls::start(Arc::clone(&robot) as Arc<dyn Robot>);
+        *robot.controls.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&controls.shared);
+        let motions = [Motion::Forward, Motion::TurnLeft, Motion::Back, Motion::TurnRight];
+        for (i, m) in (1..=400).zip(motions.iter().cycle()) {
+            controls.click(*m);
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let status = controls.status();
+                if status.last_done == Some(i) {
+                    break;
+                }
+                assert!(status.last_done.is_none_or(|d| d < i), "click {i} was sent more than once: {status:?}");
+                assert!(Instant::now() < deadline, "timed out waiting for click {i}: {status:?}");
+                std::thread::yield_now();
+            }
+        }
+        controls.shutdown();
+        let moves = robot.moves.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(moves.len(), 400, "one step per click");
+        assert!(moves.iter().all(|(_, held)| held.is_none()), "no click held its button: {moves:?}");
     }
 
     #[test]

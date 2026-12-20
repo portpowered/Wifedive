@@ -279,8 +279,7 @@ impl App {
 
     /// Presses and releases: one step, one sound, STOP, GO HOME, Go or Play.
     pub fn click(&self, b: PanelButton) {
-        self.shared.press(b, "script");
-        self.shared.release(b, "script");
+        self.shared.click(b, "script");
     }
 
     /// Runs a move line, as if typed into MOVE (a bad token shows on the status line).
@@ -399,6 +398,18 @@ impl Shared {
     }
 
     fn press(&self, b: PanelButton, by: &str) {
+        self.press_as(b, by, true);
+    }
+
+    /// A press and its release. A move button's step is taken at once, so the step is never
+    /// repeated as a hold however late this thread runs between the two.
+    fn click(&self, b: PanelButton, by: &str) {
+        self.press_as(b, by, false);
+        self.release(b, by);
+    }
+
+    /// A press; a move button stays held when `hold` (a click's step is one step).
+    fn press_as(&self, b: PanelButton, by: &str, hold: bool) {
         // A first click on Delete, Save or New waits for a second one; any other press forgets it.
         {
             let mut ui = self.ui();
@@ -429,7 +440,8 @@ impl Shared {
         }
         self.input_row(by, format!("press {}", self.press_label(b)));
         match b {
-            PanelButton::Move(m) => self.controls.press(m),
+            PanelButton::Move(m) if hold => self.controls.press(m),
+            PanelButton::Move(m) => self.controls.click(m),
             PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => self.controls.stop(),
             PanelButton::GoHome => self.controls.go_home(),
@@ -967,8 +979,7 @@ impl InputSink for PanelInput {
                 self.shared.release(b, "model");
             }
         } else if down {
-            self.shared.press(b, "model");
-            self.shared.release(b, "model");
+            self.shared.click(b, "model");
         }
         Ok(())
     }
@@ -981,8 +992,7 @@ impl InputSink for PanelInput {
             if c.is_ascii_digit()
                 && let Some(b) = key_action(u16::from(c as u8))
             {
-                self.shared.press(b, "model");
-                self.shared.release(b, "model");
+                self.shared.click(b, "model");
             }
         }
         Ok(())
