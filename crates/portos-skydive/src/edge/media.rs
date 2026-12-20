@@ -290,7 +290,59 @@ impl MediaStart for MediaLane {
     }
 
     fn start(self: Box<Self>, ctx: MediaCtx) -> std::io::Result<JoinHandle<()>> {
-        let lane = Synthetic::new(self.screen, ctx);
+        let lane = Synthetic::new(Box::new(StillPicture::new(self.screen.width, self.screen.height)), ctx);
+        thread::Builder::new().name(THREAD_NAME.into()).spawn(move || lane.run())
+    }
+}
+
+/// Where a paced lane's pictures come from: one encoded access unit per 30 fps slot. The still
+/// picture of [`MediaLane::synthetic`] is one; a host that draws its own pictures (the `skydive`
+/// crate's surfaces) is another. The lane keeps the pacing, the STIME and the capture marks.
+pub trait Pictures: Send + 'static {
+    /// The next access unit, Annex B, its first NAL unit the STIME SEI for `capture_ntp_ms` with the
+    /// capture clock at `clock_us`; and whether it is a keyframe.
+    fn next_access_unit(&mut self, capture_ntp_ms: u64, clock_us: u64) -> (Vec<u8>, bool);
+    /// Makes the next access unit a keyframe.
+    fn request_keyframe(&mut self);
+    /// The coded picture's size, for an inspect keyframe's report.
+    fn coded_size(&self) -> Option<[u32; 2]>;
+}
+
+impl Pictures for StillPicture {
+    fn next_access_unit(&mut self, capture_ntp_ms: u64, clock_us: u64) -> (Vec<u8>, bool) {
+        StillPicture::next_access_unit(self, capture_ntp_ms, clock_us)
+    }
+
+    fn request_keyframe(&mut self) {
+        StillPicture::request_keyframe(self);
+    }
+
+    fn coded_size(&self) -> Option<[u32; 2]> {
+        portos_skydive_media::nal::parse_sps(self.sps()).map(|s| [s.width, s.height])
+    }
+}
+
+/// A paced lane on a host's [`Pictures`]: as [`MediaLane::synthetic`], with the host's pictures in
+/// place of the still one. Both sizes are `screen`.
+pub struct PicturesLane {
+    screen: Size,
+    pictures: Box<dyn Pictures>,
+}
+
+impl PicturesLane {
+    #[must_use]
+    pub fn new(screen: Size, pictures: Box<dyn Pictures>) -> Self {
+        Self { screen, pictures }
+    }
+}
+
+impl MediaStart for PicturesLane {
+    fn sizes(&self) -> (Size, Size) {
+        (self.screen, self.screen)
+    }
+
+    fn start(self: Box<Self>, ctx: MediaCtx) -> std::io::Result<JoinHandle<()>> {
+        let lane = Synthetic::new(self.pictures, ctx);
         thread::Builder::new().name(THREAD_NAME.into()).spawn(move || lane.run())
     }
 }
@@ -318,7 +370,7 @@ pub(crate) fn rtp_time(slot: u64) -> u64 {
 
 /// The synthetic lane's thread state.
 struct Synthetic {
-    picture: StillPicture,
+    picture: Box<dyn Pictures>,
     clock: SessionClock,
     time: Arc<dyn LoopClock>,
     link: SyncSender<Outbound>,
@@ -333,9 +385,9 @@ struct Synthetic {
 }
 
 impl Synthetic {
-    fn new(screen: Size, ctx: MediaCtx) -> Self {
+    fn new(picture: Box<dyn Pictures>, ctx: MediaCtx) -> Self {
         Self {
-            picture: StillPicture::new(screen.width, screen.height),
+            picture,
             clock: ctx.clock,
             time: ctx.time,
             link: ctx.link,
@@ -441,10 +493,7 @@ impl Synthetic {
 
     /// An inspect keyframe's encoded size, from its SPS.
     fn inspect_size(&self, keyframe: bool) -> Option<[u32; 2]> {
-        self.pending
-            .filter(|_| keyframe)
-            .and_then(|_| portos_skydive_media::nal::parse_sps(self.picture.sps()))
-            .map(|s| [s.width, s.height])
+        self.pending.filter(|_| keyframe).and_then(|_| self.picture.coded_size())
     }
 
     /// Hands the loop a mark.

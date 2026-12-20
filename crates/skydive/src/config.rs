@@ -1,0 +1,194 @@
+//! What a call needs, built with [`Config::builder`]. Nothing is written to disk unless a path is
+//! given here.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_skydive::edge::input::{InputStart, SinkLane};
+use portos_skydive_input::coords::{DisplayRect, Mapper};
+use portos_skydive_input::edge::InputEpoch;
+use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
+
+use crate::credentials::Credentials;
+use crate::error::Error;
+use crate::input::{InputSink, SinkAdapter};
+use crate::surface::{Size, Surface};
+
+/// The smallest and largest surface side the encoder takes.
+const MIN_SIDE: u32 = 64;
+const MAX_SIDE: u32 = 4096;
+
+type MakeInput = Box<dyn FnOnce(Size) -> Result<Box<dyn InputStart>, Error> + Send>;
+
+/// A call's configuration.
+pub struct Config {
+    pub(crate) surface: Surface,
+    pub(crate) input: MakeInput,
+    pub(crate) instructions: Option<String>,
+    pub(crate) credentials: Credentials,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) loopback: bool,
+    pub(crate) connect_timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("surface", &self.surface.size())
+            .field("instructions", &self.instructions.as_ref().map(String::len))
+            .field("credentials", &self.credentials)
+            .field("loopback", &self.loopback)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    #[must_use]
+    pub fn builder() -> ConfigBuilder {
+        ConfigBuilder::default()
+    }
+}
+
+/// Builds a [`Config`]. A surface and an input sink are required.
+#[derive(Default)]
+pub struct ConfigBuilder {
+    surface: Option<Surface>,
+    input: Option<MakeInput>,
+    instructions: Option<String>,
+    credentials: Option<Credentials>,
+    endpoint: Option<String>,
+    loopback: bool,
+    connect_timeout: Option<Duration>,
+}
+
+impl ConfigBuilder {
+    /// The picture the model sees (see [`crate::surface`]).
+    #[must_use]
+    pub fn surface(mut self, surface: Surface) -> Self {
+        self.surface = Some(surface);
+        self
+    }
+
+    /// Where the model's input goes.
+    #[must_use]
+    pub fn input(mut self, sink: impl InputSink) -> Self {
+        self.input = Some(Box::new(move |size: Size| {
+            let rect = DisplayRect::new(0, 0, size.width, size.height, 96);
+            let mapper = Mapper::new(rect).ok_or_else(|| Error::config("the surface cannot be mapped"))?;
+            let lane = SinkLane {
+                sink: SinkAdapter::new(sink, size.width, size.height),
+                maps: Arc::new(FixedMap(mapper)),
+                epoch: InputEpoch::new(),
+                config: ExecutorConfig::default(),
+            };
+            Ok(Box::new(lane) as Box<dyn InputStart>)
+        }));
+        self
+    }
+
+    /// What the model is asked to do: sent as the call's first message.
+    #[must_use]
+    pub fn instructions(mut self, text: impl Into<String>) -> Self {
+        self.instructions = Some(text.into());
+        self
+    }
+
+    /// Whose account the call runs on (default: Codex's sign-in).
+    #[must_use]
+    pub fn credentials(mut self, credentials: Credentials) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
+    /// Another server's address, for a test server. Real credentials are refused anywhere but the
+    /// real server.
+    #[must_use]
+    pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// Offer only the loopback address (a test server on this machine).
+    #[must_use]
+    pub fn loopback(mut self) -> Self {
+        self.loopback = true;
+        self
+    }
+
+    /// How long connecting may take before the call fails.
+    #[must_use]
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// The configuration.
+    ///
+    /// # Errors
+    /// `InvalidConfig` without a surface or an input sink, or with a surface the encoder cannot
+    /// take (each side even, 64 to 4096).
+    pub fn build(self) -> Result<Config, Error> {
+        let surface = self.surface.ok_or_else(|| Error::config("a call needs a surface"))?;
+        let input = self.input.ok_or_else(|| Error::config("a call needs an input sink"))?;
+        let Size { width, height } = surface.size();
+        for side in [width, height] {
+            if !(MIN_SIDE..=MAX_SIDE).contains(&side) || side % 2 != 0 {
+                return Err(Error::config(format!("a surface side must be even and {MIN_SIDE} to {MAX_SIDE} pixels, not {side}")));
+            }
+        }
+        Ok(Config {
+            surface,
+            input,
+            instructions: self.instructions,
+            credentials: self.credentials.unwrap_or(Credentials::Codex),
+            endpoint: self.endpoint,
+            loopback: self.loopback,
+            connect_timeout: self.connect_timeout,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+    use crate::input::{Button, InputError, Key};
+    use crate::surface::surface;
+
+    struct Nothing;
+    impl InputSink for Nothing {
+        fn pointer(&mut self, _: u32, _: u32) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn button(&mut self, _: Button, _: bool) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn wheel(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn key(&mut self, _: Key, _: bool) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn text(&mut self, _: &str) -> Result<(), InputError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_surface_and_an_input_are_required() {
+        assert_eq!(Config::builder().build().map(drop).map_err(|e| e.kind), Err(ErrorKind::InvalidConfig));
+        let (s, _) = surface(Size::new(640, 360));
+        assert_eq!(Config::builder().surface(s).build().map(drop).map_err(|e| e.kind), Err(ErrorKind::InvalidConfig));
+    }
+
+    #[test]
+    fn an_odd_or_tiny_surface_is_refused() {
+        for size in [Size::new(641, 360), Size::new(32, 32), Size::new(8192, 64)] {
+            let (s, _) = surface(size);
+            let e = Config::builder().surface(s).input(Nothing).build().map(drop).map_err(|e| e.kind);
+            assert_eq!(e, Err(ErrorKind::InvalidConfig), "{size:?}");
+        }
+        let (s, _) = surface(Size::new(640, 360));
+        assert!(Config::builder().surface(s).input(Nothing).build().is_ok());
+    }
+}

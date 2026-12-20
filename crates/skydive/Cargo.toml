@@ -1,0 +1,32 @@
+[package]
+name = "skydive"
+description = "Skydive as a library: a model watches a picture you draw and drives an input sink you supply."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The engine this crate is a facade over (design doc section 12, M1): the session, its loop and
+# its lanes, through `SessionDeps`. Workspace crates; nothing is downloaded.
+portos-skydive.workspace = true
+portos-skydive-core.workspace = true
+portos-skydive-transport = { path = "../portos-skydive-transport" }
+portos-skydive-input = { path = "../portos-skydive-input" }
+# `write_access_unit` (STIME SEI first, SPS level normalised) and the level table; portable code.
+portos-skydive-media = { path = "../portos-skydive-media" }
+portos-windows-desktop.workspace = true
+portos-jsonrpc.workspace = true
+# H.264 for pictures the host draws, on every platform. Already in Cargo.lock (0.9.10) through
+# portos-rtc-receiver; nothing is downloaded. Built from the bundled OpenH264 source.
+openh264 = "0.9"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+portos-testkit = { workspace = true, features = ["skydive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

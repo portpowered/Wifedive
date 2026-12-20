@@ -1,0 +1,39 @@
+//! Skydive as a library: a model watches a picture you draw and drives an input sink you supply.
+//!
+//! ```no_run
+//! use skydive::{Config, Frame, Size, Stop};
+//! # struct Game;
+//! # impl skydive::InputSink for Game {
+//! #     fn pointer(&mut self, _: u32, _: u32) -> Result<(), skydive::InputError> { Ok(()) }
+//! #     fn button(&mut self, _: skydive::Button, _: bool) -> Result<(), skydive::InputError> { Ok(()) }
+//! #     fn wheel(&mut self, _: i32, _: i32) -> Result<(), skydive::InputError> { Ok(()) }
+//! #     fn key(&mut self, _: skydive::Key, _: bool) -> Result<(), skydive::InputError> { Ok(()) }
+//! #     fn text(&mut self, _: &str) -> Result<(), skydive::InputError> { Ok(()) }
+//! # }
+//! let (surface, frames) = skydive::surface(Size::new(1280, 720));
+//! std::thread::spawn(move || loop {
+//!     let pixels = vec![0u8; 1280 * 720 * 4]; // draw here
+//!     frames.push(Frame::Rgba { width: 1280, height: 720, stride: 1280 * 4, pixels: &pixels });
+//!     std::thread::sleep(std::time::Duration::from_millis(33));
+//! });
+//! let config = Config::builder().surface(surface).input(Game).instructions("Walk to the red door.").build()?;
+//! let report = skydive::run(&Stop::new(), config)?;
+//! # Ok::<(), skydive::Error>(())
+//! ```
+//!
+//! Nothing is written to disk and nothing is sent anywhere but the model's server.
+
+mod call;
+mod config;
+mod credentials;
+mod encode;
+mod error;
+mod input;
+mod surface;
+
+pub use call::{Call, Event, Report, Status, Stop, run, start};
+pub use config::{Config, ConfigBuilder};
+pub use credentials::Credentials;
+pub use error::{Error, ErrorKind};
+pub use input::{Button, InputError, InputSink, Key};
+pub use surface::{Frame, Frames, Size, Surface, surface};
