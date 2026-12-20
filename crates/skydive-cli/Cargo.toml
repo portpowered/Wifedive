@@ -1,0 +1,36 @@
+[package]
+name = "skydive-cli"
+description = "The generic Skydive command line, `skydive`: the model plays a toy grid game or drives this computer's desktop, with saved sessions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "skydive"
+path = "src/main.rs"
+
+[dependencies]
+skydive = { path = "../skydive" }
+# Typed errors (`code`, `data.type`, `data.reason`) behind the exit codes.
+portos-jsonrpc.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+# Only the Ctrl-C watch; the library has no async runtime.
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Each OS's desktop add-on (part 2, section 6.1). Linux and macOS have none yet: `run --desktop`
+# exits with `PLATFORM_UNSUPPORTED` there.
+[target.'cfg(windows)'.dependencies]
+skydive-windows = { path = "../skydive-windows" }
+
+[dev-dependencies]
+portos-testkit = { workspace = true, features = ["skydive"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

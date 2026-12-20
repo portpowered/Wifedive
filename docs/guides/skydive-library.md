@@ -44,6 +44,31 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 portable `Key` holding a virtual-key code) and `text`. Return an `InputError` to refuse a step;
 the model is told that the step failed.
 
+## The desktop (Windows)
+
+The facade builds on Windows, Linux and macOS and does not depend on the Windows desktop crate
+directly; it still reaches that crate's portable key table through the engine (only that part is
+built off Windows) until the engine is carved out. The desktop is an add-on, `skydive-windows`: a surface showing the whole screen (every monitor, scaled to fit the
+size you ask for) and an input sink that drives the real mouse and keyboard. Pull it in for
+Windows only, in your `Cargo.toml`:
+
+```text
+[target.'cfg(windows)'.dependencies]
+skydive-windows = { path = "../skydive-windows" }
+```
+
+```rust
+let desktop = skydive_windows::desktop(Size::new(1920, 1080))?;   // fails when the screen cannot be captured
+let config = Config::builder().surface(desktop.surface).input(desktop.input).build()?;
+let report = skydive::run(&Stop::new(), config)?;
+drop(desktop.capture);                                             // stops capturing
+```
+
+- The screen is captured about 10 times a second while a call takes pictures.
+- The model can click and type anywhere on the screen. There is no policy layer here: close what
+  you do not want it to see or use. Keys and buttons it still holds are let go when the sink is
+  dropped.
+
 ## What the model hears
 
 The model can hear samples you push; it has no voice, so nothing comes back down.
@@ -217,6 +242,8 @@ skydive-roborock sessions show kitchen-tour                    # tasks, notes an
 skydive-roborock sessions rm kitchen-tour                      # asks first; --yes does not
 ```
 
+- **Shared:** the generic `skydive` command line ([its guide](cli.md#the-skydive-command-line)) uses
+  the same sessions, through the library's `skydive::sessions`.
 - **Names** are 1 to 40 lower-case letters, digits and `-`, unique within the store.
 - **Where:** `%LOCALAPPDATA%\Skydive\sessions` on Windows, `~/.local/share/skydive/sessions` on
   Linux, `~/Library/Application Support/Skydive/sessions` on macOS. `--store DIR` or

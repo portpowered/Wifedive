@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: Skydive's [`ENDPOINT_REFUSED`](#endpoint_refused) and [`SKYDIVE_NO_ACCESS`](#skydive_no_access) (HTTP 403), [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`OUTSIDE_GRANT`](#outside_grant), [`OWN_WINDOW`](#own_window), [`ELEVATED_TARGET`](#elevated_target), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`TOKEN_EXPIRED`](#token_expired), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
+Reasons: Skydive's [`ENDPOINT_REFUSED`](#endpoint_refused) and [`SKYDIVE_NO_ACCESS`](#skydive_no_access) (HTTP 403), [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`OUTSIDE_GRANT`](#outside_grant), [`OWN_WINDOW`](#own_window), [`ELEVATED_TARGET`](#elevated_target), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`TOKEN_EXPIRED`](#token_expired), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted), and the [`skydive` command line's](#the-skydive-command-line) [`NOT_SIGNED_IN`](#not_signed_in). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -82,13 +82,13 @@ Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_M
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: Skydive's [`TOO_LARGE`](#too_large), [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`CHARACTER_UNSUPPORTED`](#character_unsupported), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
+Reasons: Skydive's [`TOO_LARGE`](#too_large), [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`CHARACTER_UNSUPPORTED`](#character_unsupported), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key), and the [`skydive` command line's](#the-skydive-command-line) [`PLATFORM_UNSUPPORTED`](#platform_unsupported) and [`DESKTOP_POLICY_MISSING`](#desktop_policy_missing).
 
 ### `CONFLICT`
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: Skydive's [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running), [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy), [`WIFEDIVE_REFUSED`](#wifedive_refused).
+Reasons: Skydive's [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running), [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy), [`WIFEDIVE_REFUSED`](#wifedive_refused), and the [`skydive` command line's](#the-skydive-command-line) [`SESSION_IN_USE`](#session_in_use).
 
 ## Reasons
 
@@ -457,6 +457,8 @@ Type `UNAVAILABLE`. The droid stopped while the request was being handed to it. 
 #### `SESSION_NOT_FOUND`
 
 Type `NOT_FOUND`. `end-session` named a session that is not the droid's current one. Its `session-id` attribute shows the current session.
+
+The [`skydive` command line](#the-skydive-command-line) uses it too, exit code 2: `skydive sessions show` or `rm` named a saved session the store does not have. `skydive sessions` lists them.
 
 #### `SESSION_ID_REQUIRED`
 
@@ -1044,6 +1046,8 @@ started. The call continues and the files may be incomplete.
 
 Type `UNAVAILABLE`, exit code 1. A Wifedive call could not capture the screen: this computer has no display capture or H.264 encoder that works (a remote desktop session or a missing graphics driver can cause it), or the instance's `display` names a display by `monitor:<name>`, which this version cannot capture yet (that instance does not start). Nothing was sent. The daemon's log says which. Use `display = "primary"`, or update the graphics driver.
 
+The [`skydive` command line](#the-skydive-command-line) uses it too, exit code 1: `skydive run --desktop --no-agent` could not capture the screen. The message has the system's error. Nothing was sent.
+
 #### `OVERLAY_UNAVAILABLE`
 
 Type `UNAVAILABLE`, exit code 1. Windows could not create the Wifedive overlay or its hover close button. The call was refused before the offer was sent. During an open call, ink that cannot be presented goes back to the model as `failed` with the Skydive command result code `execution_failed`. The same result covers copy or cut without a selection and paste without a previous copy or cut. The call stays open.
@@ -1130,3 +1134,35 @@ Type `OUTCOME_UNKNOWN`. A Wifedive call's history records this error when the ca
 #### `WORKER_CRASHED`
 
 Type `OUTCOME_UNKNOWN`. A Wifedive worker exited unexpectedly. History records `worker_crashed` with the process exit code or signal when available. A command that may have reached the worker still exits 6 if its outcome is unknown.
+
+### The `skydive` command line
+
+These come from `skydive`, the generic Skydive command line ([its guide](../guides/cli.md#the-skydive-command-line)), with its own exit codes. It also uses [`SESSION_NOT_FOUND`](#session_not_found) and [`SCREEN_CAPTURE_UNAVAILABLE`](#screen_capture_unavailable), and passes on the Skydive reasons above (for example [`NO_CREDENTIALS`](#no_credentials)) where it has no reason of its own. With `SKYDIVE_ERROR_FORMAT=json` it prints the typed error as one JSON line.
+
+#### `PLATFORM_UNSUPPORTED`
+
+Type `UNSUPPORTED`, exit code 4. `skydive run --desktop` on an OS with no desktop add-on yet (Linux and macOS today). It is refused before anything is opened or written. Use `skydive run --grid`, or run it on Windows.
+
+#### `DESKTOP_POLICY_MISSING`
+
+Type `UNSUPPORTED`, exit code 2. `skydive run --desktop` with the model: refused until permission and activity checks stand in front of the real mouse and keyboard, as they do for Wifedive. Nothing was opened or written. For desktop control with those checks, use Wifedive (`portos wifedive`). `skydive run --desktop --no-agent` still checks the screen capture.
+
+#### `SESSION_IN_USE`
+
+Type `CONFLICT`, exit code 5. Another run holds the saved session (its lock). Nothing was started. Wait for it to end, or use another `--session` name.
+
+#### `SESSION_INVALID`
+
+Type `INVALID_PARAMS`, exit code 2. The session name is not allowed (1 to 40 lower-case letters, digits and `-`), or `--new` was given for a name that exists, or `--fresh` without a session. Nothing was written.
+
+#### `STORE_UNWRITABLE`
+
+Type `UNAVAILABLE`, exit code 1. The session store (`--store`, `SKYDIVE_STORE` or the platform's data folder) cannot be written: check its permissions and free space. The message names the folder.
+
+#### `SESSION_NEWER`
+
+Type `INVALID_CONFIG`, exit code 2. The session was saved by a newer version (a newer format). It was left as it is. Update `skydive` to use it.
+
+#### `NOT_SIGNED_IN`
+
+Type `DENIED`, exit code 3. There is no usable ChatGPT sign-in (Codex's `auth.json`), or the server refused it. `data.cause` has the Skydive reason, such as [`NO_CREDENTIALS`](#no_credentials) or [`UNAUTHORIZED`](#unauthorized). Sign in with Codex (or pass `--codex-auth`), then retry.

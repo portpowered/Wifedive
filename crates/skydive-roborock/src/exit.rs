@@ -13,7 +13,7 @@ use portos_jsonrpc::{ErrorCode, RpcError, error_codes};
 use serde_json::{Value, json};
 
 use crate::robot::RobotError;
-use crate::sessions::{SessionError, SessionErrorKind};
+use crate::sessions::{Refusal, SessionError};
 
 /// The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop
 /// came before the first camera picture, or `check` passed.
@@ -135,12 +135,12 @@ impl From<RobotError> for Failure {
 impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Self {
         let message = e.to_string();
-        match e.kind {
-            SessionErrorKind::Usage => Self::new(USAGE, error_codes::INVALID_PARAMS, "SESSION_INVALID", message),
-            SessionErrorKind::NotFound => Self::new(USAGE, error_codes::NOT_FOUND, "SESSION_NOT_FOUND", message),
-            SessionErrorKind::InUse => Self::new(SESSION_IN_USE, error_codes::CONFLICT, "SESSION_IN_USE", message),
-            SessionErrorKind::Unwritable => Self::new(STORE_UNWRITABLE, error_codes::UNAVAILABLE, "STORE_UNWRITABLE", message),
-            SessionErrorKind::Unreadable => Self::new(STORE_UNREADABLE, error_codes::INVALID_CONFIG, "STORE_UNREADABLE", message),
+        match e.refusal {
+            Refusal::Invalid => Self::new(USAGE, error_codes::INVALID_PARAMS, "SESSION_INVALID", message),
+            Refusal::NotFound => Self::new(USAGE, error_codes::NOT_FOUND, "SESSION_NOT_FOUND", message),
+            Refusal::InUse => Self::new(SESSION_IN_USE, error_codes::CONFLICT, "SESSION_IN_USE", message),
+            Refusal::Unwritable => Self::new(STORE_UNWRITABLE, error_codes::UNAVAILABLE, "STORE_UNWRITABLE", message),
+            Refusal::Newer => Self::new(STORE_UNREADABLE, error_codes::INVALID_CONFIG, "STORE_UNREADABLE", message),
         }
     }
 }

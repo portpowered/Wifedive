@@ -4407,6 +4407,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 name = "skydive"
 version = "0.8.3"
 dependencies = [
+ "dirs 6.0.0",
  "openh264",
  "portos-jsonrpc 0.8.3",
  "portos-skydive",
@@ -4416,11 +4417,26 @@ dependencies = [
  "portos-skydive-media",
  "portos-skydive-transport",
  "portos-testkit",
- "portos-windows-desktop",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "skydive-cli"
+version = "0.8.3"
+dependencies = [
+ "clap",
+ "portos-jsonrpc 0.8.3",
+ "portos-testkit",
+ "serde_json",
+ "skydive",
+ "skydive-windows",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4478,6 +4494,15 @@ dependencies = [
  "sha1 0.11.0",
  "skydive-turn",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "skydive-windows"
+version = "0.8.3"
+dependencies = [
+ "portos-windows-desktop",
+ "skydive",
  "tracing",
 ]
 

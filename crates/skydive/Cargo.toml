@@ -18,17 +18,19 @@ portos-skydive-input = { path = "../portos-skydive-input" }
 portos-skydive-media = { path = "../portos-skydive-media" }
 # The host-pushed audio source (`pushed`) the call's up lane reads; a workspace crate.
 portos-skydive-audio = { path = "../portos-skydive-audio" }
-portos-windows-desktop.workspace = true
 portos-jsonrpc.workspace = true
 # H.264 for pictures the host draws, on every platform. Already in Cargo.lock (0.9.10) through
 # portos-rtc-receiver; nothing is downloaded. Built from the bundled OpenH264 source.
 openh264 = "0.9"
 thiserror.workspace = true
 tracing.workspace = true
+# Saved sessions (`sessions`, moved from skydive-roborock for the `skydive` CLI): the platform's data
+# folder and `session.json`/`runs.jsonl`. Both already in Cargo.lock; nothing is downloaded.
+dirs.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
-serde_json.workspace = true
 # Temporary store folders for the store tests (already in Cargo.lock).
 tempfile.workspace = true
 

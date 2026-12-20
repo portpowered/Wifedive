@@ -1,0 +1,108 @@
+//! The dependency rule (library design 4.1, part 2 section 6.1), read from `cargo metadata`: the
+//! engine (the facade `skydive` and the `portos-skydive-*` crates under it) depends on no Port OS
+//! crate and on no add-on or consumer, but the listed edges that the engine carve removes. Desktop
+//! control lives in the OS add-ons (`skydive-windows`), which the CLI pulls in per OS.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+
+/// The engine box.
+const ENGINE: [&str; 7] = [
+    "skydive",
+    "portos-skydive-core",
+    "portos-skydive-transport",
+    "portos-skydive-media",
+    "portos-skydive-input",
+    "portos-skydive-audio",
+    "portos-skydive-overlay",
+];
+
+/// Edges that break the rule today and are still to go: the allowlist reaches empty with the engine
+/// carve (library design section 12, steps 1, 3 and 4), a separate track. Each entry must still
+/// exist: remove it when its edge goes. The direct `skydive → portos-windows-desktop` edge went
+/// with `skydive-windows` (part 2, E1).
+const ALLOWED: [(&str, &str); 4] = [
+    // Step 1 removes it: the transport's typed errors become `skydive::Error` (same reasons).
+    ("portos-skydive-transport", "portos-jsonrpc"),
+    // Step 1 removes it: the facade's errors stop wrapping `RpcError`.
+    ("skydive", "portos-jsonrpc"),
+    // Step 4 removes it: the portable `Key` (today in the Win32 crate, its `keys` module only off Windows).
+    ("portos-skydive-input", "portos-windows-desktop"),
+    // Steps 1 and 3 remove it: the session loop moves out of the plugin crate, its Windows parts to `skydive-windows`.
+    ("skydive", "portos-skydive"),
+];
+
+/// One edge of the workspace graph: from, to, and the `cfg(...)` it is limited to.
+#[derive(Debug)]
+struct Edge {
+    from: String,
+    to: String,
+    target: Option<String>,
+}
+
+/// The workspace's packages and their normal and build dependencies on other workspace packages.
+fn graph() -> (BTreeSet<String>, Vec<Edge>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
+        .current_dir(&root)
+        .output()
+        .expect("cargo metadata runs");
+    assert!(out.status.success(), "cargo metadata: {}", String::from_utf8_lossy(&out.stderr));
+    let meta: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let packages = meta["packages"].as_array().unwrap();
+    let members: BTreeSet<String> = packages.iter().map(|p| p["name"].as_str().unwrap().to_owned()).collect();
+    let mut edges = Vec::new();
+    for p in packages {
+        for d in p["dependencies"].as_array().unwrap() {
+            let to = d["name"].as_str().unwrap();
+            if d["kind"].as_str() == Some("dev") || !members.contains(to) {
+                continue;
+            }
+            edges.push(Edge {
+                from: p["name"].as_str().unwrap().to_owned(),
+                to: to.to_owned(),
+                target: d["target"].as_str().map(str::to_owned),
+            });
+        }
+    }
+    (members, edges)
+}
+
+#[test]
+fn the_engine_depends_on_no_port_os_crate_but_the_listed_ones() {
+    let (members, edges) = graph();
+    for e in ENGINE {
+        assert!(members.contains(e), "{e} is not a workspace member any more: update ENGINE");
+    }
+    let bad: BTreeSet<(String, String)> = edges
+        .iter()
+        .filter(|e| ENGINE.contains(&e.from.as_str()) && !ENGINE.contains(&e.to.as_str()))
+        .map(|e| (e.from.clone(), e.to.clone()))
+        .filter(|(f, t)| !ALLOWED.contains(&(f.as_str(), t.as_str())))
+        .collect();
+    assert!(bad.is_empty(), "the engine depends on crates outside it: {bad:?}");
+    let stale: Vec<_> = ALLOWED.iter().filter(|(f, t)| !edges.iter().any(|e| e.from == *f && e.to == *t)).collect();
+    assert!(stale.is_empty(), "these allowed edges are gone; remove them from ALLOWED: {stale:?}");
+}
+
+#[test]
+fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_windows_only() {
+    let (_, edges) = graph();
+    let to = |from: &str, to: &str| edges.iter().filter(|e| e.from == from && e.to == to).collect::<Vec<_>>();
+    // The direct edge only: the facade still reaches the Win32 crate through the allowed engine
+    // edges above (its portable `keys` module off Windows) until the engine carve.
+    assert!(to("skydive", "portos-windows-desktop").is_empty(), "the facade must not depend on portos-windows-desktop directly");
+    let desktop = to("skydive-windows", "portos-windows-desktop");
+    assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
+    assert!(desktop.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{desktop:?}");
+    // The CLI pulls the add-on in on Windows only, so it builds on every OS.
+    let addon = to("skydive-cli", "skydive-windows");
+    assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{addon:?}");
+}

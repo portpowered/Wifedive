@@ -1,0 +1,22 @@
+[package]
+name = "skydive-windows"
+description = "Skydive's Windows add-on: the desktop as a surface the model sees, and the real mouse and keyboard as its input."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+skydive = { path = "../skydive" }
+
+# The desktop parts the facade no longer carries (part 2, section 6.1): screen capture and
+# `SendInput`, through the Port OS Win32 wrappers. A workspace crate; nothing is downloaded.
+[target.'cfg(windows)'.dependencies]
+portos-windows-desktop.workspace = true
+# A warning when the screen cannot be captured; already in Cargo.lock.
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,457 @@
+//! `skydive`: the model plays a toy grid game or drives this computer's desktop.
+//!
+//! ```text
+//! skydive run --grid                                  # the model plays the grid game
+//! skydive run --grid --no-agent                       # a scripted walker plays it instead (no model)
+//! skydive run --desktop --no-agent                    # one capture of this desktop (Windows)
+//! skydive run --grid --session practice               # save the agent's session
+//! skydive check                                       # what this computer can run
+//! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
+//! ```
+//!
+//! Nothing is written unless `--session` names a session (or `--new` makes one). Stop with
+//! Ctrl-C, `SIGTERM` or `--seconds`. Exit codes: [`skydive_cli::exit`].
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
+
+use clap::{ArgGroup, Args, Parser, Subcommand};
+use skydive::sessions::{self, RunLine, Session};
+use skydive::{Config, Credentials, Event, Frame, Frames, InputSink as _, Stop};
+use skydive_cli::exit::Failure;
+use skydive_cli::grid::{self, GridInput};
+
+/// The scripted walker's pace: a step, then this long before the next.
+const STEP_PACE: Duration = Duration::from_millis(20);
+/// The doors the scripted walker reaches before it stops (without `--seconds`).
+const SCRIPT_DOORS: u64 = 3;
+/// How often the grid is drawn while a call takes pictures.
+const DRAW_EVERY: Duration = Duration::from_millis(33);
+
+#[derive(Parser, Debug)]
+#[command(name = "skydive", version, about = "The model plays a toy grid game or drives this computer's desktop.")]
+struct Cli {
+    /// Where sessions are saved (or `SKYDIVE_STORE`); the platform's data folder otherwise.
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Start a call: the model plays the grid game (`--grid`) or drives this desktop (`--desktop`).
+    Run(RunArgs),
+    /// Say what this computer can run, and what this check does not cover yet.
+    Check,
+    /// List the saved sessions (or show or remove one).
+    Sessions {
+        #[command(subcommand)]
+        action: Option<SessionsAction>,
+    },
+}
+
+#[derive(Args, Debug)]
+#[allow(clippy::struct_excessive_bools)] // command-line switches
+#[command(group(ArgGroup::new("what").required(true).args(["grid", "desktop"])))]
+struct RunArgs {
+    /// The toy grid game, drawn in-process (every OS).
+    #[arg(long)]
+    grid: bool,
+    /// This computer's desktop (Windows only for now). Only with `--no-agent` for now: the model is
+    /// refused until permission and activity checks are in front of the real mouse and keyboard.
+    #[arg(long)]
+    desktop: bool,
+    /// What the model should do: text, or @file to read it from a file.
+    #[arg(long)]
+    instructions: Option<String>,
+    /// No model. `--grid`: a scripted walker plays (three doors, or `--seconds`). `--desktop`: one
+    /// capture of the screen, reported; no input is sent.
+    #[arg(long)]
+    no_agent: bool,
+    /// Stop after this many seconds.
+    #[arg(long)]
+    seconds: Option<u64>,
+    /// Codex's auth.json, when not in the usual place.
+    #[arg(long)]
+    codex_auth: Option<PathBuf>,
+    /// Start or continue the saved session with this name (lower-case letters, digits and `-`,
+    /// up to 40). Without it nothing is saved.
+    #[arg(long)]
+    session: Option<String>,
+    /// Start a new session; refused if the name exists. Without `--session` it is named
+    /// `run-YYYYMMDD-HHMM`.
+    #[arg(long)]
+    new: bool,
+    /// Keep the session's tasks and notes and forget its conversation.
+    #[arg(long)]
+    fresh: bool,
+    /// A test model server on this computer, with made-up credentials (for tests).
+    #[arg(long, hide = true)]
+    test_server: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionsAction {
+    /// A session's tasks, notes and run log.
+    Show { name: String },
+    /// Remove a session (asks first).
+    Rm {
+        name: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
+    let cli = Cli::parse();
+    let result = match &cli.command {
+        Command::Run(args) => run(cli.store.as_deref(), args),
+        Command::Check => {
+            check(cli.store.as_deref());
+            Ok(())
+        }
+        Command::Sessions { action } => sessions_command(cli.store.as_deref(), action.as_ref()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(f) => {
+            eprintln!("skydive: {}", f.message());
+            if std::env::var("SKYDIVE_ERROR_FORMAT").is_ok_and(|v| v == "json") {
+                eprintln!("{}", f.json_line());
+            }
+            ExitCode::from(f.code())
+        }
+    }
+}
+
+/// This OS's name, as the refusal says it.
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// How a run's driving ended, for the session's run log.
+struct Ended {
+    reason: String,
+    moves: u64,
+    reaction_ms: Option<u64>,
+}
+
+fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
+    // Refused before anything is opened or written.
+    if args.desktop && !cfg!(windows) {
+        return Err(Failure::platform_unsupported(os_name()));
+    }
+    if args.desktop && !args.no_agent {
+        return Err(Failure::desktop_policy_missing());
+    }
+    let request =
+        sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: store.map(Path::to_path_buf) };
+    let mut session = sessions::open(&request, sessions::wall_now())?;
+    if let Some(s) = &session {
+        eprintln!("{}", s.banner());
+        if let Some(notice) = s.notice() {
+            eprintln!("{}", sessions::notice_line(notice));
+        }
+    }
+    let started = (sessions::wall_now(), Instant::now());
+    let stop = Stop::new();
+    watch_ctrl_c(&stop);
+    if let Some(s) = args.seconds {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(s)); // the run's length, not a wait for state
+            stop.stop();
+        });
+    }
+    let result = if args.grid { run_grid(args, &stop, session.as_mut()) } else { run_desktop() };
+    if let Some(s) = session {
+        let ended = result.as_ref().ok();
+        let line = RunLine {
+            start: started.0,
+            seconds: started.1.elapsed().as_secs_f64(),
+            end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
+            moves: ended.map_or(0, |e| e.moves),
+            reaction_ms: ended.and_then(|e| e.reaction_ms),
+            recording: None,
+        };
+        match (s.finish(&line), &result) {
+            (Err(e), Ok(_)) => return Err(e.into()),
+            // The run's own failure decides the exit code; the lost run line is a warning.
+            (Err(e), Err(_)) => eprintln!("skydive: warning: the session's run log was not saved: {e}"),
+            (Ok(()), _) => {}
+        }
+    }
+    result.map(drop)
+}
+
+fn push(frames: &Frames, pixels: &[u8], seen: u64) {
+    let (width, height) = (grid::SIZE.width, grid::SIZE.height);
+    frames.push_seen(Frame::Rgba { width, height, stride: width as usize * 4, pixels }, Instant::now(), seen);
+}
+
+fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Result<Ended, Failure> {
+    let world: grid::Shared = Arc::default();
+    let (surface, frames) = skydive::surface(grid::SIZE);
+    let snapshot = |world: &grid::Shared| world.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if args.no_agent {
+        // The walker drives the game through its input, as the model would.
+        let mut input = GridInput::new(Arc::clone(&world));
+        let mut pixels = Vec::new();
+        let mut drawn = 0u64;
+        while !stop.is_stopped() {
+            let w = snapshot(&world);
+            w.draw(&mut pixels);
+            push(&frames, &pixels, w.seen);
+            drawn += 1;
+            if args.seconds.is_none() && w.doors >= SCRIPT_DOORS {
+                break;
+            }
+            if let Some(d) = w.toward(w.door) {
+                input.key(d.key(), true).map_err(|e| Failure::failed(e.0))?;
+                input.key(d.key(), false).map_err(|e| Failure::failed(e.0))?;
+            }
+            std::thread::sleep(STEP_PACE); // the walker's pace
+        }
+        let w = snapshot(&world);
+        println!("grid: {} steps, {} doors reached, {} pictures drawn", w.steps, w.doors, drawn);
+        return Ok(Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), moves: w.steps, reaction_ms: None });
+    }
+    // The drawing thread: a picture every slot while the call takes them.
+    let done = Arc::new(AtomicBool::new(false));
+    let drawer = {
+        let (world, done) = (Arc::clone(&world), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut pixels = Vec::new();
+            while !done.load(Ordering::Acquire) {
+                if frames.wanted() {
+                    let w = world.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    w.draw(&mut pixels);
+                    push(&frames, &pixels, w.seen);
+                }
+                std::thread::sleep(DRAW_EVERY); // the drawing pace
+            }
+        })
+    };
+    let builder = Config::builder().surface(surface).input(GridInput::new(Arc::clone(&world)));
+    let result = call(args, builder, grid::INSTRUCTIONS, stop, session);
+    done.store(true, Ordering::Release);
+    let _ = drawer.join();
+    let w = snapshot(&world);
+    println!("grid: {} steps, {} doors reached", w.steps, w.doors);
+    result.map(|(reason, reaction_ms)| Ended { reason, moves: w.steps, reaction_ms })
+}
+
+/// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent. (With the
+/// model it is refused before this, [`Failure::desktop_policy_missing`].)
+#[cfg(windows)]
+fn run_desktop() -> Result<Ended, Failure> {
+    let desktop = skydive_windows::desktop(skydive::Size::new(1920, 1080))
+        .map_err(|e| Failure::screen_capture_unavailable(format!("the screen cannot be captured: {e}")))?;
+    let (size, picture) = (desktop.surface.size(), desktop.surface.picture_size());
+    println!(
+        "desktop: captured the screen into a {}x{} surface; the model would be sent {}x{}; no input was sent",
+        size.width, size.height, picture.width, picture.height
+    );
+    Ok(Ended { reason: "script_done".into(), moves: 0, reaction_ms: None })
+}
+
+#[cfg(not(windows))]
+fn run_desktop() -> Result<Ended, Failure> {
+    Err(Failure::platform_unsupported(os_name()))
+}
+
+/// One call with the model until it ends or `stop`: the end reason and the last reaction time.
+fn call(
+    args: &RunArgs,
+    mut builder: skydive::ConfigBuilder,
+    default_instructions: &str,
+    stop: &Stop,
+    session: Option<&mut Session>,
+) -> Result<(String, Option<u64>), Failure> {
+    let instructions = match args.instructions.as_deref() {
+        Some(text) => match text.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
+            None => text.to_owned(),
+        },
+        None => default_instructions.to_owned(),
+    };
+    builder = builder.instructions(instructions);
+    if let Some(path) = &args.codex_auth {
+        builder = builder.credentials(Credentials::CodexFile(path.clone()));
+    }
+    if let Some(url) = &args.test_server {
+        builder = builder.credentials(Credentials::Fake).endpoint(test_server(url)?).loopback();
+    }
+    if let Some(store) = session.and_then(Session::take_store) {
+        builder = builder.store(store);
+    }
+    let config = builder.build()?;
+    eprintln!("connecting to the model ...");
+    let mut call = skydive::start(config)?;
+    // An unreadable store was told at the start.
+    if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
+        eprintln!("{}", sessions::notice_line(notice));
+    }
+    eprintln!("the call is open (Ctrl-C to stop)");
+    let mut reaction_ms = None;
+    let mut events = Vec::new();
+    let mut last_row = Instant::now();
+    while !stop.is_stopped() && !call.is_finished() {
+        events.clear();
+        call.poll_events(&mut events);
+        for e in &events {
+            if let Event::Closed { reason } = e {
+                eprintln!("the call ended: {reason}");
+            }
+        }
+        if last_row.elapsed() >= Duration::from_secs(1) {
+            last_row = Instant::now();
+            let s = call.status();
+            let t = s.timing;
+            reaction_ms = t.reaction_ms.or(reaction_ms);
+            eprintln!(
+                "actions {} · reaction {} (model ~{}, network {}, ours {})",
+                s.actions,
+                show(t.reaction_ms),
+                show(t.model_ms),
+                show(t.network_ms),
+                show(t.action_ms)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50)); // the status loop's poll interval
+    }
+    let report = call.end();
+    eprintln!(
+        "call ended ({}): {} actions, {} pictures sent",
+        report.reason.as_deref().unwrap_or("closed"),
+        report.actions,
+        report.frames_sent
+    );
+    Ok((report.reason.unwrap_or_else(|| "closed".into()), reaction_ms))
+}
+
+fn show(ms: Option<u64>) -> String {
+    ms.map_or_else(|| "-".into(), |ms| format!("{ms} ms"))
+}
+
+/// `skydive check`: what this computer can run. It reads; it writes nothing.
+fn check(store: Option<&Path>) {
+    println!("skydive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
+    println!("  ✓ grid game (run --grid): built in");
+    if cfg!(windows) {
+        println!("  ✓ desktop control (run --desktop): the Windows add-on is built in; screen capture only (--no-agent)");
+        println!("    for now: the model is refused until permission and activity checks are in front of it");
+    } else {
+        println!("  ✗ desktop control (run --desktop): not available on {} yet", os_name());
+    }
+    let root = sessions::store_root(store);
+    if root.is_dir() {
+        let n = skydive::store::list(&root).len();
+        println!("  ✓ session store: {} ({n} sessions)", root.display());
+    } else {
+        println!("  · session store: {} (not made yet: nothing is written without --session)", root.display());
+    }
+    println!("  · not checked yet: the ChatGPT sign-in (present and not expired) and STUN reachability");
+}
+
+/// `skydive sessions [show <name> | rm <name> [--yes]]`.
+fn sessions_command(store: Option<&Path>, action: Option<&SessionsAction>) -> Result<(), Failure> {
+    let root = sessions::store_root(store);
+    let out = match action {
+        None => sessions::list(&root),
+        Some(SessionsAction::Show { name }) => sessions::show(&root, name)?,
+        Some(SessionsAction::Rm { name, yes }) => sessions::remove(&root, name, *yes, ask)?,
+    };
+    print!("{out}");
+    Ok(())
+}
+
+/// Asks on the terminal; anything but `y` or `yes` is no.
+fn ask(question: &str) -> bool {
+    use std::io::Write as _;
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// `--test-server`: only a server on this computer: an `http` or `https` URL whose host is
+/// `localhost`, an address in 127.0.0.0/8 or `[::1]`, with no user part.
+fn test_server(url: &str) -> Result<&str, Failure> {
+    let refused = || Failure::usage(format!("--test-server takes a server on this computer, not {url}"));
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).ok_or_else(refused)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(refused());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(h, _)| h).ok_or_else(refused)?,
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback { Ok(url) } else { Err(refused()) }
+}
+
+/// Ctrl-C (or `SIGTERM`) sets `stop` the first time; a second one ends the process.
+fn watch_ctrl_c(stop: &Stop) {
+    let stop = stop.clone();
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            return;
+        };
+        rt.block_on(async {
+            if interrupted().await {
+                eprintln!("stopping (Ctrl-C again to quit now)");
+                stop.stop();
+            }
+            if interrupted().await {
+                std::process::exit(130);
+            }
+        });
+    });
+}
+
+/// The next Ctrl-C or `SIGTERM`; false when neither can be watched.
+async fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return tokio::signal::ctrl_c().await.is_ok();
+        };
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r.is_ok(),
+            r = term.recv() => r.is_some(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_server;
+
+    #[test]
+    fn the_test_server_must_be_on_this_computer() {
+        for ok in ["http://127.0.0.1:8080/", "http://localhost:1/x", "http://[::1]:9/"] {
+            assert!(test_server(ok).is_ok(), "{ok}");
+        }
+        for bad in ["http://localhost:1@example.com/", "http://example.com/", "http://128.0.0.1:1/", "127.0.0.1:1"] {
+            assert!(test_server(bad).is_err(), "{bad}");
+        }
+    }
+}

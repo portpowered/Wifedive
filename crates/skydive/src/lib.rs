@@ -25,6 +25,8 @@
 //! but the model's server.
 //!
 //! The model can also hear: give the call samples you push ([`audio_in`], see [`audio`]).
+//!
+//! Named, saved sessions over a [`Store`] for command lines are in [`sessions`].
 
 pub mod audio;
 mod call;
@@ -33,6 +35,7 @@ mod credentials;
 mod encode;
 mod error;
 mod input;
+pub mod sessions;
 pub mod store;
 mod surface;
 

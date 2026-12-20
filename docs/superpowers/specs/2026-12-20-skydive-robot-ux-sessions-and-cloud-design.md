@@ -66,7 +66,7 @@ remember what it did and run unattended next to the services it talks to, the sa
 | Agent audio in | **None.** The facade has no audio input. The engine's audio lanes and Opus build only on Windows and macOS, and system devices open only on Windows: on Linux, so in the container, there is no audio at all. The robot's microphone goes through `MicGate` into a sink that only counts. | `skydive/src/call.rs` (`audio: None`), `mic.rs` |
 | Agent audio out | None, and none needed: the model has no voice. | same |
 | History | **None.** `StoreStart::memory()`. The engine's disk store (Wifedive's: one `state.json` plus `state.log`, locked by `state.lock`, capped at 64 MiB) is not reachable from the facade. | `skydive/src/call.rs`, `portos-skydive/src/edge/store/` |
-| CLIs | `skydive-roborock` (robot, simulator). No generic `skydive` CLI, no `skydive-windows` add-on yet: the facade still depends on `portos-windows-desktop`, which compiles to nothing off Windows. | `crates/` |
+| CLIs | `skydive-roborock` (robot, simulator). *Update (part 2, track E):* the generic `skydive` CLI (`skydive-cli`) and the `skydive-windows` add-on exist; the facade has no direct `portos-windows-desktop` edge, but still reaches it through the engine until the engine carve (6.1). | `crates/` |
 | Linux | `skydive-roborock` builds and its tests pass natively on Linux (checked in WSL, Rust 1.100). CI's Ubuntu and macOS jobs pass on main. Cross-checking from Windows stops at `ring`'s C build. | CI `ci.yml` matrix |
 | CI on main | Ubuntu and macOS pass. Windows failed three pushes running: twice on a test that flaked once each (`start_moves_and_stop_go_in_order` timed out waiting for a move's reply; a `portos-agent` card test, which also failed once on macOS), then on the SBOM script, which read `cargo metadata` as cp1252. The SBOM fix is on main (eace7d7e). The two flaky tests are not yet diagnosed. | GitHub Actions |
 | Container | `docker/skydive-roborock`: Debian slim, non-root, outbound only, Port OS home and Codex home mounted. Never built yet. | `docker/skydive-roborock/` |
@@ -506,21 +506,30 @@ flowchart BT
   game), `skydive check`, `skydive sessions`. It depends on each OS add-on through
   `[target.'cfg(...)'.dependencies]`, so one `cargo build` on each OS pulls in the right one. Where an
   add-on is not built yet, `--desktop` exits with "desktop control is not available on Linux yet"
-  (a typed error with `data.reason = "platform_unsupported"` and its own exit code). Everything else
+  (a typed error with `data.reason = "PLATFORM_UNSUPPORTED"` and its own exit code). Everything else
   works.
+  *Deviation (part 2, track E, controller ruling):* `skydive run --desktop` with the model is refused
+  (`UNSUPPORTED` / `DESKTOP_POLICY_MISSING`, exit 2) until Permission and Activity (the policy
+  `portos-computer-use` gives Wifedive) stand in front of the desktop input; the message points to
+  Wifedive (`portos wifedive`) for policy-backed desktop control. `skydive run --desktop --no-agent`
+  (one capture, no input) works on Windows. See open items (section 11).
 - **`skydive-roborock` stays the robot's binary (call).** It is an example app with its own panel,
   and the container runs it. Folding it into `skydive` would make the generic CLI carry one robot's
   controls.
 - **The facade drops `portos-windows-desktop` (call).** The Windows desktop parts move into
-  `skydive-windows`, as the first design's step 4 planned. The dependency rule test (4.1) then has an
-  empty allowlist.
+  `skydive-windows`, as the first design's step 4 planned. *As built (part 2, E1):* there is no direct
+  Windows edge from the facade now; the dependency rule test (`crates/skydive/tests/dependency_rule.rs`)
+  keeps an allowlist of four engine edges (transport → `portos-jsonrpc`, `skydive` → `portos-jsonrpc`,
+  `portos-skydive-input` → `portos-windows-desktop`, `skydive` → `portos-skydive`). The allowlist
+  reaches empty with the engine carve (library design section 12, steps 1, 3 and 4), a separate
+  track.
 
 ### 6.2 What "works on Linux and macOS" means, and how we check it
 
 | Level | Linux | macOS | Checked by |
 |---|---|---|---|
 | Workspace builds and tests pass | yes (CI Ubuntu; also WSL locally) | yes (CI macOS, when green) | CI matrix |
-| `skydive-roborock` sim run, scripted, no model | to do | to do | a CI step: `--robot sim --no-agent --seconds 10` |
+| `skydive-roborock` sim run, scripted, no model | in CI (also checked in WSL) | in CI | a CI step: `--robot sim --no-agent --seconds 10` |
 | `skydive-roborock` sim run with the real model | to do | to do | manual, in the container |
 | Robot through Port OS | to do (container) | not planned | the validation ladder (7.4) |
 | Desktop control | later (`skydive-linux`) | later (`skydive-macos`) | their own projects |
@@ -731,3 +740,15 @@ Still open: a Port OS token limited to one robot (backend).
 - Mixer block size and limiter curve.
 - The JSON log field names.
 - `check`'s timeouts and output format.
+
+## 11. Open items
+
+- **Desktop control with the model in `skydive`.** `skydive run --desktop` without `--no-agent` is
+  refused (`DESKTOP_POLICY_MISSING`) until Permission and Activity from `portos-computer-use` are put
+  in front of the desktop input (library design step 1 puts `Permission` in front of
+  `portos-computer-use`). Then lift the refusal, keep held-input release on drop, and add a test that
+  a denied action sends no input.
+- **The engine carve** (library design section 12, steps 1, 3 and 4) empties the dependency rule's
+  allowlist (6.1); each entry in `crates/skydive/tests/dependency_rule.rs` names the step that removes it.
+- **`skydive check`** does not check the ChatGPT sign-in (present, not expired) or STUN reachability yet.
+- **The container image build** joins CI as a job on pushes to main; it has not run yet.

@@ -225,6 +225,13 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
             }
         }
     }
+    // The `skydive` command line: `const REASON_X: &str = "REASON";` in its exit map.
+    let skydive_cli = std::fs::read_to_string(root.join("crates/skydive-cli/src/exit.rs")).unwrap();
+    let before = names.len();
+    for line in skydive_cli.lines().filter(|l| l.trim_start().starts_with("pub const REASON_")) {
+        names.push(line.split('"').nth(1).unwrap().to_owned());
+    }
+    assert!(names.len() >= before + 5, "could not parse the skydive command line's reasons");
     // The Skydive transport: `reason: "REASON"` and `ALL_REASONS`.
     for entry in std::fs::read_dir(root.join("crates")).unwrap() {
         let src = entry.unwrap().path().join("src");
