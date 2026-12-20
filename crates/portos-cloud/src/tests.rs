@@ -437,6 +437,25 @@ async fn f14_concurrent_401s_refresh_once() {
     f.assert_no_violations();
 }
 
+/// The runtime and a controller share one stored link: a refresh by one
+/// rotates the refresh token, and the other takes the stored grant instead
+/// of spending the old refresh token and losing the link.
+#[tokio::test(start_paused = true)]
+async fn f14_a_refresh_by_another_process_sharing_the_link_is_adopted() {
+    let f = Fixture::new(&[]);
+    let runtime = linked(&f).await;
+    let controller = f.tokens();
+    assert_eq!(controller.refresh_after_unauthorized("at-1").await.unwrap(), "at-2");
+    assert_eq!(runtime.refresh_after_unauthorized("at-1").await.unwrap(), "at-2", "the stored grant is taken");
+    assert_eq!(f.svc.state().refreshes, 1, "rt-1 is not spent twice");
+    assert!(runtime.is_linked().await && f.stored().is_some());
+
+    // The same stored grant as in memory: a real refresh.
+    assert_eq!(runtime.refresh_after_unauthorized("at-2").await.unwrap(), "at-3");
+    assert_eq!(f.svc.state().refreshes, 2);
+    f.assert_no_violations();
+}
+
 #[tokio::test(start_paused = true)]
 async fn f14_a_token_about_to_expire_is_refreshed_before_use() {
     let f = Fixture::new(&[]);

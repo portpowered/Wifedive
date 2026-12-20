@@ -12,6 +12,7 @@
 //! HTTP is injected ([`Http`]), so every rule here is tested against a
 //! scripted token service.
 
+pub mod controller;
 mod dpop;
 mod files;
 mod gateway;
@@ -517,6 +518,9 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
     }
 
     async fn refresh_locked(&self, slot: &mut Option<Grant>) -> Result<String, RpcError> {
+        if let Some(token) = self.adopt_stored(slot) {
+            return Ok(token);
+        }
         let Some(grant) = slot.as_ref() else { return Err(not_linked()) };
         let Some(refresh_token) = grant.refresh_token.clone() else {
             return Err(self.revoke(slot, "the access token expired and there is no refresh token; run `portos cloud link` again"));
@@ -544,10 +548,32 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
                 Ok(token)
             }
             TokenOutcome::Refused(e) if e.error == "invalid_grant" => {
+                // Another process may have spent the refresh token a moment ago.
+                if let Some(token) = self.adopt_stored(slot) {
+                    return Ok(token);
+                }
                 Err(self.revoke(slot, "Port OS Cloud no longer accepts this computer's link; run `portos cloud link` again"))
             }
             TokenOutcome::Refused(e) => Err(rejected(&e)),
         }
+    }
+
+    /// The grant another process sharing this link (the runtime and a
+    /// [`controller::Controller`]) refreshed and stored, if there is one: it
+    /// replaces the one in memory, whose refresh token that process spent.
+    fn adopt_stored(&self, slot: &mut Option<Grant>) -> Option<String> {
+        let current = slot.as_ref()?;
+        let stored = self.store.load().ok().flatten()?;
+        if stored.access_token == current.access_token
+            || stored.refresh_token == current.refresh_token
+            || stored.expires_at <= unix_now() + EXPIRY_MARGIN_SECS
+        {
+            return None;
+        }
+        let token = stored.access_token.clone();
+        *slot = Some(stored);
+        tracing::debug!("using the access token another process refreshed");
+        Some(token)
     }
 
     fn revoke(&self, slot: &mut Option<Grant>, message: &str) -> RpcError {
