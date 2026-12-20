@@ -33,6 +33,14 @@ pub trait PcmSource: Send {
         let _ = self.read(&mut sink);
         sink.len()
     }
+
+    /// The 48 kHz samples of time that went by with nothing captured just before what the last
+    /// [`read`](Self::read) gave (a host that stopped pushing, then went on); each gap is given
+    /// once. The up lane moves its RTP time on by it, so the stream keeps following capture time.
+    /// A source that never stops (a replay) has none.
+    fn take_gap(&mut self) -> u64 {
+        0
+    }
 }
 
 /// What a [`WavSource`] gives once the file has been played.

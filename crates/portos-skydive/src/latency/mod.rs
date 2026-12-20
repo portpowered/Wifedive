@@ -10,7 +10,7 @@ pub use portos_skydive_core::latency::{LatencySummary, Percentiles, SlowAction, 
 
 pub(crate) use collect::{Cell, Collector, ExecTiming, event_key};
 pub(crate) use lane::{Observer, start};
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) use speech::Speech;
 
 pub const DEFAULT_SLOW_ACTION_MS: u32 = 250;

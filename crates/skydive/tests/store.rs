@@ -296,3 +296,67 @@ fn a_refused_history_is_dropped_and_the_tasks_and_notes_are_kept() {
     let summary = Store::on(tmp.path()).unwrap().summary();
     assert_eq!((summary.tasks_open, summary.tasks_done, summary.notes, summary.items), (1, 1, 1, 0), "{summary:?}");
 }
+
+/// The host keeps one [`skydive::AudioIn`]: when the server refuses the saved history and the call
+/// is made again, what the host pushes reaches the second attempt (the first, stopped, does not
+/// take the samples with it).
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[test]
+fn pushed_audio_reaches_the_call_made_again_after_a_refused_history() {
+    /// 20 ms at 16 kHz.
+    const BLOCK: usize = 320;
+    /// Bigger than an Opus packet of silence, smaller than 20 ms of a half-scale tone.
+    const LOUD: usize = 50;
+    let _one = one_call();
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let fake = FakeSkydive::start_sessions([refuses_history(), Script::input_text()]);
+    let (surface, frames) = skydive::surface(Size::new(640, 360));
+    let drawing = Arc::new(AtomicBool::new(true));
+    let thread = {
+        let drawing = drawing.clone();
+        thread::spawn(move || {
+            let px: Vec<u8> = [40, 80, 160, 255].iter().copied().cycle().take(640 * 360 * 4).collect();
+            while drawing.load(Ordering::Acquire) {
+                frames.push(Frame::Rgba { width: 640, height: 360, stride: 640 * 4, pixels: &px });
+                thread::sleep(Duration::from_millis(20)); // the host's own drawing pace
+            }
+        })
+    };
+    let painter = Painter { drawing, thread: Some(thread) };
+    let (mic, samples) = skydive::audio_in(16_000);
+    let config = Config::builder()
+        .surface(surface)
+        .input(Nothing)
+        .instructions("Find the red ball.")
+        .credentials(Credentials::Fake)
+        .endpoint(fake.endpoint())
+        .loopback()
+        .connect_timeout(LIMIT)
+        .store(Store::on(tmp.path()).unwrap())
+        .audio_in(samples)
+        .build()
+        .unwrap();
+    let call = skydive::start(config).unwrap();
+    assert_eq!(call.notice(), Some(StoreNotice::HistoryDropped));
+    assert_eq!(fake.offers(), 2, "the call started again once");
+    // Nothing was pushed during the first attempt (nothing pushed is nothing sent), so every
+    // loud packet the server hears from here on came up the second attempt's lane.
+    assert_eq!(fake.audio().iter().filter(|p| p.len > LOUD).count(), 0, "{:?}", fake.audio());
+
+    let deadline = Instant::now() + LIMIT;
+    let mut at = 0usize;
+    while fake.audio().iter().filter(|p| p.len > LOUD).count() < 25 {
+        assert!(Instant::now() < deadline, "timed out waiting for loud audio at the second server: {:?}", fake.audio());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let tone: Vec<i16> =
+            (at..at + BLOCK).map(|i| (16_000.0 * (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin()) as i16).collect();
+        mic.push(&tone);
+        at += BLOCK;
+        thread::sleep(Duration::from_millis(20)); // the host's own pace: one block every 20 ms
+    }
+    let status = call.status();
+    assert!(status.open && !status.ended, "{status:?}");
+    drop(call.end());
+    drop(painter);
+}

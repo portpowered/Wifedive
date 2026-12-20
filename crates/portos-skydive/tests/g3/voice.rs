@@ -54,7 +54,7 @@ pub struct Live(pub Voice);
 impl AudioStart for Live {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
         let down = AudioDown::speaker_within(SpeakerConfig::default(), counters.clone(), wait)?;
-        Ok(AudioLanes { up: AudioUp::new(Box::new(self.0), counters)?, down })
+        Ok(AudioLanes { up: AudioUp::new(Box::new(self.0), counters)?, down: Some(down) })
     }
 }
 

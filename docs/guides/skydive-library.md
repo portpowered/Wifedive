@@ -44,6 +44,28 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 portable `Key` holding a virtual-key code) and `text`. Return an `InputError` to refuse a step;
 the model is told that the step failed.
 
+## What the model hears
+
+The model can hear samples you push; it has no voice, so nothing comes back down.
+
+```rust
+let (mic, samples) = skydive::audio_in(16_000);   // your rate, mono
+let config = Config::builder().surface(surface).input(MyGame::new()).audio_in(samples).build()?;
+// On your own thread, as the audio comes:
+mic.push(&block);                                   // &[i16], about 20 ms at a time
+```
+
+- Samples are resampled to 48 kHz and sent as Opus, 20 ms a packet, on Windows, macOS and Linux
+  (no sound device is needed, so this works in a container). Elsewhere the call has no audio.
+- Push at the audio's own pace, a block as its time goes by, not in a loop as fast as you can.
+- Nothing pushed means nothing sent: the server would take silence for a quiet user. A pause
+  (nothing for more than 60 ms) is kept as time, so what comes after it is placed when it was
+  captured. A backlog after a stall (in one push or in pieces) counts as audio, not as a pause.
+  To tell the two apart, the first 60 ms after a pause go up that much late.
+- At most one second waits to be sent; past that the oldest samples go (`AudioIn::dropped`
+  counts them). What is pushed before the call connects is dropped.
+- Without `audio_in` the model hears nothing. No audio is kept or logged.
+
 ## Calls
 
 - `skydive::start(config)` connects the call and waits until it is open. It sends the
@@ -89,7 +111,9 @@ let config = Config::builder().surface(surface).input(game).store(store).build()
   notice is `Unreadable`; `Store::notice()` says so before any call. The server refuses with a
   `protocol_error` close soon after the history frames went out (the engine's own rule,
   `portos_skydive::worker::RefusalWatch`); any other close keeps the saved conversation. If the
-  store cannot be changed after a refusal, `start` fails with `StoreUnwritable`.
+  store cannot be changed after a refusal, `start` fails with `StoreUnwritable`. A call started
+  again keeps the same input sink and the same `AudioIn`: what the host pushes reaches the new
+  attempt.
 
 ## Sign-in
 

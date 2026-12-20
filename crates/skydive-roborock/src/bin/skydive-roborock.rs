@@ -26,7 +26,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use portos_cloud::controller::BlockingController;
@@ -287,14 +287,14 @@ fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
     // The session next: one in use, or a store that cannot be written, is refused before the
     // robot starts.
     let request = sessions::Request { session: settings.session.clone(), new: args.new, fresh: args.fresh, store: settings.store.clone() };
-    let mut session = sessions::open(&request, wall_now())?;
+    let mut session = sessions::open(&request, sessions::wall_now())?;
     if let Some(s) = &session {
         log.say("session", &s.banner());
         if let Some(notice) = s.notice() {
             log.say("session", sessions::notice_line(notice));
         }
     }
-    let started = (wall_now(), Instant::now());
+    let started = (sessions::wall_now(), Instant::now());
     let stop = Stop::new();
     watch_ctrl_c(&stop, log);
     if let Some(s) = args.seconds {
@@ -392,10 +392,6 @@ fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
         None => result.map(drop),
     }
 }
-
-/// The wall clock, to name a session and stamp its run log. Not a deadline.
-#[rustfmt::skip]
-fn wall_now() -> SystemTime { SystemTime::now() }
 
 /// The robot's sign-in failure, if one ended the run.
 fn signed_out(messenger: Option<&EndpointMessenger>) -> Option<Failure> {

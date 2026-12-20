@@ -1,5 +1,6 @@
-//! The audio edge (`skydive-audio`, wire Task 24b): the session's microphone (or a WAV replay) up
-//! to the transport's audio track, and the server's audio track down to the speaker.
+//! The audio edge (`skydive-audio`, wire Task 24b): the session's microphone (or a WAV replay, or
+//! samples the host pushes) up to the transport's audio track, and the server's audio track down
+//! to the speaker when there is a down lane (a call that only listens has none).
 //!
 //! One thread runs both lanes of `portos-skydive-audio` every [`TICK`]. It opens them first (each
 //! device may take up to 5 s, so the session never waits for it), then waits for the transport to
@@ -31,7 +32,7 @@ use portos_skydive_transport::transport::Outbound;
 use super::{LoopClock, MediaSignals};
 use crate::clock::SessionClock;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use lanes::AudioLanes;
 #[cfg(windows)]
 pub use lanes::SystemAudio;
@@ -46,7 +47,8 @@ pub const INBOX_CAPACITY: usize = 64;
 const RATE: u64 = 48_000;
 
 /// The audio devices a session's audio edge runs on (`SessionDeps::audio`): the system's
-/// microphone and speaker ([`SystemAudio`], Windows), or a test's (a WAV replay, fake devices).
+/// microphone and speaker ([`SystemAudio`], Windows), samples the host pushes with no down lane
+/// ([`SourceAudio`], Windows, macOS and Linux), or a test's (a WAV replay, fake devices).
 pub trait AudioStart: Send {
     /// Opens both lanes, counting into `counters`. Runs on the audio thread, so it may wait for the
     /// devices, as `wait` allows: [`START_TIMEOUT`](portos_skydive_audio::START_TIMEOUT) for the two
@@ -55,8 +57,21 @@ pub trait AudioStart: Send {
     ///
     /// # Errors
     /// The codec could not start, or the test's source could not be read.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &portos_skydive_audio::StartWait) -> Result<AudioLanes, AudioError>;
+}
+
+/// Samples the host gives (a [`PushedSource`](portos_skydive_audio::PushedSource), a replay) as
+/// the up lane, and no down lane: the model hears, and has no voice. Opens no device, so it works
+/// where there is none (the container). Where the lanes are not built, the call has no audio
+/// ([`AudioStats::failed`]).
+pub struct SourceAudio(pub Box<dyn portos_skydive_audio::PcmSource>);
+
+impl AudioStart for SourceAudio {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn open(self: Box<Self>, counters: Arc<AudioCounters>, _wait: &portos_skydive_audio::StartWait) -> Result<AudioLanes, AudioError> {
+        Ok(AudioLanes { up: portos_skydive_audio::AudioUp::new(self.0, counters)?, down: None })
+    }
 }
 
 /// What the session gives the audio edge when it starts it.
@@ -72,7 +87,7 @@ pub struct AudioCtx {
     pub signals: MediaSignals,
     /// Set when the session stops the lane.
     pub stop: Arc<AtomicBool>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub(crate) speech: Option<portos_skydive_transport::timing::ObservationSender<crate::latency::speech::Audio>>,
 }
 
@@ -86,16 +101,16 @@ impl AudioCtx {
             time,
             signals,
             stop: Arc::new(AtomicBool::new(false)),
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             speech: None,
             recording: None,
         }
     }
 
     pub(crate) fn with_speech(self, tx: portos_skydive_transport::timing::ObservationSender<crate::latency::speech::Audio>) -> Self {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         return Self { speech: Some(tx), ..self };
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             drop(tx);
             self
@@ -120,6 +135,8 @@ pub struct AudioStats {
     pub counts: AudioCounts,
     /// Server packets the pump dropped because the lane was behind.
     pub inbox_dropped: u64,
+    /// Server packets thrown away because the call has no down lane (it only listens).
+    pub unheard: u64,
     /// The microphone's level and the model's voice's level as it arrives: RMS, 0..1.
     pub up_level: f32,
     pub down_level: f32,
@@ -168,6 +185,7 @@ pub struct AudioView {
     microphone: AtomicU8,
     speaker: AtomicU8,
     inbox_dropped: AtomicU64,
+    unheard: AtomicU64,
     levels: [AtomicU32; 2],
     level_updates: [AtomicU32; 2],
 }
@@ -179,7 +197,10 @@ const REOPENING: u8 = 3;
 const ABSENT: u8 = 4;
 
 /// [`DeviceState`] in an atomic: 0 is "none".
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "the lanes, which store it, are Windows and macOS only"))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code, reason = "the lanes, which store it, are built on Windows, macOS and Linux only")
+)]
 const fn state_code(s: Option<DeviceState>) -> u8 {
     match s {
         None => 0,
@@ -213,6 +234,7 @@ impl AudioView {
             speaker: state_of(self.speaker.load(Ordering::Relaxed)),
             counts: self.counters.snapshot(),
             inbox_dropped: self.inbox_dropped.load(Ordering::Relaxed),
+            unheard: self.unheard.load(Ordering::Relaxed),
             up_level: level(0),
             down_level: level(1),
             up_level_updates: self.level_updates[0].load(Ordering::Relaxed),
@@ -264,7 +286,7 @@ pub fn rtp_at(clock: &SessionClock, now: portos_skydive_core::time::MonoTime) ->
     u64::try_from(u128::from(ns) * u128::from(RATE) / u128::from(NS_PER_S)).unwrap_or(u64::MAX)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn run(start: Box<dyn AudioStart>, ctx: AudioCtx, view: &Arc<AudioView>, inbox: &Receiver<Vec<u8>>) {
     let wait = portos_skydive_audio::StartWait::until_stopped(ctx.stop.clone());
     match start.open(view.counters.clone(), &wait) {
@@ -277,7 +299,10 @@ fn run(start: Box<dyn AudioStart>, ctx: AudioCtx, view: &Arc<AudioView>, inbox: 
 }
 
 /// What failed, for the log: the kind only (an OS message or a path never reaches a log line).
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "the lanes, which log it, are Windows and macOS only"))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code, reason = "the lanes, which log it, are built on Windows, macOS and Linux only")
+)]
 const fn what(e: &AudioError) -> &'static str {
     match e {
         AudioError::Codec(_) => "the Opus codec failed",
@@ -291,14 +316,14 @@ const fn what(e: &AudioError) -> &'static str {
     }
 }
 
-/// No audio lanes here (libopus is built for Windows and macOS only).
-#[cfg(not(any(windows, target_os = "macos")))]
+/// No audio lanes here (libopus is built for Windows, macOS and Linux only).
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn run(_start: Box<dyn AudioStart>, _ctx: AudioCtx, view: &Arc<AudioView>, _inbox: &Receiver<Vec<u8>>) {
     view.failed.store(true, Ordering::Release);
     tracing::warn!("skydive audio: no audio lanes on this system");
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod lanes;
 
 #[cfg(test)]

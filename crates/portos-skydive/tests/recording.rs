@@ -1,5 +1,5 @@
 //! G2 recording through the worker and str0m, entirely on loopback with fake capture and audio.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -67,7 +67,10 @@ struct Devices(Arc<FakeDevices>);
 
 impl AudioStart for Devices {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        Ok(AudioLanes { down: speaker_lane_within(&self.0, counters.clone(), wait)?, up: microphone_lane_within(&self.0, counters, wait)? })
+        Ok(AudioLanes {
+            down: Some(speaker_lane_within(&self.0, counters.clone(), wait)?),
+            up: microphone_lane_within(&self.0, counters, wait)?,
+        })
     }
 }
 

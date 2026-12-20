@@ -1,4 +1,5 @@
-//! Skydive's audio lanes on Windows (Skydive Windows plan §5.2, W7 and W8).
+//! Skydive's audio lanes (Skydive Windows plan §5.2, W7 and W8): devices on Windows, Opus and
+//! host-pushed samples on Windows, macOS and Linux.
 //!
 //! **Up (W7):** the microphone, captured by WASAPI in the communications
 //! category so Windows runs its echo cancellation on it, or a WAV file
@@ -49,36 +50,44 @@
 //! is reopened from there). The devices run on threads of their own and meet
 //! the lanes at bounded sample queues.
 //!
+//! **Host-pushed samples (Skydive part 2, 5.2):** [`pushed`] gives a host
+//! (a mixer, a robot's microphone, a WebRTC peer) a [`Pusher`] for 16-bit
+//! mono at its own rate; the up lane reads them at 48 kHz from the
+//! [`PushedSource`]. This is how the container, which has no sound devices,
+//! gives the model something to hear.
+//!
 //! The pure parts build and test on every system: [`counters`], [`level`],
-//! [`resample`], [`wav`], [`source`] (the WAV replay), the play queue and
-//! the device supervisor. The Opus lanes need libopus (Windows and macOS, as
-//! in `portos-rtc-receiver`); the devices are Windows only (`wasapi`).
+//! [`resample`], [`wav`], [`source`] (the WAV replay), [`pushed`], the play
+//! queue and the device supervisor. The Opus lanes need libopus, built from
+//! its bundled source (Windows, macOS and Linux, as in `skydive-rtc`); the
+//! devices are Windows only (`wasapi`).
 //!
 //! `unsafe` is allowed only in `wasapi`, where each block makes one call or
 //! pointer access and says why it is sound.
 
-// Without libopus (Linux) the lanes are left out, and without WASAPI (macOS
-// too) the device supervisor is driven only by tests: the parts only they
-// use would warn as unused.
+// Without libopus (other systems) the lanes are left out, and without WASAPI
+// (macOS and Linux too) the device supervisor is driven only by tests: the
+// parts only they use would warn as unused.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod anchor;
 pub use anchor::{CapturePacket, Continuity, SampleAnchor};
 pub mod counters;
 mod device;
-#[cfg(all(any(test, feature = "test-util"), any(windows, target_os = "macos")))]
+#[cfg(all(any(test, feature = "test-util"), any(windows, target_os = "macos", target_os = "linux")))]
 pub mod fake;
 mod lane;
 pub mod level;
 mod play;
+pub mod pushed;
 pub mod resample;
 pub mod source;
 mod status;
 pub mod wav;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod down;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod up;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -86,13 +95,14 @@ mod wasapi;
 
 pub use counters::{AudioCounters, AudioCounts};
 pub use device::{START_TIMEOUT, StartWait};
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use down::{AudioDown, Pushed};
 pub use level::LevelReader;
 pub use play::PlayTap;
+pub use pushed::{PushedSource, Pusher, pushed};
 pub use source::{PcmSource, WavEnd, WavSource};
 pub use status::{AecEffect, DeviceState, DeviceStatus, EchoCancellation, MicReport};
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use up::AudioUp;
 #[cfg(windows)]
 pub use wasapi::{MicConfig, SpeakerConfig, microphone_named};

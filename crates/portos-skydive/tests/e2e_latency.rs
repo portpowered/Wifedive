@@ -5,7 +5,7 @@ mod anchors;
 #[path = "e2e_latency/budget.rs"]
 mod budget;
 mod call;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "e2e_latency/replay.rs"]
 mod replay;
 #[path = "e2e_latency/scene.rs"]
@@ -246,7 +246,7 @@ fn overlapping_actions_cannot_claim_the_same_frame() {
     assert_eq!(e.summary().coverage.measured, 0);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[test]
 fn record_replay_matches_live_collector() {
     replay::check();

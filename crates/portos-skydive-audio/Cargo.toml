@@ -1,6 +1,6 @@
 [package]
 name = "portos-skydive-audio"
-description = "Skydive's audio lanes on Windows: microphone up (WASAPI communications capture with the OS echo cancellation, or a WAV replay) as 48 kHz Opus 20 ms packets, and Opus down to the speaker, with per-stage counters."
+description = "Skydive's audio lanes: microphone up (WASAPI communications capture with the OS echo cancellation on Windows, host-pushed samples or a WAV replay) as 48 kHz Opus 20 ms packets, and Opus down to the speaker, with per-stage counters."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,11 +15,11 @@ test-util = []
 [dependencies]
 thiserror.workspace = true
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 # Opus, the WebRTC audio codec: encodes the microphone, decodes the model's
-# voice. Already in Cargo.lock (same version) through portos-rtc-receiver,
-# built from the bundled libopus source; no download. The same targets as
-# there.
+# voice. Already in Cargo.lock (same version) through portos-rtc-receiver and
+# skydive-rtc, built from the bundled libopus source with CMake (opusic-sys);
+# no download, no system library. skydive-rtc already builds it on Linux.
 opus = "0.4"
 
 [target.'cfg(windows)'.dependencies]

@@ -247,7 +247,21 @@ impl AudioUp {
     fn read(&mut self) -> Result<bool, AudioError> {
         let started = self.frame_index > 0;
         match &mut self.input {
-            Input::Source(source) => source.read(&mut self.pending).map(|()| true),
+            Input::Source(source) => {
+                let before = self.pending.len();
+                source.read(&mut self.pending)?;
+                let gap = source.take_gap();
+                if gap > 0 {
+                    // Nothing came for a while: the partial frame from before the gap would be
+                    // glued to what came after it. It goes, and the RTP time moves on over it and
+                    // over the gap. Before the first packet too: the engine fixes the stream's
+                    // place on the session clock when the transport connects, before the first
+                    // read, and a host may start pushing well after that.
+                    self.pending.drain(..before);
+                    self.rtp_time += gap + before as u64;
+                }
+                Ok(true)
+            }
             Input::Microphone(mic) => Ok(mic.read(&mut self.pending, &mut self.anchors, &mut self.rtp_time, started)),
         }
     }
@@ -355,6 +369,55 @@ mod tests {
         up.poll(&mut |_| true).unwrap();
         assert_eq!(level.updates(), 1);
         assert!((level.get() - 0.1).abs() < 1e-3);
+    }
+
+    /// A source that gives scripted reads, each with a gap before it.
+    struct Script(std::collections::VecDeque<(usize, u64)>, u64);
+
+    impl PcmSource for Script {
+        fn read(&mut self, out: &mut Vec<f32>) -> Result<(), AudioError> {
+            if let Some((n, gap)) = self.0.pop_front() {
+                out.extend(std::iter::repeat_n(0.1, n));
+                self.1 = gap;
+            }
+            Ok(())
+        }
+
+        fn take_gap(&mut self) -> u64 {
+            std::mem::take(&mut self.1)
+        }
+    }
+
+    #[test]
+    fn a_gap_in_the_source_moves_time_on_and_drops_the_partial_frame() {
+        let script = Script([(FRAME + 100, 0), (FRAME, 4_800), (FRAME, 0)].into(), 0);
+        let mut up = AudioUp::new(Box::new(script), Arc::default()).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            up.poll(&mut |p| {
+                times.push(p.rtp_time);
+                true
+            })
+            .unwrap();
+        }
+        let after_gap = (FRAME + 100 + 4_800) as u64;
+        assert_eq!(times, [0, after_gap, after_gap + FRAME as u64], "the 100 waiting samples went with the gap");
+        assert_eq!(up.pending.len(), 0);
+    }
+
+    #[test]
+    fn a_gap_before_the_first_packet_counts_too() {
+        let script = Script([(0, 0), (FRAME, 9_600)].into(), 0);
+        let mut up = AudioUp::new(Box::new(script), Arc::default()).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..2 {
+            up.poll(&mut |p| {
+                times.push(p.rtp_time);
+                true
+            })
+            .unwrap();
+        }
+        assert_eq!(times, [9_600], "the host started pushing 200 ms after the lane");
     }
 
     #[test]
