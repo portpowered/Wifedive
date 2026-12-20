@@ -59,8 +59,8 @@ remember what it did and run unattended next to the services it talks to, the sa
 | Panel | Camera on the left; a column of 8 buttons on the right (Forward, Back, Turn left, Turn right, Turn around, Happy, Sad, Alarm); a status line. Designed at 1280×720, sent at 1024×576. | `skydive-roborock/src/panel.rs` |
 | A step | 0.3 m, 30° or 180°, as one `remote-control/move` of 1 s. The live robot's endpoint reports ±0.3 m/s, ±0.8 rad/s and 1–5 s in whole seconds. The simulator's defaults are wider (±1.57 rad/s, 0.1–10 s in 0.1 s steps). | `moves.rs`, `skydive-sim/src/robot.rs` `Bounds::default`, the endpoint's remote-control configuration |
 | Holding | A held button sends back-to-back steps, each sent 150 ms before the last ends. | `controls.rs`, `portos.rs` |
-| Queue | None. A press while a step is pending is dropped (`dropped_clicks`). The code assumes a running move cannot be cut off: the simulator refuses a second one (`MoveInProgress`). | `controls.rs`, `skydive-sim/src/robot.rs` |
-| Stop | Only `end-session` (leave remote control). `stop-session` is not sent anywhere: the `Robot` trait has `start_session`, `move_and_wait` and `end_session`. | `robot.rs`, `portos.rs` |
+| Queue | None. A press while a step is pending is dropped (`dropped_clicks`). The code assumes a running move cannot be cut off, and the simulator refuses a second one (`MoveInProgress`). The real robot lets a newer move take over (3.1). | `controls.rs`, `skydive-sim/src/robot.rs` |
+| Stop | Only `end-session` (leave remote control). `stop-session`, which the robot says halts at once even mid-move, is not sent anywhere. Nothing sends `return-to-dock`: the `Robot` trait has `start_session`, `move_and_wait` and `end_session`. | `robot.rs`, `portos.rs` |
 | Arcs | The robot takes velocity and turn rate together, but no button uses both. | `moves.rs` |
 | Sounds | Three fixed clips, sent over the call's audio track (`media-player/play-audio` as a fallback). | `sounds.rs`, `portos.rs` |
 | Agent audio in | **None.** The facade has no audio input. The engine's audio lanes and Opus build only on Windows and macOS, and system devices open only on Windows: on Linux, so in the container, there is no audio at all. The robot's microphone goes through `MicGate` into a sink that only counts. | `skydive/src/call.rs` (`audio: None`), `mic.rs` |
@@ -76,136 +76,148 @@ remember what it did and run unattended next to the services it talks to, the sa
 
 ## 3. The robot's control panel
 
-### 3.1 The problem, in numbers
+### 3.1 What the robot takes
 
-The model makes about one decision per second. A press is one 1-second step, so a path of ten pieces
-takes ten decisions and stops between each. A curve is impossible: there is no button for driving and
-turning at once. Holding a button drives smoothly, but only straight or on the spot.
+From the robot's own remote-control description (read 2026-12-20):
 
-The fix moves the fine timing from the model to our controller. The model says *where*, once. The
-controller turns that into a chain of robot moves and sends each just before the last one ends. That
-is the same split games use: the player clicks a destination and the unit's controller steers.
+| Message | What it does |
+|---|---|
+| `start-session` | Enter remote control, driving off the dock. Answers once the robot is standing still. |
+| `move {velocity, omega, duration, seqNum}` | Drive at `velocity` (m/s, + forward) and `omega` (rad/s, + left) for `duration` ms. Answers on accept. **A newer move takes over.** |
+| `stop-session` | **Halt at once, even mid-move,** and stay in remote control. |
+| `end-session` | Leave remote control. The robot stays where it is and does not dock on its own. |
+| `robotic-vacuum-cleaner/return-to-dock` | Drive home to the dock. |
+| `robotic-vacuum-cleaner/go-to-point` | Drive to a map point by its own path planning (not under remote control). |
 
-### 3.2 The new panel
+Limits on this robot today: ±0.3 m/s, ±0.8 rad/s, 1–5 s in whole seconds. The remote-control session goes
+idle after about 30 s without a move, and the next move re-enters it. The robot reports no position
+(`spatial/pose` is empty).
 
-Designed at 1280×720 and scaled as today. The camera area shrinks from 960 to 880 px wide, so the
-right column can hold the pad.
+**Finer steps come from Port OS (owner).** The Roborock route today reports 1–5 s in whole seconds.
+Port OS is ours, so the route is extended to take shorter moves, down to whatever the robot carries
+out faithfully: `{"velocity": 0.2, "omega": 0.0, "duration": 500}` becomes an ordinary move, and
+shorter ones too if the robot holds up. Milestone R0 tries 500, 250 and 100 ms and measures what the
+robot actually does. Port OS then reports the shortest step that works as `minDuration` and
+`durationIncrement`. Skydive reads the limits from the endpoint, so nothing in Skydive changes when
+the route does.
+
+Two things the code assumes today are wrong for the real robot, and change: that a running move
+cannot be cut off (`controls.rs`, the simulator's `MoveInProgress`), and that Stop must wait for a
+move to end.
+
+### 3.2 What the model is given (call)
+
+The model makes about one decision a second and sees the robot through a perspective camera. The
+simplest controls that still reach the robot's full precision are **buttons for single steps, a typed
+move line where each token is one robot move, and saved macros**. The steering pad from the first
+draft is dropped: clicking a floor point in a top-down sketch asks the model to turn a perspective
+camera picture into floor distances, which is where it is weakest. A typed `F0.6 L45` says the same
+thing with no estimate. It can come back later if the model turns out to be good at it.
 
 ```text
 ┌──────────────────────────────────────────────┬───────────────────────────┐
-│                                              │  STEERING PAD  (top-down) │
-│                                              │   · · · · · · · · · · ·   │
-│                                              │   · · · · ·1.5m · · · ·   │
-│              CAMERA (880×495)                │   · · ·  ╭──╮ · · · · ·   │
-│                                              │   · · ·  │  ◌ ghost path  │
-│                                              │   · · ·  ╰╮ · · · · · ·   │
-│                                              │   · · · · ▲ robot · · ·   │
-│                                              │  [Slow|Normal]   [STOP]   │
-├──────────────────────────────────────────────┤  ▲ Fwd  ▼ Back  ↶ L ↷ R  ↻│
-│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│  ♪ Happy  Sad  Alarm      │
-│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │  ♪ C D E F G A B C        │
+│                                              │ ▲ Forward     ▼ Back      │
+│                                              │ ↶ Left 30°    ↷ Right 30° │
+│              CAMERA (880×495)                │ ↻ Turn around             │
+│                                              │ [Slow|Normal]   [ STOP ]  │
+│                                              │ [ ⌂ GO HOME ]             │
+│                                              ├───────────────────────────┤
+│                                              │ MACROS          [● Rec]   │
+│                                              │ [square] [s-curve] [peek] │
+│                                              │ [back-out] [ … ] [ … ]    │
+├──────────────────────────────────────────────┤ ♪ Happy  Sad  Alarm       │
+│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│                           │
+│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │                           │
 ├──────────────────────────────────────────────┴───────────────────────────┤
-│ move #14 running · queued 2 · last done #13 · slow · reaction 0.61 s      │
+│ move #14 running · queued 2.0 s · last done #13 · slow · reaction 0.61 s  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-**(call)** Every control is drawn into the picture the model sees, so it learns them from the screen
-and the instructions. No new tool types are needed: everything is a click, a key or typed text.
+Every control is drawn into the picture the model sees, so no new tool types are needed: everything
+is a click, a key or typed text. The app writes a short "controls" block into the instructions (the
+grammar, the step size, the macro names, "STOP when unsure"), under 600 characters.
 
-### 3.3 Each control, and what it turns into
+### 3.3 The move line, and what each token sends
 
-| Control | Model's action | What the controller does | What reaches the robot |
-|---|---|---|---|
-| **Steering pad** | One click on a point of floor (top-down, robot at the bottom middle, 2 m ahead, ±1.5 m to the sides, 0.25 m grid) | Fits one arc from the robot to the point (curvature `κ = 2y / (x² + y²)` for a point `x` ahead and `y` to the left). Splits it into whole-second pieces at ≤0.3 m/s and ≤0.8 rad/s. A point behind the robot turns on the spot first. | 1–7 `move`s, each with `velocity` and `omega` together, sequential `seqNum`, each sent 150 ms before the last ends |
-| **Second pad click while driving** | Another click | Appended to the queue as the next arc, starting from where the first ends. Two clicks make an S. | More moves in the same chain |
-| **Ghost path** | (none: drawn) | Draws the queued path on the pad so the model sees what it asked for | nothing |
-| **Drive buttons** | Click (one step) or hold | As today, but a click joins the queue instead of being dropped when one is pending | 1 `move` per step |
-| **Move line** | Click the field, type `F0.6 L45 AR0.5`, click Go (or Enter) | Parses up to 8 tokens into the queue. A bad token refuses the whole line and the status line says which. | The moves for each token, chained |
-| **Slow / Normal** | Click | Slow halves every speed, so 1-second pieces cover half the distance | Lower `velocity` and `omega` |
-| **STOP** | Click (or Esc) | Clears the queue and sends `remote-control/stop-session` without waiting for the running move's reply. A new robot operation, `Robot::stop`. | `stop-session` |
-| **Sound buttons** | Click | As today | Audio on the call (or `play-audio`) |
-| **Note keys** | Click | Plays one 250 ms note | A short synthesized clip |
-| **Note line** | Type `C5 E5 G5 C6 /fast`, click ▶ | Synthesizes the phrase (up to 4 s) and plays it as one clip | One clip |
-
-**Move line grammar (call):**
-
-| Token | Meaning | Default |
+| Token | Meaning | Moves sent (`velocity`, `omega`, `duration`) |
 |---|---|---|
-| `F<m>`, `B<m>` | forward or back by metres | `F` alone = 0.3 m |
-| `L<deg>`, `R<deg>` | turn on the spot | `L` alone = 30° |
-| `AL<m>`, `AR<m>` | a quarter-circle arc left or right with that radius | 0.5 m |
-| `W<s>` | wait (the queue pauses) | 1 s |
+| `F0.6` | forward 0.6 m | (0.3, 0, 2000) |
+| `F0.5` | forward 0.5 m | (0.25, 0, 2000): the speed is lowered so it lands exactly |
+| `F0.1` | forward 0.1 m | (0.2, 0, 500) |
+| `B0.3` | back 0.3 m | (−0.3, 0, 1000) |
+| `F2` | forward 2 m | (0.286, 0, 5000) then (0.286, 0, 2000): one move holds at most 5 s |
+| `L45`, `R90` | turn on the spot | (0, 0.785, 1000), (0, −0.785, 2000) |
+| `AL0.5`, `AR0.5` | quarter-circle arc with that radius | (0.262, ±0.524, 3000): `velocity ÷ omega` = radius |
+| `M0.2,0,0.5` | **one raw robot move:** velocity, omega, seconds | (0.2, 0, 500) |
+| `W2` | wait 2 s | nothing |
+| `@square` | play a saved macro | its moves |
 
-**How a token becomes Roborock moves.** The robot takes one message, `remote-control/move` with
-`velocity` (m/s, + is forward), `omega` (rad/s, + is left), `duration` (ms) and `seqNum`. The live
-robot allows ±0.3 m/s, ±0.8 rad/s and 1–5 s in whole seconds. Speed is continuous and only the time
-is stepped, so the controller picks the shortest whole-second time that fits, then lowers the speed
-to land exactly. No token is rounded.
+The rule: take the shortest time that fits within the limits, round it up to the route's step, and
+lower the speed to land exactly. The table assumes an extended route with 0.5 s steps; a finer route only makes the times closer. On
+today's route, with whole seconds, `F0.1` becomes (0.1, 0, 1000) instead: same distance, slower. `M` is the escape hatch
+that says exactly what Port OS sends, so anything the robot can do, the model can type. Each move in
+a chain is sent 150 ms before the last ends (a newer move takes over), so the robot does not stop
+between tokens. Limits are read from the endpoint, so another robot gets other numbers.
 
-| Token | Moves sent (`velocity`, `omega`, `duration`) | Why |
-|---|---|---|
-| `F0.6` | (0.3, 0, 2000) | 0.6 m at full speed is exactly 2 s |
-| `F0.5` | (0.25, 0, 2000) | 0.5 m needs 1.67 s at full speed, so 2 s at a lower speed |
-| `B0.3` | (−0.3, 0, 1000) | |
-| `F2` | (0.286, 0, 5000) then (0.286, 0, 2000) | 6.7 s rounds up to 7 s, more than one move's 5 s cap, so it is split |
-| `L45` | (0, 0.785, 1000) | 0.785 rad in 1 s is within ±0.8 |
-| `R90` | (0, −0.785, 2000) | |
-| `L180` | (0, 0.785, 4000) | today's Turn around |
-| `AR0.5` | (0.262, −0.524, 3000) | a quarter circle of radius 0.5 m is 0.785 m and 1.571 rad; `velocity ÷ omega` = radius |
-| `AL0.2` | (0.157, 0.785, 2000) | at a tight radius the turn-rate limit sets the time, not the speed |
-| `W1` | nothing for 1 s | the robot stays in remote control and does not move |
-| pad click | one arc move (up to 5 s) or a split arc, after a turn on the spot when the point is behind | the same arc formula |
+A bad token refuses the whole line, and the status line says which token. At most 12 tokens per line.
 
-Each move in a chain is sent 150 ms before the last ends, as a held button is today, so the robot
-does not stop between tokens. The `seqNum` counts up across the whole chain. The robot's limits are
-read from the endpoint, not hard-coded, so another robot with other limits gets other numbers.
+### 3.4 Macros: named moves the robot remembers (call)
 
-**Note line grammar (call):** notes `C4`–`C7` with `#` and `b`, `-` for a rest, and a tempo suffix
-`/slow` (400 ms), `/normal` (250 ms) or `/fast` (150 ms). At most 16 notes and 4 s. The synthesized
-square-plus-sine timbre matches the droid sounds. It is our own small synth, not MIDI: MIDI would add
-a parser and a dependency for what is a tone list.
+A **macro** is a named list of moves, stored as exactly the moves Port OS receives:
 
-### 3.4 Rules the controller keeps
+```json
+{ "name": "square", "moves": [[0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000],
+                               [0.3, 0, 2000], [0, 0.785, 2000], [0.3, 0, 2000], [0, 0.785, 2000]] }
+```
 
-- **The queue holds at most 6 s of driving (call),** counted in move seconds, whatever made them (pad
-  clicks, buttons, the move line). A piece that would go past 6 s is refused whole and shown as
-  "queue full". At about one model decision a second, that keeps the robot within one or two pictures
-  of what the model last saw.
-- **Stop always wins, as far as the robot lets it.** STOP, `end-session`, a call ending, a stop signal
-  or an error clears the queue before anything else is sent. Stop is sent at once, from outside the
-  thread that waits on the running move.
-- **The queue never outlives the model's attention (call).** If the model has made no action for 10 s
-  while the robot drives, the controller finishes the current move and drops the rest.
-- **One move in flight.** The controller sends the next move only after the last is accepted, timed to
-  start 150 ms before the last ends, as today.
-- **Bounds come from the endpoint.** Speeds, turn rates and durations are clamped to the robot's
-  remote-control configuration, as today. The simulator is started with the same bounds the robot
-  reports (today it uses its own wider defaults), so tests see whole-second moves.
-- **Unknown, settle first (rung 6, section 7.4):** whether `stop-session` cuts off a running move and
-  whether moves can follow it without a new `start-session`, and whether a move sent while one runs
-  replaces it or is refused. The 150 ms lead already relies on overlap being accepted. If Stop cannot
-  cut a move off, every piece the controller sends is capped at 1 s, so Stop takes effect within
-  about 1 s. The simulator then copies whatever the robot does.
-- The simulated robot runs the same controller, so every rule is tested in the simulator first.
+- **Save from a line:** type `save square: F0.6 L90 F0.6 L90 F0.6 L90 F0.6 L90` in the move line.
+- **Record:** click ● Rec, drive with buttons or lines, click ● Rec again and type a name. What was
+  sent is saved.
+- **Play:** click its button or type `@square` (it can sit inside a line: `F0.3 @square B0.3`).
+  `delete square` removes it.
+- **Where they live:** with `--session`, in `<store>/<session>/macros.json`, so the same session
+  remembers them run after run. `--macros <file>` also loads read-only macros the owner wrote, shared
+  by every session. Without either, macros last for the run only (nothing is written, 5.12).
+- **Limits:** 12 macro buttons, names up to 16 characters, at most 60 s of moves per macro. A
+  macro is played like a line, through the same queue, so Stop clears it like anything else.
+- The agent's own notes can say what a macro is for ("peek: turn left 90°, look, turn back"). The
+  names are in the instructions block, so a continued session knows them from the start.
 
-### 3.5 What the model is told (call)
+### 3.5 Stop, Go home, and the queue
 
-The instructions gain a short "controls" block that the app writes, not the user: the pad's scale, the
-grammar of both lines, "STOP when unsure", and the size of a step. This is the host-declared actions
-idea from 5.14. The block is under 600 characters, so it costs little of the context.
+- **STOP (Esc):** clears the queue, then sends `stop-session` at once, without waiting for the running
+  move's reply. The robot halts and stays in remote control, so the next click drives again.
+- **⌂ GO HOME:** clears the queue, then `stop-session`, `end-session`, `return-to-dock`. The status
+  line shows the vacuum's state until it reports it is docked. The call can stay up, so the model sees
+  the trip home. A click on any drive control while going home re-enters remote control (the robot
+  abandons the trip).
+- **The queue holds at most 6 s of driving,** counted in move seconds whatever made them. A line or
+  macro that would go past it is refused whole and shown as "queue full". Exception: a macro played on
+  its own may run up to its 60 s, because the owner or model saved it on purpose; Stop still clears it.
+- **The queue never outlives the model's attention:** if the model makes no action for 10 s while the
+  robot drives a line (not a macro), the controller finishes the current move and drops the rest.
+- **Idle:** the robot drops remote control after about 30 s without a move. The next move re-enters
+  it on its own, and the `seqNum` keeps counting, so the controller needs no keep-alive.
+- **Bounds come from the endpoint.** The simulator takes the same bounds and copies the robot's
+  rules: a newer move takes over and Stop halts at once.
 
 ### 3.6 How it maps onto the library
 
 | Piece | Crate | New or changed |
 |---|---|---|
-| Panel layout, pad, text fields, ghost path | `skydive-roborock::panel` | changed |
-| Path fitting (point → arcs → moves) | `skydive-roborock::path` | new, pure functions, unit tested |
-| Queue, Stop, idle drop | `skydive-roborock::controls` | changed |
-| Move and note line parsers | `skydive-roborock::script` (shares the token code) | changed |
+| Panel layout, macro row, text fields | `skydive-roborock::panel` | changed |
+| Token → moves, splitting | `skydive-roborock::script` | changed; pure functions |
+| Macros: save, record, load, store | `skydive-roborock::macros` | new |
+| Queue, Stop, Go home, idle drop | `skydive-roborock::controls` | changed |
+| `Robot::stop`, `Robot::go_home`, a move that takes over a running one | `skydive-roborock::robot`, `portos.rs`, `skydive-sim` | changed |
 | Note synth | `skydive-roborock::sounds` | changed |
-| Typed text reaching the panel | `skydive` `InputSink` (text and key events already arrive) | none |
 
-No engine change. The facade already delivers clicks, keys and typed text to the host.
+**Notes.** notes `C4`–`C7` with `#` and `b`, `-` for a rest, and a tempo suffix
+`/slow` (400 ms), `/normal` (250 ms) or `/fast` (150 ms). At most 16 notes and 4 s. The synthesized
+square-plus-sine timbre matches the droid sounds. It is our own small synth, not MIDI: MIDI would add
+a parser and a dependency for what is a tone list.
+
+No engine change: the facade already delivers clicks, keys and typed text to the host.
 
 ## 4. Saved sessions and history
 
@@ -505,28 +517,80 @@ Each rung must pass before the next. Rungs 1–5 run on the desktop's Docker fir
 | 3 | Scripted simulator run (`--robot sim --no-agent`) | no | the script's moves are carried out |
 | 4 | Simulator with the real model, 60 s, the act-fast instructions | no | reaction within 20% of the desktop's (0.55 s) |
 | 5 | Robot camera only: start, first picture, end; no moves, no sounds | no | first picture under 20 s, about 10 pictures a second |
-| 6 | Supervised robot run: one pad click, one sound, Stop mid-move, then one move sent while another runs. The owner watches. | yes | the owner confirms the motion; the log answers the two unknowns in section 3.4; the session is saved |
+| 6 | Supervised robot run: one move line, one macro, Stop mid-move, Go home. The owner watches. | yes | the owner confirms the motion; the robot docks; the session is saved |
 | 7 | Supervised agent run, 2 minutes, a named session; a second run continues it | yes | the run log shows both runs; the second run knows the first's tasks |
 
 Rungs 6 and 7 need the owner's go-ahead each time, as today.
 
-## 8. Order of work
+## 8. Milestones and how each is checked
 
-1. **Make CI on main reliable:** find the cause of the two flaky tests (section 2). Add the sim smoke
-   step and the image build to CI.
-2. **Panel v2:** path fitting, queue, Stop, pad, move line, notes. In the simulator first, then one
-   supervised robot run.
-3. **Saved sessions:** the facade's `Store`, the CLI's `--session`, `sessions` and the run log.
-4. **Audio in and out in the facade,** the mixer, the robot's microphone to the agent, the owner's
-   microphone on the desktop. Then `--view`.
-5. **`skydive-cli` and `skydive-windows`:** split the Windows parts out of the facade and empty the
-   dependency allowlist.
-6. **Cloud:** the `check` command, JSON logs, exit codes, the token export commands, the VM runbook,
-   and the validation ladder.
-7. **Remote owner audio and viewer** over Port OS signalling and TURN (`skydive-relay`).
+Each milestone ends with something the owner can see working. Robot runs need the owner's go-ahead
+each time, as today.
 
-Steps 2 and 3 can run side by side (different files). Step 4 touches the facade, and so does step 3,
-so they go one after the other.
+| # | Milestone | Done when |
+|---|---|---|
+| **R0** | **Robot facts** (supervised, about 10 min, a script, no model) | the questions below have measured answers |
+| **R1** | **Move line, Stop, Go home** in the simulator, then on the robot | the move line drives the robot; Stop halts mid-move; Go home docks |
+| **R2** | **Macros**: save, record, play, stored per session | a macro saved in one run plays in the next |
+| **R3** | **Saved sessions**: `--session`, `sessions`, run log | a second run continues the first's tasks and notes |
+| **R4** | **The agent hears**: audio input in the facade, mixer, robot mic and owner mic; `--view` | the agent answers something said on the owner's mic while driving |
+| **R5** | **One CLI on every OS**: `skydive-cli`, `skydive-windows`, audio lanes on Linux | CI builds and smoke-runs it on Windows, Linux and macOS |
+| **R6** | **Azure VM**: tokens injected, `check`, JSON logs, the validation ladder (7.4) | a supervised robot run driven from the VM |
+| **R7** | **The owner and the VM over WebRTC** through the relay, offer and answer over SSH | the owner talks to the agent and watches its picture from their desktop |
+
+Order: R0 first (its answers set Port OS's step and the simulator's rules). Then R1 and R3 side by
+side (different files). R2 follows R1 and R3. Then R4 → R5 → R6 → R7. CI on main is made reliable
+along the way (the two flaky tests in section 2), and a simulator smoke step and the image build
+join CI in R5.
+
+### 8.1 R0: what the robot is asked, and how it is measured
+
+The robot reports no position, so **the camera is the measuring tool.** The difference between
+consecutive pictures says when the robot starts and stops moving. Comparing a picture with one taken
+before a move says whether it came back to the same place and heading. Each check is a short scripted
+run that records the camera, the messages and their times.
+
+| Question | Script | Measured |
+|---|---|---|
+| How fast does a move start? | one 1 s move from standing | time from send to the first changed picture |
+| Does Stop halt mid-move? | a 3 s move, `stop-session` after 1 s | time from Stop to the last changed picture |
+| Does a newer move take over? | a 3 s forward, then a turn after 1 s | the turn starts within about one move's start time |
+| How short a move holds up? | the same 0.1 m forward as 500, 250 and 100 ms moves (on a test route) | distance (tape mark in view) and whether it moves at all |
+| How accurate is a turn? | `L360`, and `L90` ×4 | the last picture against the first |
+| How accurate is a path? | a 0.6 m square | the last picture against the first; offset from a tape mark |
+| Do chained moves run smooth? | `F0.6 F0.6 F0.6` with the 150 ms lead | no still pictures between moves |
+| Does idle re-entry work? | a move, 35 s still, a move | the second move runs without `start-session` |
+| Does Go home work? | Go home from a metre off the dock | the vacuum reports docked |
+
+The results go into the robot's notes in the guide, and set Port OS's `durationIncrement` and the
+simulator's start delay and turn error.
+
+### 8.2 Tests that prove each piece correct
+
+**Without a robot (every push, in CI):**
+
+- **Token → moves:** every row of the 3.3 table as an exact test, on today's whole-second route and on
+  a finer one. Splitting at 5 s. Refusing a bad token, and a whole line with it. Rounding never
+  exceeds the limits.
+- **Macros:** save, record, play, delete; reading back `macros.json` gives the same moves; `@name`
+  inside a line; the 12-button and 60 s limits; nothing written without `--session` or `--macros`.
+- **Controller against a fake Port OS:** the exact messages and their order for a chain, a macro,
+  Stop (sent at once, while a move is still running, and the queue is empty afterwards) and Go home
+  (`stop-session`, `end-session`, `return-to-dock`). The `seqNum` keeps counting across idle
+  re-entry. The 6 s queue cap and the 10 s idle drop.
+- **Simulator with the robot's rules** (a newer move takes over, Stop halts at once, R0's measured
+  start delay): the square comes back within 5 cm and 3°; an S made of `AL0.5 AR0.5` ends where the
+  arcs say; Stop mid-move halts within one simulator step; a recorded macro replays to the same pose.
+
+**With the real model, in the simulator (before each robot milestone):**
+
+- "Drive to the red box", "make a square and stop where you started", "back out of the corner":
+  success, time and moves per task, against a baseline from the previous milestone.
+- Memory: run 1 is told to save a macro called `peek`; run 2, same session, is told only "peek",
+  and passes if it plays the macro.
+
+**On the robot (supervised):** R0's checks again after each milestone that touches moving, so a
+change that makes driving worse shows up as a number.
 
 ## 9. Decisions from the owner (2026-12-20)
 
@@ -539,11 +603,16 @@ so they go one after the other.
 6. The owner's link to the VM: one WebRTC session through the relay. The offer and answer go over SSH
    first (5.4).
 
-Still open: a Port OS token limited to one robot (backend), and the two robot unknowns in 3.4.
+7. Finer moves: Port OS extends the Roborock route to shorter durations; R0 picks the step (3.1).
+8. Stop clears the queue and halts the running move (`stop-session` does halt at once). A Go home
+   button docks the robot (3.5).
+9. Macros: named, saved moves the robot remembers per session (3.4).
+
+Still open: a Port OS token limited to one robot (backend).
 
 ## 10. Left to the builder
 
-- Pad scale and grid, ghost-path drawing, exact layout pixels.
+- Exact layout pixels, macro button styling, the Rec indicator.
 - Arc splitting when a piece is shorter than one second (lower the speed, not the duration).
 - The note synth's timbre and envelope.
 - Mixer block size and limiter curve.
