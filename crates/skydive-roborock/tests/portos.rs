@@ -17,7 +17,7 @@ use skydive_roborock::app::App;
 use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, remote_control_from_endpoint};
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
-use skydive_roborock::{Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
+use skydive_roborock::{BatchLimits, Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
 use skydive_rtc::{PacketPath, UdpPath};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -35,12 +35,13 @@ type Handler = Box<dyn Fn(&str, &Value) -> Result<Value, ControllerError> + Send
 /// A messenger that logs every message (`interface/message`, body) and answers with `handler`.
 struct FakeMessenger {
     log: Mutex<Vec<(String, Value)>>,
+    timeouts: Mutex<Vec<(String, Duration)>>,
     handler: Handler,
 }
 
 impl FakeMessenger {
     fn new(handler: impl Fn(&str, &Value) -> Result<Value, ControllerError> + Send + Sync + 'static) -> Arc<FakeMessenger> {
-        Arc::new(FakeMessenger { log: Mutex::new(Vec::new()), handler: Box::new(handler) })
+        Arc::new(FakeMessenger { log: Mutex::new(Vec::new()), timeouts: Mutex::new(Vec::new()), handler: Box::new(handler) })
     }
 
     fn names(&self) -> Vec<String> {
@@ -57,9 +58,10 @@ impl FakeMessenger {
 }
 
 impl Messenger for FakeMessenger {
-    fn send(&self, interface: &str, message: &str, body: Value, _timeout: Duration) -> Result<Value, ControllerError> {
+    fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError> {
         let name = format!("{interface}/{message}");
         self.log.lock().unwrap().push((name.clone(), body.clone()));
+        self.timeouts.lock().unwrap().push((name.clone(), timeout));
         (self.handler)(&name, &body)
     }
 }
@@ -412,32 +414,51 @@ fn seq_keeps_counting_after_idle() {
 }
 
 #[test]
-fn a_move_batch_is_sent_only_when_the_endpoint_offers_it() {
-    let rc = |messages: Value| json!({"interfaces": [{"name": "remote-control", "configuration": {"maxVelocity": 0.3, "durationIncrement": 500}, "messages": messages}]});
-    let plain = remote_control_from_endpoint(&rc(json!(["start-session", "move", "stop-session"])), None).unwrap();
-    assert!(!plain.move_batch);
-    assert_eq!(plain.bounds.duration_increment_ms, 500);
-    let offered = remote_control_from_endpoint(&rc(json!(["move", {"name": "move-batch"}])), None).unwrap();
-    assert!(offered.move_batch);
+fn a_move_batch_is_sent_only_when_the_route_reports_its_limits() {
+    let rc =
+        |config: Value| json!({"interfaces": [{"name": "remote-control", "configuration": config, "messages": ["move", "move-batch"]}]});
+    let plain = remote_control_from_endpoint(&rc(json!({"maxVelocity": 0.3, "minDuration": 100, "durationIncrement": 50})), None).unwrap();
+    assert_eq!(plain.move_batch, None, "named but without its limits: not offered");
+    assert_eq!((plain.bounds.min_duration_ms, plain.bounds.duration_increment_ms), (100, 50));
+    let half = remote_control_from_endpoint(&rc(json!({"maxBatchMoves": 50})), None).unwrap();
+    assert_eq!(half.move_batch, None, "both limits are needed");
+    let offered = remote_control_from_endpoint(&rc(json!({"maxBatchMoves": 50, "maxBatchDuration": 15000})), None).unwrap();
+    assert_eq!(offered.move_batch, Some(BatchLimits { max_moves: 50, max_ms: 15_000 }));
 
-    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let fake = FakeMessenger::new(|name, body| {
+        // Port OS refuses a batch longer than the request's time left, before any motion.
+        if name == "remote-control/move-batch" && body["moves"].as_array().is_some_and(|m| m.len() == 3) {
+            return Err(refused("remote_control_out_of_time"));
+        }
+        Ok(Value::Null)
+    });
     let without = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
-    assert!(!without.supports_batch());
+    assert_eq!(without.batch_limits(), None);
     let moves = [MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 2000 }, MoveCmd { velocity: 0.0, omega: 0.785, duration_ms: 1000 }];
     assert!(matches!(without.send_batch(1, &moves), Err(RobotError::Unavailable(_))));
     assert_eq!(fake.count("remote-control/move-batch"), 0);
 
     let with = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, offered.bounds).with_move_batch(offered.move_batch);
-    assert!(with.supports_batch());
+    assert_eq!(with.batch_limits(), offered.move_batch);
     with.start_session().unwrap();
     with.send_batch(1, &moves).unwrap();
     assert_eq!(
         fake.bodies("remote-control/move-batch"),
-        [json!({"seqNum": 1, "elements": [
+        [json!({"seqNum": 1, "moves": [
             {"velocity": 0.3, "omega": 0.0, "duration": 2000},
             {"velocity": 0.0, "omega": 0.785, "duration": 1000}]})]
     );
+    let waited = fake.timeouts.lock().unwrap().iter().find(|(n, _)| n == "remote-control/move-batch").map(|(_, t)| *t);
+    assert!(waited.is_some_and(|t| t > Duration::from_secs(3)), "a batch answers after it has run: {waited:?}");
+
     let bad = [MoveCmd { velocity: 0.9, omega: 0.0, duration_ms: 1000 }];
     assert!(matches!(with.send_batch(2, &bad), Err(RobotError::OutOfRange(_))), "checked before it is sent");
-    assert_eq!(fake.count("remote-control/move-batch"), 1);
+    let many = vec![MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 100 }; 51];
+    assert!(matches!(with.send_batch(3, &many), Err(RobotError::OutOfRange(_))), "more than 50 moves");
+    let long = vec![MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 5000 }; 4];
+    assert!(matches!(with.send_batch(4, &long), Err(RobotError::OutOfRange(_))), "more than 15 s");
+    assert_eq!(fake.count("remote-control/move-batch"), 1, "nothing oversized was sent");
+
+    let three = [moves[0], moves[1], moves[0]];
+    assert!(matches!(with.send_batch(5, &three), Err(RobotError::OutOfTime(_))), "a typed refusal, not outcome unknown");
 }

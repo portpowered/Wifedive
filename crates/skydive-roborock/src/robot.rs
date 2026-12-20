@@ -51,6 +51,19 @@ pub enum RobotError {
     /// The call may have reached the robot, but its reply was lost: whether it acted is unknown.
     #[error("outcome unknown: {0}")]
     OutcomeUnknown(String),
+    /// Refused before any motion: it would run past the time the request has left (a batch too
+    /// long for it).
+    #[error("out of time: {0}")]
+    OutOfTime(String),
+}
+
+/// How much one `move-batch` may carry, as the route reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchLimits {
+    /// The most moves in one batch.
+    pub max_moves: u32,
+    /// The longest one batch may run, in milliseconds.
+    pub max_ms: u32,
 }
 
 /// A robot under remote control. Calls block until the robot answers.
@@ -78,11 +91,14 @@ pub trait Robot: Send + Sync {
     fn docked(&self) -> Result<Option<bool>, RobotError> {
         Ok(None)
     }
-    /// Whether [`send_batch`](Robot::send_batch) works: the robot runs a list of moves back to back.
-    fn supports_batch(&self) -> bool {
-        false
+    /// What [`send_batch`](Robot::send_batch) takes, when the robot runs a list of moves back to
+    /// back; `None` when it does not.
+    fn batch_limits(&self) -> Option<BatchLimits> {
+        None
     }
-    /// Sends `moves` to be run back to back, answered once accepted; it takes over a running move.
+    /// Sends `moves` to be run back to back (within [`batch_limits`](Robot::batch_limits)). It
+    /// takes over a running move or batch, and is answered after it has run (about its total
+    /// duration); a stop drops the rest. A newer move or batch, or a stop, need not wait for it.
     fn send_batch(&self, seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
         let _ = (seq, moves);
         Err(RobotError::Unavailable("no move-batch".into()))
@@ -139,5 +155,6 @@ mod tests {
     fn errors_read_well() {
         assert_eq!(RobotError::MoveInProgress.to_string(), "another move is in progress");
         assert_eq!(RobotError::OutcomeUnknown("reply lost".into()).to_string(), "outcome unknown: reply lost");
+        assert_eq!(RobotError::OutOfTime("2 s left".into()).to_string(), "out of time: 2 s left");
     }
 }

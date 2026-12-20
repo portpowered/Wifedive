@@ -7,8 +7,9 @@
 //!
 //! **The queue:** a move line ([`Controls::run_line`]) or a macro ([`Controls::run_macro`]) is
 //! queued and sent move by move, each 150 ms before the last ends ([`LEAD`]: a newer move takes
-//! over, so the robot does not stop between them), or as one `move-batch` when the robot offers
-//! it. The queue holds at most 6 s of driving ([`QUEUE_CAP_MS`]); a macro played on its own may
+//! over, so the robot does not stop between them), or in `move-batch`es when the robot offers
+//! them: as few as its batch limits allow, each sent 150 ms before the last one's planned end
+//! without waiting for its reply (a batch answers after it has run). The queue holds at most 6 s of driving ([`QUEUE_CAP_MS`]); a macro played on its own may
 //! queue up to 60 s ([`MACRO_CAP_MS`]). Waits count as driving time. A line or macro that would go
 //! past its cap is refused whole and the queue stays as it was. If the model makes no action for
 //! 10 s while the robot drives a line ([`IDLE_DROP`]), the current move finishes and the rest of
@@ -31,7 +32,7 @@ use skydive_sim::Bounds;
 
 use crate::line::{Item, Limits, LineError, MAX_TOKENS, compile_token, parse_line};
 use crate::moves::{Motion, step};
-use crate::robot::{MoveCmd, Moved, Robot, RobotError, Speaker};
+use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
 /// The most driving (move and wait time) a line may queue, in milliseconds.
 pub const QUEUE_CAP_MS: u32 = 6000;
@@ -136,7 +137,8 @@ pub struct MoveRecord {
     pub pressed: Instant,
     /// When the move was sent to the robot.
     pub sent: Instant,
-    /// When its reply came (for a chained move or batch: when the robot accepted it).
+    /// When its reply came (for a chained move: when the robot accepted it; for a batch: when it
+    /// had run).
     pub done: Instant,
     /// For a chained move or batch the robot reports nothing back: the distance and turn asked for.
     pub result: Result<Moved, RobotError>,
@@ -222,7 +224,9 @@ struct Shared {
     clock: Arc<dyn Clock>,
     robot: Arc<dyn Robot>,
     bounds: Bounds,
-    batch: bool,
+    batch: Option<BatchLimits>,
+    /// The threads waiting for batches' replies, joined at shutdown.
+    senders: Mutex<Vec<JoinHandle<()>>>,
     resolver: Mutex<Arc<dyn Resolver>>,
     speaker: Mutex<Option<Arc<dyn Speaker>>>,
 }
@@ -305,7 +309,8 @@ impl Controls {
             hooks: Mutex::new(Vec::new()),
             clock,
             bounds: robot.bounds(),
-            batch: robot.supports_batch(),
+            batch: robot.batch_limits(),
+            senders: Mutex::new(Vec::new()),
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
             speaker: Mutex::new(None),
@@ -549,6 +554,12 @@ impl Controls {
         {
             tracing::error!("the controls thread panicked");
         }
+        let senders = std::mem::take(&mut *self.shared.senders.lock().unwrap_or_else(PoisonError::into_inner));
+        for handle in senders {
+            if handle.join().is_err() {
+                tracing::error!("a batch thread panicked");
+            }
+        }
     }
 }
 
@@ -602,13 +613,18 @@ fn secs(ms: u32) -> String {
     format!("{:.1}", f64::from(ms) / 1000.0)
 }
 
-/// Queue entries for labelled steps: consecutive moves become one batch when the robot offers it.
-fn entries(steps: impl Iterator<Item = (String, Step)>, batch: bool, from_line: bool, asked: Instant) -> Vec<Queued> {
+/// Queue entries for labelled steps: consecutive moves become batches, each within the robot's
+/// batch limits, when it offers them.
+fn entries(steps: impl Iterator<Item = (String, Step)>, batch: Option<BatchLimits>, from_line: bool, asked: Instant) -> Vec<Queued> {
     let mut out: Vec<Queued> = Vec::new();
     for (label, step) in steps {
         let entry = match step {
             Step::Move(m) => {
-                if batch && let Some(Queued { entry: Entry::Moves(moves), label: last, .. }) = out.last_mut() {
+                if let Some(limits) = batch
+                    && let Some(Queued { entry: Entry::Moves(moves), label: last, .. }) = out.last_mut()
+                    && moves.len() < limits.max_moves as usize
+                    && Entry::Moves(moves.clone()).ms().saturating_add(m.duration_ms) <= limits.max_ms
+                {
                     moves.push(m);
                     if !last.ends_with(label.as_str()) {
                         last.push(' ');
@@ -637,7 +653,7 @@ enum Job {
 }
 
 /// The worker: waits for something to do, does it, records the reply.
-fn run(shared: &Shared) {
+fn run(shared: &Arc<Shared>) {
     while let Some(job) = next_job(shared) {
         match job {
             Job::Step(motion, pressed) => send_step(shared, motion, pressed),
@@ -780,8 +796,9 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant) {
     shared.record(&MoveRecord { seq, motion: Some(motion), what: motion.label().to_owned(), pressed, sent, done, result });
 }
 
-/// One queued entry: a move or batch sent and answered on accept, or a sound started.
-fn send_entry(shared: &Shared, queued: Queued, generation: u64) {
+/// One queued entry: a move sent and answered on accept, a batch sent from its own thread (it
+/// answers after it has run), or a sound started.
+fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64) {
     let Queued { entry, label, asked, .. } = queued;
     let moves = match entry {
         Entry::Moves(moves) => moves,
@@ -804,19 +821,88 @@ fn send_entry(shared: &Shared, queued: Queued, generation: u64) {
     if !enter_again(shared) {
         return;
     }
+    let ms = moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add);
     let seq = {
         let mut state = shared.lock();
+        if state.generation != generation {
+            // A stop or go home came before this went out: it is not sent.
+            state.in_flight_ms = 0;
+            return;
+        }
         let seq = state.next_seq;
         state.next_seq += 1;
+        if moves.len() > 1 {
+            // The batch's reply comes after it has run: the next is timed by its plan.
+            let now = shared.clock.now();
+            state.in_flight_ms = 0;
+            if let Some(prev) = state.status.running.replace(seq) {
+                state.status.last_done = Some(prev);
+            }
+            state.driving_until = now + Duration::from_millis(u64::from(ms));
+            state.status.queued_ms = state.ahead_ms(now);
+        }
         seq
     };
-    let sent = Instant::now();
-    let result = if let [one] = moves.as_slice() { shared.robot.send_move(seq, *one) } else { shared.robot.send_batch(seq, &moves) };
+    let send = Outgoing { seq, generation, label, asked, sent: Instant::now(), moves };
+    if let [one] = send.moves.as_slice() {
+        let result = shared.robot.send_move(seq, *one);
+        finish(shared, send, result);
+        return;
+    }
+    let for_sender = Arc::clone(shared);
+    let spawned = std::thread::Builder::new().name("skydive-batch".into()).spawn(move || {
+        let result = for_sender.robot.send_batch(send.seq, &send.moves);
+        finish(&for_sender, send, result);
+    });
+    let mut senders = shared.senders.lock().unwrap_or_else(PoisonError::into_inner);
+    match spawned {
+        Ok(handle) => {
+            // Join the ones already done, so the list stays short.
+            let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *senders).into_iter().partition(JoinHandle::is_finished);
+            *senders = running;
+            senders.push(handle);
+            drop(senders);
+            for handle in done {
+                if handle.join().is_err() {
+                    tracing::error!("a batch thread panicked");
+                }
+            }
+        }
+        Err(e) => {
+            drop(senders);
+            tracing::error!(error = %e, "could not start a batch thread");
+            let mut state = shared.lock();
+            state.status.last_error = Some(format!("controls unavailable: {e}"));
+            state.status.running = None;
+            state.queue.clear();
+            let now = shared.clock.now();
+            state.driving_until = state.driving_until.min(now);
+        }
+    }
+}
+
+/// A move or batch on its way to the robot.
+struct Outgoing {
+    seq: u64,
+    generation: u64,
+    label: String,
+    asked: Instant,
+    sent: Instant,
+    moves: Vec<MoveCmd>,
+}
+
+/// Takes a move's or batch's reply: times the chain from an accepted move, ends the queue on an
+/// error, and halts again when a stop or go home came while it was out.
+fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
+    let Outgoing { seq, generation, label, asked, sent, moves } = send;
+    let batch = moves.len() > 1;
     let done = Instant::now();
     let now = shared.clock.now();
     let ms = moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add);
     let mut state = shared.lock();
-    state.in_flight_ms = 0;
+    if !batch {
+        state.in_flight_ms = 0;
+    }
     if state.generation != generation {
         // A stop or go home came while this was out: it may have reached the robot after it.
         let halt = state.halt;
@@ -831,6 +917,7 @@ fn send_entry(shared: &Shared, queued: Queued, generation: u64) {
         return;
     }
     match &result {
+        Ok(()) if batch => state.status.last_error = None,
         Ok(()) => {
             if let Some(prev) = state.status.running.replace(seq) {
                 state.status.last_done = Some(prev);
@@ -843,10 +930,15 @@ fn send_entry(shared: &Shared, queued: Queued, generation: u64) {
             state.status.last_error = Some(format!("{label}: {e}"));
             state.queue.clear();
             state.driving_until = state.driving_until.min(now);
+            if state.status.running == Some(seq) {
+                state.status.running = None;
+                state.status.last_done = Some(seq);
+            }
         }
     }
     state.status.queued_ms = state.ahead_ms(now);
     drop(state);
+    shared.wake.notify_all();
     let asked_for = |m: &MoveCmd| {
         let secs = f64::from(m.duration_ms) / 1000.0;
         (m.velocity.abs() * secs, (m.omega * secs).to_degrees())
@@ -1128,6 +1220,8 @@ mod tests {
     #[derive(Default)]
     struct VirtualClock {
         now: Mutex<Duration>,
+        /// The clock moves only when the test advances it.
+        manual: std::sync::atomic::AtomicBool,
     }
 
     impl VirtualClock {
@@ -1141,6 +1235,10 @@ mod tests {
             *self.now.lock().unwrap_or_else(PoisonError::into_inner)
         }
         fn block_for(&self, d: Duration) -> Duration {
+            if self.manual.load(std::sync::atomic::Ordering::Relaxed) {
+                // Only the test moves the clock: look again soon.
+                return d.min(Duration::from_millis(1));
+            }
             self.advance(d);
             Duration::ZERO
         }
@@ -1164,7 +1262,7 @@ mod tests {
     struct Recording {
         clock: Arc<VirtualClock>,
         calls: Mutex<Vec<(Duration, Call)>>,
-        batch: bool,
+        batch: Option<BatchLimits>,
         /// Holds the n-th send (1-based) until the test releases it.
         hold: Mutex<Option<(usize, Receiver<()>)>>,
         sends: Mutex<usize>,
@@ -1231,7 +1329,7 @@ mod tests {
         fn docked(&self) -> Result<Option<bool>, RobotError> {
             Ok(*self.docked.lock().unwrap_or_else(PoisonError::into_inner))
         }
-        fn supports_batch(&self) -> bool {
+        fn batch_limits(&self) -> Option<BatchLimits> {
             self.batch
         }
         fn send_batch(&self, seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
@@ -1253,7 +1351,9 @@ mod tests {
         clock: Arc<VirtualClock>,
     }
 
-    fn queue(batch: bool, hold_at: Option<usize>, accept_ms: u64) -> Queue {
+    const BATCH: Option<BatchLimits> = Some(BatchLimits { max_moves: 50, max_ms: 15_000 });
+
+    fn queue(batch: Option<BatchLimits>, hold_at: Option<usize>, accept_ms: u64) -> Queue {
         let clock = Arc::new(VirtualClock::default());
         let (release, held) = channel();
         let robot = Arc::new(Recording {
@@ -1290,7 +1390,7 @@ mod tests {
 
     #[test]
     fn a_line_is_sent_in_order_with_the_lead() {
-        let q = queue(false, None, 0);
+        let q = queue(None, None, 0);
         assert_eq!(q.controls.run_line("F0.6 L45 B0.3"), Ok(()));
         q.until("three moves", |q| q.robot.moves().len() == 3);
         let timed: Vec<(Duration, MoveCmd)> =
@@ -1310,7 +1410,7 @@ mod tests {
 
     #[test]
     fn a_line_goes_as_one_batch_when_offered() {
-        let q = queue(true, None, 0);
+        let q = queue(BATCH, None, 0);
         assert_eq!(q.controls.run_line("F0.6 L45 B0.3"), Ok(()));
         q.until("the batch", |q| q.robot.calls().iter().any(is_move));
         q.until("the line to finish", |q| q.controls.status().queued_ms == 0);
@@ -1321,8 +1421,50 @@ mod tests {
     }
 
     #[test]
+    fn a_line_longer_than_a_batch_goes_as_several_with_the_lead_and_none_waits_for_a_reply() {
+        // The first batch is never answered while the test runs: it answers only after it has run.
+        // The clock moves only when the test says, so the second batch's send time is exact.
+        let q = queue(Some(BatchLimits { max_moves: 2, max_ms: 15_000 }), Some(1), 0);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(q.controls.run_line("F0.6 L45 B0.3 R45"), Ok(()));
+        q.until("the first batch", |q| q.robot.calls().iter().any(is_move));
+        q.clock.advance(Duration::from_millis(2849));
+        assert_eq!(q.controls.status().queued_ms, 2000 + 151, "the second batch and the rest of the first");
+        q.clock.advance(Duration::from_millis(1));
+        q.until("the second batch", |q| q.robot.calls().iter().filter(|c| is_move(c)).count() == 2);
+        let timed = q.robot.timed();
+        let batches: Vec<(Duration, Vec<u32>)> = timed
+            .iter()
+            .filter_map(|(t, c)| if let Call::Batch(_, m) = c { Some((*t, m.iter().map(|m| m.duration_ms).collect())) } else { None })
+            .collect();
+        let durations: Vec<&Vec<u32>> = batches.iter().map(|(_, d)| d).collect();
+        assert!(durations.contains(&&vec![2000, 1000]) && durations.contains(&&vec![1000, 1000]), "{timed:?}");
+        let second = batches.iter().find(|(_, d)| *d == [1000, 1000]).map(|(t, _)| *t);
+        assert_eq!(second, Some(Duration::from_millis(3000).saturating_sub(LEAD)), "planned 3 s, sent 150 ms early: {timed:?}");
+
+        // By duration: 2.5 s at most each.
+        let q = queue(Some(BatchLimits { max_moves: 50, max_ms: 2500 }), None, 0);
+        assert_eq!(q.controls.run_line("L45 F0.3 F0.6"), Ok(()));
+        q.until("the line to be sent", |q| q.robot.calls().iter().filter(|c| is_move(c)).count() == 2);
+        q.until("the line to finish", |q| q.controls.status().queued_ms == 0);
+        let calls = q.robot.calls();
+        // A batch is logged from its own thread: order by seq.
+        let mut sent: Vec<(u64, Vec<u32>)> = calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Batch(seq, m) => Some((*seq, m.iter().map(|m| m.duration_ms).collect())),
+                Call::Move(seq, m) => Some((*seq, vec![m.duration_ms])),
+                _ => None,
+            })
+            .collect();
+        sent.sort_by_key(|(seq, _)| *seq);
+        let sent: Vec<Vec<u32>> = sent.into_iter().map(|(_, d)| d).collect();
+        assert_eq!(sent, [vec![1000, 1000], vec![2000]], "{calls:?}");
+    }
+
+    #[test]
     fn the_queue_refuses_past_six_seconds_and_keeps_what_it_had() {
-        let mut q = queue(false, Some(1), 0);
+        let mut q = queue(None, Some(1), 0);
         let two_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 2000 });
         assert_eq!(q.controls.run_macro(vec![two_s]), Ok(()));
         q.until("the macro's move to be out", |q| q.robot.moves().len() == 1);
@@ -1347,7 +1489,7 @@ mod tests {
 
     #[test]
     fn a_macro_may_queue_sixty_seconds() {
-        let q = queue(false, Some(1), 0);
+        let q = queue(None, Some(1), 0);
         let long = vec![Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 5000 }); 12];
         assert_eq!(q.controls.run_macro(long), Ok(()));
         q.until("the first move to be out", |q| q.robot.moves().len() == 1);
@@ -1358,7 +1500,7 @@ mod tests {
 
     #[test]
     fn stop_empties_the_queue_and_sends_nothing_more() {
-        let mut q = queue(false, Some(1), 0);
+        let mut q = queue(None, Some(1), 0);
         assert_eq!(q.controls.run_line("F0.6 L45 B0.3"), Ok(()));
         q.until("the first move to be out", |q| q.robot.moves().len() == 1);
         // The first move's reply is still outstanding: stop goes out at once.
@@ -1379,10 +1521,15 @@ mod tests {
 
     #[test]
     fn stop_during_an_outstanding_batch_empties_the_queue() {
-        let mut q = queue(true, Some(1), 0);
-        assert_eq!(q.controls.run_line("F0.6 W0.5 L45"), Ok(()), "a wait splits the line into two sends");
+        // The batch answers only after it has run: here, never before the stop.
+        let mut q = queue(BATCH, Some(1), 0);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(q.controls.run_line("F0.6 L45 W0.5 B0.3"), Ok(()), "a wait splits the line into two sends");
         q.until("the first batch to be out", |q| q.robot.calls().iter().any(is_move));
         q.controls.stop();
+        assert_eq!(q.robot.calls().last(), Some(&Call::Stop), "the stop does not wait for the batch");
+        assert_eq!(q.controls.status().queued_ms, 0);
+        q.clock.advance(Duration::from_secs(10));
         q.release();
         q.until("the stop to be repeated", |q| q.robot.calls().iter().filter(|c| **c == Call::Stop).count() == 2);
         assert_eq!(q.robot.calls().iter().filter(|c| is_move(c)).count(), 1, "{:?}", q.robot.calls());
@@ -1393,7 +1540,7 @@ mod tests {
     fn idle_drop_after_ten_seconds_without_an_action() {
         // Each accept takes 2 s of the virtual clock, so the line stretches past 10 s.
         let six = "F0.3 F0.3 F0.3 F0.3 F0.3 F0.3";
-        let q = queue(false, None, 2000);
+        let q = queue(None, None, 2000);
         assert_eq!(q.controls.run_line(six), Ok(()));
         q.until("the line to be dropped", |q| q.controls.status().last_error.is_some());
         q.until("the last move to run out", |q| q.controls.status().queued_ms == 0);
@@ -1404,13 +1551,13 @@ mod tests {
         assert!(!q.robot.calls().contains(&Call::Stop), "the current move finishes");
 
         // A macro is not dropped.
-        let q = queue(false, None, 2000);
+        let q = queue(None, None, 2000);
         let one_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 });
         assert_eq!(q.controls.run_macro(vec![one_s; 6]), Ok(()));
         q.until("the macro to finish", |q| q.robot.moves().len() == 6);
 
         // An action (at 5.7 s, while the third move is sent) keeps the line going.
-        let mut q = queue(false, Some(3), 2000);
+        let mut q = queue(None, Some(3), 2000);
         assert_eq!(q.controls.run_line(six), Ok(()));
         q.until("the third move", |q| q.robot.moves().len() == 3);
         q.controls.action();
@@ -1421,7 +1568,7 @@ mod tests {
 
     #[test]
     fn go_home_clears_and_sends_go_home() {
-        let mut q = queue(false, Some(1), 0);
+        let mut q = queue(None, Some(1), 0);
         assert_eq!(q.controls.run_line("F0.6 L45"), Ok(()));
         q.until("the first move to be out", |q| q.robot.moves().len() == 1);
         q.controls.go_home();
@@ -1441,7 +1588,7 @@ mod tests {
 
     #[test]
     fn a_click_while_going_home_drives_again() {
-        let q = queue(false, None, 0);
+        let q = queue(None, None, 0);
         q.controls.go_home();
         assert!(q.controls.status().going_home);
         q.controls.click(Motion::Forward);
@@ -1475,7 +1622,7 @@ mod tests {
                 if name == "beep" { Ok(vec![0; 480]) } else { Err(format!("no sound named {name}")) }
             }
         }
-        let q = queue(false, None, 0);
+        let q = queue(None, None, 0);
         let refused = q.controls.run_line("F0.6 @nod");
         assert!(refused.as_ref().is_err_and(|e| e.index == 1 && e.reason.contains("no macro named nod")), "{refused:?}");
         q.controls.set_resolver(Arc::new(Shapes));

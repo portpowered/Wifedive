@@ -25,7 +25,7 @@ use skydive_sim::{Bounds, Pose};
 
 use crate::app::Parts;
 use crate::mic::MicGate;
-use crate::robot::{Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
+use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
 use crate::rtc::RtcCamera;
 use crate::sounds::SAMPLE_RATE;
 
@@ -159,18 +159,19 @@ impl Messenger for EndpointMessenger {
     }
 }
 
-/// What the robot's remote control takes: its bounds, and whether it offers `move-batch`.
+/// What the robot's remote control takes: its bounds, and what `move-batch` takes when offered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RemoteControl {
     pub bounds: Bounds,
-    /// The interface lists `remote-control/move-batch`: a list of moves run back to back.
-    pub move_batch: bool,
+    /// The route reports `maxBatchMoves` and `maxBatchDuration`: it runs a list of moves back to
+    /// back with `remote-control/move-batch`.
+    pub move_batch: Option<BatchLimits>,
 }
 
 impl From<Bounds> for RemoteControl {
     /// `bounds` without `move-batch`.
     fn from(bounds: Bounds) -> RemoteControl {
-        RemoteControl { bounds, move_batch: false }
+        RemoteControl { bounds, move_batch: None }
     }
 }
 
@@ -182,8 +183,8 @@ pub fn bounds_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<Bou
     remote_control_from_endpoint(endpoint, route).map(|rc| rc.bounds)
 }
 
-/// [`bounds_from_endpoint`], and whether that remote-control interface lists `move-batch` among
-/// its messages (as a name, or an object with that `name`, anywhere in the interface).
+/// [`bounds_from_endpoint`], and the `move-batch` limits when the configuration reports both
+/// `maxBatchMoves` and `maxBatchDuration` (milliseconds); without them no batch is sent.
 #[must_use]
 pub fn remote_control_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<RemoteControl> {
     let is_remote_control = |i: &Value| i["name"].as_str().is_some_and(|n| n == "remote-control" || n.ends_with("/remote-control"));
@@ -210,17 +211,9 @@ pub fn remote_control_from_endpoint(endpoint: &Value, route: Option<&str>) -> Op
     int("minDuration", &mut b.min_duration_ms);
     int("maxDuration", &mut b.max_duration_ms);
     int("durationIncrement", &mut b.duration_increment_ms);
-    Some(RemoteControl { bounds: b, move_batch: names_move_batch(&interface) })
-}
-
-/// Whether `v` holds the message name `move-batch` (or `.../move-batch`) as a string or a `name`.
-fn names_move_batch(v: &Value) -> bool {
-    match v {
-        Value::String(s) => s == "move-batch" || s.ends_with("/move-batch"),
-        Value::Array(items) => items.iter().any(names_move_batch),
-        Value::Object(map) => map.iter().any(|(k, v)| k != "configuration" && names_move_batch(v)),
-        _ => false,
-    }
+    let limit = |key: &str| config[key].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
+    let move_batch = limit("maxBatchMoves").zip(limit("maxBatchDuration")).map(|(max_moves, max_ms)| BatchLimits { max_moves, max_ms });
+    Some(RemoteControl { bounds: b, move_batch })
 }
 
 /// A Port OS failure as a robot error. A message that may have reached the robot without a reply
@@ -242,6 +235,8 @@ pub fn robot_error(e: ControllerError) -> RobotError {
                 RobotError::OutOfRange(message)
             } else if norm.ends_with("busy") {
                 RobotError::SoundBusy
+            } else if norm.ends_with("out_of_time") || message.contains("remote_control_out_of_time") {
+                RobotError::OutOfTime(message)
             } else {
                 RobotError::Unavailable(format!("refused ({code}): {message}"))
             }
@@ -273,7 +268,7 @@ struct RobotState {
 pub struct PortOsRobot {
     messenger: Arc<dyn Messenger>,
     bounds: Bounds,
-    move_batch: bool,
+    move_batch: Option<BatchLimits>,
     state: Mutex<RobotState>,
     moving: AtomicBool,
 }
@@ -283,12 +278,12 @@ impl PortOsRobot {
     /// [`EndpointMessenger::bounds`]).
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, bounds: Bounds) -> PortOsRobot {
-        PortOsRobot { messenger, bounds, move_batch: false, state: Mutex::new(RobotState::default()), moving: AtomicBool::new(false) }
+        PortOsRobot { messenger, bounds, move_batch: None, state: Mutex::new(RobotState::default()), moving: AtomicBool::new(false) }
     }
 
     /// Whether the endpoint offers `move-batch` (see [`EndpointMessenger::remote_control`]).
     #[must_use]
-    pub fn with_move_batch(mut self, offered: bool) -> PortOsRobot {
+    pub fn with_move_batch(mut self, offered: Option<BatchLimits>) -> PortOsRobot {
         self.move_batch = offered;
         self
     }
@@ -415,23 +410,35 @@ impl Robot for PortOsRobot {
         stopped.and(ended).and(docking)
     }
 
-    fn supports_batch(&self) -> bool {
+    fn batch_limits(&self) -> Option<BatchLimits> {
         self.move_batch
     }
 
-    /// One `move-batch`: `{"seqNum", "elements": [{"velocity", "omega", "duration"}]}`, answered on
-    /// accept. Every move is checked against the bounds before anything is sent.
+    /// One `move-batch`: `{"seqNum", "moves": [{"velocity", "omega", "duration"}]}`, answered after
+    /// it has run. Every move is checked against the bounds, and the batch against the route's
+    /// limits, before anything is sent. Port OS refuses a batch longer than the request's time left
+    /// before any motion ([`RobotError::OutOfTime`]).
     fn send_batch(&self, _seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
-        if !self.move_batch {
+        let Some(limits) = self.move_batch else {
             return Err(RobotError::Unavailable("the robot does not offer move-batch".into()));
-        }
+        };
         for m in moves {
             self.check(*m)?;
         }
+        let total: u64 = moves.iter().map(|m| u64::from(m.duration_ms)).sum();
+        if moves.len() > limits.max_moves as usize || total > u64::from(limits.max_ms) {
+            return Err(RobotError::OutOfRange(format!(
+                "a batch of {} moves and {total} ms: at most {} moves and {} ms",
+                moves.len(),
+                limits.max_moves,
+                limits.max_ms
+            )));
+        }
         let elements: Vec<Value> =
             moves.iter().map(|m| json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms })).collect();
-        let body = json!({ "seqNum": self.next_seq_num(), "elements": elements });
-        self.messenger.send("remote-control", "move-batch", body, ACCEPT_TIMEOUT).map(|_| ()).map_err(robot_error)
+        let body = json!({ "seqNum": self.next_seq_num(), "moves": elements });
+        let timeout = Duration::from_millis(total) + MOVE_MARGIN;
+        self.messenger.send("remote-control", "move-batch", body, timeout).map(|_| ()).map_err(robot_error)
     }
 
     /// Sends `end-session` if remote control was started. The flag clears whatever the answer, so
@@ -816,6 +823,11 @@ mod tests {
         assert_eq!(refused("VALUE_OUT_OF_RANGE"), RobotError::OutOfRange("why".into()));
         assert_eq!(refused("value-out-of-range"), RobotError::OutOfRange("why".into()));
         assert_eq!(refused("talkback_busy"), RobotError::SoundBusy);
+        assert!(matches!(refused("remote_control_out_of_time"), RobotError::OutOfTime(_)), "refused before motion");
+        let provider = ControllerError::Refused { code: "PROVIDER_TIMEOUT".into(), message: "remote_control_out_of_time: 2 s left".into() };
+        assert!(matches!(robot_error(provider), RobotError::OutOfTime(_)), "the reason in the message counts too");
+        let plain_timeout = ControllerError::Refused { code: "PROVIDER_TIMEOUT".into(), message: "the robot did not answer".into() };
+        assert!(matches!(robot_error(plain_timeout), RobotError::Unavailable(_)));
         assert!(matches!(refused("camera_refused"), RobotError::Unavailable(_)));
         assert!(matches!(robot_error(ControllerError::OutcomeUnknown), RobotError::OutcomeUnknown(_)));
         assert!(matches!(robot_error(ControllerError::Timeout), RobotError::OutcomeUnknown(_)));

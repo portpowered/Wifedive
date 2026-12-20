@@ -111,8 +111,11 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   because the robot's side has no trickle ICE), the first picture, then the call.
 - **Moves:** a `move` is answered once the robot accepts it, and a newer move takes over the one
   running. A button step is held for its length, so a hold drives without stopping; a move line's
-  moves are chained the same way, or sent as `move-batch` when the route offers it. `seqNum`
-  keeps counting for the robot's whole life. The robot's refusals show on the panel's status line
+  moves are chained the same way, or sent as `move-batch` when the route reports its batch limits
+  (`maxBatchMoves`, `maxBatchDuration`). A longer line goes as several batches, each sent 150 ms
+  before the last one's planned end: a batch answers only after it has run, and STOP never waits
+  for it. A batch refused for lack of time (`remote_control_out_of_time`) shows as out of time;
+  nothing moved. `seqNum` keeps counting for the robot's whole life. The robot's refusals show on the panel's status line
   (a move that was not carried out, a value out of range, remote control not active). A move
   whose reply is lost is reported as outcome unknown and is never sent again by itself.
 - **STOP** sends `stop-session` at once, without waiting for a move's reply; remote control stays
