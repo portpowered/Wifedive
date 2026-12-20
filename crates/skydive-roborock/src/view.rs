@@ -94,6 +94,12 @@ impl View {
         &self.0.talk
     }
 
+    /// Whether Space held in the window is the talk key (`--owner-mic hold`).
+    #[must_use]
+    pub fn hold(&self) -> bool {
+        self.0.hold
+    }
+
     /// Whether the window was closed (or could not open).
     #[must_use]
     pub fn closed(&self) -> bool {

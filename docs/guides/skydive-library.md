@@ -160,7 +160,8 @@ skydive-roborock --robot sim --view                          # watch the panel t
 included, as it is handed to the call, and the call's status (actions, reaction time) in its
 title. It is read-only: clicks and keys in it do nothing, except Space with `--owner-mic hold`.
 Closing it closes only the window; the run goes on. Where no window can open (a container), the
-run says so and goes on without it. `App::on_frame` is the tap it uses.
+run says so and goes on without it. With `--owner-mic hold`, push-to-talk ends with the window:
+the run says so, and the model no longer hears you. `App::on_frame` is the tap it uses.
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
 (what the model saw), all on one clock. Without it, and without `--session`, nothing is written.
@@ -264,12 +265,17 @@ skydive-roborock --robot portos --endpoint <id> --robot-mic-gate 4000    # only 
 - `--owner-mic on|hold|off`: this computer's default microphone, with Windows' echo
   cancellation. `on` (the default on Windows) always; `hold` only while Space is held in the
   `--view` window (no feedback while you hear the robot; needs `--view`); `off` (the default
-  elsewhere) does not open it. Only Windows can open it for now.
+  elsewhere and with `--test-server`) does not open it. Only Windows can open it for now; `hold`
+  without `--view`, and `on` or `hold` elsewhere, are refused before the robot starts.
+- The microphone opens just before the call starts, and the run tells you on stderr: `this
+  computer's microphone is on: the model hears it (--owner-mic off to stop)`. When it is lost
+  (unplugged, access denied), missing or stopped, and when it is back, stderr says so too.
 - `--robot-mic-gate <level>` (1 to 32767, off by default): a block of the robot's microphone
   reaches the model only when its peak is at least `level`, and for 200 ms after; otherwise it is
   silent. Motor noise was about 4000 in the 2026-12-20 recording. The microphone is still shut
   while the robot plays a sound.
-- A live source keeps at most 100 ms queued; past that the oldest samples go. The run's timeline
+- A live source keeps at most 100 ms queued; past that the oldest samples go. Less than a 20 ms
+  block waits for the rest rather than being filled with silence mid-stream. The run's timeline
   gets an `audio` row at the end: blocks mixed and, per source, samples pushed, dropped and gated.
 - `--no-agent` has no call, so nothing is mixed and no microphone is opened. No audio is written
   unless `--record` asks for the robot's microphone (`camera-audio.jsonl`).

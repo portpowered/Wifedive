@@ -17,6 +17,8 @@
 //! **Queues:** a live source keeps at most [`LIVE_BACKLOG`]; past that the oldest samples go, so a
 //! source whose clock runs a little fast never builds up delay. A source made with
 //! [`Mixer::source_with_backlog`] can queue a whole sound at once and is played out in real time.
+//! Less than a block waits for the rest, so a source's audio is never split by made-up silence;
+//! only when nothing more came since the last tick does the short end go out, filled with silence.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -79,6 +81,8 @@ struct Source {
     pushed: AtomicU64,
     dropped: AtomicU64,
     gated: AtomicU64,
+    /// Samples came since the last tick.
+    fresh: AtomicBool,
 }
 
 impl Source {
@@ -87,12 +91,19 @@ impl Source {
     }
 
     /// Takes this source's next block into `acc` (summed, gain and gate applied). False when it
-    /// had nothing or is muted.
+    /// had nothing, is muted, or has less than a block and more may come (it waits for the rest).
     fn take(&self, acc: &mut [f32]) -> bool {
         let mut block = [0_i16; BLOCK];
         let n = {
             let mut q = self.queue();
-            let n = q.len().min(BLOCK);
+            let fresh = self.fresh.swap(false, Ordering::Relaxed);
+            let n = match q.len() {
+                len if len >= BLOCK => BLOCK,
+                // A short block that is still coming: carried over to the next tick.
+                _ if fresh => 0,
+                // Nothing came since the last tick: the short end goes out now.
+                len => len,
+            };
             for (d, s) in block.iter_mut().zip(q.drain(..n)) {
                 *d = s;
             }
@@ -131,6 +142,7 @@ impl SourceHandle {
         let s = &self.0;
         let mut q = s.queue();
         q.extend(samples);
+        s.fresh.store(true, Ordering::Relaxed);
         let over = q.len().saturating_sub(s.backlog);
         if over > 0 {
             q.drain(..over);
@@ -218,6 +230,7 @@ impl Mixer {
             pushed: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             gated: AtomicU64::new(0),
+            fresh: AtomicBool::new(false),
         });
         self.inner.sources.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&source));
         SourceHandle(source)
@@ -252,7 +265,8 @@ impl Mixer {
         json!({ "blocks": self.blocks(), "sources": per })
     }
 
-    /// Starts the thread (`skydive-mixer`) that mixes a block every 20 ms. Twice is fine.
+    /// Starts the thread (`skydive-mixer`) that mixes a block every 20 ms. Twice is fine, and so is
+    /// starting again after [`Mixer::stop`].
     ///
     /// # Errors
     /// The thread could not be started.
@@ -261,6 +275,7 @@ impl Mixer {
         if thread.is_some() {
             return Ok(());
         }
+        self.inner.stop.store(false, Ordering::Release);
         let inner = Arc::clone(&self.inner);
         *thread = Some(std::thread::Builder::new().name("skydive-mixer".into()).spawn(move || {
             let mut next = Instant::now();
@@ -282,8 +297,9 @@ impl Mixer {
 
     /// Stops and joins the thread. Twice is fine.
     pub fn stop(&self) {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
         self.inner.stop.store(true, Ordering::Release);
-        let thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let thread = thread.take();
         if let Some(t) = thread
             && t.join().is_err()
         {
@@ -494,6 +510,60 @@ mod tests {
         assert_eq!(blocks.len(), 10, "every block once, then nothing");
         assert!(blocks.iter().all(|b| b.len() == BLOCK && b.iter().all(|&s| s == 700)));
         assert!(elapsed >= BLOCK_TIME * 8, "paced: {elapsed:?} for ten blocks");
+    }
+
+    #[test]
+    fn a_short_block_waits_for_the_rest_instead_of_silence_mid_stream() {
+        let (m, out) = mixer();
+        let owner = m.source("owner");
+        // Half a block now, the other half by the next tick: one whole block, no silence inside.
+        owner.push(&[300; BLOCK / 2]);
+        assert!(!m.mix_block(), "half a block waits");
+        owner.push(&[400; BLOCK / 2]);
+        assert!(m.mix_block());
+        let block = taken(&out).remove(0);
+        assert!(block[..BLOCK / 2].iter().all(|&s| s == 300) && block[BLOCK / 2..].iter().all(|&s| s == 400));
+        // 1.5 blocks: one now, the rest carried over and joined by what comes next.
+        owner.push(&[1; BLOCK + BLOCK / 2]);
+        assert!(m.mix_block());
+        owner.push(&[2; BLOCK / 2]);
+        assert!(m.mix_block());
+        let blocks = taken(&out);
+        assert!(blocks[1][..BLOCK / 2].iter().all(|&s| s == 1) && blocks[1][BLOCK / 2..].iter().all(|&s| s == 2));
+        // While a source waits, another one is still mixed.
+        owner.push(&[5; BLOCK / 2]);
+        let robot = m.source("robot");
+        robot.push(&[7; BLOCK]);
+        assert!(m.mix_block());
+        assert!(taken(&out)[0].iter().all(|&s| s == 7), "the owner's half block waits; the robot's goes");
+        // Nothing more came: the short end goes out, filled with silence.
+        assert!(m.mix_block());
+        let end = taken(&out).remove(0);
+        assert!(end[..BLOCK / 2].iter().all(|&s| s == 5) && end[BLOCK / 2..].iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn the_mixer_starts_again_after_stop() {
+        let (m, out) = mixer();
+        let ours = m.source_with_backlog("ours", Duration::from_secs(2));
+        let wait_for = |n: u64| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while m.blocks() < n {
+                assert!(Instant::now() < deadline, "timed out waiting for {n} blocks");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        ours.push(&vec![10; BLOCK * 2]);
+        m.start().unwrap_or_else(|e| unreachable!("{e}"));
+        wait_for(2);
+        m.stop();
+        ours.push(&vec![20; BLOCK * 2]);
+        m.start().unwrap_or_else(|e| unreachable!("{e}"));
+        wait_for(4);
+        m.stop();
+        let blocks = taken(&out);
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks[2..].iter().all(|b| b.iter().all(|&s| s == 20)), "mixed again after the restart");
     }
 
     #[test]

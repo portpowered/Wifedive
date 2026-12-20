@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 /// The longest a run may take: the simulated robot starts, then `--seconds`.
 const RUN_LIMIT: Duration = Duration::from_secs(90);
 
+/// Every run here passes `--owner-mic off` too: a test never opens the developer's microphone.
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_skydive-roborock"));
     // Nothing from the environment: the store is always named by the test.
@@ -124,7 +125,7 @@ fn no_session_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().to_str().unwrap();
     // Neither `--store` nor `SKYDIVE_STORE` alone writes: only `--session` does.
-    ok(&run(&["--robot", "sim", "--no-agent", "--seconds", "2", "--store", store]));
+    ok(&run(&["--robot", "sim", "--no-agent", "--owner-mic", "off", "--seconds", "2", "--store", store]));
     ok(&finish(
         bin()
             .args(["--robot", "sim", "--no-agent", "--seconds", "2"])
@@ -216,7 +217,8 @@ fn a_refused_history_is_reported() {
     let fake = FakeSkydive::start_sessions([refuses, Script::input_text()]);
     let store = tmp.path().to_str().unwrap();
     let endpoint = fake.endpoint();
-    let out = run(&["--robot", "sim", "--seconds", "12", "--store", store, "--session", "t", "--test-server", &endpoint]);
+    let out =
+        run(&["--robot", "sim", "--owner-mic", "off", "--seconds", "12", "--store", store, "--session", "t", "--test-server", &endpoint]);
     let t = text(&out);
     assert!(out.status.success(), "{t}");
     assert!(t.contains("continuing \"t\": 1 runs"), "{t}");
@@ -235,7 +237,7 @@ fn a_new_session_whose_run_did_not_start_is_not_kept() {
     let store = tmp.path().to_str().unwrap();
     // `--robot portos` without `--endpoint` stops before anything is sent anywhere.
     for _ in 0..2 {
-        let out = run(&["--robot", "portos", "--store", store, "--session", "t", "--new"]);
+        let out = run(&["--robot", "portos", "--owner-mic", "off", "--store", store, "--session", "t", "--new"]);
         let t = text(&out);
         assert!(!out.status.success() && t.contains("--endpoint"), "{t}");
         assert!(!t.contains("already exists"), "the failed run kept nothing: {t}");
