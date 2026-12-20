@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-19
+
 - **Call timings.** A new tray window (**Call timings…** in the tray menu, or **Call timings** in
   Droid settings) lists the recorded calls with their start, length, number of actions and build,
   and shows for one call, per action kind, where each response cycle went (Us, App / OS, Network,
@@ -132,6 +134,20 @@ Each release also calls out every change to permissions, data retention, network
 - **The call's loop keeps its 5 ms step on a busy computer.** On Windows its thread now joins the
   "Games" multimedia (MMCSS) task, or runs at the highest normal priority if it cannot, and opts
   out of power throttling (EcoQoS), so Windows does not slow it down as background work.
+
+### Security and privacy
+
+- Calls capture the same screen as before, now through DXGI Desktop Duplication (Windows Graphics
+  Capture when it cannot start). Nothing new is captured or sent.
+- **Call timings** keeps each call's numbers and pages in the tray's own cache folder on this
+  computer, and **Delete my data** removes them. Nothing from it leaves the computer.
+- `portos --version`, Droid settings and each new call recording name the commit that built the
+  app. Recordings stay on this computer.
+- No new network access, permissions or analytics.
+
+### Upgrade notes
+
+- None.
 
 ## [0.8.2] - 2026-12-18
 

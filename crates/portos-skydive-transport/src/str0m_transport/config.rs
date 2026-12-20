@@ -1,5 +1,7 @@
 use std::net::IpAddr;
+#[cfg(feature = "test-util")]
 use std::sync::Arc;
+#[cfg(feature = "test-util")]
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
