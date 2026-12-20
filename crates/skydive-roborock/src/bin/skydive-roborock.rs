@@ -8,6 +8,7 @@
 //! skydive-roborock --robot sim --session kitchen-tour                 # save the agent's session
 //! skydive-roborock sessions                                           # list saved sessions
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --hear robot   # the model hears the robot only
+//! skydive-roborock --robot sim --view                                 # watch what the model sees
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -38,6 +39,7 @@ use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::sessions::{self, RunLine};
 use skydive_roborock::timeline::Timeline;
+use skydive_roborock::view::View;
 use skydive_roborock::{Bounds, Panel, World, script};
 use skydive_rtc::UdpPath;
 
@@ -52,6 +54,8 @@ enum RobotKind {
     Portos,
 }
 
+// Command-line switches are bools by nature.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Parser, Debug)]
 #[command(name = "skydive-roborock", version, about = "The model drives a robot vacuum through its camera.")]
 struct Args {
@@ -119,6 +123,9 @@ struct Args {
     /// noise is about 4000). Off by default.
     #[arg(long, value_parser = clap::value_parser!(i16).range(1..))]
     robot_mic_gate: Option<i16>,
+    /// Open a window with the panel the model sees, live, and the call's status in its title.
+    #[arg(long)]
+    view: bool,
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
@@ -285,8 +292,8 @@ impl Hearing {
 
 /// What the model hears and the robot's microphone pump: none without the model; the robot's
 /// microphone, shut while it plays a sound, goes into the mixer's `robot` source.
-fn listen(args: &Args, rig: &Rig) -> Result<(Option<Hearing>, Option<MicPump>), String> {
-    let hearing = if args.no_agent { None } else { Some(Hearing::open(args, None)?) };
+fn listen(args: &Args, rig: &Rig, view: Option<&View>) -> Result<(Option<Hearing>, Option<MicPump>), String> {
+    let hearing = if args.no_agent { None } else { Some(Hearing::open(args, view.map(View::talk))?) };
     let robot_source = hearing.as_ref().and_then(|h| h.robot.clone());
     let microphone = match rig {
         Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), move |pcm: &[i16]| {
@@ -304,12 +311,15 @@ fn listen(args: &Args, rig: &Rig) -> Result<(Option<Hearing>, Option<MicPump>), 
 struct CallParts<'a> {
     store: Option<skydive::Store>,
     hearing: Option<&'a mut Hearing>,
+    /// `--view`: the call's status goes in its title.
+    view: Option<&'a View>,
 }
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
     let args = Args::parse();
-    match run(&args) {
+    let view = (args.view && args.command.is_none()).then(|| View::new(args.owner_mic == OwnerMicArg::Hold));
+    match with_view(view.as_ref(), || run(&args, view.as_ref())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("skydive-roborock: {e}");
@@ -318,7 +328,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<(), String> {
+/// Runs `run`, with the `--view` window on this (the main) thread while it goes: macOS draws
+/// windows only there. A window that cannot open, or is closed, leaves the run going.
+fn with_view(view: Option<&View>, run: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
+    let Some(view) = view else {
+        return run();
+    };
+    std::thread::scope(|scope| {
+        let running = scope.spawn(run);
+        if let Err(e) = view.run_window(|| running.is_finished()) {
+            eprintln!("warning: {e}; going on without it");
+        }
+        running.join().unwrap_or_else(|_| Err("the run panicked".into()))
+    })
+}
+
+fn run(args: &Args, view: Option<&View>) -> Result<(), String> {
     if let Some(Command::Sessions { action }) = &args.command {
         return sessions_command(args, action.as_ref());
     }
@@ -366,7 +391,7 @@ fn run(args: &Args) -> Result<(), String> {
         let rec = Arc::clone(rec);
         rig.camera().on_packet(move |p| rec.packet(&p));
     }
-    let (mut hearing, mut microphone) = listen(args, &rig).inspect_err(|_| rig.stop())?;
+    let (mut hearing, mut microphone) = listen(args, &rig, view).inspect_err(|_| rig.stop())?;
     let first = Duration::from_secs(30);
     if wait_for(&stop, first, || rig.camera().frames_received() > 0).is_none() {
         rig.stop();
@@ -376,20 +401,21 @@ fn run(args: &Args) -> Result<(), String> {
 
     let (surface, frames) = skydive::surface(PANEL);
     let parts = hearing.as_ref().map_or_else(|| rig.parts(), |h| h.parts(rig.parts()));
-    let app = match App::start(parts, frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)) {
-        Ok(app) => app,
-        Err(e) => {
-            rig.stop();
-            return Err(e.to_string());
-        }
-    };
+    let app = App::start(parts, frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)).map_err(|e| {
+        rig.stop();
+        e.to_string()
+    })?;
+    if let Some(v) = view {
+        let v = v.clone();
+        app.on_frame(move |w, h, rgba| v.show(w, h, rgba));
+    }
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
             .map(|()| Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), reaction_ms: None })
     } else {
         let store = session.as_mut().and_then(sessions::Session::take_store);
-        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, CallParts { store, hearing: hearing.as_mut() })
+        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, CallParts { store, hearing: hearing.as_mut(), view })
     };
 
     // Stop: the call has ended; no new move, remote control off, camera off.
@@ -532,7 +558,7 @@ fn drive_by_model(
     stop: &Stop,
     extra: CallParts<'_>,
 ) -> Result<Ended, String> {
-    let CallParts { store, mut hearing } = extra;
+    let CallParts { store, mut hearing, view } = extra;
     let instructions = match args.instructions.strip_prefix('@') {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
         None => args.instructions.clone(),
@@ -598,6 +624,9 @@ fn drive_by_model(
                 show(t.network_ms),
                 show(t.action_ms)
             );
+            if let Some(v) = view {
+                v.set_status(format!("{} · actions {} · reaction {}", skydive_roborock::status_line(&st), s.actions, show(t.reaction_ms)));
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -30,6 +30,10 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# The `--view` window: a plain pixel buffer on screen, no GPU stack. Already in Cargo.lock (same
+# version) through portos-rtc-receiver; nothing is downloaded. On Linux it opens X11 or Wayland
+# with dlopen at run time, so no system library is needed to build.
+minifb = "0.28"
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }

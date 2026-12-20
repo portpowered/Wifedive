@@ -4431,6 +4431,7 @@ dependencies = [
  "clap",
  "dirs 6.0.0",
  "getrandom 0.4.3",
+ "minifb",
  "portos-cloud",
  "portos-config",
  "portos-testkit",

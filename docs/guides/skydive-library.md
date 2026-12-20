@@ -153,7 +153,14 @@ A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <butt
 ```sh
 skydive-roborock --robot sim --no-agent                      # a scripted demo, no model
 skydive-roborock --robot sim --instructions "explore the room" --record ./run
+skydive-roborock --robot sim --view                          # watch the panel the model sees
 ```
+
+`--view` opens a window on this computer with exactly the panel the model gets, the camera feed
+included, as it is handed to the call, and the call's status (actions, reaction time) in its
+title. It is read-only: clicks and keys in it do nothing, except Space with `--owner-mic hold`.
+Closing it closes only the window; the run goes on. Where no window can open (a container), the
+run says so and goes on without it. `App::on_frame` is the tap it uses.
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
 (what the model saw), all on one clock. Without it, and without `--session`, nothing is written.

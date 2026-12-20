@@ -64,6 +64,9 @@ pub struct Parts {
     pub speaker: Arc<dyn Speaker>,
 }
 
+/// Sees each panel picture as it is handed to the call: width, height, RGBA rows.
+type FrameTap = Box<dyn FnMut(u32, u32, &[u8]) + Send>;
+
 struct Shared {
     parts: Parts,
     controls: Controls,
@@ -79,6 +82,7 @@ struct Shared {
     unseen: Arc<Mutex<Vec<(u64, Instant)>>>,
     stop: AtomicBool,
     painted: AtomicU64,
+    frame_tap: Mutex<Option<FrameTap>>,
 }
 
 /// The running controller.
@@ -121,6 +125,7 @@ impl App {
             unseen,
             stop: AtomicBool::new(false),
             painted: AtomicU64::new(0),
+            frame_tap: Mutex::new(None),
         });
         let painter = {
             let shared = Arc::clone(&shared);
@@ -151,6 +156,12 @@ impl App {
     #[must_use]
     pub fn timeline(&self) -> &Arc<Timeline> {
         &self.shared.timeline
+    }
+
+    /// Sees every panel picture handed to the call from now on, the same pixels (`--view`). Runs on
+    /// the painter: return quickly.
+    pub fn on_frame(&self, tap: impl FnMut(u32, u32, &[u8]) + Send + 'static) {
+        *self.shared.frame_tap.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(tap));
     }
 
     /// Panels drawn so far.
@@ -379,6 +390,9 @@ fn paint(s: &Shared) {
         s.panel.draw(&mut buf, camera.as_ref(), &state);
         let seen = s.controls.acknowledged().unwrap_or(0);
         s.frames.push_seen(Frame::Rgba { width: w, height: h, stride: w as usize * 4, pixels: &buf }, now, seen);
+        if let Some(tap) = s.frame_tap.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            tap(w, h, &buf);
+        }
         s.painted.fetch_add(1, Ordering::Relaxed);
         // Frame pacing (not a wait for state).
         next += PAINT_EVERY;

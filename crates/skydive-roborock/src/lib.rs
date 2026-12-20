@@ -6,7 +6,8 @@
 //! click is one step, a hold sends steps back to back), [`Panel`] draws the screen the model sees
 //! and hit-tests its buttons, [`key_action`] maps the model's keys onto the buttons, and [`pcm`]
 //! generates the three droid sounds. [`mixer::Mixer`] mixes what the model hears (the robot's
-//! microphone, the owner's, our sounds) into the call's audio input.
+//! microphone, the owner's, our sounds) into the call's audio input; [`view::View`] shows the
+//! owner the panel the agent gets (`--view`).
 #![forbid(unsafe_code)]
 
 pub mod app;
@@ -27,6 +28,7 @@ pub mod sessions;
 pub mod sim;
 pub mod sounds;
 pub mod timeline;
+pub mod view;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
 pub use keys::{key_action, key_holds};

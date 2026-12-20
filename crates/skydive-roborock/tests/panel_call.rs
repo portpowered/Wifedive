@@ -1,7 +1,7 @@
 //! The panel as a Skydive host, against the simulated robot over loopback WebRTC: a fake model
 //! server clicks the Forward button and the robot moves; a sound reaches the robot's speaker; the
 //! model's typed move line drives the robot, Esc stops it and Go home docks it; the model hears the
-//! sounds we play through the mixer.
+//! sounds we play through the mixer; `--view` sees the pictures the call encodes.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use skydive_roborock::mixer::{self, HeardSpeaker, Mixer};
 use skydive_roborock::panel::{Field, PanelState, status_lines};
 use skydive_roborock::rtc::SimRig;
 use skydive_roborock::timeline::Timeline;
+use skydive_roborock::view::View;
 use skydive_roborock::{Bounds, Motion, Panel, PanelButton, Robot, Sound, World};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -244,5 +245,45 @@ fn the_model_hears_our_sound_through_the_mixer() {
     assert_eq!(report.reason.as_deref(), Some("user_stop"), "{report:?}");
     mixer.stop();
     app.stop();
+    rig.stop();
+}
+
+#[test]
+fn the_view_sees_the_frames_the_call_encodes() {
+    let rig = SimRig::start(World::demo(), Bounds::default()).unwrap_or_else(|e| unreachable!("rig: {e}"));
+    until("the first camera picture over WebRTC", || rig.camera.frames_received() > 0);
+    let (surface, frames) = skydive::surface(PANEL);
+    let sent_size = surface.picture_size();
+    let app = App::start(rig.parts(), frames.clone(), Panel::new(PANEL.width, PANEL.height), Arc::new(Timeline::memory()))
+        .unwrap_or_else(|e| unreachable!("app: {e}"));
+    // Headless: the window is never opened; the view only takes the pictures.
+    let view = View::new(false);
+    let tap = view.clone();
+    app.on_frame(move |w, h, rgba| tap.show(w, h, rgba));
+    let before = frames.counts();
+    let fake = FakeSkydive::start(Script::press_a());
+    let config = Config::builder()
+        .surface(surface)
+        .input(app.input())
+        .credentials(Credentials::Fake)
+        .endpoint(fake.endpoint())
+        .loopback()
+        .connect_timeout(DEADLINE)
+        .build()
+        .unwrap_or_else(|e| unreachable!("config: {e}"));
+    let call = skydive::start(config).unwrap_or_else(|e| unreachable!("call: {e}"));
+    until("pictures sent to the model", || call.status().frames_sent > 0);
+    until("pictures in the view", || view.frames() > 0);
+    let frame = view.take().unwrap_or_else(|| unreachable!("a picture waits"));
+    assert_eq!((frame.width, frame.height), (sent_size.width, sent_size.height), "the size the call encodes");
+    assert_eq!(frame.rgba.len(), PANEL.width as usize * PANEL.height as usize * 4);
+    let report = call.end();
+    assert!(report.frames_sent > 0);
+    app.stop();
+    // Every picture handed to the call went to the view too, and only those (one may have been
+    // handed over just before `before` was read and shown just after the tap was set).
+    let (pushed, dropped) = frames.counts();
+    let handed = pushed + dropped - before.0 - before.1;
+    assert!(view.frames() == handed || view.frames() == handed + 1, "{} shown, {handed} handed to the call", view.frames());
     rig.stop();
 }
