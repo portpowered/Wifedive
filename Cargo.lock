@@ -4404,6 +4404,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
+name = "skydive-turn"
+version = "0.8.3"
+dependencies = [
+ "crc32fast",
+ "getrandom 0.4.3",
+ "hmac",
+ "sha1 0.11.0",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

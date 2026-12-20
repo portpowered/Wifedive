@@ -1,0 +1,26 @@
+[package]
+name = "skydive-turn"
+description = "TURN client (RFC 8656 subset over UDP): a sans-IO core and a small blocking socket wrapper."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Exports `fake`, an in-process fake TURN server, so other crates can use it in their tests.
+test-util = []
+
+# Every dependency is already in `Cargo.lock`: nothing is downloaded. `hmac` 0.13 and `sha1` 0.11
+# share `digest` 0.11, so they compose. There is no MD5 crate in the lock: `src/md5.rs` is
+# hand-written (RFC 1321).
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+getrandom.workspace = true
+hmac = "0.13"
+sha1 = { version = "0.11", default-features = false }
+crc32fast = "1"
+
+[lints]
+workspace = true
