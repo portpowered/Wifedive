@@ -36,7 +36,9 @@ mod input;
 pub mod store;
 mod surface;
 
-pub use audio::{AudioIn, Samples, audio_in};
+pub use audio::{AudioIn, MicState, Samples, audio_in};
+#[cfg(windows)]
+pub use audio::{Microphone, microphone};
 pub use call::{Call, Event, Report, Status, Stop, Timing, run, start};
 pub use config::{Config, ConfigBuilder};
 pub use credentials::Credentials;

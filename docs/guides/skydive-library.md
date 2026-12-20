@@ -65,6 +65,10 @@ mic.push(&block);                                   // &[i16], about 20 ms at a 
 - At most one second waits to be sent; past that the oldest samples go (`AudioIn::dropped`
   counts them). What is pushed before the call connects is dropped.
 - Without `audio_in` the model hears nothing. No audio is kept or logged.
+- On Windows, `skydive::microphone(|block| ...)` opens the default microphone (the communications
+  category, with Windows' echo cancellation) and hands you 48 kHz mono blocks of 20 ms from a
+  thread of its own, to mix with your other sources before `push`. Dropping it closes the
+  microphone.
 
 ## Calls
 
@@ -183,7 +187,15 @@ A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <butt
 skydive-roborock --robot sim --no-agent                      # a scripted demo, no model
 skydive-roborock --robot sim --instructions "explore the room" --record ./run
 skydive-roborock --robot sim --session kitchen-tour --macros shapes.json
+skydive-roborock --robot sim --view                          # watch the panel the model sees
 ```
+
+`--view` opens a window on this computer with exactly the panel the model gets, the camera feed
+included, as it is handed to the call, and the call's status (actions, reaction time) in its
+title. It is read-only: clicks and keys in it do nothing, except Space with `--owner-mic hold`.
+Closing it closes only the window; the run goes on. Where no window can open (a container), the
+run says so (a `view` warning) and goes on without it. With `--owner-mic hold`, push-to-talk ends with the window:
+the run says so, and the model no longer hears you. `App::on_frame` is the tap it uses.
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
 (what the model saw), all on one clock. Without it, and without `--session`, nothing is written.
@@ -256,6 +268,8 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
 - A move token that would drive longer than a minute (`F1e9`) is refused before it is fitted.
 - **Sounds:** over the camera session when the robot takes its audio, otherwise as a WAV through
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
+- **What the model hears:** the robot's microphone (shut while the robot plays a sound) and this
+  computer's microphone, mixed (see [Hearing](#hearing)).
 - **Ending a run** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
   finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
 - **IDs:** `--endpoint` and `--route` take the short IDs Port OS shows (`me/ep/...`, `me/r/...`),
@@ -348,7 +362,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script` | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
@@ -371,6 +385,8 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
 | `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
 | `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
+| `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` |
+| `AUDIO_FAILED` | 1 | The thread that mixes what the model hears could not start | Start again |
 | `RECORD_FAILED` | 1 | `--record` cannot be created or written | Check the directory and the free space |
 | `CALL_FAILED` | 1 | The call failed and the engine gave no reason of its own | Start again; `--log json` shows what led to it |
 | `MEASURE_FAILED` | 1 | `measure`: the check failed; its partial report was still written, with `error` set | Read the report's `error` and `messages` |
@@ -431,6 +447,44 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
   `--config`) go before or after `measure`; the PIN comes from `SKYDIVE_ROBOROCK_PIN_FILE`, as
   for a run.
 - The results set Port OS's `durationIncrement` and the simulator's start delay and turn error.
+
+### Hearing
+
+The model hears one mixed stream: each source has its own queue, gain and mute, and every 20 ms
+one block of each is summed, through a soft limiter (unchanged up to 3/4 of full scale, then bent
+smoothly towards it, never past), into the call's `audio_in`. When no source has anything, nothing
+is sent.
+
+```sh
+skydive-roborock --robot portos --endpoint <id>                          # robot and owner (the default)
+skydive-roborock --robot portos --endpoint <id> --hear robot             # the robot's microphone only
+skydive-roborock --robot sim --hear owner,ours                           # this computer's microphone and our sounds
+skydive-roborock --robot portos --endpoint <id> --robot-mic-gate 4000    # only robot sound over the motors' level
+```
+
+- `--hear robot,owner,ours` names the sources (default `robot,owner`): `robot` is the robot's
+  microphone (`--robot portos`; the simulator has none), `owner` this computer's microphone,
+  `ours` the sounds and note lines we play, as we play them.
+- `--owner-mic on|hold|off`: this computer's default microphone, with Windows' echo
+  cancellation. `on` (the default on Windows) always; `hold` only while Space is held in the
+  `--view` window (no feedback while you hear the robot; needs `--view`); `off` (the default
+  elsewhere and with `--test-server`) does not open it. Only Windows can open it for now; `hold`
+  without `--view`, and `on` or `hold` elsewhere, are refused before the robot starts (`USAGE`,
+  exit 2).
+- The microphone opens just before the call starts, and the run tells you (a `mic` event: a line
+  on stderr, or a JSON line with `--log json`): `this computer's microphone is on: the model hears
+  it (--owner-mic off to stop)`. When it is lost (unplugged, access denied), missing or stopped, a
+  `mic` warning says so; when it is back, a `mic` line says that too. A microphone that cannot
+  open at all ends the run (`OWNER_MIC_FAILED`).
+- `--robot-mic-gate <level>` (1 to 32767, off by default): a block of the robot's microphone
+  reaches the model only when its peak is at least `level`, and for 200 ms after; otherwise it is
+  silent. Motor noise was about 4000 in the 2026-12-20 recording. The microphone is still shut
+  while the robot plays a sound.
+- A live source keeps at most 100 ms queued; past that the oldest samples go. Less than a 20 ms
+  block waits for the rest rather than being filled with silence mid-stream. The run's timeline
+  gets an `audio` row at the end: blocks mixed and, per source, samples pushed, dropped and gated.
+- `--no-agent` has no call, so nothing is mixed and no microphone is opened. No audio is written
+  unless `--record` asks for the robot's microphone (`camera-audio.jsonl`).
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
 `PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;

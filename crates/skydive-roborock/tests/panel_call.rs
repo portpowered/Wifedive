@@ -1,7 +1,8 @@
 //! The panel as a Skydive host, against the simulated robot over loopback WebRTC: a fake model
 //! server clicks the Forward button and the robot moves; a sound reaches the robot's speaker; the
 //! model's typed move line drives the robot, Esc stops it and Go home docks it; the macro row and
-//! the writer make, play, find, pin and delete macros.
+//! the writer make, play, find, pin and delete macros; the model hears the sounds we play through
+//! the mixer; `--view` sees the pictures the call encodes.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,12 +10,14 @@ use std::time::{Duration, Instant};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::json;
 use skydive::{Button, Config, Credentials, InputSink, Key, Size};
-use skydive_roborock::app::{App, MacroFiles, PanelInput};
+use skydive_roborock::app::{App, MacroFiles, PanelInput, Parts};
 use skydive_roborock::macros::{Filter, Kind};
+use skydive_roborock::mixer::{self, HeardSpeaker, Mixer};
 use skydive_roborock::panel::writer::piano_bars;
 use skydive_roborock::panel::{Field, PanelState, Preview, WriterView, status_lines};
 use skydive_roborock::rtc::SimRig;
 use skydive_roborock::timeline::Timeline;
+use skydive_roborock::view::View;
 use skydive_roborock::{Bounds, Motion, Panel, PanelButton, Robot, Sound, World};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -29,15 +32,24 @@ fn until(what: &str, f: impl Fn() -> bool) {
 }
 
 fn rig_and_app() -> (SimRig, App, skydive::Surface, Arc<Timeline>) {
-    rig_and_app_with(Bounds::default(), &MacroFiles::default())
+    rig_and_app_full(Bounds::default(), &MacroFiles::default(), |parts| parts)
 }
 
 fn rig_and_app_with(bounds: Bounds, files: &MacroFiles) -> (SimRig, App, skydive::Surface, Arc<Timeline>) {
+    rig_and_app_full(bounds, files, |parts| parts)
+}
+
+/// [`rig_and_app_with`] with the robot's parts changed by `parts` first.
+fn rig_and_app_full(
+    bounds: Bounds,
+    files: &MacroFiles,
+    parts: impl FnOnce(Parts) -> Parts,
+) -> (SimRig, App, skydive::Surface, Arc<Timeline>) {
     let rig = SimRig::start(World::demo(), bounds).unwrap_or_else(|e| unreachable!("rig: {e}"));
     until("the first camera picture over WebRTC", || rig.camera.frames_received() > 0);
     let timeline = Arc::new(Timeline::memory());
     let (surface, frames) = skydive::surface(PANEL);
-    let app = App::start_with(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline), files)
+    let app = App::start_with(parts(rig.parts()), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline), files)
         .unwrap_or_else(|e| unreachable!("app: {e}"));
     (rig, app, surface, timeline)
 }
@@ -521,6 +533,47 @@ fn sound_tab_piano_roll_has_one_bar_per_note() {
     rig.stop();
 }
 
+/// Bigger than any Opus packet of silence from the up lane (about 21 bytes), smaller than 20 ms of
+/// a loud tone.
+const LOUD: usize = 50;
+
+#[test]
+fn the_model_hears_our_sound_through_the_mixer() {
+    let (audio, samples) = skydive::audio_in(mixer::RATE);
+    let mixer = Mixer::into_audio_in(audio);
+    let ours = mixer.source_with_backlog("ours", Duration::from_secs(12));
+    let (rig, app, surface, _timeline) = rig_and_app_full(Bounds::default(), &MacroFiles::default(), |mut parts| {
+        parts.speaker = Arc::new(HeardSpeaker::new(parts.speaker, ours));
+        parts
+    });
+    until("the camera session", || rig.camera.connected());
+    let fake = FakeSkydive::start(Script::press_a());
+    let config = Config::builder()
+        .surface(surface)
+        .input(app.input())
+        .credentials(Credentials::Fake)
+        .endpoint(fake.endpoint())
+        .loopback()
+        .connect_timeout(DEADLINE)
+        .audio_in(samples)
+        .build()
+        .unwrap_or_else(|e| unreachable!("config: {e}"));
+    mixer.start().unwrap_or_else(|e| unreachable!("mixer: {e}"));
+    let call = skydive::start(config).unwrap_or_else(|e| unreachable!("call: {e}"));
+    until("the call to open", || call.status().open);
+    assert_eq!(fake.audio().len(), 0, "nothing heard before anything plays: no made-up silence");
+
+    app.click(PanelButton::Sound(Sound::Happy));
+    until("the model to hear the sound", || fake.audio().iter().filter(|p| p.len > LOUD).count() >= 10);
+    until("the robot to hear it too", || rig.heard_samples() > 0);
+    assert!(mixer.blocks() >= 10);
+    let report = call.end();
+    assert_eq!(report.reason.as_deref(), Some("user_stop"), "{report:?}");
+    mixer.stop();
+    app.stop();
+    rig.stop();
+}
+
 #[test]
 fn at_name_and_note_name_play_from_the_move_line() {
     let (rig, app, _surface, timeline) = rig_and_app_with(port_os_bounds(), &MacroFiles::default());
@@ -689,5 +742,45 @@ fn a_bad_macros_file_is_named_on_the_panel() {
     assert!(rows.iter().any(|r| r.to_string().contains("not valid JSON")), "{rows:?}");
     assert_eq!(app.book().names().len(), 4 + 37, "the built-ins only");
     app.stop();
+    rig.stop();
+}
+
+#[test]
+fn the_view_sees_the_frames_the_call_encodes() {
+    let rig = SimRig::start(World::demo(), Bounds::default()).unwrap_or_else(|e| unreachable!("rig: {e}"));
+    until("the first camera picture over WebRTC", || rig.camera.frames_received() > 0);
+    let (surface, frames) = skydive::surface(PANEL);
+    let sent_size = surface.picture_size();
+    let app = App::start(rig.parts(), frames.clone(), Panel::new(PANEL.width, PANEL.height), Arc::new(Timeline::memory()))
+        .unwrap_or_else(|e| unreachable!("app: {e}"));
+    // Headless: the window is never opened; the view only takes the pictures.
+    let view = View::new(false);
+    let tap = view.clone();
+    app.on_frame(move |w, h, rgba| tap.show(w, h, rgba));
+    let before = frames.counts();
+    let fake = FakeSkydive::start(Script::press_a());
+    let config = Config::builder()
+        .surface(surface)
+        .input(app.input())
+        .credentials(Credentials::Fake)
+        .endpoint(fake.endpoint())
+        .loopback()
+        .connect_timeout(DEADLINE)
+        .build()
+        .unwrap_or_else(|e| unreachable!("config: {e}"));
+    let call = skydive::start(config).unwrap_or_else(|e| unreachable!("call: {e}"));
+    until("pictures sent to the model", || call.status().frames_sent > 0);
+    until("pictures in the view", || view.frames() > 0);
+    let frame = view.take().unwrap_or_else(|| unreachable!("a picture waits"));
+    assert_eq!((frame.width, frame.height), (sent_size.width, sent_size.height), "the size the call encodes");
+    assert_eq!(frame.rgba.len(), PANEL.width as usize * PANEL.height as usize * 4);
+    let report = call.end();
+    assert!(report.frames_sent > 0);
+    app.stop();
+    // Every picture handed to the call went to the view too, and only those (one may have been
+    // handed over just before `before` was read and shown just after the tap was set).
+    let (pushed, dropped) = frames.counts();
+    let handed = pushed + dropped - before.0 - before.1;
+    assert!(view.frames() == handed || view.frames() == handed + 1, "{} shown, {handed} handed to the call", view.frames());
     rig.stop();
 }

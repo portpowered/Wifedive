@@ -61,9 +61,172 @@ impl AudioIn {
     }
 }
 
+/// What the microphone opened by [`microphone`] is doing, for the host to tell its user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MicState {
+    /// Capturing, from the device named (when known).
+    Live(Option<String>),
+    /// Opening a device now.
+    Reopening,
+    /// It failed or went away (unplugged, access denied, a new default); it is opened again as
+    /// soon as it can be. The reason, when the system gave one.
+    Lost(Option<String>),
+    /// There is no microphone at all; one is opened as soon as there is.
+    Absent,
+    /// The microphone has stopped for good (the reason); nothing more comes.
+    Stopped(String),
+}
+
+impl MicState {
+    /// The state a lane's device status shows; `error` is the lane's last device error.
+    #[must_use]
+    pub fn from_status(status: &portos_skydive_audio::DeviceStatus, error: Option<String>) -> MicState {
+        use portos_skydive_audio::DeviceState;
+        match status.state {
+            DeviceState::Live => MicState::Live(status.name.clone()),
+            DeviceState::Reopening => MicState::Reopening,
+            DeviceState::Lost => MicState::Lost(error),
+            DeviceState::Absent => MicState::Absent,
+        }
+    }
+}
+
+/// The OS's default microphone, for a host that mixes it with other sources before
+/// [`AudioIn::push`] (Windows only). Opened in the communications category, so Windows runs its
+/// echo cancellation on it, and followed when Windows switches the default; a missing or
+/// unplugged microphone gives nothing until one is there. Dropping it closes the microphone.
+#[cfg(windows)]
+pub struct Microphone {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Opens the default microphone and hands its audio to `on_block` from a thread of its own
+/// (`skydive-owner-mic`): 48 kHz mono, 20 ms a block, as it is captured. `on_state` hears each
+/// change of the device's state (its first state too), so the host can tell its user when the
+/// microphone is lost, missing or stopped.
+///
+/// The engine's capture lane also encodes each block as Opus; those packets are thrown away (50
+/// small encodes a second).
+///
+/// # Errors
+/// `Unavailable` when the thread could not start or the microphone's lane could not be built.
+#[cfg(windows)]
+pub fn microphone(
+    mut on_block: impl FnMut(&[i16]) + Send + 'static,
+    mut on_state: impl FnMut(MicState) + Send + 'static,
+) -> Result<Microphone, crate::Error> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use portos_skydive_audio::{AudioCounters, AudioUp, MicConfig};
+
+    let unavailable = |m: String| crate::Error::new(crate::ErrorKind::Unavailable, m);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (started, result) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .name("skydive-owner-mic".into())
+        .spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                // The lane's own capture and resampling; its Opus packets are not used.
+                let mut lane = match AudioUp::microphone(MicConfig::default(), Arc::new(AudioCounters::default())) {
+                    Ok(lane) => {
+                        let _ = started.send(Ok(()));
+                        lane
+                    }
+                    Err(e) => {
+                        let _ = started.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let mut block = Vec::new();
+                let mut last = None;
+                while !stop.load(Ordering::Acquire) {
+                    let changes = lane.device_changes();
+                    let now = changes.last().cloned().or_else(|| last.is_none().then(|| lane.device_status()).flatten());
+                    if let Some(status) = now {
+                        let state = MicState::from_status(&status, lane.last_device_error().map(ToString::to_string));
+                        if last.as_ref() != Some(&state) {
+                            tracing::info!(?state, echo = ?status.echo_cancellation, "the owner's microphone");
+                            on_state(state.clone());
+                            last = Some(state);
+                        }
+                    }
+                    let polled = lane.poll_with_pcm(&mut |_packet, pcm| {
+                        block.clear();
+                        // In range: the lane's samples are within -1..1, clamped anyway.
+                        #[allow(clippy::cast_possible_truncation)]
+                        block.extend(pcm.iter().map(|&x| (x * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16));
+                        on_block(&block);
+                        true
+                    });
+                    if let Err(e) = polled {
+                        tracing::warn!(error = %e, "the owner's microphone stopped");
+                        on_state(MicState::Stopped(e.to_string()));
+                        return;
+                    }
+                    // Capture pacing (not a wait for state): the lane never blocks.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        })
+        .map_err(|e| unavailable(format!("the microphone thread: {e}")))?;
+    match result.recv() {
+        Ok(Ok(())) => Ok(Microphone { stop, thread: Some(thread) }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(unavailable(format!("the microphone: {e}")))
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(unavailable("the microphone thread ended".into()))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Microphone {
+    /// Closes the microphone. Twice is fine.
+    pub fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            tracing::error!("the microphone thread panicked");
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for Microphone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Microphone").field("stop", &self.stop).field("open", &self.thread.is_some()).finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use portos_skydive_audio::{DeviceState, DeviceStatus};
+
+    #[test]
+    fn a_device_status_maps_to_a_mic_state() {
+        let status = |state, name: Option<&str>| DeviceStatus { state, name: name.map(str::to_owned), echo_cancellation: None };
+        assert_eq!(MicState::from_status(&status(DeviceState::Live, Some("Headset")), None), MicState::Live(Some("Headset".into())));
+        assert_eq!(MicState::from_status(&status(DeviceState::Lost, None), Some("denied".into())), MicState::Lost(Some("denied".into())));
+        assert_eq!(MicState::from_status(&status(DeviceState::Absent, None), None), MicState::Absent);
+        assert_eq!(MicState::from_status(&status(DeviceState::Reopening, None), None), MicState::Reopening);
+    }
+
     use portos_skydive_audio::PcmSource;
 
     use super::*;

@@ -176,7 +176,7 @@ fn a_run_with_an_expired_token_exits_not_signed_in_before_anything_starts() {
 fn an_expired_chatgpt_sign_in_exits_not_signed_in() {
     let s = Scratch::new();
     s.chatgpt(now() - 10);
-    let out = s.run(&["--robot", "sim", "--seconds", "5"]);
+    let out = s.run(&["--robot", "sim", "--owner-mic", "off", "--seconds", "5"]);
     let t = text(&out);
     assert_eq!(code(&out), i32::from(exit::NOT_SIGNED_IN), "{t}");
     assert!(t.contains("ChatGPT sign-in has expired") && !t.contains("starting the simulated robot"), "{t}");
