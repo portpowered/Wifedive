@@ -122,12 +122,12 @@ thing with no estimate. It can come back later if the model turns out to be good
 │                                              │ [Slow|Normal]   [ STOP ]  │
 │                                              │ [ ⌂ GO HOME ]             │
 │                                              ├───────────────────────────┤
-│                                              │ MACROS   [✎ New] [● Rec]  │
-│                                              │ [square] [s-curve] [peek] │
-│                                              │ [back-out] [ … ] [ … ]    │
-├──────────────────────────────────────────────┤ ♪ Happy  Sad  Alarm       │
-│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│                           │
-│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │                           │
+│                                              │ MACROS [✎ New][✎ Edit][●] │
+│                                              │ [↝ square] [↝ s-curve]    │
+│                                              │ [↝ P]      [↝ wiggle]     │
+├──────────────────────────────────────────────┤ [♪ happy]  [♪ sad]        │
+│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│ [♪ alarm]  [♪ twinkle]    │
+│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │ [ … ]      [ … ]          │
 ├──────────────────────────────────────────────┴───────────────────────────┤
 │ move #14 running · queued 2.0 s · last done #13 · slow · reaction 0.61 s  │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -202,7 +202,15 @@ in place of the bottom move and note lines. The camera stays in view.
 - **Save:** stores it under the name (letters, digits and `-`, up to 16), replacing an earlier macro
   of that name only after a second Save click ("replace P?"). It then gets a button on the macro row.
 - **Record:** ● Rec still records driving into a new draft in the writer, ready to name and tidy.
-- **Delete:** with a macro open in the writer, "🗑 Delete" and a second click.
+- **Delete:** click ✎ Edit (it lights up), click the macro: it opens in the writer instead of
+  playing. Click 🗑 Delete, and the button turns into "Delete wiggle? Click again"; a second click
+  deletes it and closes the writer, and anything else (Cancel, another click) leaves it. A macro that
+  other macros play (`PORTOS` plays `@P`) can still be deleted; the status line names what used it,
+  and those then refuse to play with "P is missing" until it is made again.
+- **One row for both kinds.** Move macros (↝) and sound macros (♪) share the macro row and the same
+  New, Edit and Rec buttons. Happy, Sad and Alarm are not separate buttons any more: they are sound
+  macros that come built in, like the letter font. Built-in macros cannot be deleted or changed; Edit
+  on one opens a copy to save under a new name.
 
 The writer is plain text and clicks, so the model needs no new tool: it clicks ✎ New, types, clicks
 Preview, looks at the drawing, fixes the text and saves. The instructions block says so in one line.
