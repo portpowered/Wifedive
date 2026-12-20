@@ -1,0 +1,515 @@
+# Skydive, part 2: the robot's controls, saved sessions, mixed audio and video, and the cloud host
+
+Status: draft for the owner's review. Extends
+[2026-12-19-skydive-embeddable-library-design.md](2026-12-19-skydive-embeddable-library-design.md)
+("the first design"); section numbers like "5.6" point there. Marks: **(owner)** decided by the owner,
+**(call)** my proposal, open to correction, **(open)** needs the owner.
+
+## 1. Intent
+
+Milestones M1–M4 work. Skydive drove the simulated robot and the real Roborock: camera over WebRTC,
+moves, droid sounds, timing. The first live runs exposed four gaps, and this document plans them:
+
+1. **The controls are too coarse.** The model presses one button per decision (0.5–1 s), and each
+   press is one straight step or one turn. It cannot drive a curve, an S or a smooth path.
+2. **Nothing is remembered.** Every run starts a new agent with no tasks, notes or history, and runs
+   have no name to come back to.
+3. **The agent hears nothing.** The robot's microphone reaches us and is thrown away, and the owner
+   cannot talk to the agent during a robot call. The owner also wants to see what the agent sees, and
+   possibly to add their own camera.
+4. **It runs only on the owner's Windows desktop.** It should run the same way on a small Linux cloud
+   VM in Docker, with Port OS and ChatGPT secrets injected, and be checked end to end there.
+
+**Why:** the robot is the proof that Skydive is a generic library. If the agent can drive it well,
+remember what it did and run unattended next to the services it talks to, the same pieces serve any
+"screen plus controls" product.
+
+### Goals
+
+- The model can drive curves and multi-step paths with one or two actions per second.
+- Named sessions the owner can list, continue or restart from the CLI.
+- The agent hears a mix of the robot's microphone and the owner's microphone. The owner sees the
+  agent's picture live.
+- One CLI, `skydive`, builds on Windows, Linux and macOS and pulls in that OS's desktop add-on.
+  Robot, simulator and game targets work everywhere.
+- A documented, repeatable deployment of the robot app to a cloud VM, with a validation ladder that
+  ends in a supervised robot run.
+
+### Non-goals
+
+- Desktop control on Linux and macOS (the `skydive-linux` and `skydive-macos` add-ons). The CLI is
+  wired for them. Building them is its own project (first design, section 10).
+- Echo cancellation in the engine. **(owner)** It stays the host's job. The robot's beeps and motors
+  reach the agent, which is acceptable for a full-duplex call.
+- A web UI for the owner. The local viewer is a plain window, and the cloud viewer is read-only.
+
+### Anti-goals (a failure even if it technically works)
+
+- A path controller that can drive the robot when the model has stopped asking. Every move is still
+  started by a model action or a human click, and Stop always wins.
+- Secrets in the image, in logs, in recordings, in process arguments or in committed docs.
+- Two holders of one refresh token: the desktop and the VM sharing a Port OS link or a ChatGPT sign-in.
+  A spent refresh token can get the link revoked.
+- A disk write the user did not ask for (5.12). Saved sessions are opt-in.
+
+## 2. What exists today (findings)
+
+| Area | Today | Where |
+|---|---|---|
+| Panel | Camera on the left; a column of 8 buttons on the right (Forward, Back, Turn left, Turn right, Turn around, Happy, Sad, Alarm); a status line. Designed at 1280×720, sent at 1024×576. | `skydive-roborock/src/panel.rs` |
+| A step | 0.3 m, 30° or 180°, as one `remote-control/move` of 1 s. The live robot's endpoint reports ±0.3 m/s, ±0.8 rad/s and 1–5 s in whole seconds. The simulator's defaults are wider (±1.57 rad/s, 0.1–10 s in 0.1 s steps). | `moves.rs`, `skydive-sim/src/robot.rs` `Bounds::default`, the endpoint's remote-control configuration |
+| Holding | A held button sends back-to-back steps, each sent 150 ms before the last ends. | `controls.rs`, `portos.rs` |
+| Queue | None. A press while a step is pending is dropped (`dropped_clicks`). The code assumes a running move cannot be cut off: the simulator refuses a second one (`MoveInProgress`). | `controls.rs`, `skydive-sim/src/robot.rs` |
+| Stop | Only `end-session` (leave remote control). `stop-session` is not sent anywhere: the `Robot` trait has `start_session`, `move_and_wait` and `end_session`. | `robot.rs`, `portos.rs` |
+| Arcs | The robot takes velocity and turn rate together, but no button uses both. | `moves.rs` |
+| Sounds | Three fixed clips, sent over the call's audio track (`media-player/play-audio` as a fallback). | `sounds.rs`, `portos.rs` |
+| Agent audio in | **None.** The facade has no audio input. The engine's audio lanes and Opus build only on Windows and macOS, and system devices open only on Windows: on Linux, so in the container, there is no audio at all. The robot's microphone goes through `MicGate` into a sink that only counts. | `skydive/src/call.rs` (`audio: None`), `mic.rs` |
+| Agent audio out | **None.** The model's voice goes nowhere. | same |
+| History | **None.** `StoreStart::memory()`. The engine's disk store (Wifedive's: one `state.json` plus `state.log`, locked by `state.lock`, capped at 64 MiB) is not reachable from the facade. | `skydive/src/call.rs`, `portos-skydive/src/edge/store/` |
+| CLIs | `skydive-roborock` (robot, simulator). No generic `skydive` CLI, no `skydive-windows` add-on yet: the facade still depends on `portos-windows-desktop`, which compiles to nothing off Windows. | `crates/` |
+| Linux | `skydive-roborock` builds and its tests pass natively on Linux (checked in WSL, Rust 1.100). CI's Ubuntu and macOS jobs pass on main. Cross-checking from Windows stops at `ring`'s C build. | CI `ci.yml` matrix |
+| CI on main | Ubuntu and macOS pass. Windows failed three pushes running: twice on a test that flaked once each (`start_moves_and_stop_go_in_order` timed out waiting for a move's reply; a `portos-agent` card test, which also failed once on macOS), then on the SBOM script, which read `cargo metadata` as cp1252. The SBOM fix is on main (eace7d7e). The two flaky tests are not yet diagnosed. | GitHub Actions |
+| Container | `docker/skydive-roborock`: Debian slim, non-root, outbound only, Port OS home and Codex home mounted. Never built yet. | `docker/skydive-roborock/` |
+| ChatGPT sign-in | Skydive reads Codex's `auth.json` and re-reads it on a 401. It never refreshes the sign-in itself, so it relies on Codex running somewhere to keep the file fresh. | `portos-skydive-transport/src/credentials.rs` |
+| Port OS sign-in | The controller refreshes its own grant and rewrites `private/cloud/grant.json`. Short IDs (`me/ep/...`) are expanded with the link's principal. | `portos-cloud` |
+| Timings | Reaction ≈ 0.55–0.93 s, nearly all model time. Startup 16 s (start-session 8 s, camera offer 6.6 s). The camera sends about 11 pictures a second. | live runs, 2026-12-20 |
+
+## 3. The robot's control panel
+
+### 3.1 The problem, in numbers
+
+The model makes about one decision per second. A press is one 1-second step, so a path of ten pieces
+takes ten decisions and stops between each. A curve is impossible: there is no button for driving and
+turning at once. Holding a button drives smoothly, but only straight or on the spot.
+
+The fix moves the fine timing from the model to our controller. The model says *where*, once. The
+controller turns that into a chain of robot moves and sends each just before the last one ends. That
+is the same split games use: the player clicks a destination and the unit's controller steers.
+
+### 3.2 The new panel
+
+Designed at 1280×720 and scaled as today. The camera area shrinks from 960 to 880 px wide, so the
+right column can hold the pad.
+
+```text
+┌──────────────────────────────────────────────┬───────────────────────────┐
+│                                              │  STEERING PAD  (top-down) │
+│                                              │   · · · · · · · · · · ·   │
+│                                              │   · · · · ·1.5m · · · ·   │
+│              CAMERA (880×495)                │   · · ·  ╭──╮ · · · · ·   │
+│                                              │   · · ·  │  ◌ ghost path  │
+│                                              │   · · ·  ╰╮ · · · · · ·   │
+│                                              │   · · · · ▲ robot · · ·   │
+│                                              │  [Slow|Normal]   [STOP]   │
+├──────────────────────────────────────────────┤  ▲ Fwd  ▼ Back  ↶ L ↷ R  ↻│
+│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│  ♪ Happy  Sad  Alarm      │
+│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │  ♪ C D E F G A B C        │
+├──────────────────────────────────────────────┴───────────────────────────┤
+│ move #14 running · queued 2 · last done #13 · slow · reaction 0.61 s      │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+**(call)** Every control is drawn into the picture the model sees, so it learns them from the screen
+and the instructions. No new tool types are needed: everything is a click, a key or typed text.
+
+### 3.3 Each control, and what it turns into
+
+| Control | Model's action | What the controller does | What reaches the robot |
+|---|---|---|---|
+| **Steering pad** | One click on a point of floor (top-down, robot at the bottom middle, 2 m ahead, ±1.5 m to the sides, 0.25 m grid) | Fits one arc from the robot to the point (curvature `κ = 2y / (x² + y²)` for a point `x` ahead and `y` to the left). Splits it into whole-second pieces at ≤0.3 m/s and ≤0.8 rad/s. A point behind the robot turns on the spot first. | 1–7 `move`s, each with `velocity` and `omega` together, sequential `seqNum`, each sent 150 ms before the last ends |
+| **Second pad click while driving** | Another click | Appended to the queue as the next arc, starting from where the first ends. Two clicks make an S. | More moves in the same chain |
+| **Ghost path** | (none: drawn) | Draws the queued path on the pad so the model sees what it asked for | nothing |
+| **Drive buttons** | Click (one step) or hold | As today, but a click joins the queue instead of being dropped when one is pending | 1 `move` per step |
+| **Move line** | Click the field, type `F0.6 L45 AR0.5`, click Go (or Enter) | Parses up to 8 tokens into the queue. A bad token refuses the whole line and the status line says which. | The moves for each token, chained |
+| **Slow / Normal** | Click | Slow halves every speed, so 1-second pieces cover half the distance | Lower `velocity` and `omega` |
+| **STOP** | Click (or Esc) | Clears the queue and sends `remote-control/stop-session` without waiting for the running move's reply. A new robot operation, `Robot::stop`. | `stop-session` |
+| **Sound buttons** | Click | As today | Audio on the call (or `play-audio`) |
+| **Note keys** | Click | Plays one 250 ms note | A short synthesized clip |
+| **Note line** | Type `C5 E5 G5 C6 /fast`, click ▶ | Synthesizes the phrase (up to 4 s) and plays it as one clip | One clip |
+
+**Move line grammar (call):**
+
+| Token | Meaning | Default |
+|---|---|---|
+| `F<m>`, `B<m>` | forward or back by metres | `F` alone = 0.3 m |
+| `L<deg>`, `R<deg>` | turn on the spot | `L` alone = 30° |
+| `AL<m>`, `AR<m>` | a quarter-circle arc left or right with that radius | 0.5 m |
+| `W<s>` | wait (the queue pauses) | 1 s |
+
+Each token is rounded to whole-second moves within the robot's bounds. The status line shows the
+rounding (`F0.5 → 0.6 m`), because the robot's moves come in whole seconds.
+
+**Note line grammar (call):** notes `C4`–`C7` with `#` and `b`, `-` for a rest, and a tempo suffix
+`/slow` (400 ms), `/normal` (250 ms) or `/fast` (150 ms). At most 16 notes and 4 s. The synthesized
+square-plus-sine timbre matches the droid sounds. It is our own small synth, not MIDI: MIDI would add
+a parser and a dependency for what is a tone list.
+
+### 3.4 Rules the controller keeps
+
+- **The queue holds at most 6 s of driving (call),** counted in move seconds, whatever made them (pad
+  clicks, buttons, the move line). A piece that would go past 6 s is refused whole and shown as
+  "queue full". At about one model decision a second, that keeps the robot within one or two pictures
+  of what the model last saw.
+- **Stop always wins, as far as the robot lets it.** STOP, `end-session`, a call ending, a stop signal
+  or an error clears the queue before anything else is sent. Stop is sent at once, from outside the
+  thread that waits on the running move.
+- **The queue never outlives the model's attention (call).** If the model has made no action for 10 s
+  while the robot drives, the controller finishes the current move and drops the rest.
+- **One move in flight.** The controller sends the next move only after the last is accepted, timed to
+  start 150 ms before the last ends, as today.
+- **Bounds come from the endpoint.** Speeds, turn rates and durations are clamped to the robot's
+  remote-control configuration, as today. The simulator is started with the same bounds the robot
+  reports (today it uses its own wider defaults), so tests see whole-second moves.
+- **Unknown, settle first (rung 6, section 7.4):** whether `stop-session` cuts off a running move and
+  whether moves can follow it without a new `start-session`, and whether a move sent while one runs
+  replaces it or is refused. The 150 ms lead already relies on overlap being accepted. If Stop cannot
+  cut a move off, every piece the controller sends is capped at 1 s, so Stop takes effect within
+  about 1 s. The simulator then copies whatever the robot does.
+- The simulated robot runs the same controller, so every rule is tested in the simulator first.
+
+### 3.5 What the model is told (call)
+
+The instructions gain a short "controls" block that the app writes, not the user: the pad's scale, the
+grammar of both lines, "STOP when unsure", and the size of a step. This is the host-declared actions
+idea from 5.14. The block is under 600 characters, so it costs little of the context.
+
+### 3.6 How it maps onto the library
+
+| Piece | Crate | New or changed |
+|---|---|---|
+| Panel layout, pad, text fields, ghost path | `skydive-roborock::panel` | changed |
+| Path fitting (point → arcs → moves) | `skydive-roborock::path` | new, pure functions, unit tested |
+| Queue, Stop, idle drop | `skydive-roborock::controls` | changed |
+| Move and note line parsers | `skydive-roborock::script` (shares the token code) | changed |
+| Note synth | `skydive-roborock::sounds` | changed |
+| Typed text reaching the panel | `skydive` `InputSink` (text and key events already arrive) | none |
+
+No engine change. The facade already delivers clicks, keys and typed text to the host.
+
+## 4. Saved sessions and history
+
+### 4.1 What a session is
+
+A **session** is one named, saved agent: its tasks, its notes ("files", the agent's memory), the
+conversation so far (encrypted by the server, opaque to us) and which conversation it continues. A
+**run** is one CLI invocation that opens a session, makes one call and closes it. A session has many
+runs.
+
+Today nothing is saved: every run is a new agent in memory.
+
+### 4.2 The CLI experience
+
+```text
+# start or continue a named session (the name is the handle)
+skydive-roborock --robot portos --endpoint me/ep/… --session kitchen-tour
+  ✓ continuing "kitchen-tour": 3 runs, last 2026-12-20 09:14, 2 open tasks
+
+# start fresh under a new name; refused if the name exists
+skydive-roborock … --session hallway --new
+
+# keep the tasks and notes, forget the conversation
+skydive-roborock … --session kitchen-tour --fresh
+
+# list, inspect, delete
+skydive-roborock sessions
+  NAME           RUNS  LAST RUN          TASKS (open/done)  NOTES  ITEMS
+  kitchen-tour      3  2026-12-20 09:14  2/5                3      148
+  hallway           1  2026-12-20 10:02  0/1                0       22
+
+skydive-roborock sessions show kitchen-tour     # tasks, notes, run log (time, length, moves, reaction)
+skydive-roborock sessions rm kitchen-tour       # asks first; --yes skips the question
+```
+
+- **Names (call):** lower case letters, digits and `-`, 1–40 characters, unique within the store. The
+  user picks them. There are no generated IDs to remember. `--new` without `--session` makes
+  `run-YYYYMMDD-HHMM`.
+- **Where (call):** `--session` alone is the opt-in to write. It saves under the platform's data
+  folder (`%LOCALAPPDATA%\Skydive\sessions`, `~/.local/share/skydive/sessions`,
+  `~/Library/Application Support/Skydive/sessions`). `--store <dir>` or `SKYDIVE_STORE` puts it
+  elsewhere, as the container does. Without `--session`, nothing is written, as today (5.12).
+- **One run at a time:** the engine's store lock holds a session while a run has it open. A second run
+  on the same name is refused (section 4.3).
+- **Recordings stay separate:** `--record` still writes where it is told. A session's run log only
+  notes the recording's path.
+
+### 4.3 What is stored
+
+```text
+<store>/kitchen-tour/
+  store/state.json   the engine's state: tasks, notes ("files"), conversation items
+                     (server-encrypted, opaque), continuation pointer. One file, 64 MiB cap.
+  store/state.log    the engine's append log
+  store/state.lock   the engine's own lock: one run per session
+  session.json       the CLI's: name, created, runs, store format version
+  runs.jsonl         the CLI's: one line per run (start, length, end reason, moves, reaction,
+                     recording path)
+```
+
+**(call)** This reuses the engine's existing disk store (`portos-skydive/src/edge/store/`), which
+Wifedive already uses, as it is. The facade gains the `Store` from 7.1 over it: `Store::on(dir)`,
+`store.summary()`, `skydive::store::list(dir)` and `store.fresh_start()`. The CLI relies on the
+engine's `state.lock` and adds no second lock. A second run on a locked session is refused with
+"in use by another run". `session.json` and `runs.jsonl` are the CLI's own.
+
+Rules kept from 7.1:
+
+- **Nobody writes tasks or history into a store but the agent.** The server checks an uploaded state
+  against the states its own updates produced, so an edited store is refused. Seeding comes from
+  `--instructions`.
+- **When the server refuses the saved history,** the engine retries without the items, then fresh. The
+  CLI says so ("the saved conversation was dropped; tasks and notes kept").
+- **A store from another account or machine:** unverified. Expected: the items fail and fall back, and
+  tasks and notes survive.
+
+### 4.4 In the cloud
+
+The store is a directory on a mounted volume (`/data/sessions`). The run log is how the owner sees what
+the agent did overnight: `docker exec … skydive-roborock sessions show <name>`.
+
+## 5. Mixed audio and video
+
+### 5.1 What the owner wants
+
+- Talk to the agent during a robot call, and have it hear **both** the owner's voice and the robot's
+  microphone.
+- See the picture the agent sees, live, on their own screen.
+- Possibly show the agent something from the owner's side (their webcam or a window) beside the robot's
+  camera.
+
+### 5.2 Audio: one mixed input, chosen outputs
+
+The model takes one audio input. Muxing therefore means **mixing**: several sources summed into one
+48 kHz mono stream before the engine's up lane.
+
+```text
+robot microphone (Opus from the camera session) ─▶ decode ─▶ gain ─┐
+owner microphone (OS device, or a WebRTC peer)  ─▶ resample ─▶ gain ─┼─▶ mixer ─▶ skydive audio_in ─▶ model
+droid sounds and notes (what we play) ──────────────────────────────┘  (optional: off by default)
+
+model's voice ─▶ skydive AudioOut ─▶ owner's speaker   (default)
+                                  └▶ robot's speaker   (option: the robot "talks")
+```
+
+- **The facade gains audio (call):** `audio_in(rate) -> (AudioIn, Samples)` and an `AudioOut` trait,
+  as sketched in 5.6, wired to the engine's existing up and down lanes (`portos-skydive/src/edge/
+  audio.rs`). Today the lanes and their Opus coder build only on Windows and macOS, and open system
+  devices only on Windows. They gain a "host pushes samples" source and a "host pulls samples" sink,
+  and the lanes and Opus are built on Linux too: the container needs them.
+- **The mixer lives in the robot app (call),** as the first design placed the mixer: `skydive-roborock::
+  mixer`. Per-source gain and mute, a soft limiter, and 20 ms blocks.
+- **Motor noise and the model's turn-taking (call):** the robot's microphone carries motor noise
+  during every move. The server may hear that as someone talking and answer or stop mid-reply. Before
+  choosing a fix, replay the robot microphone recorded on 2026-12-20 into the simulator with the real
+  model and count spurious turns. If there are any, the robot's microphone gets a level gate in the
+  mixer (it passes only sound above the motors' level, about 4000 of 32767 in that recording). That is
+  a level gate on one source, not the sound-playback gate the owner declined.
+- **Owner microphone, by place:**
+  - on the desktop, the OS's default microphone (WASAPI today; CoreAudio and PipeWire with their
+    add-ons), with the OS's echo cancellation where it has one;
+  - in the cloud, the container has no sound devices, so the owner's voice arrives over WebRTC from
+    a browser or the desktop app (5.4).
+- **Push-to-talk (call):** off by default. `--owner-mic hold` sends the owner's microphone only while a
+  key is held, which avoids feedback when the owner hears the robot.
+- **Echo (owner):** no echo canceller in the engine. The robot hears its own beeps and motors and the
+  agent hears that, which is fine for full duplex. If the model's voice is routed to the robot's
+  speaker, the robot's microphone hears it too. That route is off by default for this reason.
+- **The microphone gate stays as it is (owner).** It shuts only while we play a sound.
+
+### 5.3 Video: see what the agent sees, and add a second picture
+
+- **Viewer (call, first):** `--view` opens a window on the desktop with exactly the panel the agent
+  gets, plus the status line. It is a read-only copy of the frames the call already encodes. On the
+  VM, `--view-rtc` offers the same picture as a receive-only WebRTC stream (5.4).
+- **Picture-in-picture (open):** a second video source, such as the owner's webcam or a window,
+  composed into a corner of the camera area. Owner, is this what "read it from our side" meant? It
+  costs a slot in the panel and some of the model's picture budget (about 768 blocks of 32×32 per
+  picture), so the corner would be small (about 240×135 at the sent size).
+
+### 5.4 Reaching the owner from a VM with no inbound port
+
+The container keeps "outbound only". For the owner's voice in and the viewer out, it uses the same
+trick as the robot's camera: both sides dial out to a relay.
+
+- **Signalling (call):** through Port OS Cloud. The VM's Skydive registers a "skydive-session"
+  endpoint, and the owner's desktop app or a browser page asks it for a session, as Port OS does for
+  the robot's camera.
+- **Media:** a TURN relay that both sides reach outbound, from the `skydive-turn` client we already
+  have.
+- This is the `skydive-relay` add-on from the first design, pointed the other way. **(call)** It is
+  the last phase; the desktop gets mixing and the viewer first.
+
+## 6. Packages per OS, and the CLI that uses them
+
+### 6.1 Target layout
+
+```mermaid
+flowchart BT
+  skydive["skydive (facade, every OS)"]
+  win["skydive-windows (desktop surface, input, WASAPI)"]
+  mac["skydive-macos (later)"]
+  linux["skydive-linux (later)"]
+  relay["skydive-relay (WebRTC peer, every OS)"]
+  cli["skydive-cli: binary `skydive`"]
+  robo["skydive-roborock (robot app + binary)"]
+  sim["skydive-sim"]
+  win & mac & linux & relay --> skydive
+  cli --> skydive & relay & sim
+  cli -. "cfg(windows)" .-> win
+  cli -. "cfg(macos)" .-> mac
+  cli -. "cfg(linux)" .-> linux
+  robo --> skydive & sim
+```
+
+- **`skydive-cli` (call)** is the generic CLI: `skydive run --desktop`, `skydive run --grid` (the toy
+  game), `skydive check`, `skydive sessions`. It depends on each OS add-on through
+  `[target.'cfg(...)'.dependencies]`, so one `cargo build` on each OS pulls in the right one. Where an
+  add-on is not built yet, `--desktop` exits with "desktop control is not available on Linux yet"
+  (a typed error with `data.reason = "platform_unsupported"` and its own exit code). Everything else
+  works.
+- **`skydive-roborock` stays the robot's binary (call).** It is an example app with its own panel,
+  and the container runs it. Folding it into `skydive` would make the generic CLI carry one robot's
+  controls.
+- **The facade drops `portos-windows-desktop` (call).** The Windows desktop parts move into
+  `skydive-windows`, as the first design's step 4 planned. The dependency rule test (4.1) then has an
+  empty allowlist.
+
+### 6.2 What "works on Linux and macOS" means, and how we check it
+
+| Level | Linux | macOS | Checked by |
+|---|---|---|---|
+| Workspace builds and tests pass | yes (CI Ubuntu; also WSL locally) | yes (CI macOS, when green) | CI matrix |
+| `skydive-roborock` sim run, scripted, no model | to do | to do | a CI step: `--robot sim --no-agent --seconds 10` |
+| `skydive-roborock` sim run with the real model | to do | to do | manual, in the container |
+| Robot through Port OS | to do (container) | not planned | the validation ladder (7.4) |
+| Desktop control | later (`skydive-linux`) | later (`skydive-macos`) | their own projects |
+| Audio, host-pushed (mixer, robot mic, cloud) | to do: lanes and Opus are not built on Linux today | builds | section 5.2 |
+| Audio devices | later (PipeWire add-on) | partial (Opus, no device I/O) | their own projects |
+
+**(call)** A CI job builds the container image on every push to main (no push to a registry), so the
+Linux image never silently breaks. First, fix the red Windows job on main (section 2).
+
+## 7. Deploying on the cloud VM
+
+### 7.1 Shape
+
+One small Linux VM (2 vCPUs, general purpose, not burstable: 11.1) running Docker, with one container
+per robot session:
+
+```text
+VM (Ubuntu LTS, Docker)
+└─ container skydive-roborock (non-root, read-only root filesystem, outbound only)
+   ├─ /portos    volume: this VM's own Port OS link        (read-write: the grant rotates)
+   ├─ /codex     volume: this VM's own ChatGPT sign-in     (read-write if Skydive refreshes it, 7.2)
+   ├─ /data      volume: sessions and optional recordings
+   └─ /config    read-only: robot.toml (endpoint, instructions, step sizes, session name)
+```
+
+### 7.2 The two secrets
+
+Both sign-ins are **this VM's own**. They are never copies of the desktop's (anti-goal: two holders
+of one refresh token).
+
+**Port OS (call):** link the VM once with the device-code flow: `docker run … portos cloud link`
+prints a code, and the owner approves it on portoperatingsystem.com. The grant lands on the `/portos`
+volume, and the controller refreshes it from then on. "Injected" here means the first link. After
+that, the volume is the secret, so it should sit on an encrypted disk and be backed up only encrypted.
+
+- **Later option (open):** Port OS's sign-in server can issue `client_credentials` tokens to clients
+  that sign with their own key pair (`private_key_jwt`). A key pair injected from the cloud's secret
+  store (for example Azure Key Vault, mounted as a file) would never rotate, so no writable secret
+  volume. To check with the backend: whether such a client may act on the owner's robot with
+  `endpoint:read endpoint:write message:send`, and how the owner grants that. `portos-cloud` would
+  need the grant type.
+
+**ChatGPT (open, the main decision):** Skydive today never refreshes the sign-in. It re-reads Codex's
+`auth.json`, which only Codex keeps fresh. On a VM with no Codex running, the access token expires
+and calls fail with "not signed in". Options:
+
+| Option | How | For | Against |
+|---|---|---|---|
+| **A. Codex beside it** | The image also carries the Codex CLI. A sidecar process keeps the VM's own `auth.json` fresh (the "ask Codex's app-server for a token" source the transport already plans). | Uses Codex's own refresh. No new sign-in code in Skydive. | One more binary in the image and its update cadence. |
+| **B. Skydive refreshes** | Skydive runs the same OAuth refresh Codex does when it is told it owns the file (`--owns-sign-in`), and rewrites `auth.json`. | Self-contained image. | We reimplement Codex's sign-in and must follow its changes. A mistake can rotate a token under a Codex that shares the file. |
+| **C. Inject a token per run** | A short-lived access token passed as a secret for each run. | Simplest. | Tokens expire within hours, so not unattended. Fine for a demo only. |
+
+**(call)** A. It keeps the rule that only Codex touches the sign-in, and the transport was already
+heading there. In all cases the sign-in on the VM is made on the VM (`codex login --device-auth` in
+the container), never copied from the desktop. Real credentials still go only to chatgpt.com.
+
+**The camera PIN** needs nothing when it is saved on the endpoint (it is for the owner's robot). Only
+when it is not saved, `SKYDIVE_ROBOROCK_PIN` comes from the secret store as a file
+(`SKYDIVE_ROBOROCK_PIN_FILE`), never an argument.
+
+### 7.3 Running it
+
+```sh
+docker run -d --name robot-kitchen --restart on-failure:3 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --cpus 2 --memory 1g \
+  -v portos-link:/portos -v codex-signin:/codex -v skydive-data:/data \
+  -v /etc/skydive/robot.toml:/config/robot.toml:ro \
+  skydive-roborock:<tag> --config /config/robot.toml
+```
+
+- **Logs** go to stdout as JSON lines (`--log json`): timings, states and errors, never bodies, IDs,
+  tokens or audio. `docker logs` is the operator's view.
+- **Exit codes** say why it stopped (call ended, robot unavailable, not signed in, link revoked), so a
+  restart policy does not spin on an expired sign-in: exit codes for sign-in problems do not restart.
+- **Updates:** pull a new tag and recreate the container. The volumes keep the link, the sign-in and
+  the sessions.
+
+### 7.4 The validation ladder
+
+Each rung must pass before the next. Rungs 1–5 run on the desktop's Docker first, then again on the VM.
+
+| # | Check | Moves the robot? | Passes when |
+|---|---|---|---|
+| 1 | The image builds (`docker build`) and `skydive-roborock --version` runs | no | exit 0, image under 150 MB |
+| 2 | `skydive-roborock check` (new): reads the link, reads the endpoint's bounds, reaches chatgpt.com, gets a public address from STUN, reaches the TURN relay. Prints each round trip. | no | every check OK; the times are logged as a baseline |
+| 3 | Scripted simulator run (`--robot sim --no-agent`) | no | the script's moves are carried out |
+| 4 | Simulator with the real model, 60 s, the act-fast instructions | no | reaction within 20% of the desktop's (0.55 s) |
+| 5 | Robot camera only: start, first picture, end; no moves, no sounds | no | first picture under 20 s, about 10 pictures a second |
+| 6 | Supervised robot run: one pad click, one sound, Stop mid-move, then one move sent while another runs. The owner watches. | yes | the owner confirms the motion; the log answers the two unknowns in section 3.4; the session is saved |
+| 7 | Supervised agent run, 2 minutes, a named session; a second run continues it | yes | the run log shows both runs; the second run knows the first's tasks |
+
+Rungs 6 and 7 need the owner's go-ahead each time, as today.
+
+## 8. Order of work
+
+1. **Make CI on main reliable:** find the cause of the two flaky tests (section 2). Add the sim smoke
+   step and the image build to CI.
+2. **Panel v2:** path fitting, queue, Stop, pad, move line, notes. In the simulator first, then one
+   supervised robot run.
+3. **Saved sessions:** the facade's `Store`, the CLI's `--session`, `sessions` and the run log.
+4. **Audio in and out in the facade,** the mixer, the robot's microphone to the agent, the owner's
+   microphone on the desktop. Then `--view`.
+5. **`skydive-cli` and `skydive-windows`:** split the Windows parts out of the facade and empty the
+   dependency allowlist.
+6. **Cloud:** the `check` command, JSON logs, exit codes, the Codex sidecar (if A), the VM runbook,
+   and the validation ladder.
+7. **Remote owner audio and viewer** over Port OS signalling and TURN (`skydive-relay`).
+
+Steps 2 and 3 can run side by side (different files). Step 4 touches the facade, and so does step 3,
+so they go one after the other.
+
+## 9. Open questions for the owner
+
+1. **ChatGPT on the VM:** option A (Codex beside it), B (Skydive refreshes) or C (per-run token)?
+2. **"Read the video from our side":** a viewer of what the agent sees (planned first), a second
+   picture such as your webcam composed into the agent's view, or both?
+3. **Where the model's voice goes:** your speaker only (planned), or also the robot's speaker?
+4. **Port OS on the VM:** a device-code link on a volume (planned), or pursue the key-pair
+   (`client_credentials`) client with the backend?
+5. **Which cloud:** the first design assumed Azure. Confirm, or name another.
+6. **Talking from afar (phase 7):** can Port OS Cloud host an endpoint the VM registers
+   ("skydive-session") that your desktop app asks for a WebRTC session, the way it does for the
+   robot's camera? And should the client be the Port OS desktop app (my pick, since a web UI is a
+   non-goal) or a page? If the backend cannot, phase 7 needs backend work first.
+
+## 10. Left to the builder
+
+- Pad scale and grid, ghost-path drawing, exact layout pixels.
+- Arc splitting when a piece is shorter than one second (lower the speed, not the duration).
+- The note synth's timbre and envelope.
+- Mixer block size and limiter curve.
+- The JSON log field names.
+- `check`'s timeouts and output format.
