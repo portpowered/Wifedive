@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::ws::{CAPABILITY_PREFIX, VERSION};
-use crate::{Endpoints, FileGrantStore, GrantStore, HttpsClient, Tokens};
+use crate::{Endpoints, FileGrantStore, GrantStore, HttpsClient, TokenSource, Tokens};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long [`Controller::endpoint`] waits.
@@ -85,10 +85,37 @@ impl std::error::Error for ControllerError {}
 
 /// The async controller client. See the module docs for the wire format.
 pub struct Controller {
-    tokens: Tokens<HttpsClient, FileGrantStore>,
+    tokens: Credentials,
     http: reqwest::Client,
     api: String,
     read_timeout: Duration,
+}
+
+/// Where the access token comes from: the stored link, which refreshes, or an injected token, which never does.
+enum Credentials {
+    Link(Tokens<HttpsClient, FileGrantStore>),
+    Injected(TokenSource),
+}
+
+impl Credentials {
+    async fn access_token(&self) -> Result<String, RpcError> {
+        match self {
+            Self::Link(tokens) => tokens.access_token().await,
+            Self::Injected(source) => source.access_token(),
+        }
+    }
+
+    /// After a 401. An injected token is not refreshed: a newer one written to its file is used, and
+    /// otherwise the call is not signed in.
+    async fn refresh_after_unauthorized(&self, rejected: &str) -> Result<String, RpcError> {
+        match self {
+            Self::Link(tokens) => tokens.refresh_after_unauthorized(rejected).await,
+            Self::Injected(source) => source.access_token().ok().filter(|t| t != rejected).ok_or_else(|| {
+                RpcError::new(error_codes::DENIED, "Port OS Cloud no longer accepts the injected access token")
+                    .with_data("reason", json!("GRANT_REVOKED"))
+            }),
+        }
+    }
 }
 
 /// What one request is.
@@ -115,6 +142,18 @@ impl Controller {
         }
         let tokens = Tokens::open(HttpsClient::new().map_err(|e| ControllerError::Http(e.message))?, endpoints.clone(), store)
             .map_err(|e| ControllerError::Http(e.message))?;
+        Self::with(Credentials::Link(tokens), &endpoints)
+    }
+
+    /// The controller for an injected access token (see [`TokenSource`]), against the service
+    /// `device_client` names. The token is sent as it is and never refreshed; when it expires, calls
+    /// fail with [`ControllerError::Unauthorized`].
+    pub fn from_token_source(source: TokenSource, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
+        let endpoints = Endpoints::from_config(device_client).map_err(|e| ControllerError::Http(e.message))?;
+        Self::with(Credentials::Injected(source), &endpoints)
+    }
+
+    fn with(tokens: Credentials, endpoints: &Endpoints) -> Result<Self, ControllerError> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("portos/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -390,11 +429,19 @@ pub struct BlockingController {
 impl BlockingController {
     /// See [`Controller::from_link`].
     pub fn from_link(home: &Home, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        Ok(Self { runtime: Self::runtime()?, inner: Controller::from_link(home, device_client)? })
+    }
+
+    /// See [`Controller::from_token_source`].
+    pub fn from_token_source(source: TokenSource, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
+        Ok(Self { runtime: Self::runtime()?, inner: Controller::from_token_source(source, device_client)? })
+    }
+
+    fn runtime() -> Result<tokio::runtime::Runtime, ControllerError> {
+        tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| ControllerError::Http(format!("cannot start the controller's runtime: {e}")))?;
-        Ok(Self { runtime, inner: Controller::from_link(home, device_client)? })
+            .map_err(|e| ControllerError::Http(format!("cannot start the controller's runtime: {e}")))
     }
 
     /// See [`Controller::send`].

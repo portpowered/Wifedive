@@ -41,9 +41,7 @@ impl Grant {
     /// endpoints `me/...` IDs mean and grants nothing. `None` when the token carries no subject.
     #[must_use]
     pub fn principal(&self) -> Option<String> {
-        let payload = self.access_token.split('.').nth(1)?;
-        let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
-        claims["sub"].as_str().filter(|s| s.starts_with("port1/principals/")).map(str::to_owned)
+        principal_of(&self.access_token)
     }
 
     /// The DPoP key the tokens are bound to.
@@ -55,6 +53,17 @@ impl Grant {
             .ok_or_else(|| RpcError::internal("the stored cloud grant has an invalid key; run `portos cloud link` again"))?;
         Ok(DpopKey::from_seed(seed))
     }
+}
+
+/// The claims of a JWT access token, read without checking its signature.
+pub(crate) fn claims_of(token: &str) -> Option<serde_json::Value> {
+    let payload = token.split('.').nth(1)?;
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()
+}
+
+/// The principal (`port1/principals/<id>`) a token's `sub` names, if it names one.
+pub(crate) fn principal_of(token: &str) -> Option<String> {
+    claims_of(token)?["sub"].as_str().filter(|s| s.starts_with("port1/principals/")).map(str::to_owned)
 }
 
 impl fmt::Debug for Grant {

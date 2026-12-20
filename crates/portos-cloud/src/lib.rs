@@ -20,6 +20,7 @@ mod grant;
 mod https;
 mod outbox;
 mod replay;
+mod token_source;
 mod ws;
 
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use grant::{FileGrantStore, Grant, GrantStore};
 pub use https::HttpsClient;
 pub use outbox::{Event, Outbox, OutboxLimits};
 pub use replay::{Begin, ReplayGuard};
+pub use token_source::TokenSource;
 pub use ws::{WsGateway, WsSession, auth_link_of};
 
 /// `cloud/status` fields for a grant. Never includes a token.
@@ -410,12 +412,25 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
 
     /// A current access token, refreshed first when it is about to expire.
     pub async fn access_token(&self) -> Result<String, RpcError> {
+        self.access_token_for(Duration::ZERO).await
+    }
+
+    /// An access token with at least `lifetime` left, for handing to something that cannot refresh
+    /// (`portos cloud token --export`). It is refreshed when it has less; if that fails and the
+    /// stored token is still good for a minute, the stored token is returned instead.
+    pub async fn access_token_for(&self, lifetime: Duration) -> Result<String, RpcError> {
         let mut slot = self.grant.lock().await;
         let grant = slot.as_ref().ok_or_else(not_linked)?;
-        if grant.expires_at > unix_now() + EXPIRY_MARGIN_SECS {
+        let now = unix_now();
+        if grant.expires_at > now + EXPIRY_MARGIN_SECS + lifetime.as_secs() {
             return Ok(grant.access_token.clone());
         }
-        self.refresh_locked(&mut slot).await
+        let current = (grant.expires_at > now + EXPIRY_MARGIN_SECS).then(|| grant.access_token.clone());
+        match (self.refresh_locked(&mut slot).await, current) {
+            (Ok(token), _) => Ok(token),
+            (Err(_), Some(current)) if !lifetime.is_zero() => Ok(current),
+            (Err(e), _) => Err(e),
+        }
     }
 
     /// After the cloud answered 401 to `rejected`: refreshes, unless another

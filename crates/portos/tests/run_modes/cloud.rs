@@ -241,3 +241,47 @@ fn i07_without_a_network_local_control_works_and_the_cloud_degrades() {
     assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
     assert!(!grant.exists());
 }
+
+/// F1: `portos cloud token --export` prints the access token alone, on one line. A token with
+/// more than 10 minutes left is printed as it is; one with less is refreshed first. It needs no
+/// daemon, never prints the refresh token, and without `--export` it prints nothing.
+#[test]
+fn f1_cloud_token_export_prints_only_the_access_token() {
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    let h = th.home.root();
+    let o = run(h, &["cloud", "token", "--export"]);
+    assert_eq!(o.status.code(), Some(7), "not linked: {}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+
+    let dir = th.home.private_dir().join("cloud");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seed = format!("{}=", "A".repeat(43));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let store = |access: &str, expires_at: u64| {
+        let stored = json!({"accessToken": access, "refreshToken": "secret-rt", "expiresAt": expires_at, "scope": "endpoint:read", "dpopSeed": seed});
+        std::fs::write(dir.join("grant.json"), stored.to_string()).unwrap();
+    };
+
+    store("stored-at", now + 3600);
+    let o = run(h, &["cloud", "token", "--export"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "stored-at\n");
+    assert!(!stderr(&o).contains("secret-rt") && !stdout(&o).contains("secret-rt"));
+    assert!(service.requests().is_empty(), "a token with time left is not refreshed");
+
+    // Json mode does not wrap it either.
+    assert_eq!(stdout(&run(h, &["--json", "cloud", "token", "--export"])), "stored-at\n");
+
+    store("old-at", now + 300);
+    let o = run(h, &["cloud", "token", "--export"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "at-test\n", "refreshed first");
+    assert_eq!(service.requests().iter().filter(|r| r.path == "/auth/token").count(), 1);
+    assert!(!stderr(&o).contains("rt-test"));
+
+    let o = run(h, &["cloud", "token"]);
+    assert_eq!(o.status.code(), Some(2), "--export is required");
+    assert_eq!(stdout(&o), "");
+}

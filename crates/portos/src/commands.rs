@@ -65,10 +65,25 @@ async fn cloud(home: &Home, no_ephemeral: bool, cmd: CloudCmd, out: Out) -> Resu
         // The daemon runs the link and waits for approval (the setup window).
         CloudCmd::Link { no_wait: true, .. } => one_shot(home, true, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
         CloudCmd::Link { no_browser, .. } => link(home, out, no_browser).await,
+        CloudCmd::Token { .. } => token_export(home).await,
         CloudCmd::Unlink => one_shot(home, no_ephemeral, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         CloudCmd::Publish { instance } => publication(home, no_ephemeral, &out, &instance, true).await,
         CloudCmd::Unpublish { instance } => publication(home, no_ephemeral, &out, &instance, false).await,
     }
+}
+
+/// How much life an exported token must have: whatever it is injected into never refreshes it.
+const EXPORT_MIN_LIFETIME: std::time::Duration = std::time::Duration::from_mins(10);
+
+/// `portos cloud token --export`: the access token and a newline, nothing else (not even in
+/// `--json` mode), read from the stored link without a daemon. Never the refresh token.
+async fn token_export(home: &Home) -> Result<(), Failure> {
+    let config = portos_config::load_config(home).map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?;
+    let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
+    let tokens = portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?;
+    let token = tokens.access_token_for(EXPORT_MIN_LIFETIME).await?;
+    println!("{token}");
+    Ok(())
 }
 
 async fn config(home: &Home, cmd: ConfigCmd, out: Out) -> Result<(), Failure> {

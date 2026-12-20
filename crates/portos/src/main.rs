@@ -374,6 +374,12 @@ pub enum CloudCmd {
     },
     /// Unlink from Port OS Cloud.
     Unlink,
+    /// Print the link's access token, alone on one line, to inject into something that must not hold the refresh token.
+    Token {
+        /// Print the access token, refreshing it first when it has under 10 minutes left. Required: a token is never printed by accident.
+        #[arg(long, required = true)]
+        export: bool,
+    },
     /// Share an instance's devices with Port OS Cloud (`[cloud] publish = true`).
     Publish {
         /// The instance ID, as in `portos instances list`.

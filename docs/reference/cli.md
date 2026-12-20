@@ -1037,6 +1037,7 @@ Commands:
   status     Show the Port OS Cloud link state
   link       Link this installation to Port OS Cloud (device-code flow)
   unlink     Unlink from Port OS Cloud
+  token      Print the link's access token, alone on one line, to inject into something that must not hold the refresh token
   publish    Share an instance's devices with Port OS Cloud (`[cloud] publish = true`)
   unpublish  Stop sharing an instance's devices with Port OS Cloud
   help       Print this message or the help of the given subcommand(s)
@@ -1086,6 +1087,21 @@ Unlink from Port OS Cloud
 Usage: portos cloud unlink [OPTIONS]
 
 Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud token`
+
+```text
+Print the link's access token, alone on one line, to inject into something that must not hold the refresh token
+
+Usage: portos cloud token [OPTIONS] --export
+
+Options:
+      --export        Print the access token, refreshing it first when it has under 10 minutes left. Required: a token is never printed by accident
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON

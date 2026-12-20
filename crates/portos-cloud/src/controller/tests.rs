@@ -478,3 +478,62 @@ async fn no_error_carries_a_token() {
     errors.iter().for_each(assert_no_secret);
     assert!(api.to("/message-requests").iter().all(|r| r.header("authorization").is_some()));
 }
+
+fn jwt(claims: &Value) -> String {
+    use base64::Engine as _;
+    format!("e30.{}.c2ln", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()))
+}
+
+/// F1: an injected token goes out as a plain Bearer token and the token service is never called, not
+/// even for a token that is about to expire.
+#[tokio::test]
+async fn a_token_only_source_sends_its_token_and_never_calls_the_refresh_endpoint() {
+    let api = Api::start(|r| match r.target.as_str() {
+        "/message-requests" => {
+            Answer::Reply(200, succeeded(json!({"header": {"namespace": RC, "name": "move-response", "version": "1.0"}, "body": {}})))
+        }
+        _ => Answer::Reply(500, json!({})),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("token");
+    let token = jwt(&json!({"sub": "port1/principals/p1", "exp": unix_now() + 30, "pad": SECRET}));
+    std::fs::write(&path, &token).unwrap();
+    let source = TokenSource::file(&path);
+    assert_eq!(source.principal().as_deref(), Some("port1/principals/p1"));
+    let controller = Controller::from_token_source(source, &api.device_client()).unwrap();
+    controller.send(ENDPOINT, "remote-control", "move", json!({}), SEC).await.unwrap();
+    assert_eq!(bearer(&api.requests()[0]), format!("Bearer {token}"));
+    assert!(api.requests()[0].header("dpop").is_none());
+    assert!(api.to("/auth").is_empty(), "no refresh");
+}
+
+/// F1, review focus 5: an expired injected token is not signed in, without a request; a 401 is too,
+/// and neither refreshes or loops.
+#[tokio::test]
+async fn an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loops() {
+    let api = Api::start(|r| {
+        if r.target.starts_with("/message-requests") || r.target.starts_with("/endpoints") {
+            Answer::Reply(401, json!({}))
+        } else {
+            Answer::Reply(500, json!({}))
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("token");
+
+    std::fs::write(&path, jwt(&json!({"exp": unix_now() - 1, "pad": SECRET}))).unwrap();
+    let controller = Controller::from_token_source(TokenSource::file(&path), &api.device_client()).unwrap();
+    let e = controller.send(ENDPOINT, "remote-control", "move", json!({}), SEC).await.unwrap_err();
+    assert_eq!(e, ControllerError::Unauthorized);
+    assert_no_secret(&e);
+    assert!(api.requests().is_empty(), "an expired token is not sent");
+
+    std::fs::write(&path, jwt(&json!({"exp": unix_now() + 600, "pad": SECRET}))).unwrap();
+    let e = controller.endpoint(ENDPOINT).await.unwrap_err();
+    assert_eq!(e, ControllerError::Unauthorized);
+    assert_eq!(api.requests().len(), 1, "one try, no resend with the same token");
+    assert!(api.to("/auth").is_empty(), "no refresh");
+
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(controller.endpoint(ENDPOINT).await.unwrap_err(), ControllerError::NotLinked);
+}
