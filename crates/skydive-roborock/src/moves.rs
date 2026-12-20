@@ -1,0 +1,168 @@
+//! The drive buttons' moves: one short step each, fitted to the robot's [`Bounds`].
+
+use std::f64::consts::PI;
+
+use skydive_sim::Bounds;
+
+use crate::robot::MoveCmd;
+
+/// A drive button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Motion {
+    Forward,
+    Back,
+    TurnLeft,
+    TurnRight,
+    TurnAround,
+}
+
+impl Motion {
+    /// Every drive button, in panel order.
+    pub const ALL: [Motion; 5] = [Motion::Forward, Motion::Back, Motion::TurnLeft, Motion::TurnRight, Motion::TurnAround];
+
+    /// The button's label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Motion::Forward => "Forward",
+            Motion::Back => "Back",
+            Motion::TurnLeft => "Turn left",
+            Motion::TurnRight => "Turn right",
+            Motion::TurnAround => "Turn around",
+        }
+    }
+}
+
+/// How far a drive step goes, in metres.
+pub const STEP_M: f64 = 0.3;
+/// How far a turn step turns, in radians (30 degrees).
+pub const TURN_RAD: f64 = PI / 6.0;
+/// The fastest a step drives, in m/s.
+pub const DRIVE_SPEED: f64 = 0.3;
+/// The fastest a step turns, in rad/s.
+pub const TURN_SPEED: f64 = 0.785;
+
+/// The move for one step of `m`: 0.3 m forward or back at up to 0.3 m/s, 30 degrees left or right
+/// or 180 degrees around at up to 0.785 rad/s. The duration is the nearest multiple of the
+/// bounds' increment (rounded up instead if the nearest would need more than the bounds allow),
+/// within the bounds' durations; the speed is then set so the step covers its distance, clamped
+/// to the bounds.
+#[must_use]
+pub fn step(m: Motion, b: &Bounds) -> MoveCmd {
+    let (distance, angle) = match m {
+        Motion::Forward => (STEP_M, 0.0),
+        Motion::Back => (-STEP_M, 0.0),
+        Motion::TurnLeft => (0.0, TURN_RAD),
+        Motion::TurnRight => (0.0, -TURN_RAD),
+        Motion::TurnAround => (0.0, PI),
+    };
+    if distance == 0.0 {
+        let (duration_ms, omega) = fit(angle, TURN_SPEED, b.min_omega, b.max_omega, b);
+        MoveCmd { velocity: 0.0, omega, duration_ms }
+    } else {
+        let (duration_ms, velocity) = fit(distance, DRIVE_SPEED, b.min_velocity, b.max_velocity, b);
+        MoveCmd { velocity, omega: 0.0, duration_ms }
+    }
+}
+
+/// The duration and rate that cover `amount` at up to `speed` within `min_rate..=max_rate`.
+fn fit(amount: f64, speed: f64, min_rate: f64, max_rate: f64, b: &Bounds) -> (u32, f64) {
+    let limit = if amount >= 0.0 { max_rate } else { -min_rate };
+    let cap = speed.min(limit);
+    let inc = f64::from(b.duration_increment_ms.max(1));
+    let lowest = (f64::from(b.min_duration_ms) / inc).ceil().max(1.0) * inc;
+    let highest = (f64::from(b.max_duration_ms) / inc).floor() * inc;
+    let ideal_ms = if cap > 0.0 { amount.abs() / cap * 1000.0 } else { highest };
+    let mut ms = ((ideal_ms / inc).round() * inc).max(inc);
+    if amount.abs() / ms * 1000.0 > limit + 1e-9 {
+        ms += inc;
+    }
+    let ms = ms.clamp(lowest, highest.max(lowest));
+    let rate = (amount / ms * 1000.0).clamp(min_rate.min(0.0), max_rate.max(0.0));
+    (whole_ms(ms), rate)
+}
+
+/// `ms` (already a whole, clamped number) as a `u32`.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole_ms(ms: f64) -> u32 {
+    ms.round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn default_bounds_steps() {
+        let b = Bounds::default();
+        let f = step(Motion::Forward, &b);
+        assert_eq!(f.duration_ms, 1000);
+        assert!(close(f.velocity, 0.3) && f.omega == 0.0, "{f:?}");
+        let k = step(Motion::Back, &b);
+        assert_eq!(k.duration_ms, 1000);
+        assert!(close(k.velocity, -0.3) && k.omega == 0.0, "{k:?}");
+        let l = step(Motion::TurnLeft, &b);
+        assert_eq!(l.duration_ms, 700);
+        assert!(close(l.omega, TURN_RAD / 0.7) && l.velocity == 0.0, "{l:?}");
+        let r = step(Motion::TurnRight, &b);
+        assert_eq!(r.duration_ms, 700);
+        assert!(close(r.omega, -TURN_RAD / 0.7), "{r:?}");
+        let a = step(Motion::TurnAround, &b);
+        assert_eq!(a.duration_ms, 4000);
+        assert!(close(a.omega, PI / 4.0), "{a:?}");
+        assert!(a.omega <= b.max_omega);
+    }
+
+    #[test]
+    fn a_coarser_increment_rounds_to_its_multiples() {
+        let b = Bounds { duration_increment_ms: 500, min_duration_ms: 500, ..Bounds::default() };
+        assert_eq!(step(Motion::Forward, &b).duration_ms, 1000);
+        let l = step(Motion::TurnLeft, &b);
+        assert_eq!(l.duration_ms, 500, "667 ms rounds to 500");
+        assert!(close(l.omega, TURN_RAD / 0.5), "{l:?}");
+        assert_eq!(step(Motion::TurnAround, &b).duration_ms, 4000);
+    }
+
+    #[test]
+    fn a_slower_robot_takes_longer() {
+        let b = Bounds { max_velocity: 0.2, min_velocity: -0.2, ..Bounds::default() };
+        let f = step(Motion::Forward, &b);
+        assert_eq!(f.duration_ms, 1500);
+        assert!(close(f.velocity, 0.2), "{f:?}");
+        let k = step(Motion::Back, &b);
+        assert!(close(k.velocity, -0.2) && k.duration_ms == 1500, "{k:?}");
+    }
+
+    #[test]
+    fn rounds_up_rather_than_exceed_the_bounds_speed() {
+        // 30 degrees at 0.5 rad/s is 1047 ms: the nearest 1000 ms would need 0.524 rad/s.
+        let b = Bounds { max_omega: 0.5, min_omega: -0.5, ..Bounds::default() };
+        let l = step(Motion::TurnLeft, &b);
+        assert_eq!(l.duration_ms, 1100);
+        assert!(l.omega <= 0.5 && close(l.omega, TURN_RAD / 1.1), "{l:?}");
+    }
+
+    #[test]
+    fn every_step_is_within_the_bounds() {
+        for b in [
+            Bounds::default(),
+            Bounds { duration_increment_ms: 500, min_duration_ms: 500, ..Bounds::default() },
+            Bounds { max_duration_ms: 2000, ..Bounds::default() },
+            Bounds { duration_increment_ms: 0, ..Bounds::default() },
+        ] {
+            for m in Motion::ALL {
+                let c = step(m, &b);
+                assert!((b.min_duration_ms..=b.max_duration_ms).contains(&c.duration_ms), "{m:?} {c:?} {b:?}");
+                if b.duration_increment_ms > 0 {
+                    assert_eq!(c.duration_ms % b.duration_increment_ms, 0, "{m:?} {c:?}");
+                }
+                assert!((b.min_velocity..=b.max_velocity).contains(&c.velocity), "{m:?} {c:?}");
+                assert!((b.min_omega..=b.max_omega).contains(&c.omega), "{m:?} {c:?}");
+            }
+        }
+    }
+}

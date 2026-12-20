@@ -1,0 +1,16 @@
+[package]
+name = "skydive-roborock"
+description = "The Skydive robot controller: one robot interface for the simulated and the real Roborock, the button panel the model sees, its controls, keys and droid sounds."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+skydive-sim = { path = "../skydive-sim" }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
