@@ -297,7 +297,7 @@ does not wait for it: `hello`: `♪droid-happy L30 R60 L30` wiggles while it chi
   abandons the trip).
 - **The queue holds at most 6 s of driving,** counted in move seconds whatever made them. A line or
   macro that would go past it is refused whole and shown as "queue full". Exception: a macro played on
-  its own may run up to its 60 s, because the owner or model saved it on purpose; Stop still clears it.
+  its own (its button, or a line holding only `@name[*s]`) may run up to its own cap — 60 s, or 120 s for a word built from other macros — because the owner or model saved it on purpose; Stop still clears it.
 - **The queue never outlives the model's attention:** if the model makes no action for 10 s while the
   robot drives a line (not a macro), the controller finishes the current move and drops the rest.
 - **Idle:** the robot drops remote control after about 30 s without a move. The next move re-enters
