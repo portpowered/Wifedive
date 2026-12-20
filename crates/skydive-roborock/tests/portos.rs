@@ -147,7 +147,9 @@ fn start_moves_and_stop_go_in_order() {
     let robot = FakeRoborock::new();
     let fake = robot.messenger();
     let rig = start_rig(&fake);
-    assert_eq!(fake.names(), ["remote-control/start-session", "rtc-session/initiate-session-with-offer"]);
+    let mut started = fake.names();
+    started.sort();
+    assert_eq!(started, ["remote-control/start-session", "rtc-session/initiate-session-with-offer"], "both, in either order");
     let offer = &fake.bodies("rtc-session/initiate-session-with-offer")[0];
     assert_eq!(offer["sessionDomain"], "cli");
     assert_eq!(offer["offer"]["format"], "SDP");
@@ -311,15 +313,11 @@ fn a_camera_that_fails_ends_remote_control_and_disconnects_a_session_that_may_ex
     });
     let err = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default(), loopback(), &CameraOptions::default()).err();
     assert!(matches!(err, Some(RobotError::OutcomeUnknown(_))), "{err:?}");
-    assert_eq!(
-        fake.names(),
-        [
-            "remote-control/start-session",
-            "rtc-session/initiate-session-with-offer",
-            "rtc-session/disconnect-session",
-            "remote-control/end-session"
-        ]
-    );
+    let names = fake.names();
+    let at = |name: &str| names.iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}: {names:?}"));
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(at("rtc-session/initiate-session-with-offer") < at("rtc-session/disconnect-session"), "{names:?}");
+    assert_eq!(names[3], "remote-control/end-session", "remote control ends once both are back: {names:?}");
 
     // Refused for want of a PIN: no session to disconnect; the PIN goes in the next offer.
     let fake = FakeMessenger::new(|name, _| match name {
@@ -329,11 +327,52 @@ fn a_camera_that_fails_ends_remote_control_and_disconnects_a_session_that_may_ex
     let opts = CameraOptions { pin: Some("0000".into()), ..CameraOptions::default() };
     let err = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default(), loopback(), &opts).err();
     assert!(matches!(&err, Some(RobotError::Unavailable(m)) if m.contains("PIN") && !m.contains("0000")), "{err:?}");
-    assert_eq!(fake.names(), ["remote-control/start-session", "rtc-session/initiate-session-with-offer", "remote-control/end-session"]);
+    let names = fake.names();
+    let mut started = names[..2].to_vec();
+    started.sort();
+    assert_eq!(started, ["remote-control/start-session", "rtc-session/initiate-session-with-offer"], "{names:?}");
+    assert_eq!(names[2..], ["remote-control/end-session"]);
     assert_eq!(
         fake.bodies("rtc-session/initiate-session-with-offer")[0]["authorization"],
         json!([{"type": "ROBOROCK_PIN", "pin": "0000"}])
     );
+}
+
+#[test]
+fn remote_control_and_the_camera_start_together() {
+    // start-session is answered only once the camera's offer has been sent: started one after the
+    // other, the start would wait out the deadline and fail.
+    let (offered, seen) = channel::<()>();
+    let offered = Mutex::new(offered);
+    let seen = Mutex::new(seen);
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger_hook(move |name, _| match name {
+        "rtc-session/initiate-session-with-offer" => {
+            offered.lock().unwrap().send(()).ok();
+            None
+        }
+        "remote-control/start-session" => Some(
+            seen.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .map(|()| Value::Null)
+                .map_err(|_| ControllerError::Http("the camera's offer was not sent while remote control started".into())),
+        ),
+        _ => None,
+    });
+    let rig = start_rig(&fake);
+    until("the first picture from the robot's camera", || rig.camera.rtc().frames_received() > 0);
+    drop(rig);
+}
+
+#[test]
+fn a_refused_remote_control_disconnects_the_camera_and_reports_the_refusal() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger_hook(|name, _| (name == "remote-control/start-session").then(|| Err(refused("DEVICE_OFFLINE"))));
+    let err = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default(), loopback(), &CameraOptions::default()).err();
+    assert!(err.is_some(), "remote control's refusal is the start's error");
+    assert_eq!(fake.count("rtc-session/disconnect-session"), 1, "{:?}", fake.names());
+    assert_eq!(fake.count("remote-control/end-session"), 0, "remote control never started");
 }
 
 #[test]

@@ -112,6 +112,11 @@ pub trait Robot: Send + Sync {
     }
     /// Closes the remote-control session. A running move still finishes.
     fn end_session(&self) -> Result<(), RobotError>;
+    /// How long the robot may go without a move before it should get a zero move (no speed, no
+    /// turn, its shortest duration) to stay in remote control; `None` when it stays without one.
+    fn keep_alive(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Runs `halt` (a robot's `stop`) on its own thread and waits at most `limit` for its answer: the

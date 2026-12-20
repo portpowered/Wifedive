@@ -247,6 +247,10 @@ struct State {
     /// The last stop or go home sent failed: a robot whose go home failed may still be driving.
     failed_halt: Option<Halt>,
     next_dock_poll: Duration,
+    /// The held button whose hold has gone past its first step: its release stops the robot.
+    repeated: Option<Motion>,
+    /// When the last move, step, batch or keep-alive went to the robot, on the controls' clock.
+    last_sent: Duration,
 }
 
 struct Shared {
@@ -257,6 +261,8 @@ struct Shared {
     robot: Arc<dyn Robot>,
     bounds: Bounds,
     batch: Option<BatchLimits>,
+    /// How long an idle robot goes before a keep-alive move ([`Robot::keep_alive`]).
+    keep_alive: Option<Duration>,
     /// There is no halt thread: the worker sends a halt asked for by a reply.
     inline_halts: AtomicBool,
     resolver: Mutex<Arc<dyn Resolver>>,
@@ -291,6 +297,7 @@ impl State {
         self.queue.clear();
         self.pending = None;
         self.status.held = None;
+        self.repeated = None;
         self.generation += 1;
         self.in_flight_ms = 0;
         self.driving_until = now;
@@ -350,12 +357,15 @@ impl Controls {
                 poll_dock: false,
                 failed_halt: None,
                 next_dock_poll: now,
+                repeated: None,
+                last_sent: now,
             }),
             wake: Condvar::new(),
             hooks: Mutex::new(Vec::new()),
             clock,
             bounds: robot.bounds(),
             batch: robot.batch_limits(),
+            keep_alive: robot.keep_alive(),
             inline_halts: AtomicBool::new(false),
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
@@ -465,6 +475,7 @@ impl Controls {
         state.status.going_home = false;
         state.status.queued_ms = state.ahead_ms(now);
         state.status.held = hold.then_some(m);
+        state.repeated = None;
         if state.pending.is_some() {
             state.dropped_clicks += 1;
             tracing::debug!(motion = ?m, "a step is already pending: press dropped");
@@ -475,12 +486,28 @@ impl Controls {
         self.shared.wake.notify_all();
     }
 
-    /// Releases drive button `m`: no step after the one running (or pending from the press).
+    /// Releases drive button `m`: no step after the one running (or pending from the press). A
+    /// hold that has gone past its first step also stops the robot where it is (`stop-session`),
+    /// so it does not drive on for the rest of a step after the button came up (up to a second on
+    /// a robot whose shortest move is 1 s, plus about half a second to stop). A press shorter than
+    /// a step still drives the whole step, as a click does; a line queued meanwhile is left alone.
     pub fn release(&self, m: Motion) {
+        let now = self.shared.clock.now();
         let mut state = self.shared.lock();
-        if state.status.held == Some(m) {
-            state.status.held = None;
+        if state.status.held != Some(m) {
+            return;
         }
+        state.status.held = None;
+        let stop_now = state.repeated == Some(m) && state.pending.is_none() && state.queue.is_empty() && state.status.running.is_some();
+        state.repeated = None;
+        if !stop_now {
+            return;
+        }
+        tracing::debug!(motion = ?m, "a hold released mid-step: the robot stops where it is");
+        state.clear(now);
+        state.halt = Halt::Stop;
+        drop(state);
+        self.send_halt(Halt::Stop);
     }
 
     /// One step of `m`: a press and its release, taken at once (a click never holds the button).
@@ -841,6 +868,8 @@ enum Job {
     Send(Queued, u64, u64),
     /// Ask a robot going home whether it is docked.
     PollDocked,
+    /// A zero move that keeps an idle robot in remote control.
+    KeepAlive,
 }
 
 /// The worker: waits for something to do, does it, records the reply.
@@ -849,6 +878,13 @@ fn run(shared: &Arc<Shared>) {
         match job {
             Job::Step(motion, pressed, generation, activity) => send_step(shared, motion, pressed, generation, activity),
             Job::Send(queued, generation, activity) => send_entry(shared, queued, generation, activity),
+            Job::KeepAlive => {
+                let b = &shared.bounds;
+                let zero = MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: Limits::from(b).min_ms };
+                if let Err(e) = shared.robot.send_move(0, zero) {
+                    tracing::debug!(error = %e, "the keep-alive move failed");
+                }
+            }
             Job::PollDocked => {
                 let docked = shared.robot.docked();
                 let mut state = shared.lock();
@@ -903,8 +939,15 @@ fn next_job(shared: &Shared) -> Option<Job> {
             state.status.queued_ms = 0;
             continue;
         }
-        if let Some((motion, pressed)) = state.pending.take().or_else(|| state.status.held.map(|m| (m, Instant::now()))) {
+        let first = state.pending.take();
+        if first.is_none()
+            && let Some(m) = state.status.held
+        {
+            state.repeated = Some(m);
+        }
+        if let Some((motion, pressed)) = first.or_else(|| state.status.held.map(|m| (m, Instant::now()))) {
             state.activity += 1;
+            state.last_sent = now;
             return Some(Job::Step(motion, pressed, state.generation, state.activity));
         }
         if state.queue.iter().any(|q| q.from_line) && now.saturating_sub(state.last_action) >= IDLE_DROP {
@@ -925,6 +968,7 @@ fn next_job(shared: &Shared) -> Option<Job> {
                     state.in_flight_ms = queued.entry.ms();
                     if matches!(queued.entry, Entry::Moves(_)) {
                         state.activity += 1;
+                        state.last_sent = now;
                     }
                     return Some(Job::Send(queued, state.generation, state.activity));
                 }
@@ -939,6 +983,16 @@ fn next_job(shared: &Shared) -> Option<Job> {
             Some(state.next_dock_poll.saturating_sub(now))
         } else if state.status.running.is_some() {
             Some(state.driving_until.saturating_sub(now))
+        } else if let Some(every) =
+            shared.keep_alive.filter(|_| state.phase == Phase::Running && !state.needs_session && !state.status.going_home)
+        {
+            // Idle and in remote control: nothing a zero move could take over.
+            let due = state.last_sent + every;
+            if now >= due {
+                state.last_sent = now;
+                return Some(Job::KeepAlive);
+            }
+            Some(due.saturating_sub(now))
         } else {
             None
         };
@@ -1250,6 +1304,7 @@ mod tests {
     struct Scripted {
         calls: Mutex<Sender<(u64, MoveCmd)>>,
         replies: Mutex<Receiver<Result<Moved, RobotError>>>,
+        stops: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Robot for Scripted {
@@ -1270,6 +1325,7 @@ mod tests {
             self.move_and_wait(seq, m).map(|_| ())
         }
         fn stop(&self) -> Result<(), RobotError> {
+            self.stops.fetch_add(1, Ordering::AcqRel);
             Ok(())
         }
         fn go_home(&self) -> Result<(), RobotError> {
@@ -1284,13 +1340,15 @@ mod tests {
         controls: Controls,
         calls: Receiver<(u64, MoveCmd)>,
         replies: Sender<Result<Moved, RobotError>>,
+        stops: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     fn rig() -> Rig {
         let (calls_tx, calls) = channel();
         let (replies, replies_rx) = channel();
-        let robot = Scripted { calls: Mutex::new(calls_tx), replies: Mutex::new(replies_rx) };
-        Rig { controls: Controls::start(Arc::new(robot)), calls, replies }
+        let stops = Arc::default();
+        let robot = Scripted { calls: Mutex::new(calls_tx), replies: Mutex::new(replies_rx), stops: Arc::clone(&stops) };
+        Rig { controls: Controls::start(Arc::new(robot)), calls, replies, stops }
     }
 
     #[allow(clippy::unnecessary_wraps)] // a reply, as the robot gives it
@@ -1325,7 +1383,7 @@ mod tests {
         /// Stops the controls (answering any move still sent) and returns every move sent after this
         /// call started.
         fn stop_and_drain(self) -> Vec<u64> {
-            let Rig { controls, calls, replies } = self;
+            let Rig { controls, calls, replies, .. } = self;
             let stopper = std::thread::spawn(move || controls.shutdown());
             let deadline = Instant::now() + DEADLINE;
             let mut late = Vec::new();
@@ -1431,9 +1489,39 @@ mod tests {
         assert_eq!(rig.next_call().0, 3);
         assert_eq!(rig.controls.status().held, Some(Motion::TurnLeft));
         rig.controls.release(Motion::TurnLeft);
+        rig.wait_for("the release's stop", |_| rig.stops.load(Ordering::Acquire) == 1);
         rig.reply(ok(3));
-        rig.wait_for("move 3 done", |s| s.last_done == Some(3));
+        rig.wait_for("move 3 done", |s| s.last_done == Some(3) && s.running.is_none());
         assert_eq!(rig.stop_and_drain(), Vec::<u64>::new(), "released during move 3: no move 4");
+    }
+
+    #[test]
+    fn a_press_released_during_its_first_step_drives_the_whole_step() {
+        let rig = rig();
+        rig.controls.press(Motion::Forward);
+        assert_eq!(rig.next_call().0, 1);
+        rig.controls.release(Motion::Forward);
+        rig.reply(ok(1));
+        rig.wait_for("move 1 done", |s| s.last_done == Some(1) && s.running.is_none());
+        assert_eq!(rig.stops.load(Ordering::Acquire), 0, "a short press is a click: no stop");
+        assert_eq!(rig.stop_and_drain(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_long_hold_released_while_a_line_waits_leaves_the_line_alone() {
+        let rig = rig();
+        rig.controls.press(Motion::Forward);
+        assert_eq!(rig.next_call().0, 1);
+        rig.reply(ok(1));
+        assert_eq!(rig.next_call().0, 2);
+        rig.controls.run_line("L30").unwrap();
+        rig.controls.release(Motion::Forward);
+        rig.reply(ok(2));
+        assert_eq!(rig.stops.load(Ordering::Acquire), 0, "the line goes on after the hold");
+        assert_eq!(rig.next_call().0, 3, "the line's move");
+        rig.reply(ok(3));
+        rig.wait_for("the line done", |s| s.last_done == Some(3) && s.running.is_none());
+        assert_eq!(rig.stop_and_drain(), Vec::<u64>::new());
     }
 
     #[test]
@@ -1507,7 +1595,7 @@ mod tests {
 
     #[test]
     fn stop_during_a_move_sends_nothing_more() {
-        let Rig { controls, calls, replies } = rig();
+        let Rig { controls, calls, replies, .. } = rig();
         let controls = Arc::new(controls);
         controls.press(Motion::Forward);
         let first = calls.recv_timeout(DEADLINE).map(|c| c.0);
@@ -1611,6 +1699,7 @@ mod tests {
         clock: Arc<VirtualClock>,
         calls: Mutex<Vec<(Duration, Call)>>,
         batch: Option<BatchLimits>,
+        keep_alive: Option<Duration>,
         /// Holds the n-th send (1-based) until the test releases it.
         hold: Mutex<Option<(usize, Receiver<()>)>>,
         sends: Mutex<usize>,
@@ -1705,6 +1794,9 @@ mod tests {
         fn end_session(&self) -> Result<(), RobotError> {
             Ok(())
         }
+        fn keep_alive(&self) -> Option<Duration> {
+            self.keep_alive
+        }
     }
 
     /// `release` comes first so it drops first: a held send is let go before the controls join
@@ -1719,12 +1811,22 @@ mod tests {
     const BATCH: Option<BatchLimits> = Some(BatchLimits { max_moves: 50, max_ms: 15_000 });
 
     fn queue(batch: Option<BatchLimits>, hold_at: Option<usize>, accept_ms: u64) -> Queue {
+        queue_with(batch, hold_at, accept_ms, None)
+    }
+
+    /// [`queue`] for a robot that wants a keep-alive move every `keep_alive`; its clock moves only
+    /// when the test says, from the start.
+    fn queue_with(batch: Option<BatchLimits>, hold_at: Option<usize>, accept_ms: u64, keep_alive: Option<Duration>) -> Queue {
         let clock = Arc::new(VirtualClock::default());
+        if keep_alive.is_some() {
+            clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let (release, held) = channel();
         let robot = Arc::new(Recording {
             clock: Arc::clone(&clock),
             calls: Mutex::new(Vec::new()),
             batch,
+            keep_alive,
             hold: Mutex::new(hold_at.map(|n| (n, held))),
             sends: Mutex::new(0),
             accept: Duration::from_millis(accept_ms),
@@ -1831,6 +1933,46 @@ mod tests {
         let sent: Vec<Duration> = q.robot.timed().into_iter().filter_map(|(t, c)| matches!(c, Call::Move(..)).then_some(t)).collect();
         let gap = sent[1].saturating_sub(sent[0]);
         assert!(gap.abs_diff(Duration::from_millis(1500)) <= Duration::from_millis(10), "{sent:?}");
+    }
+
+    #[test]
+    fn an_idle_robot_gets_a_zero_move_every_keep_alive_and_a_move_puts_it_off() {
+        let secs = Duration::from_secs;
+        let q = queue_with(None, None, 0, Some(secs(15)));
+        let moves_at = |q: &Queue| -> Vec<(Duration, MoveCmd)> {
+            q.robot.timed().into_iter().filter_map(|(t, c)| if let Call::Move(_, m) = c { Some((t, m)) } else { None }).collect()
+        };
+        q.clock.advance(Duration::from_millis(14_900));
+        q.clock.advance(Duration::from_millis(100));
+        q.until("the first keep-alive", |q| moves_at(q).len() == 1);
+        let (at, zero) = moves_at(&q)[0];
+        assert!(at >= secs(15), "not before 15 s idle: {at:?}");
+        assert_eq!(zero, MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: 500 }, "no speed, the route's shortest move");
+
+        // A line at 20 s: the next keep-alive is 15 s after it, not after the last keep-alive.
+        q.clock.advance(secs(5));
+        assert_eq!(q.controls.run_line("F0.3"), Ok(()));
+        q.until("the line's move", |q| moves_at(q).len() == 2);
+        q.clock.advance(Duration::from_millis(14_900));
+        q.clock.advance(Duration::from_millis(100));
+        q.until("the second keep-alive", |q| moves_at(q).len() == 3);
+        let (at, zero) = moves_at(&q)[2];
+        assert!(at >= secs(35), "15 s after the line's move: {at:?}");
+        assert_eq!(zero.velocity, 0.0);
+    }
+
+    #[test]
+    fn a_robot_sent_home_gets_no_keep_alive() {
+        let q = queue_with(None, None, 0, Some(Duration::from_secs(15)));
+        q.controls.go_home();
+        q.until("go home", |q| q.count(&Call::Home) == 1);
+        *q.robot.docked.lock().unwrap_or_else(PoisonError::into_inner) = Some(true);
+        q.clock.advance(Duration::from_secs(60));
+        q.until("docked", |q| !q.controls.status().going_home);
+        // Out of remote control: a click enters it again, and nothing went before.
+        q.controls.click(Motion::Forward);
+        q.until("the click's move", |q| q.robot.moves().len() == 1);
+        assert!(q.robot.moves()[0].velocity > 0.0, "the first move after go home is the click: {:?}", q.robot.calls());
     }
 
     #[test]

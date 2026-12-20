@@ -46,6 +46,11 @@ const CAMERA_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long `play-audio` may take.
 const PLAY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long remote control goes without a move before it gets a zero move: the Roborock drops
+/// remote control about 30 s after its last move (entering it again takes Port OS 8–14 s), and
+/// Port OS skips a status read for a move within 20 s of the last. Port OS's own pad sends one
+/// every 15 s too. A `stop-session` does not count.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The camera session's lease, in seconds, when the caller names none.
 pub const DEFAULT_SESSION_SECS: u32 = 3600;
 
@@ -472,6 +477,10 @@ impl Robot for PortOsRobot {
         self.messenger.send("remote-control", "move", body, ACCEPT_TIMEOUT).map(|_| ()).map_err(robot_error)
     }
 
+    fn keep_alive(&self) -> Option<Duration> {
+        Some(KEEP_ALIVE)
+    }
+
     /// Sends `stop-session` at once: nothing here waits for a running move.
     fn stop(&self) -> Result<(), RobotError> {
         self.state().stops += 1;
@@ -798,8 +807,8 @@ pub fn wav(pcm: &[i16]) -> Vec<u8> {
     out
 }
 
-/// The real robot wired for the panel: remote control started, then the camera session; stopped
-/// in the reverse order.
+/// The real robot wired for the panel: remote control and the camera session started together;
+/// stopped remote control first.
 pub struct PortOsRig {
     pub robot: Arc<PortOsRobot>,
     pub camera: Arc<PortOsCamera>,
@@ -807,8 +816,10 @@ pub struct PortOsRig {
 }
 
 impl PortOsRig {
-    /// Starts remote control (`start-session`), then opens the camera session over `path`. If the
-    /// camera fails, remote control is ended again.
+    /// Starts remote control (`start-session`) and opens the camera session over `path` at the
+    /// same time: from the dock remote control takes Port OS 16–19 s and the camera about 6 s, and
+    /// neither waits on the other. If one fails, the other is undone (remote control ended, the
+    /// camera disconnected) and the first error is returned, remote control's before the camera's.
     ///
     /// # Errors
     /// The robot refused remote control, or the camera session could not be opened.
@@ -820,18 +831,36 @@ impl PortOsRig {
     ) -> Result<PortOsRig, RobotError> {
         let rc = remote_control.into();
         let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), rc.bounds).with_move_batch(rc.move_batch));
-        robot.start_session()?;
-        let camera = match PortOsCamera::open(Arc::clone(&messenger), path, opts) {
-            Ok(c) => Arc::new(c),
-            Err(e) => {
+        let (started, camera) = std::thread::scope(|scope| {
+            let opening = std::thread::Builder::new()
+                .name("skydive-camera-open".into())
+                .spawn_scoped(scope, || PortOsCamera::open(Arc::clone(&messenger), path, opts));
+            let started = robot.start_session();
+            let camera = match opening {
+                Ok(handle) => handle.join().unwrap_or_else(|_| Err(RobotError::Unavailable("the camera thread panicked".into()))),
+                Err(e) => Err(RobotError::Unavailable(format!("could not start the camera thread: {e}"))),
+            };
+            (started, camera)
+        });
+        match (started, camera) {
+            (Ok(()), Ok(camera)) => {
+                let camera = Arc::new(camera);
+                let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
+                Ok(PortOsRig { robot, camera, speaker })
+            }
+            (Err(e), camera) => {
+                if let Ok(camera) = camera {
+                    camera.close();
+                }
+                Err(e)
+            }
+            (Ok(()), Err(e)) => {
                 if let Err(end) = robot.end_session() {
                     tracing::warn!(error = %end, "remote control did not end cleanly");
                 }
-                return Err(e);
+                Err(e)
             }
-        };
-        let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
-        Ok(PortOsRig { robot, camera, speaker })
+        }
     }
 
     /// The robot, camera and speaker for the panel.

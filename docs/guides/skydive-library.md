@@ -282,11 +282,16 @@ skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port 
 skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
 ```
 
-- **Start:** `remote-control/start-session`, then the camera session
+- **Start:** `remote-control/start-session` and the camera session
   (`rtc-session/initiate-session-with-offer`; the offer carries the public address STUN reports,
-  because the robot's side has no trickle ICE), the first picture, then the call.
+  because the robot's side has no trickle ICE) go out together, then the first picture, then the
+  call. Port OS takes about 8 s for remote control (16–19 s from the dock, which it waits to leave)
+  and about 6.5 s for the camera, so the first picture comes after about 8–10 s. If one fails, the
+  other is undone.
 - **Moves:** a `move` is answered once the robot accepts it, and a newer move takes over the one
-  running. A button step is held for its length, so a hold drives without stopping; a move line's
+  running. A button step is held for its length, so a hold drives without stopping. Released
+  after its first step, a hold also sends `stop-session`, so the robot does not drive on for the
+  rest of a 1 s step; a shorter press drives one whole step, like a click. A move line's
   moves are chained the same way, or sent as `move-batch` when the route reports its batch limits
   (`maxBatchMoves`, `maxBatchDuration`). A longer line goes as several batches, each sent 150 ms
   before the last one's planned end: a batch answers only after it has run, and STOP never waits
@@ -294,6 +299,10 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   nothing moved. `seqNum` keeps counting for the robot's whole life. The robot's refusals show on the panel's status line
   (a move that was not carried out, a value out of range, remote control not active). A move
   whose reply is lost is reported as outcome unknown and is never sent again by itself.
+- **Keep-alive:** the robot leaves remote control about 30 s after its last move, and entering
+  it again takes Port OS 8–14 s. So after 15 s with nothing to drive (no move, line, hold or
+  halt under way, and not sent home), the controls send a zero move (no speed, the shortest
+  duration). A `stop-session` does not count as a move.
 - **STOP** sends `stop-session` at once, without waiting for a move's reply; remote control stays
   on. **GO HOME** sends `stop-session`, `end-session` and `robotic-vacuum-cleaner/return-to-dock`,
   each even if one before it failed. Both go out from their own thread, so the panel never waits
