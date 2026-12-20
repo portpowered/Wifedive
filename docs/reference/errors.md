@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: Skydive's [`ENDPOINT_REFUSED`](#endpoint_refused) and [`SKYDIVE_NO_ACCESS`](#skydive_no_access) (HTTP 403), [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`OUTSIDE_GRANT`](#outside_grant), [`OWN_WINDOW`](#own_window), [`ELEVATED_TARGET`](#elevated_target), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
+Reasons: Skydive's [`ENDPOINT_REFUSED`](#endpoint_refused) and [`SKYDIVE_NO_ACCESS`](#skydive_no_access) (HTTP 403), [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`DISPLAY_GRANT_REQUIRED`](#display_grant_required), [`OUTSIDE_GRANT`](#outside_grant), [`OWN_WINDOW`](#own_window), [`ELEVATED_TARGET`](#elevated_target), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`TOKEN_EXPIRED`](#token_expired), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -265,6 +265,10 @@ Type `TIMEOUT`. The link code expired before it was approved. Run `portos cloud 
 #### `GRANT_REVOKED`
 
 Type `DENIED`. Port OS Cloud no longer accepts this computer's link, for example because it was removed on the website. The stored link is deleted. Run `portos cloud link` again.
+
+#### `TOKEN_EXPIRED`
+
+Type `DENIED`. A run that was handed a Port OS access token as a file (the Skydive container's `/run/secrets/portos/token`) has a token that expired, is about to, or that Port OS Cloud refused with a 401. That token is never refreshed. Nothing is revoked and no link is stored there: inject a fresh one made by `portos cloud token --export` on the computer that is linked.
 
 #### `CLOUD_UNREACHABLE`
 

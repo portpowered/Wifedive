@@ -960,3 +960,28 @@ fn the_stored_link_can_be_read_and_forgotten() {
     assert!(forget(&home).unwrap());
     assert!(!path.exists());
 }
+
+/// Export: a token with under the wanted lifetime is refreshed. Only an unreachable Port OS Cloud
+/// falls back to the stored token (and says how long it has left); a revoked link never does.
+#[tokio::test(start_paused = true)]
+async fn an_export_falls_back_to_the_stored_token_only_when_cloud_is_unreachable() {
+    let ten_min = Duration::from_mins(10);
+    let f = Fixture::new(&[]);
+    f.svc.state().expires_in = 400;
+    let tokens = linked(&f).await;
+    f.svc.state().expires_in = 3600;
+    f.svc.state().offline = true;
+    let (token, left) = tokens.access_token_for(ten_min).await.unwrap();
+    assert_eq!(token, "at-1");
+    assert!(left.is_some_and(|l| (300..=400).contains(&l)), "{left:?}");
+    f.svc.state().offline = false;
+    assert_eq!(tokens.access_token_for(ten_min).await.unwrap(), ("at-2".to_owned(), None));
+    assert_eq!(tokens.access_token_for(ten_min).await.unwrap(), ("at-2".to_owned(), None), "enough life left: no refresh");
+    f.assert_no_violations();
+
+    let f = Fixture::new(&[]);
+    f.svc.state().expires_in = 400;
+    let tokens = linked(&f).await;
+    f.svc.state().revoked = true;
+    assert_eq!(reason(&tokens.access_token_for(ten_min).await.unwrap_err()), ("DENIED", "GRANT_REVOKED"));
+}

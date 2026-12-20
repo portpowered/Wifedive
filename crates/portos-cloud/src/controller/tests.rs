@@ -496,7 +496,7 @@ async fn a_token_only_source_sends_its_token_and_never_calls_the_refresh_endpoin
     });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("token");
-    let token = jwt(&json!({"sub": "port1/principals/p1", "exp": unix_now() + 30, "pad": SECRET}));
+    let token = jwt(&json!({"sub": "port1/principals/p1", "exp": unix_now() + 120, "pad": SECRET}));
     std::fs::write(&path, &token).unwrap();
     let source = TokenSource::file(&path);
     assert_eq!(source.principal().as_deref(), Some("port1/principals/p1"));
@@ -524,13 +524,14 @@ async fn an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loop
     std::fs::write(&path, jwt(&json!({"exp": unix_now() - 1, "pad": SECRET}))).unwrap();
     let controller = Controller::from_token_source(TokenSource::file(&path), &api.device_client()).unwrap();
     let e = controller.send(ENDPOINT, "remote-control", "move", json!({}), SEC).await.unwrap_err();
-    assert_eq!(e, ControllerError::Unauthorized);
+    assert_eq!(e, ControllerError::TokenExpired);
+    assert!(e.to_string().contains("portos cloud token --export"));
     assert_no_secret(&e);
     assert!(api.requests().is_empty(), "an expired token is not sent");
 
     std::fs::write(&path, jwt(&json!({"exp": unix_now() + 600, "pad": SECRET}))).unwrap();
     let e = controller.endpoint(ENDPOINT).await.unwrap_err();
-    assert_eq!(e, ControllerError::Unauthorized);
+    assert_eq!(e, ControllerError::TokenExpired);
     assert_eq!(api.requests().len(), 1, "one try, no resend with the same token");
     assert!(api.to("/auth").is_empty(), "no refresh");
 

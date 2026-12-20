@@ -203,7 +203,7 @@ pub fn robot_error(e: ControllerError) -> RobotError {
             }
         }
         e @ (ControllerError::Timeout | ControllerError::OutcomeUnknown) => RobotError::OutcomeUnknown(e.to_string()),
-        e @ (ControllerError::NotLinked | ControllerError::Unauthorized | ControllerError::Http(_)) => {
+        e @ (ControllerError::NotLinked | ControllerError::Unauthorized | ControllerError::TokenExpired | ControllerError::Http(_)) => {
             RobotError::Unavailable(e.to_string())
         }
     }

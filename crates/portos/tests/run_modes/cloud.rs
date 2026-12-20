@@ -268,6 +268,7 @@ fn f1_cloud_token_export_prints_only_the_access_token() {
     let o = run(h, &["cloud", "token", "--export"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "stored-at\n");
+    assert_eq!(stderr(&o), "", "nothing but the token is printed");
     assert!(!stderr(&o).contains("secret-rt") && !stdout(&o).contains("secret-rt"));
     assert!(service.requests().is_empty(), "a token with time left is not refreshed");
 
@@ -278,6 +279,7 @@ fn f1_cloud_token_export_prints_only_the_access_token() {
     let o = run(h, &["cloud", "token", "--export"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "at-test\n", "refreshed first");
+    assert_eq!(stderr(&o), "");
     assert_eq!(service.requests().iter().filter(|r| r.path == "/auth/token").count(), 1);
     assert!(!stderr(&o).contains("rt-test"));
 

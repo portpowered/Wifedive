@@ -29,18 +29,14 @@ impl TokenSource {
     }
 
     /// The token, if it is still valid: a missing or empty file is `NOT_LINKED`; a token whose `exp`
-    /// claim has passed is `GRANT_REVOKED` (type `DENIED`, as a revoked link). A token without an
+    /// claim has passed, or will within the refresh margin, is `TOKEN_EXPIRED` (type `DENIED`). A token without an
     /// `exp` (or not a JWT) is taken as it is; Port OS Cloud answers 401 if it is no good.
     pub fn access_token(&self) -> Result<String, RpcError> {
         let token = self.read()?;
         if let Some(exp) = exp_of(&token)
-            && exp <= unix_now()
+            && exp <= unix_now() + crate::EXPIRY_MARGIN_SECS
         {
-            return Err(fail(
-                error_codes::DENIED,
-                "GRANT_REVOKED",
-                "the injected Port OS access token has expired; inject a fresh one with `portos cloud token --export`",
-            ));
+            return Err(expired());
         }
         Ok(token)
     }
@@ -66,6 +62,16 @@ impl TokenSource {
         }
         Ok(token.to_owned())
     }
+}
+
+/// The injected token is no longer good: expired, or refused with a 401. Not a revoked link: nothing
+/// is stored here to remove, and a fresh token fixes it.
+pub(crate) fn expired() -> RpcError {
+    fail(
+        error_codes::DENIED,
+        "TOKEN_EXPIRED",
+        "the injected Port OS access token has expired; inject a fresh one with `portos cloud token --export`",
+    )
 }
 
 /// The token's `exp` (Unix seconds), read without checking its signature.
@@ -104,11 +110,17 @@ mod tests {
         let (d, s) = source(&jwt(&json!({"sub": "port1/principals/p1", "exp": unix_now() - 5})));
         let e = s.access_token().unwrap_err();
         assert_eq!(e.code, error_codes::DENIED);
-        assert_eq!(e.data.as_ref().unwrap()["reason"], "GRANT_REVOKED");
+        assert_eq!(e.data.as_ref().unwrap()["reason"], "TOKEN_EXPIRED");
         assert!(!e.message.contains("e30."), "no token in the message");
-        let fresh = jwt(&json!({"exp": unix_now() + 60}));
+        let fresh = jwt(&json!({"exp": unix_now() + 600}));
         std::fs::write(d.path().join("token"), &fresh).unwrap();
         assert_eq!(s.access_token().unwrap(), fresh);
+    }
+
+    #[test]
+    fn a_token_inside_the_refresh_margin_is_expired() {
+        let (_d, s) = source(&jwt(&json!({"exp": unix_now() + crate::EXPIRY_MARGIN_SECS - 5})));
+        assert_eq!(s.access_token().unwrap_err().data.unwrap()["reason"], "TOKEN_EXPIRED");
     }
 
     #[test]

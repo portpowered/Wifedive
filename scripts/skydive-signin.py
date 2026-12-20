@@ -2,7 +2,7 @@
 """Print the ChatGPT sign-in Skydive needs on a VM: {"access_token", "account_id"} as JSON, nothing else.
 
 Reads Codex's auth.json ($CODEX_HOME/auth.json, else ~/.codex/auth.json), the same file Skydive
-reads (top-level or under "tokens"), and writes only the two fields to stdout. The refresh token and
+reads (under "tokens" or top-level, "tokens" first), and writes only the two fields to stdout. The refresh token and
 every other field are dropped, so a VM that receives this output cannot renew or spend the sign-in:
 the desktop's Codex stays its only holder. Pipe it into the VM's secret, for example:
 
@@ -26,10 +26,10 @@ def auth_path(env):
 
 
 def pick(doc, key):
-    """The value at the top level, else under "tokens", as a non-empty string; otherwise None."""
+    """The value under "tokens", else at the top level, as a non-empty string; otherwise None."""
     if not isinstance(doc, dict):
         return None
-    for scope in (doc, doc.get("tokens")):
+    for scope in (doc.get("tokens"), doc):
         value = scope.get(key) if isinstance(scope, dict) else None
         if isinstance(value, str) and value.strip():
             return value.strip()

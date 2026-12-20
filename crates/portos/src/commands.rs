@@ -78,11 +78,16 @@ const EXPORT_MIN_LIFETIME: std::time::Duration = std::time::Duration::from_mins(
 /// `portos cloud token --export`: the access token and a newline, nothing else (not even in
 /// `--json` mode), read from the stored link without a daemon. Never the refresh token.
 async fn token_export(home: &Home) -> Result<(), Failure> {
+    use std::io::Write as _;
     let config = portos_config::load_config(home).map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?;
     let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
     let tokens = portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?;
-    let token = tokens.access_token_for(EXPORT_MIN_LIFETIME).await?;
-    println!("{token}");
+    let (token, stale) = tokens.access_token_for(EXPORT_MIN_LIFETIME).await?;
+    if let Some(left) = stale {
+        eprintln!("warning: Port OS Cloud could not be reached to refresh the token; exporting the stored one, which has {left} s left");
+    }
+    writeln!(std::io::stdout().lock(), "{token}")
+        .map_err(|e| Failure::new(exit::FAILURE, format!("cannot write the token to stdout: {e}")))?;
     Ok(())
 }
 

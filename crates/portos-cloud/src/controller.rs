@@ -50,6 +50,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum ControllerError {
     /// No Port OS link is stored for this computer.
     NotLinked,
+    /// An injected access token ([`TokenSource`]) has expired or was refused, and is never refreshed:
+    /// inject a fresh one. Not a revoked link.
+    TokenExpired,
     /// Port OS Cloud no longer accepts the link's tokens, also after a
     /// refresh: sign in again with `portos cloud link`.
     Unauthorized,
@@ -70,6 +73,9 @@ impl fmt::Display for ControllerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotLinked => f.write_str("this computer is not linked to Port OS Cloud; run `portos cloud link`"),
+            Self::TokenExpired => f.write_str(
+                "the injected Port OS access token has expired or was refused; inject a fresh one with `portos cloud token --export`",
+            ),
             Self::Unauthorized => f.write_str("Port OS Cloud no longer accepts this computer's sign-in; run `portos cloud link` again"),
             Self::Refused { code, message } => write!(f, "Port OS Cloud refused the message ({code}): {message}"),
             Self::Timeout => f.write_str("Port OS Cloud did not answer in time"),
@@ -110,10 +116,7 @@ impl Credentials {
     async fn refresh_after_unauthorized(&self, rejected: &str) -> Result<String, RpcError> {
         match self {
             Self::Link(tokens) => tokens.refresh_after_unauthorized(rejected).await,
-            Self::Injected(source) => source.access_token().ok().filter(|t| t != rejected).ok_or_else(|| {
-                RpcError::new(error_codes::DENIED, "Port OS Cloud no longer accepts the injected access token")
-                    .with_data("reason", json!("GRANT_REVOKED"))
-            }),
+            Self::Injected(source) => source.access_token().ok().filter(|t| t != rejected).ok_or_else(crate::token_source::expired),
         }
     }
 }
@@ -309,6 +312,7 @@ fn token_error(e: RpcError) -> ControllerError {
     let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str).unwrap_or("");
     match (e.code, reason) {
         (_, "NOT_LINKED") => ControllerError::NotLinked,
+        (_, "TOKEN_EXPIRED") => ControllerError::TokenExpired,
         (code, _) if code == error_codes::DENIED => ControllerError::Unauthorized,
         _ => ControllerError::Http(e.message),
     }

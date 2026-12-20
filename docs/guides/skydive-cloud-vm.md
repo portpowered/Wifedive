@@ -11,7 +11,8 @@ This guide is for the owner's own robot. The design is in `docs/superpowers/spec
 | `portos cloud token --export` | Works: prints the Port OS access token alone. |
 | `scripts/skydive-signin.py` | Works: prints the ChatGPT sign-in as two fields. |
 | The image | A Dockerfile that builds `skydive-roborock` and runs it as a non-root user with a read-only root. Build it as below and check `--version`. |
-| `check`, `--config`, `--portos-token-file`, `--log json`, the sign-in exit codes | **Not in the binary yet** (next task). The commands below that use them say so. |
+| ChatGPT sign-in re-read on a 401 | Works: Skydive re-reads `auth.json` once when the server answers 401. |
+| `check`, `--config`, `--portos-token-file`, `--log json`, `SKYDIVE_ROBOROCK_PIN_FILE`, the sign-in exit codes | **Not in the binary yet** (next task). The commands below that use them say so. |
 
 ## 1. Build the image
 
@@ -31,19 +32,22 @@ Both are made on your desktop for each run and copied to the VM as files. They a
 
 **Port OS.** `portos cloud token --export` prints the access token of this computer's Port OS link, alone, on one line, refreshing it first when it has under 10 minutes left. Its lifetime is whatever Port OS gives it.
 
+The container runs as UID 10001, so the files must belong to it. Make the directories once on the VM, then write each file as that user:
+
 ```sh
-portos cloud token --export | ssh vm 'umask 077; cat > /run/skydive/portos/token'
+ssh vm 'sudo install -d -o 10001 -g 10001 -m 0700 /run/skydive /run/skydive/portos /run/skydive/codex'
+portos cloud token --export | ssh vm 'sudo install -o 10001 -g 10001 -m 0400 /dev/stdin /run/skydive/portos/token'
 ```
 
 **ChatGPT.** `scripts/skydive-signin.py` reads Codex's `auth.json` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) and prints `{"access_token": ..., "account_id": ...}` and nothing else. The refresh token is left out, so the desktop's Codex stays its only holder.
 
 ```sh
-python scripts/skydive-signin.py | ssh vm 'umask 077; cat > /run/skydive/auth.json'
+python scripts/skydive-signin.py | ssh vm 'sudo install -o 10001 -g 10001 -m 0400 /dev/stdin /run/skydive/codex/auth.json'
 ```
 
 Use a tmpfs such as `/run` on the VM, so the files vanish at reboot. If the script exits with 2, it says what is missing on stderr: sign in with Codex on the desktop first.
 
-When a token expires, the run ends. Inject a fresh one and start it again; Skydive also re-reads `auth.json` once when the server answers 401, so a fresh file written mid-run is picked up.
+When a token expires, the run ends. Inject a fresh one and start it again; Skydive also re-reads `auth.json` once when the server answers 401, so a fresh file written mid-run is picked up. (Write it with `install` again; the new file replaces the old one.) A Port OS token that expires fails as [`TOKEN_EXPIRED`](../reference/errors.md#token_expired), which is not a revoked link.
 
 ## 3. Run it
 
@@ -52,7 +56,7 @@ docker run -d --name robot-kitchen --restart on-failure:3 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cpus 2 --memory 1g \
   -v /run/skydive/portos:/run/secrets/portos:ro -v skydive-data:/data \
-  -v /run/skydive/auth.json:/run/secrets/codex/auth.json:ro -e CODEX_HOME=/run/secrets/codex \
+  -v /run/skydive/codex:/run/secrets/codex:ro -e CODEX_HOME=/run/secrets/codex \
   -v /etc/skydive/robot.toml:/config/robot.toml:ro \
   skydive-roborock:<tag> --config /config/robot.toml
 ```
@@ -62,7 +66,7 @@ docker run -d --name robot-kitchen --restart on-failure:3 \
 - Logs go to stdout as JSON lines (`--log json`, next task): timings, states and errors, never bodies, IDs, tokens or audio. `docker logs` is the view.
 - Exit codes say why it stopped, so a restart policy does not spin on an expired sign-in: sign-in problems do not restart.
 - To update, pull or load a new tag and recreate the container. The data volume keeps the sessions; tokens are injected again for each run.
-- A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file and name it with `SKYDIVE_ROBOROCK_PIN_FILE`; never an argument.
+- A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file and name it with `SKYDIVE_ROBOROCK_PIN_FILE` (next task); never an argument.
 
 ## 4. The validation ladder
 

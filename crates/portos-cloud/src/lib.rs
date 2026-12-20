@@ -412,23 +412,25 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
 
     /// A current access token, refreshed first when it is about to expire.
     pub async fn access_token(&self) -> Result<String, RpcError> {
-        self.access_token_for(Duration::ZERO).await
+        self.access_token_for(Duration::ZERO).await.map(|(token, _)| token)
     }
 
     /// An access token with at least `lifetime` left, for handing to something that cannot refresh
-    /// (`portos cloud token --export`). It is refreshed when it has less; if that fails and the
-    /// stored token is still good for a minute, the stored token is returned instead.
-    pub async fn access_token_for(&self, lifetime: Duration) -> Result<String, RpcError> {
+    /// (`portos cloud token --export`). It is refreshed when it has less. If the refresh fails because
+    /// Port OS Cloud cannot be reached (`UNAVAILABLE`) and the stored token is still good for a minute,
+    /// that token is returned with its remaining seconds, so the caller can warn. A refused or revoked
+    /// link (`DENIED`) is never papered over.
+    pub async fn access_token_for(&self, lifetime: Duration) -> Result<(String, Option<u64>), RpcError> {
         let mut slot = self.grant.lock().await;
         let grant = slot.as_ref().ok_or_else(not_linked)?;
         let now = unix_now();
         if grant.expires_at > now + EXPIRY_MARGIN_SECS + lifetime.as_secs() {
-            return Ok(grant.access_token.clone());
+            return Ok((grant.access_token.clone(), None));
         }
-        let current = (grant.expires_at > now + EXPIRY_MARGIN_SECS).then(|| grant.access_token.clone());
+        let current = (grant.expires_at > now + EXPIRY_MARGIN_SECS).then(|| (grant.access_token.clone(), grant.expires_at - now));
         match (self.refresh_locked(&mut slot).await, current) {
-            (Ok(token), _) => Ok(token),
-            (Err(_), Some(current)) if !lifetime.is_zero() => Ok(current),
+            (Ok(token), _) => Ok((token, None)),
+            (Err(e), Some((token, left))) if !lifetime.is_zero() && e.code == error_codes::UNAVAILABLE => Ok((token, Some(left))),
             (Err(e), _) => Err(e),
         }
     }

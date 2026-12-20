@@ -51,11 +51,11 @@ class SkydiveSignin(unittest.TestCase):
         for secret in (REFRESH, "sk-x", "id_token"):
             self.assertNotIn(secret, r.stdout)
 
-    def test_top_level_fields_work_and_the_top_level_wins(self):
+    def test_top_level_fields_work_and_tokens_win(self):
         self.write({"access_token": "AT-VALUE", "account_id": "acct-1", "refresh_token": REFRESH})
         self.assertEqual(json.loads(run(self.home).stdout), {"access_token": "AT-VALUE", "account_id": "acct-1"})
         self.write({"access_token": "TOP", "tokens": {"access_token": "NESTED", "account_id": "acct-1"}})
-        self.assertEqual(json.loads(run(self.home).stdout), {"access_token": "TOP", "account_id": "acct-1"})
+        self.assertEqual(json.loads(run(self.home).stdout), {"access_token": "NESTED", "account_id": "acct-1"})
 
     def test_missing_fields_are_refused_with_exit_2(self):
         self.write({"tokens": {"access_token": "AT-VALUE", "refresh_token": REFRESH}})
