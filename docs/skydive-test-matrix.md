@@ -246,6 +246,7 @@ shutdown while the fixture still holds the home lock. The installed-product and 
 | errors | `SERVICE_DEFINITION_UNWRITABLE` | — | automated | `crates/portos/src/commands/system.rs::a_blocked_launch_agent_migration_keeps_the_old_definition_and_job` | Both service install and self-update use this migration path. |
 | errors | `CALL_LOOP_FAILED` | — | automated | `crates/portos-skydive/src/worker/history.rs::a_missing_loop_report_keeps_only_the_typed_error_fields` | Covers the diagnostic projection. |
 | errors | `WORKER_CRASHED` | — | automated | `crates/portos/tests/wifedive.rs::the_daemon_records_a_worker_crash_and_keeps_the_last_thousand_calls` | |
+| errors | `TOKEN_EXPIRED` | — | automated | `crates/portos-cloud/src/controller/tests.rs::an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loops`; `crates/portos-cloud/src/token_source.rs::a_token_inside_the_refresh_margin_is_expired` |  |
 
 ## W14 store invariants
 
