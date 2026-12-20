@@ -206,6 +206,19 @@ fn a_move_reply_and_every_refusal_map_onto_robot_errors() {
 }
 
 #[test]
+fn an_accepted_move_is_done_only_after_its_length() {
+    // The robot answers `move` as soon as it accepts it; the move still runs for its duration.
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    robot.start_session().unwrap();
+    let started = Instant::now();
+    robot.move_and_wait(1, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 }).unwrap();
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(800), "done after {took:?}, before the move could have ended");
+    assert!(took < Duration::from_millis(1000), "a hold's next move goes out just before this one ends: {took:?}");
+}
+
+#[test]
 fn a_move_outside_the_bounds_is_refused_before_it_is_sent() {
     let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
     let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());

@@ -31,6 +31,8 @@ use crate::sounds::SAMPLE_RATE;
 
 /// How long `start-session` may take (it drives a docked robot off its dock).
 const SESSION_TIMEOUT: Duration = Duration::from_secs(45);
+/// How early a held move's successor is sent, so a hold drives without a stop between moves.
+const HOLD_LEAD: Duration = Duration::from_millis(150);
 /// How long a move may take beyond its own duration (re-entering remote control after 30 s idle
 /// adds a few seconds, plus the trip through Port OS Cloud).
 const MOVE_MARGIN: Duration = Duration::from_secs(15);
@@ -250,9 +252,19 @@ impl Robot for PortOsRobot {
             state.seq_num
         };
         let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": seq_num });
-        let timeout = Duration::from_millis(u64::from(m.duration_ms)) + MOVE_MARGIN;
-        match self.messenger.send("remote-control", "move", body, timeout) {
-            Ok(reply) => Ok(moved(seq, body_of(&reply))),
+        let length = Duration::from_millis(u64::from(m.duration_ms));
+        let sent = Instant::now();
+        match self.messenger.send("remote-control", "move", body, length + MOVE_MARGIN) {
+            Ok(reply) => {
+                // `move` answers once the robot accepts it, not when it is done, and a newer move
+                // takes over a running one. So the move is held here for its length: one move at
+                // a time, and a held button's next move goes out just before this one ends.
+                let done = sent + length.saturating_sub(HOLD_LEAD);
+                if let Some(left) = done.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(left);
+                }
+                Ok(moved(seq, body_of(&reply)))
+            }
             Err(e) => {
                 let e = robot_error(e);
                 if e == RobotError::NotActive {
