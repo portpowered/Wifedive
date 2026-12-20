@@ -15,6 +15,9 @@ path = "src/bin/skydive-roborock.rs"
 skydive = { path = "../skydive" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
+# The real robot through Port OS Cloud: the controller client and this computer's stored link.
+portos-cloud.workspace = true
+portos-config.workspace = true
 base64.workspace = true
 clap.workspace = true
 serde_json.workspace = true

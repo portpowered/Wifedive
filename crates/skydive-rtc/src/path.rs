@@ -23,10 +23,12 @@ pub trait PacketPath: Send + 'static {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>>;
 }
 
-/// A UDP socket on one interface address, offered as one host candidate.
+/// A UDP socket on one interface address, offered as a host candidate, plus a server-reflexive
+/// candidate (its public address behind a NAT) when [`UdpPath::bind_with_stun`] learnt one.
 pub struct UdpPath {
     socket: UdpSocket,
     local: SocketAddr,
+    reflexive: Option<SocketAddr>,
     read_timeout: Option<Duration>,
 }
 
@@ -36,7 +38,36 @@ impl UdpPath {
     pub fn bind(host: IpAddr) -> io::Result<UdpPath> {
         let socket = UdpSocket::bind(SocketAddr::new(host, 0))?;
         let local = socket.local_addr()?;
-        Ok(UdpPath { socket, local, read_timeout: None })
+        Ok(UdpPath { socket, local, reflexive: None, read_timeout: None })
+    }
+
+    /// [`UdpPath::bind`], then asks the STUN `servers` in turn (each for up to `timeout`) for the
+    /// socket's public address, offered as a server-reflexive candidate. A signalling channel
+    /// without trickle ICE needs it in the offer: the far side behind its own NAT cannot reach a
+    /// private host address. No answer from any server is not an error: the path then has only
+    /// its host candidate. Servers of the other IP family than `host` are skipped.
+    pub fn bind_with_stun(host: IpAddr, servers: &[SocketAddr], timeout: Duration) -> io::Result<UdpPath> {
+        let mut path = Self::bind(host)?;
+        for server in servers.iter().filter(|s| s.is_ipv4() == host.is_ipv4()) {
+            match crate::stun::query(&path.socket, *server, timeout) {
+                Ok(Some(mapped)) => {
+                    path.reflexive = (mapped != path.local).then_some(mapped);
+                    break;
+                }
+                Ok(None) => tracing::warn!(server = %server, "skydive-rtc: no STUN answer"),
+                Err(e) => tracing::warn!(server = %server, "skydive-rtc: STUN failed: {e}"),
+            }
+        }
+        // `query` changed the read timeout.
+        path.socket.set_read_timeout(None)?;
+        Ok(path)
+    }
+
+    /// The public address a STUN server saw, when one answered and it differs from the host
+    /// address.
+    #[must_use]
+    pub fn reflexive_addr(&self) -> Option<SocketAddr> {
+        self.reflexive
     }
 
     /// The socket's address: the host candidate.
@@ -48,13 +79,19 @@ impl UdpPath {
 
 impl PacketPath for UdpPath {
     fn candidates(&self) -> Vec<Candidate> {
+        let mut out = Vec::new();
         match Candidate::host(self.local, "udp") {
-            Ok(candidate) => vec![candidate],
-            Err(e) => {
-                tracing::warn!(address = %self.local, "skydive-rtc: no host candidate: {e}");
-                Vec::new()
+            Ok(candidate) => out.push(candidate),
+            Err(e) => tracing::warn!(address = %self.local, "skydive-rtc: no host candidate: {e}"),
+        }
+        // str0m sends a server-reflexive candidate's checks from its base, this socket.
+        if let Some(mapped) = self.reflexive {
+            match Candidate::server_reflexive(mapped, self.local, "udp") {
+                Ok(candidate) => out.push(candidate),
+                Err(e) => tracing::warn!(address = %mapped, "skydive-rtc: no server-reflexive candidate: {e}"),
             }
         }
+        out
     }
 
     fn send(&mut self, _from: SocketAddr, to: SocketAddr, data: &[u8]) -> io::Result<()> {

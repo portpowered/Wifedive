@@ -12,12 +12,16 @@
 //! [`PacketPath`] its datagrams go through, plus a codec thread (the viewer's decoder, the
 //! streamer's encoder). Closing a session, or dropping it, stops and joins all of them.
 //!
+//! [`UdpPath::bind_with_stun`] adds a server-reflexive candidate learnt from a STUN server, for a
+//! signalling channel without trickle ICE.
+//!
 //! Nothing here logs SDP, ICE credentials or TURN credentials.
 
 mod codec;
 mod driver;
 mod path;
 mod streamer;
+pub mod stun;
 mod viewer;
 
 #[cfg(test)]

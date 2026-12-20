@@ -146,3 +146,62 @@ fn ice_server_debug_hides_the_credential() {
     assert!(!text.contains("s3cret-value"), "{text}");
     assert!(text.contains("turn.example"));
 }
+
+/// A STUN server on loopback that answers one Binding request with `mapped`.
+fn fake_stun(mapped: std::net::SocketAddr) -> (std::net::SocketAddr, thread::JoinHandle<()>) {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = socket.local_addr().unwrap();
+    socket.set_read_timeout(Some(DEADLINE)).unwrap();
+    let handle = thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        if let Ok((n, from)) = socket.recv_from(&mut buf)
+            && let Some(id) = crate::stun::request_id(&buf[..n])
+        {
+            socket.send_to(&crate::stun::binding_success(&id, mapped), from).unwrap();
+        }
+    });
+    (addr, handle)
+}
+
+#[test]
+fn stun_adds_a_server_reflexive_candidate_to_the_offer_and_the_session_still_connects() {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let mapped: std::net::SocketAddr = "203.0.113.9:4242".parse().unwrap();
+    let (server, stun) = fake_stun(mapped);
+    let path = UdpPath::bind_with_stun(host, &[server], Duration::from_secs(5)).unwrap();
+    stun.join().unwrap();
+    assert_eq!(path.reflexive_addr(), Some(mapped));
+    let candidates = crate::PacketPath::candidates(&path);
+    assert_eq!(candidates.len(), 2, "host and server-reflexive");
+
+    let (viewer, offer) = Viewer::offer(Box::new(path), ViewerOptions::default()).unwrap();
+    assert!(offer.contains("typ srflx") && offer.contains("203.0.113.9"), "the offer carries the public address");
+    let (streamer, answer) = Streamer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
+    let session = viewer.accept(&answer).unwrap();
+    wait_until("both sides to connect over the host candidate", || session.connected() && streamer.connected());
+    assert!(session.sends_audio(), "the streamer takes our audio");
+    session.close();
+    streamer.close();
+}
+
+#[test]
+fn no_stun_answer_leaves_only_the_host_candidate() {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    // A socket that never answers.
+    let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let path = UdpPath::bind_with_stun(host, &[silent.local_addr().unwrap()], Duration::from_millis(300)).unwrap();
+    assert_eq!(path.reflexive_addr(), None);
+    assert_eq!(crate::PacketPath::candidates(&path).len(), 1);
+}
+
+#[test]
+fn a_video_only_session_sends_no_audio() {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let opts = ViewerOptions { video: true, audio: false };
+    let (viewer, offer) = Viewer::offer(Box::new(UdpPath::bind(host).unwrap()), opts).unwrap();
+    let (streamer, answer) = Streamer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
+    let session = viewer.accept(&answer).unwrap();
+    assert!(!session.sends_audio());
+    session.close();
+    streamer.close();
+}

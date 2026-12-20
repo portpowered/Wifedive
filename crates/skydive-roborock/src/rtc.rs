@@ -89,6 +89,12 @@ impl RtcCamera {
         self.session.stats()
     }
 
+    /// Whether the robot's answer took the audio this side sends (its speaker).
+    #[must_use]
+    pub fn sends_audio(&self) -> bool {
+        self.session.sends_audio()
+    }
+
     /// Whether a sound is still going out.
     #[must_use]
     pub fn playing(&self) -> bool {

@@ -1,0 +1,688 @@
+//! The owner's Roborock through Port OS Cloud: [`PortOsRobot`] (remote-control moves),
+//! [`PortOsCamera`] (the camera session over `rtc-session`), [`PortOsSpeaker`] (sounds over the
+//! session, `media-player/play-audio` when the session has no audio) and [`PortOsRig`], which
+//! starts and stops them in the right order.
+//!
+//! Everything goes through a [`Messenger`]: one capability message to the robot's endpoint and its
+//! reply. [`EndpointMessenger`] is the real one, over this computer's Port OS link; tests use a
+//! fake. The message bodies follow the Port OS capability interfaces (`remote-control`,
+//! `rtc-session`, `media-player`) as the backend's `port` CLI sends them.
+//!
+//! Nothing here logs a token, a PIN, SDP or an endpoint ID.
+
+use std::cell::Cell;
+use std::fmt::{self, Write as _};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use portos_cloud::controller::{BlockingController, ControllerError};
+use serde_json::{Value, json};
+use skydive_rtc::PacketPath;
+use skydive_sim::{Bounds, Pose};
+
+use crate::app::Parts;
+use crate::mic::MicGate;
+use crate::robot::{Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
+use crate::rtc::RtcCamera;
+use crate::sounds::SAMPLE_RATE;
+
+/// How long `start-session` may take (it drives a docked robot off its dock).
+const SESSION_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a move may take beyond its own duration (re-entering remote control after 30 s idle
+/// adds a few seconds, plus the trip through Port OS Cloud).
+const MOVE_MARGIN: Duration = Duration::from_secs(15);
+/// How long the robot may take to answer a camera offer.
+const CAMERA_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `disconnect-session` may take.
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `play-audio` may take.
+const PLAY_TIMEOUT: Duration = Duration::from_secs(15);
+/// The camera session's lease, in seconds, when the caller names none.
+pub const DEFAULT_SESSION_SECS: u32 = 3600;
+
+/// One capability message to the robot and its reply.
+pub trait Messenger: Send + Sync {
+    /// Sends `interface/message` with `body` and waits up to `timeout` for the reply message
+    /// (`{header, body}`), or `null` when the robot acknowledged without one.
+    fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError>;
+}
+
+/// The robot's Port OS endpoint (and optionally one of its routes) over this computer's link.
+pub struct EndpointMessenger {
+    controller: BlockingController,
+    endpoint: String,
+    route: Option<String>,
+}
+
+impl EndpointMessenger {
+    #[must_use]
+    pub fn new(controller: BlockingController, endpoint: impl Into<String>, route: Option<String>) -> EndpointMessenger {
+        EndpointMessenger { controller, endpoint: endpoint.into(), route }
+    }
+
+    /// The robot's remote-control bounds as Port OS describes them (a read; nothing is sent to the
+    /// robot). `None` when the endpoint cannot be read or has no remote-control configuration.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Bounds> {
+        match self.controller.endpoint(&self.endpoint) {
+            Ok(endpoint) => bounds_from_endpoint(&endpoint, self.route.as_deref()),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the robot's endpoint for its bounds");
+                None
+            }
+        }
+    }
+}
+
+impl fmt::Debug for EndpointMessenger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndpointMessenger").finish_non_exhaustive()
+    }
+}
+
+impl Messenger for EndpointMessenger {
+    fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError> {
+        self.controller.send_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout)
+    }
+}
+
+/// The remote-control bounds in an endpoint as `GET /endpoints` returns it: the route's
+/// configuration when `route` is given and has one, otherwise the endpoint's. Keys it lacks keep
+/// [`Bounds::default`]'s values.
+#[must_use]
+pub fn bounds_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<Bounds> {
+    let is_remote_control = |i: &Value| i["name"].as_str().is_some_and(|n| n == "remote-control" || n.ends_with("/remote-control"));
+    let from = |interfaces: &Value| interfaces.as_array()?.iter().find(|i| is_remote_control(i)).map(|i| i["configuration"].clone());
+    let routes = endpoint["routes"].as_array().into_iter().flatten();
+    let route_config = routes.filter(|r| route.is_none_or(|id| r["id"] == id)).find_map(|r| from(&r["interfaces"]));
+    let config = route_config.or_else(|| from(&endpoint["interfaces"])).filter(Value::is_object)?;
+    let mut b = Bounds::default();
+    let float = |key: &str, into: &mut f64| {
+        if let Some(v) = config[key].as_f64() {
+            *into = v;
+        }
+    };
+    float("minVelocity", &mut b.min_velocity);
+    float("maxVelocity", &mut b.max_velocity);
+    float("minOmega", &mut b.min_omega);
+    float("maxOmega", &mut b.max_omega);
+    let int = |key: &str, into: &mut u32| {
+        if let Some(v) = config[key].as_u64().and_then(|v| u32::try_from(v).ok()) {
+            *into = v;
+        }
+    };
+    int("minDuration", &mut b.min_duration_ms);
+    int("maxDuration", &mut b.max_duration_ms);
+    int("durationIncrement", &mut b.duration_increment_ms);
+    Some(b)
+}
+
+/// A Port OS failure as a robot error. A message that may have reached the robot without a reply
+/// is [`RobotError::OutcomeUnknown`], never a retry-safe error: that includes a timeout, which
+/// the controller client reports only before sending, because another messenger may not make that
+/// promise and a lost move is cheaper to report than a repeated one.
+#[must_use]
+pub fn robot_error(e: ControllerError) -> RobotError {
+    match e {
+        ControllerError::Refused { code, message } => {
+            let norm = code.to_ascii_lowercase().replace('-', "_");
+            if norm.ends_with("move_in_progress") {
+                RobotError::MoveInProgress
+            } else if matches!(norm.as_str(), "remote_control_not_active" | "remote_control_not_started" | "not_active") {
+                RobotError::NotActive
+            } else if norm.ends_with("not_carried_out") {
+                RobotError::NotCarriedOut(message)
+            } else if norm.ends_with("out_of_range") {
+                RobotError::OutOfRange(message)
+            } else if norm.ends_with("busy") {
+                RobotError::SoundBusy
+            } else {
+                RobotError::Unavailable(format!("refused ({code}): {message}"))
+            }
+        }
+        e @ (ControllerError::Timeout | ControllerError::OutcomeUnknown) => RobotError::OutcomeUnknown(e.to_string()),
+        e @ (ControllerError::NotLinked | ControllerError::Unauthorized | ControllerError::Http(_)) => {
+            RobotError::Unavailable(e.to_string())
+        }
+    }
+}
+
+/// The reply message's body (`{header, body}`), or the value itself when it has no body.
+fn body_of(reply: &Value) -> &Value {
+    reply.get("body").filter(|b| b.is_object()).unwrap_or(reply)
+}
+
+#[derive(Default)]
+struct RobotState {
+    /// `start-session` succeeded and no `end-session` was sent since.
+    started: bool,
+    /// The last `seqNum` sent: 1 for the first move after `start-session`.
+    seq_num: u64,
+}
+
+/// The robot's moves over `remote-control`: `start-session`, one `move` at a time (sent with a
+/// synchronous reply), `end-session`.
+pub struct PortOsRobot {
+    messenger: Arc<dyn Messenger>,
+    bounds: Bounds,
+    state: Mutex<RobotState>,
+    moving: AtomicBool,
+}
+
+impl PortOsRobot {
+    /// The robot behind `messenger`, whose moves must respect `bounds` (see
+    /// [`EndpointMessenger::bounds`]).
+    #[must_use]
+    pub fn new(messenger: Arc<dyn Messenger>, bounds: Bounds) -> PortOsRobot {
+        PortOsRobot { messenger, bounds, state: Mutex::new(RobotState::default()), moving: AtomicBool::new(false) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, RobotState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether remote control was started and not ended.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.state().started
+    }
+
+    fn check(&self, m: MoveCmd) -> Result<(), RobotError> {
+        const EPS: f64 = 1e-9;
+        let b = &self.bounds;
+        if !(b.min_velocity - EPS..=b.max_velocity + EPS).contains(&m.velocity) {
+            return Err(RobotError::OutOfRange(format!("velocity {} outside {}..{}", m.velocity, b.min_velocity, b.max_velocity)));
+        }
+        if !(b.min_omega - EPS..=b.max_omega + EPS).contains(&m.omega) {
+            return Err(RobotError::OutOfRange(format!("omega {} outside {}..{}", m.omega, b.min_omega, b.max_omega)));
+        }
+        let inc = b.duration_increment_ms.max(1);
+        if !(b.min_duration_ms..=b.max_duration_ms).contains(&m.duration_ms) || !m.duration_ms.is_multiple_of(inc) {
+            return Err(RobotError::OutOfRange(format!(
+                "duration {} ms is not a multiple of {inc} ms within {}..{} ms",
+                m.duration_ms, b.min_duration_ms, b.max_duration_ms
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Clears the moving flag when the move's call returns.
+struct Moving<'a>(&'a AtomicBool);
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Robot for PortOsRobot {
+    fn bounds(&self) -> Bounds {
+        self.bounds
+    }
+
+    /// Sends `start-session` unless remote control is already started: after the first, the robot
+    /// re-enters remote control by itself on the next move, even after 30 s idle. Only a robot
+    /// back on its dock needs it again ([`RobotError::NotActive`] from a move clears the flag).
+    fn start_session(&self) -> Result<(), RobotError> {
+        if self.started() {
+            return Ok(());
+        }
+        self.messenger.send("remote-control", "start-session", json!({}), SESSION_TIMEOUT).map_err(robot_error)?;
+        let mut state = self.state();
+        state.started = true;
+        state.seq_num = 0;
+        Ok(())
+    }
+
+    fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        self.check(m)?;
+        if self.moving.swap(true, Ordering::AcqRel) {
+            return Err(RobotError::MoveInProgress);
+        }
+        let _moving = Moving(&self.moving);
+        let seq_num = {
+            let mut state = self.state();
+            state.seq_num += 1;
+            state.seq_num
+        };
+        let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": seq_num });
+        let timeout = Duration::from_millis(u64::from(m.duration_ms)) + MOVE_MARGIN;
+        match self.messenger.send("remote-control", "move", body, timeout) {
+            Ok(reply) => Ok(moved(seq, body_of(&reply))),
+            Err(e) => {
+                let e = robot_error(e);
+                if e == RobotError::NotActive {
+                    self.state().started = false;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Sends `end-session` if remote control was started. The flag clears whatever the answer, so
+    /// it is never sent twice.
+    fn end_session(&self) -> Result<(), RobotError> {
+        if !std::mem::take(&mut self.state().started) {
+            return Ok(());
+        }
+        self.messenger.send("remote-control", "end-session", json!({}), SESSION_TIMEOUT).map(|_| ()).map_err(robot_error)
+    }
+}
+
+/// A move reply's body: `distanceMetres`, `turnedDegrees` and `pose` (`point.coordinates` in
+/// metres, `heading` in degrees counter-clockwise).
+fn moved(seq: u64, body: &Value) -> Moved {
+    let pose = &body["pose"];
+    let coords = pose["point"]["coordinates"].as_array();
+    let xy = coords.and_then(|c| Some((c.first()?.as_f64()?, c.get(1)?.as_f64()?)));
+    let heading = pose["heading"].as_f64();
+    Moved {
+        seq,
+        distance_m: body["distanceMetres"].as_f64().unwrap_or(0.0).abs(),
+        turned_deg: body["turnedDegrees"].as_f64().unwrap_or(0.0),
+        pose: xy.zip(heading).map(|((x, y), h)| Pose { x, y, heading: h.to_radians() }),
+    }
+}
+
+/// How the camera session is opened.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CameraOptions {
+    /// The camera's PIN, when the robot asks for one (`camera_pin_required`).
+    pub pin: Option<String>,
+    /// The session's lease in seconds.
+    pub session_secs: u32,
+    /// `sessionMode` (such as `SHARED`); left out when `None`, which is a single-peer session.
+    pub session_mode: Option<String>,
+}
+
+impl Default for CameraOptions {
+    fn default() -> Self {
+        CameraOptions { pin: None, session_secs: DEFAULT_SESSION_SECS, session_mode: None }
+    }
+}
+
+impl fmt::Debug for CameraOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CameraOptions")
+            .field("pin", &self.pin.as_ref().map(|_| "<hidden>"))
+            .field("session_secs", &self.session_secs)
+            .field("session_mode", &self.session_mode)
+            .finish()
+    }
+}
+
+/// The `initiate-session-with-offer` body.
+fn offer_body(session_id: &str, offer: &str, opts: &CameraOptions) -> Value {
+    let mut body = json!({
+        "sessionId": session_id,
+        "sessionDomain": "cli",
+        "sessionDuration": opts.session_secs,
+        "offer": { "format": "SDP", "value": offer },
+    });
+    if let Some(pin) = &opts.pin {
+        body["authorization"] = json!([{ "type": "ROBOROCK_PIN", "pin": pin }]);
+    }
+    if let Some(mode) = &opts.session_mode {
+        body["sessionMode"] = json!(mode);
+    }
+    body
+}
+
+/// The SDP in an `answer-generated` reply: `answer.value` as a string, or `answer.value.sdp`.
+#[must_use]
+pub fn answer_sdp(reply: &Value) -> Option<String> {
+    let value = &body_of(reply)["answer"]["value"];
+    value.as_str().or_else(|| value["sdp"].as_str()).map(str::to_owned)
+}
+
+/// A random UUID (version 4) for the camera session.
+fn session_id() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut bytes = [0u8; 16];
+    for (i, chunk) in bytes.chunks_mut(8).enumerate() {
+        // The standard library's random per-process hash keys.
+        let mut h = std::hash::RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_usize(i);
+        chunk.copy_from_slice(&h.finish().to_be_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes.iter().fold(String::with_capacity(32), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+/// The robot's camera session: the controller offers over its packet path (which must carry
+/// reachable candidates: there is no trickle ICE), the robot answers through
+/// `rtc-session/initiate-session-with-offer`, and closing sends `disconnect-session`.
+pub struct PortOsCamera {
+    rtc: RtcCamera,
+    messenger: Arc<dyn Messenger>,
+    session_id: String,
+    disconnected: AtomicBool,
+}
+
+impl PortOsCamera {
+    /// Opens the camera session.
+    ///
+    /// # Errors
+    /// The robot refused the offer, its answer had no usable SDP, or the session could not be set
+    /// up. A session the robot may have started is disconnected first.
+    pub fn open(messenger: Arc<dyn Messenger>, path: Box<dyn PacketPath>, opts: &CameraOptions) -> Result<PortOsCamera, RobotError> {
+        let session_id = session_id();
+        let may_exist = Cell::new(false);
+        let opened = RtcCamera::open_on(path, |offer| {
+            let reply = messenger.send("rtc-session", "initiate-session-with-offer", offer_body(&session_id, offer, opts), CAMERA_TIMEOUT);
+            may_exist.set(matches!(reply, Ok(_) | Err(ControllerError::OutcomeUnknown | ControllerError::Timeout)));
+            let reply = reply.map_err(|e| match e {
+                ControllerError::Refused { code, .. } if code == "camera_pin_required" => {
+                    RobotError::Unavailable("the robot's camera needs its PIN".into())
+                }
+                e => robot_error(e),
+            })?;
+            answer_sdp(&reply).ok_or_else(|| RobotError::Unavailable("the robot's camera answer has no SDP".into()))
+        });
+        match opened {
+            Ok(rtc) => Ok(PortOsCamera { rtc, messenger, session_id, disconnected: AtomicBool::new(false) }),
+            Err(e) => {
+                if may_exist.get() {
+                    disconnect(messenger.as_ref(), &session_id);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The WebRTC session: pictures received, the round trip, the microphone.
+    #[must_use]
+    pub fn rtc(&self) -> &RtcCamera {
+        &self.rtc
+    }
+
+    /// Stops the session's threads, then sends `disconnect-session` (once).
+    pub fn close(&self) {
+        self.rtc.close();
+        if !self.disconnected.swap(true, Ordering::AcqRel) {
+            disconnect(self.messenger.as_ref(), &self.session_id);
+        }
+    }
+}
+
+fn disconnect(messenger: &dyn Messenger, session_id: &str) {
+    if let Err(e) = messenger.send("rtc-session", "disconnect-session", json!({ "sessionId": session_id }), DISCONNECT_TIMEOUT) {
+        tracing::warn!(error = %e, "the robot's camera session did not disconnect cleanly");
+    }
+}
+
+impl Drop for PortOsCamera {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Camera for PortOsCamera {
+    fn latest(&self) -> Option<CameraFrame> {
+        self.rtc.latest()
+    }
+}
+
+/// The robot's speaker: a sound goes out over the camera session when the robot's answer took
+/// its audio, otherwise (or when the session cannot take it) as a WAV through
+/// `media-player/play-audio`. One sound at a time either way.
+pub struct PortOsSpeaker {
+    messenger: Arc<dyn Messenger>,
+    camera: Option<Arc<PortOsCamera>>,
+    /// Until when the robot plays (or may play) the last sound.
+    until: Mutex<Option<Instant>>,
+}
+
+impl PortOsSpeaker {
+    #[must_use]
+    pub fn new(messenger: Arc<dyn Messenger>, camera: Option<Arc<PortOsCamera>>) -> PortOsSpeaker {
+        PortOsSpeaker { messenger, camera, until: Mutex::new(None) }
+    }
+
+    /// Whether the robot is (or may be) playing a sound.
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        let until = *self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        until.is_some_and(|u| u > Instant::now()) || self.camera.as_ref().is_some_and(|c| c.rtc.playing())
+    }
+}
+
+/// How long `pcm` (48 kHz mono) plays.
+fn length(pcm: &[i16]) -> Duration {
+    Duration::from_millis(u64::try_from(pcm.len()).unwrap_or(u64::MAX).saturating_mul(1000) / u64::from(SAMPLE_RATE))
+}
+
+impl Speaker for PortOsSpeaker {
+    fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
+        let len = length(pcm);
+        {
+            let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if until.is_some_and(|u| u > now) || self.camera.as_ref().is_some_and(|c| c.rtc.playing()) {
+                return Err(RobotError::SoundBusy);
+            }
+            if let Some(cam) = &self.camera
+                && cam.rtc.sends_audio()
+                && cam.rtc.connected()
+            {
+                match cam.rtc.play(pcm) {
+                    Ok(()) => {
+                        *until = Some(now + len);
+                        return Ok(());
+                    }
+                    Err(RobotError::SoundBusy) => return Err(RobotError::SoundBusy),
+                    Err(e) => tracing::warn!(error = %e, "the camera session cannot take the sound; playing it through media-player"),
+                }
+            }
+            // Busy while the message is out.
+            *until = Some(now + PLAY_TIMEOUT + len);
+        }
+        let audio = base64::engine::general_purpose::STANDARD.encode(wav(pcm));
+        let body = json!({ "audio": { "data": audio, "mimeType": "audio/wav" }, "title": "Skydive" });
+        let result = self.messenger.send("media-player", "play-audio", body, PLAY_TIMEOUT);
+        let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        match result {
+            Ok(_) => {
+                *until = Some(Instant::now() + len);
+                Ok(())
+            }
+            Err(e) => {
+                let e = robot_error(e);
+                // A sound that may be playing keeps the speaker busy (and the microphone shut).
+                *until = matches!(e, RobotError::OutcomeUnknown(_)).then(|| Instant::now() + len);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// `pcm` (48 kHz mono) as a 16-bit PCM WAV file.
+#[must_use]
+pub fn wav(pcm: &[i16]) -> Vec<u8> {
+    let data_len = u32::try_from(pcm.len() * 2).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(44 + pcm.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36u32.saturating_add(data_len)).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes()); // bytes per second
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in pcm {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// The real robot wired for the panel: remote control started, then the camera session; stopped
+/// in the reverse order.
+pub struct PortOsRig {
+    pub robot: Arc<PortOsRobot>,
+    pub camera: Arc<PortOsCamera>,
+    pub speaker: Arc<PortOsSpeaker>,
+}
+
+impl PortOsRig {
+    /// Starts remote control (`start-session`), then opens the camera session over `path`. If the
+    /// camera fails, remote control is ended again.
+    ///
+    /// # Errors
+    /// The robot refused remote control, or the camera session could not be opened.
+    pub fn start(
+        messenger: Arc<dyn Messenger>,
+        bounds: Bounds,
+        path: Box<dyn PacketPath>,
+        opts: &CameraOptions,
+    ) -> Result<PortOsRig, RobotError> {
+        let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), bounds));
+        robot.start_session()?;
+        let camera = match PortOsCamera::open(Arc::clone(&messenger), path, opts) {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                if let Err(end) = robot.end_session() {
+                    tracing::warn!(error = %end, "remote control did not end cleanly");
+                }
+                return Err(e);
+            }
+        };
+        let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
+        Ok(PortOsRig { robot, camera, speaker })
+    }
+
+    /// The robot, camera and speaker for the panel.
+    #[must_use]
+    pub fn parts(&self) -> Parts {
+        Parts {
+            robot: Arc::clone(&self.robot) as Arc<dyn Robot>,
+            camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
+            speaker: Arc::clone(&self.speaker) as Arc<dyn Speaker>,
+        }
+    }
+
+    /// A microphone gate shut while the robot's speaker plays, and for `tail` after.
+    #[must_use]
+    pub fn mic_gate(&self, tail: Duration) -> Arc<MicGate> {
+        let speaker = Arc::clone(&self.speaker);
+        Arc::new(MicGate::new(move || speaker.playing(), tail))
+    }
+
+    /// Ends remote control if the panel has not already, then closes the camera session
+    /// (`disconnect-session`). Twice is fine.
+    pub fn stop(&self) {
+        if let Err(e) = self.robot.end_session() {
+            tracing::warn!(error = %e, "remote control did not end cleanly");
+        }
+        self.camera.close();
+    }
+}
+
+impl Drop for PortOsRig {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_map_to_robot_errors() {
+        let refused = |code: &str| robot_error(ControllerError::Refused { code: code.into(), message: "why".into() });
+        assert_eq!(refused("remote_control_move_in_progress"), RobotError::MoveInProgress);
+        assert_eq!(refused("remote_control_not_active"), RobotError::NotActive);
+        assert_eq!(refused("remote_control_not_started"), RobotError::NotActive);
+        assert_eq!(refused("remote_control_move_not_carried_out"), RobotError::NotCarriedOut("why".into()));
+        assert_eq!(refused("not_carried_out"), RobotError::NotCarriedOut("why".into()));
+        assert_eq!(refused("VALUE_OUT_OF_RANGE"), RobotError::OutOfRange("why".into()));
+        assert_eq!(refused("value-out-of-range"), RobotError::OutOfRange("why".into()));
+        assert_eq!(refused("talkback_busy"), RobotError::SoundBusy);
+        assert!(matches!(refused("camera_refused"), RobotError::Unavailable(_)));
+        assert!(matches!(robot_error(ControllerError::OutcomeUnknown), RobotError::OutcomeUnknown(_)));
+        assert!(matches!(robot_error(ControllerError::Timeout), RobotError::OutcomeUnknown(_)));
+        assert!(matches!(robot_error(ControllerError::NotLinked), RobotError::Unavailable(_)));
+        assert!(matches!(robot_error(ControllerError::Unauthorized), RobotError::Unavailable(_)));
+    }
+
+    #[test]
+    fn bounds_come_from_the_route_then_the_endpoint() {
+        let rc = |max_v: f64| json!({"name": "remote-control", "configuration": {"maxVelocity": max_v, "durationIncrement": 200}});
+        let endpoint = json!({"interfaces": [rc(0.2)], "routes": [{"id": "r1", "interfaces": [rc(0.25)]}, {"id": "r2", "interfaces": []}]});
+        let b = bounds_from_endpoint(&endpoint, Some("r1")).unwrap();
+        assert!((b.max_velocity - 0.25).abs() < 1e-9);
+        assert_eq!(b.duration_increment_ms, 200);
+        assert_eq!(b.max_duration_ms, Bounds::default().max_duration_ms, "missing keys keep the defaults");
+        let b = bounds_from_endpoint(&endpoint, Some("r2")).unwrap();
+        assert!((b.max_velocity - 0.2).abs() < 1e-9, "a route without remote control falls back to the endpoint");
+        assert!(bounds_from_endpoint(&json!({"interfaces": []}), None).is_none());
+    }
+
+    #[test]
+    fn a_move_reply_reads_its_pose_distance_and_turn() {
+        let body = json!({"distanceMetres": 0.31, "turnedDegrees": -2.5,
+            "pose": {"point": {"type": "Point", "coordinates": [1.5, -0.5]}, "heading": 90.0, "relativeToGroupRouteId": "m"}});
+        let m = moved(4, &body);
+        assert_eq!(m.seq, 4);
+        assert!((m.distance_m - 0.31).abs() < 1e-9 && (m.turned_deg + 2.5).abs() < 1e-9);
+        let pose = m.pose.unwrap();
+        assert!((pose.x - 1.5).abs() < 1e-9 && (pose.y + 0.5).abs() < 1e-9);
+        assert!((pose.heading - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert_eq!(moved(1, &Value::Null).pose, None);
+    }
+
+    #[test]
+    fn answers_carry_sdp_as_a_string_or_an_object() {
+        let msg = |value: Value| json!({"header": {"name": "answer-generated"}, "body": {"answer": {"format": "SDP", "value": value}}});
+        assert_eq!(answer_sdp(&msg(json!("v=0 a"))).as_deref(), Some("v=0 a"));
+        assert_eq!(answer_sdp(&msg(json!({"sdp": "v=0 b", "streamToken": "t"}))).as_deref(), Some("v=0 b"));
+        assert_eq!(answer_sdp(&msg(json!({"nothing": 1}))), None);
+    }
+
+    #[test]
+    fn the_offer_body_names_the_session_and_hides_nothing_it_should_not_send() {
+        let opts = CameraOptions { pin: Some("1234".into()), ..CameraOptions::default() };
+        let body = offer_body("sid", "v=0", &opts);
+        assert_eq!(body["sessionId"], "sid");
+        assert_eq!(body["sessionDomain"], "cli");
+        assert_eq!(body["sessionDuration"], DEFAULT_SESSION_SECS);
+        assert_eq!(body["offer"], json!({"format": "SDP", "value": "v=0"}));
+        assert_eq!(body["authorization"], json!([{"type": "ROBOROCK_PIN", "pin": "1234"}]));
+        assert!(body.get("sessionMode").is_none());
+        assert!(offer_body("sid", "v=0", &CameraOptions::default()).get("authorization").is_none());
+        assert!(!format!("{opts:?}").contains("1234"), "Debug hides the PIN");
+    }
+
+    #[test]
+    fn session_ids_are_v4_uuids() {
+        let (a, b) = (session_id(), session_id());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 36);
+        assert_eq!(&a[14..15], "4");
+        assert_eq!(a.matches('-').count(), 4);
+    }
+
+    #[test]
+    fn wav_has_a_header_and_the_samples() {
+        let w = wav(&[1, -2, 3]);
+        assert_eq!(w.len(), 44 + 6);
+        assert_eq!(&w[..4], b"RIFF");
+        assert_eq!(&w[8..16], b"WAVEfmt ");
+        assert_eq!(u32::from_le_bytes([w[24], w[25], w[26], w[27]]), SAMPLE_RATE);
+        assert_eq!(&w[44..], &[1, 0, 0xfe, 0xff, 3, 0]);
+    }
+}
