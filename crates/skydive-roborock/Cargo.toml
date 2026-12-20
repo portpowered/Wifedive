@@ -7,10 +7,26 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "skydive-roborock"
+path = "src/bin/skydive-roborock.rs"
+
 [dependencies]
+skydive = { path = "../skydive" }
+skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
+base64.workspace = true
+clap.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+# Only the CLI's Ctrl-C watch (already in Cargo.lock); the library has no async runtime.
+tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+portos-testkit = { workspace = true, features = ["skydive"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ use portos_skydive::edge::PicturesLane;
 use portos_skydive::session::{OutputOptions, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
+use portos_skydive_core::latency::Stage;
 use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_transport::Profile;
@@ -58,6 +59,30 @@ pub struct Status {
     pub ended: bool,
     /// Why it ended, once it has: `user_stop`, `hangup`, `connection_lost`, `server`, ...
     pub reason: Option<String>,
+    /// Where the time of an action goes, once the call has some.
+    pub timing: Timing,
+}
+
+/// Where the time from a screen change to the model's answering action goes, in milliseconds.
+///
+/// `reaction = agent + action`. `agent` is from the change being visible to the command reaching
+/// this machine: the picture's trip to the model, the model's thinking and the command's trip
+/// back. `network` is the round trip to the model's server, so `model = agent - network` is an
+/// estimate of the model's own time. `action` is ours: from command received to input landed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timing {
+    /// The median of the last 20 actions that answered a screen change.
+    pub reaction_ms: Option<u64>,
+    pub agent_ms: Option<u64>,
+    pub action_ms: Option<u64>,
+    /// The median ICE round trip to the model's server.
+    pub network_ms: Option<u64>,
+    /// `agent - network`: an estimate.
+    pub model_ms: Option<u64>,
+    /// How many actions the reaction is the median of.
+    pub samples: u64,
+    /// Clicks in the last minute.
+    pub clicks_per_min: Option<u64>,
 }
 
 /// Something that happened in a call, in order.
@@ -214,6 +239,22 @@ fn status(s: &SessionStatus) -> Status {
         frames_dropped: s.media.frames_dropped,
         ended: s.ended,
         reason: s.reason.map(|r| label(r).to_owned()),
+        timing: timing(s),
+    }
+}
+
+fn timing(s: &SessionStatus) -> Timing {
+    let reaction = s.perf.reaction;
+    let network_ms = s.latency.stages.get(&Stage::IceRtt).filter(|p| p.count > 0).map(|p| p.p50_us.div_ceil(1000));
+    let agent_ms = reaction.map(|r| r.agent_ms);
+    Timing {
+        reaction_ms: reaction.map(|r| r.ms),
+        agent_ms,
+        action_ms: reaction.map(|r| r.us_ms),
+        network_ms,
+        model_ms: agent_ms.map(|a| a.saturating_sub(network_ms.unwrap_or(0))),
+        samples: reaction.map_or(0, |r| r.samples),
+        clicks_per_min: s.perf.clicks_per_min,
     }
 }
 
@@ -235,7 +276,7 @@ fn label(reason: CloseReason) -> &'static str {
 /// The engine's deps for `config`: the surface's pictures as the video, the host's sink as the
 /// executor, memory only, no hooks, no desktop watch, no audio, no recording.
 fn deps(config: Config) -> Result<SessionDeps, Error> {
-    let Size { width, height } = config.surface.size();
+    let Size { width, height } = config.surface.picture_size();
     let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
     profile.screen = portos_skydive_transport::profile::Size { width, height };
     if let Some(endpoint) = config.endpoint {
@@ -248,9 +289,10 @@ fn deps(config: Config) -> Result<SessionDeps, Error> {
     if let Some(timeout) = config.connect_timeout {
         transport.connect_timeout = timeout;
     }
-    let input = (config.input)(Size { width, height })?;
+    let input = (config.input)(config.surface.size())?;
     let credentials = config.credentials.source()?;
-    let pictures = SurfacePictures::new(config.surface.shared.clone());
+    let mut pictures = SurfacePictures::new(config.surface.shared.clone());
+    pictures.tap = config.sent;
     Ok(SessionDeps {
         overlay: Some(Box::<portos_skydive::deps::FakeOverlay>::default()),
         init: profile.first_run_init(1),

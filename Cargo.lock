@@ -4422,6 +4422,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "skydive-roborock"
+version = "0.8.3"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "portos-testkit",
+ "serde_json",
+ "skydive",
+ "skydive-rtc",
+ "skydive-sim",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "skydive-rtc"
 version = "0.8.3"
 dependencies = [

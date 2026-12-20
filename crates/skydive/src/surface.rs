@@ -3,6 +3,10 @@
 //! The newest picture wins: the video lane takes whatever is newest at each 30 fps slot and a
 //! host that pushes faster only replaces the waiting picture. A picture of another size is scaled
 //! into the surface's (nearest pixel), so a host never has to match the size exactly.
+//!
+//! The model sees the surface fitted to the picture budget the engine uses for a screen
+//! ([`fitted`]): a large surface goes out smaller, and the model's clicks come back in surface
+//! pixels either way. A host that draws small text should pick a size that [`fitted`] keeps.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -49,6 +53,9 @@ pub(crate) struct Picture {
 }
 
 pub(crate) struct Shared {
+    /// The picture the model is sent: [`fitted`] of `size`.
+    pub picture: Size,
+    /// The surface's own size: where input lands.
     pub size: Size,
     latest: Mutex<Option<Picture>>,
     /// The `captured` of the newest picture pushed, to drop an older one that arrives late.
@@ -82,6 +89,24 @@ impl Surface {
     pub fn size(&self) -> Size {
         self.shared.size
     }
+
+    /// The size of the picture the model is sent ([`fitted`] of [`Surface::size`]).
+    #[must_use]
+    pub fn picture_size(&self) -> Size {
+        self.shared.picture
+    }
+}
+
+/// The picture the model is sent for a surface of `size`: the engine's screen budget (about 768
+/// blocks of 32×32 pixels, aspect kept, even sides). A surface it keeps is sent unscaled.
+#[must_use]
+pub fn fitted(size: Size) -> Size {
+    let s = portos_skydive_media::geom::picture_size(
+        portos_skydive_media::Size::new(size.width, size.height),
+        portos_skydive_media::FrameKind::Context,
+        1.0,
+    );
+    Size::new(s.width, s.height)
 }
 
 /// The host's side of a surface: push pictures as they are drawn.
@@ -94,6 +119,7 @@ pub struct Frames {
 #[must_use]
 pub fn surface(size: Size) -> (Surface, Frames) {
     let shared = Arc::new(Shared {
+        picture: fitted(size),
         size,
         latest: Mutex::new(None),
         newest: Mutex::new(None),
@@ -136,7 +162,7 @@ impl Frames {
         }
         let mut latest = self.shared.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut rgba = latest.take().map_or_else(Vec::new, |p| p.rgba);
-        if !convert(&frame, self.shared.size, &mut rgba) {
+        if !convert(&frame, self.shared.picture, &mut rgba) {
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -204,6 +230,15 @@ mod tests {
 
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
         rgba.iter().copied().cycle().take((w * h * 4) as usize).collect()
+    }
+
+    #[test]
+    fn a_large_surface_is_sent_fitted_and_a_kept_one_unscaled() {
+        let (big, _) = surface(Size::new(1280, 720));
+        assert_eq!((big.size(), big.picture_size()), (Size::new(1280, 720), Size::new(1024, 576)));
+        for kept in [Size::new(1024, 576), Size::new(640, 360), Size::new(320, 240)] {
+            assert_eq!(fitted(kept), kept);
+        }
     }
 
     #[test]

@@ -36,11 +36,12 @@ pub(crate) struct SurfacePictures {
     out: Vec<u8>,
     keyframe: bool,
     failed: bool,
+    pub(crate) tap: Option<crate::config::SentTap>,
 }
 
 impl SurfacePictures {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        let size = shared.size;
+        let size = shared.picture;
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(BITRATE))
             .max_frame_rate(FrameRate::from_hz(30.0))
@@ -63,6 +64,7 @@ impl SurfacePictures {
             level: level_for(portos_skydive_media::Size::new(size.width, size.height), FRAME_RATE),
             fallback: StillPicture::new(size.width, size.height),
             failed: encoder.is_none(),
+            tap: None,
             encoder,
             shared,
             size,
@@ -105,14 +107,11 @@ impl SurfacePictures {
 
 impl Pictures for SurfacePictures {
     fn next_access_unit(&mut self, capture_ntp_ms: u64, clock_us: u64) -> (Vec<u8>, bool) {
-        if !self.failed {
-            if let Some(unit) = self.encode(capture_ntp_ms, clock_us) {
-                return unit;
-            }
-            self.failed = true;
-            self.fallback.request_keyframe();
+        let unit = self.unit(capture_ntp_ms, clock_us);
+        if let Some(tap) = self.tap.as_mut() {
+            tap(&unit.0, unit.1);
         }
-        self.fallback.next_access_unit(capture_ntp_ms, clock_us)
+        unit
     }
 
     fn request_keyframe(&mut self) {
@@ -122,6 +121,19 @@ impl Pictures for SurfacePictures {
 
     fn coded_size(&self) -> Option<[u32; 2]> {
         Some([self.size.width, self.size.height])
+    }
+}
+
+impl SurfacePictures {
+    fn unit(&mut self, capture_ntp_ms: u64, clock_us: u64) -> (Vec<u8>, bool) {
+        if !self.failed {
+            if let Some(unit) = self.encode(capture_ntp_ms, clock_us) {
+                return unit;
+            }
+            self.failed = true;
+            self.fallback.request_keyframe();
+        }
+        self.fallback.next_access_unit(capture_ntp_ms, clock_us)
     }
 }
 

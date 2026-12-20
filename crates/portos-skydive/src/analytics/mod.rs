@@ -84,6 +84,8 @@ impl Analytics {
 
     /// Starts sending, as `config` allows (an instance start); a sender already running is
     /// finished first.
+    // Without a sender (a build from source without `test-util`) the turned-off branch is the end.
+    #[cfg_attr(not(wifedive_sender), allow(clippy::needless_return))]
     pub fn start(&self, config: &SkydiveConfig) {
         self.finish();
         let Some(dir) = config.data_dir.as_deref() else { return };
@@ -171,6 +173,7 @@ impl Analytics {
         self.in_session.load(Ordering::Acquire) || self.asked.lock().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
+    #[cfg_attr(not(wifedive_sender), allow(clippy::unused_self))]
     fn apply_hold(&self) {
         #[cfg(wifedive_sender)]
         if let Some(running) = self.running.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {

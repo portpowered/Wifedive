@@ -31,9 +31,9 @@ mod error;
 mod input;
 mod surface;
 
-pub use call::{Call, Event, Report, Status, Stop, run, start};
+pub use call::{Call, Event, Report, Status, Stop, Timing, run, start};
 pub use config::{Config, ConfigBuilder};
 pub use credentials::Credentials;
 pub use error::{Error, ErrorKind};
 pub use input::{Button, InputError, InputSink, Key};
-pub use surface::{Frame, Frames, Size, Surface, surface};
+pub use surface::{Frame, Frames, Size, Surface, fitted, surface};

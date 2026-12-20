@@ -8,14 +8,19 @@
 //! generates the three droid sounds.
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod controls;
 pub mod font;
 pub mod keys;
 pub mod moves;
 pub mod panel;
+pub mod recorder;
 pub mod robot;
+pub mod rtc;
+pub mod script;
 pub mod sim;
 pub mod sounds;
+pub mod timeline;
 
 pub use controls::{ControlStatus, Controls, MoveRecord};
 pub use keys::{key_action, key_holds};

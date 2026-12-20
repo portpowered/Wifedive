@@ -19,6 +19,8 @@ const MIN_SIDE: u32 = 64;
 const MAX_SIDE: u32 = 4096;
 
 type MakeInput = Box<dyn FnOnce(Size) -> Result<Box<dyn InputStart>, Error> + Send>;
+/// Sees each access unit sent to the model, and whether it is a keyframe.
+pub(crate) type SentTap = Box<dyn FnMut(&[u8], bool) + Send>;
 
 /// A call's configuration.
 pub struct Config {
@@ -29,6 +31,7 @@ pub struct Config {
     pub(crate) endpoint: Option<String>,
     pub(crate) loopback: bool,
     pub(crate) connect_timeout: Option<Duration>,
+    pub(crate) sent: Option<SentTap>,
 }
 
 impl std::fmt::Debug for Config {
@@ -59,9 +62,18 @@ pub struct ConfigBuilder {
     endpoint: Option<String>,
     loopback: bool,
     connect_timeout: Option<Duration>,
+    sent: Option<SentTap>,
 }
 
 impl ConfigBuilder {
+    /// Sees each H.264 access unit sent to the model (Annex B, STIME SEI first) and whether it
+    /// is a keyframe: to record what the model saw. Runs on the video lane: return quickly.
+    #[must_use]
+    pub fn on_sent(mut self, tap: impl FnMut(&[u8], bool) + Send + 'static) -> Self {
+        self.sent = Some(Box::new(tap));
+        self
+    }
+
     /// The picture the model sees (see [`crate::surface`]).
     #[must_use]
     pub fn surface(mut self, surface: Surface) -> Self {
@@ -144,6 +156,7 @@ impl ConfigBuilder {
             endpoint: self.endpoint,
             loopback: self.loopback,
             connect_timeout: self.connect_timeout,
+            sent: self.sent,
         })
     }
 }
