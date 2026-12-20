@@ -65,6 +65,10 @@ mic.push(&block);                                   // &[i16], about 20 ms at a 
 - At most one second waits to be sent; past that the oldest samples go (`AudioIn::dropped`
   counts them). What is pushed before the call connects is dropped.
 - Without `audio_in` the model hears nothing. No audio is kept or logged.
+- On Windows, `skydive::microphone(|block| ...)` opens the default microphone (the communications
+  category, with Windows' echo cancellation) and hands you 48 kHz mono blocks of 20 ms from a
+  thread of its own, to mix with your other sources before `push`. Dropping it closes the
+  microphone.
 
 ## Calls
 
@@ -222,6 +226,8 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
 - A move token that would drive longer than a minute (`F1e9`) is refused before it is fitted.
 - **Sounds:** over the camera session when the robot takes its audio, otherwise as a WAV through
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
+- **What the model hears:** the robot's microphone (shut while the robot plays a sound) and this
+  computer's microphone, mixed (see [Hearing](#hearing)).
 - **Ending a run** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
   finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
 - **IDs:** `--endpoint` and `--route` take the short IDs Port OS shows (`me/ep/...`, `me/r/...`),
@@ -230,6 +236,36 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   `authorization-requirements` status is `CONFIGURED`) is applied by Port OS. Only when none is
   saved and the camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
 - **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
+
+### Hearing
+
+The model hears one mixed stream: each source has its own queue, gain and mute, and every 20 ms
+one block of each is summed, through a soft limiter (unchanged up to 3/4 of full scale, then bent
+smoothly towards it, never past), into the call's `audio_in`. When no source has anything, nothing
+is sent.
+
+```sh
+skydive-roborock --robot portos --endpoint <id>                          # robot and owner (the default)
+skydive-roborock --robot portos --endpoint <id> --hear robot             # the robot's microphone only
+skydive-roborock --robot sim --hear owner,ours                           # this computer's microphone and our sounds
+skydive-roborock --robot portos --endpoint <id> --robot-mic-gate 4000    # only robot sound over the motors' level
+```
+
+- `--hear robot,owner,ours` names the sources (default `robot,owner`): `robot` is the robot's
+  microphone (`--robot portos`; the simulator has none), `owner` this computer's microphone,
+  `ours` the sounds and note lines we play, as we play them.
+- `--owner-mic on|hold|off`: this computer's default microphone, with Windows' echo
+  cancellation. `on` (the default on Windows) always; `hold` only while Space is held in the
+  `--view` window (no feedback while you hear the robot; needs `--view`); `off` (the default
+  elsewhere) does not open it. Only Windows can open it for now.
+- `--robot-mic-gate <level>` (1 to 32767, off by default): a block of the robot's microphone
+  reaches the model only when its peak is at least `level`, and for 200 ms after; otherwise it is
+  silent. Motor noise was about 4000 in the 2026-12-20 recording. The microphone is still shut
+  while the robot plays a sound.
+- A live source keeps at most 100 ms queued; past that the oldest samples go. The run's timeline
+  gets an `audio` row at the end: blocks mixed and, per source, samples pushed, dropped and gated.
+- `--no-agent` has no call, so nothing is mixed and no microphone is opened. No audio is written
+  unless `--record` asks for the robot's microphone (`camera-audio.jsonl`).
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
 `PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;

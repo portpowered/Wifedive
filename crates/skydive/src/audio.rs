@@ -61,6 +61,111 @@ impl AudioIn {
     }
 }
 
+/// The OS's default microphone, for a host that mixes it with other sources before
+/// [`AudioIn::push`] (Windows only). Opened in the communications category, so Windows runs its
+/// echo cancellation on it, and followed when Windows switches the default; a missing or
+/// unplugged microphone gives nothing until one is there. Dropping it closes the microphone.
+#[cfg(windows)]
+pub struct Microphone {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Opens the default microphone and hands its audio to `on_block` from a thread of its own
+/// (`skydive-owner-mic`): 48 kHz mono, 20 ms a block, as it is captured.
+///
+/// # Errors
+/// `Unavailable` when the thread could not start or the microphone's lane could not be built.
+#[cfg(windows)]
+pub fn microphone(mut on_block: impl FnMut(&[i16]) + Send + 'static) -> Result<Microphone, crate::Error> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use portos_skydive_audio::{AudioCounters, AudioUp, MicConfig};
+
+    let unavailable = |m: String| crate::Error::new(crate::ErrorKind::Unavailable, m);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (started, result) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .name("skydive-owner-mic".into())
+        .spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                // The lane's own capture and resampling; its Opus packets are not used.
+                let mut lane = match AudioUp::microphone(MicConfig::default(), Arc::new(AudioCounters::default())) {
+                    Ok(lane) => {
+                        let _ = started.send(Ok(()));
+                        lane
+                    }
+                    Err(e) => {
+                        let _ = started.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let mut block = Vec::new();
+                while !stop.load(Ordering::Acquire) {
+                    for change in lane.device_changes() {
+                        tracing::info!(state = ?change.state, echo = ?change.echo_cancellation, "the owner's microphone");
+                    }
+                    let polled = lane.poll_with_pcm(&mut |_packet, pcm| {
+                        block.clear();
+                        // In range: the lane's samples are within -1..1, clamped anyway.
+                        #[allow(clippy::cast_possible_truncation)]
+                        block.extend(pcm.iter().map(|&x| (x * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16));
+                        on_block(&block);
+                        true
+                    });
+                    if let Err(e) = polled {
+                        tracing::warn!(error = %e, "the owner's microphone stopped");
+                        return;
+                    }
+                    // Capture pacing (not a wait for state): the lane never blocks.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        })
+        .map_err(|e| unavailable(format!("the microphone thread: {e}")))?;
+    match result.recv() {
+        Ok(Ok(())) => Ok(Microphone { stop, thread: Some(thread) }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(unavailable(format!("the microphone: {e}")))
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(unavailable("the microphone thread ended".into()))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Microphone {
+    /// Closes the microphone. Twice is fine.
+    pub fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            tracing::error!("the microphone thread panicked");
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for Microphone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Microphone").field("stop", &self.stop).field("open", &self.thread.is_some()).finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

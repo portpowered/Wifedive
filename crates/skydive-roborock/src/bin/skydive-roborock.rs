@@ -7,6 +7,7 @@
 //! skydive-roborock --robot portos --endpoint me/ep/<id>                # the owner's Roborock
 //! skydive-roborock --robot sim --session kitchen-tour                 # save the agent's session
 //! skydive-roborock sessions                                           # list saved sessions
+//! skydive-roborock --robot portos --endpoint me/ep/<id> --hear robot   # the model hears the robot only
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -30,7 +31,8 @@ use portos_cloud::{FileGrantStore, GrantStore as _};
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
 use skydive_roborock::app::{App, PANEL_GUIDE, Parts};
-use skydive_roborock::mic::{self, MicPump};
+use skydive_roborock::mic::{self, MicPump, OwnerFeed, OwnerMic, TalkKey};
+use skydive_roborock::mixer::{self, HeardSpeaker, Mixer, SourceHandle};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
@@ -105,12 +107,42 @@ struct Args {
     /// Where sessions are saved (or `SKYDIVE_STORE`); the platform's data folder otherwise.
     #[arg(long, global = true)]
     store: Option<PathBuf>,
+    /// What the model hears, mixed: `robot` (its microphone), `owner` (this computer's
+    /// microphone), `ours` (the sounds and notes we play).
+    #[arg(long, value_enum, value_delimiter = ',', default_values = ["robot", "owner"])]
+    hear: Vec<Hear>,
+    /// This computer's microphone: `on`, `hold` (only while Space is held in the `--view`
+    /// window) or `off`. Windows only for now; `on` there, `off` elsewhere.
+    #[arg(long, value_enum, default_value = OWNER_MIC_DEFAULT)]
+    owner_mic: OwnerMicArg,
+    /// The robot's microphone reaches the model only when louder than this (1 to 32767; motor
+    /// noise is about 4000). Off by default.
+    #[arg(long, value_parser = clap::value_parser!(i16).range(1..))]
+    robot_mic_gate: Option<i16>,
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
+
+/// A source the model hears (`--hear`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Hear {
+    Robot,
+    Owner,
+    Ours,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OwnerMicArg {
+    On,
+    Hold,
+    Off,
+}
+
+/// `--owner-mic`'s default: the owner's microphone opens only on Windows for now.
+const OWNER_MIC_DEFAULT: &str = if cfg!(windows) { "on" } else { "off" };
 
 #[derive(Subcommand, Debug)]
 enum Command {
@@ -161,6 +193,117 @@ impl Rig {
             Rig::PortOs(r) => r.stop(),
         }
     }
+}
+
+/// What the model hears (`--hear`, `--owner-mic`, `--robot-mic-gate`): the mixer feeding the
+/// call's audio input, and its sources.
+struct Hearing {
+    mixer: Mixer,
+    samples: Option<skydive::Samples>,
+    robot: Option<SourceHandle>,
+    ours: Option<SourceHandle>,
+    owner: Option<Arc<OwnerFeed>>,
+    #[cfg(windows)]
+    owner_mic: Option<skydive::Microphone>,
+}
+
+impl Hearing {
+    /// The mixer and the sources `--hear` names; the owner's microphone opens here. Nothing is
+    /// mixed until [`Hearing::start`]. `talk` is the push-to-talk key, when there is a window to
+    /// hold it in.
+    fn open(args: &Args, talk: Option<&TalkKey>) -> Result<Hearing, String> {
+        let mode = match args.owner_mic {
+            OwnerMicArg::On => OwnerMic::On,
+            OwnerMicArg::Hold => OwnerMic::Hold,
+            OwnerMicArg::Off => OwnerMic::Off,
+        };
+        let talk = match (mode, talk) {
+            (OwnerMic::Hold, None) => return Err("--owner-mic hold needs --view: hold Space in its window to talk".into()),
+            (_, talk) => talk.cloned().unwrap_or_default(),
+        };
+        if mode != OwnerMic::Off && !cfg!(windows) {
+            return Err("this computer's microphone opens only on Windows for now: use --owner-mic off".into());
+        }
+        let (audio, samples) = skydive::audio_in(mixer::RATE);
+        let mixer = Mixer::into_audio_in(audio);
+        let hears = |h: Hear| args.hear.contains(&h);
+        let robot = hears(Hear::Robot).then(|| mixer.source("robot"));
+        if let (Some(robot), Some(level)) = (&robot, args.robot_mic_gate) {
+            robot.set_gate(level);
+        }
+        // A whole sound or note line (up to 10 s) is queued at once and played out in real time.
+        let ours = hears(Hear::Ours).then(|| mixer.source_with_backlog("ours", Duration::from_secs(12)));
+        let owner =
+            (hears(Hear::Owner) && mode != OwnerMic::Off).then(|| Arc::new(OwnerFeed::new(mode, talk.clone(), mixer.source("owner"))));
+        #[cfg(windows)]
+        let owner_mic = match &owner {
+            Some(feed) => {
+                let feed = Arc::clone(feed);
+                Some(skydive::microphone(move |block| feed.push(block)).map_err(|e| format!("this computer's microphone: {e}"))?)
+            }
+            None => None,
+        };
+        Ok(Hearing {
+            mixer,
+            samples: Some(samples),
+            robot,
+            ours,
+            owner,
+            #[cfg(windows)]
+            owner_mic,
+        })
+    }
+
+    /// The robot's parts, its speaker also heard by the model with `--hear ours`.
+    fn parts(&self, mut parts: Parts) -> Parts {
+        if let Some(ours) = &self.ours {
+            parts.speaker = Arc::new(HeardSpeaker::new(parts.speaker, ours.clone()));
+        }
+        parts
+    }
+
+    /// Mixes from now on: a block every 20 ms into the call.
+    fn start(&self) -> Result<(), String> {
+        self.mixer.start().map_err(|e| format!("the mixer thread: {e}"))
+    }
+
+    /// Stops the microphone and the mixer; what was mixed, for the timeline.
+    fn stop(&mut self) -> serde_json::Value {
+        #[cfg(windows)]
+        if let Some(m) = &mut self.owner_mic {
+            m.stop();
+        }
+        self.mixer.stop();
+        let mut stats = self.mixer.stats();
+        if let Some(feed) = &self.owner {
+            let (passed, held_back) = feed.counts();
+            stats["owner_mic"] = json!({ "passed": passed, "held_back": held_back });
+        }
+        stats
+    }
+}
+
+/// What the model hears and the robot's microphone pump: none without the model; the robot's
+/// microphone, shut while it plays a sound, goes into the mixer's `robot` source.
+fn listen(args: &Args, rig: &Rig) -> Result<(Option<Hearing>, Option<MicPump>), String> {
+    let hearing = if args.no_agent { None } else { Some(Hearing::open(args, None)?) };
+    let robot_source = hearing.as_ref().and_then(|h| h.robot.clone());
+    let microphone = match rig {
+        Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), move |pcm: &[i16]| {
+            if let Some(robot) = &robot_source {
+                robot.push(pcm);
+            }
+        })
+        .ok(),
+        Rig::Sim(_) => None,
+    };
+    Ok((hearing, microphone))
+}
+
+/// What a call takes besides the panel: the saved store and what the model hears.
+struct CallParts<'a> {
+    store: Option<skydive::Store>,
+    hearing: Option<&'a mut Hearing>,
 }
 
 fn main() -> ExitCode {
@@ -223,12 +366,7 @@ fn run(args: &Args) -> Result<(), String> {
         let rec = Arc::clone(rec);
         rig.camera().on_packet(move |p| rec.packet(&p));
     }
-    // The robot's microphone, shut while it plays a sound.
-    // TODO(skydive audio in): push what passes into the call once the facade takes host audio.
-    let mut microphone = match &rig {
-        Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), |_pcm: &[i16]| {}).ok(),
-        Rig::Sim(_) => None,
-    };
+    let (mut hearing, mut microphone) = listen(args, &rig).inspect_err(|_| rig.stop())?;
     let first = Duration::from_secs(30);
     if wait_for(&stop, first, || rig.camera().frames_received() > 0).is_none() {
         rig.stop();
@@ -237,7 +375,8 @@ fn run(args: &Args) -> Result<(), String> {
     timeline.row("camera", json!({ "what": "first picture" }));
 
     let (surface, frames) = skydive::surface(PANEL);
-    let app = match App::start(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)) {
+    let parts = hearing.as_ref().map_or_else(|| rig.parts(), |h| h.parts(rig.parts()));
+    let app = match App::start(parts, frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)) {
         Ok(app) => app,
         Err(e) => {
             rig.stop();
@@ -250,7 +389,7 @@ fn run(args: &Args) -> Result<(), String> {
             .map(|()| Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), reaction_ms: None })
     } else {
         let store = session.as_mut().and_then(sessions::Session::take_store);
-        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, store)
+        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, CallParts { store, hearing: hearing.as_mut() })
     };
 
     // Stop: the call has ended; no new move, remote control off, camera off.
@@ -260,6 +399,9 @@ fn run(args: &Args) -> Result<(), String> {
         m.stop();
         let s = m.stats();
         timeline.row("microphone", json!({ "passed_samples": s.passed, "gated_samples": s.gated }));
+    }
+    if let Some(h) = &mut hearing {
+        timeline.row("audio", h.stop());
     }
     if let Some(rec) = &recorder {
         rec.flush();
@@ -388,8 +530,9 @@ fn drive_by_model(
     recorder: Option<&Recorder>,
     rig: &Rig,
     stop: &Stop,
-    store: Option<skydive::Store>,
+    extra: CallParts<'_>,
 ) -> Result<Ended, String> {
+    let CallParts { store, mut hearing } = extra;
     let instructions = match args.instructions.strip_prefix('@') {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
         None => args.instructions.clone(),
@@ -407,7 +550,13 @@ fn drive_by_model(
     if let Some(rec) = recorder {
         builder = builder.on_sent(rec.sent_tap());
     }
+    if let Some(samples) = hearing.as_mut().and_then(|h| h.samples.take()) {
+        builder = builder.audio_in(samples);
+    }
     let config = builder.build().map_err(|e| e.to_string())?;
+    if let Some(h) = &hearing {
+        h.start()?;
+    }
     eprintln!("connecting to the model ...");
     let mut call = skydive::start(config).map_err(|e| e.to_string())?;
     // An unreadable store was told at the start.
@@ -519,7 +668,36 @@ async fn interrupted() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::test_server;
+    use clap::Parser as _;
+
+    use super::{Args, Hear, Hearing, test_server};
+
+    fn args(extra: &[&str]) -> Args {
+        Args::try_parse_from(std::iter::once("skydive-roborock").chain(extra.iter().copied())).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    #[test]
+    fn the_model_hears_the_robot_and_the_owner_by_default_and_any_list_given() {
+        assert_eq!(args(&[]).hear, [Hear::Robot, Hear::Owner]);
+        assert_eq!(args(&["--hear", "robot,ours"]).hear, [Hear::Robot, Hear::Ours]);
+        assert_eq!(args(&["--robot-mic-gate", "4000"]).robot_mic_gate, Some(4000));
+        assert_eq!(args(&[]).robot_mic_gate, None, "no gate unless asked");
+        for bad in [&["--hear", "robot,cat"][..], &["--robot-mic-gate", "0"], &["--robot-mic-gate", "40000"], &["--owner-mic", "loud"]] {
+            assert!(Args::try_parse_from(std::iter::once("skydive-roborock").chain(bad.iter().copied())).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hearing_opens_only_the_sources_named_and_hold_needs_a_window() {
+        // `--owner-mic off`: no microphone is opened in a test.
+        let h = Hearing::open(&args(&["--hear", "robot,ours", "--owner-mic", "off", "--robot-mic-gate", "4000"]), None)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(h.robot.is_some() && h.ours.is_some() && h.owner.is_none());
+        let h = Hearing::open(&args(&["--hear", "owner", "--owner-mic", "off"]), None).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(h.robot.is_none() && h.ours.is_none() && h.owner.is_none(), "the owner's microphone is off");
+        let refused = Hearing::open(&args(&["--owner-mic", "hold"]), None).err();
+        assert!(refused.is_some_and(|e| e.contains("--view")));
+    }
 
     #[test]
     fn the_test_server_must_be_on_this_computer() {

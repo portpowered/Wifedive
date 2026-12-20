@@ -5,7 +5,8 @@
 //! through Port OS Cloud ([`portos::PortOsRig`]). [`Controls`] turns button presses into moves (one at a time, a
 //! click is one step, a hold sends steps back to back), [`Panel`] draws the screen the model sees
 //! and hit-tests its buttons, [`key_action`] maps the model's keys onto the buttons, and [`pcm`]
-//! generates the three droid sounds.
+//! generates the three droid sounds. [`mixer::Mixer`] mixes what the model hears (the robot's
+//! microphone, the owner's, our sounds) into the call's audio input.
 #![forbid(unsafe_code)]
 
 pub mod app;
@@ -14,6 +15,7 @@ pub mod font;
 pub mod keys;
 pub mod line;
 pub mod mic;
+pub mod mixer;
 pub mod moves;
 pub mod panel;
 pub mod portos;

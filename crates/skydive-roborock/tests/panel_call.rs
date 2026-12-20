@@ -1,6 +1,7 @@
 //! The panel as a Skydive host, against the simulated robot over loopback WebRTC: a fake model
 //! server clicks the Forward button and the robot moves; a sound reaches the robot's speaker; the
-//! model's typed move line drives the robot, Esc stops it and Go home docks it.
+//! model's typed move line drives the robot, Esc stops it and Go home docks it; the model hears the
+//! sounds we play through the mixer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +9,8 @@ use std::time::{Duration, Instant};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::json;
 use skydive::{Button, Config, Credentials, InputSink, Key, Size};
-use skydive_roborock::app::{App, PANEL_GUIDE, PanelInput};
+use skydive_roborock::app::{App, PANEL_GUIDE, PanelInput, Parts};
+use skydive_roborock::mixer::{self, HeardSpeaker, Mixer};
 use skydive_roborock::panel::{Field, PanelState, status_lines};
 use skydive_roborock::rtc::SimRig;
 use skydive_roborock::timeline::Timeline;
@@ -26,11 +28,16 @@ fn until(what: &str, f: impl Fn() -> bool) {
 }
 
 fn rig_and_app() -> (SimRig, App, skydive::Surface, Arc<Timeline>) {
+    rig_and_app_with(|parts| parts)
+}
+
+/// [`rig_and_app`] with the robot's parts changed by `parts` first.
+fn rig_and_app_with(parts: impl FnOnce(Parts) -> Parts) -> (SimRig, App, skydive::Surface, Arc<Timeline>) {
     let rig = SimRig::start(World::demo(), Bounds::default()).unwrap_or_else(|e| unreachable!("rig: {e}"));
     until("the first camera picture over WebRTC", || rig.camera.frames_received() > 0);
     let timeline = Arc::new(Timeline::memory());
     let (surface, frames) = skydive::surface(PANEL);
-    let app = App::start(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline))
+    let app = App::start(parts(rig.parts()), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline))
         .unwrap_or_else(|e| unreachable!("app: {e}"));
     (rig, app, surface, timeline)
 }
@@ -195,6 +202,47 @@ fn a_bad_token_is_named_on_the_status_line_and_the_guide_is_short() {
     for needle in ["F0.6", "L45", "AL0.5", "M0.2,0,0.5", "W2", "STOP when unsure"] {
         assert!(PANEL_GUIDE.contains(needle), "the guide names {needle}");
     }
+    app.stop();
+    rig.stop();
+}
+
+/// Bigger than any Opus packet of silence from the up lane (about 21 bytes), smaller than 20 ms of
+/// a loud tone.
+const LOUD: usize = 50;
+
+#[test]
+fn the_model_hears_our_sound_through_the_mixer() {
+    let (audio, samples) = skydive::audio_in(mixer::RATE);
+    let mixer = Mixer::into_audio_in(audio);
+    let ours = mixer.source_with_backlog("ours", Duration::from_secs(12));
+    let (rig, app, surface, _timeline) = rig_and_app_with(|mut parts| {
+        parts.speaker = Arc::new(HeardSpeaker::new(parts.speaker, ours));
+        parts
+    });
+    until("the camera session", || rig.camera.connected());
+    let fake = FakeSkydive::start(Script::press_a());
+    let config = Config::builder()
+        .surface(surface)
+        .input(app.input())
+        .credentials(Credentials::Fake)
+        .endpoint(fake.endpoint())
+        .loopback()
+        .connect_timeout(DEADLINE)
+        .audio_in(samples)
+        .build()
+        .unwrap_or_else(|e| unreachable!("config: {e}"));
+    mixer.start().unwrap_or_else(|e| unreachable!("mixer: {e}"));
+    let call = skydive::start(config).unwrap_or_else(|e| unreachable!("call: {e}"));
+    until("the call to open", || call.status().open);
+    assert_eq!(fake.audio().len(), 0, "nothing heard before anything plays: no made-up silence");
+
+    app.click(PanelButton::Sound(Sound::Happy));
+    until("the model to hear the sound", || fake.audio().iter().filter(|p| p.len > LOUD).count() >= 10);
+    until("the robot to hear it too", || rig.heard_samples() > 0);
+    assert!(mixer.blocks() >= 10);
+    let report = call.end();
+    assert_eq!(report.reason.as_deref(), Some("user_stop"), "{report:?}");
+    mixer.stop();
     app.stop();
     rig.stop();
 }
