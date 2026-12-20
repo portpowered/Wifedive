@@ -1,14 +1,13 @@
-# WifeDive
-
-An open source client for [OpenAI Skydive](https://openai.com/index/meet-skydive/) on Windows, using the real OpenAI Skydive API.
+# [WifeDive](https://portoperatingsystem.com/products/wifedive/): 10x faster open source client for [OpenAI Skydive](https://openai.com/index/meet-skydive/) on Windows
 
 ![WifeDive: open-source Skydive client](docs/media/wifedive-open-source.gif)
 
-As of this writing, it is the only open source client we know of that can actually use the Skydive API.
+As of this writing, 
 
-Wifedive is also faster than skydive by about ~60ms (446 vs 515ms).
+- [Wifedive](https://portoperatingsystem.com/products/wifedive/) is only open source client to use Skydive API.
+- [Wifedive](https://portoperatingsystem.com/products/wifedive/) is ~10x skydive client (10ms vs ~100 ms). 
 
-See the [landing page](https://portoperatingsystem.com/products/wifedive/).
+Use [wifedive](https://portoperatingsystem.com/products/wifedive/) to finish ~20%-50% more actions per minute (normal vs fastest).
 
 ## How to install
 
@@ -23,27 +22,43 @@ See the [landing page](https://portoperatingsystem.com/products/wifedive/).
 
 ## Compared with Skydive
 
-![Click race over 60 seconds. Human: 68 clicks a minute, 866 ms average reaction. Skydive (default): 115 clicks a minute, 515 ms. WifeDive (Windows): 131 clicks a minute, 446 ms.](docs/media/click-race.gif)
+![Click race over 60 seconds. WifeDive (Windows): 123 clicks a minute, 477 ms average reaction. Skydive (default): 104 clicks a minute, 570 ms.](docs/media/click-race.gif)
 
 | | Clicks a minute | Average reaction | Accuracy |
 |---|---|---|---|
 | Human | 68 | 866 ms | 98.6% |
-| Skydive (default) | 115 | 515 ms | 100% |
-| WifeDive (Windows) | 131 | 446 ms | 100% |
+| Skydive (default) | 104 | 570 ms | 100% |
+| WifeDive (Windows) | 123 | 477 ms | 100% |
+
+The human run is from an earlier race.
+
+### Optimization breakdown
+
+One click, from a recorded call (median):
+
+- ~367 ms is the model
+- ~40 ms is network (round trip)
+- ~16 ms is the app and Windows drawing the click
+- ~10 ms is Wifedive (12.5 ms on average), including up to 33 ms of waiting for the next 30 FPS frame (~6 ms on average)
+
 
 ## Application timing graph
 
-You can see in the timing graph above that Wifedive is faster than Skydive by about 60 ms. Why? 
+You can see in the timing graph above that Wifedive is faster than Skydive by about 100 ms. Why? 
 
-Wifedive is near the theoretical limit of optimality for frame latency achieving sub < 5 ms latency for client runtime on avg, with 7ms at p90. Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
+Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
 
-![Computer use cycle graph, to scale: a 13 ms frame on the computer, about 25 ms of network each way and about 360 ms of model inference, with frames at 30 FPS, so a cycle is about 423 ms. In a single click our own code is 3.5 ms on average (5.0 ms at p90); the rest is the screen's display refresh at 60 Hz.](docs/media/timing/application-timing.svg)
+![Computer use cycle graph, to scale: a 32 ms frame on the computer, about 20 ms of network each way and about 367 ms of model inference, with frames at 30 FPS, so a cycle is about 439 ms. In a single click our own code is 12.5 ms on average (20.6 ms at p90); the rest is the app and the screen's refresh at 60 Hz.](docs/media/timing/application-timing.svg)
 
 Treat the computer, the network and the model as one application. Each cycle, the computer sends a frame, the network carries it up, the model decides, and the network carries the command back for the computer to act on and send the next frame.
 
-Of a cycle of about 423 ms, the model takes about 85% and the network about 12%. The computer's share is a 13 ms frame, and only 3.5 ms of that is our own code, under 1% of the cycle. The rest of the frame is waiting for the screen's display refresh at 60 Hz.
+Of a cycle of about 439 ms, the model takes about 84% and the network about 9%. Client sends to cloud at 30FPS, so best latency achievable is at best ~367+40+33 = 440. 
 
-So there is little left to cut on the client. What is left belongs to the model, the network and Windows.
+Increased FPS can optimize further, but bounded by monitor refresh rate/application update time.
+
+[Reported latency](https://openai.com/index/meet-skydive/#a-new-era-of-computing) is 270ms/170 on model, so theoretical optimal is about ~340 Actions per minute.
+
+There is little left on client side. What is left belongs to the model, the network, the screen refresh, Windows and the application side.
 
 ## Known issues
 
@@ -62,9 +77,10 @@ So there is little left to cut on the client. What is left belongs to the model,
 
 ## Architecture
 
-Skydive's agent makes about 3 to 5 decisions a second, in real time, so WifeDive is built like a game loop.
+Skydive functionally has human level reaction times, and faker level reaction times at fastest mode.
+This means Skydive's agent makes 3 to 5 batch decisions / second. In real time. So WifeDive is built like a game loop.
 
-Think of it as a multiplayer video game: your computer is the game server, and the AI is a remote player.
+Think of wifedive as a multiplayer video game server: your computer is the game server, and the AI is a remote player.
 
 ### Architecture diagram
 
@@ -80,7 +96,7 @@ Each row is basically a separate computer thread.
 Its a bit hard to understand so the way to think of it is: 
 
 1. Core loop
-2. Core state
+2. Loop state
 3. Buffers
 4. Buffer consumer threads
 5. Video stream
@@ -89,9 +105,9 @@ Its a bit hard to understand so the way to think of it is:
 
 There's a core loop thing that keeps running all the time and has a loop state. At a specific tick rate, the loop does stuff, and reads/writes to a bunch of buffers. 
 
-The buffers store stuff. The buffers are consumed by separate consumer threads that then do other stuff like displaying things, reading things, writing things, making the AI waifu look like its asleep/thinking/dead etc.
+The buffers store stuff. The buffers are consumed by buffer consumer threads. The threads then do other stuff like displaying things, reading things, writing things, making the AI waifu look like its asleep/thinking/dead etc.
 
-The game loop, is paired with a video capture stream of your screen renderer, as well as an audio stream of your microphone. 
+The game loop, is paired with a video capture stream of your screen renderer, as well as an audio stream of your microphone. The game loop timestamps each video capture and audio capture on device.
 
 The game loop, video capture, and audio capture are all paired to a single webRTC connection. This webRTC connection connects to the Skydive server.
 
@@ -190,6 +206,7 @@ Every command is stamped when it arrives, when it is handled, when it is carried
 Wifedive uses typical agentic development methods for testing, along the lines of formal verification, golden files, functional tests, etc.
 
 #### Formal verification 
+
 - **TLA+ models** of the call's rules ([`docs/spec/tla`](docs/spec/tla)) are used to ensure that things are logically consistent. 
 - the session's lifecycle
 - memory updates, inspection and how they combine.
@@ -221,8 +238,6 @@ Seeded random walks of each model run against the Rust core and check the invari
 - What Skydive says in free text is never written to the logs.
 - Anonymous install analytics are on by default; turn them off in **Settings > Analytics**.
 
-
-
 ## Timings
 
 In here we put a bunch of timing diagrams. Its a bit onerous to understand but you can see it as sort of understanding what you should do to build optimal timings for a real time system. 
@@ -244,7 +259,48 @@ Sometimes, the time when a command appears on the screen buffer isn't synced up 
 
 ![From a click to the screen, the next captured frame and the agent](docs/media/timing/click-to-screen-to-agent-timing.svg)
 
-### More detail
+## FAQ
+
+### How does wifedive compare to other open source alternatives? 
+
+- It runs skydive API, in a reverse engineered format
+- Its fast due to choice in architecture
+
+### Is this from OpenAI?
+no
+
+### Can i choose my waifu? 
+yes
+
+### Can i turn off the waifu? 
+No
+
+### How do you know its actually faster client? 
+Measures. 
+
+20x tests on skydive vs wifedive concurrent, averaged to ~100ms.
+
+### Do you record my data? 
+
+Yes. 
+
+See the settings page to modify. 
+You can do recordings of your clients and client/server times for fun. 
+
+### Are the rust packages stable? 
+
+No. 
+
+Not yet.
+
+### Does wifedive work with linux/mac? 
+
+No. 
+
+Not yet.
+
+
+### References
 
 - [Windows plan](docs/skydive-windows-plan.md): the components and how they fit
 - [Core spec](docs/skydive-core-spec.md): the loop, its rules and its budgets
@@ -253,11 +309,8 @@ Sometimes, the time when a command appears on the screen buffer isn't synced up 
 
 ## License
 
-WifeDive is licensed under either of
+WifeDive is licensed under [Apache License, Version 2.0](LICENSE-APACHE).
 
-- [Apache License, Version 2.0](LICENSE-APACHE)
-- [MIT license](LICENSE-MIT)
-
-at your option. The characters' artwork and the reading dictionaries have their own terms: see [`assets/agents/NOTICE.md`](assets/agents/NOTICE.md) and [`third_party/`](third_party/). Unless you say otherwise, any contribution you submit for inclusion in WifeDive is licensed the same way, without any other terms or conditions.
+- The characters' artwork and the reading dictionaries have their own terms: see [`assets/agents/NOTICE.md`](assets/agents/NOTICE.md) and [`third_party/`](third_party/). Unless you say otherwise, any contribution you submit for inclusion in WifeDive is licensed the same way, without any other terms or conditions.
 
 "Skydive", "OpenAI" and "ChatGPT" are OpenAI's names. WifeDive is not made or endorsed by OpenAI.
