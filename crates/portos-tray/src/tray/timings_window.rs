@@ -12,6 +12,10 @@ use tao::window::WindowId;
 
 use super::{EventLoopWindowTarget, ORIGIN, Tray, User, Value, WebContext, WebView, WebViewBuilder, Window, first_run, page, windows};
 
+/// The wall clock, to age a recording by its file time. Not a deadline.
+#[rustfmt::skip]
+fn wall_now() -> SystemTime { SystemTime::now() }
+
 const SIZE: page::Window = page::Window { size: (760.0, 680.0), min_size: (420.0, 420.0), resizable: true, maximizable: true };
 
 pub(super) struct TimingsWindow {
@@ -72,7 +76,7 @@ impl Tray {
                 open.generation += 1;
                 let (generation, stop) = (open.generation, open.stop.clone());
                 self.runtime.spawn_blocking(move || {
-                    let recordings = timings::list(&dir, SystemTime::now());
+                    let recordings = timings::list(&dir, wall_now());
                     let list: Vec<Value> = recordings.iter().map(timings::Recording::state).collect();
                     proxy.send(User::TimingsState(id, generation, serde_json::json!({"recordings": list})));
                     cache.prune(&recordings);
@@ -87,14 +91,14 @@ impl Tray {
             Some(Command::Select(name)) => {
                 let generation = open.generation;
                 self.runtime.spawn_blocking(move || {
-                    let Some(r) = timings::find(&dir, &name, SystemTime::now()) else { return };
+                    let Some(r) = timings::find(&dir, &name, wall_now()) else { return };
                     proxy.send(User::TimingsState(id, generation, serde_json::json!({"call": cache.call(&cli, &dir, &r)})));
                 });
             }
             Some(Command::Open(name)) => {
                 // Finding it reads the folder and the audio headers: off the event loop too.
                 self.runtime.spawn_blocking(move || {
-                    if let Some(path) = cache.page(&dir, &name, SystemTime::now()) {
+                    if let Some(path) = cache.page(&dir, &name, wall_now()) {
                         windows::open_file(&path);
                     }
                 });

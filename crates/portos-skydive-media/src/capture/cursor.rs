@@ -54,6 +54,8 @@ const BITS: usize = 8;
 const TOP_BIT: u8 = 0x80;
 /// A quad as a triangle strip: four vertices, made by the vertex shader from their index.
 const QUAD: u32 = 4;
+/// A blend description has one state per simultaneous render target (`D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT`).
+const RENDER_TARGETS: usize = 8;
 /// Every sample counts (`OMSetBlendState`'s mask).
 const ALL_SAMPLES: u32 = u32::MAX;
 
@@ -350,7 +352,7 @@ fn blend(device: &ID3D11Device, src: D3D11_BLEND, dest: D3D11_BLEND) -> Result<I
         BlendOpAlpha: D3D11_BLEND_OP_ADD,
         RenderTargetWriteMask: u8::try_from(D3D11_COLOR_WRITE_ENABLE_ALL.0).unwrap_or(u8::MAX),
     };
-    let desc = D3D11_BLEND_DESC { RenderTarget: [target; 8], ..Default::default() };
+    let desc = D3D11_BLEND_DESC { RenderTarget: [target; RENDER_TARGETS], ..Default::default() };
     let mut state = None;
     // SAFETY: `desc` is a valid blend description and `state` a valid place for the result.
     unsafe { device.CreateBlendState(&raw const desc, Some(&raw mut state)) }.map_err(os("cursor blend state"))?;

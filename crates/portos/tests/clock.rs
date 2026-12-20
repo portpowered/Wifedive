@@ -27,7 +27,13 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 }
 
 /// Wall-clock reads that are fine: a timestamp on a result, a hash seed.
-const ALLOWED_RUST: [&str; 2] = ["rfc3339(SystemTime::now())", "SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)"];
+/// `fn wall_now() -> SystemTime`: the tray's one read of the wall clock, to compare with file times
+/// (a recording's age); it never sets a deadline.
+const ALLOWED_RUST: [&str; 3] = [
+    "rfc3339(SystemTime::now())",
+    "SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)",
+    "fn wall_now() -> SystemTime { SystemTime::now() }",
+];
 
 #[test]
 fn f30_deadlines_use_the_monotonic_clock() {

@@ -616,9 +616,14 @@ impl Session {
     }
 }
 
+/// The quantiles status reports, in thousandths.
+const P50: u64 = 500;
+const P90: u64 = 900;
+const P99: u64 = 990;
+
 /// A hook timing distribution for status: power-of-two bucket bounds, with the exact maximum.
 fn spread(s: &portos_skydive_input::timing::Spread) -> Value {
-    json!({ "count": s.count, "p50": s.quantile(500), "p90": s.quantile(900), "p99": s.quantile(990), "max": s.max })
+    json!({ "count": s.count, "p50": s.quantile(P50), "p90": s.quantile(P90), "p99": s.quantile(P99), "max": s.max })
 }
 
 fn end_refusal(status: &SessionStatus) -> Option<RpcError> {

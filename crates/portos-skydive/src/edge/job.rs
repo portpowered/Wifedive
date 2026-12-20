@@ -153,6 +153,9 @@ enum Kind {
 
 type Slots = Arc<Vec<Mutex<Box<[u8]>>>>;
 
+/// Slots per word of the bitmap.
+const WORD_BITS: usize = u64::BITS as usize;
+
 /// The free slots: one bit each, set when free. Taken by the decoder (the pump) and by the loop's
 /// sink, given back by the job and by the sink. Lock-free and allocation-free after start.
 #[derive(Debug)]
@@ -166,10 +169,10 @@ pub struct FreeSlots {
 impl FreeSlots {
     /// `n` slots, all free.
     fn new(n: usize) -> Self {
-        let words = (0..n.div_ceil(64))
+        let words = (0..n.div_ceil(WORD_BITS))
             .map(|w| {
-                let bits = n.saturating_sub(w * 64).min(64);
-                AtomicU64::new(if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 })
+                let bits = n.saturating_sub(w * WORD_BITS).min(WORD_BITS);
+                AtomicU64::new(if bits == WORD_BITS { u64::MAX } else { (1u64 << bits) - 1 })
             })
             .collect();
         Self { words, n, free: AtomicUsize::new(n) }
@@ -184,7 +187,7 @@ impl FreeSlots {
                 match word.compare_exchange_weak(bits, bits & !(1u64 << bit), Ordering::AcqRel, Ordering::Acquire) {
                     Ok(_) => {
                         self.free.fetch_sub(1, Ordering::Relaxed);
-                        return u32::try_from(w * 64).ok()?.checked_add(bit);
+                        return u32::try_from(w * WORD_BITS).ok()?.checked_add(bit);
                     }
                     Err(now) => bits = now,
                 }
@@ -196,8 +199,8 @@ impl FreeSlots {
     /// Gives slot `s` back. A slot that is out of range, or already free, is ignored.
     fn give(&self, s: u32) {
         let Ok(s) = usize::try_from(s) else { return };
-        let Some(word) = self.words.get(s / 64) else { return };
-        let bit = 1u64 << (s % 64);
+        let Some(word) = self.words.get(s / WORD_BITS) else { return };
+        let bit = 1u64 << (s % WORD_BITS);
         if word.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
             self.free.fetch_add(1, Ordering::Relaxed);
         }

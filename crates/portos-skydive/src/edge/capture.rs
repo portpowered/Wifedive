@@ -279,7 +279,7 @@ where
     let Ok(ctx) = start.recv() else { return }; // dropped unstarted
     ctx.counts.set_thread(raised.raised(), raised.unthrottled());
     Real::new(source, build, maps, ctx).run();
-    drop(raised);
+    // `raised` drops here, at the end of the thread, which reverts the priority.
 }
 
 /// Where a frame's display epoch stands for the core.

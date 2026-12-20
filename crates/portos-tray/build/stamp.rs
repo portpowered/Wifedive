@@ -72,8 +72,9 @@ fn stamp_rerun(dir: &std::path::Path) {
 
 /// The build time: `SOURCE_DATE_EPOCH` when set, else now.
 fn stamp_time() -> u64 {
+    use std::time::SystemTime;
     let given = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.trim().parse().ok());
-    given.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+    given.unwrap_or_else(|| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// Sets the `PORTOS_BUILD_*` variables for the crate (see the top of this file).

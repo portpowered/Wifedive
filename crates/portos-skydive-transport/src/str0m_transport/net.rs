@@ -24,11 +24,18 @@ pub(super) fn bind_udp(address: SocketAddr) -> std::io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// The first byte of an RTP packet, as a range that leaves out STUN and DTLS (RFC 7983 7).
+const RTP_FIRST_BYTE: std::ops::RangeInclusive<u8> = 128..=191;
+/// The payload types RTCP's packet types fall in once the marker bit is dropped (RFC 5761 4).
+const RTCP_PAYLOAD_TYPES: std::ops::RangeInclusive<u8> = 64..=95;
+/// The payload type is the low seven bits of the second byte (RFC 3550 5.1).
+const PAYLOAD_TYPE_MASK: u8 = 0x7f;
+
 /// An RTP packet (any SSRC, declared or not), not RTCP, STUN or DTLS: the first byte is 128 to 191
 /// (RFC 7983) and the payload type is not RTCP's 64 to 95 (RFC 5761). The header is not encrypted.
 pub(super) fn is_rtp(datagram: &[u8]) -> bool {
     match datagram {
-        [first, second, ..] => (128..=191).contains(first) && !(64..=95).contains(&(second & 0x7f)),
+        [first, second, ..] => RTP_FIRST_BYTE.contains(first) && !RTCP_PAYLOAD_TYPES.contains(&(second & PAYLOAD_TYPE_MASK)),
         _ => false,
     }
 }

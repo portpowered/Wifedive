@@ -183,6 +183,10 @@ impl EffectTimes {
 /// Power-of-two buckets of a [`Spread`]: bucket 0 holds 0, bucket `n` holds `2^(n-1)..2^n`,
 /// the last everything above.
 pub const SPREAD_BUCKETS: usize = 24;
+/// A quantile is asked for in thousandths.
+const PER_MILLE: u64 = 1000;
+/// The highest shift of a `u64`: the last bucket's bound is `2^63 - 1`.
+const LAST_BIT: usize = u64::BITS as usize - 1;
 
 /// A distribution in power-of-two buckets with its exact count and maximum. Fixed-size.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -200,12 +204,12 @@ impl Spread {
         if self.count == 0 {
             return 0;
         }
-        let rank = (self.count.saturating_mul(per_mille)).div_ceil(1000).max(1);
+        let rank = (self.count.saturating_mul(per_mille)).div_ceil(PER_MILLE).max(1);
         let mut seen = 0u64;
         for (i, n) in self.buckets.iter().enumerate() {
             seen = seen.saturating_add(*n);
             if seen >= rank {
-                let upper = if i == 0 { 0 } else { (1u64 << i.min(63)) - 1 };
+                let upper = if i == 0 { 0 } else { (1u64 << i.min(LAST_BIT)) - 1 };
                 return upper.min(self.max);
             }
         }
@@ -270,6 +274,9 @@ mod tests {
 
     #[test]
     fn a_step_finds_the_injected_event_our_hook_handled_during_it() {
+        // The origin is set by the first call that needs it; set before `before`, so it is not later than
+        // `entered` (a time before the origin reads back as the origin, after a slow start).
+        hook_origin();
         let before = Instant::now();
         let (entered, left) = (before + Duration::from_micros(10), before + Duration::from_micros(30));
         hook_saw(HookEdge::Other, entered, left);

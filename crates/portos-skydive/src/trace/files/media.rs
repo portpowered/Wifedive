@@ -110,7 +110,7 @@ impl Wav {
 
 fn header(data: u64) -> io::Result<Vec<u8>> {
     let bytes = u32::try_from(data).map_err(|_| io::ErrorKind::InvalidData)?;
-    let mut h = Vec::with_capacity(44);
+    let mut h = Vec::with_capacity(usize::try_from(HEADER_BYTES).unwrap_or_default());
     h.extend_from_slice(b"RIFF");
     h.extend_from_slice(&(RIFF_OVERHEAD + bytes).to_le_bytes());
     h.extend_from_slice(b"WAVEfmt ");
