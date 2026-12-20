@@ -123,6 +123,19 @@ pub fn steps_beyond(steps: Steps, b: &Bounds) -> Option<String> {
     (!short.is_empty()).then(|| format!("a step is longer than one robot move can go: {}", short.join(", ")))
 }
 
+/// The step sizes `cmd` (a button's step of `steps` for `m`) actually covers: `steps`, but with
+/// the drive or turn shortened when one robot move could not cover it (see [`steps_beyond`]).
+#[must_use]
+pub fn steps_sent(m: Motion, cmd: &MoveCmd, steps: Steps) -> Steps {
+    let secs = f64::from(cmd.duration_ms) / 1000.0;
+    let (drive, turn) = ((cmd.velocity * secs).abs(), (cmd.omega * secs).abs().to_degrees());
+    match m {
+        Motion::Forward | Motion::Back if drive < steps.drive_m * 0.99 => Steps { drive_m: drive, ..steps },
+        Motion::TurnLeft | Motion::TurnRight if turn < steps.turn_deg * 0.99 => Steps { turn_deg: turn, ..steps },
+        _ => steps,
+    }
+}
+
 /// The duration and rate that cover `amount` at up to `speed` within `min_rate..=max_rate`.
 fn fit(amount: f64, speed: f64, min_rate: f64, max_rate: f64, b: &Bounds) -> (u32, f64) {
     let limit = if amount >= 0.0 { max_rate } else { -min_rate };
@@ -176,6 +189,16 @@ mod tests {
         let warning = steps_beyond(Steps::new(1.0, 30.0).unwrap_or_else(|e| unreachable!("{e}")), &short);
         let warning = warning.unwrap_or_else(|| unreachable!("1 m in at most 1 s at 0.3 m/s"));
         assert!(warning.contains("Forward 1 m goes only 0.30 m") && !warning.contains("TurnLeft"), "{warning}");
+    }
+
+    #[test]
+    fn a_shortened_step_is_what_was_sent() {
+        let short = Bounds { max_duration_ms: 1000, ..Bounds::default() };
+        let s = Steps::new(1.0, 30.0).unwrap_or_else(|e| unreachable!("{e}"));
+        let sent = steps_sent(Motion::Forward, &step_with(Motion::Forward, &short, s), s);
+        assert!(close(sent.drive_m, 0.3) && close(sent.turn_deg, 30.0), "{sent:?}");
+        let b = Bounds::default();
+        assert_eq!(steps_sent(Motion::TurnLeft, &step_with(Motion::TurnLeft, &b, s), s), s, "a step that fits is the configured one");
     }
 
     #[test]

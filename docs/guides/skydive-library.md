@@ -412,9 +412,11 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
 - **Ending:** the check always halts the robot (`stop-session`) and ends remote control
   (`end-session`) before it returns, also after a failed call. Ctrl-C or `SIGTERM` ends the
   check early the same way and writes the report so far with `"stopped": true` (exit 0). A
-  failed check writes its partial report with `error` set and exits 1 (`MEASURE_FAILED`); its
+  failed check writes its partial report with `error` set and exits 1 (`MEASURE_FAILED`). Its
   failures use the run's exit codes and `--log json` (where the report itself is a `measure` line
-  when there is no `--out`). A `home` that
+  when there is no `--out`): a Port OS sign-in that goes away mid-check exits 11 or 12 even though
+  it stopped the check, and a message to the robot that got no reply exits 6 (`OUTCOME_UNKNOWN`).
+  The report, in the file or on stdout, is redacted as the log is (no token, PIN or ID). A `home` that
   reached the dock sends neither. `noise_floor` is the largest picture difference over the
   second of standing still before the first move. `--out` is created before anything drives, so
   an unwritable path is refused at once. `--robot` may come before or after `measure`, but not

@@ -86,9 +86,10 @@ fn field_max(f: Field) -> usize {
 
 /// A drive button's step of `steps` as move-line text, for Rec.
 fn step_token(m: Motion, steps: Steps) -> String {
-    // Millimetres and tenths of a degree: the default turn is 29.999... degrees in radians' terms.
-    let drive = (steps.drive_m * 1000.0).round() / 1000.0;
-    let turn = (steps.turn_deg * 10.0).round() / 10.0;
+    // To a millionth, so float noise goes (the default turn is 29.999... degrees from radians) and
+    // a set 12.34 degrees stays 12.34; `{}` drops the trailing zeros.
+    let drive = (steps.drive_m * 1e6).round() / 1e6;
+    let turn = (steps.turn_deg * 1e6).round() / 1e6;
     match m {
         Motion::Forward => format!("F{drive}"),
         Motion::Back => format!("B{drive}"),
@@ -1029,5 +1030,6 @@ mod tests {
         assert!(g.len() < 600, "{} characters", g.len());
         assert_eq!(step_token(Motion::TurnLeft, Steps::default()), "L30");
         assert_eq!(step_token(Motion::Back, Steps { drive_m: 0.45, turn_deg: 45.0 }), "B0.45");
+        assert_eq!(step_token(Motion::TurnRight, Steps { drive_m: 0.3, turn_deg: 12.34 }), "R12.34");
     }
 }

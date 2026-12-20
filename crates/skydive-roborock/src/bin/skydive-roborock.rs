@@ -144,8 +144,10 @@ enum Command {
     Measure {
         /// start, stop, takeover, short-moves, turn, square, chain, idle or home.
         check: String,
-        /// The robot to measure (`sim` unless given); `portos` needs the connection options before
-        /// `measure`. If `--robot` is also given before `measure`, the two must agree.
+        /// The robot to measure: this flag, else `--robot` before `measure`, else the `--config`
+        /// file's `robot` key, else `sim`. A robot.toml that says `portos` makes this drive the real
+        /// robot. The two `--robot` flags must agree. The connection options (`--endpoint`,
+        /// `--config`, ...) may go before or after `measure`.
         #[arg(long, value_enum)]
         robot: Option<RobotKind>,
         /// Write the JSON report here; it goes to standard output otherwise.
@@ -301,12 +303,12 @@ fn refuse_old_pin_env() -> Result<(), Failure> {
 }
 
 /// What the real robot needs before it starts (a run's or `measure`'s): `--endpoint`, the PIN file
-/// (redacted from every later line) and the Port OS sign-in.
+/// (redacted from every later line) and the Port OS sign-in. The caller has refused the old PIN
+/// variable ([`refuse_old_pin_env`]).
 fn portos_preflight(args: &Args, settings: &Settings, log: &Log) -> Result<PortOsStart, Failure> {
     if settings.endpoint.is_none() {
         return Err(Failure::usage("--robot portos needs --endpoint <id>"));
     }
-    refuse_old_pin_env()?;
     let pin = read_pin(settings.pin_file.as_deref())?;
     if let Some(pin) = &pin {
         log.redact_exact(pin);
@@ -706,6 +708,7 @@ fn start_portos(
 /// `--config`, then `sim`; the two flags must agree), installs the Ctrl-C stop hook and runs the
 /// check.
 fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>) -> Result<(), Failure> {
+    refuse_old_pin_env()?;
     let robot = match (args.robot, m.robot) {
         (Some(a), Some(b)) if a != b => {
             return Err(Failure::usage(format!("--robot {a:?} before measure and --robot {b:?} after it disagree; give it once")));
@@ -729,9 +732,11 @@ struct MeasureArgs<'a> {
 }
 
 /// `skydive-roborock measure <check>`: runs the check on the simulator, or (when the owner asks) the
-/// robot behind `--endpoint`, and prints the JSON report or writes it to `out`. A failed check still
-/// reports what it measured, then fails (`MEASURE_FAILED`, exit 1); a check stopped by Ctrl-C
-/// reports and succeeds. The robot's sign-ins fail with their own exit codes, as a run's do.
+/// robot behind `--endpoint`, and prints the JSON report or writes it to `out`, redacted as the log
+/// is. A failed check still reports what it measured, then fails (`MEASURE_FAILED`, exit 1); a
+/// check stopped by Ctrl-C reports and succeeds. A sign-in that went away exits with its own code
+/// (11 or 12) and a message that may have reached the robot unanswered with 6, as a run does
+/// ([`measure::Outcome::verdict`]).
 fn measure_command(
     args: &Args,
     settings: &Settings,
@@ -744,6 +749,7 @@ fn measure_command(
     let unwritable = |path: &Path, e: std::io::Error| Failure::other("REPORT_UNWRITABLE", format!("cannot write {}: {e}", path.display()));
     // The report's file first: a path that cannot be written is found before the robot moves.
     let mut file = m.out.map(|path| std::fs::File::create(path).map_err(|e| unwritable(path, e))).transpose()?;
+    let mut messenger = None;
     let outcome = match robot {
         RobotKind::Sim => {
             let sim = LocalSim::start(World::demo(), Bounds::default());
@@ -761,7 +767,8 @@ fn measure_command(
         RobotKind::Portos => {
             let (signed_in, pin) = portos_preflight(args, settings, log)?;
             log.warn("measure", "measuring on the real robot: it will drive");
-            let (rig, _messenger) = start_portos(settings, log, signed_in, pin, &options.stop)?;
+            let (rig, endpoint) = start_portos(settings, log, signed_in, pin, &options.stop)?;
+            messenger = Some(endpoint);
             let parts = rig.parts();
             let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
             let outcome = measure::run(check, &measured, options);
@@ -769,22 +776,25 @@ fn measure_command(
             outcome
         }
     };
+    // Port OS errors in `messages` may name an ID, the token or the PIN: the report is redacted.
+    let report = log.redacted(outcome.report.clone());
+    let pretty = || serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string());
     match (&mut file, m.out) {
         (Some(f), Some(path)) => {
             use std::io::Write as _;
-            let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| Failure::other("REPORT_UNWRITABLE", e.to_string()))?;
-            f.write_all(format!("{text}\n").as_bytes()).map_err(|e| unwritable(path, e))?;
+            f.write_all(format!("{}\n", pretty()).as_bytes()).map_err(|e| unwritable(path, e))?;
         }
         _ => match log.format() {
-            LogFormat::Text => {
-                let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| Failure::other("REPORT_UNWRITABLE", e.to_string()))?;
-                println!("{text}");
-            }
+            LogFormat::Text => println!("{}", pretty()),
             // One JSON object a line on stdout, as every other line of a JSON log.
-            LogFormat::Json => log.line("info", "measure", json!({ "report": outcome.report })),
+            LogFormat::Json => log.line("info", "measure", json!({ "report": report })),
         },
     }
-    outcome.error.map_or(Ok(()), |e| Err(Failure::other("MEASURE_FAILED", format!("the {} check failed: {e}", check.name()))))
+    // A sign-in that went away stopped the check (or failed it): that is why it ended.
+    if let Some(f) = signed_out(messenger.as_deref()) {
+        return Err(f);
+    }
+    outcome.verdict(check)
 }
 
 fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), Failure> {

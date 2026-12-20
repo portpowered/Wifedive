@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use skydive_sim::Pose;
 
 use crate::controls::{Controls, MoveRecord};
+use crate::exit::Failure;
 use crate::robot::{Camera, MoveCmd, Robot, RobotError};
 use crate::sessions::wall_now;
 
@@ -240,8 +241,31 @@ const STOPPED: &str = "stopped";
 /// Leaves the robot standing when a check ends however it ends: on success, on an early `?` return
 /// and on a panic (the drop). It halts the robot and ends remote control, unless the check says
 /// the robot has already done both (Go home that reached the dock).
+/// The robot errors a check cannot just report: the first sign-in failure, and whether a message
+/// may have reached the robot without a reply. Every robot call of a check is noted here.
+#[derive(Clone, Default)]
+struct Trouble(Arc<Mutex<(Option<RobotError>, bool)>>);
+
+impl Trouble {
+    fn note(&self, e: &RobotError) {
+        let mut t = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match e {
+            RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) => {
+                t.0.get_or_insert_with(|| e.clone());
+            }
+            RobotError::OutcomeUnknown(_) => t.1 = true,
+            _ => {}
+        }
+    }
+
+    fn get(&self) -> (Option<RobotError>, bool) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
 struct Guard {
     robot: Arc<dyn Robot>,
+    trouble: Trouble,
     origin: Instant,
     /// Send `stop-session`.
     halt: bool,
@@ -260,6 +284,9 @@ impl Guard {
         let mut send = |what: &str, f: &dyn Fn(&dyn Robot) -> Result<(), RobotError>| {
             let at = self.origin.elapsed().as_secs_f64() * 1000.0;
             let result = f(self.robot.as_ref());
+            if let Err(e) = &result {
+                self.trouble.note(e);
+            }
             let took = self.origin.elapsed().as_secs_f64() * 1000.0 - at;
             events.push(json!({ "at_ms": round(at), "what": what, "took_ms": round(took), "error": result.err().map(|e| e.to_string()) }));
         };
@@ -304,6 +331,32 @@ pub struct Outcome {
     pub error: Option<String>,
     /// The user stopped the check (Ctrl-C): the report holds what was measured so far.
     pub stopped: bool,
+    /// The first robot call that failed for want of a sign-in ([`RobotError::NotSignedIn`] or
+    /// [`RobotError::LinkRevoked`]), whatever the check made of it.
+    pub signed_out: Option<RobotError>,
+    /// A robot call ended [`RobotError::OutcomeUnknown`]: a message may have arrived unanswered.
+    pub outcome_unknown: bool,
+}
+
+impl Outcome {
+    /// How `measure` exits after writing the report: a sign-in failure with its own code (11 or 12,
+    /// also when it stopped the check), then an outcome unknown (6), then a stop (0), then a failed
+    /// check (`MEASURE_FAILED`, 1).
+    ///
+    /// # Errors
+    /// Any of those but the stop.
+    pub fn verdict(&self, check: Check) -> Result<(), Failure> {
+        if let Some(e) = &self.signed_out {
+            return Err(e.clone().into());
+        }
+        if self.outcome_unknown {
+            return Err(RobotError::OutcomeUnknown(format!("the {} check sent a message that got no reply", check.name())).into());
+        }
+        if self.stopped {
+            return Ok(());
+        }
+        self.error.as_ref().map_or(Ok(()), |e| Err(Failure::other("MEASURE_FAILED", format!("the {} check failed: {e}", check.name()))))
+    }
 }
 
 struct Run<'a> {
@@ -315,6 +368,7 @@ struct Run<'a> {
     moves: Arc<Mutex<Vec<Value>>>,
     seq: u64,
     guard: Guard,
+    trouble: Trouble,
 }
 
 impl Run<'_> {
@@ -331,6 +385,9 @@ impl Run<'_> {
     fn call<T>(&mut self, what: &str, f: impl FnOnce() -> Result<T, RobotError>) -> Result<T, RobotError> {
         let at = self.now_ms();
         let result = f();
+        if let Err(e) = &result {
+            self.trouble.note(e);
+        }
         let took = self.now_ms() - at;
         let outcome = result.as_ref().err().map(ToString::to_string);
         self.events.push(json!({ "at_ms": round(at), "what": what, "took_ms": round(took), "error": outcome }));
@@ -383,8 +440,11 @@ impl Run<'_> {
     /// Controls with every move they make written into the report's message times.
     fn controls(&self) -> Driver {
         let controls = Controls::start(Arc::clone(&self.rig.robot));
-        let (moves, origin) = (Arc::clone(&self.moves), self.origin);
+        let (moves, origin, trouble) = (Arc::clone(&self.moves), self.origin, self.trouble.clone());
         controls.on_move(move |r: MoveRecord| {
+            if let Err(e) = &r.result {
+                trouble.note(e);
+            }
             let ms = |t: Instant| round(t.saturating_duration_since(origin).as_secs_f64() * 1000.0);
             let result = match &r.result {
                 Ok(m) => json!({ "distance_m": m.distance_m, "turned_deg": m.turned_deg }),
@@ -447,15 +507,16 @@ impl Run<'_> {
 #[must_use]
 pub fn run(check: Check, rig: &Rig, opts: &Options) -> Outcome {
     let origin = Instant::now();
-    let guard = Guard { robot: Arc::clone(&rig.robot), origin, halt: true, end: true, done: false };
+    let trouble = Trouble::default();
+    let guard = Guard { robot: Arc::clone(&rig.robot), trouble: trouble.clone(), origin, halt: true, end: true, done: false };
     let sampler = match Sampler::start(Arc::clone(&rig.camera), origin) {
         Ok(s) => s,
         Err(e) => {
             let report = json!({ "check": check.name(), "robot": rig.label, "error": e, "results": null, "messages": [], "frames": [] });
-            return Outcome { report, error: Some(e), stopped: false };
+            return Outcome { report, error: Some(e), stopped: false, signed_out: None, outcome_unknown: false };
         }
     };
-    let mut run = Run { rig, opts, origin, sampler, events: Vec::new(), moves: Arc::new(Mutex::new(Vec::new())), seq: 0, guard };
+    let mut run = Run { rig, opts, origin, sampler, events: Vec::new(), moves: Arc::new(Mutex::new(Vec::new())), seq: 0, guard, trouble };
     let mut noise_floor = None;
     let result = (|| {
         run.start_session()?;
@@ -503,7 +564,8 @@ pub fn run(check: Check, rig: &Rig, opts: &Options) -> Outcome {
         "messages": events,
         "frames": frames,
     });
-    Outcome { report, error, stopped }
+    let (signed_out, outcome_unknown) = run.trouble.get();
+    Outcome { report, error, stopped, signed_out, outcome_unknown }
 }
 
 fn start(run: &mut Run) -> Result<Value, String> {

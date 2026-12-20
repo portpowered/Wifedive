@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use skydive_sim::Bounds;
 
 use crate::line::{Item, Limits, LineError, MAX_TOKENS, compile_token, parse_line};
-use crate::moves::{Motion, Steps, step_with};
+use crate::moves::{Motion, Steps, step_with, steps_sent};
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
 /// The most driving (move and wait time) a line may queue, in milliseconds.
@@ -138,7 +138,8 @@ pub struct MoveRecord {
     pub seq: u64,
     /// The drive button, for a button's step.
     pub motion: Option<Motion>,
-    /// The button step sizes in force when the move was sent (how far a button's step went).
+    /// The button step sizes in force when the move was sent; for a button's step, what it covered
+    /// (shorter than set when one robot move could not cover the step).
     pub steps: Steps,
     /// What asked for the move: the button's label, or the line's tokens (`macro` for a macro).
     pub what: String,
@@ -932,8 +933,10 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         seq
     };
     let sent = Instant::now();
-    let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = shared.robot.move_and_wait(seq, step_with(motion, &shared.bounds, steps));
+    let configured = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    let cmd = step_with(motion, &shared.bounds, configured);
+    let steps = steps_sent(motion, &cmd, configured);
+    let result = shared.robot.move_and_wait(seq, cmd);
     let done = Instant::now();
     {
         let now = shared.clock.now();

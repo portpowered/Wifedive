@@ -178,6 +178,13 @@ impl Log {
         self.inner.redactor.read().unwrap_or_else(PoisonError::into_inner).scrub(text)
     }
 
+    /// `value` with every secret and ID this log knows taken out of its strings (for output that
+    /// is not a log line, such as `measure`'s report).
+    #[must_use]
+    pub fn redacted(&self, value: Value) -> Value {
+        scrub_strings(value, &self.inner.redactor.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Keeps a Port OS ID and its parts out of every later line.
     pub fn redact_id(&self, id: &str) {
         self.inner.redactor.write().unwrap_or_else(PoisonError::into_inner).add_id(id);

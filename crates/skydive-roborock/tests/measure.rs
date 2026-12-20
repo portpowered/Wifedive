@@ -274,7 +274,7 @@ fn the_binary_refuses_disagreeing_robots_and_an_unwritable_report_path() {
         .args(["--robot", "sim", "measure", "start", "--robot", "portos"])
         .output()
         .expect("run");
-    assert!(!mismatch.status.success());
+    assert_eq!(mismatch.status.code(), Some(2), "a usage error");
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("disagree"));
 
     // An unwritable report path is refused before anything drives.
@@ -285,7 +285,33 @@ fn the_binary_refuses_disagreeing_robots_and_an_unwritable_report_path() {
         .arg(&bad)
         .output()
         .expect("run");
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "REPORT_UNWRITABLE");
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot write"));
     assert_eq!(out.stdout.len(), 0);
+}
+
+#[test]
+fn the_binary_refuses_the_old_pin_variable_and_takes_the_robot_from_the_config() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_skydive-roborock"))
+        .args(["measure", "start", "--robot", "sim"])
+        .env("SKYDIVE_ROBOROCK_PIN", "1234")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("SKYDIVE_ROBOROCK_PIN is no longer read"));
+
+    // robot.toml says portos: measure means the real robot, and without an endpoint it stops before
+    // anything starts.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("robot.toml");
+    std::fs::write(&config, "robot = \"portos\"\n").expect("write");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_skydive-roborock"))
+        .arg("--config")
+        .arg(&config)
+        .args(["measure", "start"])
+        .env_remove("SKYDIVE_ROBOROCK_PIN")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs --endpoint"));
 }

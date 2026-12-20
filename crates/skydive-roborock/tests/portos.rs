@@ -14,6 +14,7 @@ use base64::Engine as _;
 use portos_cloud::controller::ControllerError;
 use serde_json::{Value, json};
 use skydive_roborock::app::App;
+use skydive_roborock::measure::{self, Check};
 use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, remote_control_from_endpoint};
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
@@ -88,6 +89,11 @@ impl FakeRoborock {
     }
 
     fn messenger(&self) -> Arc<FakeMessenger> {
+        self.messenger_with(|| Ok(move_reply()))
+    }
+
+    /// [`FakeRoborock::messenger`], with `on_move` answering every move.
+    fn messenger_with(&self, on_move: impl Fn() -> Result<Value, ControllerError> + Send + Sync + 'static) -> Arc<FakeMessenger> {
         let (sim, streamer) = (Arc::clone(&self.sim), Arc::clone(&self.streamer));
         FakeMessenger::new(move |name, body| match name {
             "rtc-session/initiate-session-with-offer" => {
@@ -97,7 +103,7 @@ impl FakeRoborock {
                 Ok(json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
                     "body": {"answer": {"format": "SDP", "value": {"sdp": answer, "streamToken": "fake"}}}}))
             }
-            "remote-control/move" => Ok(move_reply()),
+            "remote-control/move" => on_move(),
             _ => Ok(Value::Null),
         })
     }
@@ -483,4 +489,48 @@ fn a_move_batch_is_sent_only_when_the_route_reports_its_limits() {
 
     let three = [moves[0], moves[1], moves[0]];
     assert!(matches!(with.send_batch(5, &three), Err(RobotError::OutOfTime(_))), "a typed refusal, not outcome unknown");
+}
+
+/// `measure start` on the Port OS robot whose moves are answered by `on_move` (given the check's
+/// stop, as the CLI's sign-out hook stops it): the check's verdict.
+fn measure_start(
+    on_move: impl Fn(&skydive::Stop) -> Result<Value, ControllerError> + Send + Sync + 'static,
+) -> Result<(), skydive_roborock::exit::Failure> {
+    let robot = FakeRoborock::new();
+    let opts = measure::Options::default();
+    let stop = opts.stop.clone();
+    let fake = robot.messenger_with(move || on_move(&stop));
+    let rig = start_rig(&fake);
+    until("the first picture from the robot's camera", || rig.camera.rtc().frames_received() > 0);
+    let parts = rig.parts();
+    let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
+    let outcome = measure::run(Check::Start, &measured, &opts);
+    rig.stop();
+    assert!(fake.count("remote-control/move") >= 1, "the check sent its move");
+    assert!(outcome.report["messages"].as_array().is_some_and(|m| m.iter().any(|e| e["what"] == "end-session")), "cleaned up");
+    outcome.verdict(Check::Start)
+}
+
+#[test]
+fn a_sign_out_mid_measure_exits_with_its_own_code_even_when_it_stopped_the_check() {
+    use skydive_roborock::exit::{LINK_REVOKED, NOT_SIGNED_IN};
+    for (error, exit, reason) in [
+        (ControllerError::Unauthorized, LINK_REVOKED, "LINK_REVOKED"),
+        (ControllerError::TokenExpired, NOT_SIGNED_IN, "NOT_SIGNED_IN"),
+        (ControllerError::NotLinked, NOT_SIGNED_IN, "NOT_SIGNED_IN"),
+    ] {
+        let f = measure_start(move |stop| {
+            stop.stop();
+            Err(error.clone())
+        })
+        .unwrap_err();
+        assert_eq!((f.exit, f.reason()), (exit, Some(reason)), "{f}");
+    }
+}
+
+#[test]
+fn a_move_with_no_reply_mid_measure_exits_outcome_unknown() {
+    let f = measure_start(|_| Err(ControllerError::Timeout)).unwrap_err();
+    assert_eq!((f.exit, f.reason()), (skydive_roborock::exit::OUTCOME_UNKNOWN, Some("OUTCOME_UNKNOWN")), "{f}");
+    assert_eq!(measure_start(|_| Ok(move_reply())), Ok(()), "a check that went through exits 0");
 }
