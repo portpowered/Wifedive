@@ -46,7 +46,7 @@ use input::ReleaseHandle;
 
 pub use capture::{CaptureLane, Frame, FrameSource};
 pub use clock::{LoopClock, OsClock};
-pub use job::{Assemblies, JobDeps, JobLane, JobSink, JobStats};
+pub use job::{Assemblies, ChunkDecoder, JobDeps, JobLane, JobSink, JobStats};
 pub use lane::JoinError;
 #[cfg(any(test, feature = "test-util"))]
 pub use manual_clock::ManualClock;
@@ -109,7 +109,7 @@ pub struct Sinks {
     pub overlay: Box<dyn EffectSink>,
     /// `StorePut`, `Snapshot`.
     pub store: Box<dyn EffectSink>,
-    /// `ChunkPut`, `ChunkDrop`.
+    /// `ChunkPut`, `ChunkDrop`, `ChunkRelease`.
     pub job: Box<dyn EffectSink>,
     /// `UiState`.
     pub ui: Box<dyn EffectSink>,

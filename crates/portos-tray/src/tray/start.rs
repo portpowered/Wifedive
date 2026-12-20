@@ -77,6 +77,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
     let open = MenuItem::new("Open droid", true, None);
     let choose_item = MenuItem::new("Choose agent...", true, None);
     let usage_item = MenuItem::new("Usage…", true, None);
+    let timings_item = MenuItem::new("Call timings…", true, None);
     let settings_item = MenuItem::new("Droid settings...", true, None);
     let start_at_sign_in =
         CheckMenuItem::new("Start at sign-in", autostart.is_some(), autostart.as_ref().is_some_and(Autostart::enabled), None);
@@ -88,6 +89,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         &choose_item,
         &settings_item,
         &usage_item,
+        &timings_item,
         &PredefinedMenuItem::separator(),
         &start_at_sign_in,
         &PredefinedMenuItem::separator(),
@@ -95,6 +97,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
     ])
     .map_err(|e| e.to_string())?;
     let agents = Arc::new(Agents::beside(&cli.exe));
+    let timings_cache = Arc::new(portos_tray::timings::Cache::new(portos_tray::timings::cache_dir(&home)));
 
     let p = proxy.clone();
     let setup_stop = SetupStop::default();
@@ -112,8 +115,11 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         choose_item,
         settings_item,
         usage_item,
+        timings_item,
         usage: None,
         tasks: None,
+        timings: None,
+        timings_cache,
         runtime,
         start_at_sign_in,
         quit,

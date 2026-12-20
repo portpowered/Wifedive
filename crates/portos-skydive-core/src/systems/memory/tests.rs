@@ -27,6 +27,12 @@ fn chunk(uid: &str, index: u32, count: u32, len: u32) -> MemoryInput {
     let c = UpdateChunk { update_id: id(uid), index, count, data: TextSpan::new(index, 4), len };
     MemoryInput::Update { msg: MemoryUpdate { update: None, chunk: Some(c) }, at: AT }
 }
+fn ready(uid: &str, index: u32, count: u32, len: u32, slot: u32) -> MemoryInput {
+    MemoryInput::Chunk(ChunkReady { update_id: id(uid), index, count, len, slot })
+}
+fn slot_part(job: u32, index: u8, count: u8, slot: u32, len: u32) -> Effect {
+    Effect::ChunkPut { assembly: job, index, count, data: JobRef::Slot { slot, len }, tasks: TaskQuery::default() }
+}
 fn assembled(job: u32, uid: Option<&str>, base: Option<u64>) -> MemoryInput {
     MemoryInput::Assembled(Assembled {
         assembly: job,
@@ -100,7 +106,7 @@ fn an_inline_update_is_put_and_acknowledged_only_after_the_commit_with_base_plus
     assert_eq!((r.m.applied(), r.m.committed()), (Revision(REV + 1), Revision(REV)));
     r.update(2);
     assert!(r.effects().is_empty(), "nothing before the store commits");
-    r.input(3, MemoryInput::StoreCommitted);
+    r.input(3, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert_eq!(r.effects(), [ack("upd:1", REV + 1)]);
     assert_eq!(r.m.committed(), Revision(REV + 1));
 }
@@ -120,7 +126,7 @@ fn stale_missing_base_missing_id_both_and_no_body_are_refused_without_an_ack() {
     assert_eq!(r.refused(), 6);
     assert!(r.effects().is_empty());
     assert_eq!(r.m.applied(), Revision(REV));
-    r.input(2, MemoryInput::StoreCommitted);
+    r.input(2, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert!(r.effects().is_empty(), "a commit with nothing waiting sends nothing");
     assert_eq!(r.m.counts().unmatched, 1);
 }
@@ -132,8 +138,8 @@ fn acks_leave_in_update_order_when_the_store_commits_in_a_burst() {
         r.input(1, inline(Some(&format!("upd:{n}")), Some(REV + n)));
     }
     assert_eq!(r.effects().len(), 5);
-    for _ in 0..5 {
-        r.input(9, MemoryInput::StoreCommitted);
+    for n in 0..5 {
+        r.input(9, MemoryInput::StoreCommitted(Revision(REV + n + 1)));
     }
     let want: Vec<Effect> = (0..5).map(|n| ack(&format!("upd:{n}"), REV + n + 1)).collect();
     assert_eq!(r.effects(), want);
@@ -159,7 +165,7 @@ fn store_failed_closes_store_unreadable_and_nothing_more_is_acknowledged() {
     r.effects();
     r.input(2, MemoryInput::StoreFailed);
     assert_eq!(r.lane.take(), Some(CloseReason::StoreUnreadable));
-    r.input(3, MemoryInput::StoreCommitted);
+    r.input(3, MemoryInput::StoreCommitted(Revision(REV + 1)));
     r.input(3, inline(Some("upd:3"), Some(REV + 2)));
     assert!(r.effects().is_empty());
 }
@@ -175,8 +181,24 @@ fn chunks_go_to_the_job_and_the_joined_update_is_put_then_acknowledged() {
     r.input(4, assembled(0, Some("upd:c"), Some(REV)));
     assert_eq!(r.effects(), [put(REV + 1, JobRef::Assembly(0))]);
     assert_eq!(r.m.deadline(), None);
-    r.input(5, MemoryInput::StoreCommitted);
+    r.input(5, MemoryInput::StoreCommitted(Revision(REV + 1)));
     assert_eq!(r.effects(), [ack("upd:c", REV + 1)]);
+}
+
+#[test]
+fn a_commit_naming_another_revision_than_the_oldest_ack_breaks_commits_match_acks() {
+    let mut r = Rig::new();
+    r.input(1, inline(Some("upd:1"), Some(REV)));
+    r.input(1, inline(Some("upd:2"), Some(REV + 1)));
+    r.effects();
+    // A store that answered out of order: the ack still leaves in update order, and the check fails.
+    r.m.on_input(
+        now(2),
+        MemoryInput::StoreCommitted(Revision(REV + 2)),
+        &mut MemoryPorts { close: &mut r.lane, outbox: &mut r.out, tasks: None },
+    );
+    assert_eq!(r.effects(), [ack("upd:1", REV + 1)]);
+    assert_eq!(r.m.check(), Err(Violation::new("memory", "commits-match-acks")));
 }
 
 #[test]
@@ -293,4 +315,31 @@ fn closing_cancels_the_assembly_deadline() {
     r.phase = Phase::Closing;
     r.update(2);
     assert_eq!(r.m.deadline(), None);
+}
+
+#[test]
+fn a_decoded_chunk_is_put_from_its_slot_and_a_refused_one_releases_its_slot() {
+    let mut r = Rig::new();
+    r.input(1, ready("upd:c", 0, 2, 32_768, 7));
+    assert_eq!(r.effects(), [slot_part(0, 0, 2, 7, 32_768)]);
+    // Interleaved: refused, the open assembly goes on, the slot goes back.
+    r.input(2, ready("upd:b", 0, 1, 10, 8));
+    assert_eq!(r.effects(), [Effect::ChunkRelease { slot: 8 }]);
+    r.input(3, ready("upd:c", 1, 2, 5, 9));
+    assert_eq!(r.effects(), [slot_part(0, 1, 2, 9, 5)]);
+    r.input(4, assembled(0, Some("upd:c"), Some(REV)));
+    assert_eq!(r.effects(), [put(REV + 1, JobRef::Assembly(0))]);
+    assert_eq!(r.refused(), 1);
+}
+
+#[test]
+fn a_decoded_chunk_out_of_order_breaks_the_assembly_and_releases_its_slot() {
+    let mut r = Rig::new();
+    r.input(1, ready("upd:c", 0, 3, 10, 1));
+    r.input(2, ready("upd:c", 2, 3, 10, 2));
+    assert_eq!(r.effects(), [slot_part(0, 0, 3, 1, 10), Effect::ChunkDrop { assembly: 0 }, Effect::ChunkRelease { slot: 2 }]);
+    r.input(3, ready("upd:c", 0, 0, 10, 3));
+    r.input(3, ready("upd:c", 1, 1, 10, 4));
+    assert_eq!(r.effects(), [Effect::ChunkRelease { slot: 3 }, Effect::ChunkRelease { slot: 4 }]);
+    assert_eq!((r.refused(), r.m.counts().assemblies_dropped), (3, 1));
 }

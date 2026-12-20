@@ -6,31 +6,41 @@
 //! and a chunk is at most 32,768 decoded bytes, so 255 chunks, and one more: [`SLOTS`] (256) buffers
 //! of [`SLOT_BYTES`], allocated once at start (about 8 MiB).
 //!
-//! Slots pass between the threads by index, over two bounded channels (the primitive the rings are
-//! built on): free indices go job to loop, filled ones loop to job. A slot is locked only by the
-//! thread that holds its index, so the locks never contend. The loop takes a free index with
-//! `try_recv`, `try_lock`s the slot, decodes the chunk's base64 into it (a plain write), and sends the
-//! index on. It never blocks: no free index is a refusal, and a `try_lock` that fails (it cannot, by
-//! this protocol) is counted ([`JobStats::contended`]) and refused too. A refusal is a `RingFull(Job)`
-//! that closes `CLIENT_OVERLOADED`. Nothing on that path allocates (`tests/alloc.rs`).
+//! Slots pass between the threads by index. Free ones are bits in a lock-free set ([`FreeSlots`]);
+//! filled ones go loop to job over a bounded channel (the primitive the rings are built on). A slot
+//! is locked only by the thread that holds its index, so the locks never contend.
+//!
+//! Chunks are decoded before the loop (perf review C1): on the transport pump, a [`ChunkDecoder`]
+//! recognises a `memory.update` chunk, takes a free index, `try_lock`s the slot, decodes the chunk's
+//! base64 into it and hands the loop a fixed-size `InputKind::ChunkReady` in the chunk's place on
+//! the transport ring. The loop never holds the text. Memory answers with a `ChunkPut` of
+//! `JobRef::Slot`, which this sink passes on to the job as it is, or a `ChunkRelease`, which frees
+//! the slot. A chunk the decoder does not take (no free slot, bad base64, not a well-formed chunk)
+//! stays a text, and the loop handles it as before: the core refuses it, or the loop takes a free
+//! index here and decodes it itself. Neither side blocks: no free index is a refusal (a
+//! `RingFull(Job)` that closes `CLIENT_OVERLOADED`), and a `try_lock` that fails (it cannot, by this
+//! protocol) is counted ([`JobStats::contended`]) and refused too. Nothing on the loop's side
+//! allocates (`tests/alloc.rs`).
 //!
 //! The job answers on the job ring with `InputKind::Assembled` (the header of the update the chunks
 //! made). The store takes a finished buffer with [`Assemblies::take`]. No large decodes happen here:
-//! the reference caps every event at 65,536 bytes, so the loop decodes every text itself.
+//! the reference caps every event at 65,536 bytes.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use portos_skydive_core::effects::Effect;
-use portos_skydive_core::input::{Assembled, InputKind};
-use portos_skydive_core::overflow::OverflowSource;
+use portos_skydive_core::bounded::BumpArena;
+use portos_skydive_core::effects::{Effect, JobRef};
+use portos_skydive_core::input::{Assembled, ChunkReady, InputKind};
+use portos_skydive_core::overflow::{Overflow, OverflowSource};
 use portos_skydive_core::schedule::Emitted;
 use portos_skydive_core::systems::memory::CHUNK_BYTES_MAX;
+use portos_skydive_core::wire::types::In;
 use portos_skydive_core::wire::types::{RejectReason, Rejected, TaskQuery};
-use portos_skydive_core::wire::{decode_base64, decode_update_header};
+use portos_skydive_core::wire::{EVENT_MAX, decode_base64, decode_text, decode_update_header};
 
 use super::lane::{JoinError, Spawned, deliver, spawn};
 use super::{EffectSink, Refused};
@@ -143,6 +153,135 @@ enum Kind {
 
 type Slots = Arc<Vec<Mutex<Box<[u8]>>>>;
 
+/// Slots per word of the bitmap.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// The free slots: one bit each, set when free. Taken by the decoder (the pump) and by the loop's
+/// sink, given back by the job and by the sink. Lock-free and allocation-free after start.
+#[derive(Debug)]
+pub struct FreeSlots {
+    words: Box<[AtomicU64]>,
+    n: usize,
+    /// Free now (for tests and the report).
+    free: AtomicUsize,
+}
+
+impl FreeSlots {
+    /// `n` slots, all free.
+    fn new(n: usize) -> Self {
+        let words = (0..n.div_ceil(WORD_BITS))
+            .map(|w| {
+                let bits = n.saturating_sub(w * WORD_BITS).min(WORD_BITS);
+                AtomicU64::new(if bits == WORD_BITS { u64::MAX } else { (1u64 << bits) - 1 })
+            })
+            .collect();
+        Self { words, n, free: AtomicUsize::new(n) }
+    }
+
+    /// A free slot, now the caller's; `None` when every slot is in use.
+    fn take(&self) -> Option<u32> {
+        for (w, word) in self.words.iter().enumerate() {
+            let mut bits = word.load(Ordering::Acquire);
+            while bits != 0 {
+                let bit = bits.trailing_zeros();
+                match word.compare_exchange_weak(bits, bits & !(1u64 << bit), Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => {
+                        self.free.fetch_sub(1, Ordering::Relaxed);
+                        return u32::try_from(w * WORD_BITS).ok()?.checked_add(bit);
+                    }
+                    Err(now) => bits = now,
+                }
+            }
+        }
+        None
+    }
+
+    /// Gives slot `s` back. A slot that is out of range, or already free, is ignored.
+    fn give(&self, s: u32) {
+        let Ok(s) = usize::try_from(s) else { return };
+        let Some(word) = self.words.get(s / WORD_BITS) else { return };
+        let bit = 1u64 << (s % WORD_BITS);
+        if word.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+            self.free.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Slots free now.
+    #[must_use]
+    pub fn available(&self) -> usize {
+        self.free.load(Ordering::Relaxed)
+    }
+
+    /// Slots in all.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.n
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+
+/// Decodes `memory.update` chunks into job slots before the loop (the pump's side of the lane).
+/// Cheap to clone: every clone shares the slots.
+#[derive(Clone)]
+pub struct ChunkDecoder {
+    slots: Slots,
+    free: Arc<FreeSlots>,
+    stats: Arc<JobStats>,
+}
+
+impl ChunkDecoder {
+    /// `text`'s chunk, decoded into a free slot, if `text` is a well-formed `memory.update` chunk
+    /// whose base64 decodes to 1..=32,768 bytes and a slot is free; `None` leaves `text` to the loop,
+    /// which refuses or decodes it as it always did.
+    #[must_use]
+    pub fn decode(&self, text: &str) -> Option<ChunkReady> {
+        // Cheap scans first: only a chunk is worth parsing.
+        if text.len() > EVENT_MAX || !text.contains("\"chunk\"") || !text.contains("memory.update") {
+            return None;
+        }
+        let arena = &mut BumpArena::<0>::new();
+        let In::MemoryUpdate(m) = decode_text(text, arena).ok()? else { return None };
+        let c = m.chunk.filter(|_| m.update.is_none())?;
+        if !(1..=CHUNK_BYTES_MAX).contains(&c.len) {
+            return None;
+        }
+        let data = c.data.slice(text, arena)?;
+        let slot = self.free.take()?;
+        let decoded = self.fill(slot, data);
+        if decoded != usize::try_from(c.len).ok() {
+            self.free.give(slot);
+            return None;
+        }
+        Some(ChunkReady { update_id: c.update_id, index: c.index, count: c.count, len: c.len, slot })
+    }
+
+    /// Decodes `data` into slot `slot`, which the caller holds: the decoded length, `None` if the
+    /// base64 is bad or the slot is busy (which the protocol rules out; counted).
+    fn fill(&self, slot: u32, data: &str) -> Option<usize> {
+        let cell = self.slots.get(usize::try_from(slot).ok()?)?;
+        let Ok(mut buf) = cell.try_lock() else {
+            self.stats.contended.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        decode_base64(data, &mut buf)
+    }
+
+    /// Gives back the slot of a decoded chunk the loop will never see (its ring refused it).
+    pub fn release(&self, slot: u32) {
+        self.free.give(slot);
+    }
+
+    /// The free slots, for tests.
+    #[must_use]
+    pub fn free(&self) -> &FreeSlots {
+        &self.free
+    }
+}
+
 /// What the job lane counted, for the session's report.
 #[derive(Debug, Default)]
 pub struct JobStats {
@@ -154,7 +293,7 @@ pub struct JobStats {
 /// The loop's way to the job thread (`Sinks::job`). The job thread ends when it is dropped.
 pub struct JobSink {
     slots: Slots,
-    free: Receiver<u32>,
+    free: Arc<FreeSlots>,
     filled: SyncSender<Filled>,
     stats: Arc<JobStats>,
 }
@@ -169,7 +308,7 @@ impl JobSink {
 
     /// A chunk: a free slot, its base64 decoded into it.
     fn chunk(&self, assembly: u32, index: u8, count: u8, body: &str, tasks: TaskQuery) -> Result<(), Refused> {
-        let slot = super::lane::take_slot(&self.free, OverflowSource::JobSlots, self.slots.len())?;
+        let slot = self.free.take().ok_or(Refused::Overflow(Overflow::full(OverflowSource::JobSlots, self.slots.len())))?;
         // From here on a refusal loses `slot`, which is fine: the session closes (`send_filled`).
         let Some(cell) = self.slots.get(usize::try_from(slot).unwrap_or(usize::MAX)) else { return Err(Refused::Unavailable) };
         // The loop owns this slot, so this never contends; if it does, the protocol is broken.
@@ -190,6 +329,15 @@ impl EffectSink for JobSink {
         match e {
             Emitted::Body { effect: Effect::ChunkPut { assembly, index, count, tasks, .. }, body } => {
                 self.chunk(assembly, index, count, body, tasks)
+            }
+            // Decoded before the loop: the slot already holds the bytes.
+            Emitted::Effect { effect: Effect::ChunkPut { assembly, index, count, data: JobRef::Slot { slot, len }, tasks }, .. } => {
+                let len = usize::try_from(len).unwrap_or(usize::MAX);
+                self.send_filled(Filled { slot: Some(slot), kind: Kind::Chunk, index, count, assembly, len, tasks })
+            }
+            Emitted::Effect { effect: Effect::ChunkRelease { slot }, .. } => {
+                self.free.give(slot);
+                Ok(())
             }
             Emitted::Effect { effect: Effect::ChunkDrop { assembly }, .. } => {
                 self.send_filled(Filled { slot: None, kind: Kind::Drop, index: 0, count: 0, assembly, len: 0, tasks: TaskQuery::default() })
@@ -215,6 +363,7 @@ pub struct JobDeps {
 pub struct JobLane {
     thread: Spawned<()>,
     stats: Arc<JobStats>,
+    decoder: ChunkDecoder,
 }
 
 impl JobLane {
@@ -225,24 +374,28 @@ impl JobLane {
     pub fn spawn(deps: JobDeps) -> io::Result<(Self, JobSink)> {
         let n = deps.slots.max(1);
         let slots: Slots = Arc::new((0..n).map(|_| Mutex::new(vec![0u8; SLOT_BYTES].into_boxed_slice())).collect());
-        let (free_tx, free) = sync_channel::<u32>(n);
-        for i in 0..n {
-            let _ = free_tx.try_send(u32::try_from(i).unwrap_or(u32::MAX));
-        }
+        let free = Arc::new(FreeSlots::new(n));
         // Room for every buffer filled, and for the drops between them.
         let (filled, work) = sync_channel::<Filled>(n.saturating_mul(2));
         let stats = Arc::new(JobStats::default());
-        let job_slots = Arc::clone(&slots);
+        let (job_slots, job_free) = (Arc::clone(&slots), Arc::clone(&free));
         let thread = spawn(THREAD_NAME, move |_exit| {
             // Ends when the loop's sink (the only sender) is dropped.
             for f in work {
-                if !serve(&deps, &job_slots, &free_tx, &f) {
+                if !serve(&deps, &job_slots, &job_free, &f) {
                     return;
                 }
             }
         })?;
+        let decoder = ChunkDecoder { slots: Arc::clone(&slots), free: Arc::clone(&free), stats: Arc::clone(&stats) };
         let sink = JobSink { slots, free, filled, stats: Arc::clone(&stats) };
-        Ok((Self { thread, stats }, sink))
+        Ok((Self { thread, stats, decoder }, sink))
+    }
+
+    /// The pump's way to decode chunks into this lane's slots ([`ChunkDecoder`]).
+    #[must_use]
+    pub fn decoder(&self) -> ChunkDecoder {
+        self.decoder.clone()
     }
 
     /// What the lane counted, for the session's report.
@@ -267,7 +420,7 @@ impl JobLane {
 }
 
 /// Applies one filled slot (or drop), hands the slot back; `false` when the loop is gone.
-fn serve(d: &JobDeps, slots: &Slots, free: &SyncSender<u32>, f: &Filled) -> bool {
+fn serve(d: &JobDeps, slots: &Slots, free: &FreeSlots, f: &Filled) -> bool {
     let alive = match f.kind {
         Kind::Drop => {
             d.assemblies.free(f.assembly);
@@ -286,7 +439,7 @@ fn serve(d: &JobDeps, slots: &Slots, free: &SyncSender<u32>, f: &Filled) -> bool
     };
     d.assemblies.1.fetch_add(1, Ordering::Release);
     if let Some(s) = f.slot {
-        let _ = free.try_send(s);
+        free.give(s);
     }
     alive
 }

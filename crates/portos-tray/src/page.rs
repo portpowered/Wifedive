@@ -59,6 +59,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     // The Tasks and notes window.
     ("/tasks.html", "text/html; charset=utf-8", include_bytes!("../assets/tasks.html")),
     ("/tasks.js", "text/javascript", include_bytes!("../assets/tasks.js")),
+    // The Call timings window (`crate::timings`).
+    ("/timings.html", "text/html; charset=utf-8", include_bytes!("../assets/timings.html")),
+    ("/timings.js", "text/javascript", include_bytes!("../assets/timings.js")),
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
     ("/settings-wifedive.js", "text/javascript", include_bytes!("../assets/settings-wifedive.js")),
@@ -92,10 +95,22 @@ pub fn serve(path: &str, agents: &Agents) -> File {
     if let Some((_, kind, body)) = FILES.iter().find(|(p, _, _)| *p == path) {
         return File { status: 200, kind, body: Cow::Borrowed(*body) };
     }
+    if path == "/build.js" {
+        return File { status: 200, kind: "text/javascript", body: Cow::Owned(build_script().into_bytes()) };
+    }
     if let Some((kind, body)) = path.strip_prefix("/agents/").and_then(|p| agents.serve(p)) {
         return File { status: 200, kind, body };
     }
     File { status: 404, kind: "text/plain", body: Cow::Borrowed(b"not found") }
+}
+
+/// `/build.js`: this build's stamp as `window.portosBuild` (`{name, version, sha, dirty,
+/// built_unix, built_utc}`, see [`crate::build_info`]), for the settings page's footer line.
+#[must_use]
+pub fn build_script() -> String {
+    let mut build = crate::build_info::json();
+    build["name"] = json!(portos_config::PRODUCT_NAME);
+    format!("window.portosBuild = {};\n", build.to_string().replace('<', "\\u003c"))
 }
 
 /// What the page asks for.
@@ -247,6 +262,9 @@ mod tests {
             "/settings.html",
             "/settings.js",
             "/settings-wifedive.js",
+            "/build.js",
+            "/timings.html",
+            "/timings.js",
         ] {
             let file = serve(path, &agents);
             assert_eq!(file.status, 200, "{path}");
@@ -256,6 +274,19 @@ mod tests {
         assert_eq!(serve("/../Cargo.toml", &agents).status, 404);
         let html = String::from_utf8_lossy(&serve("/", &agents).body).into_owned();
         assert!(html.contains("Content-Security-Policy"));
+    }
+
+    #[test]
+    fn the_build_script_names_this_build() {
+        let script = build_script();
+        let json = script.strip_prefix("window.portosBuild = ").and_then(|s| s.trim_end().strip_suffix(';')).unwrap();
+        let build: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(build["name"], portos_config::PRODUCT_NAME);
+        assert_eq!(build["version"], env!("CARGO_PKG_VERSION"));
+        let sha = build["sha"].as_str().unwrap();
+        assert!(sha == "unknown" || (sha.len() == 7 && sha.bytes().all(|b| b.is_ascii_hexdigit())), "{sha}");
+        assert!(build["dirty"].is_boolean() && build["built_unix"].as_u64().is_some_and(|t| t > 1_700_000_000), "{build}");
+        assert!(build["built_utc"].as_str().is_some_and(|t| t.ends_with(" UTC")), "{build}");
     }
 
     #[test]

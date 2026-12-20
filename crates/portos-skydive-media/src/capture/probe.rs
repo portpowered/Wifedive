@@ -6,13 +6,14 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-use super::{DisplayCapture, Gpu, os, primary_monitor};
+use super::graphics::GraphicsCapture;
+use super::{Gpu, os, primary_monitor};
 use crate::MediaError;
 
 const BGRA_BYTES: usize = 4;
 
 pub struct DesktopPixelProbe {
-    capture: DisplayCapture,
+    capture: GraphicsCapture,
     staging: ID3D11Texture2D,
     gpu: Gpu,
     _com: Com,
@@ -25,9 +26,10 @@ impl DesktopPixelProbe {
         }
         let com = Com::new()?;
         let monitor = primary_monitor();
-        let gpu = Gpu::for_monitor(monitor)?;
+        // A probe keeps no deadline: Windows's default GPU priority (0).
+        let gpu = Gpu::for_monitor(monitor, 0)?;
         let staging = staging_pixel(&gpu)?;
-        let capture = DisplayCapture::new(&gpu, monitor)?;
+        let capture = GraphicsCapture::new(&gpu, monitor)?;
         let _ = capture.session.SetIsCursorCaptureEnabled(false);
         Ok(Self { capture, staging, gpu, _com: com })
     }
@@ -36,7 +38,7 @@ impl DesktopPixelProbe {
     pub fn fresh_pixel(&mut self, x: u32, y: u32) -> Result<Option<[u8; BGRA_BYTES]>, MediaError> {
         let size = self.capture.size();
         let mut fresh = false;
-        let Some(frame) = self.capture.latest_each(&mut |_, _| fresh = true)? else { return Ok(None) };
+        let Some(frame) = self.capture.latest_each(&mut |_, _, _| fresh = true)? else { return Ok(None) };
         if !fresh || x >= size.width || y >= size.height {
             return Ok(None);
         }

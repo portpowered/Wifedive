@@ -31,7 +31,8 @@ impl FakeOverlay {
             | Effect::StoreSession
             | Effect::UiState(_)
             | Effect::ChunkPut { .. }
-            | Effect::ChunkDrop { .. } => {}
+            | Effect::ChunkDrop { .. }
+            | Effect::ChunkRelease { .. } => {}
         }
         None
     }

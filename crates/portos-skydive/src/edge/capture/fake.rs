@@ -250,6 +250,7 @@ fn emit(s: &mut Script, kind: FrameKind, epoch: u32, on_frame: &mut dyn FnMut(Fr
         letterbox,
         annex_b: &annex_b,
         source,
+        arrived: source,
         source_fresh: s.reuse_source.is_none(),
         // The fake's frames come on its own grid: a fresh picture is a change.
         reason: (kind == FrameKind::Context).then_some(if s.reuse_source.is_none() {
@@ -300,7 +301,7 @@ impl FrameSource for Fake {
         }
         let on_inspect = s.inspect && std::mem::take(&mut s.fail_on_inspect);
         if std::mem::take(&mut s.fail) || on_inspect {
-            return Err(MediaError::Os { what: "the fake", message: "device lost".into() });
+            return Err(MediaError::Os { what: "the fake", message: "device lost".into(), code: None });
         }
         if let Some(old) = s.lagging.take() {
             emit(&mut s, FrameKind::Context, old, on_frame);

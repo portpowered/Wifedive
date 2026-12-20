@@ -38,6 +38,7 @@ use crate::instance;
 mod settings_window;
 mod start;
 mod tasks_window;
+mod timings_window;
 mod usage_window;
 mod windows;
 
@@ -87,6 +88,8 @@ enum User {
     UsageState(tao::window::WindowId, u64, Value),
     TasksCommand(tao::window::WindowId, String),
     TasksState(tao::window::WindowId, u64, Value),
+    TimingsCommand(tao::window::WindowId, String),
+    TimingsState(tao::window::WindowId, u64, Value),
 }
 
 /// Sends events to the loop from any thread.
@@ -131,8 +134,12 @@ struct Tray {
     choose_item: MenuItem,
     settings_item: MenuItem,
     usage_item: MenuItem,
+    timings_item: MenuItem,
     usage: Option<usage_window::UsageWindow>,
     tasks: Option<tasks_window::TasksWindow>,
+    timings: Option<timings_window::TimingsWindow>,
+    /// Each recording's timings, kept while the tray runs.
+    timings_cache: Arc<portos_tray::timings::Cache>,
     runtime: tokio::runtime::Handle,
     start_at_sign_in: CheckMenuItem,
     quit: MenuItem,
@@ -360,6 +367,7 @@ impl Tray {
         self.settings = None;
         self.usage = None;
         self.tasks = None;
+        self.timings = None;
         self.icon = None;
         if !self.ready {
             self.finish_quit(flow);
@@ -387,6 +395,7 @@ impl Tray {
             self.settings = None;
             self.usage = None;
             self.tasks = None;
+            self.timings = None;
             self.icon = None;
         });
         *flow = quit_flow(&self.home, result);
@@ -463,6 +472,9 @@ impl Tray {
             Event::UserEvent(User::Menu(e)) if e.id == *self.settings_item.id() => self.open_settings(target, false),
             Event::UserEvent(User::Menu(e)) if e.id == *self.start_at_sign_in.id() => self.toggle_start_at_sign_in(),
             Event::UserEvent(User::Menu(e)) if e.id == *self.usage_item.id() => self.open_usage(target),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.timings_item.id() => self.open_timings(target),
+            Event::UserEvent(User::TimingsCommand(id, body)) => self.timings_command(id, &body),
+            Event::UserEvent(User::TimingsState(id, generation, state)) => self.timings_state(id, generation, &state),
             Event::UserEvent(User::Launch(instance::Request::Usage)) => self.open_usage(target),
             Event::UserEvent(User::Launch(instance::Request::Tasks)) => self.open_tasks(target),
             Event::UserEvent(User::TasksCommand(id, cmd)) => self.tasks_command(id, &cmd),
@@ -505,6 +517,8 @@ impl Tray {
             self.usage = None;
         } else if self.tasks.as_ref().is_some_and(|s| s.window.id() == window_id) {
             self.tasks = None;
+        } else if self.timings.as_ref().is_some_and(|s| s.window.id() == window_id) {
+            self.timings = None;
         } else if self.settings.as_ref().is_some_and(|s| s.window.id() == window_id) {
             self.settings = None;
         } else if self.setup.as_ref().is_some_and(|s| s.window.id() == window_id) {

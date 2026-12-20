@@ -5,7 +5,7 @@
 mod support;
 
 use portos_skydive_core::effects::{Effect, JobRef, TextAt};
-use portos_skydive_core::ids::{Epoch, FrameSeq, IdStr};
+use portos_skydive_core::ids::{Epoch, FrameSeq, IdStr, Revision};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::{CaptureMark, ExecReport, FullRing, Input, InputKind, Source};
 use portos_skydive_core::schedule::{Emitted, Schedule};
@@ -76,7 +76,7 @@ fn a_driver_runs_a_press_and_a_memory_update_through_the_public_api() {
     assert!(did.iter().any(|d| matches!(d, Did::Store(v) if v["update_id"] == "upd:1")), "{did:?}");
     let report =
         ExecReport { id: IdStr::new("c1").unwrap(), status: ResultStatus::Succeeded, code: None, held: HeldKeys::new(), at: ms(1_142) };
-    let did = tick(&mut s, &mut seq, 1_145, vec![InputKind::ExecReport(report), InputKind::StoreCommitted]);
+    let did = tick(&mut s, &mut seq, 1_145, vec![InputKind::ExecReport(report), InputKind::StoreCommitted(Revision(11_145))]);
     let wire: Vec<&Value> = did.iter().filter_map(|d| if let Did::Wire(v) = d { Some(v) } else { None }).collect();
     let result = wire.iter().find(|v| v["type"] == "computer.command.results").expect("the press is answered");
     let r = &result["results"][0];

@@ -94,22 +94,27 @@ impl Redactor {
                 value = payload::metadata(&value);
             } else if encoded_field(&key) || (key == "data" && data_encoding == Some(true)) {
                 value = self.encoded(&value, encoded_depth);
-            } else if let Some(prefix) = id_prefix(&key)
-                && let Some(id) = value.as_str()
-            {
-                let next = self.ids.len() + 1;
-                value = if next <= MAX_IDS || self.ids.contains_key(&(prefix, id.to_owned())) {
-                    let n = self.ids.entry((prefix, id.to_owned())).or_insert(next);
-                    json!(format!("{prefix}:{n}"))
-                } else {
-                    json!("<id>")
-                };
+            } else if let Some(redacted) = value.as_str().and_then(|id| self.id(&key, id)) {
+                value = redacted;
             } else {
                 self.visit(&mut value, &key, encoded_depth);
             }
             self.plain(&mut key, encoded_depth);
             obj.insert(key, value);
         }
+    }
+
+    /// The call-local stand-in (`cmd:3`) for a protocol id under `key`, the same one every row of
+    /// the call gets for it; `None` when `key` holds no protocol id.
+    pub(super) fn id(&mut self, key: &str, id: &str) -> Option<Value> {
+        let prefix = id_prefix(key)?;
+        let next = self.ids.len() + 1;
+        Some(if next <= MAX_IDS || self.ids.contains_key(&(prefix, id.to_owned())) {
+            let n = self.ids.entry((prefix, id.to_owned())).or_insert(next);
+            json!(format!("{prefix}:{n}"))
+        } else {
+            json!("<id>")
+        })
     }
 
     fn text(&self, text: &mut String) {

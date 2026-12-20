@@ -1,10 +1,17 @@
 use super::{Executor, InputSink, Instant, SinkError};
-use crate::timing::InputTimes;
+use crate::timing::{InputTimes, LoggedStep, StepKind, hook_seen};
 
 impl<S: InputSink> Executor<S> {
-    pub(super) fn inject(&mut self, run: impl FnOnce(&mut S) -> Result<(), SinkError>) -> Result<(), SinkError> {
+    /// A command's input step: timed, counted, and logged as `kind` (the first
+    /// [`crate::timing::LOGGED_STEPS`] steps one by one).
+    pub(super) fn inject(&mut self, kind: StepKind, run: impl FnOnce(&mut S) -> Result<(), SinkError>) -> Result<(), SinkError> {
+        let start = Instant::now();
         let (result, step) = self.measure(run);
         self.timing.effect.record(&step);
+        let accepted = result.is_ok() && step.rejected_steps == 0;
+        let (first_send, last_send, calls) = (step.first, step.last, step.steps);
+        let hook = kind.hook_edge().and_then(|edge| hook_seen(edge, start));
+        self.timing.log.push(LoggedStep { kind, start, first_send, last_send, end: Instant::now(), calls, accepted, hook });
         result
     }
 

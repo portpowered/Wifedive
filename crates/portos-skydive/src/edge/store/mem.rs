@@ -6,7 +6,7 @@ use std::sync::Arc;
 use portos_skydive_core::ids::Revision;
 use portos_skydive_core::wire::archive::archive_pages;
 
-use super::{STORE_BYTES, Store, StoreError};
+use super::{PageSource, STORE_BYTES, Store, StoreError};
 
 /// The store is full: the update would take it past its byte cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,11 @@ impl Store for MemStore {
     }
 
     fn pages(&self, origin: Revision) -> Option<Vec<Vec<u8>>> {
+        self.page_source(origin).map(|build| build())
+    }
+
+    /// The bodies up to `origin`, shared (a copy of their pointers): the encoder builds the pages.
+    fn page_source(&self, origin: Revision) -> Option<PageSource> {
         let count = if let Some(i) = self.revisions.iter().position(|r| *r == origin) {
             i.saturating_add(1)
         } else if origin.0 == portos_skydive_transport::profile::FIRST_RUN_REVISION {
@@ -75,6 +80,7 @@ impl Store for MemStore {
         } else {
             return None;
         };
-        Some(archive_pages(self.bodies.iter().take(count).map(AsRef::as_ref)))
+        let bodies: Vec<Arc<[u8]>> = self.bodies.iter().take(count).cloned().collect();
+        Some(Box::new(move || archive_pages(bodies.iter().map(AsRef::as_ref))))
     }
 }

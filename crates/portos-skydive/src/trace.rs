@@ -73,7 +73,9 @@ pub struct RecordingStatus {
 }
 
 impl RecordingStatus {
-    pub(crate) fn json(&self) -> Value {
+    /// The `recording` object of `get-status`: path, whether it is active, rows dropped, notice.
+    #[must_use]
+    pub fn json(&self) -> Value {
         let mut v = json!({"path": self.path, "active": self.state == State::Active as u8, "dropped": self.dropped});
         v["notice"] = match self.state {
             s if s == State::SizeLimit as u8 => json!({"type":"UNAVAILABLE", "reason":"SKYDIVE_RECORDING_SIZE_LIMIT"}),
@@ -103,22 +105,77 @@ impl View {
     }
 }
 
+/// What a producer queues. Media is shared with the send path (`Arc`), never copied on its thread;
+/// a video's `bytes` is `None` for a trace without a recording, which keeps no screen bytes.
 enum Data {
     Text { incoming: bool, bytes: Vec<u8> },
     Binary { incoming: bool, bytes: Vec<u8> },
-    Video { mark: VideoMark, rtp: u64, bytes: Vec<u8>, inspect_size: Option<[u32; 2]>, send: Option<VideoSend> },
-    Audio { incoming: bool, rtp: u64, opus: Vec<u8>, pcm: Vec<f32> },
+    Video { mark: VideoMark, rtp: u64, bytes: Option<Arc<[u8]>>, inspect_size: Option<[u32; 2]>, send: Option<VideoSend> },
+    Audio { incoming: bool, rtp: u64, opus: Vec<u8>, pcm: Option<Arc<[f32]>> },
     Signal { offer_ns: u64, post: PostStamps },
     Diagnostic(Box<crate::latency::e2e::Event>),
     ChannelOpen,
 }
 
-/// Why a context frame went out, and how long after its picture was composed it was written.
-#[derive(Debug, Clone, Copy)]
+/// Why a frame went out and where its time went, measured as str0m took it. Fixed-size: it is
+/// built on the transport thread for every frame.
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct VideoSend {
-    pub reason: &'static str,
+    /// Why the pacer sent a context frame (`change`, `after_action`, `steady` or `keyframe`,
+    /// `SendReason::as_str`); `None` for an inspect still.
+    pub reason: Option<&'static str>,
     pub postponed: bool,
-    pub composition_to_send_us: u64,
+    /// The frame re-sends a picture an earlier frame already carried (no new composition since).
+    pub repeat: bool,
+    /// The picture's composition time (a refresh before the compositor's present target, never after
+    /// it was taken from capture), on the `capture_mark.mono_ns` clock. A repeat keeps its picture's.
+    pub composed_mono_ns: u64,
+    /// Written minus composed, for the first send of a picture only (`None` for a repeat, whose
+    /// difference is the picture's age). Negative only in recordings from before the composition time
+    /// replaced the present target.
+    pub composition_to_send_us: Option<i64>,
+    /// Written minus `capture_mark.mono_ns`: never negative.
+    pub capture_to_send_us: u64,
+    /// `capture_mark.mono_ns` (for an inspect, when the still was selected) to the encoder submission.
+    pub capture_to_encoder_us: u64,
+    /// Composed to the pipeline taking the picture from capture, for the first send of a picture
+    /// only. Never negative since the composition time replaced the present target (older
+    /// recordings: about −12 ms at 60 Hz).
+    pub composed_to_arrived_us: Option<i64>,
+    /// The pipeline taking the picture from capture to the encoder submission (the wait for the
+    /// send slot, plus scaling), for the first send of a picture only.
+    pub arrived_to_encoder_us: Option<u64>,
+    /// Encoder submission to its output: queue and work.
+    pub encode_us: u64,
+    /// The encoder accepting the sample to its output, where Media Foundation reports acceptance.
+    pub encoder_work_us: Option<u64>,
+    /// Encoder output to str0m taking the frame.
+    pub encoded_to_send_us: u64,
+}
+
+impl VideoSend {
+    /// The frame's stages, given when str0m took it (`written`, session clock).
+    pub(crate) fn of(t: &portos_skydive_transport::timing::VideoTiming, written: u64) -> Self {
+        let us = |from: u64, to: u64| to.saturating_sub(from) / portos_skydive_core::time::NS_PER_US;
+        let ahead = |from: u64, to: u64| {
+            let (late, early) = (us(from, to), us(to, from));
+            i64::try_from(late).unwrap_or(i64::MAX).saturating_sub(i64::try_from(early).unwrap_or(i64::MAX))
+        };
+        Self {
+            reason: t.reason,
+            postponed: t.postponed,
+            repeat: !t.fresh,
+            composed_mono_ns: t.captured,
+            composition_to_send_us: t.fresh.then(|| ahead(t.captured, written)),
+            capture_to_send_us: us(t.marked, written),
+            capture_to_encoder_us: us(t.inspect_selected.unwrap_or(t.marked), t.submitted),
+            composed_to_arrived_us: t.fresh.then(|| ahead(t.captured, t.arrived)),
+            arrived_to_encoder_us: t.fresh.then(|| us(t.arrived, t.submitted)),
+            encode_us: us(t.submitted, t.encoded),
+            encoder_work_us: t.accepted.map(|accepted| us(accepted, t.encoded)),
+            encoded_to_send_us: us(t.encoded, written),
+        }
+    }
 }
 
 struct Entry {
@@ -189,28 +246,33 @@ impl Tap {
         self.offer(0, false, || Data::ChannelOpen);
     }
 
-    pub(crate) fn video(&self, bytes: &[u8], mark: VideoMark, rtp: u64, timing: Option<portos_skydive_transport::timing::VideoTiming>) {
-        let bytes = if self.recording() { bytes } else { &[] };
+    /// On the transport thread as str0m takes the frame: the recording keeps a reference to the
+    /// frame str0m sends, not a copy.
+    pub(crate) fn video(
+        &self,
+        bytes: &Arc<[u8]>,
+        mark: VideoMark,
+        rtp: u64,
+        timing: Option<portos_skydive_transport::timing::VideoTiming>,
+    ) {
+        let bytes = self.recording().then_some(bytes);
+        let len = bytes.map_or(0, |b| b.len());
         let inspect_size = timing.and_then(|t| t.inspect_size);
-        // Called as str0m takes the frame: now is when it was written.
-        let send = timing.and_then(|t| {
-            let composition_to_send_us = crate::clock::now().0.saturating_sub(t.captured) / portos_skydive_core::time::NS_PER_US;
-            t.reason.map(|reason| VideoSend { reason, postponed: t.postponed, composition_to_send_us })
-        });
-        if bytes.len() <= MAX_FRAME {
-            self.offer(bytes.len(), inspect_size.is_some(), || Data::Video { bytes: bytes.to_vec(), mark, rtp, inspect_size, send });
-        } else if self.recording() {
+        if len > MAX_FRAME {
             self.view.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        self.offer(len, inspect_size.is_some(), || {
+            // Called as str0m takes the frame: now is when it was written.
+            let send = timing.map(|t| VideoSend::of(&t, crate::clock::now().0));
+            Data::Video { bytes: bytes.cloned(), mark, rtp, inspect_size, send }
+        });
     }
 
-    pub(crate) fn audio(&self, incoming: bool, rtp: u64, opus: &[u8], pcm: &[f32]) {
-        self.offer(opus.len() + std::mem::size_of_val(pcm), false, || Data::Audio {
-            incoming,
-            rtp,
-            opus: opus.to_vec(),
-            pcm: pcm.to_vec(),
-        });
+    /// The Opus packet is copied (a hundred bytes or so); the microphone samples are shared.
+    pub(crate) fn audio(&self, incoming: bool, rtp: u64, opus: &[u8], pcm: Option<&Arc<[f32]>>) {
+        let pcm_bytes = pcm.map_or(0, |p| std::mem::size_of_val(&**p));
+        self.offer(opus.len() + pcm_bytes, false, || Data::Audio { incoming, rtp, opus: opus.to_vec(), pcm: pcm.cloned() });
     }
 
     pub(crate) fn signal(&self, offered: Instant, post: PostStamps) {

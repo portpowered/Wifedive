@@ -185,6 +185,26 @@ The gesture test (`l3_real_codex_waves_and_nods`) prints, for each request, when
 
 The card test (`l3_real_codex_shows_a_card_and_its_button_works`) uses no call (`voice = "off"`): it asks by text for "a card with the kitchen light status and a button to turn it off", waits for a card with a button on the page, clicks the button whose label says "off" once the turn is over, and waits for the mock light to go off. It prints the card's text, the surface tools the brain called and the timings.
 
+### Encode bench
+
+`local_only_encode_bench_1080p` in `crates/portos-skydive-media/src/encode/bench.rs` runs the call's
+real H.264 encoders (the hardware Media Foundation one, then the software one) on synthetic
+1920x1080 frames uploaded to this computer's GPU. It captures no screen and opens no call. It is
+ignored, so run it by hand, in release, on Windows:
+
+```powershell
+cargo test -p portos-skydive-media --release --lib local_only_encode_bench -- --ignored --nocapture --test-threads=1
+```
+
+It paces 300 frames at 30 fps after 60 to warm up, and times each from the scale's submission to
+the encoder's output, as the call's `encode_us`. It prints avg, p50, p90, p99 and max per variant:
+`before` (none of the speed settings), each setting alone (`+speed` for `encoder_quality_vs_speed`
+0, `+gpu priority` for `video_gpu_priority` 7, `+mmcss` for the "Games" work queue and the
+encoder's own threads, `+thread` for an above-normal, unthrottled thread), and `after` (all of
+them, as a call runs). Each variant runs three times, interleaved, idle and then with a second
+device keeping the GPU busy with copies. GPU clocks move between runs, so compare variants within
+one run.
+
 ### Record a live call
 
 Owner-run on Windows. Use your dev home with the Wifedive worker installed, a display granted
@@ -225,7 +245,14 @@ $H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
 
 `say --record` also works as the first command. Set `record = true` in the instance config to
 record every call started with that home. `status` shows the path and `stop` prints it after
-flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`.
+flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`. The files are written in
+batches about once a second, so they trail a call in progress by up to a second.
+
+What recording costs the call is measured offline by `cargo test -p portos-skydive --test
+trace_overhead -- --nocapture`: the same scripted call on fakes (loopback str0m, fake capture,
+fake audio devices, fake input) with recording and trace off and on, alternated five times. It
+prints, per mode, the loop's tick times, each `SendInput` step, a frame's capture to send, a command
+batch's round trip as the fake server sees it and the recording rows dropped.
 
 | File | Contents |
 | --- | --- |
@@ -239,20 +266,40 @@ flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`.
 Diagnostic rows (`signal: diagnostic`) carry `data.version`, `data.sequence` and `data.at_ns`, nanoseconds
 on the call's session clock. `e2e.clock_origin` gives `mono_ns` and `rec_ns`, so a row's time on the
 recording axis is `at_ns + mono_ns - rec_ns` nanoseconds (the same axis as `dt_ns`). Two rows answer "how
-long until we answered it, and until it showed":
+long until we answered it, and until it showed", one records what change detection saw after a
+click or scroll, and one flags a slow loop tick:
 
 | Row | When | Fields |
 | --- | --- | --- |
-| `e2e.action_stages` | Once per action, when it finishes or is given up on. | `stages_version` (1), `action` (the ordinal other `e2e.*` rows use), `command_id` (the protocol id, `null` when it is not one), `batch_seq` (the `computer.commands` batch), `kind`, `outcome`, `ticks_waited`, `waits` (`outbox_ns`, `in_flight_ns`, `quiet_ns`, `sleep_ns` the scheduler spent waiting), `waiting_for` (the stage still open when it was given up, else `null`), `frame_seq` (the `capture_mark.seq` of the video row that first showed it), and `stamps`. |
-| `e2e.memory_ack` | Once per `memory.updated` sent, when it was written (or given up on). | `ack_version` (1), `update_id`, `revision`, and `stamps`. |
+| `e2e.action_stages` | Once per action, when it finishes or is given up on. | `stages_version` (4; see below), `action` (the ordinal other `e2e.*` rows use), `command_id` (the same `cmd:N` stand-in the call's redacted `computer.commands` rows give the command), `capture_ntp_ms` (the command's `input_video_capture_ntp_ms`, matching a video row's `capture_mark.ntp_ms`; `null` if it never completed), `batch_seq` (the `computer.commands` batch), `kind`, `outcome`, `ticks_waited`, `waits` (`outbox_ns`, `in_flight_ns`, `quiet_ns`, `sleep_ns` the scheduler spent waiting), `waiting_for` (the stage still open when it was given up, else `null`), `frame_seq` (the `capture_mark.seq` of the video row that first showed it), `stamps`, `input_steps` (the executor's first 8 injected steps, absent when it injected nothing: each with `kind` (`move`, `button_down`, `button_up`, `wheel`, `key_down`, `key_up`, `key_tap`, `text`, `release`), `start_ns`, `send_start_ns` and `send_end_ns` (its first `SendInput` call started, its last returned), `end_ns` (done, after the held-input ledger), `calls`, `accepted`, and `hook_entered_ns` and `hook_left_ns` (when our own low-level hook started and finished handling the step's injected event; absent when it saw none in the step, or for `key_tap` and `text`, which inject several kinds); `start_ns` → `send_start_ns` is the sink's work before Windows, `send_start_ns` → `send_end_ns` the call itself, so a `SendInput` that blocks shows there: a wait before `hook_entered_ns` is in Windows or a hook that ran before ours, a wait after `hook_left_ns` is in a hook that ran after ours or in delivery; the gap to the next step's `start_ns` is the executor's checks between steps), `input_steps_omitted` (steps after the first 8, absent when none; cleanup releases are not steps), and `waited_for` (absent unless an earlier command was still running when this one was staged: its `action` ordinal, `kind`, `busy_ns` (its selected → decided) and `overlap_ns` (its decided minus this action's staged, the part of this action's wait it explains)). |
+| `e2e.memory_ack` | Once per `memory.updated` sent, when it was written (or given up on). | `ack_version` (1), `update_id` (the `upd:N` stand-in of its redacted `memory.update` row), `revision`, and `stamps`. |
+| `e2e.visual_evidence` | Once per click or scroll with input, when it completes, measured or not (`at_ns`). | `action`, `input_ns`, `region` (the click's 8×8 tile mask), `noisy` (tiles already changing just before the input, ignored), and for the frames after the input up to `at_ns` (at most 2 s): `frames`, `gaps` (dropped or retired readings), `changed_frames` (any tile changed), `region_frames` (a change the action's own check accepts), and, from least to most specific, `first_frame_ns` (any new composite: the cursor, the avatar or any other window counts), `first_change_ns` (any changed tile) and `first_region_ns` (app-specific: the action's own check). `e2e.visible_change` is only written when the action is measured; this row says why one was not. |
+| `e2e.slow_tick` | Once per loop tick whose work took over 2 ms; `at_ns` is when the tick started. | `duration_us`, `inputs` (what it drained, by source: `transport`, `job`, `capture`, `hooks`, `executor`, `store`, `ui`), `effects` (what it routed, by sink: `transport`, `executor`, `capture`, `overlay`, `store`, `job`, `ui`), and `text_bytes` (data-channel and typed text it decoded). |
 
 The stamps are `*_ns` times on the `at_ns` clock, each `null` when the call never reached that point.
 For an action: `received` (its batch reached the transport), `decoded`, `staged`, `selected`, `dispatched`
 (handed to the executor), `decided`, `input_first` and `input_last` (first and last input step or ink
 drawn), `executed`, `result_queued` and `result_sent` (handed to the transport and written to the data
-channel), `frame_captured` and `frame_sent` (the first frame after the input), and for ink and other
+channel), `frame_composed`, `frame_captured`, `frame_arrived`, `frame_encode_start`, `frame_encoded` and
+`frame_sent` (the first new picture sent after the input, whatever changed in it, so the cursor or
+the avatar window counts: its composition time, the vsync a refresh before the present target Windows
+stamps the picture with, never after `frame_arrived` (in `stages_version` 3 and earlier it was the
+present target, about 12 ms after `frame_arrived` at 60 Hz); its `capture_mark.mono_ns`, never after
+`frame_sent`; the pipeline taking the picture from capture; the encode starting and ending; and str0m
+taking it), and for ink and other
 drawings `presented` (the overlay put it on screen; drawings are answered at hand-off, before this). For a memory update:
 `received`, `applied`, `committed` (the store's fsync finished), `ack_queued` and `ack_sent`.
+`stages_version` 1 rows wrote the composition time as `frame_captured` and had no `frame_composed`, and
+their `command_id` was `null` for the server's ids. Version 2 rows have no `input_steps`, `waited_for`,
+`frame_arrived`, `frame_encode_start` or `frame_encoded`.
+
+`input_last` → `frame_composed` is the app's and Windows' part of a change becoming visible; from
+`frame_composed` on it is ours: `frame_arrived` (capture handing the picture over), the wait for the
+send slot and scaling to `frame_encode_start`, the encode to `frame_encoded`, and the hand-off to
+`frame_sent`. `presented` is only the overlay's own drawings, not a change in the app. Because any
+new composite counts, `input_last` → `frame_composed` can be shorter than the app's own response; join
+the row's `action` with `e2e.visual_evidence` for `first_region_ns`. An `e2e.prediction` also resolves
+on any composite.
 
 `portos wifedive timeline <recording dir>` draws these rows; for older recordings without them it pairs
 the messages (`memory.update` with `memory.updated` by `update_id`, a ready command with its result by
@@ -262,8 +309,14 @@ the messages (`memory.update` with `memory.updated` by `update_id`, a ready comm
 server's side comes from our `telemetry.report` command records: `input_video_capture_ntp_ms` is placed
 on the recording axis through the `video.h264` rows' `capture_mark`, and `capture_to_ready_ms` gives
 when the command was ready. Percentiles in its tables and histograms are by nearest rank. Visible time is the first frame
-after the input (`frame_captured` or `visible_change`), or for ink the overlay's `presented` stamp; the timeline's
+after the input (`frame_composed`, `frame_captured` in version 1 rows, or `visible_change`), or for ink the overlay's `presented` stamp; the timeline's
 latency tables split into the client's time and the agent's, and its waterfall draws one row per command.
+Its "Where the time goes" charts join `e2e.action_stages` with `e2e.visual_evidence` by `action`, take
+the network from `e2e.ice_rtt` and, when the app-specific change came after the stage row's frame, the
+split of the first new picture composed at or after it from its `video.h264` row. The cycle chart
+finds a model turn's end in `batch_seq` (the last command of a batch), `e2e.command_ready` `turn`,
+`e2e.speech_start` / `speech_end`, `e2e.interrupted`, `e2e.spoken_summary` and incoming `memory.update`
+rows with `upsert_tasks`; `computer.commands` carries no response id.
 
 The Rust reader in `portos_skydive::recording` schedules both directions by `dt_ns` and `seq`. It restores
 the type on text events, rebuilds binary history frames from the redacted page on the final

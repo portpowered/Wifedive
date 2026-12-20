@@ -49,6 +49,7 @@ use crate::chord::{Chord, shortcut_keys};
 use crate::classify::{Button, Classifier, HookEvent, KeyState};
 use crate::deadzone::{DEFAULT_DEADZONE_PX, DeadZone, Point};
 use crate::edge::{InputEpoch, Kind, PhysicalInput, Scope};
+use crate::timing::{AtomicSpread, Spread};
 
 /// How often the hook thread reconciles what the classifier holds with the OS.
 pub const RECONCILE_MS: u32 = 250;
@@ -78,6 +79,11 @@ pub struct MonitorStats {
     /// Real pointer motion inside the dead zone (jitter, a resting hand, a move with no change):
     /// ignored, so it bumped nothing and queued nothing.
     pub deadzone: u64,
+    /// How long each callback's own work took, in microseconds (entry to handing the event on).
+    pub callback_us: Spread,
+    /// How late each callback started after its event's time stamp, in milliseconds (the
+    /// event's `time` against `GetTickCount`, so at the tick's resolution).
+    pub late_ms: Spread,
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +95,8 @@ struct Counters {
     slow: AtomicU64,
     reconciled: AtomicU64,
     deadzone: AtomicU64,
+    callback_us: AtomicSpread,
+    late_ms: AtomicSpread,
 }
 
 impl Counters {
@@ -101,6 +109,8 @@ impl Counters {
             slow: self.slow.load(Ordering::Relaxed),
             reconciled: self.reconciled.load(Ordering::Relaxed),
             deadzone: self.deadzone.load(Ordering::Relaxed),
+            callback_us: self.callback_us.snapshot(),
+            late_ms: self.late_ms.snapshot(),
         }
     }
 }
@@ -222,6 +232,28 @@ fn refresh_dpi(zone: &mut DeadZone) {
 
 /// Counts a callback that answered more than [`SLOW_MS`] after its event (`time`, on the tick
 /// count). A time stamp ahead of the tick count is not late.
+/// Runs a callback's work for an event stamped `time`, recording how late it started and how long
+/// it took (two clock reads and a few atomic adds: nothing allocates).
+fn timed(time: u32, work: impl FnOnce()) {
+    let started = Instant::now();
+    // SAFETY: no arguments.
+    let late = unsafe { GetTickCount() }.wrapping_sub(time);
+    work();
+    let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    CTX.with(|c| {
+        if let Ok(guard) = c.try_borrow()
+            && let Some(ctx) = guard.as_ref()
+        {
+            ctx.counters.callback_us.record(took);
+            // A time stamp ahead of the tick count (or wrapped) is no lateness.
+            if late < u32::MAX / 2 {
+                ctx.counters.late_ms.record(u64::from(late));
+            }
+        }
+    });
+    time_answer(time);
+}
+
 fn time_answer(time: u32) {
     // SAFETY: no arguments.
     let late = unsafe { GetTickCount() }.wrapping_sub(time);
@@ -339,14 +371,27 @@ fn message(wparam: WPARAM) -> u32 {
     u32::try_from(wparam).unwrap_or(0)
 }
 
+/// The hook edge of an injected event, for the executor's step stamps.
+fn edge(event: HookEvent) -> crate::timing::HookEdge {
+    match event {
+        HookEvent::ButtonDown(_) | HookEvent::KeyDown(_) => crate::timing::HookEdge::Down,
+        HookEvent::ButtonUp(_) | HookEvent::KeyUp(_) => crate::timing::HookEdge::Up,
+        HookEvent::MouseMove | HookEvent::Wheel => crate::timing::HookEdge::Other,
+    }
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION.cast_signed() && lparam != 0 {
+        let entered = Instant::now();
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, `lparam` points to an MSLLHOOKSTRUCT that stays
         // valid for the duration of this call.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
         let injected = info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
-        report(mouse_event(message(wparam), info), Some(Point::new(info.pt.x, info.pt.y)), injected, async_key_down);
-        time_answer(info.time);
+        let event = mouse_event(message(wparam), info);
+        timed(info.time, || report(event, Some(Point::new(info.pt.x, info.pt.y)), injected, async_key_down));
+        if injected {
+            crate::timing::hook_saw(edge(event), entered, Instant::now());
+        }
     }
     // SAFETY: passes the hook arguments on unchanged; the hook handle may be null.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
@@ -354,13 +399,20 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION.cast_signed() && lparam != 0 {
+        let entered = Instant::now();
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, `lparam` points to a KBDLLHOOKSTRUCT that
         // stays valid for the duration of this call.
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if let Some(event) = key_event(message(wparam), info) {
-            report(event, None, info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0, async_key_down);
+        let injected = info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0;
+        let event = key_event(message(wparam), info);
+        timed(info.time, || {
+            if let Some(event) = event {
+                report(event, None, injected, async_key_down);
+            }
+        });
+        if let Some(event) = event.filter(|_| injected) {
+            crate::timing::hook_saw(edge(event), entered, Instant::now());
         }
-        time_answer(info.time);
     }
     // SAFETY: passes the hook arguments on unchanged; the hook handle may be null.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }

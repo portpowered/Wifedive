@@ -1,4 +1,5 @@
 use super::*;
+use portos_skydive_input::timing::StepKind;
 
 // --- The reflex path -----------------------------------------------------------------------
 
@@ -342,4 +343,23 @@ fn epoch_cleanup_is_not_the_first_wheel_step() {
     assert!(r.timing.effect.first_accepted.is_some());
     assert_eq!(r.timing.effect.first_accepted, r.timing.input.last_accepted);
     assert_eq!(r.timing.effect.last_accepted, r.timing.input.last_accepted);
+    let logged: Vec<_> = r.timing.log.iter().map(|s| s.kind).collect();
+    assert_eq!(logged, [StepKind::Wheel], "a cleanup release is not one of the command's steps");
+}
+
+#[test]
+fn a_double_click_logs_each_button_edge_with_its_send_times() {
+    let (mut ex, _log, epoch) = rig();
+    let r = run(&mut ex, &epoch, Command::Click { button: Button::Left, count: 2 });
+    assert_eq!(r.outcome, Outcome::Succeeded);
+    let steps: Vec<_> = r.timing.log.iter().copied().collect();
+    let kinds: Vec<_> = steps.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [StepKind::ButtonDown, StepKind::ButtonUp, StepKind::ButtonDown, StepKind::ButtonUp]);
+    assert_eq!(r.timing.log.omitted, 0);
+    for s in &steps {
+        let (first, last) = (s.first_send.unwrap(), s.last_send.unwrap());
+        assert!(s.start <= first && first <= last && last <= s.end, "{s:?}");
+        assert!(s.accepted && s.calls == 1, "{s:?}");
+    }
+    assert!(steps.windows(2).all(|w| w[0].end <= w[1].start), "one after another");
 }

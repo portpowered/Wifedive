@@ -1,14 +1,15 @@
 //! Outbound application payloads at the str0m write boundary.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaTime, Mid};
 
-use super::{Driver, SEND_BUFFER, WireEvent, WireTap};
+use super::{Driver, HISTORY_IN_CHANNEL, OUTBOUND_TEXT_BYTES, SEND_BUFFER, WireEvent, WireTap};
 use crate::timing::{Timing, VideoTiming};
-use crate::transport::{Inbound, Outbound, VideoMark};
+use crate::transport::{CloseReason, Inbound, Outbound, VideoMark};
 
 pub(super) struct DcMessage {
     binary: bool,
@@ -17,45 +18,121 @@ pub(super) struct DcMessage {
     data: Vec<u8>,
 }
 
+/// Data-channel messages waiting for the channel to open or for room: texts go first, history
+/// after, each queue in the order it was taken. The core orders history frames only among
+/// themselves (core spec 8, O5), and its other guarantees order texts among themselves, so a text
+/// may overtake waiting history. Not past `session.close` (O7): once it is taken, it and
+/// everything after it wait behind the history, so the wire order from there is the order taken.
+#[derive(Default)]
+pub(super) struct Pending {
+    texts: VecDeque<DcMessage>,
+    text_bytes: usize,
+    history: VecDeque<DcMessage>,
+    history_bytes: usize,
+    /// `session.close` was taken.
+    closing: bool,
+}
+
+impl Pending {
+    /// Queues a text: first in line unless the session is closing. Over [`OUTBOUND_TEXT_BYTES`]
+    /// of texts waiting, the session ends.
+    fn text(&mut self, message: DcMessage) -> Result<(), CloseReason> {
+        if self.closing || is_session_close(&message.data) {
+            self.closing = true;
+            self.later(message);
+            return Ok(());
+        }
+        self.text_bytes = self.text_bytes.saturating_add(message.data.len());
+        self.texts.push_back(message);
+        if self.text_bytes > OUTBOUND_TEXT_BYTES {
+            return Err(CloseReason::OutboundBacklog { capacity: OUTBOUND_TEXT_BYTES, fill: self.text_bytes });
+        }
+        Ok(())
+    }
+
+    /// Queues a message behind the history.
+    fn later(&mut self, message: DcMessage) {
+        self.history_bytes = self.history_bytes.saturating_add(message.data.len());
+        self.history.push_back(message);
+    }
+
+    /// The next message to write, and whether it is a text.
+    fn front(&self) -> Option<(&DcMessage, bool)> {
+        self.texts.front().map(|m| (m, true)).or_else(|| self.history.front().map(|m| (m, false)))
+    }
+
+    fn pop(&mut self, text: bool) {
+        let (queue, bytes) = if text { (&mut self.texts, &mut self.text_bytes) } else { (&mut self.history, &mut self.history_bytes) };
+        if let Some(message) = queue.pop_front() {
+            *bytes = bytes.saturating_sub(message.data.len());
+        }
+    }
+
+    /// Bytes waiting, texts and history.
+    fn bytes(&self) -> usize {
+        self.text_bytes.saturating_add(self.history_bytes)
+    }
+}
+
+/// `session.close`, which nothing may follow. Only a short text is parsed for its type.
+fn is_session_close(data: &[u8]) -> bool {
+    const LONGEST: usize = 256;
+    const NEEDLE: &[u8] = b"\"session.close\"";
+    data.len() <= LONGEST
+        && data.windows(NEEDLE.len()).any(|w| w == NEEDLE)
+        && std::str::from_utf8(data).ok().and_then(crate::events::event_type_borrowed).is_some_and(|t| t == "session.close")
+}
+
 impl Driver {
     /// Takes one message the caller queued: messages wait for the channel,
-    /// media goes out now or is dropped (before DTLS is up).
-    pub(super) fn take(&mut self, message: Outbound) {
+    /// media goes out now or is dropped (before DTLS is up). Too many texts waiting end the
+    /// session.
+    pub(super) fn take(&mut self, message: Outbound) -> Result<(), CloseReason> {
         match message {
             Outbound::Text(text) => {
-                self.pending_messages.push_back(DcMessage { binary: false, history: false, data: text.into_bytes(), tag: None });
+                self.pending.text(DcMessage { binary: false, history: false, data: text.into_bytes(), tag: None })?;
             }
             Outbound::HistoryText(text) => self.take_history(false, text.into_bytes()),
             Outbound::Binary(bytes) => self.take_history(true, bytes),
             Outbound::ObservedText(text, tag) => {
-                self.pending_messages.push_back(DcMessage { binary: false, history: false, data: text.into_bytes(), tag: Some(tag) });
+                self.pending.text(DcMessage { binary: false, history: false, data: text.into_bytes(), tag: Some(tag) })?;
             }
             Outbound::Video { annex_b, rtp_time, mark } => self.write_video(annex_b, rtp_time, mark, None),
             Outbound::ObservedVideo { annex_b, rtp_time, mark, timing } => self.write_video(annex_b, rtp_time, mark, Some(timing)),
             Outbound::Audio { opus, rtp_time, pcm } => {
                 let sent = self.write_media(self.audio_mid, Codec::Opus, Frequency::FORTY_EIGHT_KHZ, rtp_time, opus, |tap, data| {
-                    tap(WireEvent::Audio { incoming: false, rtp_time, data, pcm: &pcm });
+                    tap(WireEvent::Audio { incoming: false, rtp_time, data, pcm: pcm.as_ref() });
                 });
                 if sent.is_some() {
                     self.count(|s| s.audio_packets_sent += 1);
                 }
             }
         }
+        Ok(())
     }
 
     fn take_history(&mut self, binary: bool, bytes: Vec<u8>) {
         self.history_taken = self.history_taken.wrapping_add(1);
         self.report_due = true;
-        self.pending_messages.push_back(DcMessage { binary, history: true, data: bytes, tag: None });
+        self.pending.later(DcMessage { binary, history: true, data: bytes, tag: None });
     }
 
+    /// Writes waiting messages while the channel takes them: texts first, then history while the
+    /// channel buffers less than [`HISTORY_IN_CHANNEL`].
     pub(super) fn write_messages(&mut self) -> Result<(), String> {
         if !self.channel_open || !self.connected {
             return Ok(());
         }
         let Some(id) = self.channel else { return Ok(()) };
-        while let Some(message) = self.pending_messages.front() {
+        #[cfg(feature = "test-util")]
+        if self.hold_channel.as_ref().is_some_and(|hold| hold.load(std::sync::atomic::Ordering::Acquire)) {
+            return Ok(());
+        }
+        while let Some((message, text)) = self.pending.front() {
             let Some(mut channel) = self.rtc.channel(id) else { return Ok(()) };
+            if !text && channel.buffered_amount() >= HISTORY_IN_CHANNEL {
+                return Ok(()); // the rest when the channel drains
+            }
             match channel.write(message.binary, &message.data) {
                 Ok(true) => {
                     if let Some(tag) = message.tag {
@@ -65,7 +142,7 @@ impl Driver {
                         tap(WireEvent::Message { incoming: false, binary: message.binary, data: &message.data });
                     }
                     self.report_due |= message.history;
-                    self.pending_messages.pop_front();
+                    self.pending.pop(text);
                     self.count(|s| s.messages_sent += 1);
                 }
                 Ok(false) => return Ok(()), // no room in SCTP yet
@@ -83,14 +160,9 @@ impl Driver {
         }
         let Some(mut channel) = self.channel.and_then(|id| self.rtc.channel(id)) else { return };
         let buffered = channel.buffered_amount();
-        let waiting: usize = self.pending_messages.iter().map(|message| message.data.len()).sum();
-        let free = u32::try_from(SEND_BUFFER.saturating_sub(buffered.saturating_add(waiting))).unwrap_or(u32::MAX);
+        let free = u32::try_from(SEND_BUFFER.saturating_sub(buffered.saturating_add(self.pending.bytes()))).unwrap_or(u32::MAX);
         self.report_due = false;
-        let report = Inbound::Buffered { free, taken: self.history_taken };
-        match self.backlog.back_mut() {
-            Some(last @ Inbound::Buffered { .. }) => *last = report,
-            _ => self.backlog.push_back(report),
-        }
+        self.backlog.report(Inbound::Buffered { free, taken: self.history_taken });
     }
 
     fn write_video(&mut self, annex_b: Vec<u8>, rtp_time: u64, mark: Option<VideoMark>, timing: Option<VideoTiming>) {
@@ -124,7 +196,7 @@ impl Driver {
         clock: Frequency,
         rtp_time: u64,
         data: Vec<u8>,
-        event: impl FnOnce(&WireTap, &[u8]),
+        event: impl FnOnce(&WireTap, &Arc<[u8]>),
     ) -> Option<Instant> {
         let mid = mid.filter(|_| self.connected)?;
         let writer = self.rtc.writer(mid)?;

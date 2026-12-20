@@ -108,6 +108,7 @@ pub(super) fn route(input: &Input) -> Routed {
         InputKind::DcOversized => {
             Routed::Lifecycle(LifecycleInput::Rejected(Rejection::Codec(crate::wire::types::RejectReason::Oversized)))
         }
+        InputKind::ChunkReady(c) => Routed::Memory(MemoryInput::Chunk(c)),
         InputKind::Assembled(a) => Routed::Memory(MemoryInput::Assembled(a)),
         InputKind::DcBuffered { free, taken } => Routed::History(HistoryInput::Buffered { free, taken }),
         // Decoded by `Schedule::apply` before routing; its owner follows from the decoded type.
@@ -120,7 +121,7 @@ pub(super) fn route(input: &Input) -> Routed {
         InputKind::ExecReport(r) => Routed::Commands(r, false),
         InputKind::OverlayRefused(r) => Routed::Commands(r, true),
         InputKind::OverlayReport(_) => Routed::Dropped(Dropped::Presented),
-        InputKind::StoreCommitted => Routed::Memory(MemoryInput::StoreCommitted),
+        InputKind::StoreCommitted(r) => Routed::Memory(MemoryInput::StoreCommitted(r)),
         InputKind::StoreFailed => Routed::Memory(MemoryInput::StoreFailed),
         InputKind::HistoryFrames(f) => Routed::History(HistoryInput::Frames(f)),
         InputKind::HistoryJson { index, bytes } => Routed::History(HistoryInput::Json { index, bytes }),

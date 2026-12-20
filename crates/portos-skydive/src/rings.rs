@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use portos_skydive_core::input::{InputKind, PhysicalInput, PhysicalKind, Scope};
+use portos_skydive_core::input::{ChunkReady, InputKind, PhysicalInput, PhysicalKind, Scope};
 use portos_skydive_core::overflow::Overflow;
 use portos_skydive_core::time::MonoTime;
 use portos_skydive_transport::transport::Inbound;
 
+use crate::edge::job::ChunkDecoder;
 use crate::edge::{LoopClock, UiIn};
 
 /// An item as its thread sent it: when (the session's monotonic clock) and its place among its
@@ -472,19 +473,122 @@ pub const fn capture_spared(k: &InputKind) -> bool {
     matches!(k, InputKind::DisplayEpoch(_))
 }
 
+/// What the transport ring carries: the link's reports, and the `memory.update` chunks the sender
+/// decoded into job slots on its own thread, in the place of their text (core spec 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportIn {
+    Link(Inbound),
+    /// A chunk, its bytes in job slot `chunk.slot`; `at` is when its text was received.
+    Chunk {
+        chunk: ChunkReady,
+        at: Option<std::time::Instant>,
+    },
+}
+
+/// The transport ring's sending end (the pump's). With a [`ChunkDecoder`] it decodes each
+/// `memory.update` chunk into a job slot as it sends it, on the sender's thread, so the loop never
+/// holds a chunk's text; every other report, and a chunk the decoder does not take, goes as it is,
+/// in order.
+#[derive(Clone)]
+pub struct TransportTx {
+    ring: InRing<TransportIn>,
+    chunks: Option<ChunkDecoder>,
+}
+
+impl TransportTx {
+    #[must_use]
+    pub const fn new(ring: InRing<TransportIn>) -> Self {
+        Self { ring, chunks: None }
+    }
+
+    /// Decodes chunks with `decoder` from now on.
+    #[must_use]
+    pub fn with_chunks(mut self, decoder: ChunkDecoder) -> Self {
+        self.chunks = Some(decoder);
+        self
+    }
+
+    /// `i` as the ring carries it: a chunk decoded into a slot, or the report itself.
+    fn prepare(&self, i: Inbound) -> TransportIn {
+        let (text, at) = match &i {
+            Inbound::Text(text) => (text, None),
+            Inbound::ReceivedText { text, at } => (text, Some(*at)),
+            _ => return TransportIn::Link(i),
+        };
+        match self.chunks.as_ref().and_then(|d| d.decode(text)) {
+            Some(chunk) => TransportIn::Chunk { chunk, at },
+            None => TransportIn::Link(i),
+        }
+    }
+
+    /// A refused chunk's slot goes back: nothing will read it.
+    fn refused(&self, e: SendError<TransportIn>) -> SendError<TransportIn> {
+        if let (SendError::Full(TransportIn::Chunk { chunk, .. }) | SendError::Disconnected(TransportIn::Chunk { chunk, .. }), Some(d)) =
+            (&e, &self.chunks)
+        {
+            d.release(chunk.slot);
+        }
+        e
+    }
+
+    /// Sends `i` stamped now ([`InRing::send`]).
+    ///
+    /// # Errors
+    /// As for [`InRing::send`]; a refused chunk's slot has already gone back.
+    pub fn send(&self, i: Inbound) -> Result<(), SendError<TransportIn>> {
+        self.ring.send(self.prepare(i)).map_err(|e| self.refused(e))
+    }
+
+    /// Sends `i` with an earlier stamp ([`InRing::send_at`]).
+    ///
+    /// # Errors
+    /// As for [`Self::send`].
+    pub fn send_at(&self, stamp: MonoTime, i: Inbound) -> Result<(), SendError<TransportIn>> {
+        self.ring.send_at(stamp, self.prepare(i)).map_err(|e| self.refused(e))
+    }
+
+    /// Sends `i` as it is, using the reserved room ([`InRing::send_last`]).
+    ///
+    /// # Errors
+    /// As for [`InRing::send_last`].
+    pub fn send_last(&self, i: Inbound) -> Result<(), SendError<TransportIn>> {
+        self.ring.send_last(TransportIn::Link(i))
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.ring.capacity()
+    }
+
+    /// The number of items successfully handed to the ring.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn sent(&self) -> u64 {
+        self.ring.sent()
+    }
+
+    #[must_use]
+    pub fn is_disconnected(&self) -> bool {
+        self.ring.is_disconnected()
+    }
+}
+
 /// Whether a transport report wakes the loop: the data channel's messages and its open and close
 /// do (an acknowledgement or a command then starts at once, core spec 3.3); audio, keyframe
 /// requests, inspect receipts and buffer levels wait for the next boundary, as before.
 #[must_use]
-pub const fn transport_wakes(i: &Inbound) -> bool {
+pub const fn transport_wakes(i: &TransportIn) -> bool {
     matches!(
         i,
-        Inbound::Text(_)
-            | Inbound::ReceivedText { .. }
-            | Inbound::Binary(_)
-            | Inbound::ChannelOpen { .. }
-            | Inbound::Connected { .. }
-            | Inbound::Closed(_)
+        TransportIn::Chunk { .. }
+            | TransportIn::Link(
+                Inbound::Text(_)
+                    | Inbound::ReceivedText { .. }
+                    | Inbound::Binary(_)
+                    | Inbound::ChannelOpen { .. }
+                    | Inbound::Connected { .. }
+                    | Inbound::Closed(_)
+            )
     )
 }
 
@@ -510,7 +614,7 @@ pub mod cap {
 #[derive(Clone)]
 pub struct Senders {
     /// The pump's reports; on overflow it reports the cause on the separate terminal channel.
-    pub transport: InRing<Inbound>,
+    pub transport: TransportTx,
     pub(crate) transport_failure: InRing<Overflow>,
     pub job: InRing<InputKind>,
     pub capture: InRing<InputKind>,
@@ -521,11 +625,11 @@ pub struct Senders {
 }
 
 #[cfg(test)]
-type BeforeTransport = Box<dyn FnOnce(&mut RingRx<Inbound>) + Send>;
+type BeforeTransport = Box<dyn FnOnce(&mut RingRx<TransportIn>) + Send>;
 
 /// The loop's ends, one per source.
 pub struct Rings {
-    pub transport: RingRx<Inbound>,
+    pub transport: RingRx<TransportIn>,
     pub(crate) transport_failure: RingRx<Overflow>,
     pub job: RingRx<InputKind>,
     pub capture: RingRx<InputKind>,
@@ -545,7 +649,7 @@ impl Rings {
         // Hooks and capture marks do not wake the loop: motion comes at up to 1 kHz, marks at the
         // capture rate, and neither has an answer that waits on it.
         let (transport, transport_rx) = InRing::new(cap::TRANSPORT, 0, Policy::Fail, c());
-        let transport = transport.waking(transport_wakes);
+        let transport = TransportTx::new(transport.waking(transport_wakes));
         let (transport_failure, failure_rx) = InRing::new(1, 0, Policy::Fail, c());
         let transport_failure = transport_failure.waking(always);
         let (job, job_rx) = InRing::new(cap::JOB, 0, Policy::Fail, c());

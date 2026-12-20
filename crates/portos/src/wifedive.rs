@@ -246,11 +246,13 @@ fn status_lines(status: &Value) -> String {
 
 fn latency_lines(lines: &mut Vec<String>, latency: &Value) {
     if let Some(stages) = latency["stages"].as_object().filter(|s| !s.is_empty()) {
-        lines.push("Latency in µs (p50 / p95 / max)".into());
+        lines.push("Latency in µs (p50 / p90 / p99 / max)".into());
         for (stage, values) in stages {
-            if let (Some(p50), Some(p95), Some(max)) = (values["p50_us"].as_u64(), values["p95_us"].as_u64(), values["max_us"].as_u64()) {
+            let [p50, p90, p99, max] = ["p50_us", "p90_us", "p99_us", "max_us"].map(|k| values[k].as_u64());
+            if let (Some(p50), Some(max)) = (p50, max) {
                 let label = if latency["estimates"][stage].is_string() { " (estimate)" } else { "" };
-                lines.push(format!("  {stage}{label} {p50} / {p95} / {max}"));
+                let (p90, p99) = (p90.unwrap_or(0), p99.unwrap_or(0));
+                lines.push(format!("  {stage}{label} {p50} / {p90} / {p99} / {max}"));
             }
         }
     }
@@ -275,15 +277,16 @@ fn response_lines(lines: &mut Vec<String>, summary: &Value) {
         for (kind, group) in kinds.as_object().into_iter().flatten() {
             let coverage = &group["coverage"];
             lines.push(format!("Response latency — {source} / {kind}   {} / {} measured", coverage["measured"], coverage["eligible"]));
-            lines.push("  samples    p50    p95".into());
+            lines.push("  samples    p50    p90    p99    max".into());
             for (key, label) in [
                 ("request_to_decision", "Request → decision"),
                 ("decision_to_visible", "Decision → visible"),
                 ("request_to_visible", "Request → visible"),
             ] {
                 let v = &group[key];
-                if let (Some(p50), Some(p95)) = (v["p50_us"].as_u64(), v["p95_us"].as_u64()) {
-                    lines.push(format!("  {label}    {}    {}    {}", v["count"], millis(p50), millis(p95)));
+                if let (Some(p50), Some(max)) = (v["p50_us"].as_u64(), v["max_us"].as_u64()) {
+                    let [p90, p99] = ["p90_us", "p99_us"].map(|k| millis(v[k].as_u64().unwrap_or(0)));
+                    lines.push(format!("  {label}    {}    {}    {p90}    {p99}    {}", v["count"], millis(p50), millis(max)));
                 }
             }
         }
@@ -337,12 +340,15 @@ mod tests {
     #[test]
     fn response_latency_shows_coverage_and_only_measured_stages() {
         let status = json!({"latency":{"e2e":{"groups":{"voice":{"scroll":{"coverage":{"measured":1,"eligible":2},
-            "request_to_visible":{"count":1,"p50_us":133_333,"p95_us":133_333}}}},"last":{"kind":"scroll","speech_quality":"vad_estimate"},
-            "unmeasured":{"no_visual_change":1}}}});
+            "request_to_visible":{"count":1,"p50_us":133_333,"p90_us":140_000,"p95_us":150_000,"p99_us":160_000,"max_us":170_001}}}},
+            "last":{"kind":"scroll","speech_quality":"vad_estimate"},"unmeasured":{"no_visual_change":1}},
+            "stages":{"ice_rtt":{"count":3,"p50_us":4_000,"p90_us":5_000,"p95_us":5_000,"p99_us":6_000,"max_us":7_000}}}});
         let human = status_lines(&status);
         for part in ["voice / scroll", "1 / 2 measured", "133.333 ms", "vad estimate", "1 no visual change"] {
             assert!(human.contains(part));
         }
+        assert!(human.contains("133.333 ms    140.000 ms    160.000 ms    170.001 ms"), "p50, p90, p99 and max: {human}");
+        assert!(human.contains("(p50 / p90 / p99 / max)") && human.contains("ice_rtt 4000 / 5000 / 6000 / 7000"), "{human}");
         assert!(!human.contains("Decision → visible"));
     }
 

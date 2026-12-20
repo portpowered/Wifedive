@@ -91,6 +91,11 @@ impl Reduction {
         unsafe { gpu.context.CopyResource(&slot.luma, small) };
         // SAFETY: the source box is one in-bounds BGRA pixel, the target is 1x1 BGRA.
         unsafe { gpu.context.CopySubresourceRegion(&slot.marker, 0, 0, 0, 0, texture, 0, Some(&raw const self.marker)) };
+        // Hand the reduction to the GPU now: the immediate context otherwise keeps it until
+        // something else flushes (the next encode), and the pacer only waits a moment for the
+        // reading before it sends the picture as a change.
+        // SAFETY: Flush only submits the context's queued commands; the context is valid.
+        unsafe { gpu.context.Flush() };
         Some(())
     }
 
@@ -111,6 +116,11 @@ impl Reduction {
         while let Some(change) = self.pending.retire(|i| self.ring.get(i)?.read(gpu), false) {
             out.push_back(change);
         }
+    }
+
+    /// Tiles left out of later readings (the avatar's window covers them).
+    pub fn exclude(&mut self, tiles: u64) {
+        self.pending.exclude = tiles;
     }
 
     /// Every reading still in flight, ready or not.
@@ -143,6 +153,8 @@ struct Pending {
     head: usize,
     len: usize,
     detector: Detector,
+    /// The avatar's tiles, left out of the comparison.
+    exclude: u64,
 }
 
 impl Pending {
@@ -178,7 +190,7 @@ impl Pending {
         self.head = (i + 1) % DEPTH;
         self.len -= 1;
         if let Some((image, color)) = sample {
-            return Some(self.detector.observe(at, epoch, image, color == ARMED, color == RESPONSE));
+            return Some(self.detector.observe_masked(at, epoch, image, color == ARMED, color == RESPONSE, self.exclude));
         }
         self.detector = Detector::default();
         Some(Change { source_ns: at, epoch, dropped: 1, ..Change::default() })

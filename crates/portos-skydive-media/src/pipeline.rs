@@ -6,7 +6,7 @@
 //!
 //! The pictures are fitted to the captured display ([`crate::geom`]): the
 //! encoders are made at the fitted sizes, each at the lowest level that fits
-//! (`level_for`), and made again when a display change changes them.
+//! (`Pacing::level`, from `video_max_fps`), and made again when a display change changes them.
 //! Keyframes come only from events (the first frame, an inspect, a display
 //! change, a new encoder, [`MediaPipeline::request_keyframe`] for PLI/FIR),
 //! never periodically; an asked-for IDR is asked again until one comes out.
@@ -20,13 +20,14 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
 
 use crate::capture::{DisplayCapture, Gpu, Scaler, describe, resolve};
+use crate::change::AvatarCell;
 use crate::clock::{self, ClockMap, MonoTime};
 use crate::encode::{EncodeParams, EncoderInfo, H264Encoder, MfRuntime, device_manager};
 use crate::flow::{Full, StreamGate, SurfaceRing};
 use crate::geom::Letterbox;
-use crate::nal::level_for;
 use crate::pace::{InputHint, PacedFrame, Prediction, SendReason};
 use crate::schedule::{FrameJob, FrameScheduler, InflightMarks, KeyframeLatch};
+use crate::setup::{CaptureSetup, MediaSetup};
 use crate::{
     CONTEXT_BITRATE, CaptureMark, Epoch, Fatal, FrameKind, INSPECT_BITRATE, MediaError, MediaWarnings, MonitorChoice, MonitorRect, Size,
     display_changed,
@@ -79,6 +80,9 @@ pub struct EncodedFrame<'a> {
     pub inspect_selected_at: Option<MonoTime>,
     /// The source picture's own time (earlier than `mark.mono` if repeated).
     pub source: MonoTime,
+    /// When the pipeline took the source picture from capture (for a resent picture, when it
+    /// first did).
+    pub arrived_at: MonoTime,
     /// The picture arrived from capture for this frame (else it was resent).
     pub source_fresh: bool,
     /// Why the pacer sent a context frame (`None` for an inspect).
@@ -91,12 +95,22 @@ pub struct EncodedFrame<'a> {
 struct Pending {
     mark: CaptureMark,
     source: MonoTime,
+    arrived_at: MonoTime,
     fresh: bool,
     submitted_at: MonoTime,
     accepted_at: Option<MonoTime>,
     inspect_selected_at: Option<MonoTime>,
     letterbox: Letterbox,
     send: Option<PacedFrame>,
+}
+
+/// The held capture picture a job encodes.
+struct Picture {
+    texture: ID3D11Texture2D,
+    /// Its composition time.
+    source: MonoTime,
+    /// When it was taken from capture.
+    arrived: MonoTime,
 }
 
 const INFLIGHT: usize = 16;
@@ -133,20 +147,22 @@ impl Lane<WindowsCapture> {
         let config = with.config;
         let letterbox = Letterbox::new(display, kind, dpi_scale, epoch);
         let size = letterbox.picture;
-        // The lowest level that fits the picture and rate; the SPS is
-        // rewritten to the same level.
-        let level = level_for(size, config.pacing.max_fps);
+        // The most frames a second the pacer sends (`video_max_fps`), and the lowest level that
+        // fits the picture at that rate; the SPS is rewritten to the same level.
+        let fps = config.pacing.encoder_fps();
+        let level = config.pacing.level(size);
         let bitrate = match kind {
             FrameKind::Context => config.context_bitrate,
             FrameKind::Inspect => config.inspect_bitrate,
         };
         let params = EncodeParams {
             size,
-            fps: config.pacing.max_fps,
+            fps,
             bitrate,
             gop: NO_PERIODIC_IDR,
             level: Some(u32::from(level)),
             wait_ms: config.encode_wait_ms,
+            quality_vs_speed: Some(config.quality_vs_speed),
         };
         let mut encoder = H264Encoder::new(with.gpu, with.manager, params, config.hardware)?;
         let scaler = Scaler::new(with.gpu, display, size, SURFACES)?;
@@ -154,7 +170,7 @@ impl Lane<WindowsCapture> {
         Ok(Self {
             kind,
             params,
-            info: encoder.info.clone(),
+            info: encoder.info,
             encoder: Some(encoder),
             scaler,
             letterbox,
@@ -192,6 +208,8 @@ pub struct WindowsCapture {
     reduction: Option<crate::capture::change::Reduction>,
     changes: std::collections::VecDeque<crate::change::Change>,
     capture: DisplayCapture,
+    /// The capture method asked for and the one running.
+    capture_setup: CaptureSetup,
     manager: IMFDXGIDeviceManager,
     gpu: Gpu,
     monitor: HMONITOR,
@@ -224,6 +242,8 @@ pub struct MediaPipeline<D: EncoderDevice> {
     resized: bool,
     /// Clicks and key presses the executor injected.
     input: Option<std::sync::Arc<InputHint>>,
+    /// Where our own avatar's windows are: their tiles are left out of change detection.
+    avatar: Option<std::sync::Arc<AvatarCell>>,
 }
 
 impl MediaPipeline<WindowsCapture> {
@@ -234,19 +254,10 @@ impl MediaPipeline<WindowsCapture> {
     pub fn new(config: MediaConfig, first_frame_ms: u32) -> Result<Self, MediaError> {
         let mf = MfRuntime::start()?;
         let (monitor, rect) = resolve(config.monitor)?;
-        let gpu = Gpu::for_monitor(monitor)?;
-        let mut capture = DisplayCapture::new(&gpu, monitor)?;
-        let deadline = clock::now().add_ns(u64::from(first_frame_ms) * clock::NS_PER_MS);
-        let first = loop {
-            if let Some(latest) = capture.latest()? {
-                break latest.time;
-            }
-            if clock::now() >= deadline {
-                return Err(MediaError::Unsupported("no picture from display capture"));
-            }
-            std::thread::yield_now();
-        };
+        let gpu = Gpu::for_monitor(monitor, config.gpu_priority)?;
+        let (capture, capture_setup, first) = DisplayCapture::start(&gpu, monitor, config.capture, first_frame_ms)?;
         let mut scheduler = FrameScheduler::new(config.pacing);
+        scheduler.nominal_refresh(crate::capture::refresh_ns(monitor));
         scheduler.arrived(first, clock::now());
         let display = capture.size();
         let manager = device_manager(&gpu)?;
@@ -264,6 +275,7 @@ impl MediaPipeline<WindowsCapture> {
                 reduction: crate::capture::change::Reduction::new(&gpu, display),
                 changes: std::collections::VecDeque::with_capacity(CHANGES_CAPACITY),
                 capture,
+                capture_setup,
                 manager,
                 gpu,
                 monitor,
@@ -282,6 +294,7 @@ impl MediaPipeline<WindowsCapture> {
             last_source: MonoTime(0),
             resized: false,
             input: None,
+            avatar: None,
         })
     }
 
@@ -294,10 +307,18 @@ impl MediaPipeline<WindowsCapture> {
         self.device.capture.on_arrival(wake)
     }
 
-    /// Where the executor notes the clicks and key presses it injects (the pacer predicts their
-    /// change).
+    /// Where the executor notes the input it injects (the pacer predicts the change of a click or
+    /// a key press, holds steady frames after any input so its change finds the slot free, and
+    /// sends the first picture after it without waiting for its reading).
     pub fn set_input_hint(&mut self, hint: std::sync::Arc<InputHint>) {
         self.input = Some(hint);
+    }
+
+    /// Where the edge keeps our own avatar's windows. Their tiles are left out of every change
+    /// reading, and a picture with no changed tile outside them is not a change for the pacer (it
+    /// goes out as a steady frame; nothing is left out of the pictures sent).
+    pub fn set_avatar(&mut self, avatar: std::sync::Arc<AvatarCell>) {
+        self.avatar = Some(avatar);
     }
 
     /// The outcome of the latest input's prediction, once.
@@ -328,8 +349,21 @@ impl MediaPipeline<WindowsCapture> {
         PipelineInfo {
             adapter: self.device.gpu.adapter.clone(),
             display: self.device.capture.size(),
-            context: self.context.info.clone(),
-            inspect: self.inspect.info.clone(),
+            context: self.context.info,
+            inspect: self.inspect.info,
+        }
+    }
+
+    /// What took effect: both encoders (name, settings accepted and refused, MMCSS), the device's
+    /// GPU priority and the capture method. Fixed-size: the lane reads it every step without
+    /// allocating.
+    #[must_use]
+    pub fn setup(&self) -> MediaSetup {
+        MediaSetup {
+            context: self.context.info,
+            inspect: self.inspect.info,
+            gpu_priority: self.device.gpu.priority,
+            capture: self.device.capture_setup,
         }
     }
 
@@ -411,6 +445,7 @@ impl MediaPipeline<WindowsCapture> {
                 self.gate.replace_lane(lane.kind);
             }
         }
+        self.scheduler.nominal_refresh(crate::capture::refresh_ns(self.device.monitor));
         self.scheduler.force_idr();
         Ok(())
     }
@@ -419,10 +454,21 @@ impl MediaPipeline<WindowsCapture> {
     /// composition time and goes to change detection, so a change is stamped with the composite
     /// that first showed it. Readings the GPU finished go to the lane.
     fn take_pictures(&mut self, now: MonoTime) -> Result<(), MediaError> {
+        // A copy of a few rects under an uncontended lock: no system call on this thread.
+        let exclude = self.avatar.as_ref().map_or(0, |a| a.get().tiles(self.rect));
         let WindowsCapture { reduction, changes, capture, gpu, .. } = &mut self.device;
         let (epoch, scheduler) = (self.epoch.0, &mut self.scheduler);
-        let latest = capture.latest_each(&mut |texture, time| {
-            scheduler.arrived(time, now);
+        // Without readings nothing is classified: every picture is a change.
+        scheduler.classify(exclude != 0 && reduction.is_some());
+        if let Some(r) = reduction.as_mut() {
+            r.exclude(exclude);
+        }
+        let latest = capture.latest_each(&mut |texture, time, pointer_only| {
+            if pointer_only {
+                scheduler.pointer_arrived(time, now);
+            } else {
+                scheduler.arrived(time, now);
+            }
             match reduction {
                 Some(r) => r.sample(gpu, texture, time.0, epoch, changes),
                 None => changes.push_back(crate::change::Change { source_ns: time.0, epoch, dropped: 1, ..Default::default() }),
@@ -433,16 +479,20 @@ impl MediaPipeline<WindowsCapture> {
         if let Some(r) = reduction {
             r.poll(gpu, changes);
         }
+        // `step` cleared the readings: these are this step's, oldest first.
+        for c in changes.iter() {
+            scheduler.classified(MonoTime(c.source_ns), c.still);
+        }
         Ok(())
     }
 
     /// The newest picture for `job`, or `None` if there is none yet or the
     /// display just changed; the job is then put back (its forced IDR or
     /// inspect moves to the next frame).
-    fn picture(&mut self, job: FrameJob) -> Result<Option<(ID3D11Texture2D, MonoTime)>, MediaError> {
+    fn picture(&mut self, job: FrameJob) -> Result<Option<Picture>, MediaError> {
         let display = self.device.capture.size();
         // The texture is a reference-counted COM pointer: cloning it does not allocate.
-        let latest = self.device.capture.latest()?.map(|l| (l.texture.clone(), l.time));
+        let latest = self.device.capture.latest()?.map(|l| Picture { texture: l.texture.clone(), source: l.time, arrived: l.arrived });
         // Two system calls, no allocation. A monitor that is gone keeps its
         // last rect: capture of it ends on its own.
         let rect = describe(self.device.monitor).map_or(self.rect, |(r, _)| r);
@@ -476,16 +526,26 @@ impl MediaPipeline<WindowsCapture> {
 
     fn step_once(&mut self, on_frame: &mut dyn FnMut(EncodedFrame<'_>)) -> Result<u32, MediaError> {
         let now = clock::now();
-        // The input first: a slot due now may be the one its prediction moves.
-        if let Some(at) = self.input.as_ref().and_then(|hint| hint.take()) {
-            self.scheduler.input(at);
+        // The input first: a slot due now may be the one its prediction moves, and a picture that
+        // arrived after it skips its reading's wait.
+        if let Some(hint) = &self.input {
+            // A move first: the server moves the pointer onto its target just before it clicks.
+            if let Some(at) = hint.take_move() {
+                self.scheduler.input_move(at);
+            }
+            if let Some(at) = hint.take() {
+                self.scheduler.input(at);
+            }
+            if let Some(at) = hint.take_step() {
+                self.scheduler.input_step(at);
+            }
         }
         self.take_pictures(now)?;
         let Some(job) = self.scheduler.poll(now) else { return Ok(0) };
-        let Some((texture, source)) = self.picture(job)? else { return Ok(0) };
-        let fresh = source > self.last_source;
+        let Some(picture) = self.picture(job)? else { return Ok(0) };
+        let fresh = picture.source > self.last_source;
         self.stalled = Some(job);
-        let result = self.encode_job(job, texture, source, fresh, now, on_frame);
+        let result = self.encode_job(job, picture, fresh, now, on_frame);
         if !matches!(result, Err(MediaError::EncoderStalled(_))) {
             self.stalled = None;
         }
@@ -495,8 +555,7 @@ impl MediaPipeline<WindowsCapture> {
     fn encode_job(
         &mut self,
         job: FrameJob,
-        texture: ID3D11Texture2D,
-        source: MonoTime,
+        Picture { texture, source, arrived }: Picture,
         fresh: bool,
         now: MonoTime,
         on_frame: &mut dyn FnMut(EncodedFrame<'_>),
@@ -528,10 +587,10 @@ impl MediaPipeline<WindowsCapture> {
         };
         let force_idr = job.force_idr || drained;
         // Stamped once: a new picture at its composition time, a resent one
-        // now. Capture's frame time is the compositor's present target and can
-        // be a little ahead of now; a mark is never later than its taking,
-        // except that marks are at least 1 ms apart, so the encoder's sample
-        // times (100 ns) and the marks' NTP milliseconds both strictly rise.
+        // now. Capture's composition time is never after the picture arrived,
+        // so a mark is never later than its taking, except that marks are at
+        // least 1 ms apart, so the encoder's sample times (100 ns) and the
+        // marks' NTP milliseconds both strictly rise.
         let mono = if fresh { source.min(now) } else { now }.mark_after(self.last_mono);
         self.last_mono = mono;
         let mark = CaptureMark::new(&self.config.clock, job.seq, mono, self.epoch, job.kind == FrameKind::Inspect);
@@ -541,6 +600,7 @@ impl MediaPipeline<WindowsCapture> {
         let pending = Pending {
             mark,
             source,
+            arrived_at: arrived,
             fresh,
             submitted_at: clock::now(),
             accepted_at: None,

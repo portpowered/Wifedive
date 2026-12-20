@@ -23,6 +23,8 @@ enum Observation {
     Marker(Decode, MonoTime),
     Routed(Route, MonoTime),
     Complete(CommandTrace),
+    /// A tick that started at the time and took the nanoseconds.
+    SlowTick(MonoTime, u64, crate::run_loop::TickWork),
 }
 
 pub(crate) struct Observer {
@@ -45,6 +47,11 @@ impl Observer {
     pub(crate) fn command(&self, trace: CommandTrace) {
         self.tx.observe(Observation::Complete(trace));
     }
+
+    /// A tick over `run_loop::SLOW_TICK_NS`, for its `e2e.slow_tick` row.
+    pub(crate) fn slow_tick(&self, started: MonoTime, ns: u64, work: crate::run_loop::TickWork) {
+        self.tx.observe(Observation::SlowTick(started, ns, work));
+    }
 }
 
 pub(crate) fn start(mut collector: Collector, clock: Arc<dyn LoopClock>) -> std::io::Result<(Observer, Worker<LatencySummary>)> {
@@ -61,6 +68,7 @@ pub(crate) fn start(mut collector: Collector, clock: Arc<dyn LoopClock>) -> std:
                     Observation::Marker(marker, at) => collector.mark(marker, at),
                     Observation::Routed(route, at) => collector.route(route, at),
                     Observation::Complete(trace) => collector.command(trace),
+                    Observation::SlowTick(started, ns, work) => collector.slow_tick(started, ns, &work),
                 }
             }
             collector.drops(rx.dropped());

@@ -6,6 +6,149 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-19
+
+- **Call timings.** A new tray window (**Call timings…** in the tray menu, or **Call timings** in
+  Droid settings) lists the recorded calls with their start, length, number of actions and build,
+  and shows for one call, per action kind, where each response cycle went (Us, App / OS, Network,
+  Server (agent)) and our own time by stage, as thin stacked bars and tables (n, avg, p50, p90, p99,
+  max). **Open full timeline** opens the call's timeline page. The numbers come from
+  `portos wifedive timeline --json`, which now prints both breakdowns under stable keys, the
+  recording's length and the build that made it. The tray keeps the pages and numbers in its own
+  cache folder, never beside a recording, reuses them after a restart, and removes them with
+  **Delete my data**.
+- **A server-requested sleep is the server's time.** When an action waited out the agent's own sleep
+  or wait command (`waits.sleep_ns`), the timeline used to count it in our client time. It now moves to
+  Server (agent), renamed from Server (residual), and shows as its own "server-requested sleep" row,
+  not stacked in our stages or in our measured whole. Our other waits (an earlier command still
+  running, the outbox, the guard waiting for your input to go quiet) stay ours.
+
+- **Each build says which commit it came from.** Droid settings has one quiet line under Save and
+  Cancel, `Port OS Wifedive 0.8.2 · 3b84efb · built 2026-12-19 08:24` (local time, `+dirty` when the
+  tree had uncommitted changes), so a locally built installer can be told apart from the last one.
+  `portos --version` prints the same stamp (`-V` the version alone), and each new call recording
+  notes it in its first row (`data.client` of the `signalling` row). Builds without git say
+  `unknown`. The packaging scripts now read the version from `portos -V`. A release build is
+  incremental again unless `PORTOS_BUILD_ID` is set (the release workflow sets it, so its binaries
+  are always stamped afresh), and `SOURCE_DATE_EPOCH`, when set, is the build time.
+- **A click's result no longer waits for the slot its pointer move took.** The server moves the
+  pointer onto its target a few ms before it clicks, and the picture with the moved pointer went out
+  first, so the click's result waited for the next 1/30 s slot (7 to 9 ms a click in recordings).
+  The new `video_hold_early_changes` setting (default `true`) holds a change that cannot show a
+  pending click or key press yet, at most `video_hold_steady_ms`, until a picture that can show it
+  arrives. Offline, on a simulated 60 Hz call at 30 fps, the wait of a click's result after a move
+  falls from 6.8 ms average to 1.7 ms with the avatar hidden (7.8 to 3.7 ms with it shown, where
+  the result waits for its 2 ms change reading). Set it to `false` for the old pacing.
+
+- **Clicks are no longer held while the call captures the screen.** The call now captures the
+  display with DXGI Desktop Duplication instead of Windows Graphics Capture. While a Graphics
+  Capture session runs, Windows holds each mouse button press until the next display refresh, about
+  10 ms a click at 60 Hz; Desktop Duplication does not. The pointer is drawn into the pictures (a
+  move alone still gives a new one), at most 240 a second, and the droid's windows stay out of them.
+  The new `video_capture` setting (`"duplication"`, the default, or `"graphics_capture"`) picks the
+  method; when Desktop Duplication cannot start (a rotated display, a picture format it can neither
+  copy nor convert such as 10-bit, a display on another GPU, or Windows refusing it) the call uses
+  Graphics Capture, and `media.setup.capture` in `portos wifedive status --json`, `calls.jsonl` and
+  the log says which method ran and why.
+  - A desktop Windows composes in 16-bit float, even on an SDR display, is duplicated too (it fell back with "the duplicated picture is not 8-bit BGRA"): a pointer-only picture reuses the last desktop picture and is stamped at the next refresh after the move (at its arrival if that comes first), and on SDR the first picture is converted to 8-bit sRGB. On an HDR display the call waits up to 1 s for a picture Windows converted, else uses Graphics Capture.
+  - The screen video's encode no longer waits for the next screen refresh under Desktop Duplication. The capture thread waited for each picture inside Windows, which held the GPU device the encoder shares, so an encode waited for the next composite. It now asks without waiting and asks again 1 ms later: a picture arrives about 0.5 ms later on average, and a still desktop costs about 1000 short wakeups a second. In a live capture test, a picture's take to encoded fell from 31 to 54 ms p50 (85 to 94 ms p95) to 1.6 to 1.8 ms p50 (3.1 to 3.4 ms p95); in a recorded call the encode averaged 9.0 ms (p90 16.7 ms), against 2.2 ms under Graphics Capture.
+
+- **A click's change no longer waits behind a steady frame.** The screen video stays at 30 fps
+  by default, but for `video_hold_steady_ms` (default 100) after the executor injects input no
+  steady frame goes out, so the change the input brings goes out the moment it arrives once 1/30 s
+  has passed since the last frame. A held steady frame goes out just after the first composite
+  once the hold ends. Setting `video_after_action_ms` (default 0, off) lets the first picture
+  composed after an input skip its up-to-2 ms change reading; it is off because a picture where
+  only the avatar redrew would then take the slot. Set `video_hold_steady_ms` to `0` for the old
+  pacing. The encoders' H.264 level follows `video_max_fps`, so raising it
+  keeps the stream in spec. Recorded `send_reason` is now `change`, `after_action`, `steady` or
+  `keyframe`, and `portos wifedive timeline` shows composition → send and the send-slot wait
+  (`arrived_to_encoder_us`) for each. Offline, on a simulated 60 Hz call at 30 fps, the wait
+  from an input's first changed picture arriving to its encode falls from 9.5 ms average to
+  4.6 ms on a quiet screen with the avatar hidden; on a busy screen, or with the avatar redrawing
+  on every composite, the gain is small (about 9 to 10 ms either way). The wait of all changed
+  frames is unchanged at 30 fps; at `video_max_fps` 60 it falls to under 0.5 ms average.
+
+- **Recording a call no longer works on the call's threads.** The transport thread now hands the
+  recording the frame and microphone samples it sends instead of copying them, the writer no longer
+  has to be woken for each packet, and the files are written in batches about once a second instead
+  of a write per row and file (four per media packet). Offline, on fakes, a recorded call's tick
+  times, `SendInput` steps, frame send times and command round trips match an unrecorded one's
+  within noise (`tests/trace_overhead.rs`), and the writer keeps up where it used to drop rows. The
+  files' contents are unchanged; a call in progress has its files up to a second behind.
+- **The screen video encodes faster.** The H.264 encoder now favours speed over quality
+  (`encoder_quality_vs_speed`, default `0`, the fastest), the device that captures, scales and
+  encodes asks Windows for the highest GPU priority (`video_gpu_priority`, default `7`), the
+  encoder's events are handled on Windows's "Games" multimedia work queue, and the media thread
+  runs above normal priority without power throttling. On an RTX 4090 the local encode bench
+  measured the hardware encoder at 1080p down from 4.5 ms to 3.6 ms on average when the GPU is
+  idle, and from 2.8 ms to 1.8 ms (p99 3.7 ms to 2.7 ms) when it is busy; nearly all of it comes
+  from the speed setting. A setting the
+  encoder or Windows refuses is skipped. `portos wifedive status --json` and each call history
+  entry give what took effect as `media.setup`: each encoder's name, the settings it took and
+  refused, the GPU priority and the thread's priority. A local-only bench
+  (`local_only_encode_bench_1080p`) runs the real encoder on synthetic frames.
+
+- **The character's avatar no longer counts as the screen changing.** Its window is still
+  captured and sent, but change detection now leaves out the tiles it covers. A picture in which
+  only the avatar redrew goes out as a steady frame, does not end a click's wait for the expected
+  picture, and is not taken for an action's visible effect. Recorded `e2e.frame_sample` rows give
+  the number of tiles left out as `masked`. A picture counts as a change only when a tile outside
+  the avatar changed: small differences below the detector's threshold (scaling noise, the cursor)
+  no longer make it one, the pacer now waits for the picture's change reading (up to 2 ms) also
+  when it arrives after the gap, and the reading is handed to the GPU at once instead of with the
+  next encode. Before this every picture went out as `change` while the avatar was shown.
+- **Frame composition times are no longer after the frame arrived.** Windows stamps a captured
+  picture with the display refresh it will be shown at, about 12 ms after the picture reaches us at
+  60 Hz. The composition time is now the refresh before that, never after the picture's arrival, so
+  `composed_to_arrived_us` is no longer negative and recorded `e2e.action_stages` rows are
+  `stages_version` 4. `video_predict_refreshes` now defaults to 1, the same picture the old
+  default of 2 named on the old stamps.
+- **The timeline's charts take an action's own change only when it is the action's.** An
+  app-specific change counts for an action only before the next action's input and the next
+  command; otherwise the action is measured on the first new composite after its input, and each
+  chart says how many actions used each basis and why. A response cycle whose server residual is
+  negative is left out under its own reason, and an older recording's composition stamp after the
+  picture's arrival counts as the arrival. The guide notes that the 64 × 32 change detector cannot
+  see small UI changes, so most clicks show no app-specific change.
+
+- **The timeline shows where a command's time goes.** `portos wifedive timeline` adds two charts
+  above its tables, each switchable by action kind: the response cycle split into our client, the
+  app and Windows, the network round trip and the server's residual, and our own time for one action
+  split into decode, queueing, dispatch, each `SendInput`, the app's change, capture, the encoder's
+  wait, encode and hand-off. Each shows average, p90, p99 and max with the measured whole, n, a
+  tooltip per segment and a table. A cycle counts only while the model's next command is part of the
+  same turn: one that crosses user speech, an interruption, a spoken summary, a task change or
+  another batch's command is left out and counted by reason. Older recordings take the queue,
+  dispatch and button down → up from the stamps they have, show the frame as one combined stage and
+  count actions whose stamps are out of order as invalid; what they lack shows as not recorded.
+- **A large memory update no longer holds up the call.** The chunks of a big update from the
+  model are now decoded off the call's loop as they arrive, so a command sent right behind an
+  8 MiB update starts within two loop steps instead of waiting about 0.7 s, and the loop's step
+  stays well under a millisecond while the update comes in.
+- **The call's loop shows its tick times.** `portos wifedive status --json` and each
+  `portos wifedive history` entry now give the loop's tick time (`tickP50Us`, `tickP99Us`,
+  `tickMaxUs`, `ticksOver2ms`, `ticksOver5ms`), how late it woke (`wakeLateP99Us`,
+  `wakeLateMaxUs`, `wakesLateOver1ms`) and `timerFallbacks`; the daemon log's call-end lines have
+  them too, and a recorded call gets an `e2e.slow_tick` row for each tick over 2 ms.
+- **The call's loop keeps its 5 ms step on a busy computer.** On Windows its thread now joins the
+  "Games" multimedia (MMCSS) task, or runs at the highest normal priority if it cannot, and opts
+  out of power throttling (EcoQoS), so Windows does not slow it down as background work.
+
+### Security and privacy
+
+- Calls capture the same screen as before, now through DXGI Desktop Duplication (Windows Graphics
+  Capture when it cannot start). Nothing new is captured or sent.
+- **Call timings** keeps each call's numbers and pages in the tray's own cache folder on this
+  computer, and **Delete my data** removes them. Nothing from it leaves the computer.
+- `portos --version`, Droid settings and each new call recording name the commit that built the
+  app. Recordings stay on this computer.
+- No new network access, permissions or analytics.
+
+### Upgrade notes
+
+- None.
+
 ## [0.8.2] - 2026-12-18
 
 - **No ChatGPT sign-in card for someone signed in to Codex.** With the Skydive voice, the character

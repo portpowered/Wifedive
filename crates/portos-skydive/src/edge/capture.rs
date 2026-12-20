@@ -30,6 +30,7 @@
 //! The lane logs the pipeline's warnings (not DPI aware, keyframe give-ups) once whenever they
 //! change, and nothing else but counts and error kinds: no id, token or header ever reaches it.
 
+pub mod avatar;
 pub(crate) mod change;
 mod delivery;
 mod epochs;
@@ -57,7 +58,7 @@ use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_media::clock as media;
 use portos_skydive_media::geom::Letterbox;
 use portos_skydive_media::pace::{Prediction, SendReason};
-use portos_skydive_media::{FrameKind, MediaError, MediaWarnings, MonitorRect};
+use portos_skydive_media::{FrameKind, MediaError, MediaSetup, MediaWarnings, MonitorRect};
 use portos_skydive_transport::profile::Size;
 
 use super::clock::Waker;
@@ -88,6 +89,8 @@ pub struct Frame<'a> {
     pub mark: portos_skydive_media::CaptureMark,
     pub kind: FrameKind,
     pub source: media::MonoTime,
+    /// When the pipeline took `source` from capture (for a resent picture, when it first did).
+    pub arrived: media::MonoTime,
     pub source_fresh: bool,
     /// Why the pacer sent a context frame; `None` for an inspect.
     pub reason: Option<SendReason>,
@@ -154,6 +157,11 @@ pub trait FrameSource {
     /// Where the captured display is on the virtual desktop, and its DPI.
     fn monitor_rect(&self) -> MonitorRect;
     fn warnings(&self) -> MediaWarnings;
+    /// What the source set up (its encoders, their settings, the GPU priority); `None` for a
+    /// source that has no encoder of its own. Fixed-size: read every step.
+    fn setup(&self) -> Option<MediaSetup> {
+        None
+    }
 }
 
 /// The real video lane, its pipeline built and waiting on its own thread for the session to start
@@ -199,7 +207,7 @@ impl CaptureLane {
         let thread = thread::Builder::new()
             .name(THREAD_NAME.into())
             .spawn(move || tracing::dispatcher::with_default(&log, || lane_thread(build, maps, &ready_tx, &start_rx)))
-            .map_err(|e| MediaError::Os { what: "the media thread", message: e.to_string() })?;
+            .map_err(|e| MediaError::Os { what: "the media thread", message: e.to_string(), code: None })?;
         let ready = ready.recv_timeout(limit);
         let mut lane =
             Self { sizes: (Size { width: 0, height: 0 }, Size { width: 0, height: 0 }), start: Some(start), thread: Some(thread) };
@@ -256,6 +264,9 @@ where
     S: FrameSource,
     B: FnMut() -> Result<S, MediaError>,
 {
+    // The lane waits on the encoder for every frame: it should wake as soon as a frame is out.
+    // Held for the thread's life and reverted on it.
+    let raised = crate::priority::TimeCritical::above_normal();
     let source = match build() {
         Ok(s) => s,
         Err(e) => {
@@ -266,7 +277,9 @@ where
     let sizes = (picture(&source.letterbox(FrameKind::Context)), picture(&source.letterbox(FrameKind::Inspect)));
     let _ = ready.send(Ok(sizes));
     let Ok(ctx) = start.recv() else { return }; // dropped unstarted
+    ctx.counts.set_thread(raised.raised(), raised.unthrottled());
     Real::new(source, build, maps, ctx).run();
+    // `raised` drops here, at the end of the thread, which reverts the priority.
 }
 
 /// Where a frame's display epoch stands for the core.
@@ -331,6 +344,8 @@ impl Taken {
     fn of(f: &Frame<'_>) -> Self {
         let timing = portos_skydive_transport::timing::VideoTiming {
             captured: f.source.0,
+            marked: f.mark.mono.0,
+            arrived: f.arrived.0,
             submitted: f.submitted.0,
             accepted: f.accepted.map(|at| at.0),
             encoded: f.encoded.0,
@@ -384,6 +399,8 @@ struct Real<S, B> {
     /// Ends the lane's wait when a picture arrives, once a source took it.
     waker: Option<Arc<Waker>>,
     armed: bool,
+    /// The source's setup as last handed to the counts.
+    setup: Option<MediaSetup>,
 }
 
 impl<S: FrameSource, B: FnMut() -> Result<S, MediaError>> Real<S, B> {
@@ -407,6 +424,7 @@ impl<S: FrameSource, B: FnMut() -> Result<S, MediaError>> Real<S, B> {
             recovery: Recovery::default(),
             waker: Waker::new().ok().map(Arc::new),
             armed: false,
+            setup: None,
         };
         if let Some(source) = &mut real.source {
             real.armed = Self::arm(real.waker.as_ref(), source);
@@ -479,6 +497,7 @@ impl<S: FrameSource, B: FnMut() -> Result<S, MediaError>> Real<S, B> {
         if let Some(line) = self.warnings.observe(source.warnings()) {
             tracing::warn!("skydive media: {line}");
         }
+        self.observe_setup(&source);
         self.ctx.counts.inspects_coalesced.store(self.ctx.inspect.coalesced(), Ordering::Relaxed);
         match stepped {
             Ok(_) if alive => {
@@ -500,6 +519,19 @@ impl<S: FrameSource, B: FnMut() -> Result<S, MediaError>> Real<S, B> {
             }
         }
         alive
+    }
+
+    /// Hands a changed setup (a new pipeline or encoder) to the counts, and logs it once.
+    fn observe_setup(&mut self, source: &S) {
+        let setup = source.setup();
+        if setup == self.setup {
+            return;
+        }
+        self.setup = setup;
+        self.ctx.counts.set_setup(setup);
+        if let Some(s) = &setup {
+            tracing::info!("skydive media: {}", super::media::setup_line(s));
+        }
     }
 
     /// Takes the loop's inspect request, if there is one and none is pending.

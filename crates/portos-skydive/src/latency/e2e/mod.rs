@@ -160,7 +160,7 @@ impl Engine {
                     a.result = Some((at, outcome));
                 }
             }
-            Data::FrameSample { frame, epoch, fresh: true, baseline, tiles, marker } => {
+            Data::FrameSample { frame, epoch, fresh: true, baseline, tiles, marker, .. } => {
                 self.frame(Frame { at, ordinal: frame, epoch, baseline, tiles, marker, gap: false });
             }
             Data::FrameGap { frame, epoch } => {
@@ -293,6 +293,11 @@ impl Engine {
         self.totals.record(measurement, t.is_some_and(|t| t.first_action == Some(action)), expired);
         if let Some((f, _)) = visible {
             self.emit(f.at, Data::VisibleChange { turn, batch, action, epoch: f.epoch, frame: f.ordinal });
+        }
+        if a.visual()
+            && let Some(evidence) = visual::evidence(&a, &self.frames, now)
+        {
+            self.emit(now, evidence);
         }
         if let Some(reason) = reason {
             self.emit(now, Data::ActionUnmeasured { turn, batch, action, reason });

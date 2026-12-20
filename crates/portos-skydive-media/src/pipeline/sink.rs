@@ -101,6 +101,7 @@ impl Sink<'_> {
                 accepted_at: p.accepted_at,
                 inspect_selected_at: p.inspect_selected_at,
                 source: p.source,
+                arrived_at: p.arrived_at,
                 source_fresh: p.fresh,
                 reason: p.send.map(|s| s.reason),
                 postponed: p.send.is_some_and(|s| s.postponed),

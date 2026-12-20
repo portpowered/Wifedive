@@ -1,6 +1,11 @@
-//! Tells the frame pacer when the executor injects input that should change the screen (a button
-//! down, a key down, a character key or typed text), so a steady frame can wait for the composite
-//! that should first show it (`video_predict_refreshes`). Moves, ups and wheels are not noted.
+//! Tells the frame pacer when the executor injects input. A click or a key press (a button down, a
+//! key down, a character key or typed text) is noted for prediction, so a steady frame can wait for
+//! the composite that should first show it (`video_predict_refreshes`). Every input step, those
+//! and moves, ups and wheel notches, holds the steady slot so the change finds it free
+//! (`video_hold_steady_ms`), and lets the first picture after it go out without waiting for its
+//! change reading (`video_after_action_ms`). A move is noted as one: the pointer it draws cannot
+//! show the click that follows (`video_hold_early_changes`). A move onto where the pointer already
+//! is draws nothing, and is noted as a step.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +30,14 @@ impl<S> HintSink<S> {
     fn note(&self) {
         self.hint.note(crate::clock::now());
     }
+
+    fn note_step(&self) {
+        self.hint.note_step(crate::clock::now());
+    }
+
+    fn note_move(&self) {
+        self.hint.note_move(crate::clock::now());
+    }
 }
 
 impl<S: InputSink> InputSink for HintSink<S> {
@@ -33,29 +46,42 @@ impl<S: InputSink> InputSink for HintSink<S> {
     }
 
     fn move_to(&mut self, p: ScreenPx) -> Result<(), SinkError> {
+        // A move onto where the pointer already is draws nothing: a step, not a move.
+        if self.inner.cursor() == Some(p) {
+            self.note_step();
+        } else {
+            self.note_move();
+        }
         self.inner.move_to(p)
     }
 
     fn button(&mut self, button: Button, down: bool) -> Result<(), SinkError> {
         if down {
             self.note();
+        } else {
+            self.note_step();
         }
         self.inner.button(button, down)
     }
 
     fn wheel(&mut self, axis: Axis, delta: i32) -> Result<(), SinkError> {
+        self.note_step();
         self.inner.wheel(axis, delta)
     }
 
     fn key(&mut self, key: Key, down: bool) -> Result<(), SinkError> {
         if down {
             self.note();
+        } else {
+            self.note_step();
         }
         self.inner.key(key, down)
     }
 
     fn char_key(&mut self, ch: char, phase: KeyPhase) -> Result<(), SinkError> {
-        if phase != KeyPhase::Up {
+        if phase == KeyPhase::Up {
+            self.note_step();
+        } else {
             self.note();
         }
         self.inner.char_key(ch, phase)
@@ -95,6 +121,13 @@ mod tests {
         sink.wheel(Axis::Vertical, 1).unwrap();
         sink.char_key('a', KeyPhase::Up).unwrap();
         assert_eq!(hint.take(), None);
+        // Each still opens the after-action window; the move is noted as one.
+        assert!(hint.take_move().is_some());
+        assert_eq!(hint.take_move(), None, "taken once");
+        assert!(hint.take_step().is_some());
+        assert_eq!(hint.take_step(), None, "taken once");
+        sink.wheel(Axis::Vertical, 1).unwrap();
+        assert!(hint.take_step().is_some(), "a wheel notch");
         let before = crate::clock::now();
         sink.button(Button::Left, true).unwrap();
         assert!(hint.take().is_some_and(|at| at >= before));
@@ -103,5 +136,10 @@ mod tests {
         assert!(hint.take().is_some());
         sink.text("hi").unwrap();
         assert!(hint.take().is_some());
+        assert_eq!(hint.take_step(), None, "a press is not also a step");
+        // The pointer is at (1, 1) already: no move, but still a step.
+        sink.move_to(ScreenPx { x: 1, y: 1 }).unwrap();
+        assert_eq!(hint.take_move(), None, "a move that draws nothing");
+        assert!(hint.take_step().is_some());
     }
 }

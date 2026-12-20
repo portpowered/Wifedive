@@ -53,6 +53,14 @@ pub(super) fn open_folder(dir: &std::path::Path) {
     }
 }
 
+/// Opens a local file with its default program: a timeline page, in the browser.
+pub(super) fn open_file(path: &std::path::Path) {
+    let program = if cfg!(windows) { "explorer.exe" } else { "open" };
+    if let Ok(mut child) = std::process::Command::new(program).arg(path).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 /// The page's files.
 pub(super) fn serve(agents: &Agents, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let file = page::serve(request.uri().path(), agents);

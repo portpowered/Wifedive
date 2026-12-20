@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portos_skydive_core::effects::Effect;
@@ -17,20 +16,23 @@ mod action;
 mod memory;
 mod observe;
 mod pending;
+mod snapshot;
 mod stamps;
 mod wire;
 use action::{Action, command_stages, match_action};
 use observe::observe;
 use pending::Pending;
+pub(crate) use snapshot::Cell;
+use snapshot::Snapshot;
 use wire::Wire;
 
-use super::histogram::Histogram;
 use super::speech::Response;
 use super::{LatencySummary, SLOWEST, SlowAction, Stage};
-use portos_skydive_core::latency::VideoSummary;
 use portos_skydive_core::latency::event::Data;
 
 const CAP: usize = 256;
+/// Completed commands kept to name what a later one queued behind.
+const RECENT: usize = 8;
 const EXPIRE_NS: u64 = 30_000_000_000;
 const LOG_INTERVAL_NS: u64 = 1_000_000_000;
 type Key = [u8; RESULT_KEY_BYTES];
@@ -68,7 +70,7 @@ fn push<T>(q: &mut VecDeque<T>, item: T) {
 mod routes;
 use super::e2e::bridge::Bridge;
 use super::speech::Audio;
-use portos_skydive_core::latency::e2e::{Measurement, Summary};
+use portos_skydive_core::latency::e2e::Measurement;
 pub(super) use routes::Route;
 use routes::Routes;
 /// A payload-free sample for log formatting and status, assembled on the diagnostics lane.
@@ -102,93 +104,6 @@ impl SlowSample {
     }
 }
 
-#[derive(Clone)]
-struct Snapshot {
-    e2e: Option<Summary>,
-    histograms: Box<[Histogram]>,
-    slowest: Vec<SlowSample>,
-    last_inspect_size: Option<[u32; 2]>,
-    freshness_refusals: u64,
-    omitted_actions: u64,
-    suppressed_slow_logs: u64,
-    dropped_observations: u64,
-    video: VideoSummary,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self {
-            e2e: None,
-            histograms: vec![Histogram::default(); Stage::ALL.len()].into_boxed_slice(),
-            slowest: Vec::with_capacity(SLOWEST),
-            last_inspect_size: None,
-            freshness_refusals: 0,
-            omitted_actions: 0,
-            suppressed_slow_logs: 0,
-            dropped_observations: 0,
-            video: VideoSummary::default(),
-        }
-    }
-}
-
-impl Snapshot {
-    fn record(&mut self, stage: Stage, value: u64) {
-        if let Some(hist) = self.histograms.get_mut(stage as usize) {
-            hist.record(value);
-        }
-    }
-
-    fn finish(&mut self, action: SlowSample) {
-        for (stage, value) in Stage::ALL.into_iter().zip(action.timings) {
-            if let Some(value) = value {
-                self.record(stage, value);
-            }
-        }
-        let i = self.slowest.partition_point(|a| a.score() >= action.score());
-        if i < SLOWEST {
-            if self.slowest.len() == SLOWEST {
-                self.slowest.pop();
-            }
-            self.slowest.insert(i, action);
-        }
-    }
-
-    fn copy_from(&mut self, other: &Self) {
-        self.e2e.clone_from(&other.e2e);
-        self.histograms.clone_from_slice(&other.histograms);
-        self.slowest.clone_from(&other.slowest);
-        self.last_inspect_size = other.last_inspect_size;
-        self.freshness_refusals = other.freshness_refusals;
-        self.omitted_actions = other.omitted_actions;
-        self.suppressed_slow_logs = other.suppressed_slow_logs;
-        self.dropped_observations = other.dropped_observations;
-        self.video = other.video;
-    }
-
-    fn summary(&self) -> LatencySummary {
-        LatencySummary {
-            e2e: self.e2e.clone(),
-            stages: Stage::ALL.into_iter().zip(self.histograms.iter().map(Histogram::summary)).filter(|(_, h)| h.count > 0).collect(),
-            last_inspect_size: self.last_inspect_size,
-            slowest: self.slowest.iter().map(SlowSample::breakdown).collect(),
-            freshness_refusals: self.freshness_refusals,
-            omitted_actions: self.omitted_actions,
-            suppressed_slow_logs: self.suppressed_slow_logs,
-            dropped_observations: self.dropped_observations,
-            video: (self.video != VideoSummary::default()).then_some(self.video),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Cell(Arc<Mutex<Snapshot>>);
-
-impl Cell {
-    pub(crate) fn summary(&self) -> LatencySummary {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).summary()
-    }
-}
-
 pub(crate) struct ExecTiming {
     pub id: IdStr,
     pub started: MonoTime,
@@ -216,6 +131,28 @@ pub(crate) struct Collector {
     writes: VecDeque<(Key, MonoTime, MonoTime)>,
     actions: Vec<Action>,
     acks: memory::Acks,
+    recent: VecDeque<Recent>,
+}
+
+/// A completed command that ran from `selected` to `decided`.
+#[derive(Clone, Copy)]
+struct Recent {
+    action: Option<u64>,
+    kind: portos_skydive_core::latency::CommandKind,
+    selected: MonoTime,
+    decided: MonoTime,
+}
+
+impl Recent {
+    /// The latest command selected before `staged` that was still running then.
+    fn blocking(recent: &VecDeque<Self>, staged: MonoTime) -> Option<portos_skydive_core::latency::event::WaitedFor> {
+        recent.iter().rev().find(|r| r.selected <= staged && r.decided > staged).map(|r| portos_skydive_core::latency::event::WaitedFor {
+            action: r.action,
+            kind: r.kind,
+            busy_ns: r.decided.saturating_since(r.selected),
+            overlap_ns: r.decided.saturating_since(staged),
+        })
+    }
 }
 
 impl Collector {
@@ -244,6 +181,7 @@ impl Collector {
             writes: VecDeque::with_capacity(CAP),
             actions: Vec::with_capacity(CAP),
             acks: memory::Acks::default(),
+            recent: VecDeque::with_capacity(RECENT),
         }
     }
 
@@ -340,7 +278,23 @@ impl Collector {
         }
     }
 
+    /// A loop tick that took `ns` from `started`: one `e2e.slow_tick` row.
+    pub(crate) fn slow_tick(&mut self, started: MonoTime, ns: u64, work: &crate::run_loop::TickWork) {
+        let [transport, executor, capture, overlay, store, job, ui] = work.effects;
+        let effects = portos_skydive_core::latency::event::TickEffects { transport, executor, capture, overlay, store, job, ui };
+        let data = Data::SlowTick { duration_us: ns / NS_PER_US, inputs: work.inputs.into(), effects, text_bytes: work.text_bytes };
+        self.e2e.diagnostic(started, data);
+    }
+
     pub(crate) fn command(&mut self, trace: CommandTrace) {
+        let waited_for = Recent::blocking(&self.recent, trace.staged);
+        if let Some(selected) = trace.selected {
+            let recent = Recent { action: self.e2e.ordinal(trace.id), kind: trace.kind, selected, decided: trace.decided };
+            if self.recent.len() == RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(recent);
+        }
         let Some((key, result)) = self.routes.take_result(trace.id) else {
             // The action can still report its observed stages while the result remains unqueued.
             self.snapshot.omitted_actions = self.snapshot.omitted_actions.saturating_add(1);
@@ -348,7 +302,8 @@ impl Collector {
         };
         let pending =
             self.pending.iter().position(|p| (p.id, p.forwarded) == (trace.id, trace.forwarded)).and_then(|i| self.pending.remove(i));
-        let stamps = pending.as_ref().map_or_else(stamps::Stamps::default, |p| p.stamps);
+        let mut stamps = pending.as_ref().map_or_else(stamps::Stamps::default, |p| p.stamps);
+        stamps.waited_for = waited_for;
         let (received, warned, mut timings) =
             pending.map_or((trace.forwarded, false, [None; Stage::ALL.len()]), |p| (p.received, p.warned, p.sample.timings));
         if let Some(slot) = timings.get_mut(Stage::Outstanding as usize) {

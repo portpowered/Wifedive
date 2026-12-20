@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::clock::NtpMs;
-use crate::nal::{INSPECT_LEVEL, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SPS, nal_type, nal_units};
+use crate::nal::{INSPECT_LEVEL, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SPS, level_for, nal_type, nal_units};
 use crate::{FrameSeq, stime::hex};
 
 fn output(nals: &str, time: i64) -> Vec<u8> {
@@ -14,6 +14,7 @@ fn output(nals: &str, time: i64) -> Vec<u8> {
     let pending = Pending {
         mark: CaptureMark::new(&map, FrameSeq(1), now, letterbox.epoch, true),
         source: now,
+        arrived_at: now,
         fresh: true,
         submitted_at: now,
         accepted_at: Some(now),

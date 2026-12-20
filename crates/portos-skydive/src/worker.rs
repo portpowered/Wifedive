@@ -184,13 +184,21 @@ impl CallStatus {
                 "speech_to_first_command": "Client-side estimate from the last voiced sample to the first command receipt",
                 "encoder_work_estimate": "Media Foundation estimate from successful submission to output, including internal buffering",
             });
-            v["loop"] = json!({ "ticks": s.stats.ticks, "lateTicks": s.stats.late_ticks, "missedBoundaries": s.stats.missed_boundaries, "wokenTicks": s.stats.woken_ticks });
+            v["loop"] = s.stats.to_json();
             if let Some(overflow) = s.overflow() {
                 v["overflow"] = json!(overflow);
             }
-            v["media"] = json!({ "captureRestarts": s.media.restarts, "encoderRestarts": s.media.encoder_restarts });
+            v["media"] = json!({
+                "captureRestarts": s.media.restarts, "encoderRestarts": s.media.encoder_restarts, "setup": s.media.setup_json(),
+            });
             let h = &s.hooks;
-            v["hooks"] = json!({ "physical": h.physical, "injected": h.injected, "motionIgnored": h.deadzone });
+            v["hooks"] = json!({
+                "physical": h.physical,
+                "injected": h.injected,
+                "motionIgnored": h.deadzone,
+                "callbackUs": spread(&h.callback_us),
+                "lateMs": spread(&h.late_ms),
+            });
             let t = &s.transport;
             v["transport"] = json!({ "textsSent": t.texts_sent, "forwarded": t.forwarded, "ringFull": t.ring_full });
             if let Some(recording) = &s.recording {
@@ -608,6 +616,16 @@ impl Session {
     }
 }
 
+/// The quantiles status reports, in thousandths.
+const P50: u64 = 500;
+const P90: u64 = 900;
+const P99: u64 = 990;
+
+/// A hook timing distribution for status: power-of-two bucket bounds, with the exact maximum.
+fn spread(s: &portos_skydive_input::timing::Spread) -> Value {
+    json!({ "count": s.count, "p50": s.quantile(P50), "p90": s.quantile(P90), "p99": s.quantile(P99), "max": s.max })
+}
+
 fn end_refusal(status: &SessionStatus) -> Option<RpcError> {
     for r in [&session::SECURE_DESKTOP, &session::DISPLAY_LOST, &session::SUSPENDED] {
         if status.end_reason == Some(r.reason) {
@@ -837,6 +855,47 @@ mod tests {
         assert_eq!(json["thinking"], false);
         assert_eq!(json["refused"]["count"], 2);
         assert_eq!(json["inkDrawn"], 3);
+    }
+
+    #[test]
+    fn get_status_reports_the_loops_tick_times_and_wake_lateness() {
+        let mut open = open_status(None);
+        let s = &mut open.stats;
+        s.ticks = 100;
+        for _ in 0..99 {
+            s.tick_times.record(200_000);
+        }
+        s.tick_times.record(6_000_000);
+        (s.slow_ticks, s.over_budget) = (1, 1);
+        s.wake_lateness.record(50_000);
+        s.wake_lateness.record(1_500_000);
+        (s.late_wakes, s.timer_fallbacks) = (1, 2);
+        let json = CallStatus { call_state: "open", session: Some(open) }.to_json();
+        assert_eq!(
+            json["loop"],
+            json!({
+                "ticks": 100, "lateTicks": 0, "missedBoundaries": 0, "wokenTicks": 0,
+                "tickP50Us": 209, "tickP99Us": 209, "tickMaxUs": 6_000, "ticksOver2ms": 1, "ticksOver5ms": 1,
+                "wakeLateP99Us": 1_500, "wakeLateMaxUs": 1_500, "wakesLateOver1ms": 1, "timerFallbacks": 2,
+            }),
+            "percentiles at bucket resolution, in µs"
+        );
+    }
+
+    #[test]
+    fn status_reports_how_long_our_hook_callbacks_took_and_how_late_they_ran() {
+        let mut open = open_status(None);
+        let (work, late) = (portos_skydive_input::timing::AtomicSpread::default(), portos_skydive_input::timing::AtomicSpread::default());
+        for us in [40, 40, 40, 3_000] {
+            work.record(us);
+        }
+        late.record(0);
+        late.record(16);
+        open.hooks.callback_us = work.snapshot();
+        open.hooks.late_ms = late.snapshot();
+        let json = CallStatus { call_state: "open", session: Some(open) }.to_json();
+        assert_eq!(json["hooks"]["callbackUs"], json!({ "count": 4, "p50": 63, "p90": 3_000, "p99": 3_000, "max": 3_000 }));
+        assert_eq!(json["hooks"]["lateMs"], json!({ "count": 2, "p50": 0, "p90": 16, "p99": 16, "max": 16 }));
     }
 
     /// Once closed (the worker shuts down), nothing starts a call: not `start`, not `say`.

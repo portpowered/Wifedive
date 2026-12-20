@@ -2,8 +2,8 @@
 //! (spec 4.4).
 
 use crate::bounded::TextRef;
-use crate::ids::IdStr;
 use crate::ids::{Epoch, FrameSeq};
+use crate::ids::{IdStr, Revision};
 pub use crate::overflow::{Overflow, OverflowSource};
 use crate::time::{MonoTime, NtpMs};
 use crate::wire::types::{HeldKeys, RejectReason, Rejected, ResultCode, ResultStatus, TextSource, UpdateHeader};
@@ -90,6 +90,11 @@ pub enum InputKind {
     /// `Schedule::receive_text` without holding it (spec 3.2): Lifecycle closes `protocol_error`
     /// as for `Rejected { Oversized }`.
     DcOversized,
+    /// A chunk of a chunked `memory.update` that the driver decoded off the loop, before it reached
+    /// the transport ring (spec 7): the decoded chunk's fields, its bytes already in job slot
+    /// `slot`. The loop never holds its text. Memory answers it with exactly one of `ChunkPut` (of
+    /// `JobRef::Slot`) or `ChunkRelease`, so the slot always goes back.
+    ChunkReady(ChunkReady),
     InspectSent(InspectSent),
     // Job.
     /// The job joined every chunk of a chunked `memory.update` (answering the last
@@ -117,7 +122,8 @@ pub enum InputKind {
     /// A mandatory effect could not be sent to its lane for a reason other than capacity.
     LaneFailed(FullRing),
     // Store.
-    StoreCommitted,
+    /// The put of this revision is durable (I6). Puts are answered in the order they were sent.
+    StoreCommitted(Revision),
     StoreFailed,
     HistoryFrames(FrameRange),
     /// One legacy event, charged by its encoded length including the JSON envelope.
@@ -145,12 +151,13 @@ impl InputKind {
             | Self::DcText(_)
             | Self::DcRejected(_)
             | Self::DcOversized
+            | Self::ChunkReady(_)
             | Self::InspectSent(_) => Source::Transport,
             Self::Assembled(_) => Source::Job,
             Self::CaptureMark(_) | Self::DisplayEpoch(_) => Source::Capture,
             Self::Physical(_) | Self::ReviewContinue(_) => Source::Hooks,
             Self::ExecReport(_) | Self::OverlayReport(_) | Self::OverlayRefused(_) => Source::Executor,
-            Self::StoreCommitted
+            Self::StoreCommitted(_)
             | Self::StoreFailed
             | Self::HistoryFrames(_)
             | Self::HistoryJson { .. }
@@ -219,6 +226,18 @@ pub struct ExecReport {
 pub struct FrameRange {
     pub first: u32,
     pub count: u32,
+}
+
+/// A `memory.update` chunk the driver decoded before the loop; it comes from the transport, in
+/// wire order. The fields are those `wire::decode_text` gives the chunk;
+/// `len` is the number of bytes decoded into job slot `slot` (1..=32,768).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkReady {
+    pub update_id: IdStr,
+    pub index: u32,
+    pub count: u32,
+    pub len: u32,
+    pub slot: u32,
 }
 
 /// The job's answer for chunk assembly `assembly`: the assembled update's header, or why the bytes

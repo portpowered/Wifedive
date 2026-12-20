@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::server::{self, Decision, Frames};
 
 /// The `e2e.action_stages` stamps, in stage order.
-pub const STAMPS: [&str; 14] = [
+pub const STAMPS: [&str; 18] = [
     "received",
     "decoded",
     "staged",
@@ -22,6 +22,10 @@ pub const STAMPS: [&str; 14] = [
     "result_queued",
     "result_sent",
     "frame_captured",
+    "frame_composed",
+    "frame_arrived",
+    "frame_encode_start",
+    "frame_encoded",
     "frame_sent",
 ];
 pub const ACK_STAMPS: [&str; 5] = ["received", "applied", "committed", "ack_queued", "ack_sent"];
@@ -30,8 +34,39 @@ const LEGACY_MATCH_MS: f64 = 5.0;
 const NS_PER_MS: f64 = 1_000_000.0;
 const US_PER_MS: f64 = 1_000.0;
 
+/// The turn boundaries of [`Model::boundaries`].
+pub const INTERRUPTED: &str = "interrupted in between";
+pub const SPOKEN_SUMMARY: &str = "spoken summary in between";
+pub const TASK_UPDATE: &str = "task changed in between";
+
 /// The message lanes, in drawing order: what a message is about.
 pub const CATEGORIES: [&str; 4] = ["commands", "memory", "telemetry", "control"];
+
+/// Why a paced context frame went out (`send_reason`), in the order the tables list them: a
+/// change sent as it arrived (or at the first slot the gap allowed), an input's first picture sent
+/// without waiting for its change reading, the steady stream, and a steady slot that carried a
+/// forced IDR. Older recordings know only `change` and `steady`.
+pub const SEND_REASONS: [&str; 4] = ["change", "after_action", "steady", "keyframe"];
+
+/// One `video.h264` row's stages, in ms.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameTimes {
+    /// Why it went out, one of [`SEND_REASONS`] (absent for an inspect still or an unknown reason).
+    pub reason: Option<&'static str>,
+    /// The picture's composition time on the recording axis (`composed_mono_ns`, recordings since it was added).
+    pub composed: Option<f64>,
+    /// A frame that sent an earlier picture again.
+    pub repeat: bool,
+    /// Written minus composed, signed; first sends of a picture only.
+    pub composition_to_send: Option<f64>,
+    pub capture_to_send: Option<f64>,
+    pub capture_to_encoder: Option<f64>,
+    /// New pictures only (absent on repeats and before the fields existed).
+    pub composed_to_arrived: Option<f64>,
+    pub arrived_to_encoder: Option<f64>,
+    pub encode: Option<f64>,
+    pub encoded_to_send: Option<f64>,
+}
 
 pub struct Message {
     pub t: f64,
@@ -84,6 +119,20 @@ pub struct Action {
     pub visible_change: Option<f64>,
     /// A `visible_change` was seen but belonged to the next action of the kind, or came too late.
     pub superseded: bool,
+    /// `e2e.visual_evidence.first_region_ns`: the first change the action's own check accepts, so
+    /// app-specific, where the stage row's frame is any new composite (the cursor, the avatar).
+    pub app_change: Option<f64>,
+    /// An `e2e.visual_evidence` row named this action, so [`Self::app_change`] was looked for.
+    pub evidence: bool,
+    /// The row's `stages_version` (1 when absent); `None` for actions paired from older rows.
+    pub stages_version: Option<u64>,
+    /// The executor's injected steps (version 3).
+    pub steps: Vec<Step>,
+    /// How long it queued behind an earlier command still running (`waited_for.overlap_ns`): 0 when
+    /// a version 3 row names none, `None` before version 3.
+    pub queued: Option<f64>,
+    /// The request turn `e2e.command_ready` attributed it to, when it did.
+    pub turn: Option<u64>,
     pub extra: Value,
 }
 
@@ -107,8 +156,10 @@ impl Action {
         self.at("result_sent").or_else(|| self.at("result_queued"))
     }
 
+    /// When the change reached the screen: the frame's composition time. Rows before
+    /// `stages_version` 2 wrote it as `frame_captured`; since then that is the capture mark.
     pub fn visible(&self) -> Option<f64> {
-        self.at("frame_captured").or(self.visible_change)
+        self.at("frame_composed").or_else(|| self.at("frame_captured")).or(self.visible_change)
     }
 
     /// When it first showed: [`Self::visible`], or for ink and other drawings the overlay's `presented`
@@ -116,6 +167,17 @@ impl Action {
     pub fn shown(&self) -> Option<(f64, bool)> {
         self.visible().map(|t| (t, false)).or_else(|| self.at("presented").map(|t| (t, true)))
     }
+}
+
+/// One injected input step of an `e2e.action_stages` row (version 3), on the recording axis.
+#[derive(Debug, Clone, Default)]
+pub struct Step {
+    /// `move`, `button_down`, `button_up`, `wheel`, `key_down` and so on.
+    pub kind: String,
+    /// Its first `SendInput` call started.
+    pub send_start: Option<f64>,
+    /// Its last `SendInput` call returned.
+    pub send_end: Option<f64>,
 }
 
 pub struct Ack {
@@ -133,14 +195,21 @@ pub struct Model {
     pub decisions: Vec<Decision>,
     /// Turn, start and end.
     pub speech: Vec<(u64, f64, Option<f64>)>,
+    /// Where one model turn ends and another starts, besides speech: `e2e.interrupted`,
+    /// `e2e.spoken_summary`, and each `memory.update` that changes a task (a request starting,
+    /// changing or finishing). Time and what it was, sorted by time.
+    pub boundaries: Vec<(f64, &'static str)>,
     pub end: f64,
     /// Rows from before `e2e.action_stages` and `e2e.memory_ack`: bars come from the messages.
     pub legacy: bool,
-    /// Each paced context frame written: why it went out (`change` or `steady`), and its composition
-    /// to send in milliseconds.
+    /// Each paced context frame written: why it went out (one of [`SEND_REASONS`]), and its
+    /// composition to send in milliseconds.
     pub sends: Vec<(String, f64)>,
-    /// ICE round trips of the selected pair, in milliseconds.
-    pub rtt: Vec<f64>,
+    /// ICE round trips of the selected pair: when (recording axis, if the row had a time), and the
+    /// round trip, in milliseconds.
+    pub rtt: Vec<(Option<f64>, f64)>,
+    /// Each recorded frame's own stages, in ms (recordings since these fields were added).
+    pub frames: Vec<FrameTimes>,
     /// Each input's prediction: did its change land on the predicted composite.
     pub predictions: Vec<bool>,
     pub skipped: usize,
@@ -151,6 +220,7 @@ impl Model {
         let mut m = Self::default();
         let mut diagnostics = Vec::new();
         let (mut offset, mut rec_ns, mut video) = (0i64, None, Vec::new());
+        let mut composed_mono = Vec::new();
         for row in rows {
             let t = row["dt_ns"].as_f64().map(|ns| ns / NS_PER_MS).or_else(|| row["dt_ms"].as_f64());
             let Some(t) = t else {
@@ -181,12 +251,36 @@ impl Model {
                         video.push((ntp, mark["mono_ns"].as_i64(), t));
                     }
                     let data = &row["data"];
-                    if let (Some(reason), Some(us)) = (data["send_reason"].as_str(), data["composition_to_send_us"].as_f64()) {
+                    // A repeat (a picture sent again) has no composition → send since this was added.
+                    if let (Some(reason), Some(us), false) =
+                        (data["send_reason"].as_str(), data["composition_to_send_us"].as_f64(), data["repeat"] == true)
+                    {
                         m.sends.push((reason.to_owned(), us / US_PER_MS));
+                    }
+                    let ms = |k: &str| data[k].as_f64().map(|us| us / US_PER_MS);
+                    if data["capture_to_send_us"].is_number() {
+                        composed_mono.push(data["composed_mono_ns"].as_i64());
+                        m.frames.push(FrameTimes {
+                            reason: data["send_reason"].as_str().and_then(|r| SEND_REASONS.into_iter().find(|&k| k == r)),
+                            composed: None,
+                            repeat: data["repeat"] == true,
+                            composition_to_send: ms("composition_to_send_us"),
+                            capture_to_send: ms("capture_to_send_us"),
+                            capture_to_encoder: ms("capture_to_encoder_us"),
+                            composed_to_arrived: ms("composed_to_arrived_us"),
+                            arrived_to_encoder: ms("arrived_to_encoder_us"),
+                            encode: ms("encode_us"),
+                            encoded_to_send: ms("encoded_to_send_us"),
+                        });
                     }
                 }
                 _ => {}
             }
+        }
+        // Composition times are on the capture mark's clock, whose recording origin is `rec_ns`.
+        #[allow(clippy::cast_precision_loss)]
+        for (f, mono) in m.frames.iter_mut().zip(composed_mono) {
+            f.composed = mono.zip(rec_ns).map(|(mono, rec)| (mono - rec) as f64 / NS_PER_MS);
         }
         // Diagnostic `at_ns` counts from the session clock, `dt_ns` from the recorder's origin.
         #[allow(clippy::cast_precision_loss)]
@@ -197,6 +291,10 @@ impl Model {
             m.legacy_actions(&diagnostics, ms);
             m.legacy_acks();
         }
+        let tasks = m.messages.iter().filter(|msg| msg.incoming && msg.kind == "memory.update");
+        let changed = tasks.filter(|msg| msg.data["update"]["upsert_tasks"].as_array().is_some_and(|t| !t.is_empty()));
+        m.boundaries.extend(changed.map(|msg| (msg.t, TASK_UPDATE)));
+        m.boundaries.sort_by(|a, b| a.0.total_cmp(&b.0));
         let types = server::command_types(&m.messages);
         for a in &mut m.actions {
             a.command_type = a.command_id.as_ref().and_then(|id| types.get(id)).cloned();
@@ -208,16 +306,32 @@ impl Model {
 
     fn diagnostics(&mut self, rows: &[Value], ms: impl Fn(&Value) -> Option<f64>) {
         let mut visible = BTreeMap::new();
+        let mut evidence = BTreeMap::new();
         let mut turns: BTreeMap<u64, (Option<f64>, Option<f64>)> = BTreeMap::new();
+        let mut ready_turns = BTreeMap::new();
         for d in rows {
             let at = ms(&d["at_ns"]);
             match d["event"].as_str().unwrap_or("") {
                 "e2e.speech_start" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().0 = at,
                 "e2e.speech_end" => turns.entry(d["turn"].as_u64().unwrap_or(0)).or_default().1 = at,
+                "e2e.command_ready" => {
+                    ready_turns.insert(d["action"].as_u64(), d["turn"].as_u64());
+                }
+                "e2e.interrupted" => self.boundaries.extend(at.map(|t| (t, INTERRUPTED))),
+                "e2e.spoken_summary" => self.boundaries.extend(at.map(|t| (t, SPOKEN_SUMMARY))),
                 "e2e.visible_change" => {
                     visible.insert(d["action"].as_u64(), at);
                 }
+                "e2e.visual_evidence" => {
+                    let first = |key: &str| ms(&d[key]);
+                    evidence.insert(d["action"].as_u64(), [first("first_frame_ns"), first("first_change_ns"), first("first_region_ns")]);
+                }
                 "e2e.action_stages" => self.actions.push(Action {
+                    stages_version: Some(d["stages_version"].as_u64().unwrap_or(1)),
+                    steps: d["input_steps"].as_array().map_or_default(Vec::as_slice).iter().map(|s| step(s, &ms)).collect(),
+                    queued: queued(d),
+                    turn: None,
+                    evidence: false,
                     kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
                     command_type: None,
                     command_id: d["command_id"].as_str().map(str::to_owned),
@@ -227,11 +341,13 @@ impl Model {
                     stamps: STAMPS.map(|s| ms(&d["stamps"][format!("{s}_ns")])),
                     visible_change: None,
                     superseded: false,
+                    app_change: None,
                     extra: serde_json::json!({
                         "ticks_waited": d["ticks_waited"], "waiting_for": d["waiting_for"], "frame_seq": d["frame_seq"], "waits": d["waits"],
+                        "input_steps": d["input_steps"], "waited_for": d["waited_for"],
                     }),
                 }),
-                "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| us / US_PER_MS)),
+                "e2e.ice_rtt" => self.rtt.extend(d["rtt_us"].as_f64().map(|us| (at, us / US_PER_MS))),
                 "e2e.prediction" => self.predictions.extend(d["hit"].as_bool()),
                 "e2e.memory_ack" => self.acks.push(Ack {
                     update_id: d["update_id"].as_str().map(str::to_owned),
@@ -242,7 +358,13 @@ impl Model {
             }
         }
         for a in &mut self.actions {
+            a.turn = ready_turns.get(&a.ordinal).copied().flatten();
             a.visible_change = visible.get(&a.ordinal).copied().flatten();
+            if let Some(&[frame, change, region]) = evidence.get(&a.ordinal) {
+                a.app_change = region;
+                a.evidence = true;
+                a.extra["evidence"] = serde_json::json!({ "first_frame": frame, "first_change": change, "first_region": region });
+            }
         }
         self.speech = turns.into_iter().filter_map(|(turn, (start, end))| Some((turn, start?, end))).collect();
     }
@@ -285,6 +407,7 @@ impl Model {
                 kind: d["kind"].as_str().unwrap_or("unknown").to_owned(),
                 batch_seq: row.and_then(|i| self.messages.get(i)?.data["batch_seq"].as_u64()),
                 ordinal: Some(action),
+                turn: d["turn"].as_u64(),
                 visible_change: at("e2e.visible_change", action).map(|(t, _)| t),
                 ..Action::default()
             };
@@ -320,4 +443,19 @@ impl Model {
             });
         }
     }
+}
+
+/// One `input_steps` entry.
+fn step(s: &Value, ms: impl Fn(&Value) -> Option<f64>) -> Step {
+    Step { kind: s["kind"].as_str().unwrap_or("unknown").to_owned(), send_start: ms(&s["send_start_ns"]), send_end: ms(&s["send_end_ns"]) }
+}
+
+/// `waited_for.overlap_ns` in ms; 0 when a version 3 row has none, `None` before version 3.
+fn queued(d: &Value) -> Option<f64> {
+    const WAITED_FOR_VERSION: u64 = 3;
+    if d["stages_version"].as_u64().unwrap_or(1) < WAITED_FOR_VERSION {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    Some(d["waited_for"]["overlap_ns"].as_u64().map_or(0.0, |ns| ns as f64 / NS_PER_MS))
 }

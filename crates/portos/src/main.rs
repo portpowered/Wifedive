@@ -24,8 +24,12 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+/// `portos --version`: the version and the build stamp the build script set (`build.rs`), so a
+/// locally built installer says which commit it came from. `-V` prints the version alone.
+const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PORTOS_BUILD_STAMP"), ")");
+
 #[derive(Parser)]
-#[command(name = "portos", version, about = "Port OS: control local devices and services, alone or linked to Port OS Cloud.")]
+#[command(name = "portos", version, long_version = LONG_VERSION, about = "Port OS: control local devices and services, alone or linked to Port OS Cloud.")]
 pub struct Cli {
     /// Installation home (default: $`PORTOS_HOME`, then the per-user data directory).
     #[arg(long, global = true, value_name = "DIR")]

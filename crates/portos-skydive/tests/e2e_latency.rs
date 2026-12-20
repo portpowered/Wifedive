@@ -82,10 +82,32 @@ fn fresh_unchanged_frame_is_not_visible() {
     ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
     input(&mut e, 805 * MS, 1, 805 * MS);
     frame(&mut e, 810 * MS, 0, false);
-    e.observe(830 * MS, Data::FrameSample { frame: 2, epoch: 0, fresh: false, baseline: true, tiles: u64::MAX, marker: true });
+    e.observe(830 * MS, Data::FrameSample { frame: 2, epoch: 0, fresh: false, baseline: true, tiles: u64::MAX, marker: true, masked: 0 });
     let m = finish(e);
     assert_eq!(m.reason, Some(Reason::NoVisualChange));
     assert_eq!(m.request_to_visible_us, None);
+}
+
+/// Our own avatar animating is not the screen changing: a scroll that moved nothing else is not
+/// visible, one that scrolled the document still is.
+#[test]
+fn the_avatar_alone_redrawing_does_not_make_an_action_visible() {
+    let only = scene::avatar(false);
+    assert_eq!((only.tiles, only.still), (0, true));
+    assert!(only.masked > 0);
+    let mut e = typed();
+    ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
+    input(&mut e, 805 * MS, 1, 805 * MS);
+    frame(&mut e, 833 * MS, only.tiles, only.marker);
+    assert_eq!(finish(e).reason, Some(Reason::NoVisualChange));
+
+    let scrolled = scene::avatar(true);
+    assert!(scrolled.tiles != 0 && !scrolled.still);
+    let mut e = typed();
+    ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
+    input(&mut e, 805 * MS, 1, 805 * MS);
+    frame(&mut e, 833 * MS, scrolled.tiles, scrolled.marker);
+    assert_eq!(finish(e).input_to_visible_us, Some(28_000));
 }
 
 #[test]
@@ -182,7 +204,7 @@ fn epoch_change_discards_baseline() {
     let mut e = typed();
     ready(&mut e, 800 * MS, 1, CommandKind::Scroll);
     input(&mut e, 805 * MS, 1, 805 * MS);
-    e.observe(833 * MS, Data::FrameSample { frame: 3, epoch: 1, fresh: true, baseline: false, tiles: u64::MAX, marker: false });
+    e.observe(833 * MS, Data::FrameSample { frame: 3, epoch: 1, fresh: true, baseline: false, tiles: u64::MAX, marker: false, masked: 0 });
     assert_eq!(finish(e).reason, Some(Reason::EpochChange));
 }
 

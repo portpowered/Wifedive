@@ -112,13 +112,11 @@ impl Run {
             media.frames_dropped,
         );
         if let Some(r) = &report {
-            let m = r.schedule.metrics();
-            tracing::info!(
-                "skydive latency: memory ack {}, command result {}, inspect {}",
-                spread(&m.ack_latency),
-                spread(&m.command_latency),
-                spread(&m.inspect_latency)
-            );
+            log_loop(r);
+        }
+        log_media_setup(&media);
+        if !latency.stages.is_empty() {
+            tracing::info!("skydive latency stages in us (p50/p90/p99/max, count): {}", stages_line(&latency));
         }
         SessionReport {
             timeout: watch.timeline.timeout(reason),
@@ -139,6 +137,61 @@ impl Run {
 /// Nanoseconds in a microsecond, and microseconds in a millisecond, for the log's timings.
 const NS_PER_US: u64 = 1_000;
 const US_PER_MS: u64 = 1_000;
+
+/// The call-end log lines from the loop: its own counts and timings, and the core's latencies.
+fn log_media_setup(media: &crate::edge::media::MediaStats) {
+    if let Some(setup) = &media.setup {
+        tracing::info!(
+            "skydive media setup: {}; lane thread above normal {}, unthrottled {}",
+            crate::edge::media::setup_line(setup),
+            media.thread_raised,
+            media.thread_unthrottled,
+        );
+    }
+}
+
+fn log_loop(r: &crate::run_loop::LoopReport) {
+    let m = r.schedule.metrics();
+    tracing::info!("skydive loop: {}", loop_line(&r.stats, m.overruns));
+    tracing::info!(
+        "skydive latency: memory ack {}, command result {}, inspect {}",
+        spread(&m.ack_latency),
+        spread(&m.command_latency),
+        spread(&m.inspect_latency)
+    );
+}
+
+/// The loop's counts and timings for the call-end log line, as in `get-status`'s `loop`.
+fn loop_line(s: &crate::run_loop::LoopStats, overruns: u32) -> String {
+    let us = |ns: u64| ns / NS_PER_US;
+    format!(
+        "{} ticks, {} late, {} missed boundaries, {} woken; tick p50 {} us, p99 {} us, max {} us, {} over 2 ms, {} over 5 ms ({} overruns); \
+         wake late p99 {} us, max {} us, {} over 1 ms; {} timer fallbacks",
+        s.ticks,
+        s.late_ticks,
+        s.missed_boundaries,
+        s.woken_ticks,
+        us(s.tick_times.p50_ns()),
+        us(s.tick_times.p99_ns()),
+        us(s.tick_times.max_ns()),
+        s.slow_ticks,
+        s.over_budget,
+        overruns,
+        us(s.wake_lateness.p99_ns()),
+        us(s.wake_lateness.max_ns()),
+        s.late_wakes,
+        s.timer_fallbacks,
+    )
+}
+
+/// Every stage the call measured, for the call-end log: `ice_rtt 4000/5000/6000/7000 (3)`.
+fn stages_line(latency: &crate::latency::LatencySummary) -> String {
+    let stage = |(stage, p): (&crate::latency::Stage, &crate::latency::Percentiles)| {
+        let name = serde_json::to_value(stage).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        format!("{name} {}/{}/{}/{} ({})", p.p50_us, p.p90_us, p.p99_us, p.max_us, p.count)
+    };
+    latency.stages.iter().filter(|(_, p)| p.count > 0).map(stage).collect::<Vec<_>>().join(", ")
+}
 
 /// A histogram for the log: how many, their mean, and the upper edge of the slowest bucket.
 fn spread(h: &portos_skydive_core::metrics::Histogram) -> String {
@@ -189,5 +242,19 @@ mod server_code_tests {
         assert_eq!(super::server_code(Some(CloseReason::Server(IdStr::new("you said: hello").ok()))), " (server said something else)");
         assert_eq!(super::server_code(Some(CloseReason::UserStop)), "");
         assert_eq!(super::server_code(None), "");
+    }
+}
+
+#[cfg(test)]
+mod stages_line_tests {
+    use crate::latency::{LatencySummary, Percentiles, Stage};
+
+    #[test]
+    fn the_call_end_log_gives_each_measured_stage_its_p50_p90_p99_and_max() {
+        let mut latency = LatencySummary::default();
+        let rtt = Percentiles { count: 3, p50_us: 4_000, p90_us: 5_000, p95_us: 5_000, p99_us: 6_000, max_us: 7_000 };
+        latency.stages.insert(Stage::IceRtt, rtt);
+        latency.stages.insert(Stage::FrameEncode, Percentiles::default());
+        assert_eq!(super::stages_line(&latency), "ice_rtt 4000/5000/6000/7000 (3)");
     }
 }

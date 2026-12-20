@@ -7,7 +7,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use portos_skydive::run_loop::{Loop, LoopReport};
 use portos_skydive_core::effects::Effect;
 use portos_skydive_core::ids::Revision;
 use portos_skydive_core::schedule::{Emitted, Schedule};
+use portos_skydive_core::time::{ClockMap, MonoTime, Now};
 use portos_skydive_core::wire::history::{FRAME_HEADER_LEN, decode_frame};
 use portos_skydive_transport::transport::Inbound;
 use serde_json::{Value, json};
@@ -37,8 +38,9 @@ const JOIN: Duration = Duration::from_secs(5);
 
 /// What the transport sink saw.
 enum Seen {
-    /// A data-channel text, with how many puts the store had committed when the loop sent it.
-    Wire { committed: u64, text: String },
+    /// A data-channel text, with how many puts the store had committed and how many ticks the loop
+    /// had started when the loop sent it.
+    Wire { committed: u64, tick: u64, text: String },
     /// A `WireHistory` frame, read from the pool.
     Frame(Vec<u8>),
 }
@@ -48,12 +50,17 @@ struct Tap {
     tx: SyncSender<Seen>,
     stats: Arc<StoreStats>,
     pool: FramePool,
+    ticks: Arc<AtomicU64>,
 }
 
 impl EffectSink for Tap {
     fn send(&mut self, e: Emitted<'_>) -> Result<(), Refused> {
         let seen = match e {
-            Emitted::Wire { text, .. } => Seen::Wire { committed: self.stats.committed.load(Ordering::Acquire), text: text.to_owned() },
+            Emitted::Wire { text, .. } => Seen::Wire {
+                committed: self.stats.committed.load(Ordering::Acquire),
+                tick: self.ticks.load(Ordering::Acquire),
+                text: text.to_owned(),
+            },
             Emitted::Effect { effect: Effect::WireHistory(f), .. } => {
                 // The transport edge tries a busy pool again next tick; this tap has no next tick, so it
                 // tries again now. A frame that is not held is a refusal.
@@ -68,6 +75,55 @@ impl EffectSink for Tap {
             Emitted::Body { .. } | Emitted::Effect { .. } => return Ok(()),
         };
         self.tx.try_send(seen).map_err(|_| Refused::Unavailable)
+    }
+}
+
+/// The session clock, counting the loop's ticks (each tick samples it once, first), with a gate:
+/// while a test holds it, the loop waits at the start of its next tick.
+struct Gated {
+    inner: OsClock,
+    ticks: Arc<AtomicU64>,
+    gate: std::sync::Mutex<()>,
+}
+
+impl Gated {
+    fn new() -> Self {
+        Self { inner: OsClock::new(SessionClock::sample()), ticks: Arc::default(), gate: std::sync::Mutex::new(()) }
+    }
+
+    /// The loop starts no tick until the guard is dropped.
+    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Acquire)
+    }
+}
+
+impl LoopClock for Gated {
+    fn now(&self) -> MonoTime {
+        self.inner.now()
+    }
+    fn map(&self) -> ClockMap {
+        self.inner.map()
+    }
+    fn sleep_until(&self, deadline: MonoTime) {
+        self.inner.sleep_until(deadline);
+    }
+    fn wake(&self) {
+        self.inner.wake();
+    }
+    fn sleep_until_woken(&self, deadline: MonoTime) -> bool {
+        self.inner.sleep_until_woken(deadline)
+    }
+    fn timer_fallbacks(&self) -> u64 {
+        self.inner.timer_fallbacks()
+    }
+    fn sample(&self) -> Now {
+        drop(self.hold());
+        self.ticks.fetch_add(1, Ordering::AcqRel);
+        self.inner.sample()
     }
 }
 
@@ -95,18 +151,31 @@ impl Wired {
     }
 
     fn start_on(pool: FramePool, slots: usize, memory: MemStore) -> Self {
+        Self::start_clocked(pool, slots, memory, &Arc::new(Gated::new()))
+    }
+
+    /// On a clock the test can hold at the start of a tick.
+    fn start_gated() -> (Self, Arc<Gated>) {
+        let gated = Arc::new(Gated::new());
+        (Self::start_clocked(FramePool::new(), SLOTS, MemStore::new(), &gated), gated)
+    }
+
+    fn start_clocked(pool: FramePool, slots: usize, memory: MemStore, gated: &Arc<Gated>) -> Self {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let clock: Arc<dyn LoopClock> = Arc::new(OsClock::new(SessionClock::sample()));
-        let (tx, rings) = Rings::new(&clock);
+        let ticks = Arc::clone(&gated.ticks);
+        let clock: Arc<dyn LoopClock> = gated.clone();
+        let (mut tx, rings) = Rings::new(&clock);
         let assemblies = Assemblies::new();
         let (job, job_sink) = JobLane::spawn(JobDeps { job_ring: tx.job.clone(), assemblies: assemblies.clone(), slots }).unwrap();
+        // As the session's pump does: chunks are decoded into the job's slots as they are sent.
+        tx.transport = tx.transport.clone().with_chunks(job.decoder());
         let (store, store_sink) =
             StoreLane::spawn_with(StoreDeps { store_ring: tx.store.clone(), assemblies: assemblies.clone(), pool: pool.clone() }, memory)
                 .unwrap();
         let stats = store.stats();
         let (seen_tx, seen) = sync_channel(4_096);
         let sinks = Sinks {
-            transport: Box::new(Tap { tx: seen_tx, stats: Arc::clone(&stats), pool: pool.clone() }),
+            transport: Box::new(Tap { tx: seen_tx, stats: Arc::clone(&stats), pool: pool.clone(), ticks }),
             executor: Box::new(Discard),
             capture: Box::new(Discard),
             overlay: Box::new(Discard),
@@ -137,7 +206,7 @@ impl Wired {
         let end = Instant::now() + within;
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            let Seen::Wire { committed, text } = self.seen.recv_timeout(left).ok()? else {
+            let Seen::Wire { committed, text, .. } = self.seen.recv_timeout(left).ok()? else {
                 continue;
             };
             let v: Value = serde_json::from_str(&text).unwrap();
@@ -338,16 +407,28 @@ fn a_200_kib_history_request_round_trips_through_the_store_thread() {
     assert!(report.close_reason.is_none(), "{:?}", report.close_reason);
 }
 
+/// `body` as chunks of `size` raw bytes: the `memory.update` chunk events of update `n`.
+fn chunk_texts(n: u64, body: &[u8], size: usize) -> Vec<String> {
+    let parts: Vec<&[u8]> = body.chunks(size).collect();
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            json!({"type":"memory.update","event_id":format!("evt:c{n}.{i}"),
+                "chunk":{"update_id":format!("upd:{n}"),"index":i,"count":parts.len(),"data":b64(part)}})
+            .to_string()
+        })
+        .collect()
+}
+
 /// Sends `body` as chunks of `size` raw bytes, as `memory.update` chunk events for update `n`, all at
 /// once. Returns how many chunks that is.
 fn send_chunked(w: &Wired, n: u64, body: &[u8], size: usize) -> usize {
-    let parts: Vec<&[u8]> = body.chunks(size).collect();
-    for (i, part) in parts.iter().enumerate() {
-        let chunk = json!({"type":"memory.update","event_id":format!("evt:c{n}.{i}"),
-            "chunk":{"update_id":format!("upd:{n}"),"index":i,"count":parts.len(),"data":b64(part)}});
-        w.text(&chunk.to_string());
+    let texts = chunk_texts(n, body, size);
+    for t in &texts {
+        w.text(t);
     }
-    parts.len()
+    texts.len()
 }
 
 /// Update `n`'s object as JSON of exactly `total` bytes.
@@ -368,6 +449,47 @@ fn a_full_8_mib_update_sent_in_one_burst_is_assembled_committed_and_acknowledged
     assert_eq!((id.as_str(), revision, committed), ("upd:1", REV + 1, 1));
     assert_eq!(w.job.as_ref().unwrap().contended(), 0, "the loop never found a slot it owned locked");
     assert_eq!(w.stats.contended.load(Ordering::Acquire), 0);
+    let (report, store) = w.finish();
+    assert!(report.close_reason.is_none(), "{:?}", report.close_reason);
+    assert_eq!(&*store.bodies()[0], &body[..]);
+}
+
+/// Head-of-line blocking (perf review C1): a largest update's 255 chunks and a command batch behind
+/// them all reach the loop's ring before it next ticks. The loop never holds a chunk's text, so the
+/// batch is answered within two ticks; when every chunk went through the 128 KiB hold, about two a
+/// tick, it waited about 140.
+#[test]
+fn a_command_batch_right_after_a_255_chunk_burst_is_answered_within_two_ticks() {
+    let (w, clock) = Wired::start_gated();
+    let body = body_of(1, 255 * 32_768);
+    let texts = chunk_texts(1, &body, 32_768);
+    // A ready batch on no capture: answered in the tick it is applied, without the executor.
+    let batch = json!({"type":"computer.commands","event_id":"evt:b1","batch_seq":1,"updates":[
+        {"op":"ready","command_id":"c1","command":{"type":"computer.press","key":"a"},"input_video_capture_ntp_ms":1}]})
+    .to_string();
+    let held = clock.hold();
+    for t in &texts {
+        w.text(t);
+    }
+    w.text(&batch);
+    let before = clock.ticks();
+    drop(held);
+    let end = Instant::now() + LIMIT;
+    let answered = loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if let Seen::Wire { tick, text, .. } = w.seen.recv_timeout(left).expect("the batch's result before the deadline")
+            && text.contains("\"results\"")
+            && text.contains("\"c1\"")
+        {
+            break tick;
+        }
+    };
+    let waited = answered - before;
+    println!("batch after a 255-chunk burst answered in tick {waited} after the loop could see it");
+    assert!(waited <= 2, "the batch waited {waited} ticks behind the chunks");
+    // The update is still assembled, written and acknowledged.
+    let (id, revision, _) = w.next_ack();
+    assert_eq!((id.as_str(), revision), ("upd:1", REV + 1));
     let (report, store) = w.finish();
     assert!(report.close_reason.is_none(), "{:?}", report.close_reason);
     assert_eq!(&*store.bodies()[0], &body[..]);

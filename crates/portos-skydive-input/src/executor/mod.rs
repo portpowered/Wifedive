@@ -33,6 +33,7 @@ use crate::edge::{CoordEpoch, ExecReport, Execute, Failure, InputEpoch, Outcome,
 use crate::keymap::{self, Combo, Modifier, Translation};
 use crate::sink::{Axis, InputSink, KeyPhase, SinkError};
 use crate::spotlight::{Action, Search};
+use crate::timing::StepKind;
 
 const ENTER: Key = Key { vk: 0x0D, extended: false };
 const TAB: Key = Key { vk: 0x09, extended: false };
@@ -184,7 +185,7 @@ impl<S: InputSink> Executor<S> {
                 ReleaseEvent::Char(c) => sink.char_key(c, KeyPhase::Up),
                 ReleaseEvent::Button(b) => sink.button(b, false),
             };
-            let _ = if explicit { self.inject(release) } else { self.cleanup(release) };
+            let _ = if explicit { self.inject(StepKind::Release, release) } else { self.cleanup(release) };
         }
     }
 
@@ -279,9 +280,9 @@ impl<S: InputSink> Executor<S> {
     fn down(&mut self, input: HeldInput) -> Step {
         self.with_ledger(|l| l.down(input));
         let sent = match input {
-            HeldInput::Key { key, .. } => self.inject(|sink| sink.key(key, true)),
-            HeldInput::Char(c) => self.inject(|sink| sink.char_key(c, KeyPhase::Down)),
-            HeldInput::Button(b) => self.inject(|sink| sink.button(b, true)),
+            HeldInput::Key { key, .. } => self.inject(StepKind::KeyDown, |sink| sink.key(key, true)),
+            HeldInput::Char(c) => self.inject(StepKind::KeyDown, |sink| sink.char_key(c, KeyPhase::Down)),
+            HeldInput::Button(b) => self.inject(StepKind::ButtonDown, |sink| sink.button(b, true)),
         };
         if let Err(e) = sent {
             self.with_ledger(|l| l.up(input));
@@ -378,7 +379,7 @@ impl<S: InputSink> Executor<S> {
                     }
                 };
                 self.allow_pointer(base, p)?;
-                self.inject(|sink| sink.move_to(p))?;
+                self.inject(StepKind::Move, |sink| sink.move_to(p))?;
                 self.pointer = Some((p, self.epoch.get()));
                 if i < n {
                     self.pace();
@@ -388,7 +389,7 @@ impl<S: InputSink> Executor<S> {
         }
         self.guard(base)?;
         self.allow_pointer(base, target)?;
-        self.inject(|sink| sink.move_to(target))?;
+        self.inject(StepKind::Move, |sink| sink.move_to(target))?;
         self.pointer = Some((target, self.epoch.get()));
         Ok(())
     }
@@ -399,7 +400,7 @@ impl<S: InputSink> Executor<S> {
             self.allow_here(base)?;
             self.down(HeldInput::Button(button))?;
             self.guard(base)?;
-            self.inject(|sink| sink.button(button, false))?;
+            self.inject(StepKind::ButtonUp, |sink| sink.button(button, false))?;
             self.with_ledger(|l| l.up(HeldInput::Button(button)));
         }
         Ok(())
@@ -425,7 +426,7 @@ impl<S: InputSink> Executor<S> {
                 self.guard(base)?;
                 let part = left.clamp(-chunk, chunk);
                 self.allow_here(base)?;
-                self.inject(|sink| sink.wheel(axis, part))?;
+                self.inject(StepKind::Wheel, |sink| sink.wheel(axis, part))?;
                 left -= part;
                 if left != 0 {
                     self.pace();
@@ -450,7 +451,7 @@ impl<S: InputSink> Executor<S> {
                 if held.without(Modifier::Shift).is_empty() {
                     self.guard(base)?;
                     self.allow_keys(base)?;
-                    Ok(self.inject(|sink| sink.char_key(*c, KeyPhase::Tap))?)
+                    Ok(self.inject(StepKind::KeyTap, |sink| sink.char_key(*c, KeyPhase::Tap))?)
                 } else {
                     let name = if *c == ' ' { "space".to_owned() } else { c.to_string() };
                     let t = keymap::translate(held, &name)?;
@@ -517,7 +518,7 @@ impl<S: InputSink> Executor<S> {
         let press: Vec<Key> = combo.modifiers.iter().copied().filter(|k| !held_mods.contains(k)).collect();
         for k in &lift {
             self.guard(base)?;
-            self.inject(|sink| sink.key(*k, false))?;
+            self.inject(StepKind::KeyUp, |sink| sink.key(*k, false))?;
         }
         let tapped = self.press_combo(base, combo, &press);
         if let Err(Stop::Failed(Failure::Refused(_))) = &tapped {
@@ -533,7 +534,7 @@ impl<S: InputSink> Executor<S> {
         }
         for k in lift.iter().rev() {
             self.guard(base)?;
-            self.inject(|sink| sink.key(*k, true))?;
+            self.inject(StepKind::KeyDown, |sink| sink.key(*k, true))?;
         }
         Ok(())
     }
@@ -549,11 +550,11 @@ impl<S: InputSink> Executor<S> {
         self.allow_keys(base)?;
         self.down(HeldInput::Key { key: combo.key, modifier: None })?;
         self.guard(base)?;
-        self.inject(|sink| sink.key(combo.key, false))?;
+        self.inject(StepKind::KeyUp, |sink| sink.key(combo.key, false))?;
         self.with_ledger(|l| l.up(HeldInput::Key { key: combo.key, modifier: None }));
         for k in press.iter().rev() {
             self.guard(base)?;
-            self.inject(|sink| sink.key(*k, false))?;
+            self.inject(StepKind::KeyUp, |sink| sink.key(*k, false))?;
             self.with_ledger(|l| l.up(HeldInput::Key { key: *k, modifier: modifier_of(*k) }));
         }
         Ok(())

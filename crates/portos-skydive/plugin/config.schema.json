@@ -23,7 +23,13 @@
     "inspect_bitrate_kbps": {"type": "integer", "minimum": 100, "maximum": 100000, "default": 20000},
     "video_base_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
     "video_max_fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 30},
-    "video_predict_refreshes": {"type": "integer", "minimum": 0, "maximum": 8, "default": 2},
+    "video_predict_refreshes": {"type": "integer", "minimum": 0, "maximum": 8, "default": 1},
+    "encoder_quality_vs_speed": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0},
+    "video_gpu_priority": {"type": "integer", "minimum": 0, "maximum": 7, "default": 7},
+    "video_capture": {"type": "string", "enum": ["duplication", "graphics_capture"], "default": "duplication"},
+    "video_hold_steady_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 100},
+    "video_hold_early_changes": {"type": "boolean", "default": true},
+    "video_after_action_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 0},
     "input_step_ms": {"type": "integer", "minimum": 1, "maximum": 100, "default": 8},
     "slow_action_threshold_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "default": 250}
   }

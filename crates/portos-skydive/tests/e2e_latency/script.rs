@@ -14,7 +14,7 @@ pub fn input(e: &mut Engine, at: u64, id: u64, last: u64) {
 }
 
 pub fn frame(e: &mut Engine, at: u64, tiles: u64, marker: bool) {
-    e.observe(at, Data::FrameSample { frame: at, epoch: 0, fresh: true, baseline: true, tiles, marker });
+    e.observe(at, Data::FrameSample { frame: at, epoch: 0, fresh: true, baseline: true, tiles, marker, masked: 0 });
 }
 
 pub fn run(delay: u64, extra_tick: u64, missed: u64) -> Measurement {

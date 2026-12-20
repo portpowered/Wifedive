@@ -38,12 +38,39 @@ tracing-subscriber.workspace = true
 # Cargo.lock through tokio and portos-rtc-receiver; no download.
 socket2 = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+# `src/os.rs`: the `skydive-rtc` thread's priority and its opt-out of power throttling (EcoQoS).
+# The version and features other workspace crates already use (Cargo.lock has 0.61.2); no download.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 # The fake Skydive server (loopback peer and HTTP responder) lives in the testkit.
 portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
+# This crate with `test-util`, so the loopback tests can hold the data channel (`hold_channel`).
+portos-skydive-transport = { path = ".", features = ["test-util"] }
 
-# No `unsafe` anywhere in this crate (no FFI yet), so the workspace lints,
-# which forbid it, apply unchanged.
-[lints]
-workspace = true
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
+# module. `unsafe` is denied here; only `src/os.rs` (two Win32 calls on the rtc thread) allows it.
+# Everything else mirrors the workspace's lints: KEEP THE LISTS BELOW IN SYNC with
+# `[workspace.lints]` in the root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

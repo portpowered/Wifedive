@@ -29,7 +29,16 @@ impl std::fmt::Debug for TextTiming {
 /// Video pipeline marks in session-clock nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoTiming {
+    /// The picture's composition time: the vsync a refresh before the compositor's present target,
+    /// never after the picture was taken from capture (`arrived`).
     pub captured: u64,
+    /// The frame's `capture_mark.mono_ns`: its composition time, or when it was taken if that was
+    /// earlier (for a resent picture, when it was resent). It precedes the frame's encoding.
+    pub marked: u64,
+    /// When the pipeline took the picture from capture (`TryGetNextFrame`); for a resent picture,
+    /// when it first did. Between `captured` (the composition) and `submitted`.
+    pub arrived: u64,
+    /// The encode started: the picture was scaled and handed to the encoder.
     pub submitted: u64,
     /// When Media Foundation accepted the sample, where reported.
     pub accepted: Option<u64>,
@@ -42,7 +51,8 @@ pub struct VideoTiming {
     pub fresh: bool,
     /// The frame's `capture_mark.seq`, as recorded.
     pub seq: u64,
-    /// Why the frame pacer sent a context frame (`change` or `steady`); `None` for an inspect.
+    /// Why the frame pacer sent a context frame (`change`, `after_action`, `steady` or `keyframe`);
+    /// `None` for an inspect.
     pub reason: Option<&'static str>,
     /// A steady slot moved onto a predicted composite.
     pub postponed: bool,

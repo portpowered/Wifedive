@@ -71,7 +71,16 @@ impl EncoderDevice for FakeDevice {
 const DISPLAY: Size = Size::new(1920, 1080);
 
 fn info(hardware: bool) -> EncoderInfo {
-    EncoderInfo { name: "fixture encoder".into(), hardware, asynchronous: hardware, size: DISPLAY, refused: Vec::new() }
+    EncoderInfo {
+        name: "fixture encoder".into(),
+        hardware,
+        asynchronous: hardware,
+        size: DISPLAY,
+        accepted: crate::CodecSettings::default(),
+        refused: crate::CodecSettings::default(),
+        mmcss_events: false,
+        mmcss_threads: false,
+    }
 }
 
 fn lane(kind: FrameKind, epoch: Epoch, config: MediaConfig) -> Lane<FakeDevice> {
@@ -83,6 +92,7 @@ fn lane(kind: FrameKind, epoch: Epoch, config: MediaConfig) -> Lane<FakeDevice> 
         gop: u32::MAX,
         level: None,
         wait_ms: config.encode_wait_ms,
+        quality_vs_speed: Some(config.quality_vs_speed),
     };
     Lane {
         kind,
@@ -119,6 +129,7 @@ fn stalled_pipeline(kind: FrameKind, fail_at: Operation) -> MediaPipeline<FakeDe
         last_source: now,
         resized: false,
         input: None,
+        avatar: None,
     }
 }
 

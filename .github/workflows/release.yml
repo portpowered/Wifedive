@@ -167,6 +167,10 @@ jobs:
           # The .deb is stable-channel only (release plan §6) and needs a
           # real maintainer; set this repository variable to build it.
           PORTOS_DEB_MAINTAINER: ${{ vars.PORTOS_DEB_MAINTAINER }}
+          # Makes the build stamp (`portos --version`, the settings footer,
+          # each recording) be taken afresh even from a restored cache
+          # (crates/portos-tray/build/stamp.rs).
+          PORTOS_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         # The workspace build makes every bundled plugin's binaries;
         # `bundled_plugins` in scripts/package.py picks this target's (on
         # Windows and macOS that includes the agent's portos-avatar), and

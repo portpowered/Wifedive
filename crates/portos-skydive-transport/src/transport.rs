@@ -69,7 +69,9 @@ pub enum Outbound {
     Audio {
         opus: Vec<u8>,
         rtp_time: u64,
-        pcm: Vec<f32>,
+        /// The encoder's input, for a local recording only (`None` otherwise). Shared, so the
+        /// transport thread hands the recording the same samples without copying them.
+        pcm: Option<std::sync::Arc<[f32]>>,
     },
 }
 
@@ -125,8 +127,14 @@ pub enum CloseReason {
     Remote,
     /// ICE and DTLS did not come up in time.
     ConnectTimeout,
-    /// The reader stopped keeping up with reliable inbound events.
+    /// The reader stopped keeping up with reliable inbound events: `capacity` and `fill` count
+    /// events ([`crate::str0m_transport::INBOUND_BACKLOG`]), or bytes when the byte cap
+    /// ([`crate::str0m_transport::INBOUND_BACKLOG_BYTES`]) was the one passed.
     InboundBacklog { capacity: usize, fill: usize },
+    /// Data-channel texts (everything but history) waiting for the channel passed their byte cap
+    /// ([`crate::str0m_transport::OUTBOUND_TEXT_BYTES`]): the channel stopped draining while the
+    /// peer still answered ICE. `capacity` and `fill` are bytes.
+    OutboundBacklog { capacity: usize, fill: usize },
     /// The transport failed; the text says how.
     Failed(String),
 }
@@ -167,6 +175,11 @@ pub struct LinkStats {
     /// For each datagram, from its arrival (the receive thread's read returning) to the link
     /// thread handing it to str0m.
     pub receive_latency: LatencyHistogram,
+    /// The longest turn of the link thread's loop: from waking (a datagram, a message, str0m's
+    /// timer) to waiting again, so the time it was busy, or held off the CPU while busy.
+    pub longest_turn: Duration,
+    /// The longest single UDP `send_to`.
+    pub longest_send: Duration,
 }
 
 /// Width of one [`LatencyHistogram`] bucket.
@@ -332,7 +345,10 @@ impl Link {
         }
     }
 
-    /// A shared view of the last counters published by the link thread.
+    /// A shared view of the last counters published by the link thread. The thread counts on its
+    /// own copy and publishes it without waiting (skipped while a reader holds the lock) after each
+    /// turn that changed it, so a view is at most one turn old; the phases are published before
+    /// the event that reports them, and the final counters before `Closed`.
     #[must_use]
     pub fn stats_handle(&self) -> Arc<Mutex<LinkStats>> {
         self.stats.clone()

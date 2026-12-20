@@ -6,24 +6,39 @@ use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_media::clock::{ClockMap, MonoTime};
 use portos_skydive_media::geom::Letterbox;
 use portos_skydive_media::pace::{InputHint, Pacing};
-use portos_skydive_media::{EncodedFrame, FrameKind, MediaConfig, MediaError, MediaPipeline, MediaWarnings, MonitorChoice, MonitorRect};
+use portos_skydive_media::{
+    EncodedFrame, FrameKind, MediaConfig, MediaError, MediaPipeline, MediaSetup, MediaWarnings, MonitorChoice, MonitorRect,
+};
 
+use super::avatar::AvatarWatch;
 use super::{CaptureLane, FIRST_FRAME_MS, Frame, FrameSource};
 use crate::clock::SessionClock;
 use crate::edge::MediaLane;
 
-/// The encoder's bitrates in bits a second (`context_bitrate_kbps`, `inspect_bitrate_kbps`), and
-/// the context video's pacing (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`).
+/// The encoder's bitrates in bits a second (`context_bitrate_kbps`, `inspect_bitrate_kbps`), the
+/// context video's pacing (`video_base_fps`, `video_max_fps`, `video_predict_refreshes`), the
+/// encoders' speed (`encoder_quality_vs_speed`), the device's GPU priority
+/// (`video_gpu_priority`) and how the display is captured (`video_capture`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoRates {
     pub context: u32,
     pub inspect: u32,
     pub pacing: Pacing,
+    pub quality_vs_speed: u32,
+    pub gpu_priority: u32,
+    pub capture: portos_skydive_media::CaptureMethod,
 }
 
 impl Default for VideoRates {
     fn default() -> Self {
-        Self { context: portos_skydive_media::CONTEXT_BITRATE, inspect: portos_skydive_media::INSPECT_BITRATE, pacing: Pacing::default() }
+        Self {
+            context: portos_skydive_media::CONTEXT_BITRATE,
+            inspect: portos_skydive_media::INSPECT_BITRATE,
+            pacing: Pacing::default(),
+            quality_vs_speed: portos_skydive_media::setup::QUALITY_VS_SPEED,
+            gpu_priority: portos_skydive_media::setup::GPU_PRIORITY,
+            capture: portos_skydive_media::CaptureMethod::Duplication,
+        }
     }
 }
 
@@ -48,6 +63,7 @@ impl FrameSource for MediaPipeline {
                 letterbox: f.letterbox,
                 annex_b: f.annex_b,
                 source: f.source,
+                arrived: f.arrived_at,
                 source_fresh: f.source_fresh,
                 reason: f.reason,
                 postponed: f.postponed,
@@ -112,6 +128,10 @@ impl FrameSource for MediaPipeline {
     fn warnings(&self) -> MediaWarnings {
         Self::warnings(self)
     }
+
+    fn setup(&self) -> Option<MediaSetup> {
+        Some(Self::setup(self))
+    }
 }
 
 impl MediaLane {
@@ -119,11 +139,19 @@ impl MediaLane {
     /// thread before this returns (it waits up to [`FIRST_FRAME_MS`] for the first picture). Its
     /// marks are stamped with the session's clock once the call starts the lane. The process must
     /// be per-monitor DPI aware (V2) before this, or the monitor's rect and DPI are logical.
+    /// `avatar`, when given, says where the droid's avatar window is: its tiles are left out of
+    /// change detection. It lives as long as the lane's thread.
     ///
     /// # Errors
     /// `MediaError::Unsupported` when this computer has no display capture or H.264 encoder, or
     /// the system's error.
-    pub fn real(monitor: MonitorChoice, rates: VideoRates, maps: Arc<EpochMaps>, hint: Arc<InputHint>) -> Result<CaptureLane, MediaError> {
+    pub fn real(
+        monitor: MonitorChoice,
+        rates: VideoRates,
+        maps: Arc<EpochMaps>,
+        hint: Arc<InputHint>,
+        avatar: Option<AvatarWatch>,
+    ) -> Result<CaptureLane, MediaError> {
         // Replaced by the session's own clock when the call starts the lane (`FrameSource::set_clock`).
         let clock = SessionClock::sample().media;
         let config = MediaConfig {
@@ -131,12 +159,18 @@ impl MediaLane {
             context_bitrate: rates.context,
             inspect_bitrate: rates.inspect,
             pacing: rates.pacing,
+            quality_vs_speed: rates.quality_vs_speed,
+            gpu_priority: rates.gpu_priority,
+            capture: rates.capture,
             ..MediaConfig::new(clock)
         };
         CaptureLane::spawn(
             move || {
                 let mut pipeline = MediaPipeline::new(config, FIRST_FRAME_MS)?;
                 pipeline.set_input_hint(Arc::clone(&hint));
+                if let Some(watch) = &avatar {
+                    pipeline.set_avatar(watch.cell());
+                }
                 Ok(pipeline)
             },
             maps,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::model::{ACK_STAMPS, Action, CATEGORIES, Model, STAMPS};
+use super::model::{ACK_STAMPS, Action, CATEGORIES, Model, SEND_REASONS, STAMPS};
 use super::server;
 
 const PERCENT: f64 = 100.0;
@@ -12,8 +12,9 @@ const RANKS: usize = 100;
 const MEDIAN: usize = 50;
 const P90: usize = 90;
 const P95: usize = 95;
+const P99: usize = 99;
 
-/// Count, mean, median, p90, p95 and max of durations in milliseconds; percentiles by nearest rank.
+/// Count, mean, median, p90, p95, p99 and max (p100) of durations in milliseconds; percentiles by nearest rank.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spread {
     pub count: usize,
@@ -21,6 +22,7 @@ pub struct Spread {
     pub median: f64,
     pub p90: f64,
     pub p95: f64,
+    pub p99: f64,
     pub max: f64,
 }
 
@@ -30,7 +32,15 @@ impl Spread {
         let rank = |p: usize| values.get((values.len() * p).div_ceil(RANKS).saturating_sub(1)).copied();
         #[allow(clippy::cast_precision_loss)]
         let avg = values.iter().sum::<f64>() / values.len() as f64;
-        Some(Self { count: values.len(), avg, median: rank(MEDIAN)?, p90: rank(P90)?, p95: rank(P95)?, max: *values.last()? })
+        Some(Self {
+            count: values.len(),
+            avg,
+            median: rank(MEDIAN)?,
+            p90: rank(P90)?,
+            p95: rank(P95)?,
+            p99: rank(P99)?,
+            max: *values.last()?,
+        })
     }
 }
 
@@ -76,10 +86,13 @@ pub struct Tables {
     /// Agent: our visible change → the next command to arrive after it, per command type of our action.
     pub react: Vec<Row>,
     pub cycles: Vec<Row>,
-    /// Paced frames' composition → send, by why they went out, and the ICE round trips.
+    /// Paced frames' composition → send and send-slot wait (taken from capture → encoder), by why
+    /// they went out, the frames' stages, and the ICE round trips.
     pub video: Vec<Row>,
     /// Inputs whose change landed on the predicted composite, and all inputs predicted.
     pub predictions: (usize, usize),
+    /// The response cycle by owner and our time by stage, per kind of action.
+    pub breakdowns: super::breakdown::Breakdowns,
 }
 
 /// One row per command type (`computer.click`), and last one mixing them when there is more than one,
@@ -141,8 +154,16 @@ pub fn tables(model: &Model) -> Tables {
             (false, true) => format!("{name} (presented on overlay)"),
             (false, false) => name.clone(),
         };
+        // The rows above take any new composite (the cursor, the avatar); this one only the change
+        // the action's own check accepts, where it was recorded.
+        let app: Vec<f64> = actions.iter().filter_map(|a| Some(a.app_change? - a.at("received")?)).collect();
+        let app_input = actions.iter().filter_map(|a| Some(a.app_change? - a.at("input_first")?)).collect();
         visible.push(Row::new(label.clone(), from_received));
-        visible_input.push(Row::new(label, from_input));
+        visible_input.push(Row::new(label.clone(), from_input));
+        if !app.is_empty() {
+            visible.push(Row::new(format!("{label}: app-specific change"), app));
+            visible_input.push(Row::new(format!("{label}: app-specific change"), app_input));
+        }
     }
 
     let wait = by_type(model, |_, a| Some(a.at("input_first")? - a.at("received")?));
@@ -172,14 +193,26 @@ pub fn tables(model: &Model) -> Tables {
         })
         .collect();
     let sent = |reason: &str| model.sends.iter().filter(|(r, _)| r == reason).map(|(_, ms)| *ms).collect();
-    let mut video = vec![
-        Row::new("composition → send (change)", sent("change")),
-        Row::new("composition → send (steady)", sent("steady")),
-        Row::new("ICE round trip", model.rtt.clone()),
-    ];
+    let frames = |pick: fn(&super::model::FrameTimes) -> Option<f64>| model.frames.iter().filter_map(pick).collect();
+    // The send-slot wait (taken from capture → encoder, new pictures) by why the frame went out.
+    let slot = |reason: &str| model.frames.iter().filter(|f| f.reason == Some(reason)).filter_map(|f| f.arrived_to_encoder).collect();
+    let mut video: Vec<Row> = SEND_REASONS.iter().map(|r| Row::new(format!("composition → send ({r})"), sent(r))).collect();
+    video.extend([
+        Row::new("capture → send (every frame)", frames(|f| f.capture_to_send)),
+        Row::new("capture → encoder", frames(|f| f.capture_to_encoder)),
+        Row::new("composition → taken from capture (new pictures)", frames(|f| f.composed_to_arrived)),
+        Row::new("taken from capture → encoder (new pictures)", frames(|f| f.arrived_to_encoder)),
+    ]);
+    video.extend(SEND_REASONS.iter().map(|r| Row::new(format!("taken from capture → encoder ({r})"), slot(r))));
+    video.extend([
+        Row::new("encode", frames(|f| f.encode)),
+        Row::new("encoded → send", frames(|f| f.encoded_to_send)),
+        Row::new("ICE round trip", model.rtt.iter().map(|(_, ms)| *ms).collect()),
+    ]);
     video.retain(|r| r.spread.is_some());
     let predictions = (model.predictions.iter().filter(|hit| **hit).count(), model.predictions.len());
-    Tables { ack, visible, visible_input, unmeasured, wait, frame, decision, gap, react, cycles, video, predictions }
+    let breakdowns = super::breakdown::breakdowns(model);
+    Tables { ack, visible, visible_input, unmeasured, wait, frame, decision, gap, react, cycles, video, predictions, breakdowns }
 }
 
 /// What a message is about, for its tooltip.
@@ -273,6 +306,7 @@ pub fn page(model: &Model, title: &str) -> Value {
         .map(|a| {
             json!({
                 "kind": a.kind, "type": a.label(), "command_id": a.command_id, "action": a.ordinal, "batch_seq": a.batch_seq,
+                "stages_version": a.stages_version,
                 "outcome": a.outcome, "stamps": stamps(&STAMPS, &a.stamps), "visible": a.visible(), "extra": a.extra,
             })
         })

@@ -14,9 +14,9 @@
 //! [`InspectSink`] and the one-slot [`InspectCell`]) makes the next frame an IDR; once that frame
 //! has left, the loop gets its mark. Only the transport can report `InspectSent`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -26,9 +26,11 @@ use portos_skydive_core::input::{CaptureMark, FullRing, InputKind};
 use portos_skydive_core::overflow::{Overflow, OverflowSource};
 use portos_skydive_core::schedule::Emitted;
 use portos_skydive_core::time::{MonoTime, NS_PER_S, NS_PER_US};
+use portos_skydive_media::{CodecSettings, EncoderInfo, MediaSetup};
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::synthetic::{FRAME_RATE, StillPicture};
 use portos_skydive_transport::transport::{Outbound, VideoMark};
+use serde_json::{Value, json};
 
 use super::{EffectSink, LoopClock, MediaCtx, MediaSignals, MediaStart, Refused};
 use crate::clock::SessionClock;
@@ -133,6 +135,11 @@ pub struct MediaCounts {
     pub(super) encoder_restarts: AtomicU64,
     pub(super) stale_frames: AtomicU64,
     pub(crate) stalls: crate::latency::Stalls,
+    /// What the real lane's pipeline set up, written by the lane's thread when it changes (a new
+    /// pipeline or encoder), never by the loop.
+    setup: Mutex<Option<MediaSetup>>,
+    thread_raised: AtomicBool,
+    thread_unthrottled: AtomicBool,
 }
 
 /// A copy of [`MediaCounts`].
@@ -156,6 +163,73 @@ pub struct MediaStats {
     pub encoder_restarts: u64,
     /// Frames the real lane sent of a display already replaced: they have no capture mark.
     pub stale_frames: u64,
+    /// What the real lane's pipeline set up: its encoders and their settings, the GPU priority, the
+    /// capture method.
+    /// `None` for the synthetic lane, or before the real one has built its pipeline.
+    pub setup: Option<MediaSetup>,
+    /// The lane's thread runs above normal priority.
+    pub thread_raised: bool,
+    /// The lane's thread opted out of power throttling.
+    pub thread_unthrottled: bool,
+}
+
+impl MediaStats {
+    /// `get-status`'s and the call history's `media.setup`: what took effect.
+    #[must_use]
+    pub fn setup_json(&self) -> Value {
+        let encoder = |e: &EncoderInfo| {
+            let names = |s: CodecSettings| s.iter().map(portos_skydive_media::CodecSetting::label).collect::<Vec<_>>();
+            json!({
+                "name": e.name.as_str(), "hardware": e.hardware, "accepted": names(e.accepted), "refused": names(e.refused),
+                "mmcssEvents": e.mmcss_events, "mmcssThreads": e.mmcss_threads,
+            })
+        };
+        let s = self.setup.as_ref();
+        json!({
+            "context": s.map(|s| encoder(&s.context)),
+            "inspect": s.map(|s| encoder(&s.inspect)),
+            "gpuPriority": s.map(|s| json!({
+                "asked": s.gpu_priority.asked, "effective": s.gpu_priority.effective, "refused": s.gpu_priority.refused,
+            })),
+            "capture": s.map(|s| json!({
+                "asked": s.capture.asked.label(), "used": s.capture.used.label(), "fallback": s.capture.fallback_reason(),
+            })),
+            "thread": {"aboveNormal": self.thread_raised, "unthrottled": self.thread_unthrottled},
+        })
+    }
+}
+
+/// The log line for a new setup: `NVIDIA H.264 Encoder MFT (hardware), refused none; ...`.
+pub(crate) fn setup_line(s: &MediaSetup) -> String {
+    let encoder = |e: &EncoderInfo| {
+        let refused = e.refused.iter().map(portos_skydive_media::CodecSetting::label).collect::<Vec<_>>();
+        format!(
+            "{} ({}), refused {}, MMCSS events {} threads {}",
+            e.name,
+            if e.hardware { "hardware" } else { "software" },
+            if refused.is_empty() { "none".to_owned() } else { refused.join(", ") },
+            e.mmcss_events,
+            e.mmcss_threads,
+        )
+    };
+    let g = s.gpu_priority;
+    let c = s.capture;
+    format!(
+        "context encoder {}; inspect encoder {}; GPU priority asked {}, {}; capture {}{}",
+        encoder(&s.context),
+        encoder(&s.inspect),
+        g.asked,
+        match (g.refused, g.effective) {
+            (true, _) => "refused".to_owned(),
+            (false, Some(p)) => format!("in effect {p}"),
+            (false, None) => "unknown".to_owned(),
+        },
+        c.used.label(),
+        match c.fallback_reason() {
+            Some(why) => format!(" ({} fell back: {why})", c.asked.label()),
+            None => String::new(),
+        }
+    )
 }
 
 pub(super) fn bump(c: &AtomicU64) {
@@ -163,6 +237,17 @@ pub(super) fn bump(c: &AtomicU64) {
 }
 
 impl MediaCounts {
+    /// The real lane's pipeline set up `setup` (a new pipeline or encoder).
+    pub(super) fn set_setup(&self, setup: Option<MediaSetup>) {
+        *self.setup.lock().unwrap_or_else(PoisonError::into_inner) = setup;
+    }
+
+    /// Whether the lane's thread was raised above normal priority and out of power throttling.
+    pub(super) fn set_thread(&self, raised: bool, unthrottled: bool) {
+        self.thread_raised.store(raised, Ordering::Relaxed);
+        self.thread_unthrottled.store(unthrottled, Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> MediaStats {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
@@ -176,6 +261,9 @@ impl MediaCounts {
             restarts: get(&self.restarts),
             encoder_restarts: get(&self.encoder_restarts),
             stale_frames: get(&self.stale_frames),
+            setup: *self.setup.lock().unwrap_or_else(PoisonError::into_inner),
+            thread_raised: self.thread_raised.load(Ordering::Relaxed),
+            thread_unthrottled: self.thread_unthrottled.load(Ordering::Relaxed),
         }
     }
 }
@@ -304,16 +392,14 @@ impl Synthetic {
         let (annex_b, keyframe) = self.picture.next_access_unit(ntp.0, clock_us);
         let timing = portos_skydive_transport::timing::VideoTiming {
             captured: mono.0,
+            marked: mono.0,
+            arrived: mono.0,
             submitted: mono.0,
             accepted: Some(mono.0),
             inspect_selected: self.pending.map(|_| mono.0),
             encoded: self.time.now().0,
             inspect_for: self.pending.map(|(request, _)| request),
-            inspect_size: self
-                .pending
-                .filter(|_| keyframe)
-                .and_then(|_| portos_skydive_media::nal::parse_sps(self.picture.sps()))
-                .map(|s| [s.width, s.height]),
+            inspect_size: self.inspect_size(keyframe),
             fresh: true,
             seq: slot,
             reason: None,
@@ -351,6 +437,14 @@ impl Synthetic {
             bump(&self.counts.inspects_sent);
         }
         true
+    }
+
+    /// An inspect keyframe's encoded size, from its SPS.
+    fn inspect_size(&self, keyframe: bool) -> Option<[u32; 2]> {
+        self.pending
+            .filter(|_| keyframe)
+            .and_then(|_| portos_skydive_media::nal::parse_sps(self.picture.sps()))
+            .map(|s| [s.width, s.height])
     }
 
     /// Hands the loop a mark.

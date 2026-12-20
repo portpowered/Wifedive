@@ -11,6 +11,7 @@ use portos_skydive_input::chord::{DEFAULT_SHORTCUT, shortcut};
 use portos_skydive_input::deadzone::DEFAULT_DEADZONE_PX;
 use portos_skydive_input::executor::{Config as ExecutorConfig, DEFAULT_STEP};
 use portos_skydive_media::pace::{self, Pacing};
+use portos_skydive_media::setup::{CaptureMethod, GPU_PRIORITY, GPU_PRIORITY_RANGE, QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE};
 use portos_skydive_media::{CONTEXT_BITRATE, INSPECT_BITRATE};
 use serde_json::{Value, json};
 
@@ -68,11 +69,32 @@ pub struct SkydiveConfig {
     pub inspect_bitrate_kbps: u32,
     /// Context frames a second while the screen is still (the steady rate).
     pub video_base_fps: u32,
-    /// The most context frames a second: a change goes out once 1/this has passed.
+    /// The most context frames a second: a change goes out once 1/this has passed since the last
+    /// frame. The stream's level is chosen for this rate.
     pub video_max_fps: u32,
     /// The refresh, counted from the next one after an injected click or key press, whose
     /// composite a steady frame may wait for; 0 turns prediction off.
     pub video_predict_refreshes: u32,
+    /// The H.264 encoders' quality against speed, 0 (fastest) to 100 (best quality):
+    /// `CODECAPI_AVEncCommonQualityVsSpeed`.
+    pub encoder_quality_vs_speed: u32,
+    /// The GPU scheduling priority of the call's capture, scaling and encoding device, 0 (Windows's
+    /// default) to 7 (`IDXGIDevice::SetGPUThreadPriority`).
+    pub video_gpu_priority: u32,
+    /// How the call captures the display: `"duplication"` (DXGI Desktop Duplication, the default) or
+    /// `"graphics_capture"` (Windows Graphics Capture, also the fallback when Desktop Duplication
+    /// cannot start).
+    pub video_capture: CaptureMethod,
+    /// For this long after any injected input step, a steady frame is held so the input's change
+    /// finds the slot free; 0 turns it off.
+    pub video_hold_steady_ms: u32,
+    /// While a click or key press waits for its result, a change composed too early to show it
+    /// (the pointer drawn by the move just before a click) is held, at most `video_hold_steady_ms`,
+    /// so the result finds the slot free.
+    pub video_hold_early_changes: bool,
+    /// The first picture composed after an input step goes out without waiting for its change
+    /// reading if it arrives within this long of the input; 0 turns it off.
+    pub video_after_action_ms: u32,
     /// The pause between the steps of a drag or a long scroll.
     pub input_step_ms: u32,
     /// Log actions above this duration, or disable with 0.
@@ -113,6 +135,12 @@ impl Default for SkydiveConfig {
             video_base_fps: pace::DEFAULT_BASE_FPS,
             video_max_fps: pace::DEFAULT_MAX_FPS,
             video_predict_refreshes: pace::DEFAULT_PREDICT_REFRESHES,
+            encoder_quality_vs_speed: QUALITY_VS_SPEED,
+            video_gpu_priority: GPU_PRIORITY,
+            video_capture: CaptureMethod::Duplication,
+            video_hold_steady_ms: pace::DEFAULT_HOLD_STEADY_MS,
+            video_hold_early_changes: pace::DEFAULT_HOLD_EARLY_CHANGES,
+            video_after_action_ms: pace::DEFAULT_AFTER_ACTION_MS,
             input_step_ms: STEP_MS,
             slow_action_threshold_ms: crate::latency::DEFAULT_SLOW_ACTION_MS,
             data_dir: None,
@@ -209,6 +237,13 @@ fn ranged(config: &Value, key: &str, default: u32, range: RangeInclusive<u32>, u
     }
 }
 
+/// `video_capture`: one of [`CaptureMethod::ALL`]'s labels, Desktop Duplication when absent.
+fn capture_method(config: &Value) -> Result<CaptureMethod, RpcError> {
+    let Some(value) = string(config, "video_capture")? else { return Ok(CaptureMethod::default()) };
+    CaptureMethod::parse(&value)
+        .ok_or_else(|| invalid("SETTING_RANGE", "video_capture must be \"duplication\" or \"graphics_capture\"".to_owned()))
+}
+
 /// Whether `endpoint` (`http(s)://host[:port][/path]`) names this computer.
 #[must_use]
 pub fn is_loopback(endpoint: &str) -> bool {
@@ -231,6 +266,46 @@ pub fn is_loopback(endpoint: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The frame pacing keys (`video_*`), read and checked together.
+struct VideoKeys {
+    base_fps: u32,
+    max_fps: u32,
+    predict_refreshes: u32,
+    hold_steady_ms: u32,
+    hold_early_changes: bool,
+    after_action_ms: u32,
+}
+
+impl VideoKeys {
+    fn read(config: &Value) -> Result<Self, RpcError> {
+        let base_fps = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
+        let max_fps = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
+        if base_fps > max_fps {
+            return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
+        }
+        Ok(Self {
+            base_fps,
+            max_fps,
+            predict_refreshes: ranged(
+                config,
+                "video_predict_refreshes",
+                pace::DEFAULT_PREDICT_REFRESHES,
+                pace::PREDICT_RANGE,
+                "refreshes",
+            )?,
+            hold_steady_ms: ranged(config, "video_hold_steady_ms", pace::DEFAULT_HOLD_STEADY_MS, pace::HOLD_STEADY_RANGE, "milliseconds")?,
+            hold_early_changes: flag(config, "video_hold_early_changes", pace::DEFAULT_HOLD_EARLY_CHANGES)?,
+            after_action_ms: ranged(
+                config,
+                "video_after_action_ms",
+                pace::DEFAULT_AFTER_ACTION_MS,
+                pace::AFTER_ACTION_RANGE,
+                "milliseconds",
+            )?,
+        })
+    }
+}
+
 impl SkydiveConfig {
     /// Reads the settings; a wrong one is `INVALID_CONFIG`.
     pub fn from_value(config: &Value) -> Result<Self, RpcError> {
@@ -249,21 +324,17 @@ impl SkydiveConfig {
         if microphone.as_ref().is_some_and(|m| m.chars().count() > MAX_MICROPHONE_CHARS) {
             return Err(invalid("SETTING_RANGE", format!("microphone must be at most {MAX_MICROPHONE_CHARS} characters")));
         }
-        let video_base_fps = ranged(config, "video_base_fps", pace::DEFAULT_BASE_FPS, pace::FPS_RANGE, "frames a second")?;
-        let video_max_fps = ranged(config, "video_max_fps", pace::DEFAULT_MAX_FPS, pace::FPS_RANGE, "frames a second")?;
-        if video_base_fps > video_max_fps {
-            return Err(invalid("VIDEO_FPS_ORDER", "video_base_fps must not be higher than video_max_fps".into()));
-        }
+        let video = VideoKeys::read(config)?;
         Ok(Self {
-            video_base_fps,
-            video_max_fps,
-            video_predict_refreshes: ranged(
-                config,
-                "video_predict_refreshes",
-                pace::DEFAULT_PREDICT_REFRESHES,
-                pace::PREDICT_RANGE,
-                "refreshes",
-            )?,
+            video_base_fps: video.base_fps,
+            video_max_fps: video.max_fps,
+            video_predict_refreshes: video.predict_refreshes,
+            video_hold_steady_ms: video.hold_steady_ms,
+            video_hold_early_changes: video.hold_early_changes,
+            video_after_action_ms: video.after_action_ms,
+            encoder_quality_vs_speed: ranged(config, "encoder_quality_vs_speed", QUALITY_VS_SPEED, QUALITY_VS_SPEED_RANGE, "levels")?,
+            video_gpu_priority: ranged(config, "video_gpu_priority", GPU_PRIORITY, GPU_PRIORITY_RANGE, "levels")?,
+            video_capture: capture_method(config)?,
             display,
             auth_file: string(config, "auth_file")?.map(PathBuf::from),
             endpoint,
@@ -333,7 +404,14 @@ impl SkydiveConfig {
     /// How the context video is paced.
     #[must_use]
     pub const fn pacing(&self) -> Pacing {
-        Pacing { base_fps: self.video_base_fps, max_fps: self.video_max_fps, predict_refreshes: self.video_predict_refreshes }
+        Pacing {
+            base_fps: self.video_base_fps,
+            max_fps: self.video_max_fps,
+            predict_refreshes: self.video_predict_refreshes,
+            hold_steady_ms: self.video_hold_steady_ms,
+            hold_early_changes: self.video_hold_early_changes,
+            after_action_ms: self.video_after_action_ms,
+        }
     }
 
     /// The configured hotkey and tunable settings, as `get-status` reports them (`settings`): every number the
@@ -357,6 +435,12 @@ impl SkydiveConfig {
             "video_base_fps": self.video_base_fps,
             "video_max_fps": self.video_max_fps,
             "video_predict_refreshes": self.video_predict_refreshes,
+            "encoder_quality_vs_speed": self.encoder_quality_vs_speed,
+            "video_gpu_priority": self.video_gpu_priority,
+            "video_capture": self.video_capture.label(),
+            "video_hold_steady_ms": self.video_hold_steady_ms,
+            "video_hold_early_changes": self.video_hold_early_changes,
+            "video_after_action_ms": self.video_after_action_ms,
             "input_step_ms": self.input_step_ms,
             "slow_action_threshold_ms": self.slow_action_threshold_ms,
         })
@@ -511,14 +595,28 @@ mod tests {
     fn video_pacing_defaults_to_a_steady_30_fps_and_checks_its_order() {
         let d = SkydiveConfig::from_value(&json!({})).unwrap();
         assert_eq!(d.pacing(), Pacing::default());
-        assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 2));
-        let c = SkydiveConfig::from_value(&json!({"video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0})).unwrap();
-        assert_eq!(c.pacing(), Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0 });
+        assert_eq!((d.video_base_fps, d.video_max_fps, d.video_predict_refreshes), (30, 30, 1));
+        assert_eq!((d.video_hold_steady_ms, d.video_after_action_ms), (100, 0), "a 100 ms hold, the after-action skip off");
+        assert!(d.video_hold_early_changes, "a change too early to show a click is held");
+        let c = SkydiveConfig::from_value(&json!({
+            "video_base_fps": 20, "video_max_fps": 60, "video_predict_refreshes": 0,
+            "video_hold_steady_ms": 0, "video_hold_early_changes": false, "video_after_action_ms": 0,
+        }))
+        .unwrap();
+        assert_eq!(
+            c.pacing(),
+            Pacing { base_fps: 20, max_fps: 60, predict_refreshes: 0, hold_steady_ms: 0, hold_early_changes: false, after_action_ms: 0 },
+            "each behaviour turns off on its own"
+        );
         assert!(c.pacing().problem().is_none());
         let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
-        for (key, min, max, default) in
-            [("video_base_fps", 1, 240, 30), ("video_max_fps", 1, 240, 30), ("video_predict_refreshes", 0, 8, 2)]
-        {
+        for (key, min, max, default) in [
+            ("video_base_fps", 1, 240, 30),
+            ("video_max_fps", 1, 240, 30),
+            ("video_predict_refreshes", 0, 8, 1),
+            ("video_hold_steady_ms", 0, 1000, 100),
+            ("video_after_action_ms", 0, 1000, 0),
+        ] {
             assert_eq!(schema["properties"][key], json!({"type":"integer","minimum":min,"maximum":max,"default":default}), "{key}");
             assert_eq!(SkydiveConfig::default().settings_json()[key], default);
             for (bad, reason) in [(json!(max + 1), "SETTING_RANGE"), (json!("30"), "SETTING_TYPE"), (json!(1.5), "SETTING_TYPE")] {
@@ -526,11 +624,55 @@ mod tests {
                 assert_eq!(e.data.unwrap()["reason"], reason, "{key} {bad}");
             }
         }
+        assert_eq!(schema["properties"]["video_hold_early_changes"], json!({"type":"boolean","default":true}));
+        assert_eq!(SkydiveConfig::default().settings_json()["video_hold_early_changes"], true);
+        let e = SkydiveConfig::from_value(&json!({"video_hold_early_changes": "yes"})).unwrap_err();
+        assert_eq!(e.data.unwrap()["reason"], "SETTING_TYPE");
         assert_eq!(SkydiveConfig::from_value(&json!({"video_base_fps": 0})).unwrap_err().data.unwrap()["reason"], "SETTING_RANGE");
         // The steady rate above the maximum: raising the base alone is refused.
         let e = SkydiveConfig::from_value(&json!({"video_base_fps": 60})).unwrap_err();
         assert_eq!(e.code, error_codes::INVALID_CONFIG);
         assert_eq!(e.data.unwrap()["reason"], "VIDEO_FPS_ORDER");
+    }
+
+    #[test]
+    fn the_encoder_defaults_to_the_fastest_encode_at_the_highest_gpu_priority() {
+        let d = SkydiveConfig::from_value(&json!({})).unwrap();
+        assert_eq!((d.encoder_quality_vs_speed, d.video_gpu_priority), (0, 7));
+        let c = SkydiveConfig::from_value(&json!({"encoder_quality_vs_speed": 100, "video_gpu_priority": 0})).unwrap();
+        assert_eq!((c.encoder_quality_vs_speed, c.video_gpu_priority), (100, 0));
+        let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
+        for (key, min, max, default) in [("encoder_quality_vs_speed", 0, 100, 0), ("video_gpu_priority", 0, 7, 7)] {
+            assert_eq!(schema["properties"][key], json!({"type":"integer","minimum":min,"maximum":max,"default":default}), "{key}");
+            assert_eq!(SkydiveConfig::default().settings_json()[key], default);
+            for (bad, reason) in
+                [(json!(max + 1), "SETTING_RANGE"), (json!(-1), "SETTING_TYPE"), (json!("7"), "SETTING_TYPE"), (json!(1.5), "SETTING_TYPE")]
+            {
+                let e = SkydiveConfig::from_value(&json!({key: bad})).unwrap_err();
+                assert_eq!(e.data.unwrap()["reason"], reason, "{key} {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn capture_defaults_to_desktop_duplication_and_takes_graphics_capture() {
+        assert_eq!(SkydiveConfig::from_value(&json!({})).unwrap().video_capture, CaptureMethod::Duplication);
+        let c = SkydiveConfig::from_value(&json!({"video_capture": "graphics_capture"})).unwrap();
+        assert_eq!(c.video_capture, CaptureMethod::GraphicsCapture);
+        assert_eq!(c.settings_json()["video_capture"], "graphics_capture");
+        assert_eq!(SkydiveConfig::from_value(&json!({"video_capture": null})).unwrap().video_capture, CaptureMethod::Duplication);
+        let schema: Value = serde_json::from_str(include_str!("../plugin/config.schema.json")).unwrap();
+        assert_eq!(
+            schema["properties"]["video_capture"],
+            json!({"type": "string", "enum": ["duplication", "graphics_capture"], "default": "duplication"})
+        );
+        assert_eq!(SkydiveConfig::default().settings_json()["video_capture"], "duplication");
+        for (bad, reason) in
+            [(json!("wgc"), "SETTING_RANGE"), (json!(""), "SETTING_RANGE"), (json!(1), "SETTING_TYPE"), (json!(true), "SETTING_TYPE")]
+        {
+            let e = SkydiveConfig::from_value(&json!({"video_capture": bad})).unwrap_err();
+            assert_eq!(e.data.unwrap()["reason"], reason, "{bad}");
+        }
     }
 
     #[test]

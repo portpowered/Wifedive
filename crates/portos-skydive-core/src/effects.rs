@@ -64,13 +64,18 @@ pub enum TextAt {
 ///
 /// Ownership: a `StorePut` of `Assembly(n)` moves that buffer from the job to the store, which
 /// takes it from the job's buffer in its FIFO order (so before any later `Snapshot`) and frees it
-/// once written. A `ChunkPut` of held text moves the data into the assembly's buffer.
+/// once written. A `ChunkPut` of held text moves the data into the assembly's buffer; a `ChunkPut`
+/// of `Slot` hands the job the slot the driver decoded the chunk into, and the job frees it once
+/// the bytes are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobRef {
     /// A span of a data-channel text: the `update` object, or a chunk's base64 `data`.
     Text { at: TextAt, span: TextSpan },
     /// The assembled body of chunk assembly `n`, in the job thread's buffer.
     Assembly(u32),
+    /// A chunk's `len` decoded bytes in job slot `slot`, decoded before the loop
+    /// (`InputKind::ChunkReady`). Only a `ChunkPut` carries it.
+    Slot { slot: u32, len: u32 },
 }
 
 /// What the droid page shows (W20). A latest-value cell, not a queue.
@@ -149,6 +154,11 @@ pub enum Effect {
     /// Assembly `assembly` is broken, stalled or refused: the job frees its buffer.
     ChunkDrop {
         assembly: u32,
+    },
+    /// A decoded chunk (`InputKind::ChunkReady`) that is not put: refused, or dropped at routing.
+    /// Its job slot `slot` goes back to the free ones.
+    ChunkRelease {
+        slot: u32,
     },
     /// Build the history page `page` at `origin_revision` behind every earlier `StorePut`, frame
     /// it into the frame pool and answer `HistoryFrames` or `HistoryJson`.
@@ -233,6 +243,7 @@ impl Outbox {
             | Effect::StoreSession
             | Effect::ChunkPut { .. }
             | Effect::ChunkDrop { .. }
+            | Effect::ChunkRelease { .. }
             | Effect::Snapshot { .. } => 0,
             Effect::UiState(_) => 0,
         };
