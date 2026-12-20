@@ -238,9 +238,6 @@ fn robot_err(what: &str) -> impl FnOnce(RobotError) -> String + '_ {
 /// The message that ends a check early because the user asked to stop.
 const STOPPED: &str = "stopped";
 
-/// Leaves the robot standing when a check ends however it ends: on success, on an early `?` return
-/// and on a panic (the drop). It halts the robot and ends remote control, unless the check says
-/// the robot has already done both (Go home that reached the dock).
 /// The robot errors a check cannot just report: the first sign-in failure, and whether a message
 /// may have reached the robot without a reply. Every robot call of a check is noted here.
 #[derive(Clone, Default)]
@@ -263,6 +260,9 @@ impl Trouble {
     }
 }
 
+/// Leaves the robot standing when a check ends however it ends: on success, on an early `?` return
+/// and on a panic (the drop). It halts the robot and ends remote control, unless the check says
+/// the robot has already done both (Go home that reached the dock).
 struct Guard {
     robot: Arc<dyn Robot>,
     trouble: Trouble,
