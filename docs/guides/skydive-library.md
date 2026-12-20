@@ -44,6 +44,30 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 portable `Key` holding a virtual-key code) and `text`. Return an `InputError` to refuse a step;
 the model is told that the step failed.
 
+## The desktop (Windows)
+
+The facade has no Windows dependency and builds on Windows, Linux and macOS. The desktop is an
+add-on, `skydive-windows`: a surface showing the whole screen (every monitor, scaled to fit the
+size you ask for) and an input sink that drives the real mouse and keyboard. Pull it in for
+Windows only, in your `Cargo.toml`:
+
+```text
+[target.'cfg(windows)'.dependencies]
+skydive-windows = { path = "../skydive-windows" }
+```
+
+```rust
+let desktop = skydive_windows::desktop(Size::new(1920, 1080))?;   // fails when the screen cannot be captured
+let config = Config::builder().surface(desktop.surface).input(desktop.input).build()?;
+let report = skydive::run(&Stop::new(), config)?;
+drop(desktop.capture);                                             // stops capturing
+```
+
+- The screen is captured about 10 times a second while a call takes pictures.
+- The model can click and type anywhere on the screen. There is no policy layer here: close what
+  you do not want it to see or use. Keys and buttons it still holds are let go when the sink is
+  dropped.
+
 ## What the model hears
 
 The model can hear samples you push; it has no voice, so nothing comes back down.

@@ -18,7 +18,6 @@ portos-skydive-input = { path = "../portos-skydive-input" }
 portos-skydive-media = { path = "../portos-skydive-media" }
 # The host-pushed audio source (`pushed`) the call's up lane reads; a workspace crate.
 portos-skydive-audio = { path = "../portos-skydive-audio" }
-portos-windows-desktop.workspace = true
 portos-jsonrpc.workspace = true
 # H.264 for pictures the host draws, on every platform. Already in Cargo.lock (0.9.10) through
 # portos-rtc-receiver; nothing is downloaded. Built from the bundled OpenH264 source.

@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use portos_skydive_input::command::Button as EngineButton;
 use portos_skydive_input::coords::ScreenPx;
-use portos_skydive_input::sink::{Axis, InputSink as EngineSink, KeyPhase, SinkError};
-use portos_windows_desktop::keys::Key as EngineKey;
+use portos_skydive_input::sink::{Axis, InputSink as EngineSink, Key as EngineKey, KeyPhase, SinkError};
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
