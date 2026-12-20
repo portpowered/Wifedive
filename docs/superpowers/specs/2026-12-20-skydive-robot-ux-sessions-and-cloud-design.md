@@ -399,15 +399,15 @@ per robot session:
 VM (Ubuntu LTS, Docker)
 └─ container skydive-roborock (non-root, read-only root filesystem, outbound only)
    ├─ /portos    volume: this VM's own Port OS link        (read-write: the grant rotates)
-   ├─ /codex     volume: this VM's own ChatGPT sign-in     (read-write if Skydive refreshes it, 7.2)
+   ├─ /run/secrets/codex   read-only secret: a short-lived ChatGPT access token (7.2)
    ├─ /data      volume: sessions and optional recordings
    └─ /config    read-only: robot.toml (endpoint, instructions, step sizes, session name)
 ```
 
 ### 7.2 The two secrets
 
-Both sign-ins are **this VM's own**. They are never copies of the desktop's (anti-goal: two holders
-of one refresh token).
+Neither secret puts a second holder on one refresh token (anti-goal). Port OS gets the VM's own link.
+ChatGPT gets only a short-lived access token.
 
 **Port OS (call):** link the VM once with the device-code flow: `docker run … portos cloud link`
 prints a code, and the owner approves it on portoperatingsystem.com. The grant lands on the `/portos`
@@ -421,19 +421,28 @@ that, the volume is the secret, so it should sit on an encrypted disk and be bac
   `endpoint:read endpoint:write message:send`, and how the owner grants that. `portos-cloud` would
   need the grant type.
 
-**ChatGPT (open, the main decision):** Skydive today never refreshes the sign-in. It re-reads Codex's
-`auth.json`, which only Codex keeps fresh. On a VM with no Codex running, the access token expires
-and calls fail with "not signed in". Options:
+**ChatGPT (owner): pulled in for a short time, never refreshed.** Skydive already never refreshes
+the sign-in, and on the VM nothing else does either. For a run, the owner injects a sign-in made on
+their desktop, and the run lasts as long as its access token does (usually some hours).
 
-| Option | How | For | Against |
-|---|---|---|---|
-| **A. Codex beside it** | The image also carries the Codex CLI. A sidecar process keeps the VM's own `auth.json` fresh (the "ask Codex's app-server for a token" source the transport already plans). | Uses Codex's own refresh. No new sign-in code in Skydive. | One more binary in the image and its update cadence. |
-| **B. Skydive refreshes** | Skydive runs the same OAuth refresh Codex does when it is told it owns the file (`--owns-sign-in`), and rewrites `auth.json`. | Self-contained image. | We reimplement Codex's sign-in and must follow its changes. A mistake can rotate a token under a Codex that shares the file. |
-| **C. Inject a token per run** | A short-lived access token passed as a secret for each run. | Simplest. | Tokens expire within hours, so not unattended. Fine for a demo only. |
+- **What is injected:** a trimmed `auth.json` with only `access_token` and `account_id` (Skydive
+  reads both from the top level; nothing else is needed). **No refresh token reaches the VM.** If the
+  VM leaks, the leak expires with the access token, and the desktop's Codex keeps the only refresh
+  token. That keeps the anti-goal: one holder per refresh token.
+- **How (call):** a small script on the desktop, `scripts/skydive-signin.py`, reads the desktop's
+  Codex `auth.json`, writes the two fields to stdout, and prints nothing else. The owner pipes it
+  into the VM's secret: `docker secret create`, or `ssh vm 'cat > /run/skydive/auth.json'` on a
+  tmpfs. The container reads it read-only at `/run/secrets/codex/auth.json` (`CODEX_HOME` points
+  there). It is never in the image, an argument, an environment variable or a log.
+- **When it expires:** the server answers 401. Skydive re-reads the file once (so re-injecting a fresh
+  one mid-run works) and otherwise ends the run with "not signed in" and its own exit code. The
+  restart policy does not restart on that code.
+- **`check` (rung 2)** prints how long the injected token has left, from its `exp` claim (read
+  locally, not verified), so a long run is not started on a token about to expire.
+- **Later, not now:** an unattended VM needs a sign-in that renews: Codex running beside Skydive, or
+  Skydive refreshing a sign-in it owns. Both are out of scope for this design.
 
-**(call)** A. It keeps the rule that only Codex touches the sign-in, and the transport was already
-heading there. In all cases the sign-in on the VM is made on the VM (`codex login --device-auth` in
-the container), never copied from the desktop. Real credentials still go only to chatgpt.com.
+Real credentials still go only to chatgpt.com.
 
 **The camera PIN** needs nothing when it is saved on the endpoint (it is for the owner's robot). Only
 when it is not saved, `SKYDIVE_ROBOROCK_PIN` comes from the secret store as a file
@@ -445,7 +454,8 @@ when it is not saved, `SKYDIVE_ROBOROCK_PIN` comes from the secret store as a fi
 docker run -d --name robot-kitchen --restart on-failure:3 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cpus 2 --memory 1g \
-  -v portos-link:/portos -v codex-signin:/codex -v skydive-data:/data \
+  -v portos-link:/portos -v skydive-data:/data \
+  -v /run/skydive/auth.json:/run/secrets/codex/auth.json:ro -e CODEX_HOME=/run/secrets/codex \
   -v /etc/skydive/robot.toml:/config/robot.toml:ro \
   skydive-roborock:<tag> --config /config/robot.toml
 ```
@@ -484,7 +494,7 @@ Rungs 6 and 7 need the owner's go-ahead each time, as today.
    microphone on the desktop. Then `--view`.
 5. **`skydive-cli` and `skydive-windows`:** split the Windows parts out of the facade and empty the
    dependency allowlist.
-6. **Cloud:** the `check` command, JSON logs, exit codes, the Codex sidecar (if A), the VM runbook,
+6. **Cloud:** the `check` command, JSON logs, exit codes, the sign-in export script, the VM runbook,
    and the validation ladder.
 7. **Remote owner audio and viewer** over Port OS signalling and TURN (`skydive-relay`).
 
@@ -493,7 +503,7 @@ so they go one after the other.
 
 ## 9. Open questions for the owner
 
-1. **ChatGPT on the VM:** option A (Codex beside it), B (Skydive refreshes) or C (per-run token)?
+1. ~~ChatGPT on the VM~~ Decided: a short-lived access token pulled in per run, no refresh (7.2).
 2. **"Read the video from our side":** a viewer of what the agent sees (planned first), a second
    picture such as your webcam composed into the agent's view, or both?
 3. **Where the model's voice goes:** your speaker only (planned), or also the robot's speaker?
