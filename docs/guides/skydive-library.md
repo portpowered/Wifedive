@@ -265,6 +265,52 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   saved and the camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
 - **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
 
+### Measuring the robot: `measure`
+
+`skydive-roborock measure <check>` runs one scripted check of how the robot behaves (spec 8.1)
+and prints a JSON report. The robot reports no position, so the camera is the measuring tool:
+the difference between consecutive pictures says when it starts and stops moving, and a picture
+against one from before says whether it came back.
+
+```sh
+skydive-roborock measure stop --robot sim                       # report on standard output
+skydive-roborock measure square --robot sim --out square.json   # or into a file you name
+skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot portos
+```
+
+| Check | What it does | Reports |
+|---|---|---|
+| `start` | one 1 s move from standing | `start_ms`: send to the first changed picture |
+| `stop` | a 3 s move, Stop after 1 s | `stop_ms`: Stop to the last changed picture |
+| `takeover` | a 3 s forward, a turn after 1 s | `turn_started_ms` (simulator only), `longest_still_ms` |
+| `short-moves` | 0.1 m forward as 500, 250 and 100 ms moves | per move: accepted, moved, `distance_m` (simulator only) |
+| `turn` | `L360`, then `L90` four times | the last picture against the first; heading error (simulator only) |
+| `square` | `F0.6 L90` four times | the last picture against the first; offset and heading error (simulator only) |
+| `chain` | `F0.6 F0.6 F0.6` | `still_pictures` and `longest_still_ms` between the moves |
+| `idle` | a move, `--idle-secs` still (35), a move with no `start-session` | whether the second move was accepted and moved |
+| `home` | 1 m out, then Go home | `docked_before`, `docked`, `docked_ms` (null when the robot does not say; asked every 500 ms) |
+
+- **The report** holds `results`, every `messages` entry with its time (`at_ms` since the check
+  began, `took_ms`, any error; for line checks each move's `pressed_ms`, `sent_ms` and `done_ms`)
+  and `frames`: each picture's time and difference from the one before. It is written only to the
+  `--out` path you give, or to standard output; nothing else is saved.
+- **Ending:** the check always halts the robot (`stop-session`) and ends remote control
+  (`end-session`) before it returns, also after a failed call. Ctrl-C or `SIGTERM` ends the
+  check early the same way and writes the report so far with `"stopped": true` (exit 0). A
+  failed check writes its partial report with `error` set and exits non-zero. A `home` that
+  reached the dock sends neither. `noise_floor` is the largest picture difference over the
+  second of standing still before the first move. `--out` is created before anything drives, so
+  an unwritable path is refused at once. `--robot` may come before or after `measure`, but not
+  with two different values.
+- **A picture differs** when more than `--threshold` percent of its pixels changed by more than
+  a small step per colour channel (0.05 by default, which suits the simulator's still picture).
+  Run `start` on a robot standing still first and look at `frames`: if standing pictures show
+  differences, raise `--threshold` above them.
+- **On the real robot** these checks drive it, so run them only when you mean to. The checks
+  send no sound. `--robot sim` is the default and never reaches Port OS. The connection options
+  (`--endpoint`, `--route`, `--pin`, `--portos-home`) go before `measure`.
+- The results set Port OS's `durationIncrement` and the simulator's start delay and turn error.
+
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
 `PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;
 `EndpointMessenger` is the real one). `docker/skydive-roborock` builds a container that runs it

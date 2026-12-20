@@ -15,6 +15,7 @@ pub mod keys;
 pub mod letters;
 pub mod line;
 pub mod macros;
+pub mod measure;
 pub mod mic;
 pub mod moves;
 pub mod panel;
