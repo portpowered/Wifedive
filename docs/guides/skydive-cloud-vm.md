@@ -12,7 +12,7 @@ This guide is for the owner's own robot. The design is in `docs/superpowers/spec
 | `scripts/skydive-signin.py` | Works: prints the ChatGPT sign-in as two fields. |
 | The image | A Dockerfile that builds `skydive-roborock` and runs it as a non-root user with a read-only root. Build it as below and check `--version`. |
 | ChatGPT sign-in re-read on a 401 | Works: Skydive re-reads `auth.json` once when the server answers 401. |
-| `check`, `--config`, `--portos-token-file`, `--log json`, `SKYDIVE_ROBOROCK_PIN_FILE`, the sign-in exit codes | **Not in the binary yet** (next task). The commands below that use them say so. |
+| `check`, `--config`, `--portos-token-file`, `--log json`, `SKYDIVE_ROBOROCK_PIN_FILE`, the exit codes | Work: see [Checks, settings and exit codes](skydive-library.md#checks-settings-and-exit-codes). |
 
 ## 1. Build the image
 
@@ -61,12 +61,22 @@ docker run -d --name robot-kitchen --restart on-failure:3 \
   skydive-roborock:<tag> --config /config/robot.toml
 ```
 
-`--config`, and reading the token from `/run/secrets/portos/token`, come with the next task. Until then the binary reads a Port OS link from a home directory (see the image's README).
+`/etc/skydive/robot.toml` on the VM holds the run's settings; the paths are the container's:
 
-- Logs go to stdout as JSON lines (`--log json`, next task): timings, states and errors, never bodies, IDs, tokens or audio. `docker logs` is the view.
-- Exit codes say why it stopped, so a restart policy does not spin on an expired sign-in: sign-in problems do not restart.
+```toml
+robot = "portos"
+endpoint = "me/ep/..."
+session = "kitchen-tour"
+store = "/data/sessions"
+portos_token_file = "/run/secrets/portos/token"
+codex_auth = "/run/secrets/codex/auth.json"
+log = "json"
+```
+
+- Logs go to stdout as JSON lines (`log = "json"` or `--log json`): timings, states and errors, never bodies, IDs, tokens or audio. `docker logs` is the view.
+- Exit codes say why it stopped ([the table](skydive-library.md#checks-settings-and-exit-codes)). An expired or refused sign-in exits 11 (a revoked link 12) at start, before anything is sent, and nothing retries inside the run. Docker's `on-failure` restarts on any non-zero code, so with `on-failure:3` an expired token costs three quick exits and then the container stays down. Under systemd, `RestartPreventExitStatus=2 3 11 12 13 14 15` stops it at once.
 - To update, pull or load a new tag and recreate the container. The data volume keeps the sessions; tokens are injected again for each run.
-- A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file and name it with `SKYDIVE_ROBOROCK_PIN_FILE` (next task); never an argument.
+- A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file, mount it read-only and name it with `pin_file` in `robot.toml` (or `-e SKYDIVE_ROBOROCK_PIN_FILE=/run/secrets/pin/pin`); never an argument.
 
 ## 4. The validation ladder
 
@@ -75,7 +85,7 @@ Each rung must pass before the next. Rungs 1 to 5 run on the desktop's Docker fi
 | # | Check | Moves the robot? | Passes when |
 |---|---|---|---|
 | 1 | The image builds and `skydive-roborock --version` runs | no | exit 0, image under 150 MB |
-| 2 | `skydive-roborock check`: reads the link, reads the endpoint's bounds, reaches chatgpt.com, gets a public address from STUN, reaches the TURN relay. Prints each round trip. | no | every check OK; the times are logged as a baseline |
+| 2 | `skydive-roborock check --config /config/robot.toml`: reads the token file, reads the endpoint's bounds, reaches chatgpt.com, gets a public address from STUN, reaches the TURN relay (when `turn` names one). Prints each round trip. | no | every check OK; the times are logged as a baseline |
 | 3 | Scripted simulator run (`--robot sim --no-agent`) | no | the script's moves are carried out |
 | 4 | Simulator with the real model, 60 s, the act-fast instructions | no | reaction within 20% of the desktop's (0.55 s) |
 | 5 | Robot camera only: start, first picture, end; no moves, no sounds | no | first picture under 20 s, about 10 pictures a second |
@@ -86,7 +96,7 @@ Rungs 6 and 7 need your go-ahead each time. Rung 2 also prints how long the inje
 
 ### Where each rung stands
 
-Only rung 1 can be tried with what exists: build the image, run `--version`, and note the size from `docker image ls`. Rungs 2 to 7 wait for `check`, the config file and the token-file flag.
+Everything rungs 1 to 7 need is in the binary. `check`, the config file, the token file, JSON logs and the exit codes are tested against fakes on loopback; none of the rungs has been run against the real robot or a VM yet. No TURN relay is configured anywhere today, so rung 2's TURN line shows as skipped until one is named.
 
 ## Limits
 

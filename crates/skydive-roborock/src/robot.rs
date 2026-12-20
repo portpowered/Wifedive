@@ -48,6 +48,13 @@ pub enum RobotError {
     /// The robot cannot be reached; nothing was sent.
     #[error("robot unavailable: {0}")]
     Unavailable(String),
+    /// No usable sign-in for the robot's service (no link, or an injected token that expired or
+    /// was refused); nothing was sent, and no retry fixes it.
+    #[error("not signed in: {0}")]
+    NotSignedIn(String),
+    /// The robot's service no longer accepts this computer's link; nothing was sent. Link again.
+    #[error("link revoked: {0}")]
+    LinkRevoked(String),
     /// The call may have reached the robot, but its reply was lost: whether it acted is unknown.
     #[error("outcome unknown: {0}")]
     OutcomeUnknown(String),

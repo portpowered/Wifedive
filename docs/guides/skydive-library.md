@@ -204,8 +204,77 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   a bare UUID, or the full `port1/principals/...` ID. Short ones are the linked account's.
 - **PIN:** usually not needed. A PIN saved on the robot's endpoint in Port OS (its
   `authorization-requirements` status is `CONFIGURED`) is applied by Port OS. Only when none is
-  saved and the camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
+  saved and the camera asks for one, put it in a file and name the file with
+  `SKYDIVE_ROBOROCK_PIN_FILE` (or `pin_file` in `--config`). The PIN is never an argument or an
+  environment value: `SKYDIVE_ROBOROCK_PIN` is refused.
 - **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
+- **Sign-in:** this computer's link, or `--portos-token-file FILE`: an injected access token
+  (`portos cloud token --export`), never refreshed. The token is checked before anything is sent;
+  an expired one ends the run at once with the not-signed-in exit code. A link revoked mid-run, or
+  a token refused mid-run, ends the run the same way (link revoked has its own code).
+
+### Checks, settings and exit codes
+
+`skydive-roborock check` tries everything a run needs without moving the robot, in order, and
+stops at the first failure (the rest show as `not run`). Each network check prints its round
+trip; the sign-ins print how long their tokens have left, read from the token's `exp`.
+
+```text
+$ skydive-roborock check --portos-token-file token --endpoint me/ep/... --turn relay.example.net:3478
+Port OS sign-in    ok     token file, 2 h 10 min left
+ChatGPT sign-in    ok     access token, 6 h 2 min left
+robot endpoint     ok     84 ms  bounds -0.3..0.3 m/s, -1.5..1.5 rad/s, 100..3000 ms in steps of 100 ms; move-batch up to 20 moves, 30000 ms
+chatgpt.com        ok     21 ms  TCP connect
+STUN               ok     35 ms  public address found
+TURN relay         ok     40 ms  relay answered (asks for credentials)
+```
+
+The TURN relay is checked only when `--turn` (or `turn` in the config) names one; nothing in a
+run uses TURN yet.
+
+`--config robot.toml` holds a run's settings. Every key is optional, and a flag wins over the
+file. Relative paths are relative to the file. Secrets are never values in it, only the files
+that hold them. Unknown keys are refused, and an error names the line, never its text.
+
+```toml
+robot = "portos"                                  # or "sim"
+endpoint = "me/ep/..."
+route = "me/r/..."                                # optional
+instructions = "@instructions.txt"                # text, or @file
+session = "kitchen-tour"
+store = "/data/sessions"
+portos_token_file = "/run/secrets/portos/token"
+pin_file = "/run/secrets/pin"                     # only when the camera asks for a PIN
+codex_auth = "/run/secrets/codex/auth.json"
+stun = ["stun.l.google.com:19302"]
+turn = "relay.example.net:3478"                   # for check
+log = "json"
+
+[steps]
+drive_m = 0.3                                     # Forward and Back, up to 2 m
+turn_deg = 30                                     # Turn left and right, up to 180
+```
+
+`--log json` writes one JSON object a line to stdout instead of text: `t_ms`, `level`, `event`
+(`state`, `status`, `session`, `call`, `summary`, `check`, `exit`, ...) and its fields. Tokens,
+the ChatGPT account, the PIN, endpoint, route and principal IDs are never in it; where a message
+would name one it says `[redacted]`. The last line of a failed run is
+`{"event":"exit","exit":11,"error":{"code":...,"type":"DENIED","reason":"TOKEN_EXPIRED",...}}`.
+
+| Exit | Why | Restart helps? |
+|---|---|---|
+| 0 | The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), or `check` passed | - |
+| 1 | Anything else: the network, the model's service, a recording that cannot be written | yes |
+| 2 | The command line is wrong (a bad ID, `--new` on an existing name, `SKYDIVE_ROBOROCK_PIN`) | no |
+| 3 | `--config`, or a file it names (the PIN file), cannot be read or is not valid | no |
+| 6 | A message to the robot may have arrived, but no reply came; check the robot first | no |
+| 10 | The robot cannot be reached, refused remote control, or its camera did not start | yes |
+| 11 | Not signed in: no Port OS link, an injected token that expired or was refused, no ChatGPT sign-in or an expired one | no: inject a fresh token |
+| 12 | Port OS no longer accepts this computer's link | no: `portos cloud link` |
+| 13 | The session is in use by another run | no |
+| 14 | The session store cannot be made or written | no |
+| 15 | The session was saved by a newer version | no |
+| 130 | A second Ctrl-C | - |
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
 `PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;

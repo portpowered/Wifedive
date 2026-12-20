@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use skydive_sim::Bounds;
 
 use crate::line::{Item, Limits, LineError, MAX_TOKENS, compile_token, parse_line};
-use crate::moves::{Motion, step};
+use crate::moves::{Motion, Steps, step_with};
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
 /// The most driving (move and wait time) a line may queue, in milliseconds.
@@ -241,6 +241,8 @@ struct Shared {
     inline_halts: AtomicBool,
     resolver: Mutex<Arc<dyn Resolver>>,
     speaker: Mutex<Option<Arc<dyn Speaker>>>,
+    /// How far one button step goes.
+    steps: Mutex<Steps>,
 }
 
 impl Shared {
@@ -337,6 +339,7 @@ impl Controls {
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
             speaker: Mutex::new(None),
+            steps: Mutex::new(Steps::default()),
         });
         let for_worker = Arc::clone(&shared);
         let worker = std::thread::Builder::new().name("skydive-controls".into()).spawn(move || run(&for_worker));
@@ -384,6 +387,11 @@ impl Controls {
     }
 
     /// The speaker a line's or macro's sounds play on (by default none: they fail when reached).
+    /// How far one button step goes from now on (0.3 m and 30 degrees until set).
+    pub fn set_steps(&self, steps: Steps) {
+        *self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner) = steps;
+    }
+
     pub fn set_speaker(&self, s: Arc<dyn Speaker>) {
         *self.shared.speaker.lock().unwrap_or_else(PoisonError::into_inner) = Some(s);
     }
@@ -897,7 +905,8 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         seq
     };
     let sent = Instant::now();
-    let result = shared.robot.move_and_wait(seq, step(motion, &shared.bounds));
+    let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = shared.robot.move_and_wait(seq, step_with(motion, &shared.bounds, steps));
     let done = Instant::now();
     {
         let now = shared.clock.now();
@@ -916,7 +925,10 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
                 state.status.last_error = None;
             }
             Err(e) => {
-                if !matches!(e, RobotError::Unavailable(_) | RobotError::OutcomeUnknown(_)) {
+                if !matches!(
+                    e,
+                    RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_)
+                ) {
                     state.status.last_done = Some(seq);
                 }
                 tracing::warn!(seq, motion = ?motion, error = %e, "move failed");
@@ -1067,6 +1079,7 @@ mod tests {
 
     use super::*;
     use crate::line::Item;
+    use crate::moves::step;
     use crate::robot::MoveCmd;
 
     const DEADLINE: Duration = Duration::from_secs(10);

@@ -440,7 +440,8 @@ enum TomlExample {
     PortosToml,
     /// The home's `layout.toml`.
     Layout,
-    /// Another program's configuration, such as Codex's `[mcp_servers]`.
+    /// Another program's configuration, such as Codex's `[mcp_servers]`, or `skydive-roborock`'s
+    /// `robot.toml` (checked by that crate's `docs` test).
     Foreign,
 }
 
@@ -449,7 +450,7 @@ fn classify(table: &toml::Table) -> TomlExample {
         TomlExample::Instance
     } else if ["runtime", "permissions", "plugin"].iter().any(|k| table.contains_key(*k)) {
         TomlExample::Manifest
-    } else if table.contains_key("mcp_servers") {
+    } else if table.contains_key("mcp_servers") || table.contains_key("robot") {
         TomlExample::Foreign
     } else if ["config_dir", "cache_dir"].iter().any(|k| table.contains_key(*k)) {
         TomlExample::Layout

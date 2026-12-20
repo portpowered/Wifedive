@@ -49,11 +49,49 @@ pub const TURN_SPEED: f64 = 0.785;
 /// to the bounds.
 #[must_use]
 pub fn step(m: Motion, b: &Bounds) -> MoveCmd {
+    step_with(m, b, Steps::default())
+}
+
+/// How far one button step goes: `drive_m` for Forward and Back, `turn_deg` for Turn left and
+/// right (Turn around is always 180 degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steps {
+    pub drive_m: f64,
+    pub turn_deg: f64,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Steps { drive_m: STEP_M, turn_deg: TURN_RAD.to_degrees() }
+    }
+}
+
+impl Steps {
+    /// Steps within reason: a drive of more than 0 and at most 2 m, a turn of more than 0 and at most
+    /// 180 degrees.
+    ///
+    /// # Errors
+    /// Either is out of that range (or not a number).
+    pub fn new(drive_m: f64, turn_deg: f64) -> Result<Steps, String> {
+        if !(drive_m > 0.0 && drive_m <= 2.0) {
+            return Err(format!("a drive step is more than 0 and at most 2 m, not {drive_m}"));
+        }
+        if !(turn_deg > 0.0 && turn_deg <= 180.0) {
+            return Err(format!("a turn step is more than 0 and at most 180 degrees, not {turn_deg}"));
+        }
+        Ok(Steps { drive_m, turn_deg })
+    }
+}
+
+/// [`step`] with step sizes of the caller's.
+#[must_use]
+pub fn step_with(m: Motion, b: &Bounds, steps: Steps) -> MoveCmd {
+    let turn = steps.turn_deg.to_radians();
     let (distance, angle) = match m {
-        Motion::Forward => (STEP_M, 0.0),
-        Motion::Back => (-STEP_M, 0.0),
-        Motion::TurnLeft => (0.0, TURN_RAD),
-        Motion::TurnRight => (0.0, -TURN_RAD),
+        Motion::Forward => (steps.drive_m, 0.0),
+        Motion::Back => (-steps.drive_m, 0.0),
+        Motion::TurnLeft => (0.0, turn),
+        Motion::TurnRight => (0.0, -turn),
         Motion::TurnAround => (0.0, PI),
     };
     if distance == 0.0 {
@@ -94,6 +132,20 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn step_sizes_are_the_callers() {
+        let b = Bounds::default();
+        assert_eq!(step_with(Motion::Forward, &b, Steps::default()), step(Motion::Forward, &b));
+        let s = Steps::new(0.6, 90.0).unwrap_or_else(|e| unreachable!("{e}"));
+        let f = step_with(Motion::Forward, &b, s);
+        assert!(close(f.velocity * f64::from(f.duration_ms) / 1000.0, 0.6), "{f:?}");
+        let l = step_with(Motion::TurnLeft, &b, s);
+        assert!(close(l.omega * f64::from(l.duration_ms) / 1000.0, PI / 2.0), "{l:?}");
+        for (d, t) in [(0.0, 30.0), (2.5, 30.0), (0.3, 0.0), (0.3, 181.0), (f64::NAN, 30.0)] {
+            assert!(Steps::new(d, t).is_err(), "{d} {t}");
+        }
     }
 
     #[test]

@@ -35,6 +35,44 @@ pub const STORE_ENV: &str = "SKYDIVE_STORE";
 /// The longest session name.
 const NAME_MAX: usize = 40;
 
+/// What kind of session failure it is: each has its own exit code in the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionErrorKind {
+    /// The command line asked for something that cannot be: a bad name, `--new` on a name that
+    /// exists, `--fresh` without `--session`.
+    Usage,
+    /// No session by that name.
+    NotFound,
+    /// Another run holds the session (the engine's `state.lock`).
+    InUse,
+    /// The store's or the session's folder cannot be made or written.
+    Unwritable,
+    /// The session was saved by a newer version and cannot be read by this one.
+    Unreadable,
+}
+
+/// A session failure: a kind to match on and a message for people (never a path's contents).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct SessionError {
+    pub kind: SessionErrorKind,
+    message: String,
+}
+
+impl SessionError {
+    fn new(kind: SessionErrorKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
+    }
+
+    fn usage(message: impl Into<String>) -> Self {
+        Self::new(SessionErrorKind::Usage, message)
+    }
+
+    fn unwritable(message: impl Into<String>) -> Self {
+        Self::new(SessionErrorKind::Unwritable, message)
+    }
+}
+
 /// The platform's folder for saved sessions: `%LOCALAPPDATA%\Skydive\sessions`,
 /// `~/.local/share/skydive/sessions` or `~/Library/Application Support/Skydive/sessions`.
 #[must_use]
@@ -55,12 +93,12 @@ pub fn store_root(flag: Option<&Path>) -> PathBuf {
 ///
 /// # Errors
 /// A name that is not 1 to 40 lower-case letters, digits and `-`.
-pub fn session_dir(store: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn session_dir(store: &Path, name: &str) -> Result<PathBuf, SessionError> {
     let ok = (1..=NAME_MAX).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if ok {
         Ok(store.join(name))
     } else {
-        Err(format!("a session name is 1 to {NAME_MAX} lower-case letters, digits and `-`, not {name:?}"))
+        Err(SessionError::usage(format!("a session name is 1 to {NAME_MAX} lower-case letters, digits and `-`, not {name:?}")))
     }
 }
 
@@ -123,17 +161,19 @@ impl std::fmt::Debug for Session {
 /// A bad name, `--new` on a name that exists, `--fresh` without `--session`, a session another
 /// run holds ("in use by another run"), a store that cannot be written, or a `session.json` from a
 /// newer version.
-pub fn open(req: &Request, now: SystemTime) -> Result<Option<Session>, String> {
+pub fn open(req: &Request, now: SystemTime) -> Result<Option<Session>, SessionError> {
     let root = || store_root(req.store.as_deref());
     let (name, dir) = match (&req.session, req.new) {
         (Some(name), _) => (name.clone(), session_dir(&root(), name)?),
         (None, true) => generated(&root(), now)?,
-        (None, false) if req.fresh => return Err("--fresh needs --session <name>".into()),
+        (None, false) if req.fresh => return Err(SessionError::usage("--fresh needs --session <name>")),
         (None, false) => return Ok(None),
     };
     let exists = dir.join(SESSION_FILE).exists() || dir.join("store").exists();
     if req.new && exists {
-        return Err(format!("session \"{name}\" already exists: leave out --new to continue it, or pick another name"));
+        return Err(SessionError::usage(format!(
+            "session \"{name}\" already exists: leave out --new to continue it, or pick another name"
+        )));
     }
     let meta = if exists { read_meta(&dir, &name)? } else { None };
     let made_here = !dir.exists();
@@ -164,7 +204,9 @@ pub fn open(req: &Request, now: SystemTime) -> Result<Option<Session>, String> {
         unused_new: made_here,
     };
     if !exists {
-        session.write_meta(session.runs).map_err(|e| format!("cannot write session \"{}\": {e}", session.name))?;
+        session
+            .write_meta(session.runs)
+            .map_err(|e| SessionError::unwritable(format!("cannot write session \"{}\": {e}", session.name)))?;
     }
     Ok(Some(session))
 }
@@ -209,7 +251,7 @@ impl Session {
     ///
     /// # Errors
     /// The files could not be written.
-    pub fn finish(mut self, run: &RunLine) -> Result<(), String> {
+    pub fn finish(mut self, run: &RunLine) -> Result<(), SessionError> {
         self.unused_new = false;
         let held = self.store.take().or_else(|| Store::on(&self.dir).ok());
         let line = json!({
@@ -225,7 +267,7 @@ impl Session {
             writeln!(f, "{line}")?;
             self.write_meta(self.runs + 1)
         };
-        let written = write().map_err(|e| format!("cannot note the run in session \"{}\": {e}", self.name));
+        let written = write().map_err(|e| SessionError::unwritable(format!("cannot note the run in session \"{}\": {e}", self.name)));
         drop(held);
         written
     }
@@ -281,7 +323,7 @@ pub fn list(root: &Path) -> String {
 ///
 /// # Errors
 /// A bad name, or no such session.
-pub fn show(root: &Path, name: &str) -> Result<String, String> {
+pub fn show(root: &Path, name: &str) -> Result<String, SessionError> {
     let dir = existing(root, name)?;
     let c = store::contents(&dir);
     let (created, runs) = read_meta(&dir, name)?.unwrap_or_else(|| ("-".into(), count_runs(&dir)));
@@ -329,7 +371,7 @@ pub fn show(root: &Path, name: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// A bad name, no such session, one in use, or a folder that could not be removed.
-pub fn remove(root: &Path, name: &str, yes: bool, ask: impl FnOnce(&str) -> bool) -> Result<String, String> {
+pub fn remove(root: &Path, name: &str, yes: bool, ask: impl FnOnce(&str) -> bool) -> Result<String, SessionError> {
     let dir = existing(root, name)?;
     // Taken and let go: refused while a run holds it.
     drop(Store::on(&dir).map_err(|e| store_error(name, &e))?);
@@ -344,28 +386,28 @@ pub fn remove(root: &Path, name: &str, yes: bool, ask: impl FnOnce(&str) -> bool
             return Ok(format!("kept session \"{name}\"\n"));
         }
     }
-    fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove session \"{name}\": {e}"))?;
+    fs::remove_dir_all(&dir).map_err(|e| SessionError::unwritable(format!("cannot remove session \"{name}\": {e}")))?;
     Ok(format!("removed session \"{name}\"\n"))
 }
 
-fn existing(root: &Path, name: &str) -> Result<PathBuf, String> {
+fn existing(root: &Path, name: &str) -> Result<PathBuf, SessionError> {
     let dir = session_dir(root, name)?;
     if dir.join(SESSION_FILE).exists() || dir.join("store").exists() {
         Ok(dir)
     } else {
-        Err(format!("no session \"{name}\" in {}", root.display()))
+        Err(SessionError::new(SessionErrorKind::NotFound, format!("no session \"{name}\" in {}", root.display())))
     }
 }
 
-fn store_error(name: &str, e: &Error) -> String {
+fn store_error(name: &str, e: &Error) -> SessionError {
     match e.kind {
-        ErrorKind::StoreInUse => format!("session \"{name}\" is in use by another run"),
-        _ => format!("session \"{name}\": {e}"),
+        ErrorKind::StoreInUse => SessionError::new(SessionErrorKind::InUse, format!("session \"{name}\" is in use by another run")),
+        _ => SessionError::unwritable(format!("session \"{name}\": {e}")),
     }
 }
 
 /// `run-YYYYMMDD-HHMM` (UTC), with `-2`, `-3`, ... when a run in the same minute has it.
-fn generated(root: &Path, now: SystemTime) -> Result<(String, PathBuf), String> {
+fn generated(root: &Path, now: SystemTime) -> Result<(String, PathBuf), SessionError> {
     let t = rfc3339(now);
     let base = format!("run-{}{}{}-{}{}", &t[0..4], &t[5..7], &t[8..10], &t[11..13], &t[14..16]);
     for n in 1..100 {
@@ -375,19 +417,22 @@ fn generated(root: &Path, now: SystemTime) -> Result<(String, PathBuf), String> 
             return Ok((name, dir));
         }
     }
-    Err(format!("too many sessions named {base}: name this one with --session"))
+    Err(SessionError::usage(format!("too many sessions named {base}: name this one with --session")))
 }
 
 /// `session.json`'s created time and run count; `None` when there is none, or it cannot be read
 /// (it is written again at the end of the run).
-fn read_meta(dir: &Path, name: &str) -> Result<Option<(String, u64)>, String> {
+fn read_meta(dir: &Path, name: &str) -> Result<Option<(String, u64)>, SessionError> {
     let Ok(text) = fs::read_to_string(dir.join(SESSION_FILE)) else { return Ok(None) };
     let Ok(v) = serde_json::from_str::<Value>(&text) else {
         tracing::warn!("session.json of {name} cannot be read; it is written again");
         return Ok(None);
     };
     if v["format"].as_u64().is_some_and(|f| f > FORMAT) {
-        return Err(format!("session \"{name}\" was saved by a newer skydive-roborock (format {}); update to use it", v["format"]));
+        return Err(SessionError::new(
+            SessionErrorKind::Unreadable,
+            format!("session \"{name}\" was saved by a newer skydive-roborock (format {}); update to use it", v["format"]),
+        ));
     }
     Ok(Some((v["created"].as_str().unwrap_or("-").to_owned(), v["runs"].as_u64().unwrap_or_else(|| count_runs(dir)))))
 }
@@ -479,5 +524,30 @@ mod tests {
         assert_eq!(first, "run-20261220-0914");
         fs::create_dir_all(dir).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(generated(tmp.path(), t).map(|(n, _)| n), Ok("run-20261220-0914-2".to_owned()));
+    }
+
+    #[test]
+    fn failures_are_typed() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        let kind = |r: Result<Option<Session>, SessionError>| r.map(drop).map_err(|e| e.kind);
+        let req = |session: &str, new: bool| Request { session: Some(session.into()), new, fresh: false, store: Some(tmp.path().into()) };
+        assert_eq!(kind(open(&req("Bad Name", false), UNIX_EPOCH)), Err(SessionErrorKind::Usage));
+        assert_eq!(kind(open(&Request { fresh: true, ..Request::default() }, UNIX_EPOCH)), Err(SessionErrorKind::Usage));
+
+        let held = Store::on(&tmp.path().join("held")).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(kind(open(&req("held", false), UNIX_EPOCH)), Err(SessionErrorKind::InUse));
+        drop(held);
+
+        let newer = tmp.path().join("newer");
+        fs::create_dir_all(&newer).unwrap_or_else(|e| unreachable!("{e}"));
+        fs::write(newer.join(SESSION_FILE), r#"{"format": 99}"#).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(kind(open(&req("newer", false), UNIX_EPOCH)), Err(SessionErrorKind::Unreadable));
+
+        let file = tmp.path().join("a-file");
+        fs::write(&file, b"x").unwrap_or_else(|e| unreachable!("{e}"));
+        let in_file = Request { session: Some("t".into()), new: false, fresh: false, store: Some(file) };
+        assert_eq!(kind(open(&in_file, UNIX_EPOCH)), Err(SessionErrorKind::Unwritable));
+
+        assert_eq!(show(tmp.path(), "nope").map_err(|e| e.kind), Err(SessionErrorKind::NotFound));
     }
 }

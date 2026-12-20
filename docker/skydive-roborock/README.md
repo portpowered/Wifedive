@@ -27,9 +27,11 @@ Run it non-root (UID 10001) with `--read-only`; only `/data` is written.
 | `/config` | read-only directory | `robot.toml`. |
 | `/data` | volume | Sessions and optional recordings (`--record`). Nothing is written without a flag that asks for it. |
 
-## What works today, and what is next
+## What works today
 
-The binary in this image still reads the Port OS link from a home directory and takes its
-settings as flags. These come with `check` and the config file, and the guide uses them already
-where it says so: `--config`, `--portos-token-file`, `--log json`, `check`, and the sign-in exit
-codes. Until then, `--version` and `--help` are what the image can be checked with.
+The binary reads its settings from `/config/robot.toml` (`--config`), the Port OS token from
+`portos_token_file`, logs JSON lines with `log = "json"`, and exits with a code that says why it
+stopped. `docker run --rm ... skydive-roborock:dev check --config /config/robot.toml` checks the
+sign-ins, the robot's endpoint, chatgpt.com and STUN without moving the robot. The settings,
+`check` and the exit codes are in
+[`docs/guides/skydive-library.md`](../../docs/guides/skydive-library.md#checks-settings-and-exit-codes).

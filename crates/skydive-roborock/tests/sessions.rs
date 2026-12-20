@@ -19,7 +19,7 @@ const RUN_LIMIT: Duration = Duration::from_secs(90);
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_skydive-roborock"));
     // Nothing from the environment: the store is always named by the test.
-    c.env_remove("SKYDIVE_STORE").env_remove("SKYDIVE_ROBOROCK_PIN").env("RUST_LOG", "warn");
+    c.env_remove("SKYDIVE_STORE").env_remove("SKYDIVE_ROBOROCK_PIN").env_remove("SKYDIVE_ROBOROCK_PIN_FILE").env("RUST_LOG", "warn");
     c
 }
 
@@ -100,7 +100,7 @@ fn new_refuses_an_existing_name() {
     ok(&sim_run(tmp.path(), &["--session", "t", "--new"]));
     let again = sim_run(tmp.path(), &["--session", "t", "--new"]);
     let t = text(&again);
-    assert!(!again.status.success(), "{t}");
+    assert_eq!(again.status.code(), Some(i32::from(skydive_roborock::exit::USAGE)), "{t}");
     assert!(t.contains("already exists"), "{t}");
     assert!(!t.contains("starting the simulated robot"), "refused before starting: {t}");
     assert_eq!(session_json(tmp.path(), "t")["runs"], 1, "the session is untouched");
@@ -178,7 +178,7 @@ fn a_locked_session_is_refused_before_starting() {
     let held = skydive::Store::on(&tmp.path().join("t")).unwrap();
     let out = sim_run(tmp.path(), &["--session", "t"]);
     let t = text(&out);
-    assert!(!out.status.success(), "{t}");
+    assert_eq!(out.status.code(), Some(i32::from(skydive_roborock::exit::SESSION_IN_USE)), "{t}");
     assert!(t.contains("in use by another run"), "{t}");
     assert!(!t.contains("starting the simulated robot"), "refused before starting: {t}");
     drop(held);
@@ -188,7 +188,8 @@ fn a_locked_session_is_refused_before_starting() {
     fs::write(&file, b"not a folder").unwrap();
     let out = sim_run(&file, &["--session", "t"]);
     let t = text(&out);
-    assert!(!out.status.success() && !t.contains("starting the simulated robot"), "{t}");
+    assert!(!t.contains("starting the simulated robot"), "{t}");
+    assert_eq!(out.status.code(), Some(i32::from(skydive_roborock::exit::STORE_UNWRITABLE)), "{t}");
 }
 
 /// A saved session from earlier runs (as the engine writes it): an open task, a note and three
@@ -237,7 +238,7 @@ fn a_new_session_whose_run_did_not_start_is_not_kept() {
     for _ in 0..2 {
         let out = run(&["--robot", "portos", "--store", store, "--session", "t", "--new"]);
         let t = text(&out);
-        assert!(!out.status.success() && t.contains("--endpoint"), "{t}");
+        assert!(out.status.code() == Some(i32::from(skydive_roborock::exit::USAGE)) && t.contains("--endpoint"), "{t}");
         assert!(!t.contains("already exists"), "the failed run kept nothing: {t}");
         assert!(!tmp.path().join("t").exists(), "{t}");
     }

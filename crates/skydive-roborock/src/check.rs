@@ -1,0 +1,433 @@
+//! `skydive-roborock check`: everything a run needs, in order, without moving the robot or
+//! opening a call (rung 2 of the cloud VM's validation ladder).
+//!
+//! 1. **Port OS sign-in**: the injected token file (and how long its token has left) or this
+//!    computer's link.
+//! 2. **ChatGPT sign-in**: Codex's `auth.json`, and how long its access token has left (read from
+//!    its `exp`, locally, not verified).
+//! 3. **Robot endpoint**: Port OS reads the endpoint's remote-control bounds (a read; nothing goes to
+//!    the robot). Skipped without `--endpoint`.
+//! 4. **chatgpt.com**: a TCP connection to `chatgpt.com:443`.
+//! 5. **STUN**: a public address for the camera socket.
+//! 6. **TURN relay**: the relay answers an allocation (it asks for credentials, which proves it is a
+//!    relay; none are sent). Skipped without `--turn`.
+//!
+//! Each prints its round trip. The first that fails stops the rest (they are listed as not run),
+//! and its typed error decides the exit code: an expired token is not signed in, never a loop.
+
+use std::fmt::Write as _;
+use std::io;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use portos_cloud::controller::ControllerError;
+use portos_cloud::{FileGrantStore, GrantStore as _, TokenSource};
+use portos_jsonrpc::{RpcError, error_codes};
+use serde_json::{Value, json};
+
+use crate::exit::{self, Failure};
+use crate::portos::RemoteControl;
+
+/// How long one network rung may take.
+pub const RUNG_TIMEOUT: Duration = Duration::from_secs(5);
+/// Where the model's service is.
+pub const CHATGPT: &str = "chatgpt.com:443";
+
+/// How one rung went.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Ok(String),
+    Skipped(String),
+    Failed(Failure),
+}
+
+/// One rung: its name, how it went and its round trip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rung {
+    pub name: &'static str,
+    pub outcome: Outcome,
+    pub ms: Option<u64>,
+}
+
+impl Rung {
+    /// `Port OS sign-in   ok     token file, 1 h 52 min left`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let (state, detail) = match &self.outcome {
+            Outcome::Ok(d) => ("ok", d.clone()),
+            Outcome::Skipped(d) => ("skip", d.clone()),
+            Outcome::Failed(f) => ("FAILED", f.to_string()),
+        };
+        let ms = self.ms.map_or_else(String::new, |ms| format!("{ms} ms  "));
+        format!("{:<18} {state:<6} {ms}{detail}", self.name)
+    }
+
+    /// The rung as JSON fields (no `msg` with an ID: the details name none).
+    #[must_use]
+    pub fn json(&self) -> Value {
+        let (state, detail, error) = match &self.outcome {
+            Outcome::Ok(d) => ("ok", d.clone(), Value::Null),
+            Outcome::Skipped(d) => ("skip", d.clone(), Value::Null),
+            Outcome::Failed(f) => ("failed", f.to_string(), f.json()["error"].clone()),
+        };
+        json!({"rung": self.name, "state": state, "ms": self.ms, "msg": detail, "error": error})
+    }
+}
+
+/// Where the Port OS sign-in comes from.
+#[derive(Debug, Clone)]
+pub enum PortOsSignIn {
+    /// `--portos-token-file`: an injected access token, never refreshed.
+    TokenFile(PathBuf),
+    /// This computer's link, in this Port OS home.
+    Link(portos_config::Home),
+}
+
+/// Reads the robot's endpoint (its remote-control bounds) once.
+pub type EndpointRead<'a> = Box<dyn FnOnce() -> Result<Option<RemoteControl>, Failure> + 'a>;
+
+/// What `check` checks.
+pub struct Plan<'a> {
+    pub portos: PortOsSignIn,
+    /// Codex's `auth.json`, as [`codex_auth_path`] finds it.
+    pub chatgpt_auth: Option<PathBuf>,
+    /// Reads the endpoint's remote control (after the sign-in passed); `None` without `--endpoint`.
+    pub endpoint: Option<EndpointRead<'a>>,
+    /// `host:port` of the model's service ([`CHATGPT`]).
+    pub chatgpt: String,
+    pub stun: Vec<String>,
+    pub turn: Option<String>,
+    /// Now, in Unix seconds (for the tokens' time left).
+    pub now: u64,
+}
+
+/// Runs the rungs in order, telling `emit` each as it finishes.
+///
+/// # Errors
+/// The first rung that failed.
+pub fn run(plan: Plan<'_>, mut emit: impl FnMut(&Rung)) -> Result<(), Failure> {
+    type Step<'p> = (&'static str, Box<dyn FnOnce() -> Outcome + 'p>);
+    let Plan { portos, chatgpt_auth, endpoint, chatgpt, stun, turn, now } = plan;
+    let steps: Vec<Step<'_>> = vec![
+        ("Port OS sign-in", Box::new(move || portos_sign_in(&portos, now))),
+        ("ChatGPT sign-in", Box::new(move || chatgpt_sign_in(chatgpt_auth.as_deref(), now))),
+        (
+            "robot endpoint",
+            Box::new(move || match endpoint {
+                None => Outcome::Skipped("no --endpoint".into()),
+                Some(read) => match read() {
+                    Ok(Some(rc)) => Outcome::Ok(describe(&rc)),
+                    Ok(None) => Outcome::Failed(Failure::robot_unavailable("the endpoint has no remote control")),
+                    Err(f) => Outcome::Failed(f),
+                },
+            }),
+        ),
+        ("chatgpt.com", Box::new(move || tcp(&chatgpt))),
+        ("STUN", Box::new(move || stun_rung(&stun))),
+        (
+            "TURN relay",
+            Box::new(move || match turn {
+                None => Outcome::Skipped("no relay configured (--turn)".into()),
+                Some(relay) => turn_rung(&relay),
+            }),
+        ),
+    ];
+    let mut failed: Option<Failure> = None;
+    for (name, step) in steps {
+        if failed.is_some() {
+            emit(&Rung { name, outcome: Outcome::Skipped("not run: an earlier check failed".into()), ms: None });
+            continue;
+        }
+        let started = Instant::now();
+        let outcome = step();
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let timed = matches!(name, "robot endpoint" | "chatgpt.com" | "STUN" | "TURN relay") && !matches!(outcome, Outcome::Skipped(_));
+        let rung = Rung { name, outcome, ms: timed.then_some(ms) };
+        emit(&rung);
+        if let Outcome::Failed(f) = rung.outcome {
+            failed = Some(f);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// `1 h 52 min left`, `40 s left`.
+#[must_use]
+pub fn time_left(exp: u64, now: u64) -> String {
+    let left = exp.saturating_sub(now);
+    match left {
+        0..60 => format!("{left} s left"),
+        60..3600 => format!("{} min left", left / 60),
+        _ => format!("{} h {} min left", left / 3600, left % 3600 / 60),
+    }
+}
+
+/// The injected token's failure as the CLI's: `TOKEN_EXPIRED` is not signed in, as is a token file
+/// that cannot be read.
+#[must_use]
+pub fn token_failure(e: &RpcError) -> Failure {
+    let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str).unwrap_or("");
+    match reason {
+        "TOKEN_EXPIRED" => Failure::from(ControllerError::TokenExpired),
+        _ => Failure::new(exit::NOT_SIGNED_IN, error_codes::NOT_FOUND, "NOT_LINKED", e.message.clone()),
+    }
+}
+
+fn portos_sign_in(sign_in: &PortOsSignIn, now: u64) -> Outcome {
+    match sign_in {
+        PortOsSignIn::TokenFile(path) => {
+            let source = TokenSource::file(path);
+            match source.access_token() {
+                Ok(_) => Outcome::Ok(source.expires_at().map_or_else(
+                    || "token file (its token names no expiry)".to_owned(),
+                    |exp| format!("token file, {}", time_left(exp, now)),
+                )),
+                Err(e) => Outcome::Failed(token_failure(&e)),
+            }
+        }
+        PortOsSignIn::Link(home) => match FileGrantStore::new(home).load() {
+            Ok(Some(_)) => Outcome::Ok("this computer's link".into()),
+            Ok(None) => Outcome::Failed(Failure::from(ControllerError::NotLinked)),
+            Err(e) => Outcome::Failed(Failure::new(
+                exit::NOT_SIGNED_IN,
+                error_codes::NOT_FOUND,
+                "NOT_LINKED",
+                format!("the stored link cannot be read: {}", e.message),
+            )),
+        },
+    }
+}
+
+/// Codex's `auth.json`: `flag` when given, else `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`.
+#[must_use]
+pub fn codex_auth_path(flag: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = flag {
+        return Some(p.to_path_buf());
+    }
+    if let Some(home) = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home).join("auth.json"));
+    }
+    dirs::home_dir().map(|h| h.join(".codex").join("auth.json"))
+}
+
+/// The ChatGPT sign-in in a Codex `auth.json`: its access token (top level, as the injected file has
+/// it, or under `tokens`, as Codex writes it), its account and its `exp`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatGptSignIn {
+    pub access_token: String,
+    pub account_id: Option<String>,
+    pub exp: Option<u64>,
+}
+
+impl std::fmt::Debug for ChatGptSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatGptSignIn").field("exp", &self.exp).finish_non_exhaustive()
+    }
+}
+
+/// Reads the sign-in at `path`.
+///
+/// # Errors
+/// No file, or no access token in it (`CHATGPT_NOT_SIGNED_IN`).
+pub fn read_chatgpt(path: &Path) -> Result<ChatGptSignIn, Failure> {
+    let missing = |why: String| Failure::chatgpt_not_signed_in("CHATGPT_NOT_SIGNED_IN", why);
+    let text = std::fs::read_to_string(path).map_err(|e| missing(format!("no ChatGPT sign-in at {}: {e}", path.display())))?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| missing(format!("{} is not a Codex auth.json", path.display())))?;
+    let field = |key: &str| v[key].as_str().or_else(|| v["tokens"][key].as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+    let access_token = field("access_token").ok_or_else(|| missing(format!("{} holds no ChatGPT access token", path.display())))?;
+    let exp = jwt_exp(&access_token);
+    Ok(ChatGptSignIn { account_id: field("account_id"), exp, access_token })
+}
+
+impl ChatGptSignIn {
+    /// Refuses a token whose `exp` has passed.
+    ///
+    /// # Errors
+    /// `CHATGPT_TOKEN_EXPIRED`.
+    pub fn valid_at(&self, now: u64) -> Result<(), Failure> {
+        match self.exp {
+            Some(exp) if exp <= now => Err(Failure::chatgpt_not_signed_in(
+                "CHATGPT_TOKEN_EXPIRED",
+                "the ChatGPT sign-in has expired; inject a fresh one (scripts/skydive-signin.py)",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn chatgpt_sign_in(path: Option<&Path>, now: u64) -> Outcome {
+    let Some(path) = path else {
+        return Outcome::Failed(Failure::chatgpt_not_signed_in(
+            "CHATGPT_NOT_SIGNED_IN",
+            "no Codex auth.json: set CODEX_HOME or --codex-auth",
+        ));
+    };
+    match read_chatgpt(path).and_then(|s| s.valid_at(now).map(|()| s)) {
+        Ok(s) => Outcome::Ok(
+            s.exp.map_or_else(|| "access token (it names no expiry)".to_owned(), |exp| format!("access token, {}", time_left(exp, now))),
+        ),
+        Err(f) => Outcome::Failed(f),
+    }
+}
+
+/// A JWT's `exp`, read without checking its signature.
+#[must_use]
+pub fn jwt_exp(token: &str) -> Option<u64> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()?["exp"].as_u64()
+}
+
+fn describe(rc: &RemoteControl) -> String {
+    let b = &rc.bounds;
+    let mut s = format!(
+        "bounds {}..{} m/s, {}..{} rad/s, {}..{} ms in steps of {} ms",
+        b.min_velocity, b.max_velocity, b.min_omega, b.max_omega, b.min_duration_ms, b.max_duration_ms, b.duration_increment_ms
+    );
+    match rc.move_batch {
+        Some(m) => {
+            let _ = write!(s, "; move-batch up to {} moves, {} ms", m.max_moves, m.max_ms);
+        }
+        None => s.push_str("; no move-batch"),
+    }
+    s
+}
+
+fn resolve(addr: &str) -> io::Result<Vec<SocketAddr>> {
+    Ok(addr.to_socket_addrs()?.filter(SocketAddr::is_ipv4).collect())
+}
+
+fn tcp(addr: &str) -> Outcome {
+    let unreachable = |why: String| Outcome::Failed(Failure::other("CHATGPT_UNREACHABLE", format!("cannot reach {addr}: {why}")));
+    let addrs = match resolve(addr) {
+        Ok(a) if !a.is_empty() => a,
+        Ok(_) => return unreachable("no IPv4 address".into()),
+        Err(e) => return unreachable(e.to_string()),
+    };
+    let mut last = String::new();
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, RUNG_TIMEOUT) {
+            Ok(_) => return Outcome::Ok("TCP connect".into()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    unreachable(last)
+}
+
+fn stun_rung(servers: &[String]) -> Outcome {
+    let failed = |why: String| Outcome::Failed(Failure::other("STUN_NO_ANSWER", why));
+    let socket = match UdpSocket::bind(("0.0.0.0", 0)) {
+        Ok(s) => s,
+        Err(e) => return failed(format!("no UDP socket: {e}")),
+    };
+    for server in servers {
+        for addr in resolve(server).unwrap_or_default() {
+            if let Ok(Some(_)) = skydive_rtc::stun::query(&socket, addr, RUNG_TIMEOUT) {
+                return Outcome::Ok("public address found".into());
+            }
+        }
+    }
+    failed(format!("no public address from {}", servers.join(", ")))
+}
+
+/// STUN's magic cookie (RFC 5389).
+const MAGIC_COOKIE: u32 = 0x2112_A442;
+/// A TURN Allocate request, and its success and error responses (RFC 5766).
+const ALLOCATE: u16 = 0x0003;
+const ALLOCATE_SUCCESS: u16 = 0x0103;
+const ALLOCATE_ERROR: u16 = 0x0113;
+/// REQUESTED-TRANSPORT, UDP.
+const REQUESTED_TRANSPORT: u16 = 0x0019;
+
+/// An Allocate request without credentials: a relay answers it with 401 and a nonce.
+#[must_use]
+pub fn allocate_request(id: &[u8; 12]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(28);
+    out.extend_from_slice(&ALLOCATE.to_be_bytes());
+    out.extend_from_slice(&8u16.to_be_bytes());
+    out.extend_from_slice(&MAGIC_COOKIE.to_be_bytes());
+    out.extend_from_slice(id);
+    out.extend_from_slice(&REQUESTED_TRANSPORT.to_be_bytes());
+    out.extend_from_slice(&4u16.to_be_bytes());
+    out.extend_from_slice(&[17, 0, 0, 0]);
+    out
+}
+
+/// Whether `data` answers the Allocate request `id`: `Some(true)` allocated, `Some(false)` refused
+/// (as a relay refuses a request without credentials).
+#[must_use]
+pub fn allocate_answer(data: &[u8], id: &[u8; 12]) -> Option<bool> {
+    let kind = u16::from_be_bytes([*data.first()?, *data.get(1)?]);
+    let cookie = u32::from_be_bytes(data.get(4..8)?.try_into().ok()?);
+    if cookie != MAGIC_COOKIE || data.get(8..20)? != id {
+        return None;
+    }
+    match kind {
+        ALLOCATE_SUCCESS => Some(true),
+        ALLOCATE_ERROR => Some(false),
+        _ => None,
+    }
+}
+
+fn turn_rung(relay: &str) -> Outcome {
+    let failed = |why: String| Outcome::Failed(Failure::other("TURN_NO_ANSWER", format!("the TURN relay {relay}: {why}")));
+    let addrs = match resolve(relay) {
+        Ok(a) if !a.is_empty() => a,
+        Ok(_) => return failed("no IPv4 address".into()),
+        Err(e) => return failed(e.to_string()),
+    };
+    let socket = match UdpSocket::bind(("0.0.0.0", 0)) {
+        Ok(s) => s,
+        Err(e) => return failed(format!("no UDP socket: {e}")),
+    };
+    let id = skydive_rtc::stun::transaction_id();
+    let request = allocate_request(&id);
+    let deadline = Instant::now() + RUNG_TIMEOUT;
+    let mut buf = [0u8; 1500];
+    while Instant::now() < deadline {
+        for a in &addrs {
+            let _ = socket.send_to(&request, a);
+        }
+        let resend = (Instant::now() + Duration::from_millis(250)).min(deadline);
+        while let Some(wait) = Some(resend.saturating_duration_since(Instant::now())).filter(|w| !w.is_zero()) {
+            if socket.set_read_timeout(Some(wait)).is_err() {
+                break;
+            }
+            if let Ok((n, from)) = socket.recv_from(&mut buf)
+                && addrs.contains(&from)
+                && let Some(allocated) = buf.get(..n).and_then(|d| allocate_answer(d, &id))
+            {
+                return Outcome::Ok(if allocated { "relay allocated".into() } else { "relay answered (asks for credentials)".into() });
+            }
+        }
+    }
+    failed("no answer".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_left_reads_like_people_say_it() {
+        assert_eq!(time_left(100, 60), "40 s left");
+        assert_eq!(time_left(1000, 100), "15 min left");
+        assert_eq!(time_left(10_000, 100), "2 h 45 min left");
+        assert_eq!(time_left(5, 10), "0 s left");
+    }
+
+    #[test]
+    fn an_allocate_answer_must_match_its_request() {
+        let id = [7u8; 12];
+        let req = allocate_request(&id);
+        assert_eq!(req.len(), 28);
+        let mut refused = req.clone();
+        refused[0..2].copy_from_slice(&ALLOCATE_ERROR.to_be_bytes());
+        assert_eq!(allocate_answer(&refused, &id), Some(false));
+        assert_eq!(allocate_answer(&refused, &[8u8; 12]), None, "another request's answer");
+        assert_eq!(allocate_answer(&req, &id), None, "the request itself");
+        assert_eq!(allocate_answer(&[1, 2], &id), None);
+    }
+}

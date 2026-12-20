@@ -497,3 +497,24 @@ pub const PANEL_GUIDE: &str = "You drive a robot vacuum through its camera. Butt
 press Enter: F0.6 forward 0.6 m, B0.3 back, L45/R90 turn degrees, AL0.5/AR0.5 quarter arc of radius 0.5 m, M0.2,0,0.5 raw \
 move (m/s, rad/s, s), W2 wait 2 s. At most 12 tokens and 6 s queued. NOTES plays notes like C5 E5 G5 /fast. The status line \
 shows the move running, what is queued and errors. Esc is STOP. STOP when unsure.";
+
+/// [`PANEL_GUIDE`] with the button step sizes the run uses.
+#[must_use]
+pub fn panel_guide(steps: crate::moves::Steps) -> String {
+    let cm = (steps.drive_m * 100.0).round();
+    let deg = steps.turn_deg.round();
+    PANEL_GUIDE.replacen("(30 cm)", &format!("({cm} cm)"), 1).replacen("(30 deg)", &format!("({deg} deg)"), 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moves::Steps;
+
+    #[test]
+    fn the_guide_names_the_step_sizes() {
+        assert_eq!(panel_guide(Steps::default()), PANEL_GUIDE);
+        let g = panel_guide(Steps { drive_m: 0.5, turn_deg: 45.0 });
+        assert!(g.contains("Forward/Back (50 cm)") && g.contains("(45 deg)") && !g.contains("30 cm"), "{g}");
+    }
+}
