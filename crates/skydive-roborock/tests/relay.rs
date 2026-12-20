@@ -219,20 +219,23 @@ fn a_killed_join_still_stops_the_far_run_and_says_when_the_model_does_not_hear_t
     join.until("the far run to say why it stopped", |t| t.contains(FAR_STOPPED_BY_PIPE));
 }
 
-/// `answer` run directly, with the test as its `join`: the test keeps the pipe open, so only the
-/// lost relay can stop the run.
-#[test]
-fn the_far_run_stops_when_the_relay_is_lost_even_with_the_pipe_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let turn = FakeTurnServer::spawn(USER, PASS);
-    let model = FakeSkydive::start(Script::input_text());
-    let creds = creds_file(dir.path());
+/// `answer` run directly, with the test as its `join` (the test holds the pipe open, so only the
+/// relay watch can stop the run), saving to session `t` under `dir/sessions`. Returns the run, its
+/// input, and its answer line once written.
+fn answer_directly(
+    dir: &Path,
+    turn: &FakeTurnServer,
+    model: &FakeSkydive,
+) -> (Proc, std::process::ChildStdin, std::sync::mpsc::Receiver<Result<relay::Answer, String>>) {
+    let creds = creds_file(dir);
+    let store = dir.join("sessions");
     let mut c = binary();
     c.args(["--turn", &turn.addr().to_string(), "--turn-credentials", creds.to_str().unwrap()])
-        .args(["--robot", "sim", "--test-server", &model.endpoint(), "answer"])
+        .args(["--robot", "sim", "--test-server", &model.endpoint(), "--session", "t", "--store", store.to_str().unwrap(), "answer"])
+        .env_remove("SKYDIVE_STORE")
         .stdin(Stdio::piped());
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).env("RUST_LOG", "warn").spawn().unwrap();
-    let mut to_far = child.stdin.take().unwrap();
+    let to_far = child.stdin.take().unwrap();
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let mut answer = Proc { child, out: Output::default(), readers: Vec::new() };
     answer.readers.push(answer.out.collect(stderr));
@@ -249,9 +252,27 @@ fn the_far_run_stops_when_the_relay_is_lost_even_with_the_pipe_open() {
             }
         }
     }));
+    (answer, to_far, got)
+}
 
-    let config = RelayConfig { server: turn.addr(), credentials: TurnCredentials { username: USER.into(), password: PASS.into() } };
-    let (joiner, offer) = Joiner::offer(&config).unwrap();
+/// The saved session's end reason for the run `answer_directly` started.
+fn end_reason(dir: &Path) -> String {
+    let runs = std::fs::read_to_string(dir.join("sessions").join("t").join("runs.jsonl")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(runs.lines().last().unwrap()).unwrap();
+    line["end_reason"].as_str().unwrap().to_owned()
+}
+
+fn relay_config(turn: &FakeTurnServer) -> RelayConfig {
+    RelayConfig { server: turn.addr(), credentials: TurnCredentials { username: USER.into(), password: PASS.into() } }
+}
+
+#[test]
+fn the_far_run_stops_when_the_relay_is_lost_even_with_the_pipe_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = FakeTurnServer::spawn(USER, PASS);
+    let model = FakeSkydive::start(Script::input_text());
+    let (answer, mut to_far, got) = answer_directly(dir.path(), &turn, &model);
+    let (joiner, offer) = Joiner::offer(&relay_config(&turn)).unwrap();
     writeln!(to_far, "{offer}").unwrap();
     let a = got.recv_timeout(DEADLINE).unwrap().unwrap();
     assert!(a.hears_owner, "the default --hear has the owner");
@@ -269,6 +290,28 @@ fn the_far_run_stops_when_the_relay_is_lost_even_with_the_pipe_open() {
     assert!(text.contains("call ended"), "{text}");
     assert!(lost.elapsed() >= relay::LOST_AFTER.saturating_sub(Duration::from_secs(1)), "not before LOST_AFTER");
     assert_eq!(session.link(), relay::Link::Lost);
+    assert_eq!(end_reason(dir.path()), "relay_lost");
+    drop(to_far);
+}
+
+#[test]
+fn the_far_run_stops_when_media_never_connects_even_with_the_pipe_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = FakeTurnServer::spawn(USER, PASS);
+    let model = FakeSkydive::start(Script::input_text());
+    let (answer, mut to_far, got) = answer_directly(dir.path(), &turn, &model);
+    let (joiner, offer) = Joiner::offer(&relay_config(&turn)).unwrap();
+    writeln!(to_far, "{offer}").unwrap();
+    got.recv_timeout(DEADLINE).unwrap().unwrap();
+    // The owner's side goes away before media connects (the answer is never applied).
+    drop(joiner);
+    let started = Instant::now();
+    let (code, text) = answer.finish();
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("no media from the owner through the relay within 30 s: stopping the run"), "{text}");
+    assert!(!text.contains(FAR_STOPPED_BY_PIPE) && !text.contains("the owner is connected"), "{text}");
+    assert!(started.elapsed() >= relay::SWAP_TIMEOUT.saturating_sub(Duration::from_secs(2)), "not before SWAP_TIMEOUT");
+    assert_eq!(end_reason(dir.path()), "relay_not_connected");
     drop(to_far);
 }
 

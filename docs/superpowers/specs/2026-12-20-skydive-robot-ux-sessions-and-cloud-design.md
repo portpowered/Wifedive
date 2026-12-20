@@ -477,9 +477,12 @@ port for the owner to send it to. Two ways to carry it:
     starts an attended run in an idle container (one started with `sleep` in place of the run, 7.3).
   - **The pipe stays open for the run's life.** The run ends when `join` leaves, through Ctrl-C,
     the window closing or the pipe closing.
-  - **A dropped network also stops the run.** SSH keepalives end the SSH session within about 15 s.
-    The run also stops on its own when nothing has come from the owner through the relay for 10 s.
-    Either way the robot stops and remote control goes off.
+  - **A dropped network also stops the run, through the run's own relay watch.** SSH keepalives
+    end `join`'s side of SSH within about 15 s, but that alone does not reach the VM: its sshd may
+    not notice for a long time. So the run watches the relay for packets from the owner. WebRTC's
+    own checks flow every few seconds, so a silent owner does not trip it. The run stops when
+    nothing has come for 10 s after connecting, or when media never connects within 30 s of the
+    answer. The robot then stops and remote control goes off.
   - **The far run's lines and exit code come back over the pipe**, so `join` reports how it ended.
   - **Open:** joining a run that is already going, such as the unattended run of 7.3, would need a
     local IPC into that run (and a way to authorise it). It is not built.

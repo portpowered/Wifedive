@@ -739,7 +739,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
         let ended = result.as_ref().ok();
         let end_reason = match (&lost, ended) {
             (Some(f), _) => f.reason().unwrap_or("signed_out").to_ascii_lowercase(),
-            (None, Some(e)) => e.reason.clone(),
+            (None, Some(e)) => peer.and_then(Peer::why).map_or_else(|| e.reason.clone(), str::to_owned),
             (None, None) => "error".to_owned(),
         };
         let line = RunLine {
@@ -1311,6 +1311,9 @@ struct Peer {
     session: Arc<AnswerSession>,
     /// The run's stop, set when standard input ends (`join` went away or closed the pipe).
     stop: Stop,
+    /// Why the relay watch stopped the run (`relay_lost`, `relay_not_connected`): the saved
+    /// session's end reason.
+    why: Arc<std::sync::Mutex<Option<&'static str>>>,
 }
 
 impl Peer {
@@ -1325,7 +1328,12 @@ impl Peer {
             }
             watch.stop();
         });
-        Peer { session, stop }
+        Peer { session, stop, why: Arc::default() }
+    }
+
+    /// Why the relay watch stopped the run, if it did.
+    fn why(&self) -> Option<&'static str> {
+        *self.why.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The owner's voice into the mixer's `owner` source, told once when it first arrives.
@@ -1420,35 +1428,42 @@ fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failur
     run(args, settings, log, None, Some(&peer))
 }
 
-/// Tells when the owner connects, and stops the run when their connection has been lost for
-/// [`relay::LOST_AFTER`]: a run that `join` started never goes on unwatched.
+/// Tells when the owner connects, and stops the run when media never connects within
+/// [`relay::SWAP_TIMEOUT`] or the connection has been lost for [`relay::LOST_AFTER`]: a run that
+/// `join` started never goes on unwatched (the VM's sshd may not notice a dropped network). It
+/// holds the session weakly, so the session closes when `answer` returns.
 fn watch_owner(peer: &Peer, log: &Log) {
-    let (session, stop, log) = (Arc::clone(&peer.session), peer.stop.clone(), log.clone());
+    let (session, stop, why, log) = (Arc::downgrade(&peer.session), peer.stop.clone(), Arc::clone(&peer.why), log.clone());
     std::thread::spawn(move || {
         let deadline = Instant::now() + relay::SWAP_TIMEOUT;
         let mut up = false;
         while !stop.is_stopped() {
-            match session.link() {
-                relay::Link::Connecting if Instant::now() > deadline => {
-                    log.warn("relay", &format!("{}; the run goes on until join leaves", relay::not_connected()));
-                    return;
-                }
-                relay::Link::Connecting => {}
+            let Some(link) = session.upgrade().map(|s| s.link()) else {
+                return;
+            };
+            let (reason, line) = match link {
+                relay::Link::Connecting if Instant::now() > deadline => (
+                    "relay_not_connected",
+                    format!("no media from the owner through the relay within {} s: stopping the run", relay::SWAP_TIMEOUT.as_secs()),
+                ),
+                relay::Link::Lost => (
+                    "relay_lost",
+                    format!("nothing from the owner through the relay for {} s: stopping the run", relay::LOST_AFTER.as_secs()),
+                ),
                 relay::Link::Up if !up => {
                     up = true;
                     log.say("relay", "the owner is connected through the relay");
+                    continue;
                 }
-                relay::Link::Up => {}
-                relay::Link::Lost => {
-                    log.warn(
-                        "relay",
-                        &format!("nothing from the owner through the relay for {} s: stopping the run", relay::LOST_AFTER.as_secs()),
-                    );
-                    stop.stop();
-                    return;
+                relay::Link::Connecting | relay::Link::Up => {
+                    std::thread::sleep(Duration::from_millis(100)); // a poll interval
+                    continue;
                 }
-            }
-            std::thread::sleep(Duration::from_millis(100)); // a poll interval
+            };
+            *why.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+            log.warn("relay", &line);
+            stop.stop();
+            return;
         }
     });
 }
@@ -1497,17 +1512,7 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
     watch_ctrl_c_saying(&stop, log, "stopping: closing the pipe, so the robot's run stops (Ctrl-C again to quit now)");
     let (joiner, offer) = Joiner::offer(relay)?;
 
-    let mut command = std::process::Command::new(&j.ssh);
-    command
-        .args(relay::ssh_options(&j.ssh))
-        .arg("-T")
-        .arg(&j.target)
-        .arg(relay::remote_command(&j.container, &j.args))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit());
-    own_process_group(&mut command);
-    let mut ssh = command.spawn().map_err(|e| relay::ssh_failed(&j.ssh, &e))?;
+    let mut ssh = spawn_ssh(j)?;
     log.say("relay", &format!("asking {} to answer over {} ...", j.target, j.ssh));
     let far = forward_far_lines(&mut ssh, log);
     let mut to_far = ssh.stdin.take();
@@ -1565,7 +1570,15 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
         );
         OwnerMic::Off
     };
-    let voice = send_voice(&session, mode, j.test_tone, view.as_ref().map(View::talk), &stop, log)?;
+    let voice = match send_voice(&session, mode, j.test_tone, view.as_ref().map(View::talk), &stop, log) {
+        Ok(v) => v,
+        Err(f) => {
+            // The far run is already going: close the pipe so it stops, and leave no SSH behind.
+            drop(to_far);
+            end_child(&mut ssh);
+            return Err(f);
+        }
+    };
 
     let seconds = j.seconds.map(Duration::from_secs);
     let result = std::thread::scope(|scope| {
@@ -1600,6 +1613,22 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
         Some(0) => Ok(()),
         code => Err(relay::remote_failed(code)),
     }
+}
+
+/// Starts `<ssh> [options] -T <target> docker exec -i <container> skydive-roborock <far flags>
+/// answer`, its input and output piped to `join`, in a process group of its own.
+fn spawn_ssh(j: &JoinArgs) -> Result<std::process::Child, Failure> {
+    let mut command = std::process::Command::new(&j.ssh);
+    command
+        .args(relay::ssh_options(&j.ssh))
+        .arg("-T")
+        .arg(&j.target)
+        .arg(relay::remote_command(&j.container, &j.args))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit());
+    own_process_group(&mut command);
+    command.spawn().map_err(|e| relay::ssh_failed(&j.ssh, &e))
 }
 
 /// Puts the SSH program in a process group of its own, so Ctrl-C in this terminal reaches only

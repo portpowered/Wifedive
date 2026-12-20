@@ -158,9 +158,14 @@ log = "json"
   - `join` gives OpenSSH `ServerAliveInterval=5` and `ServerAliveCountMax=3`, so a dead connection
     ends `join`'s side of SSH within about 15 s. That alone does not reach the VM: sshd there may
     not notice for a long time.
-  - The far run stops itself when nothing has come from you through the relay for 10 s after it
-    connected (`relay` warning: `nothing from the owner through the relay for 10 s: stopping the
-    run`). On your side, `join` ends with `RELAY_LOST`.
+  - The far run watches the relay for packets from you. WebRTC's own checks flow every few
+    seconds, so staying silent does not count. The run stops itself in two cases:
+    - nothing has come for 10 s after connecting: `relay` warning `nothing from the owner through
+      the relay for 10 s: stopping the run`, session end reason `relay_lost`;
+    - media never connects within 30 s of the answer: `no media from the owner through the relay
+      within 30 s: stopping the run`, end reason `relay_not_connected`.
+
+    On your side, `join` ends with `RELAY_LOST` or `RELAY_NOT_CONNECTED`.
 - **Do not `join` a container that already runs the robot** under systemd as in section 3. That
   would start a second run on the same robot and session, and the session lock refuses it.
 - **The media goes through the relay only**; the container still listens on no port.

@@ -507,9 +507,13 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
   either of these happens:
   - its standard input ends: `join` closed the pipe (`relay`: `join closed the pipe: stopping`), or
     the SSH session ended;
-  - nothing has come from the owner through the relay for 10 s after connecting (`relay` warning:
-    `nothing from the owner through the relay for 10 s: stopping the run`). This covers a dropped
-    network that the VM's sshd has not noticed.
+  - the relay watch sees no packets from the owner. WebRTC's own checks flow every few seconds,
+    so a silent owner does not trip it. This covers a dropped network that the VM's sshd has not
+    noticed. The run stops when:
+    - nothing has come for 10 s after connecting: `relay` warning `nothing from the owner through
+      the relay for 10 s: stopping the run`, end reason `relay_lost` in the saved session;
+    - media never connects within 30 s of the answer: `no media from the owner through the relay
+      within 30 s: stopping the run`, end reason `relay_not_connected`.
 - `join --mic on|hold|off`: this computer's microphone goes to the robot's call.
   - `on` is the default on Windows; `hold` sends only while Space is held in the window; `off` is
     the default elsewhere.
