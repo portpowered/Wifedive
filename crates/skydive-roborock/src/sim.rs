@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use skydive_sim::{Bounds, MoveOutcome, Pose, SimError, SimRobot, World};
+use skydive_sim::{Bounds, MoveOutcome, Pose, SimError, SimOptions, SimRobot, World};
 
 use crate::robot::{Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
 use crate::sounds::SAMPLE_RATE;
@@ -20,6 +20,8 @@ pub const CAMERA_HEIGHT: u32 = 360;
 
 struct State {
     robot: SimRobot,
+    /// The moves a `move_and_wait` waits for: only their replies are kept.
+    waiting: Vec<u64>,
     /// Replies not yet collected by their `move_and_wait`.
     outcomes: Vec<MoveOutcome>,
     frame: Option<CameraFrame>,
@@ -53,8 +55,15 @@ impl LocalSim {
     /// Starts the simulation of `world` with a robot that takes moves within `bounds`.
     #[must_use]
     pub fn start(world: World, bounds: Bounds) -> Arc<LocalSim> {
+        LocalSim::start_with(world, bounds, SimOptions::default())
+    }
+
+    /// [`start`](Self::start) with the simulated robot's `options`.
+    #[must_use]
+    pub fn start_with(world: World, bounds: Bounds, options: SimOptions) -> Arc<LocalSim> {
+        let robot = SimRobot::with_options(world, bounds, options);
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { robot: SimRobot::new(world, bounds), outcomes: Vec::new(), frame: None, stopped: false }),
+            state: Mutex::new(State { robot, waiting: Vec::new(), outcomes: Vec::new(), frame: None, stopped: false }),
             changed: Condvar::new(),
             epoch: Instant::now(),
         });
@@ -89,9 +98,15 @@ impl LocalSim {
         self.shared.lock().robot.sound_playing(now)
     }
 
+    /// Whether the robot is driving home.
+    #[must_use]
+    pub fn going_home(&self) -> bool {
+        self.shared.lock().robot.going_home()
+    }
+
     /// Stops the simulation thread and waits for it. A move still waiting for its reply fails with
     /// [`RobotError::OutcomeUnknown`]; later calls fail with [`RobotError::Unavailable`].
-    pub fn stop(&self) {
+    pub fn shutdown(&self) {
         self.shared.lock().stopped = true;
         self.shared.changed.notify_all();
         let thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -111,7 +126,7 @@ impl LocalSim {
 
 impl Drop for LocalSim {
     fn drop(&mut self) {
-        self.stop();
+        self.shutdown();
     }
 }
 
@@ -129,19 +144,45 @@ impl Robot for LocalSim {
         let now = self.shared.now();
         let mut state = self.running()?;
         state.robot.begin_move(now, m.velocity, m.omega, m.duration_ms, seq).map_err(from_sim)?;
+        state.waiting.push(seq);
         loop {
             if let Some(i) = state.outcomes.iter().position(|o| o.seq == seq) {
                 let outcome = state.outcomes.swap_remove(i);
+                state.waiting.retain(|&s| s != seq);
                 return outcome
                     .result
                     .map(|r| Moved { seq, distance_m: r.distance_m, turned_deg: r.turned_deg, pose: Some(r.pose) })
                     .map_err(from_sim);
             }
             if state.stopped {
+                state.waiting.retain(|&s| s != seq);
                 return Err(RobotError::OutcomeUnknown("the simulator stopped during the move".into()));
             }
             state = self.shared.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+        let now = self.shared.now();
+        self.running()?.robot.begin_move(now, m.velocity, m.omega, m.duration_ms, seq).map_err(from_sim)
+    }
+
+    fn stop(&self) -> Result<(), RobotError> {
+        let now = self.shared.now();
+        self.running()?.robot.stop(now);
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    fn go_home(&self) -> Result<(), RobotError> {
+        let now = self.shared.now();
+        self.running()?.robot.go_home(now);
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    fn docked(&self) -> Result<Option<bool>, RobotError> {
+        Ok(Some(self.running()?.robot.docked()))
     }
 
     fn end_session(&self) -> Result<(), RobotError> {
@@ -171,7 +212,6 @@ fn stopped() -> RobotError {
 
 fn from_sim(e: SimError) -> RobotError {
     match e {
-        SimError::MoveInProgress => RobotError::MoveInProgress,
         SimError::NotActive => RobotError::NotActive,
         SimError::OutOfRange(why) => RobotError::OutOfRange(why),
         e @ SimError::NotCarriedOut { .. } => RobotError::NotCarriedOut(e.to_string()),
@@ -192,8 +232,15 @@ fn run(shared: &Shared) {
                 return;
             }
             let now = shared.now();
-            if let Some(outcome) = state.robot.advance(now) {
-                state.outcomes.push(outcome);
+            let mut answered = false;
+            while let Some(outcome) = state.robot.advance(now) {
+                // Only a `move_and_wait` collects a reply; a `send_move` was answered on accept.
+                if state.waiting.contains(&outcome.seq) {
+                    state.outcomes.push(outcome);
+                    answered = true;
+                }
+            }
+            if answered {
                 shared.changed.notify_all();
             }
             (now >= next_frame).then(|| state.robot.clone())
@@ -257,21 +304,22 @@ mod tests {
         assert!((pose.x - 1.15).abs() < 0.01, "{pose:?}");
         assert_eq!(moved.pose, Some(pose));
         assert!(!sim.moving());
-        sim.stop();
+        sim.shutdown();
     }
 
     #[test]
-    fn a_move_during_another_is_refused_at_once() {
+    fn a_move_during_another_takes_over_and_the_first_reply_comes_cut_short() {
         let sim = sim();
         assert_eq!(sim.start_session(), Ok(()));
         let first = {
             let sim = Arc::clone(&sim);
-            std::thread::spawn(move || sim.move_and_wait(1, MoveCmd { velocity: 0.0, omega: 0.785, duration_ms: 1000 }))
+            std::thread::spawn(move || sim.move_and_wait(1, MoveCmd { velocity: 0.0, omega: 0.785, duration_ms: 3000 }))
         };
-        until("the first move to start", || sim.moving());
-        assert_eq!(sim.move_and_wait(2, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 }), Err(RobotError::MoveInProgress));
+        until("the first move to turn", || sim.pose().heading > 0.1);
+        let second = sim.move_and_wait(2, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 500 });
+        assert!(second.as_ref().is_ok_and(|m| m.seq == 2 && (m.distance_m - 0.15).abs() < 0.01), "{second:?}");
         let first = first.join().ok().and_then(Result::ok);
-        assert!(first.is_some_and(|m| m.seq == 1 && (m.turned_deg - 45.0).abs() < 1.0), "{first:?}");
+        assert!(first.is_some_and(|m| m.seq == 1 && m.turned_deg > 5.0 && m.turned_deg < 120.0), "{first:?}");
     }
 
     #[test]
@@ -322,11 +370,11 @@ mod tests {
             std::thread::spawn(move || sim.move_and_wait(1, MoveCmd { velocity: 0.0, omega: 0.5, duration_ms: 10_000 }))
         };
         until("the move to start", || sim.moving());
-        sim.stop();
+        sim.shutdown();
         let result = waiter.join().ok();
         assert!(matches!(result, Some(Err(RobotError::OutcomeUnknown(_)))), "{result:?}");
         assert!(matches!(sim.start_session(), Err(RobotError::Unavailable(_))));
         assert!(matches!(sim.play(&[0; 10]), Err(RobotError::Unavailable(_))));
-        sim.stop(); // twice is fine
+        sim.shutdown(); // twice is fine
     }
 }

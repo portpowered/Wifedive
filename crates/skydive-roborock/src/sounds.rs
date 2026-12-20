@@ -1,4 +1,4 @@
-//! The three droid sounds, synthesized in code at 48 kHz mono: no audio files.
+//! The three droid sounds and the note line, synthesized in code at 48 kHz mono: no audio files.
 
 use std::f64::consts::TAU;
 
@@ -72,6 +72,87 @@ pub fn mix_into(dst: &mut [i16], src: &[i16]) {
     for (d, s) in dst.iter_mut().zip(src) {
         *d = d.saturating_add(*s);
     }
+}
+
+/// The most notes (and rests) a note line plays.
+pub const MAX_NOTES: usize = 16;
+/// The longest a note line plays, in milliseconds.
+pub const MAX_NOTES_MS: u32 = 4000;
+
+/// The samples of a note line (spec 3.4): notes `C4` to `C7` with `#` or `b` (`C5 E5 G5`), `-` for
+/// a rest, and a tempo `/slow` (400 ms a note), `/normal` (250 ms, the default) or `/fast` (150
+/// ms). At most 16 notes and 4 s. The tone is a sine with a little square on top, like the droid
+/// sounds.
+///
+/// # Errors
+/// The first token that is not a note, rest or tempo, or a line too long or empty.
+pub fn notes(line: &str) -> Result<Vec<i16>, String> {
+    let mut tempo_ms = 250;
+    let mut pitches = Vec::new();
+    for tok in line.split_whitespace() {
+        match tok.to_ascii_lowercase().as_str() {
+            "/slow" => tempo_ms = 400,
+            "/normal" => tempo_ms = 250,
+            "/fast" => tempo_ms = 150,
+            "-" => pitches.push(None),
+            _ => pitches
+                .push(Some(note_hz(tok).ok_or_else(|| format!("\"{tok}\" is not a note C4 to C7, a rest - or /slow /normal /fast"))?)),
+        }
+    }
+    if pitches.is_empty() {
+        return Err("no notes: type notes like C5 E5 G5".into());
+    }
+    if pitches.len() > MAX_NOTES {
+        return Err(format!("{} notes: at most {MAX_NOTES}", pitches.len()));
+    }
+    let total = u32::try_from(pitches.len()).unwrap_or(u32::MAX).saturating_mul(tempo_ms);
+    if total > MAX_NOTES_MS {
+        return Err(format!("{:.1} s of notes: at most 4 s", f64::from(total) / 1000.0));
+    }
+    let len = SAMPLE_RATE * tempo_ms / 1000;
+    let mut out = Vec::new();
+    for pitch in pitches {
+        let start = out.len();
+        match pitch {
+            Some(hz) => {
+                let mut phase = 0.0_f64;
+                for _ in 0..len {
+                    let x = 0.8 * phase.sin() + 0.2 * phase.sin().signum();
+                    out.push(sample(x));
+                    phase = (phase + TAU * hz / f64::from(SAMPLE_RATE)) % TAU;
+                }
+                fade(&mut out[start..]);
+            }
+            None => out.extend(std::iter::repeat_n(0, len as usize)),
+        }
+    }
+    Ok(out)
+}
+
+/// The frequency of a note `C4`..`C7` (`#` sharp, `b` flat), equal temperament from A4 = 440 Hz.
+fn note_hz(tok: &str) -> Option<f64> {
+    let mut chars = tok.chars();
+    let semitone: i32 = match chars.next()?.to_ascii_uppercase() {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest: String = chars.collect();
+    let (shift, octave) = match rest.as_bytes() {
+        [b'#', o] => (1, *o),
+        [b'b', o] => (-1, *o),
+        [o] => (0, *o),
+        _ => return None,
+    };
+    let octave = i32::from(octave.checked_sub(b'0').filter(|o| *o <= 9)?);
+    let midi = 12 * (octave + 1) + semitone + shift;
+    // C4 is 60, C7 is 96.
+    (60..=96).contains(&midi).then(|| 440.0 * 2f64.powf(f64::from(midi - 69) / 12.0))
 }
 
 /// Appends `len` samples of a phase-continuous sine whose frequency at `t` (0..1 through the
@@ -183,5 +264,53 @@ mod tests {
         let mut dst = [30_000, -30_000, 5, 7];
         mix_into(&mut dst, &[10_000, -10_000, 5]);
         assert_eq!(dst, [i16::MAX, i16::MIN, 10, 7]);
+    }
+
+    fn middle(samples: &[i16]) -> &[i16] {
+        &samples[samples.len() / 4..samples.len() * 3 / 4]
+    }
+
+    #[test]
+    fn notes_play_their_pitches_at_the_tempo() {
+        let p = notes("C5 E5 G5 C6 /fast").unwrap_or_else(|e| unreachable!("{e}"));
+        let note = SAMPLE_RATE as usize * 150 / 1000;
+        assert_eq!(p.len(), 4 * note, "four notes of 150 ms");
+        for (chunk, want) in p.chunks(note).zip([523.25, 659.26, 783.99, 1046.5]) {
+            let f = freq(middle(chunk));
+            assert!((f - want).abs() < want * 0.03, "{f} Hz, want {want}");
+        }
+        let peak = p.iter().map(|x| i32::from(*x).abs()).max().unwrap_or(0);
+        assert!(f64::from(peak) < 0.8 * f64::from(i16::MAX) && peak > 16_000, "peak {peak}");
+        assert_eq!(p[0], 0, "fades in");
+    }
+
+    #[test]
+    fn sharps_flats_rests_and_the_default_tempo() {
+        let sharp = notes("C#5").unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(sharp.len(), SAMPLE_RATE as usize / 4, "normal is 250 ms");
+        assert!((freq(middle(&sharp)) - 554.37).abs() < 15.0);
+        assert_eq!(notes("Db5"), Ok(sharp));
+        assert_eq!(notes("c#5"), notes("C#5"), "lowercase works");
+        let rest = notes("A4 - A4 /slow").unwrap_or_else(|e| unreachable!("{e}"));
+        let n = SAMPLE_RATE as usize * 400 / 1000;
+        assert_eq!(rest.len(), 3 * n);
+        assert!(rest[n..2 * n].iter().all(|x| *x == 0), "a rest is silent");
+        assert_eq!(notes("C4 C7").map(|p| p.len()), Ok(SAMPLE_RATE as usize / 2), "C4 and C7 are the ends of the range");
+    }
+
+    #[test]
+    fn bad_notes_are_named() {
+        for (line, says) in [
+            ("", "no notes"),
+            ("C5 H4", "\"H4\""),
+            ("B3", "\"B3\""),
+            ("C#7", "\"C#7\""),
+            ("C5 /medium", "\"/medium\""),
+            ("C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5", "at most 16"),
+            ("C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 C5 /slow", "at most 4 s"),
+        ] {
+            let got = notes(line);
+            assert!(got.as_ref().is_err_and(|e| e.contains(says)), "{line:?}: {got:?}");
+        }
     }
 }

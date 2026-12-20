@@ -1,5 +1,6 @@
-//! The screen the model sees: the camera picture on the left, a column of large buttons on the
-//! right and a status line along the bottom, drawn in software into RGBA8.
+//! The screen the model sees, drawn in software into RGBA8: the camera picture top left, two
+//! columns of large buttons on the right (the steps, STOP, GO HOME and the sounds), and under the
+//! camera the MOVE and NOTES lines with their Go and Play buttons, then the status lines.
 //!
 //! The layout is designed at 1280x720 (camera area 960x540) and scaled to the panel's size.
 
@@ -15,18 +16,32 @@ const DESIGN_H: u32 = 720;
 /// The camera area, in design pixels.
 const CAMERA_W: u32 = 960;
 const CAMERA_H: u32 = 540;
-/// The button column, in design pixels.
-const COLUMN_X: u32 = 975;
-const BUTTON_W: u32 = 290;
+/// The two button columns on the right, in design pixels.
+const COLUMN_X: [u32; 2] = [964, 1124];
+const BUTTON_W: u32 = 152;
 const BUTTON_H: u32 = 60;
 const BUTTON_GAP: u32 = 6;
 /// Extra space between the drive buttons and the sound buttons.
 const GROUP_GAP: u32 = 12;
 const FIRST_BUTTON_Y: u32 = 3;
+/// The MOVE and NOTES rows under the camera, in design pixels.
+const ROW_Y: [u32; 2] = [548, 606];
+const ROW_H: u32 = 52;
+const ROW_LABEL_X: u32 = 12;
+const FIELD_X: u32 = 100;
+const FIELD_W: u32 = 700;
+const ROW_BUTTON_X: u32 = 812;
+const ROW_BUTTON_W: u32 = 136;
+/// The first status line.
+const STATUS_Y: u32 = 666;
+/// The most characters a field holds.
+pub const FIELD_MAX: usize = 200;
 /// Outline thickness of a button.
 const BORDER: u32 = 3;
-/// Label scale: 5x7 glyphs drawn 3x.
+/// Label scale: 5x7 glyphs drawn 3x, or 2x when the label does not fit.
 const LABEL_SCALE: u32 = 3;
+/// Scale of the field text, the row labels and the status lines.
+const SMALL_SCALE: u32 = 2;
 /// A picture older than this is shown as lost.
 pub const CAMERA_LOST_MS: u64 = 2000;
 
@@ -35,53 +50,121 @@ const LETTERBOX: [u8; 4] = [0, 0, 0, 255];
 const NO_CAMERA: [u8; 4] = [40, 40, 46, 255];
 const MOVE_FILL: [u8; 4] = [28, 70, 170, 255];
 const SOUND_FILL: [u8; 4] = [20, 120, 60, 255];
+const STOP_FILL: [u8; 4] = [190, 20, 20, 255];
+const HOME_FILL: [u8; 4] = [90, 60, 150, 255];
+const ROW_BUTTON_FILL: [u8; 4] = [60, 60, 70, 255];
+const FIELD_FILL: [u8; 4] = [40, 40, 46, 255];
+const FOCUS_OUTLINE: [u8; 4] = [255, 200, 0, 255];
 const PRESSED_FILL: [u8; 4] = [255, 200, 0, 255];
 const GREYED_FILL: [u8; 4] = [80, 80, 84, 255];
 const OUTLINE: [u8; 4] = [190, 190, 200, 255];
 const LABEL: [u8; 4] = [255, 255, 255, 255];
 const PRESSED_LABEL: [u8; 4] = [0, 0, 0, 255];
 const GREYED_LABEL: [u8; 4] = [150, 150, 150, 255];
+const ROW_LABEL: [u8; 4] = [160, 160, 170, 255];
+const FIELD_TEXT: [u8; 4] = [230, 230, 160, 255];
 /// The "camera lost" banner.
 pub const BANNER: [u8; 4] = [200, 0, 0, 255];
 const STATUS_TEXT: [u8; 4] = [235, 235, 235, 255];
 const ERROR_TEXT: [u8; 4] = [255, 150, 60, 255];
 const NOTE_TEXT: [u8; 4] = [150, 200, 255, 255];
 
-/// A button on the panel.
+/// A text line on the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    /// The move line: tokens run by Go or Enter.
+    Move,
+    /// The note line: notes played by Play or Enter.
+    Notes,
+}
+
+impl Field {
+    /// Its label, left of the field.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Field::Move => "MOVE",
+            Field::Notes => "NOTES",
+        }
+    }
+
+    fn row(self) -> u32 {
+        match self {
+            Field::Move => ROW_Y[0],
+            Field::Notes => ROW_Y[1],
+        }
+    }
+}
+
+/// A button (or text field) on the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelButton {
     Move(Motion),
     Sound(Sound),
+    /// Clears the queue and halts the robot.
+    Stop,
+    /// Clears the queue and sends the robot to its dock.
+    GoHome,
+    /// Runs the MOVE line.
+    Go,
+    /// Plays the NOTES line.
+    Play,
+    /// A click focuses the field: typed text goes into it.
+    Field(Field),
 }
 
 impl PanelButton {
-    /// Every button, top to bottom.
-    pub const ALL: [PanelButton; 8] = [
+    /// Every button, the right-hand columns row by row, then the rows under the camera.
+    pub const ALL: [PanelButton; 14] = [
         PanelButton::Move(Motion::Forward),
         PanelButton::Move(Motion::Back),
         PanelButton::Move(Motion::TurnLeft),
         PanelButton::Move(Motion::TurnRight),
         PanelButton::Move(Motion::TurnAround),
+        PanelButton::Stop,
+        PanelButton::GoHome,
         PanelButton::Sound(Sound::Happy),
         PanelButton::Sound(Sound::Sad),
         PanelButton::Sound(Sound::Alarm),
+        PanelButton::Field(Field::Move),
+        PanelButton::Go,
+        PanelButton::Field(Field::Notes),
+        PanelButton::Play,
     ];
 
-    /// The button's label.
+    /// The button's label (empty for a field: it shows its text).
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             PanelButton::Move(m) => m.label(),
             PanelButton::Sound(s) => s.label(),
+            PanelButton::Stop => "STOP",
+            PanelButton::GoHome => "GO HOME",
+            PanelButton::Go => "Go",
+            PanelButton::Play => "Play",
+            PanelButton::Field(_) => "",
         }
     }
 
     /// Its rectangle in design pixels.
     fn design_rect(self) -> (u32, u32, u32, u32) {
-        let index = PanelButton::ALL.iter().position(|b| *b == self).unwrap_or(0);
-        let index = u32::try_from(index).unwrap_or(0);
-        let group = if matches!(self, PanelButton::Sound(_)) { GROUP_GAP } else { 0 };
-        (COLUMN_X, FIRST_BUTTON_Y + index * (BUTTON_H + BUTTON_GAP) + group, BUTTON_W, BUTTON_H)
+        let cell =
+            |row: u32, col: usize, group: u32| (COLUMN_X[col], FIRST_BUTTON_Y + row * (BUTTON_H + BUTTON_GAP) + group, BUTTON_W, BUTTON_H);
+        match self {
+            PanelButton::Move(Motion::Forward) => cell(0, 0, 0),
+            PanelButton::Move(Motion::Back) => cell(0, 1, 0),
+            PanelButton::Move(Motion::TurnLeft) => cell(1, 0, 0),
+            PanelButton::Move(Motion::TurnRight) => cell(1, 1, 0),
+            PanelButton::Move(Motion::TurnAround) => cell(2, 0, 0),
+            PanelButton::Stop => cell(3, 0, 0),
+            PanelButton::GoHome => cell(3, 1, 0),
+            PanelButton::Sound(Sound::Happy) => cell(4, 0, GROUP_GAP),
+            PanelButton::Sound(Sound::Sad) => cell(4, 1, GROUP_GAP),
+            PanelButton::Sound(Sound::Alarm) => cell(5, 0, GROUP_GAP),
+            PanelButton::Field(f) => (FIELD_X, f.row(), FIELD_W, ROW_H),
+            PanelButton::Go => (ROW_BUTTON_X, Field::Move.row(), ROW_BUTTON_W, ROW_H),
+            PanelButton::Play => (ROW_BUTTON_X, Field::Notes.row(), ROW_BUTTON_W, ROW_H),
+        }
     }
 }
 
@@ -95,15 +178,57 @@ pub struct PanelState {
     pub note: Option<String>,
     /// The sound playing: its button is drawn pressed and the others greyed out.
     pub sound_playing: Option<Sound>,
+    /// The text in the MOVE line.
+    pub move_text: String,
+    /// The text in the NOTES line.
+    pub notes_text: String,
+    /// The field typed text goes into.
+    pub focus: Option<Field>,
 }
 
-/// The status line: `move #N running · last done #M`, with `idle` when no move runs and `none`
-/// when no move has finished yet.
+impl PanelState {
+    /// The text in field `f`.
+    #[must_use]
+    pub fn text(&self, f: Field) -> &str {
+        match f {
+            Field::Move => &self.move_text,
+            Field::Notes => &self.notes_text,
+        }
+    }
+}
+
+/// The status line: `move #N running · queued 2.0 s · last done #M`, with `idle` when no move
+/// runs, `none` when no move has finished yet, the queue only when something is queued, and
+/// `going home` while the robot drives to its dock.
 #[must_use]
 pub fn status_line(s: &ControlStatus) -> String {
     let running = s.running.map_or_else(|| "idle".to_owned(), |n| format!("move #{n} running"));
+    let queued = if s.queued_ms > 0 { format!(" · queued {:.1} s", f64::from(s.queued_ms) / 1000.0) } else { String::new() };
     let done = s.last_done.map_or_else(|| "none".to_owned(), |m| format!("#{m}"));
-    format!("{running} · last done {done}")
+    let home = if s.going_home { " · going home" } else { "" };
+    format!("{running}{queued} · last done {done}{home}")
+}
+
+/// The status lines under the MOVE and NOTES rows: the status line with the camera's age, the
+/// last error, and the note.
+#[must_use]
+pub fn status_lines(state: &PanelState) -> Vec<String> {
+    status_rows(state).into_iter().map(|(line, _)| line).collect()
+}
+
+fn status_rows(state: &PanelState) -> Vec<(String, [u8; 4])> {
+    let camera = match state.camera_age_ms {
+        Some(age) => format!("camera {age} ms"),
+        None => "no camera".to_owned(),
+    };
+    let mut rows = vec![(format!("{} · {camera}", status_line(&state.status)), STATUS_TEXT)];
+    if let Some(error) = &state.status.last_error {
+        rows.push((format!("error: {error}"), ERROR_TEXT));
+    }
+    if let Some(note) = &state.note {
+        rows.push((note.clone(), NOTE_TEXT));
+    }
+    rows
 }
 
 /// The panel's layout and drawing.
@@ -136,7 +261,7 @@ impl Panel {
         self.height
     }
 
-    /// The button under (`x`, `y`), if any.
+    /// The button (or field) under (`x`, `y`), if any.
     #[must_use]
     pub fn hit(&self, x: u32, y: u32) -> Option<PanelButton> {
         PanelButton::ALL.into_iter().find(|b| {
@@ -168,7 +293,10 @@ impl Panel {
         canvas.fill(0, 0, self.width, self.height, BACKGROUND);
         self.draw_camera(&mut canvas, camera.filter(|f| f.is_complete()), state.camera_age_ms);
         for b in PanelButton::ALL {
-            self.draw_button(&mut canvas, b, state);
+            match b {
+                PanelButton::Field(f) => self.draw_field(&mut canvas, f, state),
+                _ => self.draw_button(&mut canvas, b, state),
+            }
         }
         self.draw_status(&mut canvas, state);
     }
@@ -221,30 +349,48 @@ impl Panel {
             PanelButton::Sound(s) if state.sound_playing == Some(s) => (PRESSED_FILL, PRESSED_LABEL),
             PanelButton::Sound(_) if state.sound_playing.is_some() => (GREYED_FILL, GREYED_LABEL),
             PanelButton::Sound(_) => (SOUND_FILL, LABEL),
+            PanelButton::Stop => (STOP_FILL, LABEL),
+            PanelButton::GoHome if state.status.going_home => (PRESSED_FILL, PRESSED_LABEL),
+            PanelButton::GoHome => (HOME_FILL, LABEL),
+            PanelButton::Go | PanelButton::Play | PanelButton::Field(_) => (ROW_BUTTON_FILL, LABEL),
         };
         let border = self.sx(BORDER).max(1);
         c.fill(x, y, w, h, OUTLINE);
         c.fill(x + border, y + border, w.saturating_sub(2 * border), h.saturating_sub(2 * border), fill);
-        c.text_centered((x, y, w, h), self.text_scale(LABEL_SCALE), label, b.label());
+        // The largest scale at which the label fits inside the outline, with a little room.
+        let room = w.saturating_sub(4 * border);
+        let big = self.text_scale(LABEL_SCALE);
+        let scale = (1..=big).rev().find(|s| text_width(b.label(), *s) <= room).unwrap_or(1);
+        c.text_centered((x, y, w, h), scale, label, b.label());
+    }
+
+    fn draw_field(self, c: &mut Canvas<'_>, f: Field, state: &PanelState) {
+        let (x, y, w, h) = self.button_rect(PanelButton::Field(f));
+        let scale = self.text_scale(SMALL_SCALE);
+        let glyph_h = GLYPH_H * scale;
+        c.text(self.sx(ROW_LABEL_X), y + h.saturating_sub(glyph_h) / 2, scale, ROW_LABEL, f.label());
+        let focused = state.focus == Some(f);
+        let border = self.sx(BORDER).max(1);
+        c.fill(x, y, w, h, if focused { FOCUS_OUTLINE } else { OUTLINE });
+        c.fill(x + border, y + border, w.saturating_sub(2 * border), h.saturating_sub(2 * border), FIELD_FILL);
+        let text = state.text(f);
+        let shown = if focused { format!("{text}_") } else { text.to_owned() };
+        // The end of a long line stays in view: that is where the typing is.
+        let pad = 4 * border;
+        let fits = (w.saturating_sub(2 * pad) / scale.max(1) + 1) / ADVANCE;
+        let skip = shown.chars().count().saturating_sub(fits as usize);
+        let tail: String = shown.chars().skip(skip).collect();
+        draw_text(c.px, c.width, x + pad, y + h.saturating_sub(glyph_h) / 2, scale, FIELD_TEXT, &tail);
     }
 
     fn draw_status(self, c: &mut Canvas<'_>, state: &PanelState) {
-        let scale = self.text_scale(3);
-        let line_h = (GLYPH_H + 4) * scale;
-        let x = self.sx(16);
-        let mut y = self.sy(CAMERA_H + 16);
-        let camera = match state.camera_age_ms {
-            Some(age) => format!("camera {age} ms"),
-            None => "no camera".to_owned(),
-        };
-        c.text(x, y, scale, STATUS_TEXT, &format!("{} · {camera}", status_line(&state.status)));
-        if let Some(error) = &state.status.last_error {
+        let scale = self.text_scale(SMALL_SCALE);
+        let line_h = (GLYPH_H + 2) * scale;
+        let x = self.sx(ROW_LABEL_X);
+        let mut y = self.sy(STATUS_Y);
+        for (line, rgba) in status_rows(state) {
+            c.text(x, y, scale, rgba, &line);
             y += line_h;
-            c.text(x, y, scale, ERROR_TEXT, &format!("error: {error}"));
-        }
-        if let Some(note) = &state.note {
-            y += line_h;
-            c.text(x, y, scale, NOTE_TEXT, note);
         }
     }
 
@@ -344,7 +490,7 @@ mod tests {
         for panel in [Panel::default(), Panel::new(1920, 1080), Panel::new(1280, 800)] {
             for b in PanelButton::ALL {
                 let r = panel.button_rect(b);
-                assert!(r.2 >= 120 && r.3 >= 60, "{b:?} is {r:?} on {panel:?}");
+                assert!(r.2 >= 120 && r.3 >= 48, "{b:?} is {r:?} on {panel:?}");
                 let (x, y) = centre(r);
                 assert_eq!(panel.hit(x, y), Some(b), "{b:?} on {panel:?}");
                 assert_eq!(panel.hit(r.0, r.1), Some(b), "top-left corner of {b:?}");
@@ -356,7 +502,7 @@ mod tests {
     #[test]
     fn points_outside_every_button_hit_nothing() {
         let panel = Panel::default();
-        for (x, y) in [(10, 10), (480, 270), (640, 700), (1279, 719), (970, 300)] {
+        for (x, y) in [(10, 10), (480, 270), (640, 700), (1279, 719), (970, 450), (50, 570), (806, 570)] {
             assert_eq!(panel.hit(x, y), None, "({x}, {y})");
         }
         // The gap between two buttons.
@@ -367,12 +513,18 @@ mod tests {
     #[test]
     fn buttons_do_not_overlap_and_stay_in_the_column() {
         let panel = Panel::default();
-        let rects: Vec<_> = PanelButton::ALL.iter().map(|b| panel.button_rect(*b)).collect();
-        for pair in rects.windows(2) {
-            assert!(pair[0].1 + pair[0].3 <= pair[1].1, "{pair:?}");
-        }
-        for r in &rects {
-            assert!(r.0 >= 960 && r.0 + r.2 <= 1280 && r.1 + r.3 <= 540, "{r:?}");
+        let rects: Vec<_> = PanelButton::ALL.iter().map(|b| (*b, panel.button_rect(*b))).collect();
+        for (i, (a, ra)) in rects.iter().enumerate() {
+            for (b, rb) in &rects[i + 1..] {
+                let apart = ra.0 + ra.2 <= rb.0 || rb.0 + rb.2 <= ra.0 || ra.1 + ra.3 <= rb.1 || rb.1 + rb.3 <= ra.1;
+                assert!(apart, "{a:?} {ra:?} overlaps {b:?} {rb:?}");
+            }
+            let column = !matches!(a, PanelButton::Field(_) | PanelButton::Go | PanelButton::Play);
+            if column {
+                assert!(ra.0 >= 960 && ra.0 + ra.2 <= 1280 && ra.1 + ra.3 <= 540, "{a:?} {ra:?} is in the right-hand columns");
+            } else {
+                assert!(ra.0 + ra.2 <= 960 && ra.1 >= 540 && ra.1 + ra.3 <= 666, "{a:?} {ra:?} is under the camera, above the status");
+            }
         }
     }
 
@@ -383,6 +535,10 @@ mod tests {
         assert_eq!(status_line(&s(Some(12), Some(11))), "move #12 running · last done #11");
         assert_eq!(status_line(&s(None, Some(3))), "idle · last done #3");
         assert_eq!(status_line(&s(Some(1), None)), "move #1 running · last done none");
+        let queued = ControlStatus { running: Some(14), last_done: Some(13), queued_ms: 2000, ..ControlStatus::default() };
+        assert_eq!(status_line(&queued), "move #14 running · queued 2.0 s · last done #13");
+        let home = ControlStatus { going_home: true, ..ControlStatus::default() };
+        assert_eq!(status_line(&home), "idle · last done none · going home");
     }
 
     #[test]
@@ -391,11 +547,11 @@ mod tests {
         let mut out = Vec::new();
         panel.draw(&mut out, None, &PanelState::default());
         assert_eq!(out.len(), 1280 * 720 * 4);
-        for b in PanelButton::ALL {
+        for b in PanelButton::ALL.into_iter().filter(|b| !b.label().is_empty()) {
             let r = panel.button_rect(b);
             let label_px = count_in(&out, 1280, r, LABEL);
-            // 3x3 squares: at least a few strokes per character.
-            assert!(label_px >= 9 * 8 * b.label().len().min(4), "{b:?}: {label_px} label pixels");
+            // 2x2 or 3x3 squares: at least a few strokes per character.
+            assert!(label_px >= 4 * 8 * b.label().len().min(4), "{b:?}: {label_px} label pixels");
             let (x, y) = centre(r);
             let around = (x - r.2 / 2 + 4, y, 1, 1);
             assert_eq!(count_in(&out, 1280, around, LABEL), 0, "{b:?}: the label is centred, not at the edge");
@@ -421,6 +577,37 @@ mod tests {
         assert_eq!(inner(PanelButton::Sound(Sound::Sad)), PRESSED_FILL);
         assert_eq!(inner(PanelButton::Sound(Sound::Happy)), GREYED_FILL);
         assert_eq!(inner(PanelButton::Sound(Sound::Alarm)), GREYED_FILL);
+        assert_eq!(inner(PanelButton::Stop), STOP_FILL);
+        assert_eq!(inner(PanelButton::GoHome), HOME_FILL);
+        let going = PanelState { status: ControlStatus { going_home: true, ..ControlStatus::default() }, ..PanelState::default() };
+        panel.draw(&mut out, None, &going);
+        let r = panel.button_rect(PanelButton::GoHome);
+        assert_eq!(pixel(&out, 1280, r.0 + 6, r.1 + 6), PRESSED_FILL, "going home lights GO HOME");
+    }
+
+    #[test]
+    fn a_focused_field_shows_its_text_and_a_caret_and_keeps_the_end_of_a_long_line_in_view() {
+        let panel = Panel::default();
+        let mut out = Vec::new();
+        let field = panel.button_rect(PanelButton::Field(Field::Move));
+        let notes = panel.button_rect(PanelButton::Field(Field::Notes));
+        panel.draw(&mut out, None, &PanelState::default());
+        assert_eq!(count_in(&out, 1280, field, FIELD_TEXT), 0, "an empty field unfocused");
+        let typed = PanelState { move_text: "F0.6 L45".into(), focus: Some(Field::Move), ..PanelState::default() };
+        panel.draw(&mut out, None, &typed);
+        let with_text = count_in(&out, 1280, field, FIELD_TEXT);
+        assert!(with_text > 100, "{with_text}");
+        assert_eq!(pixel(&out, 1280, field.0, field.1), FOCUS_OUTLINE);
+        assert_eq!(pixel(&out, 1280, notes.0, notes.1), OUTLINE);
+        assert_eq!(count_in(&out, 1280, notes, FIELD_TEXT), 0);
+        // The row labels are drawn left of the fields.
+        assert!(count_in(&out, 1280, (0, field.1, field.0, field.3), ROW_LABEL) > 50);
+        // A line too long for the field: nothing spills onto Go.
+        let long = PanelState { move_text: "F0.1 ".repeat(40), focus: Some(Field::Move), ..PanelState::default() };
+        panel.draw(&mut out, None, &long);
+        let go = panel.button_rect(PanelButton::Go);
+        assert_eq!(count_in(&out, 1280, go, FIELD_TEXT), 0);
+        assert_eq!(count_in(&out, 1280, (field.0 + field.2, field.1, go.0 - field.0 - field.2, field.3), FIELD_TEXT), 0);
     }
 
     #[test]
@@ -483,10 +670,13 @@ mod tests {
     #[test]
     fn drawing_is_deterministic_and_survives_odd_sizes() {
         let state = PanelState {
-            status: ControlStatus { running: Some(4), last_done: Some(3), held: Some(Motion::Forward), last_error: None },
+            status: ControlStatus { running: Some(4), last_done: Some(3), held: Some(Motion::Forward), ..ControlStatus::default() },
             camera_age_ms: Some(40),
             note: Some("x".repeat(500)),
             sound_playing: None,
+            move_text: "F0.6 ".repeat(100),
+            focus: Some(Field::Move),
+            ..PanelState::default()
         };
         let frame = solid(640, 360, [10, 20, 30, 255]);
         let panel = Panel::default();

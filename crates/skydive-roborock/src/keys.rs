@@ -1,10 +1,13 @@
-//! The model's keys: arrows drive (held while down), Space turns around, 1 to 3 play the sounds.
-//! Keys are Windows virtual-key codes, the codes the Skydive input carries.
+//! The model's keys: arrows drive (held while down), Space turns around, 1 to 3 play the sounds,
+//! Esc is STOP. While a text line has focus, Enter, Backspace, Space and typed text edit it
+//! instead (see `app`), but Esc still stops. Keys are Windows virtual-key codes, the codes the
+//! Skydive input carries.
 
 use crate::moves::Motion;
 use crate::panel::PanelButton;
 use crate::sounds::Sound;
 
+const VK_ESCAPE: u16 = 0x1B;
 const VK_SPACE: u16 = 0x20;
 const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
@@ -26,6 +29,7 @@ pub fn key_action(vk: u16) -> Option<PanelButton> {
         VK_LEFT => PanelButton::Move(Motion::TurnLeft),
         VK_RIGHT => PanelButton::Move(Motion::TurnRight),
         VK_SPACE => PanelButton::Move(Motion::TurnAround),
+        VK_ESCAPE => PanelButton::Stop,
         VK_1 | VK_NUMPAD1 => PanelButton::Sound(Sound::Happy),
         VK_2 | VK_NUMPAD2 => PanelButton::Sound(Sound::Sad),
         VK_3 | VK_NUMPAD3 => PanelButton::Sound(Sound::Alarm),
@@ -71,8 +75,14 @@ mod tests {
 
     #[test]
     fn other_keys_do_nothing() {
-        for vk in [0, u16::from(b'4'), u16::from(b'A'), 0x0D, 0x1B] {
+        for vk in [0, u16::from(b'4'), u16::from(b'A'), 0x0D, 0x08] {
             assert_eq!(key_action(vk), None, "{vk:#x}");
         }
+    }
+
+    #[test]
+    fn esc_is_stop() {
+        assert_eq!(key_action(0x1B), Some(PanelButton::Stop));
+        assert!(!key_holds(0x1B));
     }
 }

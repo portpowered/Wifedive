@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::fmt::{self, Write as _};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -25,7 +25,7 @@ use skydive_sim::{Bounds, Pose};
 
 use crate::app::Parts;
 use crate::mic::MicGate;
-use crate::robot::{Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
+use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
 use crate::rtc::RtcCamera;
 use crate::sounds::SAMPLE_RATE;
 
@@ -36,6 +36,10 @@ const HOLD_LEAD: Duration = Duration::from_millis(150);
 /// How long a move may take beyond its own duration (re-entering remote control after 30 s idle
 /// adds a few seconds, plus the trip through Port OS Cloud).
 const MOVE_MARGIN: Duration = Duration::from_secs(15);
+/// How long the robot may take to accept a move (or a batch): it answers on accept.
+const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long `stop-session` may take.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the robot may take to answer a camera offer.
 const CAMERA_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `disconnect-session` may take.
@@ -118,8 +122,15 @@ impl EndpointMessenger {
     /// robot). `None` when the endpoint cannot be read or has no remote-control configuration.
     #[must_use]
     pub fn bounds(&self) -> Option<Bounds> {
+        self.remote_control().map(|rc| rc.bounds)
+    }
+
+    /// The robot's remote-control bounds and whether it offers `move-batch` (a read; nothing is
+    /// sent to the robot). `None` when the endpoint cannot be read or has no remote control.
+    #[must_use]
+    pub fn remote_control(&self) -> Option<RemoteControl> {
         match self.controller.endpoint(&self.endpoint) {
-            Ok(endpoint) => bounds_from_endpoint(&endpoint, self.route.as_deref()),
+            Ok(endpoint) => remote_control_from_endpoint(&endpoint, self.route.as_deref()),
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the robot's endpoint for its bounds");
                 None
@@ -148,16 +159,40 @@ impl Messenger for EndpointMessenger {
     }
 }
 
+/// What the robot's remote control takes: its bounds, and what `move-batch` takes when offered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RemoteControl {
+    pub bounds: Bounds,
+    /// The route reports `maxBatchMoves` and `maxBatchDuration`: it runs a list of moves back to
+    /// back with `remote-control/move-batch`.
+    pub move_batch: Option<BatchLimits>,
+}
+
+impl From<Bounds> for RemoteControl {
+    /// `bounds` without `move-batch`.
+    fn from(bounds: Bounds) -> RemoteControl {
+        RemoteControl { bounds, move_batch: None }
+    }
+}
+
 /// The remote-control bounds in an endpoint as `GET /endpoints` returns it: the route's
 /// configuration when `route` is given and has one, otherwise the endpoint's. Keys it lacks keep
 /// [`Bounds::default`]'s values.
 #[must_use]
 pub fn bounds_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<Bounds> {
+    remote_control_from_endpoint(endpoint, route).map(|rc| rc.bounds)
+}
+
+/// [`bounds_from_endpoint`], and the `move-batch` limits when the configuration reports both
+/// `maxBatchMoves` and `maxBatchDuration` (milliseconds); without them no batch is sent.
+#[must_use]
+pub fn remote_control_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<RemoteControl> {
     let is_remote_control = |i: &Value| i["name"].as_str().is_some_and(|n| n == "remote-control" || n.ends_with("/remote-control"));
-    let from = |interfaces: &Value| interfaces.as_array()?.iter().find(|i| is_remote_control(i)).map(|i| i["configuration"].clone());
+    let from = |interfaces: &Value| interfaces.as_array()?.iter().find(|i| is_remote_control(i)).cloned();
     let routes = endpoint["routes"].as_array().into_iter().flatten();
-    let route_config = routes.filter(|r| route.is_none_or(|id| r["id"] == id)).find_map(|r| from(&r["interfaces"]));
-    let config = route_config.or_else(|| from(&endpoint["interfaces"])).filter(Value::is_object)?;
+    let route_interface = routes.filter(|r| route.is_none_or(|id| r["id"] == id)).find_map(|r| from(&r["interfaces"]));
+    let interface = route_interface.or_else(|| from(&endpoint["interfaces"])).filter(|i| i["configuration"].is_object())?;
+    let config = &interface["configuration"];
     let mut b = Bounds::default();
     let float = |key: &str, into: &mut f64| {
         if let Some(v) = config[key].as_f64() {
@@ -176,7 +211,9 @@ pub fn bounds_from_endpoint(endpoint: &Value, route: Option<&str>) -> Option<Bou
     int("minDuration", &mut b.min_duration_ms);
     int("maxDuration", &mut b.max_duration_ms);
     int("durationIncrement", &mut b.duration_increment_ms);
-    Some(b)
+    let limit = |key: &str| config[key].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
+    let move_batch = limit("maxBatchMoves").zip(limit("maxBatchDuration")).map(|(max_moves, max_ms)| BatchLimits { max_moves, max_ms });
+    Some(RemoteControl { bounds: b, move_batch })
 }
 
 /// A Port OS failure as a robot error. A message that may have reached the robot without a reply
@@ -198,6 +235,8 @@ pub fn robot_error(e: ControllerError) -> RobotError {
                 RobotError::OutOfRange(message)
             } else if norm.ends_with("busy") {
                 RobotError::SoundBusy
+            } else if norm.ends_with("out_of_time") || message.contains("remote_control_out_of_time") {
+                RobotError::OutOfTime(message)
             } else {
                 RobotError::Unavailable(format!("refused ({code}): {message}"))
             }
@@ -218,17 +257,24 @@ fn body_of(reply: &Value) -> &Value {
 struct RobotState {
     /// `start-session` succeeded and no `end-session` was sent since.
     started: bool,
-    /// The last `seqNum` sent: 1 for the first move after `start-session`.
+    /// The last `seqNum` sent. It keeps counting for the robot's whole life, across idle drops
+    /// and sessions, so it always rises.
     seq_num: u64,
+    /// Stops sent: a move held by `move_and_wait` ends when this changes.
+    stops: u64,
 }
 
-/// The robot's moves over `remote-control`: `start-session`, one `move` at a time (sent with a
-/// synchronous reply), `end-session`.
+/// The robot's moves over `remote-control`: `start-session`, `move` (answered on accept; a newer
+/// move takes over), `move-batch` when offered, `stop-session` (halts at once), `end-session`, and
+/// going home through `robotic-vacuum-cleaner/return-to-dock`.
 pub struct PortOsRobot {
     messenger: Arc<dyn Messenger>,
     bounds: Bounds,
+    move_batch: Option<BatchLimits>,
     state: Mutex<RobotState>,
     moving: AtomicBool,
+    /// Wakes a move held by `move_and_wait` when a stop is sent.
+    halted: Condvar,
 }
 
 impl PortOsRobot {
@@ -236,7 +282,28 @@ impl PortOsRobot {
     /// [`EndpointMessenger::bounds`]).
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, bounds: Bounds) -> PortOsRobot {
-        PortOsRobot { messenger, bounds, state: Mutex::new(RobotState::default()), moving: AtomicBool::new(false) }
+        PortOsRobot {
+            messenger,
+            bounds,
+            move_batch: None,
+            state: Mutex::new(RobotState::default()),
+            moving: AtomicBool::new(false),
+            halted: Condvar::new(),
+        }
+    }
+
+    /// Whether the endpoint offers `move-batch` (see [`EndpointMessenger::remote_control`]).
+    #[must_use]
+    pub fn with_move_batch(mut self, offered: Option<BatchLimits>) -> PortOsRobot {
+        self.move_batch = offered;
+        self
+    }
+
+    /// The next `seqNum`.
+    fn next_seq_num(&self) -> u64 {
+        let mut state = self.state();
+        state.seq_num += 1;
+        state.seq_num
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, RobotState> {
@@ -291,23 +358,20 @@ impl Robot for PortOsRobot {
             return Ok(());
         }
         self.messenger.send("remote-control", "start-session", json!({}), SESSION_TIMEOUT).map_err(robot_error)?;
-        let mut state = self.state();
-        state.started = true;
-        state.seq_num = 0;
+        self.state().started = true;
         Ok(())
     }
 
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        // Taken first: a stop from here on ends the hold (the controls drop a step whose stop came
+        // before they decided to send it).
+        let stops = self.state().stops;
         self.check(m)?;
         if self.moving.swap(true, Ordering::AcqRel) {
             return Err(RobotError::MoveInProgress);
         }
         let _moving = Moving(&self.moving);
-        let seq_num = {
-            let mut state = self.state();
-            state.seq_num += 1;
-            state.seq_num
-        };
+        let seq_num = self.next_seq_num();
         let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": seq_num });
         let length = Duration::from_millis(u64::from(m.duration_ms));
         let sent = Instant::now();
@@ -315,11 +379,16 @@ impl Robot for PortOsRobot {
             Ok(reply) => {
                 // `move` answers once the robot accepts it, not when it is done, and a newer move
                 // takes over a running one. So the move is held here for its length: one move at
-                // a time, and a held button's next move goes out just before this one ends.
+                // a time, and a held button's next move goes out just before this one ends. A
+                // stop ends the hold at once.
                 let done = sent + length.saturating_sub(HOLD_LEAD);
-                if let Some(left) = done.checked_duration_since(Instant::now()) {
-                    std::thread::sleep(left);
+                let mut state = self.state();
+                while state.stops == stops
+                    && let Some(left) = done.checked_duration_since(Instant::now())
+                {
+                    state = self.halted.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
                 }
+                drop(state);
                 Ok(moved(seq, body_of(&reply)))
             }
             Err(e) => {
@@ -330,6 +399,67 @@ impl Robot for PortOsRobot {
                 Err(e)
             }
         }
+    }
+
+    /// Sends one `move`, answered on accept. A robot that dropped remote control after 30 s idle
+    /// re-enters it on this move by itself; "not active" is reported but asks for no
+    /// `start-session` (the `seqNum` keeps rising).
+    fn send_move(&self, _seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+        self.check(m)?;
+        let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": self.next_seq_num() });
+        self.messenger.send("remote-control", "move", body, ACCEPT_TIMEOUT).map(|_| ()).map_err(robot_error)
+    }
+
+    /// Sends `stop-session` at once: nothing here waits for a running move.
+    fn stop(&self) -> Result<(), RobotError> {
+        self.state().stops += 1;
+        self.halted.notify_all();
+        self.messenger.send("remote-control", "stop-session", json!({}), STOP_TIMEOUT).map(|_| ()).map_err(robot_error)
+    }
+
+    /// `stop-session`, `end-session`, then `robotic-vacuum-cleaner/return-to-dock`, in that order.
+    /// Each is sent even if one before it failed (the owner asked for the robot to go home); the
+    /// first failure is returned.
+    fn go_home(&self) -> Result<(), RobotError> {
+        let stopped = self.stop();
+        let ended = {
+            self.state().started = false;
+            self.messenger.send("remote-control", "end-session", json!({}), SESSION_TIMEOUT).map(|_| ()).map_err(robot_error)
+        };
+        let docking =
+            self.messenger.send("robotic-vacuum-cleaner", "return-to-dock", json!({}), SESSION_TIMEOUT).map(|_| ()).map_err(robot_error);
+        stopped.and(ended).and(docking)
+    }
+
+    fn batch_limits(&self) -> Option<BatchLimits> {
+        self.move_batch
+    }
+
+    /// One `move-batch`: `{"seqNum", "moves": [{"velocity", "omega", "duration"}]}`, answered after
+    /// it has run. Every move is checked against the bounds, and the batch against the route's
+    /// limits, before anything is sent. Port OS refuses a batch longer than the request's time left
+    /// before any motion ([`RobotError::OutOfTime`]).
+    fn send_batch(&self, _seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
+        let Some(limits) = self.move_batch else {
+            return Err(RobotError::Unavailable("the robot does not offer move-batch".into()));
+        };
+        for m in moves {
+            self.check(*m)?;
+        }
+        let total: u64 = moves.iter().map(|m| u64::from(m.duration_ms)).sum();
+        if moves.len() > limits.max_moves as usize || total > u64::from(limits.max_ms) {
+            return Err(RobotError::OutOfRange(format!(
+                "a batch of {} moves and {total} ms: at most {} moves and {} ms",
+                moves.len(),
+                limits.max_moves,
+                limits.max_ms
+            )));
+        }
+        let elements: Vec<Value> =
+            moves.iter().map(|m| json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms })).collect();
+        let body = json!({ "seqNum": self.next_seq_num(), "moves": elements });
+        let timeout = Duration::from_millis(total) + MOVE_MARGIN;
+        self.messenger.send("remote-control", "move-batch", body, timeout).map(|_| ()).map_err(robot_error)
     }
 
     /// Sends `end-session` if remote control was started. The flag clears whatever the answer, so
@@ -617,11 +747,12 @@ impl PortOsRig {
     /// The robot refused remote control, or the camera session could not be opened.
     pub fn start(
         messenger: Arc<dyn Messenger>,
-        bounds: Bounds,
+        remote_control: impl Into<RemoteControl>,
         path: Box<dyn PacketPath>,
         opts: &CameraOptions,
     ) -> Result<PortOsRig, RobotError> {
-        let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), bounds));
+        let rc = remote_control.into();
+        let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), rc.bounds).with_move_batch(rc.move_batch));
         robot.start_session()?;
         let camera = match PortOsCamera::open(Arc::clone(&messenger), path, opts) {
             Ok(c) => Arc::new(c),
@@ -713,6 +844,11 @@ mod tests {
         assert_eq!(refused("VALUE_OUT_OF_RANGE"), RobotError::OutOfRange("why".into()));
         assert_eq!(refused("value-out-of-range"), RobotError::OutOfRange("why".into()));
         assert_eq!(refused("talkback_busy"), RobotError::SoundBusy);
+        assert!(matches!(refused("remote_control_out_of_time"), RobotError::OutOfTime(_)), "refused before motion");
+        let provider = ControllerError::Refused { code: "PROVIDER_TIMEOUT".into(), message: "remote_control_out_of_time: 2 s left".into() };
+        assert!(matches!(robot_error(provider), RobotError::OutOfTime(_)), "the reason in the message counts too");
+        let plain_timeout = ControllerError::Refused { code: "PROVIDER_TIMEOUT".into(), message: "the robot did not answer".into() };
+        assert!(matches!(robot_error(plain_timeout), RobotError::Unavailable(_)));
         assert!(matches!(refused("camera_refused"), RobotError::Unavailable(_)));
         assert!(matches!(robot_error(ControllerError::OutcomeUnknown), RobotError::OutcomeUnknown(_)));
         assert!(matches!(robot_error(ControllerError::Timeout), RobotError::OutcomeUnknown(_)));

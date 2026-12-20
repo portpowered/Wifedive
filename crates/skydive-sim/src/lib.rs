@@ -2,7 +2,7 @@
 //!
 //! [`World`] is the room (walls and furniture as axis-aligned boxes, a dock and a ball),
 //! [`SimRobot`] is the robot with the same rules as the real Port OS remote-control capability
-//! (one move at a time, no preemption, a busy sound, re-entry after 30 s idle), and
+//! (a newer move takes over, stop halts at once, going home, a busy sound, re-entry after 30 s idle), and
 //! [`SimRobot::render`] draws what the robot's camera sees. There is no I/O, no clock and no
 //! thread: the caller passes `now` (any monotonic [`Duration`](std::time::Duration)) and polls
 //! [`SimRobot::advance`].
@@ -32,5 +32,5 @@ mod render;
 mod robot;
 mod world;
 
-pub use robot::{Bounds, MoveOutcome, MoveResult, Pose, ROBOT_RADIUS, SimError, SimRobot};
+pub use robot::{Bounds, MoveOutcome, MoveResult, Pose, ROBOT_RADIUS, SimError, SimOptions, SimRobot};
 pub use world::{Block, Sprite, SpriteShape, World};
