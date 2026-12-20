@@ -114,24 +114,10 @@ draft is dropped: clicking a floor point in a top-down sketch asks the model to 
 camera picture into floor distances, which is where it is weakest. A typed `F0.6 L45` says the same
 thing with no estimate. It can come back later if the model turns out to be good at it.
 
-```text
-┌──────────────────────────────────────────────┬───────────────────────────┐
-│                                              │ ▲ Forward     ▼ Back      │
-│                                              │ ↶ Left 30°    ↷ Right 30° │
-│              CAMERA (880×495)                │ ↻ Turn around             │
-│                                              │ [Slow|Normal]   [ STOP ]  │
-│                                              │ [ ⌂ GO HOME ]             │
-│                                              ├───────────────────────────┤
-│                                              │ MACROS [✎ New][✎ Edit][●] │
-│                                              │ [↝ square] [↝ s-curve]    │
-│                                              │ [↝ P]      [↝ wiggle]     │
-├──────────────────────────────────────────────┤ [♪ happy]  [♪ sad]        │
-│ MOVE  [ F0.6 L45 AR0.5                   ][Go]│ [♪ alarm]  [♪ twinkle]    │
-│ NOTES [ C5 E5 G5 C6 /fast                ][▶] │ [ … ]      [ … ]          │
-├──────────────────────────────────────────────┴───────────────────────────┤
-│ move #14 running · queued 2.0 s · last done #13 · slow · reaction 0.61 s  │
-└──────────────────────────────────────────────────────────────────────────┘
-```
+![The panel while driving: camera, step buttons, Stop and Go home, the macro row with filters and pages, and the move and note lines](skydive-part2/panel-driving.svg)
+
+The pictures in this section are mockups of layout and wording, not final pixels. They are made by
+`scripts/skydive-panel-mockups.py`; rerun it after changing them.
 
 Every control is drawn into the picture the model sees, so no new tool types are needed: everything
 is a click, a key or typed text. The app writes a short "controls" block into the instructions (the
@@ -176,17 +162,9 @@ the moves Port OS receives, or the clip the speaker plays):
 **The writer.** "✎ New" on the macro row (or a click on a macro with "✎ Edit" lit) opens the writer
 in place of the bottom move and note lines. The camera stays in view.
 
-```text
-├──────────────────────────────────────────────┬───────────────────────────┤
-│ WRITER  [Moves|Sound]   name [ P            ] │ PREVIEW (top-down, 2×2 m) │
-│ ┌──────────────────────────────────────────┐ │        ┌─╮               │
-│ │ F0.6 R90 F0.1 AR0.15 AR0.15 F0.1         │ │        │ │ ← start ▲     │
-│ │ L90 F0.3 L90 F0.45 L90                   │ │        ├─╯               │
-│ └──────────────────────────────────────────┘ │        │                 │
-│ ✓ 11 moves · 2.0 m · 15 s · ends 0.45 m right │        └────▶ end       │
-│ [Preview] [▶ Try on robot] [Save] [Cancel]    │                           │
-├──────────────────────────────────────────────┴───────────────────────────┤
-```
+![The writer open on a new move macro, wiggle, with the path preview](skydive-part2/writer-new-moves.svg)
+
+![The writer's Sound tab, with a piano roll preview](skydive-part2/writer-sound.svg)
 
 - **Moves tab:** the text is a move line of any length (the same tokens, `@macro` included). The
   preview draws the path the moves describe, worked out from the moves themselves, with start and end
@@ -203,7 +181,8 @@ in place of the bottom move and note lines. The camera stays in view.
   of that name only after a second Save click ("replace P?"). It then gets a button on the macro row.
 - **Record:** ● Rec still records driving into a new draft in the writer, ready to name and tidy.
 - **Delete:** click ✎ Edit (it lights up), click the macro: it opens in the writer instead of
-  playing. Click 🗑 Delete, and the button turns into "Delete wiggle? Click again"; a second click
+  playing. 🗑 Delete shows only when a saved macro is open, on the summary line, away from Save. Click
+  it, and it turns into "Click again to delete"; a second click
   deletes it and closes the writer, and anything else (Cancel, another click) leaves it. A macro that
   other macros play (`PORTOS` plays `@P`) can still be deleted; the status line names what used it,
   and those then refuse to play with "P is missing" until it is made again.
@@ -211,6 +190,24 @@ in place of the bottom move and note lines. The camera stays in view.
   New, Edit and Rec buttons. Happy, Sad and Alarm are not separate buttons any more: they are sound
   macros that come built in, like the letter font. Built-in macros cannot be deleted or changed; Edit
   on one opens a copy to save under a new name.
+
+![Edit mode: the saved wiggle open in the writer, Delete waiting for its second click](skydive-part2/writer-edit-delete.svg)
+
+**Finding macros: filters, pages and order (call).** The model works from screenshots, so the macro
+row never scrolls: a scrolled list hides buttons without showing that it did. It pages instead,
+and every page says where it is.
+
+- **Pages:** 8 buttons a page (two columns of four), with ◀ and ▶ and "page 1 of 3 · 21 macros"
+  between them. The page stays put until the model turns it, or a filter changes it back to page 1.
+- **Filters:** All · Moves · Sounds · Letters. Letters are the 37 built-in letter and digit macros;
+  they show only under their own filter, so they do not bury the rest under All.
+- **Order:** pinned macros first, in the order they were pinned, then the rest A to Z. The order does
+  not change by itself (no "most recently used"), so a button the model saw on page 2 is still there
+  on the next screenshot. ★ Pin in the writer pins or unpins the open macro; happy, sad and alarm start
+  pinned. At most 8 pins, so page 1 under All is always the pinned set.
+- **By name:** paging is for browsing. `@name` in the move line plays any macro wherever it sits.
+  The instructions block (600 characters) names the pinned macros and says how many others there
+  are, so the model pages or filters to find the rest, then can type the name from then on.
 
 The writer is plain text and clicks, so the model needs no new tool: it clicks ✎ New, types, clicks
 Preview, looks at the drawing, fixes the text and saves. The instructions block says so in one line.
@@ -220,11 +217,11 @@ Preview, looks at the drawing, fixes the text and saves. The instructions block 
   remembers them run after run. `--macros <file>` also loads read-only macros the owner wrote, shared
   by every session; the writer may open them but saves a copy under a new name. Without either, macros
   last for the run only (nothing is written, 5.12).
-- **Limits:** 12 macro buttons (more saved macros are played by name), names up to 16 characters, at
+- **Limits:** 200 macros a session, 8 pins, names up to 16 characters, at
   most 60 s of moves per macro (120 s for one built from other macros), 10 s per sound. A macro is
   played like a line, through the same queue, so Stop clears it like anything else.
 - The agent's own notes can say what a macro is for ("peek: turn left 90°, look, turn back"). The
-  names are in the instructions block, so a continued session knows them from the start.
+  pinned names are in the instructions block, so a continued session knows them from the start.
 
 ### 3.5 Shapes, letters and songs (call)
 
