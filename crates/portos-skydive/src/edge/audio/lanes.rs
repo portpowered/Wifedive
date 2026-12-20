@@ -106,8 +106,13 @@ impl Running {
         }
         while let Ok(opus) = inbox.try_recv() {
             // No down lane: the call only listens, and what the server sends goes nowhere.
-            if let Some(down) = &mut self.lanes.down {
-                down.push(&opus);
+            match &mut self.lanes.down {
+                Some(down) => {
+                    down.push(&opus);
+                }
+                None => {
+                    self.view.unheard.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
         if let Some(down) = &mut self.lanes.down {

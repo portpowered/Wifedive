@@ -1,13 +1,19 @@
 //! What the model hears: samples the host pushes (a mixer, a robot's microphone, a WebRTC peer).
 //!
 //! ```no_run
-//! # fn mic_block() -> Vec<i16> { vec![0; 320] }
+//! # fn next_mic_block() -> Vec<i16> { vec![0; 320] }
 //! let (mic, samples) = skydive::audio_in(16_000);
 //! // ... Config::builder().audio_in(samples) ...
 //! std::thread::spawn(move || loop {
-//!     mic.push(&mic_block()); // 20 ms of 16 kHz mono
+//!     // 20 ms of 16 kHz mono, as the device gives it: this call waits for the next block.
+//!     mic.push(&next_mic_block());
 //! });
 //! ```
+//!
+//! Push at the audio's own pace, as it is captured: a block when its 20 ms have gone by, not in a
+//! loop as fast as you can. What comes faster than real time piles up (and past one second is
+//! dropped, see [`AudioIn::dropped`]); a pause, when nothing is pushed for more than 60 ms, is
+//! kept as time, so what comes after it is placed when it was captured.
 //!
 //! The model has no voice: a call only listens, and nothing comes back down. The samples go up as
 //! 48 kHz Opus, 20 ms a packet, on Windows, macOS and Linux; elsewhere the call has no audio.
@@ -37,6 +43,13 @@ impl AudioIn {
     /// blocks of about 20 ms, as they come.
     pub fn push(&self, samples: &[i16]) {
         self.0.push(samples);
+    }
+
+    /// 48 kHz samples dropped because more than a second was waiting to be sent (pushed faster
+    /// than real time, or before the call connected).
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.0.dropped()
     }
 
     /// The rate the host pushes at, Hz.
@@ -70,5 +83,12 @@ mod tests {
     #[test]
     fn the_rate_is_the_hosts() {
         assert_eq!(audio_in(44_100).0.rate(), 44_100);
+    }
+
+    #[test]
+    fn more_than_a_second_waiting_is_dropped_and_counted() {
+        let (mic, _samples) = audio_in(48_000);
+        mic.push(&vec![1; 48_000 + 480]);
+        assert_eq!(mic.dropped(), 480);
     }
 }

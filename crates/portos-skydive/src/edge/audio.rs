@@ -135,6 +135,8 @@ pub struct AudioStats {
     pub counts: AudioCounts,
     /// Server packets the pump dropped because the lane was behind.
     pub inbox_dropped: u64,
+    /// Server packets thrown away because the call has no down lane (it only listens).
+    pub unheard: u64,
     /// The microphone's level and the model's voice's level as it arrives: RMS, 0..1.
     pub up_level: f32,
     pub down_level: f32,
@@ -183,6 +185,7 @@ pub struct AudioView {
     microphone: AtomicU8,
     speaker: AtomicU8,
     inbox_dropped: AtomicU64,
+    unheard: AtomicU64,
     levels: [AtomicU32; 2],
     level_updates: [AtomicU32; 2],
 }
@@ -231,6 +234,7 @@ impl AudioView {
             speaker: state_of(self.speaker.load(Ordering::Relaxed)),
             counts: self.counters.snapshot(),
             inbox_dropped: self.inbox_dropped.load(Ordering::Relaxed),
+            unheard: self.unheard.load(Ordering::Relaxed),
             up_level: level(0),
             down_level: level(1),
             up_level_updates: self.level_updates[0].load(Ordering::Relaxed),

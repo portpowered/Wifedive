@@ -56,9 +56,12 @@ mic.push(&block);                                   // &[i16], about 20 ms at a 
 
 - Samples are resampled to 48 kHz and sent as Opus, 20 ms a packet, on Windows, macOS and Linux
   (no sound device is needed, so this works in a container). Elsewhere the call has no audio.
-- Nothing pushed means nothing sent: the server would take silence for a quiet user.
-- At most one second waits to be sent; past that the oldest samples go. What is pushed before
-  the call connects is dropped.
+- Push at the audio's own pace, a block as its time goes by, not in a loop as fast as you can.
+- Nothing pushed means nothing sent: the server would take silence for a quiet user. A pause
+  (nothing for more than 60 ms) is kept as time, so what comes after it is placed when it was
+  captured.
+- At most one second waits to be sent; past that the oldest samples go (`AudioIn::dropped`
+  counts them). What is pushed before the call connects is dropped.
 - Without `audio_in` the model hears nothing. No audio is kept or logged.
 
 ## Calls

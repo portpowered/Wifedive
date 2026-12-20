@@ -389,6 +389,34 @@ fn the_wav_replay_goes_up_fifty_a_second_and_the_servers_audio_comes_down() {
     assert_down_accounted(50, &end, &link);
 }
 
+/// 20 ms of a 440 Hz tone at 16 kHz.
+fn block_16k() -> Vec<i16> {
+    (0..320).map(|i| (9_000.0 * (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin()) as i16).collect()
+}
+
+/// A host pushing 20 ms blocks at the audio's own pace (by the clock from `from`, catching up
+/// after a late wake-up) until `done`; returns the blocks pushed.
+fn push_paced(pusher: &portos_skydive_audio::Pusher, from: Instant, mut done: impl FnMut() -> bool) -> u64 {
+    let (block, deadline) = (block_16k(), Instant::now() + LIMIT);
+    let mut pushed = 0u64;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out pushing audio");
+        while u128::from(pushed) * 20 < from.elapsed().as_millis() {
+            pusher.push(&block);
+            pushed += 1;
+        }
+        std::thread::sleep(Duration::from_millis(2)); // the host's own pace: a look at its clock
+    }
+    pushed
+}
+
+/// The host does nothing until `until` (its own pause, by its clock).
+fn host_pause(until: Instant) {
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2)); // the host's own pace: a look at its clock
+    }
+}
+
 /// Skydive part 2, 5.2: the host pushes samples and the call only listens. They go up like a
 /// microphone's; what the server sends down is thrown away (no down lane, no speaker).
 #[test]
@@ -397,14 +425,7 @@ fn pushed_samples_go_up_and_nothing_comes_down() {
     let fake = FakeSkydive::start(Script::input_text());
     let (pusher, source) = portos_skydive_audio::pushed(16_000);
     let (session, _) = start(&fake, Box::new(SourceAudio(Box::new(source))));
-    let block: Vec<i16> = (0..320).map(|i| (9_000.0 * (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin()) as i16).collect();
-    let (mut pushed, deadline) = (0u64, Instant::now() + LIMIT);
-    while fake.audio().len() < 25 {
-        assert!(Instant::now() < deadline, "timed out waiting for pushed audio at the server");
-        pusher.push(&block);
-        pushed += 1;
-        std::thread::sleep(Duration::from_millis(20)); // the host's own pace: 20 ms a block
-    }
+    let pushed = push_paced(&pusher, Instant::now(), || fake.audio().len() >= 25);
     let s = audio(&session);
     assert!(s.opened && !s.failed && !s.up_stopped, "{s:?}");
     assert_eq!((s.microphone, s.speaker), (None, None), "pushed samples, no down lane: no devices");
@@ -413,13 +434,70 @@ fn pushed_samples_go_up_and_nothing_comes_down() {
     assert!(seen.windows(2).all(|w| w[1].seq == w[0].seq + 1 && w[1].rtp_time > w[0].rtp_time), "{seen:?}");
 
     fake.send_audio(encode(tone(440.0, 0.3, 0.2)));
-    wait_until("the server's audio to arrive", || fake.seen().audio_sent == 10);
+    wait_until("the server's 10 packets at the audio thread", || audio(&session).unheard == 10);
     let (end, link) = stop(session);
     assert_eq!(pusher.dropped(), 0, "the lane kept up with {pushed} blocks");
-    println!("the link got {} of the server's 10 packets; all thrown away", link.audio_packets_received);
+    assert_eq!(link.audio_packets_received, 10, "{link:?}");
     assert_eq!((end.counts.received, end.counts.decoded, end.counts.rendered), (0, 0, 0), "nothing played: {end:?}");
-    assert_eq!(end.inbox_dropped, 0, "the audio thread emptied the inbox: {end:?}");
-    assert!(link.audio_packets_received <= 10, "{link:?}");
+    assert_eq!((end.unheard, end.inbox_dropped), (10, 0), "all 10 thrown away, none behind: {end:?}");
+}
+
+/// A host that starts late and pauses keeps the stream on the session clock: the RTP time of what
+/// it pushes after a pause (or after starting late) is where that audio was captured, not run on
+/// from before.
+#[test]
+fn a_late_start_and_a_pause_keep_pushed_audio_on_the_session_clock() {
+    let _turn = turn();
+    let fake = FakeSkydive::start(Script::input_text());
+    let (pusher, source) = portos_skydive_audio::pushed(16_000);
+    let mut deps = call::deps(&fake.endpoint()).0;
+    deps.audio = Some(Box::new(SourceAudio(Box::new(source))));
+    // The session clock's origin is between these two.
+    let before = Instant::now();
+    let session = Session::start(deps).unwrap();
+    let started = Instant::now();
+    wait_until("the session to open", || {
+        let s = session.status();
+        assert!(!s.ended, "the session ended before it opened: {s:?}");
+        s.phase == Phase::Open
+    });
+
+    // The host starts 300 ms after the call opened, pushes until 25 packets are in, pauses
+    // 200 ms, then pushes until 25 more are in.
+    host_pause(Instant::now() + Duration::from_millis(300));
+    let first_push = Instant::now();
+    push_paced(&pusher, first_push, || fake.audio().len() >= 25);
+    let paused = Instant::now();
+    host_pause(paused + Duration::from_millis(200));
+    let resumed = Instant::now();
+    push_paced(&pusher, resumed, || fake.audio().len() >= 50);
+    let seen = fake.audio();
+    let (end, _) = stop(session);
+    assert_eq!(pusher.dropped(), 0, "{end:?}");
+
+    // The first packet is stamped when its audio was pushed, not when the call connected: the
+    // host's first block was pushed `first_push` and read within a tick, so its first sample is
+    // about 20 ms before that, on a clock whose origin is between `before` and `started`.
+    let ms = |rtp: u64| rtp as f64 * 1000.0 / f64::from(RATE);
+    let stamped = ms(seen[0].rtp_time);
+    let (low, high) = (first_push.duration_since(started), first_push.duration_since(before));
+    let (low, high) = (low.as_secs_f64() * 1000.0 - 30.0, high.as_secs_f64() * 1000.0 + 10.0);
+    println!("first packet stamped {stamped:.1} ms; expected {low:.1} to {high:.1} ms");
+    assert!((low..=high).contains(&stamped), "stamped {stamped:.1} ms, not in {low:.1}..{high:.1}");
+
+    // One jump, the length of the pause; elsewhere 20 ms a packet.
+    let steps: Vec<u64> = seen.windows(2).map(|w| w[1].rtp_time - w[0].rtp_time).collect();
+    let jumps: Vec<f64> = steps.iter().filter(|&&s| s != FRAME as u64).map(|&s| ms(s)).collect();
+    let pause = resumed.duration_since(paused).as_secs_f64() * 1000.0;
+    println!("RTP steps other than 20 ms: {jumps:?}; the host paused {pause:.1} ms");
+    assert_eq!(jumps.len(), 1, "{steps:?}");
+    assert!((jumps[0] - 20.0 - pause).abs() < 40.0, "a {:.1} ms jump for a {pause:.1} ms pause", jumps[0]);
+    // And the whole stream follows arrival time: RTP span against wall span.
+    let (first, last) = (&seen[0], &seen[seen.len() - 1]);
+    let span = ms(last.rtp_time - first.rtp_time);
+    let arrived = last.at.saturating_sub(first.at).as_secs_f64() * 1000.0;
+    println!("RTP span {span:.1} ms over {arrived:.1} ms of arrivals");
+    assert!((span - arrived).abs() < 60.0, "RTP time follows capture time: {span:.1} ms of RTP in {arrived:.1} ms");
 }
 
 #[test]
