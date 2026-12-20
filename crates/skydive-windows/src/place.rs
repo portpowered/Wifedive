@@ -55,10 +55,10 @@ pub fn notches(units: i32) -> i32 {
 }
 
 /// Whether a virtual key is an extended key (sent with `KEYEVENTF_EXTENDEDKEY`): the arrows, the
-/// block above them, the Windows keys and the menu key.
+/// block above them, the Windows keys, the menu key, numpad Divide, Num Lock, and right Ctrl and Alt.
 #[must_use]
 pub const fn extended(vk: u16) -> bool {
-    matches!(vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D)
+    matches!(vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | 0x6F | 0x90 | 0xA3 | 0xA5)
 }
 
 /// Three-byte RGB rows (no padding) as four-byte RGBA, into `out`.
@@ -137,10 +137,11 @@ mod tests {
 
     #[test]
     fn arrows_and_their_block_are_extended_keys() {
-        for vk in [0x25, 0x26, 0x27, 0x28, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x2D, 0x5B] {
+        // ... and right Ctrl, right Alt, Num Lock and numpad Divide; not their left or numpad twins.
+        for vk in [0x25, 0x26, 0x27, 0x28, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x2D, 0x5B, 0xA3, 0xA5, 0x90, 0x6F] {
             assert!(extended(vk), "{vk:#x}");
         }
-        for vk in [0x41, 0x0D, 0x10, 0x20, 0x1B] {
+        for vk in [0x41, 0x0D, 0x10, 0x20, 0x1B, 0xA2, 0xA4, 0x6A, 0x60] {
             assert!(!extended(vk), "{vk:#x}");
         }
     }

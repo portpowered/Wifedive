@@ -3,7 +3,7 @@
 //! ```text
 //! skydive run --grid                                  # the model plays the grid game
 //! skydive run --grid --no-agent                       # a scripted walker plays it instead (no model)
-//! skydive run --desktop                               # the model drives this desktop (Windows)
+//! skydive run --desktop --no-agent                    # one capture of this desktop (Windows)
 //! skydive run --grid --session practice               # save the agent's session
 //! skydive check                                       # what this computer can run
 //! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
@@ -61,8 +61,8 @@ struct RunArgs {
     /// The toy grid game, drawn in-process (every OS).
     #[arg(long)]
     grid: bool,
-    /// This computer's desktop: the model sees the screen and drives the real mouse and keyboard
-    /// (Windows only for now).
+    /// This computer's desktop (Windows only for now). Only with `--no-agent` for now: the model is
+    /// refused until permission and activity checks are in front of the real mouse and keyboard.
     #[arg(long)]
     desktop: bool,
     /// What the model should do: text, or @file to read it from a file.
@@ -152,6 +152,9 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
     if args.desktop && !cfg!(windows) {
         return Err(Failure::platform_unsupported(os_name()));
     }
+    if args.desktop && !args.no_agent {
+        return Err(Failure::desktop_policy_missing());
+    }
     let request =
         sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: store.map(Path::to_path_buf) };
     let mut session = sessions::open(&request, sessions::wall_now())?;
@@ -171,7 +174,7 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             stop.stop();
         });
     }
-    let result = if args.grid { run_grid(args, &stop, session.as_mut()) } else { run_desktop(args, &stop, session.as_mut()) };
+    let result = if args.grid { run_grid(args, &stop, session.as_mut()) } else { run_desktop() };
     if let Some(s) = session {
         let ended = result.as_ref().ok();
         let line = RunLine {
@@ -182,7 +185,12 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             reaction_ms: ended.and_then(|e| e.reaction_ms),
             recording: None,
         };
-        s.finish(&line)?;
+        match (s.finish(&line), &result) {
+            (Err(e), Ok(_)) => return Err(e.into()),
+            // The run's own failure decides the exit code; the lost run line is a warning.
+            (Err(e), Err(_)) => eprintln!("skydive: warning: the session's run log was not saved: {e}"),
+            (Ok(()), _) => {}
+        }
     }
     result.map(drop)
 }
@@ -244,30 +252,22 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     result.map(|(reason, reaction_ms)| Ended { reason, moves: w.steps, reaction_ms })
 }
 
+/// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent. (With the
+/// model it is refused before this, [`Failure::desktop_policy_missing`].)
 #[cfg(windows)]
-fn run_desktop(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Result<Ended, Failure> {
-    let skydive_windows::Desktop { surface, input, capture } = skydive_windows::desktop(skydive::Size::new(1920, 1080))
-        .map_err(|e| Failure::unavailable(format!("the screen cannot be captured: {e}"), "screen_capture_unavailable"))?;
-    let (size, picture) = (surface.size(), surface.picture_size());
-    if args.no_agent {
-        // One capture, reported; no input is sent.
-        println!(
-            "desktop: captured the screen into a {}x{} surface; the model would be sent {}x{}; no input was sent",
-            size.width, size.height, picture.width, picture.height
-        );
-        return Ok(Ended { reason: "script_done".into(), moves: 0, reaction_ms: None });
-    }
-    eprintln!("the model can click and type anywhere on this screen: close what it should not see or use (Ctrl-C stops it)");
-    let builder = Config::builder().surface(surface).input(input);
-    let result = call(args, builder, "Look at the screen and wait for instructions.", stop, session);
-    let (pictures, failed) = capture.counts();
-    drop(capture);
-    println!("desktop: {pictures} pictures captured, {failed} captures failed");
-    result.map(|(reason, reaction_ms)| Ended { reason, moves: 0, reaction_ms })
+fn run_desktop() -> Result<Ended, Failure> {
+    let desktop = skydive_windows::desktop(skydive::Size::new(1920, 1080))
+        .map_err(|e| Failure::screen_capture_unavailable(format!("the screen cannot be captured: {e}")))?;
+    let (size, picture) = (desktop.surface.size(), desktop.surface.picture_size());
+    println!(
+        "desktop: captured the screen into a {}x{} surface; the model would be sent {}x{}; no input was sent",
+        size.width, size.height, picture.width, picture.height
+    );
+    Ok(Ended { reason: "script_done".into(), moves: 0, reaction_ms: None })
 }
 
 #[cfg(not(windows))]
-fn run_desktop(_: &RunArgs, _: &Stop, _: Option<&mut Session>) -> Result<Ended, Failure> {
+fn run_desktop() -> Result<Ended, Failure> {
     Err(Failure::platform_unsupported(os_name()))
 }
 
@@ -350,7 +350,8 @@ fn check(store: Option<&Path>) {
     println!("skydive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
     println!("  ✓ grid game (run --grid): built in");
     if cfg!(windows) {
-        println!("  ✓ desktop control (run --desktop): the Windows add-on is built in");
+        println!("  ✓ desktop control (run --desktop): the Windows add-on is built in; screen capture only (--no-agent)");
+        println!("    for now: the model is refused until permission and activity checks are in front of it");
     } else {
         println!("  ✗ desktop control (run --desktop): not available on {} yet", os_name());
     }

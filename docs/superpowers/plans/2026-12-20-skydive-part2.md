@@ -195,17 +195,17 @@
 
 - [ ] Find why each flakes (systematic-debugging), fix the cause (no longer timeouts), loop each test 200 times locally green.
 
-### Task E1: `skydive-windows` and a facade with no Windows dependency
+### Task E1: `skydive-windows` and a facade with no direct Windows edge
 
 **Files:** Create `crates/skydive-windows`; modify `crates/skydive` (move desktop surface/input out), the dependency-rule test.
 
-- [ ] Tests: the dependency-rule test's allowlist is empty; `skydive` builds on Linux without `portos-windows-desktop`; existing desktop tests pass from the new crate.
+- [ ] Tests: no direct Windows edge from the facade now (`skydive` has no `portos-windows-desktop` dependency; `skydive-windows` has it for `cfg(windows)` only); the allowlist reaches empty with the engine carve (library steps 1, 3, 4), a separate track, and each entry names the step that removes it; `skydive` builds on Linux; existing desktop tests pass from the new crate.
 
 ### Task E2: `skydive-cli`, binary `skydive`
 
-**Files:** Create `crates/skydive-cli`; add exit code for `platform_unsupported` in its own exit map and `docs/guides/cli.md` section.
+**Files:** Create `crates/skydive-cli`; add exit code for `PLATFORM_UNSUPPORTED` in its own exit map and `docs/guides/cli.md` section.
 
-**Interfaces — Produces:** `skydive run --desktop|--grid`, `skydive check`, `skydive sessions [show|rm]` (reusing C2's functions moved to a shared module in `skydive`), `[target.'cfg(windows)'.dependencies] skydive-windows`. On Linux/macOS `--desktop` exits with "desktop control is not available on Linux yet" (`data.reason = "platform_unsupported"`).
+**Interfaces — Produces:** `skydive run --desktop|--grid`, `skydive check`, `skydive sessions [show|rm]` (reusing C2's functions moved to a shared module in `skydive`), `[target.'cfg(windows)'.dependencies] skydive-windows`. On Linux/macOS `--desktop` exits with "desktop control is not available on Linux yet" (`data.reason = "PLATFORM_UNSUPPORTED"`). With the model, `--desktop` is refused (`DESKTOP_POLICY_MISSING`) until Permission/Activity land (controller ruling); `--desktop --no-agent` stays.
 
 - [ ] Tests: process tests for `--grid --no-agent` smoke, `--desktop` refusal off Windows (cfg-gated test), `sessions` listing.
 

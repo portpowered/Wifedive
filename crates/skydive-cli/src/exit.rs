@@ -1,5 +1,7 @@
 //! The `skydive` command line's exit codes (docs/guides/cli.md, "The `skydive` command line"). Each
 //! failure is a typed JSON-RPC error (`code`, `data.type`, `data.reason`); the code follows from it.
+//! Every `REASON_*` below has an entry in docs/reference/errors.md (checked by
+//! `crates/portos/tests/docs.rs`).
 
 use portos_jsonrpc::{ErrorCode, RpcError, error_codes};
 use serde_json::json;
@@ -7,7 +9,8 @@ use skydive::sessions::{Refusal, SessionError};
 use skydive::{Error, ErrorKind};
 
 pub const FAILURE: u8 = 1;
-/// A usage error (also clap's code), a bad session name, or no such session.
+/// A usage error (also clap's code), a bad session name, no such session, or `run --desktop` with
+/// the model while there is no policy layer for it.
 pub const USAGE: u8 = 2;
 /// No usable model sign-in, or the server refused it.
 pub const NOT_SIGNED_IN: u8 = 3;
@@ -18,10 +21,25 @@ pub const SESSION_IN_USE: u8 = 5;
 /// A request may have reached the server and no usable answer came.
 pub const OUTCOME_UNKNOWN: u8 = 6;
 
-/// `data.reason` of `run --desktop` where there is no desktop add-on.
-pub const REASON_PLATFORM_UNSUPPORTED: &str = "platform_unsupported";
-/// `data.reason` of a session another run holds.
-pub const REASON_SESSION_IN_USE: &str = "session_in_use";
+/// `run --desktop` where this OS has no desktop add-on.
+pub const REASON_PLATFORM_UNSUPPORTED: &str = "PLATFORM_UNSUPPORTED";
+/// `run --desktop` with the model: refused until the desktop has Permission and Activity in front
+/// of it (the policy `portos-computer-use` gives Wifedive).
+pub const REASON_DESKTOP_POLICY_MISSING: &str = "DESKTOP_POLICY_MISSING";
+/// A session another run holds.
+pub const REASON_SESSION_IN_USE: &str = "SESSION_IN_USE";
+/// A session name that is not allowed (or `--new`/`--fresh` without a session to apply to).
+pub const REASON_SESSION_INVALID: &str = "SESSION_INVALID";
+/// No session by that name.
+pub const REASON_SESSION_NOT_FOUND: &str = "SESSION_NOT_FOUND";
+/// The session store cannot be written.
+pub const REASON_STORE_UNWRITABLE: &str = "STORE_UNWRITABLE";
+/// The session was saved by a newer version.
+pub const REASON_SESSION_NEWER: &str = "SESSION_NEWER";
+/// No usable model sign-in, or the server refused it; the engine's own reason is in `data.cause`.
+pub const REASON_NOT_SIGNED_IN: &str = "NOT_SIGNED_IN";
+/// `run --desktop` could not capture the screen.
+pub const REASON_SCREEN_CAPTURE_UNAVAILABLE: &str = "SCREEN_CAPTURE_UNAVAILABLE";
 
 /// A failed command: the typed error and its exit code.
 #[derive(Debug)]
@@ -54,6 +72,7 @@ impl Failure {
         match self.reason() {
             Some(REASON_PLATFORM_UNSUPPORTED) => return PLATFORM_UNSUPPORTED,
             Some(REASON_SESSION_IN_USE) => return SESSION_IN_USE,
+            Some(REASON_DESKTOP_POLICY_MISSING) => return USAGE,
             _ => {}
         }
         match self.0.code {
@@ -80,16 +99,28 @@ impl Failure {
         )
     }
 
+    /// `run --desktop` with the model: no policy layer in front of the real mouse and keyboard yet.
+    #[must_use]
+    pub fn desktop_policy_missing() -> Failure {
+        Failure::typed(
+            error_codes::UNSUPPORTED,
+            "`skydive run --desktop` with the model is not available yet: it has no permission or activity checks in front of \
+             the real mouse and keyboard. For policy-backed desktop control use Wifedive (`portos wifedive`); \
+             `skydive run --desktop --no-agent` checks the screen capture",
+            Some(REASON_DESKTOP_POLICY_MISSING),
+        )
+    }
+
     /// A usage error the command line found itself.
     #[must_use]
     pub fn usage(message: impl Into<String>) -> Failure {
         Failure::typed(error_codes::INVALID_PARAMS, message, None)
     }
 
-    /// Something needed is not there now (the screen cannot be captured); safe to try again.
+    /// The screen cannot be captured; nothing was sent.
     #[must_use]
-    pub fn unavailable(message: impl Into<String>, reason: &str) -> Failure {
-        Failure::typed(error_codes::UNAVAILABLE, message, Some(reason))
+    pub fn screen_capture_unavailable(message: impl Into<String>) -> Failure {
+        Failure::typed(error_codes::UNAVAILABLE, message, Some(REASON_SCREEN_CAPTURE_UNAVAILABLE))
     }
 
     /// One line of JSON for programs (`SKYDIVE_ERROR_FORMAT=json`):
@@ -112,11 +143,11 @@ impl Failure {
 impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Failure {
         let (code, reason) = match e.refusal {
-            Refusal::Invalid => (error_codes::INVALID_PARAMS, "session_invalid"),
-            Refusal::NotFound => (error_codes::NOT_FOUND, "session_not_found"),
+            Refusal::Invalid => (error_codes::INVALID_PARAMS, REASON_SESSION_INVALID),
+            Refusal::NotFound => (error_codes::NOT_FOUND, REASON_SESSION_NOT_FOUND),
             Refusal::InUse => (error_codes::CONFLICT, REASON_SESSION_IN_USE),
-            Refusal::Unwritable => (error_codes::UNAVAILABLE, "store_unwritable"),
-            Refusal::Newer => (error_codes::INVALID_CONFIG, "session_newer"),
+            Refusal::Unwritable => (error_codes::UNAVAILABLE, REASON_STORE_UNWRITABLE),
+            Refusal::Newer => (error_codes::INVALID_CONFIG, REASON_SESSION_NEWER),
         };
         Failure::typed(code, e.to_string(), Some(reason))
     }
@@ -125,31 +156,42 @@ impl From<SessionError> for Failure {
 impl From<Error> for Failure {
     fn from(e: Error) -> Failure {
         let (code, ours) = match e.kind {
-            ErrorKind::NotSignedIn => (error_codes::DENIED, Some("not_signed_in")),
+            ErrorKind::NotSignedIn => (error_codes::DENIED, Some(REASON_NOT_SIGNED_IN)),
             ErrorKind::OutcomeUnknown => (error_codes::OUTCOME_UNKNOWN, None),
             ErrorKind::InvalidConfig => (error_codes::INVALID_CONFIG, None),
             ErrorKind::StoreInUse => (error_codes::CONFLICT, Some(REASON_SESSION_IN_USE)),
-            ErrorKind::StoreUnwritable => (error_codes::UNAVAILABLE, Some("store_unwritable")),
+            ErrorKind::StoreUnwritable => (error_codes::UNAVAILABLE, Some(REASON_STORE_UNWRITABLE)),
             ErrorKind::Unavailable | ErrorKind::Transport => (error_codes::UNAVAILABLE, None),
             ErrorKind::Ended => (error_codes::CONFLICT, None),
             ErrorKind::Internal => (error_codes::INTERNAL_ERROR, None),
         };
-        // Ours first where it decides the exit code; else the engine's own reason.
-        let reason = ours.map(str::to_owned).or_else(|| e.reason.clone());
-        Failure::typed(code, e.to_string(), reason.as_deref())
+        // Ours first where it decides the exit code, with the engine's own reason kept as
+        // `data.cause`; else the engine's reason.
+        match (ours, e.reason.as_deref()) {
+            (Some(ours), Some(cause)) => {
+                let Failure(f) = Failure::typed(code, e.to_string(), Some(ours));
+                Failure(f.with_data("cause", json!(cause)))
+            }
+            (Some(ours), None) => Failure::typed(code, e.to_string(), Some(ours)),
+            (None, reason) => Failure::typed(code, e.to_string(), reason),
+        }
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     #[test]
     fn each_failure_has_its_code_and_reason() {
         let f = Failure::platform_unsupported("Linux");
-        assert_eq!((f.code(), f.reason()), (PLATFORM_UNSUPPORTED, Some("platform_unsupported")));
+        assert_eq!((f.code(), f.reason()), (PLATFORM_UNSUPPORTED, Some("PLATFORM_UNSUPPORTED")));
         assert_eq!(f.message(), "desktop control is not available on Linux yet (try `skydive run --grid`)");
         assert_eq!(f.0.data.as_ref().and_then(|d| d["type"].as_str()), Some("UNSUPPORTED"));
+        let f = Failure::desktop_policy_missing();
+        assert_eq!((f.code(), f.reason(), f.0.kind()), (USAGE, Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
+        assert!(f.message().contains("portos wifedive"), "{}", f.message());
         assert_eq!(Failure::usage("no").code(), USAGE);
         assert_eq!(Failure::usage("no").0.kind(), Some("INVALID_PARAMS"));
         assert_eq!(Failure::failed("no").code(), FAILURE);
@@ -163,5 +205,16 @@ mod tests {
         assert_eq!(code(error_codes::NOT_FOUND), USAGE);
         assert_eq!(code(error_codes::UNAVAILABLE), FAILURE);
         assert_eq!(Failure::typed(error_codes::CONFLICT, "x", Some(REASON_SESSION_IN_USE)).code(), SESSION_IN_USE);
+    }
+
+    #[test]
+    fn not_signed_in_keeps_the_engines_reason_as_the_cause() {
+        let e: Error = RpcError::new(error_codes::DENIED, "no").with_data("reason", json!("UNAUTHORIZED")).into();
+        let f = Failure::from(e);
+        assert_eq!((f.code(), f.reason()), (NOT_SIGNED_IN, Some("NOT_SIGNED_IN")));
+        assert_eq!(f.0.data.as_ref().and_then(|d| d["cause"].as_str()), Some("UNAUTHORIZED"));
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Failure::from(skydive::sessions::show(tmp.path(), "nope").unwrap_err());
+        assert_eq!((f.code(), f.reason()), (USAGE, Some("SESSION_NOT_FOUND")));
     }
 }

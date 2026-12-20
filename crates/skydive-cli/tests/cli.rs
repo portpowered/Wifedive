@@ -90,8 +90,23 @@ fn desktop_is_refused_off_windows_with_its_own_code_and_reason() {
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         (v["error"]["reason"].as_str(), v["error"]["type"].as_str(), v["exit"].as_u64()),
-        (Some("platform_unsupported"), Some("UNSUPPORTED"), Some(4))
+        (Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED"), Some(4))
     );
+    assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_with_the_model_is_refused_until_it_has_a_policy_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    let out = run_env(&["run", "--desktop", "--session", "d", "--store", store], &[("SKYDIVE_ERROR_FORMAT", "json")]);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(2), "{t}");
+    assert!(t.contains("portos wifedive") && t.contains("--no-agent"), "{t}");
+    let line = String::from_utf8_lossy(&out.stderr).lines().find(|l| l.starts_with('{')).map(str::to_owned).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
 }
 

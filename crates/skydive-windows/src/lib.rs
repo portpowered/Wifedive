@@ -1,6 +1,7 @@
 //! Skydive's Windows add-on: the desktop as a surface the model sees, and the real mouse and
-//! keyboard as its input. The facade (`skydive`) has no Windows dependency; a host that wants the
-//! desktop pulls this in for Windows only:
+//! keyboard as its input. The facade (`skydive`) has no direct dependency on the Win32 crate (it
+//! still reaches its portable key table through the engine until the engine carve) and builds on
+//! every OS; a host that wants the desktop pulls this in for Windows only:
 //!
 //! ```toml
 //! [target.'cfg(windows)'.dependencies]

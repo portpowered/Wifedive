@@ -1,7 +1,7 @@
 //! The dependency rule (library design 4.1, part 2 section 6.1), read from `cargo metadata`: the
 //! engine (the facade `skydive` and the `portos-skydive-*` crates under it) depends on no Port OS
-//! crate and on no add-on or consumer. Desktop control lives in the OS add-ons (`skydive-windows`),
-//! which the CLI pulls in per OS.
+//! crate and on no add-on or consumer, but the listed edges that the engine carve removes. Desktop
+//! control lives in the OS add-ons (`skydive-windows`), which the CLI pulls in per OS.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -22,16 +22,18 @@ const ENGINE: [&str; 7] = [
     "portos-skydive-overlay",
 ];
 
-/// Edges that break the rule today and are still to go. Each entry must still exist: remove it
-/// when its edge goes. `skydive → portos-windows-desktop` went with `skydive-windows`.
+/// Edges that break the rule today and are still to go: the allowlist reaches empty with the engine
+/// carve (library design section 12, steps 1, 3 and 4), a separate track. Each entry must still
+/// exist: remove it when its edge goes. The direct `skydive → portos-windows-desktop` edge went
+/// with `skydive-windows` (part 2, E1).
 const ALLOWED: [(&str, &str); 4] = [
-    // The engine's typed errors are JSON-RPC errors; they move with `portos-jsonrpc` to portos-rs.
+    // Step 1 removes it: the transport's typed errors become `skydive::Error` (same reasons).
     ("portos-skydive-transport", "portos-jsonrpc"),
+    // Step 1 removes it: the facade's errors stop wrapping `RpcError`.
     ("skydive", "portos-jsonrpc"),
-    // The engine's portable key table (`keys::Key`) still lives in the Win32 crate, which builds only
-    // that module (and its input timing) off Windows.
+    // Step 4 removes it: the portable `Key` (today in the Win32 crate, its `keys` module only off Windows).
     ("portos-skydive-input", "portos-windows-desktop"),
-    // The engine's session loop still lives in the Wifedive plugin crate.
+    // Steps 1 and 3 remove it: the session loop moves out of the plugin crate, its Windows parts to `skydive-windows`.
     ("skydive", "portos-skydive"),
 ];
 
@@ -91,10 +93,12 @@ fn the_engine_depends_on_no_port_os_crate_but_the_listed_ones() {
 }
 
 #[test]
-fn the_facade_has_no_windows_desktop_dependency_and_the_add_on_has_it_on_windows_only() {
+fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_windows_only() {
     let (_, edges) = graph();
     let to = |from: &str, to: &str| edges.iter().filter(|e| e.from == from && e.to == to).collect::<Vec<_>>();
-    assert!(to("skydive", "portos-windows-desktop").is_empty(), "the facade must not depend on portos-windows-desktop");
+    // The direct edge only: the facade still reaches the Win32 crate through the allowed engine
+    // edges above (its portable `keys` module off Windows) until the engine carve.
+    assert!(to("skydive", "portos-windows-desktop").is_empty(), "the facade must not depend on portos-windows-desktop directly");
     let desktop = to("skydive-windows", "portos-windows-desktop");
     assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
     assert!(desktop.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{desktop:?}");

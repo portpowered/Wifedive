@@ -105,10 +105,12 @@ jobs:
       - run: python tests/python/parallel.py --timeout 240
         timeout-minutes: 6
 
-  # The skydive-roborock container image builds (docker/skydive-roborock/README.md). Nothing is
-  # pushed or tagged for a registry; the image is thrown away with the runner.
+  # The skydive-roborock container image builds (docker/skydive-roborock/README.md), on every push
+  # to main (part 2 spec 6.2), not on pull requests. Nothing is pushed or tagged for a registry; the
+  # image is thrown away with the runner.
   docker:
     name: docker build (skydive-roborock)
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
