@@ -15,6 +15,10 @@ path = "src/bin/skydive-roborock.rs"
 skydive = { path = "../skydive" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
+# `answer` and `join`: the WebRTC session through a TURN relay (design 5.4). A workspace crate;
+# str0m (already a dependency of skydive-rtc, in Cargo.lock) for the relayed ICE candidate.
+skydive-turn = { path = "../skydive-turn" }
+str0m.workspace = true
 # The real robot through Port OS Cloud: the controller client and this computer's stored link.
 portos-cloud.workspace = true
 portos-config.workspace = true
@@ -44,6 +48,8 @@ minifb = "0.28"
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
+# The fake TURN relay for the `answer`/`join` tests.
+skydive-turn = { path = "../skydive-turn", features = ["test-util"] }
 
 [lints]
 workspace = true

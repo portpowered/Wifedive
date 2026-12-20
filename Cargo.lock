@@ -4457,6 +4457,8 @@ dependencies = [
  "skydive",
  "skydive-rtc",
  "skydive-sim",
+ "skydive-turn",
+ "str0m",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

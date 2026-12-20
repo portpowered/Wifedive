@@ -332,8 +332,8 @@ STUN               ok     35 ms  public address found
 TURN relay         ok     40 ms  relay answered (asks for credentials)
 ```
 
-The TURN relay is checked only when `--turn` (or `turn` in the config) names one; nothing in a
-run uses TURN yet.
+The TURN relay is checked only when `--turn` (or `turn` in the config) names one. A run uses it
+only through `answer` and `join` ([Talking to a run far away](#talking-to-a-run-far-away-join-and-answer)).
 
 `--config robot.toml` holds a run's settings. Every key is optional, and a flag wins over the
 file. Relative paths are relative to the file. Secrets are never values in it, only the files
@@ -350,7 +350,8 @@ portos_token_file = "/run/secrets/portos/token"
 pin_file = "/run/secrets/pin"                     # only when the camera asks for a PIN
 codex_auth = "/run/secrets/codex/auth.json"
 stun = ["stun.l.google.com:19302"]
-turn = "relay.example.net:3478"                   # for check
+turn = "relay.example.net:3478"                   # for check, answer and join
+turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in (answer and join)
 log = "json"
 macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
 
@@ -377,7 +378,7 @@ on the command line where a program reads the output, as the container does. The
 | 0 | The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop came before the first camera picture, or `check` passed | - |
 | 1 | Anything else: the network, the model's service, a recording that cannot be written, a `measure` check that failed | yes |
 | 2 | The command line is wrong (a bad ID, `--new` on an existing name, `SKYDIVE_ROBOROCK_PIN`) | no |
-| 3 | `--config`, or a file it names (the PIN file), cannot be read or is not valid | no |
+| 3 | `--config`, or a file it names (the PIN file, the TURN credentials), cannot be read or is not valid; the relay refused the credentials | no |
 | 6 | A message to the robot may have arrived, but no reply came; check the robot first | no |
 | 10 | The robot cannot be reached, refused remote control, or its camera did not start | yes |
 | 11 | Not signed in: no Port OS link, an injected token that expired or was refused, no ChatGPT sign-in or an expired one | no: inject a fresh token |
@@ -393,13 +394,16 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
 | `CONFIG_INVALID` | 3 | `--config` is not valid TOML, has an unknown key, or a step size out of range | Fix the line the message names |
 | `PIN_FILE_UNREADABLE` | 3 | The PIN file cannot be read | Check `SKYDIVE_ROBOROCK_PIN_FILE` or `pin_file` |
 | `PIN_FILE_INVALID` | 3 | The PIN file is empty | Put the PIN in it |
+| `TURN_CREDENTIALS_UNREADABLE` | 3 | `answer` or `join`: the `--turn-credentials` file cannot be read | Check the path and that the file is readable |
+| `TURN_CREDENTIALS_INVALID` | 3 | `answer` or `join`: the credentials file is not `{"username": ..., "password": ...}` | Fix the file; the message names what is missing |
+| `TURN_REFUSED` | 3 | `answer` or `join`: the TURN relay refused the credentials | Get fresh credentials from the relay |
 | `PORTOS_HOME_INVALID` | 3 | The Port OS home (`--portos-home`, `PORTOS_HOME`) cannot be used | Point it at a Port OS home, or use `--portos-token-file` |
 | `INVALID_CONFIG` | 3 | The call's settings are refused, when the engine gives no reason of its own | Check `--codex-auth` and `--instructions` |
 | `OUTCOME_UNKNOWN` | 6 | A message to the robot may have arrived but no reply came (or a request timed out) | Look at the robot before starting again |
@@ -416,8 +420,17 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
 | `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
 | `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
-| `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` |
-| `AUDIO_FAILED` | 1 | The thread that mixes what the model hears could not start | Start again |
+| `RELAY_UNREACHABLE` | 1 | `answer` or `join`: the `--turn` name does not resolve or has no IPv4 address, or the TURN relay gave no allocation (no answer, or an error) | Check the `--turn` address and outbound UDP (`check` tries it) |
+| `RELAY_SSH_FAILED` | 1 | `join`: the SSH program could not be started | Check `--ssh` and that `ssh` is installed |
+| `RELAY_NO_OFFER` | 1 | `answer`: no offer line on standard input within 30 s, or it ended first | Start it through `join`, not on its own |
+| `RELAY_NO_ANSWER` | 1 | `join`: the far side ended before it answered (its exit code is in the message, its lines are above; with OpenSSH, 255 is often a prompt `BatchMode` refused), or did not answer within 30 s | Read the far side's lines; check the container name and the far flags after `--` |
+| `RELAY_BAD_SDP` | 1 | `answer` or `join`: the other side's line is not text, not an offer or answer of this version, or its SDP cannot be used | Use the same version of `skydive-roborock` on both sides |
+| `RELAY_FAILED` | 1 | `answer` or `join`: the WebRTC session could not be set up (a codec or a thread) | Start again |
+| `RELAY_LOST` | 1 | `join`: the session connected, then nothing came through the relay for 10 s (the network or the relay went away), seen here or by the far run, which stops itself the same way | Check the network and the relay, then join again |
+| `RELAY_NOT_CONNECTED` | 1 | `join`: media had not connected through the relay 30 s after the answer line, seen here or by the far run, or the far run ended before it connected | Check that both sides reach the same relay over UDP |
+| `RELAY_REMOTE_FAILED` | 1 | `join`: the far run ended with a non-zero exit code after it answered | Read its last lines (above) and its own reason |
+| `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`, `join --mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` (`--mic off`) |
+| `AUDIO_FAILED` | 1 | The thread that mixes what the model hears (or, in `answer`, the one taking the owner's voice from the relay) could not start | Start again |
 | `RECORD_FAILED` | 1 | `--record` cannot be created or written | Check the directory and the free space |
 | `CALL_FAILED` | 1 | The call failed and the engine gave no reason of its own | Start again; `--log json` shows what led to it |
 | `MEASURE_FAILED` | 1 | `measure`: the check failed; its partial report was still written, with `error` set | Read the report's `error` and `messages` |
@@ -478,6 +491,99 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
   `--config`) go before or after `measure`; the PIN comes from `SKYDIVE_ROBOROCK_PIN_FILE`, as
   for a run.
 - The results set Port OS's `durationIncrement` and the simulator's start delay and turn error.
+
+### Talking to a run far away: `join` and `answer`
+
+A run on a VM (`docs/guides/skydive-cloud-vm.md`) has no microphone and no screen. `join`
+connects your desktop to it with one WebRTC session whose media goes through a TURN relay (design
+5.4): you see the panel the model gets, in a window as with `--view`, and the model hears your
+microphone through the far run's mixer (its `owner` source). Both sides dial out to the relay, so
+the VM needs no open port.
+
+```sh
+skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
+  join vm --container robot-kitchen -- --config /config/robot.toml --log json
+```
+
+- `join` starts an attended run. `answer` is the run itself, in an idle container. It is not a
+  window onto a run that is already going: joining one of those is not built yet (it needs a local
+  IPC into the run). The pipe stays open for the run's life.
+- `join <target>` runs `ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 -o
+  ServerAliveCountMax=3 -T <target> docker exec -i <container> skydive-roborock <far flags> answer`,
+  each word quoted for the VM's shell.
+  - The far flags are what comes after `--`. They go before `answer`, as a run's flags do.
+  - `--container` defaults to `skydive-roborock` and must be a container name
+    (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`).
+  - `--ssh` names another SSH program. The `-o` options go only to a program whose name ends in
+    `ssh`. Any other program must not prompt, and must end when the network does.
+  - With OpenSSH, use key authentication without a prompt (ssh-agent) and a host key already
+    accepted: `BatchMode=yes` turns a prompt into a quick failure (`RELAY_NO_ANSWER`).
+  - SSH runs in a process group of its own, so Ctrl-C reaches only `join`.
+- The two sides swap one line each over that pipe:
+  - `join` writes the offer (`{"skydive": "offer", "v": 1, "sdp": ...}`).
+  - `answer` writes the answer (`{"skydive": "answer", "v": 1, "sdp": ..., "hears_owner": true|false}`).
+  - When its relay watch stops it (below), `answer` writes one last line:
+    `{"skydive": "stopped", "v": 1, "reason": "relay_lost"|"relay_not_connected"}`. `join` may see
+    the far run end before its own watch does, and still tells why.
+  - The lines carry SDP and that reason only: codecs, the session's ICE and DTLS values and the
+    relayed addresses. Never a token or the relay's password.
+  - Every other line the far run writes on standard output (its JSON log, its summary) is shown by
+    `join` as a `remote` event. Its text log comes through SSH's error stream.
+- `answer` reads the offer within 30 s, answers, then runs as a run does with the same flags:
+  - The panel goes to `join`.
+  - The owner's voice goes to the model with `--hear owner` (the default). It says when the voice
+    first arrives (`mic`: `the owner's voice from join reaches the model`).
+  - Without `owner` in `--hear`, or with `--no-agent`, the answer says `hears_owner: false`. `join`
+    then warns `the robot's run does not hand your voice to its model ...` and keeps the
+    microphone off.
+  - `--owner-mic on|hold` and `--view` are refused (`USAGE`): the VM has no microphone or screen.
+- The far run stops, as on Ctrl-C (robot stopped, remote control off, the session saved), when
+  either of these happens:
+  - its standard input ends: `join` closed the pipe (`relay`: `join closed the pipe: stopping`), or
+    the SSH session ended;
+  - the relay watch sees no packets from the owner. WebRTC's own checks flow every few seconds,
+    so a silent owner does not trip it. This covers a dropped network that the VM's sshd has not
+    noticed. The run stops when:
+    - nothing has come for 10 s after connecting: `relay` warning `nothing from the owner through
+      the relay for 10 s: stopping the run`, end reason `relay_lost` in the saved session;
+    - media has not connected 30 s after it wrote its answer line: `no media from the owner
+      through the relay within 30 s: stopping the run`, end reason `relay_not_connected`.
+- `join --mic on|hold|off`: this computer's microphone goes to the robot's call.
+  - `on` is the default on Windows; `hold` sends only while Space is held in the window; `off` is
+    the default elsewhere.
+  - It tells you: `this computer's microphone is going to the robot's call: the model hears it
+    (--mic off to stop)`.
+  - `--no-view` opens no window (talk only).
+- `join` ends when any of these happens:
+  - Ctrl-C;
+  - you close its window;
+  - `--seconds N` is up (counted from when media connects);
+  - the far run ends;
+  - the connection goes quiet for 10 s (`RELAY_LOST`), or media has not connected 30 s after the
+    answer line arrived (`RELAY_NOT_CONNECTED`).
+
+  It then closes the pipe and waits up to 30 s for SSH to end (and kills it after). Its exit code
+  is then decided like this:
+  - `RELAY_LOST` or `RELAY_NOT_CONNECTED` if either side saw that, whichever saw it first (the far
+    run's `stopped` line says which);
+  - `RELAY_NOT_CONNECTED` too if the far run ended before media ever connected;
+  - 0 if the far run exited 0;
+  - `RELAY_REMOTE_FAILED` if the far run ended with a failure;
+  - `RELAY_NO_ANSWER` if the far run could not answer.
+
+  Its last line counts the pictures received and the seconds of voice sent.
+- Both sides need the relay: `--turn host:port` and `--turn-credentials FILE` (or `turn` and
+  `turn_credentials` in `--config`).
+  - The relay is reached over IPv4 only for now. A name that does not resolve, or has no IPv4
+    address, is `RELAY_UNREACHABLE`.
+  - The file holds `{"username": "...", "password": "..."}`. These are long-term static
+    credentials: per-session TURN credentials, like the ones Port OS hands out for the camera's
+    relay, are not supported yet.
+  - The credentials are never an argument, an environment value or a log line.
+  - Each side offers only its relayed address, so every packet goes through the relay.
+
+The library pieces are `skydive_roborock::relay`: `Joiner` and `Answerer`, `TurnPath` (a
+`skydive_rtc::PacketPath` over `skydive_turn::TurnSocket`) and the line helpers.
 
 ### Hearing
 

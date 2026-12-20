@@ -469,10 +469,24 @@ WebRTC needs one more thing before media flows: the two sides swap a short offer
 side's codecs and relay addresses). The relay carries media, not this swap, and the VM has no open
 port for the owner to send it to. Two ways to carry it:
 
-- **Over SSH (call, first):** the owner already reaches the VM over SSH to drop in the tokens.
-  `skydive-roborock join <vm>` on the desktop runs `ssh <vm> docker exec … skydive-roborock answer`,
-  swaps offer and answer over that SSH pipe, then closes it. Media then flows through the relay. No
-  backend work.
+- **Over SSH (call, first; built in G1):** the owner already reaches the VM over SSH to drop in the
+  tokens. `skydive-roborock join <vm>` on the desktop runs `ssh <vm> docker exec … skydive-roborock
+  <run flags> answer`, and the two sides swap offer and answer over that SSH pipe. Media then flows
+  through the relay. No backend work.
+  - **`answer` is the run.** It is not a side channel into a run that is already going: `join`
+    starts an attended run in an idle container (one started with `sleep` in place of the run, 7.3).
+  - **The pipe stays open for the run's life.** The run ends when `join` leaves, through Ctrl-C,
+    the window closing or the pipe closing.
+  - **A dropped network also stops the run, through the run's own relay watch.** SSH keepalives
+    end `join`'s side of SSH within about 15 s, but that alone does not reach the VM: its sshd may
+    not notice for a long time. So the run watches the relay for packets from the owner. WebRTC's
+    own checks flow every few seconds, so a silent owner does not trip it. The run stops when
+    nothing has come for 10 s after connecting, or when media has not connected 30 s after it wrote
+    its answer line. The robot then stops and remote control goes off, and its last line on the
+    pipe names the reason, so `join` reports it even when the run ends first.
+  - **The far run's lines and exit code come back over the pipe**, so `join` reports how it ended.
+  - **Open:** joining a run that is already going, such as the unattended run of 7.3, would need a
+    local IPC into that run (and a way to authorise it). It is not built.
 - **Through Port OS Cloud (later):** the VM shows up as an endpoint, and the desktop asks it for a
   session the way Port OS asks the robot for its camera. This needs backend work and is not planned
   here.
@@ -604,6 +618,17 @@ when it is not saved, `SKYDIVE_ROBOROCK_PIN` comes from the secret store as a fi
 (`SKYDIVE_ROBOROCK_PIN_FILE`), never an argument.
 
 ### 7.3 Running it
+
+A container runs in one of two modes:
+
+- **Unattended (below):** the container is the run. A restart policy and the exit codes decide what
+  happens when it stops. No one watches it live.
+- **Attended, through `join` (5.4):** the container is idle (`--entrypoint sleep … infinity`, the
+  same mounts and limits). `skydive-roborock join <vm>` starts the run in it with `docker exec`.
+  The run lives as long as the SSH session and ends when `join` leaves or the connection is lost
+  (5.4). Its exit code goes back to `join`, not to a restart policy.
+
+Joining an unattended run that is already going is open: it needs a local IPC into the run (5.4).
 
 ```sh
 docker run -d --name robot-kitchen --restart on-failure:3 \
