@@ -913,3 +913,38 @@ reconnect. A new call continues from the last saved snapshot and advances the hi
 `portos wifedive history --json -n 10` reads `<home>/instances/wifedive/data/calls.jsonl`. The worker appends one JSON line per ended call or failed start attempt and keeps the last 1,000 lines. A record has `startedAt` and `endedAt` in UTC, `durationMs`, the same `reason` as call status for an ended call, and `opened`. It also has connect `timings`, `loop` counters and tick timings (the same fields as in `status`), `media.setup` (the [encoder setup](#encoder-setup)), `transport` counters, `commands` by result (`succeeded`, `failed`, `skipped`, `interrupted`) and an `error` with its type and reason when applicable. Call summaries contain only times, labels and counts.
 
 An unexpected worker exit, including during startup, creates a `worker_crashed` record with `exitCode` when the OS provides it and `signal` when the process was terminated by a Unix signal. If the worker exits with an error during graceful shutdown, the daemon records the crash as soon as it observes the exit, even while queued messages are still draining. For an interrupted call, the record uses the latest saved checkpoint for start time, whether the call opened, connection timings and counters. Fields with no surviving measurement are `null`.
+
+## The `skydive` command line
+
+`skydive` (crate `skydive-cli`) is the generic Skydive command line: the model plays a toy grid game, or drives this computer's desktop, through the [Skydive library](skydive-library.md). It builds on Windows, Linux and macOS; each OS's desktop add-on comes with it where one exists (Windows: `skydive-windows`). The robot has its own command line, `skydive-roborock` (see [the library guide](skydive-library.md#example-a-robot-panel)).
+
+```text
+skydive run --grid                                  # the model plays the grid game (every OS)
+skydive run --grid --no-agent                       # a scripted walker plays it: no model, no sign-in
+skydive run --desktop                               # the model drives this desktop (Windows)
+skydive run --desktop --no-agent                    # one capture of the screen, reported; no input is sent
+skydive run --grid --session practice               # save the agent's session
+skydive check                                       # what this computer can run; writes nothing
+skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
+```
+
+- **`run --grid`** draws a 320×240 grid in-process: a blue square, moved by the arrow keys (or W, A, S, D, or a click towards a cell), walks to a red door, which moves on when it is reached. `--no-agent` stops after three doors, or at `--seconds`, and prints `grid: N steps, N doors reached, N pictures drawn`.
+- **`run --desktop`** shows the model the whole screen (every monitor, scaled to at most 1920×1080) and lets it click and type anywhere on it with the real mouse and keyboard. There is no policy layer: close what it should not see or use. Keys and buttons it holds are let go when the call ends. On Linux and macOS it exits 4 with "desktop control is not available on Linux yet" (`data.type` `UNSUPPORTED`, `data.reason` `platform_unsupported`) before anything is opened or written.
+- **Sign-in:** a call signs in with Codex's `auth.json` (`$CODEX_HOME`, then `~/.codex`), or the file `--codex-auth` names. `--instructions TEXT` (or `@FILE`) says what the model should do.
+- **Sessions** are the same as `skydive-roborock`'s ([Saved sessions](skydive-library.md#saved-sessions)): `--session NAME`, `--new`, `--fresh`, `--store DIR` or `SKYDIVE_STORE`. Without `--session` (or `--new`) nothing is written. A run's `moves` in `runs.jsonl` counts the grid's steps.
+- **`check`** says what it covers: the grid game, desktop control on this OS, and the session store (where, and how many sessions). It does not check the ChatGPT sign-in (present, not expired) or STUN reachability yet. It exits 0.
+- Stop a run with Ctrl-C, `SIGTERM` or `--seconds`.
+
+### `skydive` exit codes
+
+| Code | Meaning | `data.type` / `data.reason` |
+|---|---|---|
+| 0 | Success | |
+| 1 | Failure: read the message on stderr | e.g. `UNAVAILABLE` / `screen_capture_unavailable`, `store_unwritable` |
+| 2 | Usage error, a bad session name, or no such session | `INVALID_PARAMS` / `session_invalid`, `NOT_FOUND` / `session_not_found`, `INVALID_CONFIG` / `session_newer` |
+| 3 | Not signed in, or the server refused the sign-in | `DENIED` / `not_signed_in` |
+| 4 | Not available on this OS (`run --desktop` off Windows) | `UNSUPPORTED` / `platform_unsupported` |
+| 5 | The session is in use by another run | `CONFLICT` / `session_in_use` |
+| 6 | A request may have reached the server and no usable answer came | `OUTCOME_UNKNOWN` |
+
+With `SKYDIVE_ERROR_FORMAT=json` in its environment, a failure also prints one JSON line on stderr after the `skydive: ...` line: `{"error": {"code": ..., "type": ..., "reason": ..., "message": ...}, "exit": N}`. Match on `reason`, not on the words.

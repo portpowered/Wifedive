@@ -98,4 +98,7 @@ fn the_facade_has_no_windows_desktop_dependency_and_the_add_on_has_it_on_windows
     let desktop = to("skydive-windows", "portos-windows-desktop");
     assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
     assert!(desktop.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{desktop:?}");
+    // The CLI pulls the add-on in on Windows only, so it builds on every OS.
+    let addon = to("skydive-cli", "skydive-windows");
+    assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{addon:?}");
 }

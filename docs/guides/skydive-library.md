@@ -195,6 +195,8 @@ skydive-roborock sessions show kitchen-tour                    # tasks, notes an
 skydive-roborock sessions rm kitchen-tour                      # asks first; --yes does not
 ```
 
+- **Shared:** the generic `skydive` command line ([its guide](cli.md#the-skydive-command-line)) uses
+  the same sessions, through the library's `skydive::sessions`.
 - **Names** are 1 to 40 lower-case letters, digits and `-`, unique within the store.
 - **Where:** `%LOCALAPPDATA%\Skydive\sessions` on Windows, `~/.local/share/skydive/sessions` on
   Linux, `~/Library/Application Support/Skydive/sessions` on macOS. `--store DIR` or
