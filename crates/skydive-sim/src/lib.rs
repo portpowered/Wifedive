@@ -30,7 +30,9 @@
 
 mod render;
 mod robot;
+mod trail;
 mod world;
 
 pub use robot::{Bounds, MoveOutcome, MoveResult, Pose, ROBOT_RADIUS, SimError, SimOptions, SimRobot};
+pub use trail::{overlap, trail};
 pub use world::{Block, Sprite, SpriteShape, World};

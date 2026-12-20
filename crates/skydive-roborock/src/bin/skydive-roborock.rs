@@ -6,6 +6,7 @@
 //! skydive-roborock --robot sim --record run1                          # also record into ./run1
 //! skydive-roborock --robot portos --endpoint me/ep/<id>                # the owner's Roborock
 //! skydive-roborock --robot sim --session kitchen-tour                 # save the agent's session
+//! skydive-roborock --robot sim --macros shapes.json                   # the owner's macros, read only
 //! skydive-roborock sessions                                           # list saved sessions
 //! ```
 //!
@@ -16,7 +17,8 @@
 //! Start: remote control, the camera session, the first picture, then the call. Stop with Ctrl-C,
 //! `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move finishes),
 //! remote control ends and the camera disconnects. Nothing is written unless `--record` names a
-//! directory or `--session` names a session (see `skydive_roborock::sessions`).
+//! directory or `--session` names a session (see `skydive_roborock::sessions`); a session keeps its
+//! macros in `macros.json` in its folder.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -29,7 +31,7 @@ use portos_cloud::controller::BlockingController;
 use portos_cloud::{FileGrantStore, GrantStore as _};
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
-use skydive_roborock::app::{App, PANEL_GUIDE, Parts};
+use skydive_roborock::app::{App, MacroFiles, Parts};
 use skydive_roborock::mic::{self, MicPump};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
 use skydive_roborock::recorder::Recorder;
@@ -105,6 +107,10 @@ struct Args {
     /// Where sessions are saved (or `SKYDIVE_STORE`); the platform's data folder otherwise.
     #[arg(long, global = true)]
     store: Option<PathBuf>,
+    /// The owner's macros (a `macros.json`), read only and shared by every session: the writer
+    /// opens them but saves a copy under a new name.
+    #[arg(long)]
+    macros: Option<PathBuf>,
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
@@ -237,13 +243,17 @@ fn run(args: &Args) -> Result<(), String> {
     timeline.row("camera", json!({ "what": "first picture" }));
 
     let (surface, frames) = skydive::surface(PANEL);
-    let app = match App::start(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)) {
+    let files = MacroFiles { own: session.as_ref().map(|s| s.dir.join("macros.json")), shared: args.macros.clone() };
+    let app = match App::start_with(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline), &files) {
         Ok(app) => app,
         Err(e) => {
             rig.stop();
             return Err(e.to_string());
         }
     };
+    for row in timeline.rows("macros") {
+        eprintln!("macros: {}", row["problem"].as_str().unwrap_or_default());
+    }
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
@@ -394,7 +404,7 @@ fn drive_by_model(
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
         None => args.instructions.clone(),
     };
-    let mut builder = Config::builder().surface(surface).input(app.input()).instructions(format!("{PANEL_GUIDE}\n\n{instructions}"));
+    let mut builder = Config::builder().surface(surface).input(app.input()).instructions(format!("{}\n\n{instructions}", app.guide()));
     if let Some(path) = &args.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
     }

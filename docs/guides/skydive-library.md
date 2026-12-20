@@ -124,19 +124,52 @@ By default a call uses Codex's sign-in (`$CODEX_HOME/auth.json` or `~/.codex/aut
 ## Example: a robot panel
 
 `crates/skydive-roborock` is a full host: a simulated robot whose camera arrives over local
-WebRTC, a panel with move and sound buttons, a per-action timeline and optional recording.
+WebRTC, a panel with move buttons and macros, a per-action timeline and optional recording.
 
-The panel shows the camera, two columns of buttons (Forward, Back, Turn left, Turn right, Turn
-around, STOP, GO HOME and the sounds), and under the camera two text lines:
+The panel shows the camera; on the right the drive buttons (Forward, Back, Turn left, Turn
+right, Turn around, STOP, GO HOME) and the macro row; under the camera two text lines:
 
 - **MOVE** takes a move line: click it, type, press Enter (or Go). `F0.6` forward 0.6 m, `B0.3`
   back, `L45`/`R90` turn in degrees, `AL0.5`/`AR0.5` a quarter circle of that radius, `M0.2,0,0.5`
   one raw robot move (m/s, rad/s, s), `W2` wait 2 s, `♪happy` a sound. Each token becomes the
   shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
   bad token, or one that would queue more, refuses the whole line and the status line names it
-  (`token 1 "X1": ...`). A refused line stays in the field to be fixed.
-- **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, `/slow`, `/normal` or
-  `/fast`. At most 16 notes and 4 s.
+  (`token 1 "X1": ...`). A refused line stays in the field to be fixed. A line that is a single
+  `@name` (or `@name*0.5`) is a macro played on its own and may queue up to the macro's own cap
+  (below); `F0.3 @P` is a line and keeps the 6 s cap.
+- **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, a glide `C5~G6`, a
+  length `C5:2` (twice the tempo's note) or `-:1`, and `/slow` (400 ms a note), `/normal` (250 ms)
+  or `/fast` (150 ms). At most 16 notes and 4 s. Or a droid phrase on its own,
+  `droid <happy|sad|curious|alarm> <seconds> [#seed]`, up to 10 s: the same seed always gives the
+  same sound. A saved sound macro may hold up to 64 notes and 10 s.
+- **Macros** are saved move lines and sounds, one button each on the macro row, eight a page
+  (`<` and `>` with "page 1 of 3 · 21 macros" between them). Filters: All, Moves, Sounds,
+  Letters. Pinned macros come first (`*`), in the order pinned, then the rest A to Z; `~` marks
+  moves and `♪` a sound. Built in: the sounds happy, sad and alarm (pinned) and twinkle, and the
+  letters A to Z, 0 to 9 and `gap` (each a continuous drive 0.6 m tall that ends at the next
+  letter's start; shown only under Letters; generated into `assets/letters.json`). Click a macro
+  to play it, or type `@name` (`@name*0.5` at half size) or `♪name` in the MOVE line. Keys 1 to 3
+  play happy, sad and alarm.
+- **The writer** takes the place of MOVE and NOTES. New opens it on an empty draft; Edit, then a
+  macro, opens that macro (a built-in or shared one opens as a copy to save under a new name);
+  Rec records the steps, lines and macros played until Rec is clicked again, then opens them as
+  a draft. New over a draft with unsaved changes asks first: click New again to drop it. Type the
+  text (Enter is Preview) and a name; Preview draws the path top-down (start S, end E, the grid's
+  size in the title), or the notes as a piano roll (the highest and lowest notes named, the length
+  along the bottom), with a summary (`5 moves · 0.2 m · 2.0 s · ends at start`, or the bad token);
+  Try on robot plays it without saving; Save keeps it (a name already taken, the open macro's own
+  included, asks first: "replace P?", and Save again replaces it); Pin pins or unpins it; Delete,
+  for a saved macro of the session, needs a second click and names any macro that played it. At
+  most 200 macros, 8 pins, names of 16 letters, digits and `-`, 60 s of moves (120 s for one made
+  of other macros, such as a word, at most 4 deep), 10 s of sound. Played from its button or a
+  lone `@name`, a macro may queue its own cap: 60 s, or 120 s for one made of other macros.
+- **Where macros live:** with `--session`, in `macros.json` in the session's folder, written on
+  every change. `--macros FILE` also loads the owner's macros read only, shared by every session.
+  Without either, macros last for the run only and nothing is written. A file that cannot be read
+  is shown on the panel and left alone until the next save, which first copies it to
+  `macros.json.bad` (or `.bad.1`, `.bad.2`... when an earlier copy is there). So does a readable
+  file with entries that were skipped (a name `--macros` also has, a name twice, more than 200):
+  nothing that was not loaded is lost.
 - **STOP** (or Esc, always) clears the queue and halts the robot at once. **GO HOME** clears the
   queue and sends the robot to its dock; the next move enters remote control again.
 - A line's moves go out 150 ms before the one running ends, so the robot does not stop between
@@ -149,6 +182,7 @@ A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <butt
 ```sh
 skydive-roborock --robot sim --no-agent                      # a scripted demo, no model
 skydive-roborock --robot sim --instructions "explore the room" --record ./run
+skydive-roborock --robot sim --session kitchen-tour --macros shapes.json
 ```
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
