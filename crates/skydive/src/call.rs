@@ -1,7 +1,7 @@
 //! Starting a call, talking to it, watching it and ending it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive::edge::PicturesLane;
@@ -119,11 +119,79 @@ pub struct Report {
 }
 
 /// A running call.
+///
+/// The server may refuse a saved conversation up to 5 s after the call opened (the engine's rule,
+/// `portos_skydive::worker::RefusalWatch`), later than [`start`] waits. Until then the call keeps
+/// what it is made of: a refusal that comes after [`start`] returned makes the call again the same
+/// way, on the next [`Call::status`], [`Call::poll_events`] or [`Call::is_finished`], and says the
+/// instructions again. [`Call::notice`] then says so.
 pub struct Call {
-    handle: Option<SessionHandle>,
+    handle: Mutex<Option<SessionHandle>>,
+    /// What the call is made of, while the server may still refuse its saved conversation.
+    again: Mutex<Option<Attempts>>,
+    /// The last status of an attempt that was refused and could not be made again.
+    gave_up: Mutex<Option<Status>>,
     last: Status,
     connect: Option<Duration>,
-    notice: Option<StoreNotice>,
+    notice: Mutex<Option<StoreNotice>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The attempts of one call: what it is made of and how far it has fallen back.
+struct Attempts {
+    parts: Parts,
+    step: Option<Fallback>,
+    /// The current attempt's.
+    refusal: RefusalWatch,
+    instructions: Option<String>,
+    open_timeout: Duration,
+}
+
+impl Attempts {
+    /// Connects attempts until one is open and not refused while [`start`] waits (falling back
+    /// each time), then says the instructions to it.
+    fn connect(&mut self) -> Result<SessionHandle, Error> {
+        loop {
+            let (deps, offered) = self.parts.deps(self.step)?;
+            // The engine's own rule for a refused history (its worker retries by it too).
+            self.refusal = RefusalWatch::new(self.step, self.parts.store.is_some(), offered);
+            let handle = Session::start(deps)?;
+            if let Err(e) = open(&handle, self.open_timeout) {
+                drop(handle.stop());
+                return Err(e);
+            }
+            if self.refusal.next().is_some()
+                && let Some(next) = self.refusal.refused(&await_refusal(&handle, &self.refusal), true)
+            {
+                drop(handle.stop());
+                self.fall_back(next)?;
+                continue;
+            }
+            if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty()) {
+                handle.say(text.clone(), TextSource::Typed)?;
+            }
+            return Ok(handle);
+        }
+    }
+
+    /// Changes the store for the next attempt after a refusal.
+    fn fall_back(&mut self, next: Fallback) -> Result<(), Error> {
+        fall_back(self.parts.store_dir(), next)?;
+        tracing::warn!(step = ?next, "skydive: the server refused the saved history; the call starts again");
+        self.step = Some(next);
+        Ok(())
+    }
+
+    fn notice(&self, handle: &SessionHandle) -> Option<StoreNotice> {
+        match self.step {
+            Some(Fallback::WithoutItems) => Some(StoreNotice::HistoryDropped),
+            Some(Fallback::Fresh) => Some(StoreNotice::StartedFresh),
+            None => handle.status().notice.map(|_| StoreNotice::Unreadable),
+        }
+    }
 }
 
 /// Connects a call, waits for it to open and sends the instructions as its first message.
@@ -142,36 +210,20 @@ pub fn start(config: Config) -> Result<Call, Error> {
     let started = Instant::now();
     let instructions = config.instructions.clone();
     let open_timeout = config.connect_timeout.unwrap_or(OPEN_TIMEOUT);
-    let mut parts = Parts::new(config);
-    let mut step: Option<Fallback> = None;
-    loop {
-        let (deps, offered) = parts.deps(step)?;
-        // The engine's own rule for a refused history (its worker retries by it too).
-        let refusal = RefusalWatch::new(step, parts.store.is_some(), offered);
-        let handle = Session::start(deps)?;
-        if let Err(e) = open(&handle, open_timeout) {
-            drop(handle.stop());
-            return Err(e);
-        }
-        if refusal.next().is_some()
-            && let Some(next) = refusal.refused(&await_refusal(&handle, &refusal), true)
-        {
-            drop(handle.stop());
-            fall_back(parts.store_dir(), next)?;
-            tracing::warn!(step = ?next, "skydive: the server refused the saved history; the call starts again");
-            step = Some(next);
-            continue;
-        }
-        if let Some(text) = instructions.filter(|t| !t.trim().is_empty()) {
-            handle.say(text, TextSource::Typed)?;
-        }
-        let notice = match step {
-            Some(Fallback::WithoutItems) => Some(StoreNotice::HistoryDropped),
-            Some(Fallback::Fresh) => Some(StoreNotice::StartedFresh),
-            None => handle.status().notice.map(|_| StoreNotice::Unreadable),
-        };
-        return Ok(Call { handle: Some(handle), last: Status::default(), connect: Some(started.elapsed()), notice });
-    }
+    let mut attempts =
+        Attempts { parts: Parts::new(config), step: None, refusal: RefusalWatch::new(None, false, 0), instructions, open_timeout };
+    let handle = attempts.connect()?;
+    let notice = attempts.notice(&handle);
+    let connect = Some(started.elapsed());
+    let again = attempts.refusal.may_refuse(&handle.status()).then_some(attempts);
+    Ok(Call {
+        handle: Mutex::new(Some(handle)),
+        again: Mutex::new(again),
+        gave_up: Mutex::new(None),
+        last: Status::default(),
+        connect,
+        notice: Mutex::new(notice),
+    })
 }
 
 /// Waits for the call to open.
@@ -257,13 +309,62 @@ impl Call {
     /// # Errors
     /// `Ended` once the call is over; `Unavailable` when the call is too busy to take it now.
     pub fn say(&self, text: &str) -> Result<(), Error> {
-        let handle = self.handle.as_ref().ok_or_else(|| Error::new(ErrorKind::Ended, "the call has ended"))?;
+        let handle = lock(&self.handle);
+        let handle = handle.as_ref().ok_or_else(|| Error::new(ErrorKind::Ended, "the call has ended"))?;
         handle.say(text.to_owned(), TextSource::Typed).map_err(Error::from)
     }
 
     #[must_use]
     pub fn status(&self) -> Status {
-        self.handle.as_ref().map_or_else(|| Status { ended: true, ..self.last.clone() }, |h| status(&h.status()))
+        self.refresh();
+        let handle = lock(&self.handle);
+        match handle.as_ref() {
+            Some(h) => status(&h.status()),
+            None => Status { ended: true, ..lock(&self.gave_up).clone().unwrap_or_else(|| self.last.clone()) },
+        }
+    }
+
+    /// Makes the call again when the server refused its saved conversation after [`start`]
+    /// returned, as [`start`] does; lets what the call is made of go once no refusal can come.
+    fn refresh(&self) {
+        let mut again = lock(&self.again);
+        let Some(attempts) = again.as_mut() else { return };
+        let mut handle = lock(&self.handle);
+        let Some(current) = handle.as_ref() else {
+            *again = None;
+            return;
+        };
+        let finished = current.is_finished();
+        let s = current.status();
+        if !finished {
+            if !attempts.refusal.may_refuse(&s) {
+                *again = None;
+            }
+            return;
+        }
+        let Some(next) = attempts.refusal.refused(&s, true) else {
+            *again = None;
+            return;
+        };
+        let ended = status(&s);
+        if let Some(old) = handle.take() {
+            drop(old.stop());
+        }
+        match attempts.fall_back(next).and_then(|()| attempts.connect()) {
+            Ok(made) => {
+                *lock(&self.notice) = attempts.notice(&made);
+                let keep = attempts.refusal.may_refuse(&made.status());
+                *handle = Some(made);
+                if !keep {
+                    *again = None;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "skydive: the server refused the saved history and the call could not be made again");
+                *lock(&self.gave_up) = Some(ended);
+                *again = None;
+            }
+        }
     }
 
     /// Appends what happened since the last poll to `out`.
@@ -289,18 +390,30 @@ impl Call {
     /// aside. `None` without a store, or when the store was continued as it was.
     #[must_use]
     pub fn notice(&self) -> Option<StoreNotice> {
-        self.notice
+        *lock(&self.notice)
     }
 
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(SessionHandle::is_finished)
+        self.refresh();
+        lock(&self.handle).as_ref().is_none_or(SessionHandle::is_finished)
     }
 
     /// Ends the call (gracefully, if it is still open) and reports how it went.
     #[must_use]
     pub fn end(mut self) -> Report {
-        let Some(handle) = self.handle.take() else { return Report::default() };
+        let taken = self.handle.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        let Some(handle) = taken else {
+            let gave_up = self.gave_up.get_mut().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default();
+            return Report {
+                reason: gave_up.reason,
+                actions: gave_up.actions,
+                clicks: gave_up.clicks,
+                frames_sent: gave_up.frames_sent,
+                frames_dropped: gave_up.frames_dropped,
+                connect: self.connect,
+            };
+        };
         let before = status(&handle.status());
         let report = handle.stop();
         Report {
@@ -316,7 +429,7 @@ impl Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
+        if let Some(handle) = self.handle.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
             drop(handle.stop());
         }
     }

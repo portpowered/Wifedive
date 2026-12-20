@@ -266,9 +266,10 @@ enum Command {
         /// The idle check's still pause, in seconds.
         #[arg(long, default_value_t = 35)]
         idle_secs: u64,
-        /// The share of pixels, in percent, that must change for two pictures to count as different.
-        #[arg(long, default_value_t = 0.05)]
-        threshold: f64,
+        /// The share of pixels, in percent, that must change for two pictures to count as different
+        /// (0.05 on the simulator, 2 on the real robot, whose camera is never quite still).
+        #[arg(long)]
+        threshold: Option<f64>,
     },
     /// Check everything a run needs, without moving the robot: the sign-ins, the robot's endpoint,
     /// chatgpt.com, STUN and the TURN relay. Prints each round trip.
@@ -1135,7 +1136,8 @@ fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>
     let stop = Stop::new();
     let last_stop = LastStop::default();
     watch_ctrl_c(&stop, &last_stop, log);
-    let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold: m.threshold, stop, ..measure::Options::default() };
+    let threshold = m.threshold.unwrap_or_else(|| measure::default_threshold(robot));
+    let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold, stop, ..measure::Options::default() };
     measure_command(args, settings, log, robot, m, &options, &last_stop)
 }
 
@@ -1145,7 +1147,7 @@ struct MeasureArgs<'a> {
     robot: Option<RobotKind>,
     out: Option<&'a Path>,
     idle_secs: u64,
-    threshold: f64,
+    threshold: Option<f64>,
 }
 
 /// `skydive-roborock measure <check>`: runs the check on the simulator, or (when the owner asks) the
@@ -1270,8 +1272,10 @@ fn drive_by_model(
     log.say("state", "connecting to the model ...");
     let mut call = skydive::start(config)?;
     // An unreadable store was told at the start.
-    if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
-        log.say("session", sessions::notice_line(notice));
+    let told = |notice: Option<skydive::StoreNotice>| notice.filter(|n| *n != skydive::StoreNotice::Unreadable);
+    let mut notice = told(call.notice());
+    if let Some(n) = notice {
+        log.say("session", sessions::notice_line(n));
     }
     log.say("state", "the call is open: the model is driving (Ctrl-C to stop)");
     let mut reaction_ms = None;
@@ -1280,6 +1284,14 @@ fn drive_by_model(
     while !stop.is_stopped() && !call.is_finished() {
         events.clear();
         call.poll_events(&mut events);
+        // The server may refuse the saved conversation a few seconds in: the call was made again.
+        let now = told(call.notice());
+        if now != notice {
+            notice = now;
+            if let Some(n) = now {
+                log.say("session", sessions::notice_line(n));
+            }
+        }
         for e in &events {
             if let Event::Closed { reason } = e {
                 log.say("call", &format!("the call ended: {reason}"));

@@ -138,9 +138,13 @@ let config = Config::builder().surface(surface).input(game).store(store).build()
   the call starts fresh, the old file is kept aside as `state.json.refused-<n>`, and the notice is
   `StartedFresh`. A store that cannot be read is kept aside as `state.json.unreadable-<n>`, and the
   notice is `Unreadable`; `Store::notice()` says so before any call. The server refuses with a
-  `protocol_error` close soon after the history frames went out (the engine's own rule,
-  `portos_skydive::worker::RefusalWatch`); any other close keeps the saved conversation. If the
-  store cannot be changed after a refusal, `start` fails with `StoreUnwritable`. A call started
+  `protocol_error` close after the history frames went out, within 5 s of the call opening (the
+  engine's own rule, `portos_skydive::worker::RefusalWatch`); any other close keeps the saved
+  conversation. `start` waits only briefly for a refusal; one that comes after it returned (the
+  live server has taken about 3 s) makes the call again the same way on the next
+  `Call::status`, `poll_events` or `is_finished`, says the instructions again, and changes
+  `Call::notice()`. The action counts then start again from the new attempt. If the store cannot
+  be changed after a refusal, `start` fails with `StoreUnwritable` (after `start`, the call ends). A call started
   again keeps the same input sink and the same `AudioIn`: what the host pushes reaches the new
   attempt.
 
@@ -163,7 +167,9 @@ right, Turn around, STOP, GO HOME) and the macro row; under the camera two text 
   one raw robot move (m/s, rad/s, s), `W2` wait 2 s, `♪happy` a sound. Each token becomes the
   shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
   bad token, or one that would queue more, refuses the whole line and the status line names it
-  (`token 1 "X1": ...`). A refused line stays in the field to be fixed. A line that is a single
+  (`token 1 "X1": ...`). A refused line stays in the field to be fixed, and is a `refused` row on
+  the timeline (a warning too when a `--script` wrote it). The real robot rounds each move up to
+  its step (1 s on the owner's), so a line of short moves fills the 6 s sooner. A line that is a single
   `@name` (or `@name*0.5`) is a macro played on its own and may queue up to the macro's own cap
   (below); `F0.3 @P` is a line and keeps the 6 s cap.
 - **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, a glide `C5~G6`, a
@@ -202,7 +208,9 @@ right, Turn around, STOP, GO HOME) and the macro row; under the camera two text 
 - **STOP** (or Esc, always) clears the queue and halts the robot at once. **GO HOME** clears the
   queue and sends the robot to its dock; the next move enters remote control again.
 - A line's moves go out 150 ms before the one running ends, so the robot does not stop between
-  them. If the model does nothing for 10 s, the current move finishes and the rest of the line is
+  them. A move's end is planned from when it was sent, not from its reply, because Port OS
+  answers a move anywhere from a quarter of a second to nearly its whole length after it went
+  out. If the model does nothing for 10 s, the current move finishes and the rest of the line is
   dropped.
 
 A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <button> <ms>`,
@@ -482,9 +490,12 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
   an unwritable path is refused at once. `--robot` may come before or after `measure`, but not
   with two different values.
 - **A picture differs** when more than `--threshold` percent of its pixels changed by more than
-  a small step per colour channel (0.05 by default, which suits the simulator's still picture).
-  Run `start` on a robot standing still first and look at `frames`: if standing pictures show
-  differences, raise `--threshold` above them.
+  a small step per colour channel: by default 0.05 on the simulator, whose still picture does not
+  change, and 2 on the real robot, whose standing pictures differ by up to about 1 % (a moving
+  one by 15 % and more). If standing pictures in `frames` go over it, raise `--threshold`.
+- **Timed from the send:** Port OS may answer a move late (on the real robot from a quarter of a
+  second to nearly its whole length), so `stop` and `takeover` send their 3 s move from a thread
+  of its own and act 1 s after it went out, not after its reply.
 - **On the real robot** these checks drive it, so run them only when you mean to. The checks
   send no sound. `--robot sim` is the default (or the config's `robot`) and never reaches Port OS.
   The connection options (`--endpoint`, `--route`, `--portos-home`, `--portos-token-file`,

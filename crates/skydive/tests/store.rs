@@ -297,6 +297,37 @@ fn a_refused_history_is_dropped_and_the_tasks_and_notes_are_kept() {
     assert_eq!((summary.tasks_open, summary.tasks_done, summary.notes, summary.items), (1, 1, 1, 0), "{summary:?}");
 }
 
+/// The live server may ask for the history, and refuse it, seconds after the call opened: after
+/// `start` has returned (here, only once the instructions came). The call is made again without
+/// the saved conversation all the same, and the instructions are said to the new attempt.
+#[test]
+fn a_history_refused_after_start_returned_makes_the_call_again() {
+    let _one = one_call();
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let late = Script {
+        steps: vec![Step::SessionCreated, Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT }, Step::RefuseHistory],
+        accept_text: false,
+    };
+    let fake = FakeSkydive::start_sessions([late, Script::input_text()]);
+
+    let (config, painter) = call_config(&fake, Store::on(tmp.path()).unwrap());
+    let call = skydive::start(config).unwrap();
+    assert_eq!(call.notice(), None, "nothing was refused while start waited");
+    wait_until("the call made again", || !call.is_finished() && fake.offers() == 2);
+    assert_eq!(call.notice(), Some(StoreNotice::HistoryDropped));
+    let second = fake.offered_memory(1).unwrap();
+    assert_eq!(second["history"]["remaining_items"], 0, "{second}");
+    assert_eq!(second["state_snapshot"]["tasks"].as_array().map(Vec::len), Some(2), "{second}");
+    wait_until("the instructions at the second server", || fake.received().iter().any(|m| m["type"] == "input.text.append"));
+    assert!(call.status().open, "{:?}", call.status());
+    drop(call.end());
+    drop(painter);
+
+    let summary = Store::on(tmp.path()).unwrap().summary();
+    assert_eq!((summary.tasks_open, summary.tasks_done, summary.notes, summary.items), (1, 1, 1, 0), "{summary:?}");
+}
+
 /// The host keeps one [`skydive::AudioIn`]: when the server refuses the saved history and the call
 /// is made again, what the host pushes reaches the second attempt (the first, stopped, does not
 /// take the samples with it).

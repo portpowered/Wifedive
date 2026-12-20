@@ -105,6 +105,17 @@ pub struct Options {
     pub stop: skydive::Stop,
 }
 
+/// The picture threshold when `--threshold` is not given: the simulator's picture is still to the
+/// pixel, while the real camera's standing pictures differ by up to about 1 % (its moving ones by
+/// 15 % and more).
+#[must_use]
+pub fn default_threshold(robot: crate::config::RobotKind) -> f64 {
+    match robot {
+        crate::config::RobotKind::Sim => 0.05,
+        crate::config::RobotKind::Portos => 2.0,
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Options { idle: Duration::from_secs(35), threshold: 0.05, home_deadline: Duration::from_secs(120), stop: skydive::Stop::new() }
@@ -437,6 +448,40 @@ impl Run<'_> {
         self.call(what, || rig.robot.send_move(seq, MoveCmd { velocity: v, omega, duration_ms: ms }))
     }
 
+    /// Sends a move from its own thread, runs `then` once `after_ms` have passed since the send,
+    /// and only then takes the move's reply. Port OS may answer a move late (on the real robot,
+    /// anywhere from a quarter of a second to nearly its whole length), so what follows is timed
+    /// from the send. A failed move fails the check once `then` is done.
+    fn send_then<T>(
+        &mut self,
+        what: &str,
+        cmd: MoveCmd,
+        after_ms: f64,
+        then: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let seq = self.next_seq();
+        let robot = Arc::clone(&self.rig.robot);
+        let at = self.now_ms();
+        let index = self.events.len();
+        let origin = self.origin;
+        let sender = std::thread::Builder::new()
+            .name("skydive-measure-move".into())
+            .spawn(move || {
+                let result = robot.send_move(seq, cmd);
+                (result, origin.elapsed().as_secs_f64() * 1000.0)
+            })
+            .map_err(|e| format!("could not start the move's thread: {e}"))?;
+        let outcome = self.pause(after_ms).and_then(|()| then(self));
+        let (result, answered) = sender.join().unwrap_or_else(|_| (Err(RobotError::Unavailable("the move's thread panicked".into())), at));
+        if let Err(e) = &result {
+            self.trouble.note(e);
+        }
+        let error = result.as_ref().err().map(ToString::to_string);
+        self.events.insert(index, json!({ "at_ms": round(at), "what": what, "took_ms": round(answered - at), "error": error }));
+        result.map_err(robot_err("move"))?;
+        outcome
+    }
+
     /// Controls with every move they make written into the report's message times.
     fn controls(&self) -> Driver {
         let controls = Controls::start(Arc::clone(&self.rig.robot));
@@ -457,10 +502,14 @@ impl Run<'_> {
         Driver(controls)
     }
 
-    /// Types `text` into the controls and waits until it has all been driven and the picture is still.
+    /// Plays the move line `text` on the controls and waits until it has all been driven and the
+    /// picture is still. It goes as a macro does, through the same queue and with the same lead:
+    /// a check is a script, so the model's 6 s line cap (which `L360` passes on a robot that turns
+    /// at most 0.8 rad/s) and its 10 s idle drop do not apply.
     fn line(&mut self, controls: &Controls, text: &str) -> Result<(), String> {
         let at = self.now_ms();
-        controls.run_line(text).map_err(|e| format!("line {text:?}: {e}"))?;
+        let items = crate::line::parse_line(text, &controls.limits()).map_err(|e| format!("line {text:?}: {e}"))?;
+        controls.run_macro(items).map_err(|e| format!("line {text:?}: {e}"))?;
         self.events.push(json!({ "at_ms": round(at), "what": format!("line {text}") }));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -584,11 +633,13 @@ fn start(run: &mut Run) -> Result<Value, String> {
 
 fn stop(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
-    run.send("send-move 0.2 m/s 3000 ms", 0.2, 0.0, 3000).map_err(robot_err("move"))?;
-    run.pause(1000.0)?;
-    let stopped_at = run.now_ms();
-    let rig = run.rig;
-    run.call("stop-session", || rig.robot.stop()).map_err(robot_err("stop"))?;
+    let forward = MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 3000 };
+    let stopped_at = run.send_then("send-move 0.2 m/s 3000 ms", forward, 1000.0, |run| {
+        let stopped_at = run.now_ms();
+        let rig = run.rig;
+        run.call("stop-session", || rig.robot.stop()).map_err(robot_err("stop"))?;
+        Ok(stopped_at)
+    })?;
     let settled = run.wait_still(stopped_at, 0.0, 500.0, 5000.0)?;
     let samples = run.sampler.samples();
     let last = last_change(&samples, at, run.opts.threshold);
@@ -603,11 +654,13 @@ fn stop(run: &mut Run) -> Result<Value, String> {
 fn takeover(run: &mut Run) -> Result<Value, String> {
     let at = run.now_ms();
     let before = run.pose();
-    run.send("send-move 0.2 m/s 3000 ms", 0.2, 0.0, 3000).map_err(robot_err("move"))?;
-    run.pause(1000.0)?;
-    let heading = run.pose().map(|p| p.heading);
-    let turned_at = run.now_ms();
-    run.send("send-move turn 0.8 rad/s 1500 ms", 0.0, 0.8, 1500).map_err(robot_err("turn"))?;
+    let forward = MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 3000 };
+    let (heading, turned_at) = run.send_then("send-move 0.2 m/s 3000 ms", forward, 1000.0, |run| {
+        let heading = run.pose().map(|p| p.heading);
+        let turned_at = run.now_ms();
+        run.send("send-move turn 0.8 rad/s 1500 ms", 0.0, 0.8, 1500).map_err(robot_err("turn"))?;
+        Ok((heading, turned_at))
+    })?;
     // The turn started when the heading first moved (the simulator); the pictures cannot tell a
     // turn from the forward move, so they give the longest still stretch instead.
     let mut turn_start = None;

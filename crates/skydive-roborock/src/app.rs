@@ -782,7 +782,7 @@ impl Shared {
                     true
                 }
                 Err(e) => {
-                    tracing::debug!(error = %e, "macro refused");
+                    self.refused(by, "macro", &e);
                     false
                 }
             };
@@ -793,9 +793,20 @@ impl Shared {
                 true
             }
             Err(e) => {
-                tracing::debug!(error = %e, "move line refused");
+                self.refused(by, "move line", &e.to_string());
                 false
             }
+        }
+    }
+
+    /// Notes a refused line on the timeline. A script has no panel to show it on, so it is also
+    /// a warning there.
+    fn refused(&self, by: &str, what: &str, why: &str) {
+        self.timeline.row("refused", json!({ "by": by, "what": what, "why": why }));
+        if by == "script" {
+            tracing::warn!(error = %why, "{what} refused");
+        } else {
+            tracing::debug!(error = %why, "{what} refused");
         }
     }
 

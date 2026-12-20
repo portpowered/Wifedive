@@ -125,6 +125,13 @@ impl RefusalWatch {
         (protocol && soon && s.transport.frames_sent > 0).then(|| self.next()).flatten()
     }
 
+    /// Whether a refusal of this call can still come: a fallback is left and the call opened less
+    /// than [`REFUSED_WITHIN`] ago (or has not opened yet). Past that, a close is never a refusal.
+    #[must_use]
+    pub fn may_refuse(&self, s: &SessionStatus) -> bool {
+        self.next().is_some() && s.timings.session_created.is_none_or(|opened| Instant::now() < self.started + opened + REFUSED_WITHIN)
+    }
+
     /// The call is open, but the server may still refuse its history: until [`REFUSAL_WAIT`] after
     /// the history frames went out, or [`REQUEST_WAIT`] after the call opened if they never did.
     #[must_use]

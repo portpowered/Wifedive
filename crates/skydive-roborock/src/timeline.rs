@@ -3,6 +3,7 @@
 //! Every row is one JSON object with `t_ms` (milliseconds since the run started) and `kind`:
 //!
 //! - `input`: the model's (or a script's) input on the panel: `seq`, `what`.
+//! - `refused`: a move line or macro the controls refused (a bad token, a full queue): `by`, `what`, `why`.
 //! - `move`: a finished move: `seq`, `motion` (the button, or the line's tokens), `pressed_ms`, `sent_ms`, `done_ms`, `queue_ms`
 //!   (press to send), `robot_ms` (send to reply), `ok`, `error`, `distance_m`, `turned_deg`.
 //! - `visible`: the first camera picture taken after a move finished: `seq`, `after_ms`.

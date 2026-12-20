@@ -1141,7 +1141,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
         }
         seq
     };
-    let send = Outgoing { seq, generation, activity, label, asked, sent: Instant::now(), moves };
+    let send = Outgoing { seq, generation, activity, label, asked, sent: Instant::now(), sent_at: shared.clock.now(), moves };
     if let [one] = send.moves.as_slice() {
         let result = shared.robot.send_move(seq, *one);
         finish(shared, send, result);
@@ -1172,14 +1172,22 @@ struct Outgoing {
     label: String,
     asked: Instant,
     sent: Instant,
+    /// When it was sent, on the controls' clock: a move's end is planned from here.
+    sent_at: Duration,
     moves: Vec<MoveCmd>,
 }
 
 /// Takes a move's or batch's reply: times the chain from an accepted move, ends the queue on an
 /// error (unless a later send took over), and halts again when a stop or go home came while it
 /// was out and nothing newer was sent.
+///
+/// An accepted move's end is planned from when it was sent, not from its reply: Port OS answers
+/// a move anywhere from a quarter of a second to nearly its whole length after it went out, while
+/// the robot starts it after about the same delay each time, so the next move, sent [`LEAD`]
+/// before the planned end (or at once if the reply came later), reaches the robot just before
+/// this one ends.
 fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
-    let Outgoing { seq, generation, activity, label, asked, sent, moves } = send;
+    let Outgoing { seq, generation, activity, label, asked, sent, sent_at, moves } = send;
     let batch = moves.len() > 1;
     let done = Instant::now();
     let now = shared.clock.now();
@@ -1198,7 +1206,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
             if let Some(prev) = state.status.running.replace(seq) {
                 state.status.last_done = Some(prev);
             }
-            state.driving_until = now + Duration::from_millis(u64::from(ms));
+            state.driving_until = sent_at + Duration::from_millis(u64::from(ms));
             state.status.last_error = None;
         }
         Err(e) => {
@@ -1806,6 +1814,26 @@ mod tests {
     }
 
     #[test]
+    fn a_late_reply_does_not_delay_the_next_move() {
+        // Port OS answers a move anywhere up to nearly its whole length after it went out: the
+        // next move is planned from the send, 150 ms before the first one's end.
+        let q = queue(None, None, 800);
+        assert_eq!(q.controls.run_line("F0.6 L45"), Ok(()));
+        q.until("two moves", |q| q.robot.moves().len() == 2);
+        let sent: Vec<Duration> = q.robot.timed().into_iter().filter_map(|(t, c)| matches!(c, Call::Move(..)).then_some(t)).collect();
+        let gap = sent[1].saturating_sub(sent[0]);
+        assert!(gap.abs_diff(Duration::from_millis(2000).saturating_sub(LEAD)) <= Duration::from_millis(10), "{sent:?}");
+
+        // A reply that comes after the move's planned end lets the next go at once.
+        let q = queue(None, None, 1500);
+        assert_eq!(q.controls.run_line("F0.3 F0.3"), Ok(()));
+        q.until("two moves", |q| q.robot.moves().len() == 2);
+        let sent: Vec<Duration> = q.robot.timed().into_iter().filter_map(|(t, c)| matches!(c, Call::Move(..)).then_some(t)).collect();
+        let gap = sent[1].saturating_sub(sent[0]);
+        assert!(gap.abs_diff(Duration::from_millis(1500)) <= Duration::from_millis(10), "{sent:?}");
+    }
+
+    #[test]
     fn a_line_goes_as_one_batch_when_offered() {
         let q = queue(BATCH, None, 0);
         assert_eq!(q.controls.run_line("F0.6 L45 B0.3"), Ok(()));
@@ -2074,7 +2102,7 @@ mod tests {
         q.until("the line to be dropped", |q| q.controls.status().last_error.is_some());
         q.until("the last move to run out", |q| q.controls.status().queued_ms == 0);
         let sent = q.robot.moves().len();
-        assert_eq!(sent, 4, "sent at 0, 2.85, 5.7 and 8.55 s; dropped at 10.55 s: {:?}", q.robot.timed());
+        assert_eq!(sent, 5, "sent at 0, 2, 4, 6 and 8 s, each on the last one's reply; dropped at 10 s: {:?}", q.robot.timed());
         let status = q.controls.status();
         assert!(status.last_error.as_deref().is_some_and(|e| e.contains("no action for 10 s")), "{status:?}");
         assert!(!q.robot.calls().contains(&Call::Stop), "the current move finishes");
@@ -2102,7 +2130,7 @@ mod tests {
         q.until("the macro to finish", |q| q.controls.status().queued_ms == 0);
         assert!(q.robot.moves().iter().all(|m| m.velocity > 0.0), "no move of the line: {:?}", q.robot.calls());
 
-        // An action (at 5.7 s, while the third move is sent) keeps the line going.
+        // An action (at 4 s, while the third move is sent) keeps the line going.
         let mut q = queue(None, Some(3), 2000);
         assert_eq!(q.controls.run_line(six), Ok(()));
         q.until("the third move", |q| q.robot.moves().len() == 3);

@@ -300,8 +300,10 @@ fn call(
     eprintln!("connecting to the model ...");
     let mut call = skydive::start(config)?;
     // An unreadable store was told at the start.
-    if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
-        eprintln!("{}", sessions::notice_line(notice));
+    let told = |notice: Option<skydive::StoreNotice>| notice.filter(|n| *n != skydive::StoreNotice::Unreadable);
+    let mut notice = told(call.notice());
+    if let Some(n) = notice {
+        eprintln!("{}", sessions::notice_line(n));
     }
     eprintln!("the call is open (Ctrl-C to stop)");
     let mut reaction_ms = None;
@@ -310,6 +312,14 @@ fn call(
     while !stop.is_stopped() && !call.is_finished() {
         events.clear();
         call.poll_events(&mut events);
+        // The server may refuse the saved conversation a few seconds in: the call was made again.
+        let now = told(call.notice());
+        if now != notice {
+            notice = now;
+            if let Some(n) = now {
+                eprintln!("{}", sessions::notice_line(n));
+            }
+        }
         for e in &events {
             if let Event::Closed { reason } = e {
                 eprintln!("the call ended: {reason}");
