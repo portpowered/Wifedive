@@ -179,7 +179,8 @@ def cargo_metadata(triple: str, offline: bool) -> dict:
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", triple]
     if offline:
         cmd.append("--offline")
-    result = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    # cargo writes UTF-8 whatever the locale; package descriptions are not all ASCII.
+    result = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     return json.loads(result.stdout)
