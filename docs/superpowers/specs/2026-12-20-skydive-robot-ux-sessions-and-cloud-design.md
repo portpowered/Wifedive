@@ -183,7 +183,71 @@ A **macro** is a named list of moves, stored as exactly the moves Port OS receiv
 - The agent's own notes can say what a macro is for ("peek: turn left 90°, look, turn back"). The
   names are in the instructions block, so a continued session knows them from the start.
 
-### 3.5 Stop, Go home, and the queue
+### 3.5 Shapes, letters and songs (call)
+
+Macros are how complex things persist: a zig-zag, the letter P, the word "PORT OS", a droid phrase,
+a short song. Each is saved once and played by name.
+
+**Batches.** When the endpoint offers `remote-control/move-batch` (being added to Port OS: an ordered
+list of `{velocity, omega, duration}` run back to back by the provider), the controller sends a macro
+or a line as one batch instead of a chain of moves. That removes the network gap between moves, which
+is what makes shapes come out true. Without it, the controller chains moves as above.
+
+**Macros inside macros.** A macro may play other macros (`save PORTOS: @P @O @R @T @gap @O @S`).
+Names are resolved when played; a cycle or more than 4 levels is refused when saved.
+
+**Scale.** `@PORTOS*0.5` plays any macro at half size: distances scale, angles do not, and times are
+recomputed within the robot's limits.
+
+**Letters.** The robot has no pen, so a letter is one continuous drive, joined like cursive. A stroke
+that needs the pen lifted is driven back over instead. A shipped font, `letters.json`, holds A–Z, 0–9
+and `gap`. Each letter is drawn in a box 0.6 m tall and about 0.35 m wide, starts at its bottom-left
+facing up, and ends at the next letter's start. The font is generated, not hand-typed: each letter is
+written as strokes (lines and arcs in the box), and a small path compiler turns strokes into moves
+(turn to the stroke's heading, drive its length, arcs as one arc move). For example P:
+
+```text
+F0.6          up the stem
+R90 F0.1      along the top
+AR0.15 AR0.15 the bowl: a half circle, ending at mid-height facing back
+F0.1 L90      back to the stem, facing down
+F0.3 L90      down to the bottom, facing right
+F0.45 L90     along the bottom to the next letter (0.25 m letter + 0.2 m gap), facing up
+```
+
+That is about 2 m of driving and 4 quarter turns, about 15 s at full speed. "PORT OS" is about 90 s and
+3.5 m wide at full size, or 1.8 m wide at `*0.5`. A word macro may run up to 120 s.
+
+**Zig-zags and curves** are lines: `save zigzag: L45 F0.4 R90 F0.4 L90 F0.4 R90 F0.4 L45`,
+`save s-curve: AL0.5 AR0.5`.
+
+**Sounds and songs.** The note line gains:
+
+- glides: `C5~G6` sweeps from one note to the other;
+- lengths per note: `C5:2` is twice the tempo's note length, `-:1` is a rest;
+- `droid <mood> <seconds> [#seed]`: an original droid-style phrase (sweeps, warbles and blips) made
+  from a seed, so the same seed always gives the same sound. Moods: happy, sad, curious, alarm.
+
+A sound is saved like a move macro (`save sound twinkle: C5 C5 G5 G5 A5 A5 G5:2 /normal`), played by
+its button or `♪twinkle`, and kept in the same `macros.json`. A sound is synthesized into one clip of
+up to 10 s and sent over the call's audio, as today. Shipped songs are public-domain tunes only.
+
+**Moves and sounds together.** `♪name` inside a move line or macro starts that sound at that point and
+does not wait for it: `save hello: ♪droid-happy L30 R60 L30` wiggles while it chirps.
+
+**How it is checked.**
+
+- The simulator draws the robot's trail. A test renders each letter's trail and compares it with the
+  letter's strokes (overlap after thickening both lines to 5 cm, at least 0.7). The same test runs
+  for "PORT OS" at full and half size.
+- The path compiler is tested on its own: the strokes of every letter give moves that end exactly at
+  the next letter's start, within the robot's limits.
+- On the robot (supervised, after R0): "P" and then "PORT OS" at half size, filmed from above by the
+  owner or read off the Roborock app's cleaning map, which shows the path driven.
+- Sounds: every note, glide and droid seed renders to the same samples every time (a checksum test),
+  and a 10 s cap is enforced.
+
+### 3.6 Stop, Go home, and the queue
 
 - **STOP (Esc):** clears the queue, then sends `stop-session` at once, without waiting for the running
   move's reply. The robot halts and stays in remote control, so the next click drives again.
@@ -201,16 +265,18 @@ A **macro** is a named list of moves, stored as exactly the moves Port OS receiv
 - **Bounds come from the endpoint.** The simulator takes the same bounds and copies the robot's
   rules: a newer move takes over and Stop halts at once.
 
-### 3.6 How it maps onto the library
+### 3.7 How it maps onto the library
 
 | Piece | Crate | New or changed |
 |---|---|---|
 | Panel layout, macro row, text fields | `skydive-roborock::panel` | changed |
 | Token → moves, splitting | `skydive-roborock::script` | changed; pure functions |
-| Macros: save, record, load, store | `skydive-roborock::macros` | new |
+| Macros: save, record, load, store, nesting, scale | `skydive-roborock::macros` | new |
+| Letter font and path compiler (strokes → moves) | `skydive-roborock::font` | new; pure functions |
+| Sending a line or macro as one `move-batch` when offered | `skydive-roborock::portos` | changed |
 | Queue, Stop, Go home, idle drop | `skydive-roborock::controls` | changed |
 | `Robot::stop`, `Robot::go_home`, a move that takes over a running one | `skydive-roborock::robot`, `portos.rs`, `skydive-sim` | changed |
-| Note synth | `skydive-roborock::sounds` | changed |
+| Note synth, glides, droid phrases | `skydive-roborock::sounds` | changed |
 
 **Notes.** notes `C4`–`C7` with `#` and `b`, `-` for a rest, and a tempo suffix
 `/slow` (400 ms), `/normal` (250 ms) or `/fast` (150 ms). At most 16 notes and 4 s. The synthesized
@@ -531,7 +597,7 @@ each time, as today.
 |---|---|---|
 | **R0** | **Robot facts** (supervised, about 10 min, a script, no model) | the questions below have measured answers |
 | **R1** | **Move line, Stop, Go home** in the simulator, then on the robot | the move line drives the robot; Stop halts mid-move; Go home docks |
-| **R2** | **Macros**: save, record, play, stored per session | a macro saved in one run plays in the next |
+| **R2** | **Macros**: save, record, play, stored per session; letters, words and songs (3.5); `move-batch` once Port OS has it | a macro saved in one run plays in the next; the robot drives "P", then "PORT OS" at half size |
 | **R3** | **Saved sessions**: `--session`, `sessions`, run log | a second run continues the first's tasks and notes |
 | **R4** | **The agent hears**: audio input in the facade, mixer, robot mic and owner mic; `--view` | the agent answers something said on the owner's mic while driving |
 | **R5** | **One CLI on every OS**: `skydive-cli`, `skydive-windows`, audio lanes on Linux | CI builds and smoke-runs it on Windows, Linux and macOS |
@@ -605,8 +671,9 @@ change that makes driving worse shows up as a number.
 
 7. Finer moves: Port OS extends the Roborock route to shorter durations; R0 picks the step (3.1).
 8. Stop clears the queue and halts the running move (`stop-session` does halt at once). A Go home
-   button docks the robot (3.5).
+   button docks the robot (3.6).
 9. Macros: named, saved moves the robot remembers per session (3.4).
+10. Batches: Port OS gains `remote-control/move-batch`; letters, words and songs persist as macros (3.5).
 
 Still open: a Port OS token limited to one robot (backend).
 
