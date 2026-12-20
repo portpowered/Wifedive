@@ -107,11 +107,19 @@ fn the_microphone_card_shows_text_only_and_clears_in_the_same_call() {
     wait_for(&mut page, "document.body.classList.contains('problem')");
 }
 
+/// Waits until `expr` is true in the page. A page that was just told to navigate answers from the
+/// old document, or not at all while the new one commits (its execution context goes away), so an
+/// evaluation that fails is looked at again, not unwrapped; the deadline reports the last failure.
 fn wait_for(page: &mut browser::Cdp, expr: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while page.eval(expr).unwrap() != json!(true) {
-        assert!(Instant::now() < deadline, "did not see {expr}");
-        std::thread::yield_now();
+    loop {
+        let last = match page.eval(expr) {
+            Ok(Value::Bool(true)) => return,
+            Ok(value) => value.to_string(),
+            Err(e) => e,
+        };
+        assert!(Instant::now() < deadline, "did not see {expr}; the page last answered {last}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
