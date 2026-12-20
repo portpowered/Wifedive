@@ -16,11 +16,11 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use skydive_rtc::{AudioChunk, PacketPath, RtcError, Streamer, StreamerSession, VideoFrame, Viewer, ViewerOptions, ViewerSession};
@@ -33,6 +33,10 @@ use crate::exit::Failure;
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long each side waits for the other's line, and for media to connect after the swap.
 pub const SWAP_TIMEOUT: Duration = Duration::from_secs(30);
+/// A connected session that has heard nothing from the far side for this long is lost: `answer`
+/// stops its run (the robot stops, remote control goes off) and `join` ends (`RELAY_LOST`). Media
+/// and WebRTC's own checks flow several times a second while the session is up.
+pub const LOST_AFTER: Duration = Duration::from_secs(10);
 /// The format of the signalling lines; a line of another version is refused.
 const LINE_VERSION: u64 = 1;
 
@@ -94,6 +98,54 @@ pub struct RelayConfig {
 /// every datagram goes through the relay.
 pub struct TurnPath {
     socket: Arc<TurnSocket>,
+    heard: Arc<Heard>,
+}
+
+/// When a datagram from the far side last came through the relay.
+struct Heard {
+    since: Instant,
+    /// Milliseconds after `since`.
+    last_ms: AtomicU64,
+}
+
+impl Heard {
+    fn new() -> Arc<Heard> {
+        Arc::new(Heard { since: Instant::now(), last_ms: AtomicU64::new(0) })
+    }
+
+    fn touch(&self) {
+        let ms = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_ms.store(ms, Ordering::Relaxed);
+    }
+
+    fn quiet(&self) -> Duration {
+        self.since.elapsed().saturating_sub(Duration::from_millis(self.last_ms.load(Ordering::Relaxed)))
+    }
+}
+
+/// How a session through the relay is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Not connected yet.
+    Connecting,
+    /// Connected, and the far side was heard within [`LOST_AFTER`].
+    Up,
+    /// Connected once, then nothing from the far side for [`LOST_AFTER`] (the network or the relay
+    /// went away, or the session ended).
+    Lost,
+}
+
+fn link(connected: bool, seen: &AtomicBool, heard: &Heard) -> Link {
+    if connected {
+        seen.store(true, Ordering::Relaxed);
+    }
+    if !seen.load(Ordering::Relaxed) {
+        Link::Connecting
+    } else if heard.quiet() >= LOST_AFTER {
+        Link::Lost
+    } else {
+        Link::Up
+    }
 }
 
 impl TurnPath {
@@ -111,7 +163,7 @@ impl TurnPath {
         let local = UdpSocket::bind(SocketAddr::new(host, 0))?;
         let c = &relay.credentials;
         let socket = TurnSocket::allocate(local, relay.server, c.username.clone(), c.password.clone(), RELAY_TIMEOUT)?;
-        Ok(TurnPath { socket: Arc::new(socket) })
+        Ok(TurnPath { socket: Arc::new(socket), heard: Heard::new() })
     }
 
     /// The relayed address peers send to.
@@ -131,7 +183,7 @@ impl TurnPath {
     }
 
     fn handle(&self) -> TurnPath {
-        TurnPath { socket: Arc::clone(&self.socket) }
+        TurnPath { socket: Arc::clone(&self.socket), heard: Arc::clone(&self.heard) }
     }
 }
 
@@ -157,7 +209,11 @@ impl PacketPath for TurnPath {
     }
 
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>> {
-        Ok(self.socket.recv_from(buf, timeout)?.map(|(n, peer)| (peer, self.socket.relayed_addr(), n)))
+        let got = self.socket.recv_from(buf, timeout)?;
+        if got.is_some() {
+            self.heard.touch();
+        }
+        Ok(got.map(|(n, peer)| (peer, self.socket.relayed_addr(), n)))
     }
 }
 
@@ -180,10 +236,19 @@ pub fn offer_line(sdp: &str) -> String {
     json!({ "skydive": "offer", "v": LINE_VERSION, "sdp": sdp }).to_string()
 }
 
-/// The answer as one line for the SSH pipe.
+/// The answer as one line for the SSH pipe. `hears_owner` says whether the far run hands the
+/// owner's voice to its model, so `join` never says it does when it does not.
 #[must_use]
-pub fn answer_line(sdp: &str) -> String {
-    json!({ "skydive": "answer", "v": LINE_VERSION, "sdp": sdp }).to_string()
+pub fn answer_line(sdp: &str, hears_owner: bool) -> String {
+    json!({ "skydive": "answer", "v": LINE_VERSION, "sdp": sdp, "hears_owner": hears_owner }).to_string()
+}
+
+/// What an answer line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub sdp: String,
+    /// Whether the far run's model hears the owner (`--hear` with `owner`, and a model).
+    pub hears_owner: bool,
 }
 
 /// The SDP of an offer line.
@@ -194,11 +259,16 @@ pub fn parse_offer(line: &str) -> Result<String, String> {
     parse_line(line, "offer")
 }
 
-/// The SDP of an answer line; `None` for a line that is not one (the far side's log lines).
+/// An answer line; `None` for a line that is not one (the far side's log lines).
 #[must_use]
-pub fn parse_answer(line: &str) -> Option<Result<String, String>> {
+pub fn parse_answer(line: &str) -> Option<Result<Answer, String>> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
-    (value.get("skydive").and_then(Value::as_str) == Some("answer")).then(|| parse_line(line, "answer"))
+    if value.get("skydive").and_then(Value::as_str) != Some("answer") {
+        return None;
+    }
+    // Missing means no: `join` then says the model does not hear the owner.
+    let hears_owner = value.get("hears_owner").and_then(Value::as_bool).unwrap_or(false);
+    Some(parse_line(line, "answer").map(|sdp| Answer { sdp, hears_owner }))
 }
 
 fn parse_line(line: &str, kind: &str) -> Result<String, String> {
@@ -281,6 +351,15 @@ pub fn ssh_failed(program: &str, e: &io::Error) -> Failure {
     Failure::other("RELAY_SSH_FAILED", format!("join: cannot start {program}: {e}"))
 }
 
+/// The session connected, then the far side went quiet for [`LOST_AFTER`].
+#[must_use]
+pub fn lost() -> Failure {
+    Failure::other(
+        "RELAY_LOST",
+        format!("nothing from the robot's run through the relay for {} s: the connection was lost", LOST_AFTER.as_secs()),
+    )
+}
+
 /// The two sides swapped lines but media did not connect through the relay.
 #[must_use]
 pub fn not_connected() -> Failure {
@@ -302,14 +381,42 @@ pub fn needs_relay(command: &str) -> Failure {
     ))
 }
 
-/// The relay `--turn` names, resolved to an IPv4 address.
+/// The relay `--turn` names (`host:port`), resolved to an IPv4 address: the relayed session is
+/// IPv4 only for now.
 ///
 /// # Errors
-/// It cannot be resolved (a usage error: the flag is wrong).
+/// Not `host:port` (a usage error: the flag is wrong); the name does not resolve, or has no IPv4
+/// address (`RELAY_UNREACHABLE`).
 pub fn resolve(relay: &str) -> Result<SocketAddr, Failure> {
     use std::net::ToSocketAddrs as _;
-    let refused = |why: String| Failure::usage(format!("--turn {relay}: {why}"));
-    relay.to_socket_addrs().map_err(|e| refused(e.to_string()))?.find(SocketAddr::is_ipv4).ok_or_else(|| refused("no IPv4 address".into()))
+    let port = relay.rsplit_once(':').and_then(|(host, port)| (!host.is_empty()).then_some(port)?.parse::<u16>().ok());
+    if port.is_none() {
+        return Err(Failure::usage(format!("--turn {relay}: not host:port")));
+    }
+    let unreachable = |why: String| Failure::other("RELAY_UNREACHABLE", format!("--turn {relay}: {why}"));
+    let mut addrs = relay.to_socket_addrs().map_err(|e| unreachable(format!("cannot resolve it: {e}")))?;
+    addrs.find(SocketAddr::is_ipv4).ok_or_else(|| unreachable("no IPv4 address (the relay is reached over IPv4 only for now)".into()))
+}
+
+/// Whether `name` is a Docker container name (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`).
+#[must_use]
+pub fn valid_container(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && chars.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
+/// The options `join` gives an SSH program whose name ends in `ssh` (OpenSSH's): no prompt (key
+/// authentication only, so a passphrase prompt cannot eat the swap's time or hang unseen), a
+/// connect timeout, and keepalives so a dropped network ends the session within about 15 s.
+/// Another program gets none.
+#[must_use]
+pub fn ssh_options(program: &str) -> Vec<&'static str> {
+    let name = Path::new(program).file_stem().map_or_default(|s| s.to_string_lossy().to_ascii_lowercase());
+    if name.ends_with("ssh") {
+        vec!["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The owner's side: offers, then receives the picture and sends this computer's voice.
@@ -337,7 +444,7 @@ impl Joiner {
     pub fn accept(self, answer_sdp: &str) -> Result<JoinSession, RelayError> {
         self.path.permit(answer_sdp);
         let session = self.viewer.accept(answer_sdp)?;
-        Ok(JoinSession { session, sent: AtomicU64::new(0), _path: self.path })
+        Ok(JoinSession { session, sent: AtomicU64::new(0), seen: AtomicBool::new(false), path: self.path })
     }
 }
 
@@ -345,7 +452,8 @@ impl Joiner {
 pub struct JoinSession {
     session: ViewerSession,
     sent: AtomicU64,
-    _path: TurnPath,
+    seen: AtomicBool,
+    path: TurnPath,
 }
 
 impl JoinSession {
@@ -374,6 +482,12 @@ impl JoinSession {
         self.session.connected()
     }
 
+    /// How the session is doing ([`Link::Lost`] after [`LOST_AFTER`] without the far side).
+    #[must_use]
+    pub fn link(&self) -> Link {
+        link(self.session.connected(), &self.seen, &self.path.heard)
+    }
+
     /// Whether the far side takes the voice this side sends.
     #[must_use]
     pub fn sends_audio(&self) -> bool {
@@ -390,12 +504,13 @@ impl Answerer {
     ///
     /// # Errors
     /// The relay refused or did not answer, or the offer cannot be answered.
-    pub fn answer(relay: &RelayConfig, offer_sdp: &str) -> Result<(AnswerSession, String), RelayError> {
+    pub fn answer(relay: &RelayConfig, offer_sdp: &str, hears_owner: bool) -> Result<(AnswerSession, String), RelayError> {
         let path = TurnPath::allocate(relay)?;
         path.permit(offer_sdp);
         let handle = path.handle();
         let (session, sdp) = Streamer::answer(Box::new(path), offer_sdp)?;
-        Ok((AnswerSession { session: Arc::new(session), voice: Mutex::new(None), _path: handle }, answer_line(&sdp)))
+        let session = AnswerSession { session: Arc::new(session), voice: Mutex::new(None), seen: AtomicBool::new(false), path: handle };
+        Ok((session, answer_line(&sdp, hears_owner)))
     }
 }
 
@@ -403,7 +518,8 @@ impl Answerer {
 pub struct AnswerSession {
     session: Arc<StreamerSession>,
     voice: Mutex<Option<VoicePump>>,
-    _path: TurnPath,
+    seen: AtomicBool,
+    path: TurnPath,
 }
 
 impl AnswerSession {
@@ -416,6 +532,12 @@ impl AnswerSession {
     #[must_use]
     pub fn connected(&self) -> bool {
         self.session.connected()
+    }
+
+    /// How the session is doing ([`Link::Lost`] after [`LOST_AFTER`] without the far side).
+    #[must_use]
+    pub fn link(&self) -> Link {
+        link(self.session.connected(), &self.seen, &self.path.heard)
     }
 
     /// Hands the owner's voice (48 kHz mono) to `sink` from now on, on a thread of its own: in the
@@ -555,9 +677,11 @@ mod tests {
         let offer_sdp = parse_offer(&offer).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(offer_sdp.contains("typ relay") && !offer_sdp.contains("typ host"), "only the relayed address is offered");
 
-        let (answerer, answer) = Answerer::answer(&relay, &offer_sdp).unwrap_or_else(|e| unreachable!("answer: {e}"));
+        let (answerer, answer) = Answerer::answer(&relay, &offer_sdp, true).unwrap_or_else(|e| unreachable!("answer: {e}"));
         assert!(!answer.contains('\n') && !answer.contains(PASS) && !answer.contains(USER));
-        let answer_sdp = parse_answer(&answer).unwrap_or_else(|| unreachable!("an answer line")).unwrap_or_else(|e| unreachable!("{e}"));
+        let answer = parse_answer(&answer).unwrap_or_else(|| unreachable!("an answer line")).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(answer.hears_owner);
+        let answer_sdp = answer.sdp;
         assert!(answer_sdp.contains("typ relay") && !answer_sdp.contains("typ host"));
 
         // The owner's voice goes into the mixer's `owner` source, as in the run.
@@ -576,6 +700,7 @@ mod tests {
             .unwrap_or_else(|e| unreachable!("{e}"));
 
         let session = joiner.accept(&answer_sdp).unwrap_or_else(|e| unreachable!("accept: {e}"));
+        assert_eq!((session.link(), answerer.link()), (Link::Connecting, Link::Connecting));
         until("both sides to connect through the relay", || session.connected() && answerer.connected());
         assert!(session.sends_audio(), "the answer takes the owner's voice");
         let frames = session.frames();
@@ -598,6 +723,18 @@ mod tests {
         assert!(answerer.samples_heard() > 0 && session.samples_sent() > 0);
         let stats = fake.core().stats;
         assert!(stats.sends + stats.channel_datas > 0, "media went through the relay: {stats:?}");
+        assert_eq!((session.link(), answerer.link()), (Link::Up, Link::Up));
+
+        // The relay goes away: after LOST_AFTER without the far side, both sides call it lost.
+        drop(fake);
+        let gone = Instant::now();
+        let deadline = Instant::now() + LOST_AFTER + DEADLINE;
+        while (session.link(), answerer.link()) != (Link::Lost, Link::Lost) {
+            assert!(Instant::now() < deadline, "the lost relay was never noticed");
+            answerer.push_frame(W, H, &picture(n));
+            std::thread::sleep(Duration::from_millis(20)); // the test source's pace
+        }
+        assert!(gone.elapsed() >= LOST_AFTER.saturating_sub(Duration::from_secs(1)), "not lost before LOST_AFTER");
         drop(session);
         drop(answerer);
     }
@@ -617,10 +754,13 @@ mod tests {
     fn lines_round_trip_and_bad_ones_are_named_without_quoting_them() {
         let sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\na=candidate:1 1 udp 16777215 203.0.113.9 50000 typ relay\r\n";
         assert_eq!(parse_offer(&offer_line(sdp)).as_deref(), Ok(sdp));
-        assert_eq!(parse_answer(&answer_line(sdp)), Some(Ok(sdp.to_owned())));
+        assert_eq!(parse_answer(&answer_line(sdp, true)), Some(Ok(Answer { sdp: sdp.to_owned(), hears_owner: true })));
+        assert_eq!(parse_answer(&answer_line(sdp, false)), Some(Ok(Answer { sdp: sdp.to_owned(), hears_owner: false })));
+        let older = json!({"skydive": "answer", "v": 1, "sdp": sdp}).to_string();
+        assert_eq!(parse_answer(&older).and_then(Result::ok).map(|a| a.hears_owner), Some(false), "missing means no");
         assert_eq!(parse_answer("{\"t_ms\":1,\"event\":\"state\"}"), None, "a log line is not an answer");
         assert_eq!(parse_answer("warning: something"), None);
-        assert!(parse_offer(&answer_line(sdp)).is_err(), "an answer is not an offer");
+        assert!(parse_offer(&answer_line(sdp, true)).is_err(), "an answer is not an offer");
         let newer = json!({"skydive": "offer", "v": 2, "sdp": "SECRETSDP"}).to_string();
         assert!(parse_offer(&newer).is_err_and(|e| e.contains("format 2") && !e.contains("SECRETSDP")));
         assert!(parse_offer("SECRETSDP garbage").is_err_and(|e| !e.contains("SECRETSDP")));
@@ -648,5 +788,31 @@ mod tests {
         );
         assert_eq!(shell_word(""), "''");
         assert_eq!(shell_word("a;rm -rf /"), "'a;rm -rf /'");
+    }
+
+    #[test]
+    fn container_names_ssh_options_and_relay_addresses_are_checked() {
+        for good in ["skydive-roborock", "robot_kitchen.1", "R2"] {
+            assert!(valid_container(good), "{good}");
+        }
+        for bad in ["", "-it", ".x", "a b", "a;b", "robot/kitchen", "émile"] {
+            assert!(!valid_container(bad), "{bad}");
+        }
+        let keepalive = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
+        for ssh in ["ssh", "/usr/bin/ssh", r"C:\Windows\System32\OpenSSH\ssh.exe", "portos-fake-ssh"] {
+            assert_eq!(ssh_options(ssh), keepalive, "{ssh}");
+        }
+        assert!(ssh_options("plink").is_empty() && ssh_options("my-tunnel").is_empty());
+        assert_eq!(
+            resolve("127.0.0.1:3478").map_err(|f| f.to_string()),
+            Ok("127.0.0.1:3478".parse().unwrap_or_else(|e| unreachable!("{e}")))
+        );
+        for bad in ["relay.example.net", ":3478", "relay:port", "relay:70000"] {
+            let f = resolve(bad).unwrap_err();
+            assert_eq!(f.exit, exit::USAGE, "{bad}: {f}");
+        }
+        // No name lookup here (no network in tests): an IPv6 literal resolves without one.
+        let f = resolve("[::1]:3478").unwrap_err();
+        assert_eq!((f.exit, f.reason()), (exit::FAILURE, Some("RELAY_UNREACHABLE")), "IPv6 only is not reached: {f}");
     }
 }

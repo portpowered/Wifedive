@@ -6,11 +6,13 @@
 //! shell), drops the `docker exec -i <container>` part and runs the rest here, with
 //! `skydive-roborock` replaced by the program `PORTOS_FAKE_SSH_PROGRAM` names. Its standard output
 //! and error are the child's; its standard input is copied to the child's, and when it ends the
-//! child's is closed too, as the far end of a real SSH session sees. A child still running 30 s
+//! child's is closed too, as the far end of a real SSH session sees. A child still running 20 s
 //! after that is killed: nothing outlives the test.
 //!
-//! With `PORTOS_FAKE_SSH_LOG` set, it appends `target <target>`, `command <command>` and, once the
-//! child has ended, `exit <code>` lines to that file. It exits with the child's code (255 for its
+//! Options are taken as ssh takes them: `-o <option>` (and `-p`, `-l`, `-i`, `-F`, `-J` with their
+//! value) or a flag such as `-T`. With `PORTOS_FAKE_SSH_LOG` set, it appends `options <options>`,
+//! `target <target>`, `command <command>` and, once the child has ended, `exit <code>` lines to
+//! that file. It exits with the child's code (255 for its
 //! own failures, as ssh does).
 
 use std::io::{Read, Write};
@@ -18,8 +20,12 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How long the child may run after its input has ended.
-const GRACE: Duration = Duration::from_secs(30);
+/// How long the child may run after its input has ended: less than the 30 s `join` waits before
+/// it kills this program, so the child is never left behind.
+const GRACE: Duration = Duration::from_secs(20);
+
+/// ssh's options that take a value (the ones `join` or a test may pass).
+const WITH_VALUE: [&str; 6] = ["-o", "-p", "-l", "-i", "-F", "-J"];
 
 fn log(line: &str) {
     if let Some(path) = std::env::var_os("PORTOS_FAKE_SSH_LOG")
@@ -63,10 +69,23 @@ fn fail(why: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).skip_while(|a| a.starts_with('-')).collect();
+    let mut args = std::env::args().skip(1).peekable();
+    let mut options = Vec::new();
+    while let Some(option) = args.next_if(|a| a.starts_with('-')) {
+        if WITH_VALUE.contains(&option.as_str()) {
+            let Some(value) = args.next() else {
+                return fail(&format!("{option} needs a value"));
+            };
+            options.push(format!("{option} {value}"));
+        } else {
+            options.push(option);
+        }
+    }
+    let args: Vec<String> = args.collect();
     let [target, command] = args.as_slice() else {
-        return fail("usage: portos-fake-ssh [-<option>...] <target> <command>");
+        return fail("usage: portos-fake-ssh [-<option> [value]...] <target> <command>");
     };
+    log(&format!("options {}", options.join(" ")));
     log(&format!("target {target}"));
     log(&format!("command {command}"));
     let words = match split(command) {

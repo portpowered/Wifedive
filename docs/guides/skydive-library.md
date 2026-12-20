@@ -363,7 +363,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
@@ -389,12 +389,13 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
 | `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
 | `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
-| `RELAY_UNREACHABLE` | 1 | `answer` or `join`: the TURN relay gave no allocation (no answer, or an error) | Check the `--turn` address and outbound UDP (`check` tries it) |
+| `RELAY_UNREACHABLE` | 1 | `answer` or `join`: the `--turn` name does not resolve or has no IPv4 address, or the TURN relay gave no allocation (no answer, or an error) | Check the `--turn` address and outbound UDP (`check` tries it) |
 | `RELAY_SSH_FAILED` | 1 | `join`: the SSH program could not be started | Check `--ssh` and that `ssh` is installed |
 | `RELAY_NO_OFFER` | 1 | `answer`: no offer line on standard input within 30 s, or it ended first | Start it through `join`, not on its own |
-| `RELAY_NO_ANSWER` | 1 | `join`: the far side ended before it answered (its exit code is in the message, its lines are above), or did not answer within 30 s | Read the far side's lines; check the container name and the far flags after `--` |
-| `RELAY_BAD_SDP` | 1 | `answer` or `join`: the other side's line is not an offer or answer of this version, or its SDP cannot be used | Use the same version of `skydive-roborock` on both sides |
+| `RELAY_NO_ANSWER` | 1 | `join`: the far side ended before it answered (its exit code is in the message, its lines are above; with OpenSSH, 255 is often a prompt `BatchMode` refused), or did not answer within 30 s | Read the far side's lines; check the container name and the far flags after `--` |
+| `RELAY_BAD_SDP` | 1 | `answer` or `join`: the other side's line is not text, not an offer or answer of this version, or its SDP cannot be used | Use the same version of `skydive-roborock` on both sides |
 | `RELAY_FAILED` | 1 | `answer` or `join`: the WebRTC session could not be set up (a codec or a thread) | Start again |
+| `RELAY_LOST` | 1 | `join`: the session connected, then nothing came from the far run through the relay for 10 s (the network or the relay went away); the far run stops itself the same way | Check the network and the relay, then join again |
 | `RELAY_NOT_CONNECTED` | 1 | `join`: no media through the relay within 30 s of the answer | Check that both sides reach the same relay over UDP |
 | `RELAY_REMOTE_FAILED` | 1 | `join`: the far run ended with a non-zero exit code after it answered | Read its last lines (above) and its own reason |
 | `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`, `join --mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` (`--mic off`) |
@@ -473,31 +474,72 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
   join vm --container robot-kitchen -- --config /config/robot.toml --log json
 ```
 
-- `join <target>` runs `ssh -T <target> docker exec -i <container> skydive-roborock <far flags>
-  answer`, each word quoted for the VM's shell. The far flags are what comes after `--`; they go
-  before `answer`, as a run's flags do. `--container` defaults to `skydive-roborock`; `--ssh` names
-  another SSH program.
-- The two sides swap one line each over that pipe: `join` writes the offer, `answer` writes the
-  answer (`{"skydive": "offer"|"answer", "v": 1, "sdp": ...}`). The lines carry SDP only: codecs,
-  the session's ICE and DTLS values and the relayed addresses; never a token or the relay's
-  password. Every other line the far run writes (its log) is shown by `join` (a `remote` event).
+- `join` starts an attended run. `answer` is the run itself, in an idle container. It is not a
+  window onto a run that is already going: joining one of those is not built yet (it needs a local
+  IPC into the run). The pipe stays open for the run's life.
+- `join <target>` runs `ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 -o
+  ServerAliveCountMax=3 -T <target> docker exec -i <container> skydive-roborock <far flags> answer`,
+  each word quoted for the VM's shell.
+  - The far flags are what comes after `--`. They go before `answer`, as a run's flags do.
+  - `--container` defaults to `skydive-roborock` and must be a container name
+    (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`).
+  - `--ssh` names another SSH program. The `-o` options go only to a program whose name ends in
+    `ssh`. Any other program must not prompt, and must end when the network does.
+  - With OpenSSH, use key authentication without a prompt (ssh-agent) and a host key already
+    accepted: `BatchMode=yes` turns a prompt into a quick failure (`RELAY_NO_ANSWER`).
+  - SSH runs in a process group of its own, so Ctrl-C reaches only `join`.
+- The two sides swap one line each over that pipe:
+  - `join` writes the offer (`{"skydive": "offer", "v": 1, "sdp": ...}`).
+  - `answer` writes the answer (`{"skydive": "answer", "v": 1, "sdp": ..., "hears_owner": true|false}`).
+  - The lines carry SDP only: codecs, the session's ICE and DTLS values and the relayed addresses.
+    Never a token or the relay's password.
+  - Every other line the far run writes on standard output (its JSON log, its summary) is shown by
+    `join` as a `remote` event. Its text log comes through SSH's error stream.
 - `answer` reads the offer within 30 s, answers, then runs as a run does with the same flags:
-  the panel goes to `join`, and the owner's voice goes to the model (`--hear owner`, the
-  default; `--owner-mic` is refused, the VM has no microphone). It says when the voice first
-  arrives (`mic`: `the owner's voice from join reaches the model`). The run stops, as with Ctrl-C,
-  when its standard input ends: `join` closing the pipe, or the SSH session dropping.
-- `join --mic on|hold|off`: this computer's microphone goes to the robot's call (`on`, the
-  default on Windows; `hold` only while Space is held in the window; `off`, the default elsewhere).
-  It tells you: `this computer's microphone is going to the robot's call: the model hears it
-  (--mic off to stop)`. `--no-view` opens no window (talk only).
-- `join` ends on Ctrl-C, when you close its window, or when the far run ends; it then closes the
-  pipe and waits up to 30 s for SSH to end (and kills it after). A far run that ends with a
-  failure ends `join` with `RELAY_REMOTE_FAILED`; one that cannot answer, with `RELAY_NO_ANSWER`.
+  - The panel goes to `join`.
+  - The owner's voice goes to the model with `--hear owner` (the default). It says when the voice
+    first arrives (`mic`: `the owner's voice from join reaches the model`).
+  - Without `owner` in `--hear`, or with `--no-agent`, the answer says `hears_owner: false`. `join`
+    then warns `the robot's run does not hand your voice to its model ...` and keeps the
+    microphone off.
+  - `--owner-mic on|hold` and `--view` are refused (`USAGE`): the VM has no microphone or screen.
+- The far run stops, as on Ctrl-C (robot stopped, remote control off, the session saved), when
+  either of these happens:
+  - its standard input ends: `join` closed the pipe (`relay`: `join closed the pipe: stopping`), or
+    the SSH session ended;
+  - nothing has come from the owner through the relay for 10 s after connecting (`relay` warning:
+    `nothing from the owner through the relay for 10 s: stopping the run`). This covers a dropped
+    network that the VM's sshd has not noticed.
+- `join --mic on|hold|off`: this computer's microphone goes to the robot's call.
+  - `on` is the default on Windows; `hold` sends only while Space is held in the window; `off` is
+    the default elsewhere.
+  - It tells you: `this computer's microphone is going to the robot's call: the model hears it
+    (--mic off to stop)`.
+  - `--no-view` opens no window (talk only).
+- `join` ends when any of these happens:
+  - Ctrl-C;
+  - you close its window;
+  - `--seconds N` is up (counted from when media connects);
+  - the far run ends;
+  - the connection goes quiet for 10 s (`RELAY_LOST`), or media never connects within 30 s
+    (`RELAY_NOT_CONNECTED`).
+
+  It then closes the pipe and waits up to 30 s for SSH to end (and kills it after). Its exit code
+  is then decided like this:
+  - 0 if the far run exited 0;
+  - `RELAY_REMOTE_FAILED` if the far run ended with a failure;
+  - `RELAY_NO_ANSWER` if the far run could not answer.
+
   Its last line counts the pictures received and the seconds of voice sent.
 - Both sides need the relay: `--turn host:port` and `--turn-credentials FILE` (or `turn` and
-  `turn_credentials` in `--config`). The file holds `{"username": "...", "password": "..."}`; the
-  credentials are never an argument, an environment value or a log line. Each side offers only
-  its relayed address, so every packet goes through the relay.
+  `turn_credentials` in `--config`).
+  - The relay is reached over IPv4 only for now. A name that does not resolve, or has no IPv4
+    address, is `RELAY_UNREACHABLE`.
+  - The file holds `{"username": "...", "password": "..."}`. These are long-term static
+    credentials: per-session TURN credentials, like the ones Port OS hands out for the camera's
+    relay, are not supported yet.
+  - The credentials are never an argument, an environment value or a log line.
+  - Each side offers only its relayed address, so every packet goes through the relay.
 
 The library pieces are `skydive_roborock::relay`: `Joiner` and `Answerer`, `TurnPath` (a
 `skydive_rtc::PacketPath` over `skydive_turn::TurnSocket`) and the line helpers.

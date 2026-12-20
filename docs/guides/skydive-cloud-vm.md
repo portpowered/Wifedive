@@ -102,11 +102,20 @@ log = "json"
 
 ### Talk to the run from your desktop
 
-`skydive-roborock join` on your desktop starts the run inside the container with `docker exec`
-over SSH, then sends your microphone to it and shows you its panel, through a TURN relay
-([the details](skydive-library.md#talking-to-a-run-far-away-join-and-answer)). The run then lives
-as long as `join` does, so the container itself only waits: start it with `sleep` instead of the
-run, with the relay's credentials mounted next to the tokens.
+A container runs in one of two modes:
+
+- **Unattended (above):** the container is the run. systemd or Docker's restart policy and the
+  exit codes decide what happens when it stops.
+- **Attended, through `join`:** the container is idle (`--entrypoint sleep ... infinity`, the same
+  mounts and limits). `skydive-roborock join` on your desktop starts the run in it with
+  `docker exec` over SSH, then sends your microphone to it and shows you its panel, through a TURN
+  relay ([the details](skydive-library.md#talking-to-a-run-far-away-join-and-answer)). The run
+  lives as long as the SSH session: it ends when `join` leaves or the connection is lost, and its
+  exit code goes back to `join`, not to a restart policy.
+
+You cannot yet `join` an unattended run that is already going: that would need a local IPC into
+the run. For an attended run, start the container with `sleep` instead of the run, and mount the
+relay's credentials next to the tokens:
 
 ```sh
 ssh vm 'sudo install -d -o 10001 -g 10001 -m 0700 /run/skydive/turn'
@@ -137,13 +146,27 @@ turn_credentials = "/run/secrets/turn/turn.json"
 log = "json"
 ```
 
-- The far run's log lines show on your desktop; its exit code decides `join`'s (a failure ends
-  `join` with `RELAY_REMOTE_FAILED`).
-- Ctrl-C in `join`, or closing its window, closes the pipe; the run stops as it does on Ctrl-C
-  (remote control off, the session saved). A dropped SSH connection stops it the same way.
-- Do not `join` a container that already runs the robot under systemd as in section 3: that
-  would start a second run on the same robot and session (the session lock refuses it).
-- The media goes through the relay only; the container still listens on no port.
+- **SSH must not prompt.** `join` runs OpenSSH with `BatchMode=yes`, so use key authentication
+  (ssh-agent or a key without a passphrase) and accept the VM's host key once beforehand with a
+  plain `ssh vm`. A prompt would fail at once rather than hang.
+- **The far run's lines and exit code come back.** Its log lines show on your desktop, and its
+  exit code decides `join`'s: a failure ends `join` with `RELAY_REMOTE_FAILED`.
+- **Ctrl-C reaches only `join`** (SSH runs in its own process group). Ctrl-C, closing the window
+  or `--seconds` closes the pipe. The run then stops as it does on Ctrl-C (robot stopped, remote
+  control off, the session saved), and `join` exits 0 when the run exits 0.
+- **A dropped network stops the run too**, two ways:
+  - `join` gives OpenSSH `ServerAliveInterval=5` and `ServerAliveCountMax=3`, so a dead connection
+    ends `join`'s side of SSH within about 15 s. That alone does not reach the VM: sshd there may
+    not notice for a long time.
+  - The far run stops itself when nothing has come from you through the relay for 10 s after it
+    connected (`relay` warning: `nothing from the owner through the relay for 10 s: stopping the
+    run`). On your side, `join` ends with `RELAY_LOST`.
+- **Do not `join` a container that already runs the robot** under systemd as in section 3. That
+  would start a second run on the same robot and session, and the session lock refuses it.
+- **The media goes through the relay only**; the container still listens on no port.
+- **The relay credentials are static.** `turn.json` holds long-term credentials. Per-session TURN
+  credentials, like the ones Port OS hands out for the robot's camera relay, are not supported yet,
+  so keep the file as private as the tokens.
 
 ## 4. The validation ladder
 

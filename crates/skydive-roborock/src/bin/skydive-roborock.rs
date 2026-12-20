@@ -298,6 +298,9 @@ struct JoinArgs {
     /// A test tone instead of the microphone (for tests).
     #[arg(long, hide = true)]
     test_tone: bool,
+    /// Stop this many seconds after media connects (as Ctrl-C does).
+    #[arg(long)]
+    seconds: Option<u64>,
     /// The far run's flags, before its `answer` (`-- --config /config/robot.toml`).
     #[arg(last = true)]
     args: Vec<String>,
@@ -726,7 +729,8 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
     }
     let summary = timeline.summary();
     match log.format() {
-        LogFormat::Text => println!("{summary}"),
+        // `answer`'s standard output may be gone with `join`: the session is still saved below.
+        LogFormat::Text => print_line(&summary),
         LogFormat::Json => log.line("info", "summary", json!({ "msg": summary, "moves": timeline.moves_answered() })),
     }
     // A sign-in that went away mid-run is why the run ended, whatever the call said.
@@ -752,6 +756,13 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
         Some(f) => Err(f),
         None => result.map(drop),
     }
+}
+
+/// One line on standard output; one that cannot be written (`answer`'s, gone with `join`) is
+/// dropped rather than ending the run before it saves.
+fn print_line(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 /// Tells the macro files' problems and gives the controls the run's step sizes (the one source the
@@ -1252,6 +1263,11 @@ fn wait_for(stop: &Stop, limit: Duration, done: impl Fn() -> bool) -> Option<()>
 /// Ctrl-C (or `SIGTERM`, as `docker stop` sends) sets `stop` the first time; a second one ends the
 /// process.
 fn watch_ctrl_c(stop: &Stop, log: &Log) {
+    watch_ctrl_c_saying(stop, log, "stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
+}
+
+/// [`watch_ctrl_c`], telling `line` on the first one.
+fn watch_ctrl_c_saying(stop: &Stop, log: &Log, line: &'static str) {
     let stop = stop.clone();
     let log = log.clone();
     std::thread::spawn(move || {
@@ -1260,7 +1276,7 @@ fn watch_ctrl_c(stop: &Stop, log: &Log) {
         };
         rt.block_on(async {
             if interrupted().await {
-                log.say("state", "stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
+                log.say("state", line);
                 stop.stop();
             }
             if interrupted().await {
@@ -1336,21 +1352,30 @@ fn relay_config(settings: &Settings, log: &Log, command: &str) -> Result<RelayCo
     Ok(RelayConfig { server: relay::resolve(turn)?, credentials })
 }
 
+/// What `answer` read as the offer.
+enum Offered {
+    Line(String),
+    NotText,
+    Ended,
+}
+
 /// Reads standard input on a thread: its first line, then a message (or a dropped sender) when it
 /// ends.
-fn read_stdin_lines() -> (std::sync::mpsc::Receiver<Option<String>>, std::sync::mpsc::Receiver<()>) {
-    use std::io::BufRead as _;
+fn read_stdin_lines() -> (std::sync::mpsc::Receiver<Offered>, std::sync::mpsc::Receiver<()>) {
+    use std::io::{BufRead as _, Read as _};
     let (first_tx, first) = std::sync::mpsc::channel();
     let (ended_tx, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut lines = std::io::stdin().lock().lines();
-        let _ = first_tx.send(lines.next().and_then(Result::ok));
+        let mut input = std::io::stdin().lock();
+        let mut line = Vec::new();
+        let offered = match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => Offered::Ended,
+            Ok(_) => String::from_utf8(line).map_or(Offered::NotText, Offered::Line),
+        };
+        let _ = first_tx.send(offered);
         // Nothing more is read from `join`; only the end of the pipe matters.
-        for line in lines {
-            if line.is_err() {
-                break;
-            }
-        }
+        let mut rest = [0u8; 1024];
+        while matches!(input.read(&mut rest), Ok(n) if n > 0) {}
         let _ = ended_tx.send(());
     });
     (first, ended)
@@ -1359,12 +1384,16 @@ fn read_stdin_lines() -> (std::sync::mpsc::Receiver<Option<String>>, std::sync::
 /// `skydive-roborock [run flags] answer`: one offer line in, one answer line out, then the run with
 /// the owner far away.
 fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
+    if args.view {
+        return Err(Failure::usage("answer has no window: the panel goes to join (drop --view)"));
+    }
     check_hearing(args)?;
     let relay = relay_config(settings, log, "answer")?;
     let (first, hangup) = read_stdin_lines();
     let offer = match first.recv_timeout(relay::SWAP_TIMEOUT) {
-        Ok(Some(line)) => line,
-        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+        Ok(Offered::Line(line)) => line,
+        Ok(Offered::NotText) => return Err(RelayError::BadLine("answer: the offer line is not text".into()).into()),
+        Ok(Offered::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             return Err(relay::no_offer("standard input ended before an offer line"));
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -1372,42 +1401,74 @@ fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failur
         }
     };
     let offer = relay::parse_offer(&offer).map_err(|why| Failure::from(RelayError::BadLine(format!("answer: {why}"))))?;
-    let (session, line) = Answerer::answer(&relay, &offer)?;
+    // `join` says whether the model hears the owner from this, never more than is true.
+    let hears_owner = !args.no_agent && args.hear.contains(&Hear::Owner);
+    let (session, line) = Answerer::answer(&relay, &offer, hears_owner)?;
     {
         use std::io::Write as _;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     }
-    log.say("relay", "answered join: the panel goes to the owner and their voice to the model, through the relay");
-    let session = Arc::new(session);
-    {
-        let (session, log) = (Arc::clone(&session), log.clone());
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + relay::SWAP_TIMEOUT;
-            while !session.connected() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
-            }
-            if session.connected() {
-                log.say("relay", "the owner is connected through the relay");
-            } else {
-                log.warn("relay", &format!("{}; the run goes on without the owner", relay::not_connected()));
-            }
-        });
+    if hears_owner {
+        log.say("relay", "answered join: the panel goes to the owner and their voice to the model, through the relay");
+    } else {
+        log.say("relay", "answered join: the panel goes to the owner through the relay; their voice is not handed to a model");
     }
-    let peer = Peer::new(session, hangup, log);
+    let peer = Peer::new(Arc::new(session), hangup, log);
+    watch_owner(&peer, log);
     run(args, settings, log, None, Some(&peer))
+}
+
+/// Tells when the owner connects, and stops the run when their connection has been lost for
+/// [`relay::LOST_AFTER`]: a run that `join` started never goes on unwatched.
+fn watch_owner(peer: &Peer, log: &Log) {
+    let (session, stop, log) = (Arc::clone(&peer.session), peer.stop.clone(), log.clone());
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+        let mut up = false;
+        while !stop.is_stopped() {
+            match session.link() {
+                relay::Link::Connecting if Instant::now() > deadline => {
+                    log.warn("relay", &format!("{}; the run goes on until join leaves", relay::not_connected()));
+                    return;
+                }
+                relay::Link::Connecting => {}
+                relay::Link::Up if !up => {
+                    up = true;
+                    log.say("relay", "the owner is connected through the relay");
+                }
+                relay::Link::Up => {}
+                relay::Link::Lost => {
+                    log.warn(
+                        "relay",
+                        &format!("nothing from the owner through the relay for {} s: stopping the run", relay::LOST_AFTER.as_secs()),
+                    );
+                    stop.stop();
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100)); // a poll interval
+        }
+    });
 }
 
 /// What `join`'s output reader saw on the far side's standard output.
 enum Far {
-    Answer(Result<String, String>),
+    Answer(Result<relay::Answer, String>),
     Ended,
 }
 
 /// `skydive-roborock join <target>`: the far run answers over SSH, then its panel shows here and
 /// this computer's microphone goes to its call, through the relay.
 fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure> {
+    let mode = join_mic(j)?;
+    let relay = relay_config(settings, log, "join")?;
+    join_rest(log, j, mode, &relay)
+}
+
+/// `join`'s microphone mode (`--mic`), with the flags that cannot work refused.
+fn join_mic(j: &JoinArgs) -> Result<OwnerMic, Failure> {
     let mode = match j.mic {
         Some(OwnerMicArg::On) => OwnerMic::On,
         Some(OwnerMicArg::Hold) => OwnerMic::Hold,
@@ -1422,18 +1483,31 @@ fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure
     if mode != OwnerMic::Off && !cfg!(windows) && !j.test_tone {
         return Err(Failure::usage("this computer's microphone opens only on Windows for now: use --mic off"));
     }
-    let relay = relay_config(settings, log, "join")?;
-    let (joiner, offer) = Joiner::offer(&relay)?;
+    if !relay::valid_container(&j.container) {
+        return Err(Failure::usage(format!("--container {:?}: not a container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)", j.container)));
+    }
+    Ok(mode)
+}
 
-    let mut ssh = std::process::Command::new(&j.ssh)
+/// `join`'s second half, once it has its flags checked.
+fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Result<(), Failure> {
+    // Ctrl-C reaches only `join` (SSH runs in a process group of its own): it closes the pipe, so
+    // the far run stops, and its exit code still comes back.
+    let stop = Stop::new();
+    watch_ctrl_c_saying(&stop, log, "stopping: closing the pipe, so the robot's run stops (Ctrl-C again to quit now)");
+    let (joiner, offer) = Joiner::offer(relay)?;
+
+    let mut command = std::process::Command::new(&j.ssh);
+    command
+        .args(relay::ssh_options(&j.ssh))
         .arg("-T")
         .arg(&j.target)
         .arg(relay::remote_command(&j.container, &j.args))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .spawn()
-        .map_err(|e| relay::ssh_failed(&j.ssh, &e))?;
+        .stderr(std::process::Stdio::inherit());
+    own_process_group(&mut command);
+    let mut ssh = command.spawn().map_err(|e| relay::ssh_failed(&j.ssh, &e))?;
     log.say("relay", &format!("asking {} to answer over {} ...", j.target, j.ssh));
     let far = forward_far_lines(&mut ssh, log);
     let mut to_far = ssh.stdin.take();
@@ -1444,20 +1518,32 @@ fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure
             let _ = writeln!(pipe, "{offer}").and_then(|()| pipe.flush());
         }
     }
-    let answer = match far.recv_timeout(relay::SWAP_TIMEOUT) {
-        Ok(Far::Answer(a)) => a,
-        Ok(Far::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            drop(to_far);
-            return Err(relay::no_answer(end_child(&mut ssh).and_then(|s| s.code())));
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            let _ = ssh.kill();
-            let _ = ssh.wait();
-            return Err(relay::no_answer(None));
+    let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+    let answer = loop {
+        match far.recv_timeout(Duration::from_millis(100)) {
+            Ok(Far::Answer(a)) => break a,
+            Ok(Far::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                drop(to_far);
+                return Err(relay::no_answer(end_child(&mut ssh).and_then(|s| s.code())));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if stop.is_stopped() => {
+                drop(to_far);
+                end_child(&mut ssh);
+                return Ok(());
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() > deadline => {
+                drop(to_far);
+                let _ = ssh.kill();
+                let _ = ssh.wait();
+                return Err(relay::no_answer(None));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
-    let session = match answer.map_err(|why| RelayError::BadLine(format!("join: {why}"))).and_then(|sdp| joiner.accept(&sdp)) {
-        Ok(s) => Arc::new(s),
+    let accepted =
+        answer.map_err(|why| RelayError::BadLine(format!("join: {why}"))).and_then(|a| Ok((joiner.accept(&a.sdp)?, a.hears_owner)));
+    let (session, hears_owner) = match accepted {
+        Ok((s, hears)) => (Arc::new(s), hears),
         Err(e) => {
             drop(to_far);
             end_child(&mut ssh);
@@ -1466,15 +1552,24 @@ fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure
     };
     log.say("relay", "the robot's run answered; connecting through the relay ...");
 
-    let stop = Stop::new();
-    watch_ctrl_c(&stop, log);
     let view = (!j.no_view).then(|| View::new(mode == OwnerMic::Hold));
     let shown = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let frames = show_frames(&session, view.clone(), Arc::clone(&shown), log);
+    let mode = if hears_owner {
+        mode
+    } else {
+        log.warn(
+            "mic",
+            "the robot's run does not hand your voice to its model (it runs without --hear owner, or without a model): \
+             this computer's microphone stays off",
+        );
+        OwnerMic::Off
+    };
     let voice = send_voice(&session, mode, j.test_tone, view.as_ref().map(View::talk), &stop, log)?;
 
+    let seconds = j.seconds.map(Duration::from_secs);
     let result = std::thread::scope(|scope| {
-        let worker = scope.spawn(|| watch_join(&session, &mut ssh, &stop, log));
+        let worker = scope.spawn(|| watch_join(&session, &mut ssh, &stop, seconds, log));
         if let Some(v) = &view {
             if let Err(why) = v.run_window(|| worker.is_finished()) {
                 log.warn("view", &format!("{why}; join goes on without its window (Ctrl-C to stop)"));
@@ -1498,14 +1593,28 @@ fn join_main(settings: &Settings, log: &Log, j: &JoinArgs) -> Result<(), Failure
     log.numbers("summary", json!({ "pictures": pictures, "voice_samples": sent }), || {
         format!("join ended: {pictures} pictures received, {voice_s:.1} s of your voice sent")
     });
-    match result {
-        // The far run ended by itself: its code says how.
-        Ok(true) => match ended.and_then(|s| s.code()) {
-            Some(0) => Ok(()),
-            code => Err(relay::remote_failed(code)),
-        },
-        Ok(false) => Ok(()),
-        Err(f) => Err(f),
+    // Whoever stopped it, the far run's own exit code says how it ended; a lost connection or one
+    // that never came up is the reason before that.
+    result?;
+    match ended.and_then(|s| s.code()) {
+        Some(0) => Ok(()),
+        code => Err(relay::remote_failed(code)),
+    }
+}
+
+/// Puts the SSH program in a process group of its own, so Ctrl-C in this terminal reaches only
+/// `join`, which then closes the pipe and still collects the far run's exit code.
+fn own_process_group(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
     }
 }
 
@@ -1604,7 +1713,9 @@ fn send_voice(
         stop: stop.clone(),
     };
     if mode == OwnerMic::Off {
-        log.say("mic", "this computer's microphone is off: the robot's call does not hear you");
+        if session.sends_audio() {
+            log.say("mic", "this computer's microphone is off: the robot's call does not hear you");
+        }
         return Ok(voice);
     }
     if test_tone {
@@ -1653,24 +1764,38 @@ fn send_voice(
     Ok(voice)
 }
 
-/// Watches the joined session until a stop, or the far run ends: `Ok(true)` when the far run ended
-/// by itself, `Ok(false)` on a stop here. Media must connect within [`relay::SWAP_TIMEOUT`].
-fn watch_join(session: &JoinSession, ssh: &mut std::process::Child, stop: &Stop, log: &Log) -> Result<bool, Failure> {
+/// Watches the joined session until a stop here (Ctrl-C, the window, `--seconds` after media
+/// connected) or the far run ends. Media must connect within [`relay::SWAP_TIMEOUT`]
+/// (`RELAY_NOT_CONNECTED`), and a connection that goes quiet for [`relay::LOST_AFTER`] ends it
+/// (`RELAY_LOST`).
+fn watch_join(
+    session: &JoinSession,
+    ssh: &mut std::process::Child,
+    stop: &Stop,
+    seconds: Option<Duration>,
+    log: &Log,
+) -> Result<(), Failure> {
     let deadline = Instant::now() + relay::SWAP_TIMEOUT;
     let mut connected = false;
+    let mut stop_at: Option<Instant> = None;
     loop {
-        if stop.is_stopped() {
-            return Ok(false);
+        if stop.is_stopped() || matches!(ssh.try_wait(), Ok(Some(_))) {
+            return Ok(());
         }
-        if matches!(ssh.try_wait(), Ok(Some(_))) {
-            return Ok(true);
+        match session.link() {
+            relay::Link::Connecting if Instant::now() > deadline => return Err(relay::not_connected()),
+            relay::Link::Connecting => {}
+            relay::Link::Up if !connected => {
+                connected = true;
+                log.say("relay", "connected through the relay (Ctrl-C or close the window to stop)");
+                stop_at = seconds.and_then(|s| Instant::now().checked_add(s));
+            }
+            relay::Link::Up => {}
+            relay::Link::Lost => return Err(relay::lost()),
         }
-        if !connected && session.connected() {
-            connected = true;
-            log.say("relay", "connected through the relay (Ctrl-C or close the window to stop)");
-        }
-        if !connected && Instant::now() > deadline {
-            return Err(relay::not_connected());
+        if stop_at.is_some_and(|t| Instant::now() >= t) {
+            log.say("state", "stopping: --seconds is up");
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50)); // a poll interval
     }
