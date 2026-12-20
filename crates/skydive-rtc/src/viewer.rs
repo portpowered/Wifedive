@@ -83,6 +83,8 @@ impl Viewer {
         // The parse error would quote the SDP: leave it out.
         let answer = SdpAnswer::from_sdp_string(answer_sdp).map_err(|_| RtcError::Sdp("the answer is not valid SDP".into()))?;
         rtc.sdp_api().accept_answer(pending, answer).map_err(|e| RtcError::Sdp(format!("cannot apply the answer: {e}")))?;
+        // The answer may refuse our audio (port 0, recvonly or inactive): then nothing is sent.
+        let sends_audio = audio_mid.and_then(|mid| rtc.media(mid)).is_some_and(|m| !m.disabled() && m.direction().is_sending());
 
         let shared = Shared::new();
         let (out_tx, out_rx) = mpsc::sync_channel(OUTGOING_QUEUE);
@@ -97,7 +99,7 @@ impl Viewer {
             audio: Mutex::new(Some(audio_rx)),
             audio_out: Mutex::new(audio_out),
             on_packet: Arc::clone(&on_packet),
-            audio_enabled: audio_mid.is_some(),
+            audio_enabled: sends_audio,
             threads: Vec::new(),
         };
         let mut driver = Driver::new("viewer", rtc, path, Arc::clone(&shared), out_rx);
@@ -197,6 +199,13 @@ impl ViewerSession {
         if self.audio_enabled {
             self.audio_out.lock().unwrap_or_else(PoisonError::into_inner).push(pcm, self.shared.connected());
         }
+    }
+
+    /// Whether the answer took the audio this side sends: [`ViewerSession::send_audio`] goes
+    /// nowhere otherwise.
+    #[must_use]
+    pub fn sends_audio(&self) -> bool {
+        self.audio_enabled
     }
 
     /// Sees every received access unit and Opus packet as it arrived (for recording). Runs on the

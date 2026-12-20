@@ -75,3 +75,32 @@ skydive-roborock --robot sim --instructions "explore the room" --record ./run
 
 `--record DIR` writes `timeline.jsonl`, `camera.h264`, `camera-audio.jsonl` and `sent.h264`
 (what the model saw), all on one clock. Without it nothing is written.
+
+### The real robot through Port OS
+
+`--robot portos` drives the owner's Roborock through Port OS Cloud with this computer's Port OS
+link (`portos cloud link`). The same panel, controls and timeline run; only the robot changes.
+
+```sh
+skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port OS picks the route
+skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
+```
+
+- **Start:** `remote-control/start-session`, then the camera session
+  (`rtc-session/initiate-session-with-offer`; the offer carries the public address STUN reports,
+  because the robot's side has no trickle ICE), the first picture, then the call.
+- **Moves:** one `move` at a time, each waiting for its reply. The robot's refusals show on the
+  panel's status line (another move running, a move that was not carried out, a value out of
+  range, remote control not active). A move whose reply is lost is reported as outcome unknown
+  and is never sent again by itself.
+- **Sounds:** over the camera session when the robot takes its audio, otherwise as a WAV through
+  `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
+- **Stop** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move
+  finishes), `end-session`, then `disconnect-session`. The robot stays where it stopped.
+- **PIN:** when the robot's camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
+- **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
+
+The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),
+`PortOsRobot`, `PortOsCamera` and `PortOsSpeaker` over a `Messenger` (one message and its reply;
+`EndpointMessenger` is the real one). `docker/skydive-roborock` builds a container that runs it
+with the link and Codex's `auth.json` mounted.

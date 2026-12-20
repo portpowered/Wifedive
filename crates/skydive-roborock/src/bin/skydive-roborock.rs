@@ -4,25 +4,36 @@
 //! skydive-roborock --robot sim --instructions "Find the red ball."     # the model drives the simulator
 //! skydive-roborock --robot sim --no-agent --script moves.txt          # a script drives it instead
 //! skydive-roborock --robot sim --record run1                          # also record into ./run1
+//! skydive-roborock --robot portos --endpoint <endpoint-id>             # the owner's Roborock
 //! ```
 //!
-//! Stop with Ctrl-C (or `--seconds`): no new move is sent, a running move finishes, remote
-//! control ends and the camera disconnects. Nothing is written unless `--record` names a
+//! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
+//! (`portos cloud link`; the home is `--portos-home`, `PORTOS_HOME` or the default). The camera's
+//! PIN, when the robot asks for one, comes from `--pin` or `SKYDIVE_ROBOROCK_PIN`.
+//!
+//! Start: remote control, the camera session, the first picture, then the call. Stop with Ctrl-C,
+//! `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move finishes),
+//! remote control ends and the camera disconnects. Nothing is written unless `--record` names a
 //! directory.
 
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
+use portos_cloud::controller::BlockingController;
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
-use skydive_roborock::app::{App, PANEL_GUIDE};
+use skydive_roborock::app::{App, PANEL_GUIDE, Parts};
+use skydive_roborock::mic::{self, MicPump};
+use skydive_roborock::portos::{CameraOptions, EndpointMessenger, PortOsRig};
 use skydive_roborock::recorder::Recorder;
-use skydive_roborock::rtc::SimRig;
+use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::timeline::Timeline;
 use skydive_roborock::{Bounds, Panel, World, script};
+use skydive_rtc::UdpPath;
 
 /// The panel the model sees: a size the model is sent unscaled (`skydive::fitted` keeps it).
 const PANEL: Size = Size::new(1024, 576);
@@ -31,6 +42,8 @@ const PANEL: Size = Size::new(1024, 576);
 enum RobotKind {
     /// The simulated room, with the camera over local WebRTC.
     Sim,
+    /// The owner's Roborock through Port OS Cloud (needs `--endpoint`).
+    Portos,
 }
 
 #[derive(Parser, Debug)]
@@ -57,6 +70,50 @@ struct Args {
     /// Codex's auth.json, when not in the usual place.
     #[arg(long)]
     codex_auth: Option<PathBuf>,
+    /// `--robot portos`: the robot's Port OS endpoint ID.
+    #[arg(long)]
+    endpoint: Option<String>,
+    /// `--robot portos`: one of the endpoint's routes, when Port OS should not pick.
+    #[arg(long)]
+    route: Option<String>,
+    /// `--robot portos`: the camera's PIN (or `SKYDIVE_ROBOROCK_PIN`), when the robot asks for one.
+    #[arg(long)]
+    pin: Option<String>,
+    /// `--robot portos`: STUN servers that tell the camera socket its public address.
+    #[arg(long, default_value = "stun.l.google.com:19302")]
+    stun: Vec<String>,
+    /// `--robot portos`: the Port OS home holding this computer's link.
+    #[arg(long)]
+    portos_home: Option<PathBuf>,
+}
+
+/// The robot the panel drives.
+enum Rig {
+    Sim(SimRig),
+    PortOs(PortOsRig),
+}
+
+impl Rig {
+    fn camera(&self) -> &RtcCamera {
+        match self {
+            Rig::Sim(r) => &r.camera,
+            Rig::PortOs(r) => r.camera.rtc(),
+        }
+    }
+
+    fn parts(&self) -> Parts {
+        match self {
+            Rig::Sim(r) => r.parts(),
+            Rig::PortOs(r) => r.parts(),
+        }
+    }
+
+    fn stop(&self) {
+        match self {
+            Rig::Sim(r) => r.stop(),
+            Rig::PortOs(r) => r.stop(),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -93,19 +150,39 @@ fn run(args: &Args) -> Result<(), String> {
         None => None,
     };
 
-    // Start: the robot and its camera, the first picture, then the panel and the call.
-    let RobotKind::Sim = args.robot;
-    eprintln!("starting the simulated robot and its camera ...");
-    let rig = SimRig::start(World::demo(), Bounds::default()).map_err(|e| e.to_string())?;
+    // Start: remote control and the camera, the first picture, then the panel and the call.
+    let rig = match args.robot {
+        RobotKind::Sim => {
+            eprintln!("starting the simulated robot and its camera ...");
+            Rig::Sim(SimRig::start(World::demo(), Bounds::default()).map_err(|e| e.to_string())?)
+        }
+        RobotKind::Portos => Rig::PortOs(start_portos(args)?),
+    };
     if let Some(rec) = &recorder {
         let rec = Arc::clone(rec);
-        rig.camera.on_packet(move |p| rec.packet(&p));
+        rig.camera().on_packet(move |p| rec.packet(&p));
     }
-    wait_for(&stop, Duration::from_secs(15), || rig.camera.frames_received() > 0).ok_or("no camera picture within 15 s")?;
+    // The robot's microphone, shut while it plays a sound.
+    // TODO(skydive audio in): push what passes into the call once the facade takes host audio.
+    let mut microphone = match &rig {
+        Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), |_pcm: &[i16]| {}).ok(),
+        Rig::Sim(_) => None,
+    };
+    let first = Duration::from_secs(30);
+    if wait_for(&stop, first, || rig.camera().frames_received() > 0).is_none() {
+        rig.stop();
+        return Err(format!("no camera picture within {} s", first.as_secs()));
+    }
     timeline.row("camera", json!({ "what": "first picture" }));
 
     let (surface, frames) = skydive::surface(PANEL);
-    let app = App::start(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)).map_err(|e| e.to_string())?;
+    let app = match App::start(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline)) {
+        Ok(app) => app,
+        Err(e) => {
+            rig.stop();
+            return Err(e.to_string());
+        }
+    };
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
@@ -116,11 +193,57 @@ fn run(args: &Args) -> Result<(), String> {
     // Stop: the call has ended; no new move, remote control off, camera off.
     app.stop();
     rig.stop();
+    if let Some(m) = &mut microphone {
+        m.stop();
+        let s = m.stats();
+        timeline.row("microphone", json!({ "passed_samples": s.passed, "gated_samples": s.gated }));
+    }
     if let Some(rec) = &recorder {
         rec.flush();
     }
     println!("{}", timeline.summary());
     result
+}
+
+/// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud.
+fn start_portos(args: &Args) -> Result<PortOsRig, String> {
+    let endpoint = args.endpoint.clone().ok_or("--robot portos needs --endpoint <id>")?;
+    let home = portos_config::Home::resolve(args.portos_home.clone())
+        .map_err(|e| format!("the Port OS home {}: {}", e.path.display(), e.message))?;
+    // A home holding only the link (as in the container) has no portos.toml: Port OS Cloud itself.
+    let device_client = match portos_config::load_config(&home) {
+        Ok(c) => c.device_client,
+        Err(e) => {
+            if home.config_file().exists() {
+                eprintln!("warning: {}: {e}; using Port OS Cloud's defaults", home.config_file().display());
+            }
+            portos_config::model::DeviceClientSection::default()
+        }
+    };
+    let controller = BlockingController::from_link(&home, &device_client).map_err(|e| e.to_string())?;
+    let messenger = Arc::new(EndpointMessenger::new(controller, endpoint, args.route.clone()));
+    let bounds = messenger.bounds().unwrap_or_else(|| {
+        eprintln!("warning: the robot's remote-control bounds are unknown; using the defaults");
+        Bounds::default()
+    });
+
+    // No trickle ICE: the offer must already carry the public address the robot can reach.
+    let host = skydive_rtc::stun::default_route_addr().ok_or("no network route for the camera")?;
+    let servers: Vec<SocketAddr> = args
+        .stun
+        .iter()
+        .filter_map(|s| s.to_socket_addrs().map_err(|e| eprintln!("warning: STUN server {s}: {e}")).ok())
+        .flatten()
+        .filter(SocketAddr::is_ipv4)
+        .collect();
+    let path = UdpPath::bind_with_stun(host, &servers, Duration::from_secs(2)).map_err(|e| format!("camera socket: {e}"))?;
+    if path.reflexive_addr().is_none() {
+        eprintln!("warning: no STUN answer; the robot may not reach the camera");
+    }
+    let pin = args.pin.clone().or_else(|| std::env::var("SKYDIVE_ROBOROCK_PIN").ok().filter(|p| !p.is_empty()));
+    let opts = CameraOptions { pin, ..CameraOptions::default() };
+    eprintln!("starting remote control and the robot's camera ...");
+    PortOsRig::start(messenger, bounds, Box::new(path), &opts).map_err(|e| e.to_string())
 }
 
 fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), String> {
@@ -140,7 +263,7 @@ fn drive_by_model(
     app: &App,
     surface: skydive::Surface,
     recorder: Option<&Recorder>,
-    rig: &SimRig,
+    rig: &Rig,
     stop: &Stop,
 ) -> Result<(), String> {
     let instructions = match args.instructions.strip_prefix('@') {
@@ -174,7 +297,7 @@ fn drive_by_model(
             let t = s.timing;
             // A round trip is a few hundred milliseconds at most: clamped and non-negative.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let camera_rtt = rig.camera.stats().rtt_ms.map(|ms| ms.clamp(0.0, 1e9).round() as u64);
+            let camera_rtt = rig.camera().stats().rtt_ms.map(|ms| ms.clamp(0.0, 1e9).round() as u64);
             app.timeline().row(
                 "call",
                 json!({ "reaction_ms": t.reaction_ms, "agent_ms": t.agent_ms, "action_ms": t.action_ms, "network_ms": t.network_ms,
@@ -219,7 +342,8 @@ fn wait_for(stop: &Stop, limit: Duration, done: impl Fn() -> bool) -> Option<()>
     done().then_some(())
 }
 
-/// Ctrl-C sets `stop` (the first time); a second Ctrl-C ends the process.
+/// Ctrl-C (or `SIGTERM`, as `docker stop` sends) sets `stop` the first time; a second one ends the
+/// process.
 fn watch_ctrl_c(stop: &Stop) {
     let stop = stop.clone();
     std::thread::spawn(move || {
@@ -227,13 +351,32 @@ fn watch_ctrl_c(stop: &Stop) {
             return;
         };
         rt.block_on(async {
-            if tokio::signal::ctrl_c().await.is_ok() {
+            if interrupted().await {
                 eprintln!("stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
                 stop.stop();
             }
-            if tokio::signal::ctrl_c().await.is_ok() {
+            if interrupted().await {
                 std::process::exit(130);
             }
         });
     });
+}
+
+/// The next Ctrl-C or `SIGTERM`; false when neither can be watched.
+async fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return tokio::signal::ctrl_c().await.is_ok();
+        };
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r.is_ok(),
+            r = term.recv() => r.is_some(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await.is_ok()
+    }
 }

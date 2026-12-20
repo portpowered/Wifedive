@@ -1,0 +1,330 @@
+//! The Port OS robot against a fake messenger: the moves, the refusals, the camera session
+//! answered by the simulated robot over loopback WebRTC (a fake answerer standing in for the
+//! Roborock), start and stop order, the sound fallback and the microphone gate. Nothing here
+//! talks to Port OS Cloud.
+
+#![allow(clippy::unwrap_used)]
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use portos_cloud::controller::ControllerError;
+use serde_json::{Value, json};
+use skydive_roborock::app::App;
+use skydive_roborock::portos::{CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker};
+use skydive_roborock::rtc::SimStreamer;
+use skydive_roborock::timeline::Timeline;
+use skydive_roborock::{Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
+use skydive_rtc::{PacketPath, UdpPath};
+
+const DEADLINE: Duration = Duration::from_secs(30);
+
+fn until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+type Handler = Box<dyn Fn(&str, &Value) -> Result<Value, ControllerError> + Send + Sync>;
+
+/// A messenger that logs every message (`interface/message`, body) and answers with `handler`.
+struct FakeMessenger {
+    log: Mutex<Vec<(String, Value)>>,
+    handler: Handler,
+}
+
+impl FakeMessenger {
+    fn new(handler: impl Fn(&str, &Value) -> Result<Value, ControllerError> + Send + Sync + 'static) -> Arc<FakeMessenger> {
+        Arc::new(FakeMessenger { log: Mutex::new(Vec::new()), handler: Box::new(handler) })
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.log.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    fn bodies(&self, name: &str) -> Vec<Value> {
+        self.log.lock().unwrap().iter().filter(|(n, _)| n == name).map(|(_, b)| b.clone()).collect()
+    }
+
+    fn count(&self, name: &str) -> usize {
+        self.bodies(name).len()
+    }
+}
+
+impl Messenger for FakeMessenger {
+    fn send(&self, interface: &str, message: &str, body: Value, _timeout: Duration) -> Result<Value, ControllerError> {
+        let name = format!("{interface}/{message}");
+        self.log.lock().unwrap().push((name.clone(), body.clone()));
+        (self.handler)(&name, &body)
+    }
+}
+
+fn move_reply() -> Value {
+    json!({"header": {"namespace": "remote-control", "name": "move-response"}, "body": {"distanceMetres": 0.3, "turnedDegrees": 0.5,
+        "pose": {"point": {"type": "Point", "coordinates": [1.0, 2.0]}, "heading": 45.0, "relativeToGroupRouteId": "map"}}})
+}
+
+fn refused(code: &str) -> ControllerError {
+    ControllerError::Refused { code: code.into(), message: format!("{code} (measured 0.01 m)") }
+}
+
+/// A Port OS that answers remote control at once and answers the camera offer with the simulated
+/// robot's camera over loopback WebRTC.
+struct FakeRoborock {
+    sim: Arc<LocalSim>,
+    streamer: Arc<Mutex<Option<SimStreamer>>>,
+}
+
+impl FakeRoborock {
+    fn new() -> FakeRoborock {
+        FakeRoborock { sim: LocalSim::start(World::demo(), Bounds::default()), streamer: Arc::default() }
+    }
+
+    fn messenger(&self) -> Arc<FakeMessenger> {
+        let (sim, streamer) = (Arc::clone(&self.sim), Arc::clone(&self.streamer));
+        FakeMessenger::new(move |name, body| match name {
+            "rtc-session/initiate-session-with-offer" => {
+                let offer = body["offer"]["value"].as_str().unwrap_or_default();
+                let (s, answer) = SimStreamer::answer(Arc::clone(&sim), offer).map_err(|e| ControllerError::Http(e.to_string()))?;
+                *streamer.lock().unwrap() = Some(s);
+                Ok(json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
+                    "body": {"answer": {"format": "SDP", "value": {"sdp": answer, "streamToken": "fake"}}}}))
+            }
+            "remote-control/move" => Ok(move_reply()),
+            _ => Ok(Value::Null),
+        })
+    }
+
+    fn heard_samples(&self) -> u64 {
+        self.streamer.lock().unwrap().as_ref().map_or(0, SimStreamer::heard_samples)
+    }
+}
+
+impl Drop for FakeRoborock {
+    fn drop(&mut self) {
+        drop(self.streamer.lock().unwrap().take());
+        self.sim.stop();
+    }
+}
+
+fn loopback() -> Box<dyn PacketPath> {
+    Box::new(UdpPath::bind(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap())
+}
+
+fn start_rig(messenger: &Arc<FakeMessenger>) -> PortOsRig {
+    PortOsRig::start(Arc::clone(messenger) as Arc<dyn Messenger>, Bounds::default(), loopback(), &CameraOptions::default()).unwrap()
+}
+
+#[test]
+fn start_moves_and_stop_go_in_order() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let rig = start_rig(&fake);
+    assert_eq!(fake.names(), ["remote-control/start-session", "rtc-session/initiate-session-with-offer"]);
+    let offer = &fake.bodies("rtc-session/initiate-session-with-offer")[0];
+    assert_eq!(offer["sessionDomain"], "cli");
+    assert_eq!(offer["offer"]["format"], "SDP");
+    assert!(offer["offer"]["value"].as_str().unwrap().contains("m=video"));
+    assert!(offer.get("authorization").is_none(), "no PIN, no authorization");
+    let session_id = offer["sessionId"].as_str().unwrap().to_owned();
+    until("the first picture from the robot's camera", || rig.camera.rtc().frames_received() > 0);
+
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(rig.parts(), frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+    assert_eq!(fake.count("remote-control/start-session"), 1, "the panel does not start remote control twice");
+
+    app.click(PanelButton::Move(Motion::Forward));
+    until("the first move's reply", || app.controls().status().last_done == Some(1));
+    app.click(PanelButton::Move(Motion::TurnLeft));
+    until("the second move's reply", || app.controls().status().last_done == Some(2));
+    let moves = fake.bodies("remote-control/move");
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0]["seqNum"], 1);
+    assert_eq!(moves[1]["seqNum"], 2);
+    assert!(moves[0]["velocity"].as_f64().unwrap() > 0.0 && moves[0]["omega"].as_f64().unwrap().abs() < 1e-9);
+    assert!(moves[1]["omega"].as_f64().unwrap() > 0.0, "a left turn is positive omega");
+    assert_eq!(moves[0]["duration"].as_u64().unwrap() % 100, 0, "a multiple of the increment");
+
+    // Hold a move, then stop: no new move after the stop, end-session, then disconnect.
+    app.press(PanelButton::Move(Motion::Forward));
+    until("a held move to be sent", || fake.count("remote-control/move") >= 3);
+    app.stop();
+    rig.stop();
+    rig.stop();
+    drop(app);
+    drop(rig);
+    let names = fake.names();
+    let end = names.iter().position(|n| n == "remote-control/end-session").unwrap();
+    assert_eq!(names[end + 1..], ["rtc-session/disconnect-session"], "the camera disconnects last: {names:?}");
+    assert!(names[..end].iter().all(|n| n != "rtc-session/disconnect-session"));
+    assert_eq!(fake.count("remote-control/end-session"), 1);
+    assert_eq!(fake.count("rtc-session/disconnect-session"), 1);
+    assert_eq!(fake.bodies("rtc-session/disconnect-session")[0], json!({"sessionId": session_id}));
+}
+
+#[test]
+fn a_move_reply_and_every_refusal_map_onto_robot_errors() {
+    let replies: Arc<Mutex<Vec<Result<Value, ControllerError>>>> = Arc::default();
+    let script = Arc::clone(&replies);
+    let fake =
+        FakeMessenger::new(move |name, _| if name == "remote-control/move" { script.lock().unwrap().remove(0) } else { Ok(Value::Null) });
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    robot.start_session().unwrap();
+    let step = MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 };
+
+    replies.lock().unwrap().extend([
+        Ok(move_reply()),
+        Err(refused("remote_control_move_in_progress")),
+        Err(refused("remote_control_move_not_carried_out")),
+        Err(refused("VALUE_OUT_OF_RANGE")),
+        Err(ControllerError::OutcomeUnknown),
+        Err(ControllerError::Timeout),
+        Err(refused("remote_control_not_active")),
+    ]);
+    let done = robot.move_and_wait(7, step).unwrap();
+    assert_eq!(done.seq, 7);
+    assert!((done.distance_m - 0.3).abs() < 1e-6);
+    let pose = done.pose.unwrap();
+    assert!((pose.x - 1.0).abs() < 1e-9 && (pose.heading - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+    assert_eq!(robot.move_and_wait(8, step), Err(RobotError::MoveInProgress));
+    assert!(matches!(robot.move_and_wait(9, step), Err(RobotError::NotCarriedOut(m)) if m.contains("measured")));
+    assert!(matches!(robot.move_and_wait(10, step), Err(RobotError::OutOfRange(_))));
+    assert!(matches!(robot.move_and_wait(11, step), Err(RobotError::OutcomeUnknown(_))), "a lost reply is never retry-safe");
+    assert!(matches!(robot.move_and_wait(12, step), Err(RobotError::OutcomeUnknown(_))), "nor is a timeout");
+    assert_eq!(robot.move_and_wait(13, step), Err(RobotError::NotActive));
+    assert!(!robot.started(), "a robot back on its dock needs start-session again");
+    robot.start_session().unwrap();
+    assert_eq!(fake.count("remote-control/start-session"), 2);
+    let seqs: Vec<u64> = fake.bodies("remote-control/move").iter().map(|b| b["seqNum"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn a_move_outside_the_bounds_is_refused_before_it_is_sent() {
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());
+    robot.start_session().unwrap();
+    for bad in [
+        MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 150 },
+        MoveCmd { velocity: 0.5, omega: 0.0, duration_ms: 1000 },
+        MoveCmd { velocity: 0.0, omega: -2.0, duration_ms: 1000 },
+        MoveCmd { velocity: 0.1, omega: 0.0, duration_ms: 20_000 },
+    ] {
+        assert!(matches!(robot.move_and_wait(1, bad), Err(RobotError::OutOfRange(_))), "{bad:?}");
+    }
+    assert_eq!(fake.count("remote-control/move"), 0);
+}
+
+#[test]
+fn a_second_move_while_one_runs_is_refused_at_once_without_a_message() {
+    let (release, wait): (Sender<()>, Receiver<()>) = channel();
+    let wait = Mutex::new(wait);
+    let fake = FakeMessenger::new(move |name, _| {
+        if name == "remote-control/move" {
+            let _ = wait.lock().unwrap().recv_timeout(DEADLINE);
+        }
+        Ok(move_reply())
+    });
+    let robot = Arc::new(PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default()));
+    robot.start_session().unwrap();
+    let step = MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 };
+    let first = std::thread::spawn({
+        let robot = Arc::clone(&robot);
+        move || robot.move_and_wait(1, step)
+    });
+    until("the first move to be sent", || fake.count("remote-control/move") == 1);
+    assert_eq!(robot.move_and_wait(2, step), Err(RobotError::MoveInProgress));
+    assert_eq!(fake.count("remote-control/move"), 1, "the refused move was never sent");
+    release.send(()).unwrap();
+    assert!(first.join().unwrap().is_ok());
+}
+
+#[test]
+fn a_camera_that_fails_ends_remote_control_and_disconnects_a_session_that_may_exist() {
+    // The offer's reply is lost: the robot may have started a session.
+    let fake = FakeMessenger::new(|name, _| match name {
+        "rtc-session/initiate-session-with-offer" => Err(ControllerError::OutcomeUnknown),
+        _ => Ok(Value::Null),
+    });
+    let err = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default(), loopback(), &CameraOptions::default()).err();
+    assert!(matches!(err, Some(RobotError::OutcomeUnknown(_))), "{err:?}");
+    assert_eq!(
+        fake.names(),
+        [
+            "remote-control/start-session",
+            "rtc-session/initiate-session-with-offer",
+            "rtc-session/disconnect-session",
+            "remote-control/end-session"
+        ]
+    );
+
+    // Refused for want of a PIN: no session to disconnect; the PIN goes in the next offer.
+    let fake = FakeMessenger::new(|name, _| match name {
+        "rtc-session/initiate-session-with-offer" => Err(refused("camera_pin_required")),
+        _ => Ok(Value::Null),
+    });
+    let opts = CameraOptions { pin: Some("0000".into()), ..CameraOptions::default() };
+    let err = PortOsRig::start(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default(), loopback(), &opts).err();
+    assert!(matches!(&err, Some(RobotError::Unavailable(m)) if m.contains("PIN") && !m.contains("0000")), "{err:?}");
+    assert_eq!(fake.names(), ["remote-control/start-session", "rtc-session/initiate-session-with-offer", "remote-control/end-session"]);
+    assert_eq!(
+        fake.bodies("rtc-session/initiate-session-with-offer")[0]["authorization"],
+        json!([{"type": "ROBOROCK_PIN", "pin": "0000"}])
+    );
+}
+
+#[test]
+fn without_session_audio_a_sound_goes_through_play_audio_and_keeps_the_busy_rule() {
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let speaker = PortOsSpeaker::new(Arc::clone(&fake) as Arc<dyn Messenger>, None);
+    let happy = pcm(skydive_roborock::Sound::Happy);
+    speaker.play(&happy).unwrap();
+    let bodies = fake.bodies("media-player/play-audio");
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["audio"]["mimeType"], "audio/wav");
+    let wav = base64::engine::general_purpose::STANDARD.decode(bodies[0]["audio"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav.len(), 44 + happy.len() * 2);
+    assert!(speaker.playing());
+    assert_eq!(speaker.play(&happy), Err(RobotError::SoundBusy), "one sound at a time");
+    assert_eq!(fake.count("media-player/play-audio"), 1, "the refused sound was never sent");
+    until("the sound to finish", || !speaker.playing());
+    speaker.play(&happy).unwrap();
+    assert_eq!(fake.count("media-player/play-audio"), 2);
+
+    // A refused sound leaves the speaker free; a lost reply keeps it busy for the sound's length.
+    let fake = FakeMessenger::new(|_, _| Err(refused("media_unsupported")));
+    let speaker = PortOsSpeaker::new(Arc::clone(&fake) as Arc<dyn Messenger>, None);
+    assert!(matches!(speaker.play(&happy), Err(RobotError::Unavailable(_))));
+    assert!(!speaker.playing());
+    let fake = FakeMessenger::new(|_, _| Err(ControllerError::OutcomeUnknown));
+    let speaker = PortOsSpeaker::new(Arc::clone(&fake) as Arc<dyn Messenger>, None);
+    assert!(matches!(speaker.play(&happy), Err(RobotError::OutcomeUnknown(_))));
+    assert!(speaker.playing(), "a sound that may be playing keeps the microphone shut");
+}
+
+#[test]
+fn with_session_audio_a_sound_goes_over_the_camera_session_and_shuts_the_microphone() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let rig = start_rig(&fake);
+    until("the camera session to connect", || rig.camera.rtc().connected() && rig.camera.rtc().frames_received() > 0);
+    assert!(rig.camera.rtc().sends_audio());
+    let gate = rig.mic_gate(Duration::ZERO);
+    assert!(gate.admit(Instant::now()), "the microphone is open while nothing plays");
+
+    rig.speaker.play(&pcm(skydive_roborock::Sound::Alarm)).unwrap();
+    assert!(!gate.admit(Instant::now()), "the microphone is shut while the robot plays");
+    assert_eq!(rig.speaker.play(&pcm(skydive_roborock::Sound::Sad)), Err(RobotError::SoundBusy));
+    until("the robot's speaker to hear the sound", || robot.heard_samples() > 0);
+    assert_eq!(fake.count("media-player/play-audio"), 0, "no fallback when the session takes audio");
+    until("the sound to finish", || !rig.speaker.playing());
+    assert!(gate.admit(Instant::now()), "the microphone opens again");
+    rig.stop();
+}
