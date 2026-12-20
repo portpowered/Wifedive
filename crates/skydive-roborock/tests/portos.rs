@@ -221,6 +221,28 @@ fn an_accepted_move_is_done_only_after_its_length() {
 }
 
 #[test]
+fn a_held_move_ends_at_once_on_stop() {
+    // move_and_wait holds the worker for the move's length; a stop must not wait that out.
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let robot = Arc::new(PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default()));
+    robot.start_session().unwrap();
+    let mover = std::thread::spawn({
+        let robot = Arc::clone(&robot);
+        move || {
+            let started = Instant::now();
+            let moved = robot.move_and_wait(1, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 5000 });
+            (moved, started.elapsed())
+        }
+    });
+    until("the move to be sent", || fake.count("remote-control/move") == 1);
+    robot.stop().unwrap();
+    until("the held move to end", || mover.is_finished());
+    let (moved, took) = mover.join().unwrap();
+    assert!(moved.is_ok(), "the move was accepted: {moved:?}");
+    assert!(took < Duration::from_millis(4000), "held for {took:?} after a stop");
+}
+
+#[test]
 fn a_move_outside_the_bounds_is_refused_before_it_is_sent() {
     let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
     let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, Bounds::default());

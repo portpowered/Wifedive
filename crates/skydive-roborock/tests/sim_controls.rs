@@ -116,8 +116,11 @@ fn a_line_drives_the_simulator_and_stop_and_go_home_end_it() {
 
     assert_eq!(controls.run_line("F0.9"), Ok(()));
     wait("the line to drive", || sim.moving());
+    let pressed = Instant::now();
     controls.stop();
-    assert!(!sim.moving(), "stop halts at once");
+    // Stop returns at once; the halt thread sends it.
+    wait("stop to halt the robot", || !sim.moving());
+    assert!(pressed.elapsed() < Duration::from_secs(1), "stop halts at once: {:?}", pressed.elapsed());
     assert_eq!(controls.status().queued_ms, 0);
 
     controls.go_home();

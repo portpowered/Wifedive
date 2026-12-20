@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::fmt::{self, Write as _};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -260,6 +260,8 @@ struct RobotState {
     /// The last `seqNum` sent. It keeps counting for the robot's whole life, across idle drops
     /// and sessions, so it always rises.
     seq_num: u64,
+    /// Stops sent: a move held by `move_and_wait` ends when this changes.
+    stops: u64,
 }
 
 /// The robot's moves over `remote-control`: `start-session`, `move` (answered on accept; a newer
@@ -271,6 +273,8 @@ pub struct PortOsRobot {
     move_batch: Option<BatchLimits>,
     state: Mutex<RobotState>,
     moving: AtomicBool,
+    /// Wakes a move held by `move_and_wait` when a stop is sent.
+    halted: Condvar,
 }
 
 impl PortOsRobot {
@@ -278,7 +282,14 @@ impl PortOsRobot {
     /// [`EndpointMessenger::bounds`]).
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, bounds: Bounds) -> PortOsRobot {
-        PortOsRobot { messenger, bounds, move_batch: None, state: Mutex::new(RobotState::default()), moving: AtomicBool::new(false) }
+        PortOsRobot {
+            messenger,
+            bounds,
+            move_batch: None,
+            state: Mutex::new(RobotState::default()),
+            moving: AtomicBool::new(false),
+            halted: Condvar::new(),
+        }
     }
 
     /// Whether the endpoint offers `move-batch` (see [`EndpointMessenger::remote_control`]).
@@ -361,15 +372,21 @@ impl Robot for PortOsRobot {
         let body = json!({ "velocity": m.velocity, "omega": m.omega, "duration": m.duration_ms, "seqNum": seq_num });
         let length = Duration::from_millis(u64::from(m.duration_ms));
         let sent = Instant::now();
+        let stops = self.state().stops;
         match self.messenger.send("remote-control", "move", body, length + MOVE_MARGIN) {
             Ok(reply) => {
                 // `move` answers once the robot accepts it, not when it is done, and a newer move
                 // takes over a running one. So the move is held here for its length: one move at
-                // a time, and a held button's next move goes out just before this one ends.
+                // a time, and a held button's next move goes out just before this one ends. A
+                // stop ends the hold at once.
                 let done = sent + length.saturating_sub(HOLD_LEAD);
-                if let Some(left) = done.checked_duration_since(Instant::now()) {
-                    std::thread::sleep(left);
+                let mut state = self.state();
+                while state.stops == stops
+                    && let Some(left) = done.checked_duration_since(Instant::now())
+                {
+                    state = self.halted.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
                 }
+                drop(state);
                 Ok(moved(seq, body_of(&reply)))
             }
             Err(e) => {
@@ -393,6 +410,8 @@ impl Robot for PortOsRobot {
 
     /// Sends `stop-session` at once: nothing here waits for a running move.
     fn stop(&self) -> Result<(), RobotError> {
+        self.state().stops += 1;
+        self.halted.notify_all();
         self.messenger.send("remote-control", "stop-session", json!({}), STOP_TIMEOUT).map(|_| ()).map_err(robot_error)
     }
 

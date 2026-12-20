@@ -120,7 +120,11 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   whose reply is lost is reported as outcome unknown and is never sent again by itself.
 - **STOP** sends `stop-session` at once, without waiting for a move's reply; remote control stays
   on. **GO HOME** sends `stop-session`, `end-session` and `robotic-vacuum-cleaner/return-to-dock`,
-  each even if one before it failed.
+  each even if one before it failed. Both go out from their own thread, so the panel never waits
+  on the network, and no new move is sent until they are answered. A held button's step ends on
+  STOP. A move that was out when STOP or GO HOME came gets the same halt again, unless a newer
+  move went out since.
+- A move token that would drive longer than a minute (`F1e9`) is refused before it is fitted.
 - **Sounds:** over the camera session when the robot takes its audio, otherwise as a WAV through
   `media-player/play-audio`. One sound at a time. The robot's microphone is shut while it plays.
 - **Ending a run** (Ctrl-C, `SIGTERM` or `--seconds`): the call ends, no new move is sent (a running move

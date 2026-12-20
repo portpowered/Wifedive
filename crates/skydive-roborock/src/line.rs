@@ -24,6 +24,9 @@ use crate::robot::MoveCmd;
 pub const MAX_TOKENS: usize = 12;
 /// The longest wait one `W` token may ask for, in milliseconds.
 pub const MAX_WAIT_MS: u32 = 60_000;
+/// The longest one move token (F, B, L, R, AL, AR) may drive, in milliseconds: a longer one is
+/// refused before it is fitted.
+pub const MAX_TOKEN_MS: u32 = 60_000;
 
 /// What a move may be: the fastest speed and turn rate (either way), the shortest and longest
 /// duration, and the step every duration is a multiple of.
@@ -117,7 +120,10 @@ pub fn compile_token(tok: &str, limits: &Limits) -> Result<Vec<Item>, String> {
     }
     let upper = tok.to_ascii_uppercase();
     let (head, arg) = upper.split_at(upper.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(upper.len()));
-    let moves = |d: f64, a: f64| Ok(fit(d, a, limits).into_iter().map(Item::Move).collect());
+    let moves = |d: f64, a: f64| {
+        within_a_minute(d, a, limits)?;
+        Ok(fit(d, a, limits).into_iter().map(Item::Move).collect())
+    };
     match head {
         "F" => moves(positive(arg, "metres")?, 0.0),
         "B" => moves(-positive(arg, "metres")?, 0.0),
@@ -126,6 +132,7 @@ pub fn compile_token(tok: &str, limits: &Limits) -> Result<Vec<Item>, String> {
         "AL" | "AR" => {
             let radius = positive(arg, "metres of radius")?;
             let angle = if head == "AL" { FRAC_PI_2 } else { -FRAC_PI_2 };
+            within_a_minute(radius * FRAC_PI_2, angle, limits)?;
             Ok(split_equally(&fit(radius * FRAC_PI_2, angle, limits), limits.step_ms).into_iter().map(Item::Move).collect())
         }
         "M" => raw_move(arg, limits).map(|m| vec![Item::Move(m)]),
@@ -141,19 +148,36 @@ pub fn compile_token(tok: &str, limits: &Limits) -> Result<Vec<Item>, String> {
     }
 }
 
+/// The shortest time, in seconds, the limits allow for `distance_m` and `angle_rad` (infinite for
+/// a robot that cannot drive or turn at all).
+fn shortest_secs(distance_m: f64, angle_rad: f64, limits: &Limits) -> f64 {
+    let secs = |amount: f64, max: f64| if amount == 0.0 { 0.0 } else { amount.abs() / max };
+    secs(distance_m, limits.max_velocity).max(secs(angle_rad, limits.max_omega))
+}
+
+/// Refuses a move token that would drive longer than [`MAX_TOKEN_MS`].
+fn within_a_minute(distance_m: f64, angle_rad: f64, limits: &Limits) -> Result<(), String> {
+    let shortest = shortest_secs(distance_m, angle_rad, limits);
+    if shortest * 1000.0 > f64::from(MAX_TOKEN_MS) + 1e-6 {
+        let shown = if shortest.is_finite() && shortest < 1e6 { format!("{shortest:.1} s") } else { "for ever".to_owned() };
+        return Err(format!("too far: it drives {shown}, at most {} s", MAX_TOKEN_MS / 1000));
+    }
+    Ok(())
+}
+
 /// The moves that cover `distance_m` (negative is backwards) while turning `angle_rad` (positive is
 /// left) in the shortest time the limits allow, rounded up to the step, at the speed that lands
-/// exactly, split into moves of at most `max_ms`. Nothing to do is no moves.
+/// exactly, split into moves of at most `max_ms`. Nothing to do is no moves, and so is anything
+/// longer than [`MAX_TOKEN_MS`] (a token asking for it is refused before it gets here).
 #[must_use]
 pub fn fit(distance_m: f64, angle_rad: f64, limits: &Limits) -> Vec<MoveCmd> {
     if !(distance_m.is_finite() && angle_rad.is_finite()) || (distance_m == 0.0 && angle_rad == 0.0) {
         return Vec::new();
     }
     let step = limits.step_ms.max(1);
-    let secs = |amount: f64, max: f64| if amount == 0.0 { 0.0 } else { amount.abs() / max };
-    let shortest = secs(distance_m, limits.max_velocity).max(secs(angle_rad, limits.max_omega));
-    if !shortest.is_finite() {
-        return Vec::new(); // a robot that cannot drive (or turn) at all
+    let shortest = shortest_secs(distance_m, angle_rad, limits);
+    if !shortest.is_finite() || shortest * 1000.0 > f64::from(MAX_TOKEN_MS) + 1e-6 {
+        return Vec::new(); // a robot that cannot drive (or turn) at all, or far too far
     }
     // Whole steps, never below the shortest move; one more step if rounding left it too fast.
     let mut steps = whole_ms((shortest * 1000.0 / f64::from(step) - 1e-9).ceil()).max(1);
@@ -162,7 +186,7 @@ pub fn fit(distance_m: f64, angle_rad: f64, limits: &Limits) -> Vec<MoveCmd> {
         let total = f64::from(steps) * f64::from(step) / 1000.0;
         (distance_m / total, angle_rad / total)
     };
-    while {
+    while steps < u32::MAX && {
         let (v, w) = rates(steps);
         v.abs() > limits.max_velocity || w.abs() > limits.max_omega
     } {
@@ -277,6 +301,22 @@ mod tests {
 
     fn limits(step: u32) -> Limits {
         Limits { max_velocity: 0.3, max_omega: 0.8, min_ms: step, max_ms: 5000, step_ms: step }
+    }
+
+    #[test]
+    fn a_token_longer_than_a_minute_is_refused_before_it_is_fitted() {
+        // These once looped for ever (F1e9, L1e12) or built hundreds of millions of moves (F1e7).
+        let l = limits(500);
+        for tok in ["F1e9", "B1e9", "L1e12", "R1e12", "F1e7", "AL1e9", "AR1e7", "F18.1"] {
+            let e = compile_token(tok, &l).expect_err(tok);
+            assert!(e.contains("at most 60 s"), "{tok}: {e}");
+            let line = parse_line(&format!("F0.3 {tok}"), &l).expect_err(tok);
+            assert_eq!((line.index, line.token.as_str()), (1, tok));
+        }
+        // 18 m at 0.3 m/s is exactly a minute: allowed, in moves of at most 5 s.
+        let longest = moves("F18", &l);
+        assert_eq!(longest.iter().map(|m| m.2).sum::<u32>(), MAX_TOKEN_MS);
+        assert!(compile_token("W1e9", &l).is_err() && compile_token("@m*1e9", &l).is_err() && compile_token("M0.1,0,1e9", &l).is_err());
     }
 
     fn moves(tok: &str, l: &Limits) -> Vec<(f64, f64, u32)> {

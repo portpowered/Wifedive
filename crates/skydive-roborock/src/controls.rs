@@ -9,19 +9,23 @@
 //! queued and sent move by move, each 150 ms before the last ends ([`LEAD`]: a newer move takes
 //! over, so the robot does not stop between them), or in `move-batch`es when the robot offers
 //! them: as few as its batch limits allow, each sent 150 ms before the last one's planned end
-//! without waiting for its reply (a batch answers after it has run). The queue holds at most 6 s of driving ([`QUEUE_CAP_MS`]); a macro played on its own may
-//! queue up to 60 s ([`MACRO_CAP_MS`]). Waits count as driving time. A line or macro that would go
+//! without waiting for its reply (a batch answers after it has run). The queue holds at most 6 s
+//! of driving ([`QUEUE_CAP_MS`]); a macro played on its own may queue up to 60 s
+//! ([`MACRO_CAP_MS`]). Waits count as driving time. A line or macro that would go
 //! past its cap is refused whole and the queue stays as it was. If the model makes no action for
 //! 10 s while the robot drives a line ([`IDLE_DROP`]), the current move finishes and the rest of
 //! the line is dropped; a macro is never dropped.
 //!
 //! **Stop** clears the queue, then halts the robot at once, without waiting for a move's reply.
 //! **Go home** clears the queue, then stops, leaves remote control and sends the robot to its dock;
-//! the next drive enters remote control again. A move whose send overlapped either is followed by
-//! the same halt again, because it may have reached the robot after it.
+//! the next drive enters remote control again. Both are sent from their own thread
+//! (`skydive-halt`), so the caller (the panel's input) never waits on the network, and nothing new
+//! is sent to the robot until the halt is answered. A move, step or batch whose send overlapped
+//! either is followed by the same halt again, because it may have reached the robot after it,
+//! unless something newer was sent since (that newer move is what the robot does now).
 //!
 //! An error ends the hold and the queue, so a failing robot is not sent move after move; the next
-//! press or line works.
+//! press or line works. An error from a batch that a later send already took over is ignored.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -202,6 +206,13 @@ struct State {
     /// Bumped by every stop and go home: a send started under an older one overlapped a halt.
     generation: u64,
     halt: Halt,
+    /// Bumped by every move, step or batch the worker starts (and the `start-session` before
+    /// it): a reply that finds it changed was taken over by something newer.
+    activity: u64,
+    /// A stop or go home to send (by the halt thread); nothing new is sent before it is answered.
+    halt_pending: Option<Halt>,
+    /// The stop or go home the halt thread is sending.
+    halting: Option<Halt>,
     /// The milliseconds of the entry being sent now.
     in_flight_ms: u32,
     /// When the robot's last chained move ends, on the controls' clock.
@@ -225,8 +236,6 @@ struct Shared {
     robot: Arc<dyn Robot>,
     bounds: Bounds,
     batch: Option<BatchLimits>,
-    /// The threads waiting for batches' replies, joined at shutdown.
-    senders: Mutex<Vec<JoinHandle<()>>>,
     resolver: Mutex<Arc<dyn Resolver>>,
     speaker: Mutex<Option<Arc<dyn Speaker>>>,
 }
@@ -273,6 +282,8 @@ impl State {
 pub struct Controls {
     shared: Arc<Shared>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// Sends stops and go homes; `None` if it could not start (they are then sent inline).
+    halter: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Controls {
@@ -297,6 +308,9 @@ impl Controls {
                 queue: VecDeque::new(),
                 generation: 0,
                 halt: Halt::Stop,
+                activity: 0,
+                halt_pending: None,
+                halting: None,
                 in_flight_ms: 0,
                 driving_until: now,
                 hold_until: now,
@@ -310,7 +324,6 @@ impl Controls {
             clock,
             bounds: robot.bounds(),
             batch: robot.batch_limits(),
-            senders: Mutex::new(Vec::new()),
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
             speaker: Mutex::new(None),
@@ -327,7 +340,32 @@ impl Controls {
                 None
             }
         };
-        Controls { shared, worker: Mutex::new(worker) }
+        let for_halter = Arc::clone(&shared);
+        let halter = match std::thread::Builder::new().name("skydive-halt".into()).spawn(move || halter(&for_halter)) {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                tracing::error!(error = %e, "could not start the halt thread: stops are sent inline");
+                None
+            }
+        };
+        Controls { shared, worker: Mutex::new(worker), halter: Mutex::new(halter) }
+    }
+
+    /// Asks for `halt` to be sent: by the halt thread, or here if there is none.
+    fn send_halt(&self, halt: Halt) {
+        self.shared.lock().halt_pending = Some(halt);
+        self.shared.wake.notify_all();
+        if self.halter.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+            let taken = {
+                let mut state = self.shared.lock();
+                let taken = state.halt_pending.take();
+                state.halting = taken;
+                taken
+            };
+            if let Some(halt) = taken {
+                do_halt(&self.shared, halt);
+            }
+        }
     }
 
     /// Where `@name` and `♪name` are looked up (by default nowhere: they are refused).
@@ -472,8 +510,9 @@ impl Controls {
         result
     }
 
-    /// STOP: clears the queue, then halts the robot at once (`stop-session`), without waiting for
-    /// a running move's reply. The robot stays in remote control.
+    /// STOP: clears the queue, then halts the robot at once (`stop-session`, from the halt
+    /// thread), without waiting for a running move's reply; it returns without waiting for the
+    /// network. The robot stays in remote control.
     pub fn stop(&self) {
         let now = self.shared.clock.now();
         {
@@ -482,11 +521,7 @@ impl Controls {
             state.halt = Halt::Stop;
             state.status.going_home = false;
         }
-        self.shared.wake.notify_all();
-        if let Err(e) = self.shared.robot.stop() {
-            tracing::warn!(error = %e, "stop failed");
-            self.shared.lock().status.last_error = Some(format!("stop: {e}"));
-        }
+        self.send_halt(Halt::Stop);
     }
 
     /// GO HOME: clears the queue, then stops, leaves remote control and sends the robot to its
@@ -503,11 +538,7 @@ impl Controls {
             state.poll_dock = true;
             state.next_dock_poll = now + DOCK_POLL;
         }
-        self.shared.wake.notify_all();
-        if let Err(e) = self.shared.robot.go_home() {
-            tracing::warn!(error = %e, "go home failed");
-            self.shared.lock().status.last_error = Some(format!("go home: {e}"));
-        }
+        self.send_halt(Halt::Home);
     }
 
     /// What the controls are doing now.
@@ -537,8 +568,9 @@ impl Controls {
         self.shared.hooks.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(f));
     }
 
-    /// Sends no new move, waits for the one being sent to reply and stops the thread. The robot is
-    /// not halted: a running move finishes.
+    /// Sends no new move, waits for the one being sent to reply (and for a stop or go home asked
+    /// for to be sent) and stops the threads. The robot is not halted: a running move finishes. A
+    /// batch's reply is not waited for.
     pub fn shutdown(&self) {
         {
             let mut state = self.shared.lock();
@@ -554,11 +586,11 @@ impl Controls {
         {
             tracing::error!("the controls thread panicked");
         }
-        let senders = std::mem::take(&mut *self.shared.senders.lock().unwrap_or_else(PoisonError::into_inner));
-        for handle in senders {
-            if handle.join().is_err() {
-                tracing::error!("a batch thread panicked");
-            }
+        let halter = self.halter.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(handle) = halter
+            && handle.join().is_err()
+        {
+            tracing::error!("the halt thread panicked");
         }
     }
 }
@@ -644,10 +676,10 @@ fn entries(steps: impl Iterator<Item = (String, Step)>, batch: Option<BatchLimit
 
 /// What the worker does next.
 enum Job {
-    /// A button's step (button, when pressed).
-    Step(Motion, Instant),
-    /// A queued entry, sent under the halt generation given.
-    Send(Queued, u64),
+    /// A button's step (button, when pressed), under the halt generation and activity given.
+    Step(Motion, Instant, u64, u64),
+    /// A queued entry, sent under the halt generation and activity given.
+    Send(Queued, u64, u64),
     /// Ask a robot going home whether it is docked.
     PollDocked,
 }
@@ -656,8 +688,8 @@ enum Job {
 fn run(shared: &Arc<Shared>) {
     while let Some(job) = next_job(shared) {
         match job {
-            Job::Step(motion, pressed) => send_step(shared, motion, pressed),
-            Job::Send(queued, generation) => send_entry(shared, queued, generation),
+            Job::Step(motion, pressed, generation, activity) => send_step(shared, motion, pressed, generation, activity),
+            Job::Send(queued, generation, activity) => send_entry(shared, queued, generation, activity),
             Job::PollDocked => {
                 let docked = shared.robot.docked();
                 let mut state = shared.lock();
@@ -689,16 +721,22 @@ fn next_job(shared: &Shared) -> Option<Job> {
         {
             state.status.last_done = Some(seq);
         }
+        if state.halt_pending.is_some() || state.halting.is_some() {
+            // Nothing new goes to the robot before a stop or go home is answered.
+            state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
         if let Some((motion, pressed)) = state.pending.take().or_else(|| state.status.held.map(|m| (m, Instant::now()))) {
-            return Some(Job::Step(motion, pressed));
+            state.activity += 1;
+            return Some(Job::Step(motion, pressed, state.generation, state.activity));
+        }
+        if state.queue.iter().any(|q| q.from_line) && now.saturating_sub(state.last_action) >= IDLE_DROP {
+            state.queue.retain(|q| !q.from_line);
+            state.status.last_error = Some("dropped the rest of the line: no action for 10 s".into());
+            tracing::info!("the model made no action for 10 s: the rest of the line is dropped");
+            continue;
         }
         let wait = if let Some(front) = state.queue.front() {
-            if front.from_line && now.saturating_sub(state.last_action) >= IDLE_DROP {
-                state.queue.retain(|q| !q.from_line);
-                state.status.last_error = Some("dropped the rest of the line: no action for 10 s".into());
-                tracing::info!("the model made no action for 10 s: the rest of the line is dropped");
-                continue;
-            }
             if let Entry::Wait(ms) = front.entry {
                 state.hold_until = now.max(state.driving_until) + Duration::from_millis(u64::from(ms));
                 state.queue.pop_front();
@@ -708,7 +746,10 @@ fn next_job(shared: &Shared) -> Option<Job> {
             if now >= due {
                 if let Some(queued) = state.queue.pop_front() {
                     state.in_flight_ms = queued.entry.ms();
-                    return Some(Job::Send(queued, state.generation));
+                    if matches!(queued.entry, Entry::Moves(_)) {
+                        state.activity += 1;
+                    }
+                    return Some(Job::Send(queued, state.generation, state.activity));
                 }
                 continue;
             }
@@ -758,8 +799,58 @@ fn enter_again(shared: &Shared) -> bool {
     }
 }
 
+/// The halt thread: sends each stop or go home asked for, until shutdown (a halt asked for
+/// before it is still sent).
+fn halter(shared: &Shared) {
+    loop {
+        let halt = {
+            let mut state = shared.lock();
+            loop {
+                if let Some(halt) = state.halt_pending.take() {
+                    state.halting = Some(halt);
+                    break halt;
+                }
+                if state.stopping {
+                    return;
+                }
+                state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        do_halt(shared, halt);
+    }
+}
+
+/// Sends `halt` (the caller set `halting`), then lets the worker go on.
+fn do_halt(shared: &Shared, halt: Halt) {
+    let (result, what) = match halt {
+        Halt::Stop => (shared.robot.stop(), "stop"),
+        Halt::Home => (shared.robot.go_home(), "go home"),
+    };
+    let mut state = shared.lock();
+    state.halting = None;
+    if let Err(e) = result {
+        tracing::warn!(error = %e, what, "halt failed");
+        state.status.last_error = Some(format!("{what}: {e}"));
+    }
+    drop(state);
+    shared.wake.notify_all();
+}
+
+/// After the reply of a send started under `generation` and `activity`: if a stop or go home
+/// came while it was out and nothing newer was sent since, asks for the same halt again (the send
+/// may have reached the robot after it). Says whether a halt came.
+fn halted_since(state: &mut State, generation: u64, activity: u64) -> bool {
+    if state.generation == generation {
+        return false;
+    }
+    if state.activity == activity {
+        state.halt_pending = Some(state.halt);
+    }
+    true
+}
+
 /// One button step: sent and waited for.
-fn send_step(shared: &Shared, motion: Motion, pressed: Instant) {
+fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64, activity: u64) {
     if !enter_again(shared) {
         return;
     }
@@ -776,6 +867,12 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant) {
     {
         let now = shared.clock.now();
         let mut state = shared.lock();
+        if halted_since(&mut state, generation, activity) {
+            drop(state);
+            shared.wake.notify_all();
+            shared.record(&MoveRecord { seq, motion: Some(motion), what: motion.label().to_owned(), pressed, sent, done, result });
+            return;
+        }
         state.status.running = None;
         state.driving_until = state.driving_until.min(now);
         match &result {
@@ -798,7 +895,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant) {
 
 /// One queued entry: a move sent and answered on accept, a batch sent from its own thread (it
 /// answers after it has run), or a sound started.
-fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64) {
+fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u64) {
     let Queued { entry, label, asked, .. } = queued;
     let moves = match entry {
         Entry::Moves(moves) => moves,
@@ -843,41 +940,26 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64) {
         }
         seq
     };
-    let send = Outgoing { seq, generation, label, asked, sent: Instant::now(), moves };
+    let send = Outgoing { seq, generation, activity, label, asked, sent: Instant::now(), moves };
     if let [one] = send.moves.as_slice() {
         let result = shared.robot.send_move(seq, *one);
         finish(shared, send, result);
         return;
     }
     let for_sender = Arc::clone(shared);
+    // Not joined: a batch answers only after it has run, and nothing waits for it.
     let spawned = std::thread::Builder::new().name("skydive-batch".into()).spawn(move || {
         let result = for_sender.robot.send_batch(send.seq, &send.moves);
         finish(&for_sender, send, result);
     });
-    let mut senders = shared.senders.lock().unwrap_or_else(PoisonError::into_inner);
-    match spawned {
-        Ok(handle) => {
-            // Join the ones already done, so the list stays short.
-            let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *senders).into_iter().partition(JoinHandle::is_finished);
-            *senders = running;
-            senders.push(handle);
-            drop(senders);
-            for handle in done {
-                if handle.join().is_err() {
-                    tracing::error!("a batch thread panicked");
-                }
-            }
-        }
-        Err(e) => {
-            drop(senders);
-            tracing::error!(error = %e, "could not start a batch thread");
-            let mut state = shared.lock();
-            state.status.last_error = Some(format!("controls unavailable: {e}"));
-            state.status.running = None;
-            state.queue.clear();
-            let now = shared.clock.now();
-            state.driving_until = state.driving_until.min(now);
-        }
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "could not start a batch thread");
+        let mut state = shared.lock();
+        state.status.last_error = Some(format!("controls unavailable: {e}"));
+        state.status.running = None;
+        state.queue.clear();
+        let now = shared.clock.now();
+        state.driving_until = state.driving_until.min(now);
     }
 }
 
@@ -885,6 +967,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64) {
 struct Outgoing {
     seq: u64,
     generation: u64,
+    activity: u64,
     label: String,
     asked: Instant,
     sent: Instant,
@@ -892,9 +975,10 @@ struct Outgoing {
 }
 
 /// Takes a move's or batch's reply: times the chain from an accepted move, ends the queue on an
-/// error, and halts again when a stop or go home came while it was out.
+/// error (unless a later send took over), and halts again when a stop or go home came while it
+/// was out and nothing newer was sent.
 fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
-    let Outgoing { seq, generation, label, asked, sent, moves } = send;
+    let Outgoing { seq, generation, activity, label, asked, sent, moves } = send;
     let batch = moves.len() > 1;
     let done = Instant::now();
     let now = shared.clock.now();
@@ -903,20 +987,11 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
     if !batch {
         state.in_flight_ms = 0;
     }
-    if state.generation != generation {
-        // A stop or go home came while this was out: it may have reached the robot after it.
-        let halt = state.halt;
-        drop(state);
-        let again = match halt {
-            Halt::Stop => shared.robot.stop(),
-            Halt::Home => shared.robot.go_home(),
-        };
-        if let Err(e) = again {
-            tracing::warn!(error = %e, ?halt, "the repeated halt failed");
-        }
-        return;
-    }
+    let superseded = state.activity != activity;
     match &result {
+        _ if halted_since(&mut state, generation, activity) => {}
+        // A later send took over: only its reply counts.
+        _ if superseded => tracing::debug!(seq, what = %label, ok = result.is_ok(), "the reply of a move already taken over"),
         Ok(()) if batch => state.status.last_error = None,
         Ok(()) => {
             if let Some(prev) = state.status.running.replace(seq) {
@@ -1268,6 +1343,8 @@ mod tests {
         sends: Mutex<usize>,
         accept: Duration,
         docked: Mutex<Option<bool>>,
+        /// The n-th send (1-based) fails.
+        fail_at: Mutex<Option<usize>>,
     }
 
     impl Recording {
@@ -1284,7 +1361,8 @@ mod tests {
         fn moves(&self) -> Vec<MoveCmd> {
             self.calls().into_iter().filter_map(|c| if let Call::Move(_, m) = c { Some(m) } else { None }).collect()
         }
-        fn accepted(&self) {
+        /// Counts a send, holds it if the test asked, and fails it if the test asked.
+        fn accepted(&self) -> Result<(), RobotError> {
             let n = {
                 let mut sends = self.sends.lock().unwrap_or_else(PoisonError::into_inner);
                 *sends += 1;
@@ -1298,6 +1376,10 @@ mod tests {
                 let _ = release.recv_timeout(DEADLINE);
             }
             self.clock.advance(self.accept);
+            if *self.fail_at.lock().unwrap_or_else(PoisonError::into_inner) == Some(n) {
+                return Err(RobotError::NotCarriedOut("taken over".into()));
+            }
+            Ok(())
         }
     }
 
@@ -1311,12 +1393,12 @@ mod tests {
         }
         fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
             self.log(Call::Move(seq, m));
+            self.accepted()?;
             Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, pose: None })
         }
         fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
             self.log(Call::Move(seq, m));
-            self.accepted();
-            Ok(())
+            self.accepted()
         }
         fn stop(&self) -> Result<(), RobotError> {
             self.log(Call::Stop);
@@ -1334,8 +1416,7 @@ mod tests {
         }
         fn send_batch(&self, seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
             self.log(Call::Batch(seq, moves.to_vec()));
-            self.accepted();
-            Ok(())
+            self.accepted()
         }
         fn end_session(&self) -> Result<(), RobotError> {
             Ok(())
@@ -1364,6 +1445,7 @@ mod tests {
             sends: Mutex::new(0),
             accept: Duration::from_millis(accept_ms),
             docked: Mutex::new(Some(false)),
+            fail_at: Mutex::new(None),
         });
         let controls = Controls::start_with_clock(Arc::clone(&robot) as Arc<dyn Robot>, Arc::clone(&clock) as Arc<dyn Clock>);
         Queue { release: hold_at.map(|_| release), controls, robot, clock }
@@ -1380,6 +1462,35 @@ mod tests {
         fn release(&mut self) {
             if let Some(r) = self.release.take() {
                 assert!(r.send(()).is_ok());
+            }
+        }
+        /// No stop or go home is waiting to be sent or being sent.
+        fn halts_done(&self) -> bool {
+            let state = self.controls.shared.lock();
+            state.halt_pending.is_none() && state.halting.is_none()
+        }
+        fn count(&self, c: &Call) -> usize {
+            self.robot.calls().iter().filter(|x| *x == c).count()
+        }
+        /// Every record of a move's reply, sent on a channel.
+        fn records(&self) -> Receiver<MoveRecord> {
+            let (tx, rx) = channel();
+            self.controls.on_move(move |r| {
+                let _ = tx.send(r);
+            });
+            rx
+        }
+    }
+
+    /// Waits for the record of `seq`'s reply.
+    fn reply_of(records: &Receiver<MoveRecord>, seq: u64) -> MoveRecord {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match records.recv_timeout(left) {
+                Ok(r) if r.seq == seq => return r,
+                Ok(_) => {}
+                Err(e) => unreachable!("no reply of {seq}: {e}"),
             }
         }
     }
@@ -1466,7 +1577,7 @@ mod tests {
     fn the_queue_refuses_past_six_seconds_and_keeps_what_it_had() {
         let mut q = queue(None, Some(1), 0);
         let two_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 2000 });
-        assert_eq!(q.controls.run_macro(vec![two_s]), Ok(()));
+        assert_eq!(q.controls.run_macro(vec![two_s.clone()]), Ok(()));
         q.until("the macro's move to be out", |q| q.robot.moves().len() == 1);
         assert_eq!(q.controls.status().queued_ms, 2000, "the move being sent counts");
         assert_eq!(q.controls.run_line("F0.6"), Ok(()));
@@ -1485,6 +1596,94 @@ mod tests {
         q.until("the queue to drain", |q| q.controls.status().queued_ms == 0);
         let moves = q.robot.moves();
         assert!(moves.iter().all(|m| m.omega == 0.0 && m.duration_ms == 2000), "no move of the refused line: {moves:?}");
+
+        // A macro's moves still waiting in the queue count too, and a refused line leaves them.
+        let mut q = queue(None, Some(1), 0);
+        assert_eq!(q.controls.run_macro(vec![two_s.clone(), two_s.clone(), two_s]), Ok(()));
+        q.until("the macro's first move to be out", |q| q.robot.moves().len() == 1);
+        assert_eq!(q.controls.status().queued_ms, 6000, "one out, two waiting");
+        let refused = q.controls.run_line("F0.3");
+        assert!(refused.as_ref().is_err_and(|e| e.reason.contains("queue full")), "{refused:?}");
+        assert_eq!(q.controls.status().queued_ms, 6000);
+        q.release();
+        q.until("the macro to be sent", |q| q.robot.moves().len() == 3);
+        q.until("the queue to drain", |q| q.controls.status().queued_ms == 0);
+        assert!(q.robot.moves().iter().all(|m| m.duration_ms == 2000), "{:?}", q.robot.moves());
+    }
+
+    #[test]
+    fn a_late_batch_reply_after_stop_does_not_halt_the_next_line() {
+        let mut q = queue(BATCH, Some(1), 0);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        let records = q.records();
+        assert_eq!(q.controls.run_line("F0.6 L45"), Ok(()));
+        q.until("the batch", |q| q.robot.calls().iter().any(is_move));
+        q.controls.stop();
+        q.until("the stop", |q| q.count(&Call::Stop) == 1 && q.halts_done());
+        assert_eq!(q.controls.run_line("B0.3"), Ok(()));
+        q.until("the new line", |q| q.robot.moves().len() == 1);
+        // The old batch answers now, long after: the new line must not be halted.
+        q.release();
+        let late = reply_of(&records, 1);
+        assert_eq!(late.result.map(|m| m.seq), Ok(1));
+        q.until("halts to settle", Queue::halts_done);
+        assert_eq!(q.count(&Call::Stop), 1, "{:?}", q.robot.calls());
+    }
+
+    #[test]
+    fn a_late_batch_reply_after_go_home_does_not_send_a_driving_robot_home() {
+        let mut q = queue(BATCH, Some(1), 0);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        let records = q.records();
+        assert_eq!(q.controls.run_line("F0.6 L45"), Ok(()));
+        q.until("the batch", |q| q.robot.calls().iter().any(is_move));
+        q.controls.go_home();
+        q.until("go home", |q| q.count(&Call::Home) == 1);
+        q.controls.click(Motion::Forward);
+        q.until("the step", |q| !q.robot.moves().is_empty());
+        assert_eq!(q.count(&Call::Start), 1, "remote control entered again: {:?}", q.robot.calls());
+        q.release();
+        let _ = reply_of(&records, 1);
+        q.until("halts to settle", Queue::halts_done);
+        assert_eq!(q.count(&Call::Home), 1, "the trip home was abandoned: {:?}", q.robot.calls());
+        assert_eq!(q.count(&Call::Stop), 0);
+        assert!(!q.controls.shared.lock().needs_session, "still in remote control");
+    }
+
+    #[test]
+    fn a_step_that_overlapped_a_stop_is_stopped_again() {
+        let mut q = queue(None, Some(1), 0);
+        q.controls.click(Motion::Forward);
+        q.until("the step to be out", |q| q.robot.moves().len() == 1);
+        q.controls.stop();
+        q.until("the stop", |q| q.count(&Call::Stop) == 1);
+        q.release();
+        q.until("the stop to be repeated after the step's reply", |q| q.count(&Call::Stop) == 2);
+        // A later step is not stopped again. (A click's release may race its reply, which allows
+        // one more step.)
+        q.controls.click(Motion::Back);
+        q.until("the next step", |q| q.robot.moves().len() >= 2 && q.controls.status().running.is_none());
+        q.until("halts to settle", Queue::halts_done);
+        assert_eq!(q.count(&Call::Stop), 2);
+    }
+
+    #[test]
+    fn an_error_from_a_batch_already_taken_over_is_ignored() {
+        // Batch 1 fails only after batch 2 took over: the macro goes on.
+        let mut q = queue(Some(BatchLimits { max_moves: 2, max_ms: 15_000 }), Some(1), 0);
+        *q.robot.fail_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(1);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        let records = q.records();
+        let one_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 });
+        assert_eq!(q.controls.run_macro(vec![one_s; 6]), Ok(()));
+        q.until("the first batch", |q| q.robot.calls().iter().any(is_move));
+        q.clock.advance(Duration::from_millis(1850));
+        q.until("the second batch", |q| q.robot.calls().iter().filter(|c| is_move(c)).count() == 2);
+        q.release();
+        assert!(reply_of(&records, 1).result.is_err(), "batch 1 failed");
+        q.clock.advance(Duration::from_millis(2000));
+        q.until("the third batch", |q| q.robot.calls().iter().filter(|c| is_move(c)).count() == 3);
+        assert_eq!(q.controls.status().last_error, None);
     }
 
     #[test]
@@ -1505,7 +1704,7 @@ mod tests {
         q.until("the first move to be out", |q| q.robot.moves().len() == 1);
         // The first move's reply is still outstanding: stop goes out at once.
         q.controls.stop();
-        assert_eq!(q.robot.calls().last(), Some(&Call::Stop), "stop did not wait for the reply");
+        q.until("the stop", |q| q.robot.calls().last() == Some(&Call::Stop));
         let status = q.controls.status();
         assert_eq!(status.queued_ms, 0, "{status:?}");
         q.release();
@@ -1527,7 +1726,7 @@ mod tests {
         assert_eq!(q.controls.run_line("F0.6 L45 W0.5 B0.3"), Ok(()), "a wait splits the line into two sends");
         q.until("the first batch to be out", |q| q.robot.calls().iter().any(is_move));
         q.controls.stop();
-        assert_eq!(q.robot.calls().last(), Some(&Call::Stop), "the stop does not wait for the batch");
+        q.until("the stop, which does not wait for the batch", |q| q.robot.calls().last() == Some(&Call::Stop));
         assert_eq!(q.controls.status().queued_ms, 0);
         q.clock.advance(Duration::from_secs(10));
         q.release();
@@ -1553,8 +1752,25 @@ mod tests {
         // A macro is not dropped.
         let q = queue(None, None, 2000);
         let one_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 });
-        assert_eq!(q.controls.run_macro(vec![one_s; 6]), Ok(()));
+        assert_eq!(q.controls.run_macro(vec![one_s.clone(); 6]), Ok(()));
         q.until("the macro to finish", |q| q.robot.moves().len() == 6);
+
+        // A macro at the front of the queue does not keep a line behind it from being dropped.
+        let q = queue(BATCH, None, 0);
+        q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
+        let macro_moves = vec![one_s.clone(), Item::Wait(500), one_s.clone(), one_s.clone()];
+        assert_eq!(q.controls.run_macro(macro_moves), Ok(()));
+        assert_eq!(q.controls.run_line("B0.3"), Ok(()));
+        q.until("the macro's first move", |q| q.robot.moves().len() == 1);
+        q.clock.advance(IDLE_DROP);
+        q.until("the line behind the macro to be dropped", |q| {
+            q.controls.status().last_error.is_some_and(|e| e.contains("no action for 10 s"))
+        });
+        q.clock.advance(Duration::from_secs(5));
+        q.until("the macro's batch", |q| q.robot.calls().iter().any(|c| matches!(c, Call::Batch(..))));
+        q.clock.advance(Duration::from_secs(5));
+        q.until("the macro to finish", |q| q.controls.status().queued_ms == 0);
+        assert!(q.robot.moves().iter().all(|m| m.velocity > 0.0), "no move of the line: {:?}", q.robot.calls());
 
         // An action (at 5.7 s, while the third move is sent) keeps the line going.
         let mut q = queue(None, Some(3), 2000);
@@ -1572,7 +1788,7 @@ mod tests {
         assert_eq!(q.controls.run_line("F0.6 L45"), Ok(()));
         q.until("the first move to be out", |q| q.robot.moves().len() == 1);
         q.controls.go_home();
-        assert_eq!(q.robot.calls().last(), Some(&Call::Home));
+        q.until("go home", |q| q.robot.calls().last() == Some(&Call::Home));
         let status = q.controls.status();
         assert!(status.going_home && status.queued_ms == 0, "{status:?}");
         q.release();
