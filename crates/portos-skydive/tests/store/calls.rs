@@ -23,7 +23,7 @@ static ONE_CALL: Mutex<()> = Mutex::new(());
 #[path = "calls/deletion.rs"]
 mod deletion;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "calls/shutdown.rs"]
 mod shutdown;
 

@@ -70,7 +70,7 @@ impl PcmSource for Microphone {
 
 impl AudioStart for Microphone {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, _wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        Ok(AudioLanes { down: AudioDown::with_tap(counters.clone())?.0, up: AudioUp::new(self, counters)? })
+        Ok(AudioLanes { down: Some(AudioDown::with_tap(counters.clone())?.0), up: AudioUp::new(self, counters)? })
     }
 }
 

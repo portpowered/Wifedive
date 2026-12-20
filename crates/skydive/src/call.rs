@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive::edge::PicturesLane;
+use portos_skydive::edge::audio::{AudioStart, SourceAudio};
 use portos_skydive::edge::store::fallback::{self, Fallback};
 use portos_skydive::session::{OutputOptions, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive::worker::RefusalWatch;
@@ -375,6 +376,8 @@ struct Parts {
     connect_timeout: Option<Duration>,
     sent: Option<Arc<Mutex<SentTap>>>,
     store: Option<Store>,
+    /// The host's pushed samples: each attempt reads them through a source of its own.
+    audio: Option<crate::audio::Samples>,
 }
 
 impl Parts {
@@ -388,6 +391,7 @@ impl Parts {
             connect_timeout: config.connect_timeout,
             sent: config.sent.map(|tap| Arc::new(Mutex::new(tap))),
             store: config.store,
+            audio: config.audio,
         }
     }
 
@@ -396,8 +400,12 @@ impl Parts {
     }
 
     /// The engine's deps for an attempt: the surface's pictures as the video, the host's sink as
-    /// the executor, the store (or memory), no hooks, no desktop watch, no audio, no recording.
-    /// Also the saved items the attempt offers.
+    /// the executor, the host's pushed samples as the audio up (no down lane: the model has no
+    /// voice), the store (or memory), no hooks, no desktop watch, no recording. Also the saved
+    /// items the attempt offers.
+    ///
+    /// Each attempt gets a fresh source over the one queue the host pushes into, so a call made
+    /// again after a refused history still hears the same [`crate::AudioIn`].
     fn deps(&mut self, step: Option<Fallback>) -> Result<(SessionDeps, u64), Error> {
         let Size { width, height } = self.surface.picture_size();
         let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
@@ -440,7 +448,7 @@ impl Parts {
             input,
             hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
             desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
-            audio: None,
+            audio: self.audio.as_ref().map(|samples| Box::new(SourceAudio(Box::new(samples.0.again()))) as Box<dyn AudioStart>),
             output: OutputOptions::default(),
         };
         Ok((deps, offered))
