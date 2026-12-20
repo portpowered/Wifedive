@@ -1,4 +1,4 @@
-//! The audio thread's work once its lanes are open (Windows and macOS: libopus).
+//! The audio thread's work once its lanes are open (Windows, macOS and Linux: libopus).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,10 +11,11 @@ use portos_skydive_transport::transport::Outbound;
 
 use super::{AudioCtx, AudioView, TICK_NS, rtp_at, state_code, what};
 
-/// Both lanes, as an [`AudioStart`](super::AudioStart) opens them.
+/// The lanes, as an [`AudioStart`](super::AudioStart) opens them. `down` is `None` for a call
+/// that only listens (the model has no voice): the server's packets are then thrown away.
 pub struct AudioLanes {
     pub up: AudioUp,
-    pub down: AudioDown,
+    pub down: Option<AudioDown>,
 }
 
 /// The system's microphone and speaker: by default the default communications devices, followed
@@ -32,7 +33,7 @@ impl super::AudioStart for SystemAudio {
         // The speaker first: it is the microphone's echo reference. One wait for the two.
         let down = AudioDown::speaker_within(self.speaker, counters.clone(), wait)?;
         let up = AudioUp::microphone_within(self.microphone, counters, wait)?;
-        Ok(AudioLanes { up, down })
+        Ok(AudioLanes { up, down: Some(down) })
     }
 }
 
@@ -58,7 +59,7 @@ pub(super) struct Running {
 
 impl Running {
     pub(super) fn new(lanes: AudioLanes, ctx: AudioCtx, view: Arc<AudioView>) -> Self {
-        let levels = [lanes.up.level(), lanes.down.level()];
+        let levels = [lanes.up.level(), lanes.down.as_ref().map(AudioDown::level).unwrap_or_default()];
         view.opened.store(true, Ordering::Release);
         Self { lanes, ctx, view, levels, base: None, up_live: true, speech: crate::latency::Speech::default() }
     }
@@ -95,16 +96,23 @@ impl Running {
             if self.up_live {
                 self.lanes.up.discard();
             }
-            self.lanes.down.poll();
+            if let Some(down) = &mut self.lanes.down {
+                down.poll();
+            }
             return;
         }
         if self.up_live {
             self.send_up();
         }
         while let Ok(opus) = inbox.try_recv() {
-            self.lanes.down.push(&opus);
+            // No down lane: the call only listens, and what the server sends goes nowhere.
+            if let Some(down) = &mut self.lanes.down {
+                down.push(&opus);
+            }
         }
-        self.lanes.down.poll();
+        if let Some(down) = &mut self.lanes.down {
+            down.poll();
+        }
     }
 
     /// Every whole 20 ms frame captured since the last tick, to the link.
@@ -132,8 +140,10 @@ impl Running {
     fn publish(&mut self) {
         let mic = self.lanes.up.device_changes();
         note("microphone", &mic, &self.view.microphone);
-        let speaker = self.lanes.down.device_changes();
-        note("speaker", &speaker, &self.view.speaker);
+        if let Some(down) = &mut self.lanes.down {
+            let speaker = down.device_changes();
+            note("speaker", &speaker, &self.view.speaker);
+        }
         for (i, level) in self.levels.iter().enumerate() {
             self.view.levels[i].store(level.get().to_bits(), Ordering::Relaxed);
             self.view.level_updates[i].store(level.updates(), Ordering::Relaxed);

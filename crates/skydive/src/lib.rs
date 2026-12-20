@@ -22,7 +22,10 @@
 //! ```
 //!
 //! Nothing is written to disk and nothing is sent anywhere but the model's server.
+//!
+//! The model can also hear: give the call samples you push ([`audio_in`], see [`audio`]).
 
+pub mod audio;
 mod call;
 mod config;
 mod credentials;
@@ -31,6 +34,7 @@ mod error;
 mod input;
 mod surface;
 
+pub use audio::{AudioIn, Samples, audio_in};
 pub use call::{Call, Event, Report, Status, Stop, Timing, run, start};
 pub use config::{Config, ConfigBuilder};
 pub use credentials::Credentials;

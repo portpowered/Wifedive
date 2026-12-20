@@ -2,7 +2,7 @@
 //! replays a WAV file in real time and must send 50 packets a second with
 //! contiguous numbers and RTP times 960 apart; the down lane must play what
 //! a fake server sends it, with every stage counted.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

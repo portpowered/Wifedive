@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use portos_skydive::edge::PicturesLane;
+use portos_skydive::edge::audio::{AudioStart, SourceAudio};
 use portos_skydive::session::{OutputOptions, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
@@ -274,7 +275,8 @@ fn label(reason: CloseReason) -> &'static str {
 }
 
 /// The engine's deps for `config`: the surface's pictures as the video, the host's sink as the
-/// executor, memory only, no hooks, no desktop watch, no audio, no recording.
+/// executor, the host's pushed samples as the audio up (no down lane: the model has no voice),
+/// memory only, no hooks, no desktop watch, no recording.
 fn deps(config: Config) -> Result<SessionDeps, Error> {
     let Size { width, height } = config.surface.picture_size();
     let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
@@ -306,7 +308,7 @@ fn deps(config: Config) -> Result<SessionDeps, Error> {
         input,
         hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
         desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
-        audio: None,
+        audio: config.audio.map(|samples| Box::new(SourceAudio(Box::new(samples.0))) as Box<dyn AudioStart>),
         output: OutputOptions::default(),
     })
 }

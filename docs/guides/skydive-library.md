@@ -43,6 +43,24 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 portable `Key` holding a virtual-key code) and `text`. Return an `InputError` to refuse a step;
 the model is told that the step failed.
 
+## What the model hears
+
+The model can hear samples you push; it has no voice, so nothing comes back down.
+
+```rust
+let (mic, samples) = skydive::audio_in(16_000);   // your rate, mono
+let config = Config::builder().surface(surface).input(MyGame::new()).audio_in(samples).build()?;
+// On your own thread, as the audio comes:
+mic.push(&block);                                   // &[i16], about 20 ms at a time
+```
+
+- Samples are resampled to 48 kHz and sent as Opus, 20 ms a packet, on Windows, macOS and Linux
+  (no sound device is needed, so this works in a container). Elsewhere the call has no audio.
+- Nothing pushed means nothing sent: the server would take silence for a quiet user.
+- At most one second waits to be sent; past that the oldest samples go. What is pushed before
+  the call connects is dropped.
+- Without `audio_in` the model hears nothing. No audio is kept or logged.
+
 ## Calls
 
 - `skydive::start(config)` connects the call and waits until it is open. It sends the

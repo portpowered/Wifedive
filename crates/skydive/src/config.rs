@@ -9,6 +9,7 @@ use portos_skydive_input::coords::{DisplayRect, Mapper};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
 
+use crate::audio::Samples;
 use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::input::{InputSink, SinkAdapter};
@@ -32,6 +33,7 @@ pub struct Config {
     pub(crate) loopback: bool,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) sent: Option<SentTap>,
+    pub(crate) audio: Option<Samples>,
 }
 
 impl std::fmt::Debug for Config {
@@ -41,6 +43,7 @@ impl std::fmt::Debug for Config {
             .field("instructions", &self.instructions.as_ref().map(String::len))
             .field("credentials", &self.credentials)
             .field("loopback", &self.loopback)
+            .field("audio_in", &self.audio.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -63,6 +66,7 @@ pub struct ConfigBuilder {
     loopback: bool,
     connect_timeout: Option<Duration>,
     sent: Option<SentTap>,
+    audio: Option<Samples>,
 }
 
 impl ConfigBuilder {
@@ -134,6 +138,15 @@ impl ConfigBuilder {
         self
     }
 
+    /// What the model hears: the samples the host pushes into the [`AudioIn`](crate::AudioIn)
+    /// paired with `samples` ([`audio_in`](crate::audio_in)). Without it the model hears nothing.
+    /// The model has no voice either way.
+    #[must_use]
+    pub fn audio_in(mut self, samples: Samples) -> Self {
+        self.audio = Some(samples);
+        self
+    }
+
     /// The configuration.
     ///
     /// # Errors
@@ -157,6 +170,7 @@ impl ConfigBuilder {
             loopback: self.loopback,
             connect_timeout: self.connect_timeout,
             sent: self.sent,
+            audio: self.audio,
         })
     }
 }

@@ -15,7 +15,7 @@ struct Audio;
 impl AudioStart for Audio {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, _: &StartWait) -> Result<AudioLanes, AudioError> {
         let src = WavSource::new(voice::clip(), WavEnd::Silence, true);
-        Ok(AudioLanes { up: AudioUp::new(Box::new(src), counters.clone())?, down: AudioDown::with_tap(counters)?.0 })
+        Ok(AudioLanes { up: AudioUp::new(Box::new(src), counters.clone())?, down: Some(AudioDown::with_tap(counters)?.0) })
     }
 }
 

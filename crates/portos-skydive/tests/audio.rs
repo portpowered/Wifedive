@@ -7,7 +7,7 @@
 //!   carries no secret (I13).
 //!
 //! The tests take turns (one lock): each checks that no session thread outlives it.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,7 +22,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::audio::{AudioLanes, AudioStart, AudioStats, rtp_at};
+use portos_skydive::edge::audio::{AudioLanes, AudioStart, AudioStats, SourceAudio, rtp_at};
 use portos_skydive::session::{Session, SessionHandle, unjoined_threads};
 use portos_skydive::worker::CallStatus;
 use portos_skydive_audio::fake::{FakeDevices, Flow, microphone_lane_within, speaker_lane_within};
@@ -87,7 +87,7 @@ impl AudioStart for Replay {
         let up = AudioUp::new(Box::new(WavSource::new(self.pcm, WavEnd::Silence, true)), counters.clone())?;
         let (down, tap) = AudioDown::with_tap(counters)?;
         self.tap.try_send(tap).unwrap();
-        Ok(AudioLanes { up, down })
+        Ok(AudioLanes { up, down: Some(down) })
     }
 }
 
@@ -96,7 +96,10 @@ struct Devices(Arc<FakeDevices>);
 
 impl AudioStart for Devices {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        Ok(AudioLanes { down: speaker_lane_within(&self.0, counters.clone(), wait)?, up: microphone_lane_within(&self.0, counters, wait)? })
+        Ok(AudioLanes {
+            down: Some(speaker_lane_within(&self.0, counters.clone(), wait)?),
+            up: microphone_lane_within(&self.0, counters, wait)?,
+        })
     }
 }
 
@@ -384,6 +387,39 @@ fn the_wav_replay_goes_up_fifty_a_second_and_the_servers_audio_comes_down() {
     assert!(end.counts.sent >= seen.len() as u64, "{end:?}");
     assert_accounted(&gaps, &end, &link, &fake);
     assert_down_accounted(50, &end, &link);
+}
+
+/// Skydive part 2, 5.2: the host pushes samples and the call only listens. They go up like a
+/// microphone's; what the server sends down is thrown away (no down lane, no speaker).
+#[test]
+fn pushed_samples_go_up_and_nothing_comes_down() {
+    let _turn = turn();
+    let fake = FakeSkydive::start(Script::input_text());
+    let (pusher, source) = portos_skydive_audio::pushed(16_000);
+    let (session, _) = start(&fake, Box::new(SourceAudio(Box::new(source))));
+    let block: Vec<i16> = (0..320).map(|i| (9_000.0 * (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin()) as i16).collect();
+    let (mut pushed, deadline) = (0u64, Instant::now() + LIMIT);
+    while fake.audio().len() < 25 {
+        assert!(Instant::now() < deadline, "timed out waiting for pushed audio at the server");
+        pusher.push(&block);
+        pushed += 1;
+        std::thread::sleep(Duration::from_millis(20)); // the host's own pace: 20 ms a block
+    }
+    let s = audio(&session);
+    assert!(s.opened && !s.failed && !s.up_stopped, "{s:?}");
+    assert_eq!((s.microphone, s.speaker), (None, None), "pushed samples, no down lane: no devices");
+    assert!(s.up_level > 0.1, "the tone's level: {}", s.up_level);
+    let seen = fake.audio();
+    assert!(seen.windows(2).all(|w| w[1].seq == w[0].seq + 1 && w[1].rtp_time > w[0].rtp_time), "{seen:?}");
+
+    fake.send_audio(encode(tone(440.0, 0.3, 0.2)));
+    wait_until("the server's audio to arrive", || fake.seen().audio_sent == 10);
+    let (end, link) = stop(session);
+    assert_eq!(pusher.dropped(), 0, "the lane kept up with {pushed} blocks");
+    println!("the link got {} of the server's 10 packets; all thrown away", link.audio_packets_received);
+    assert_eq!((end.counts.received, end.counts.decoded, end.counts.rendered), (0, 0, 0), "nothing played: {end:?}");
+    assert_eq!(end.inbox_dropped, 0, "the audio thread emptied the inbox: {end:?}");
+    assert!(link.audio_packets_received <= 10, "{link:?}");
 }
 
 #[test]

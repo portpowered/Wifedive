@@ -4,7 +4,7 @@
 //! capture-to-send and the round trip of each command as the fake server sees it, per mode; run
 //! with `--nocapture` to read them. It asserts only what must hold whatever the machine's load:
 //! the same commands succeed, the recording dropped nothing and holds every row.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::cast_precision_loss, clippy::print_stderr)]
 
 mod call;
@@ -31,7 +31,10 @@ struct Devices(Arc<FakeDevices>);
 
 impl AudioStart for Devices {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        Ok(AudioLanes { down: speaker_lane_within(&self.0, counters.clone(), wait)?, up: microphone_lane_within(&self.0, counters, wait)? })
+        Ok(AudioLanes {
+            down: Some(speaker_lane_within(&self.0, counters.clone(), wait)?),
+            up: microphone_lane_within(&self.0, counters, wait)?,
+        })
     }
 }
 
