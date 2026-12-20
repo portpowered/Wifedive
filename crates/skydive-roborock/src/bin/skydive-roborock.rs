@@ -156,8 +156,8 @@ struct Args {
     #[arg(long, hide = true)]
     test_server: Option<String>,
     /// `answer`: the relay watch's connect and lost times in seconds, instead of 30 and 10 (for
-    /// tests).
-    #[arg(long, hide = true, value_parser = clap::value_parser!(u64).range(1..))]
+    /// tests). It can only shorten the watch, never turn it off.
+    #[arg(long, hide = true, value_parser = clap::value_parser!(u64).range(1..=10))]
     test_relay_watch: Option<u64>,
     #[command(subcommand)]
     command: Option<Command>,
@@ -758,8 +758,6 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
     }
 }
 
-/// One line on standard output; one that cannot be written (`answer`'s, gone with `join`) is
-/// dropped rather than ending the run before it saves.
 /// The saved session's end reason: a sign-in that went away, else the relay watch's reason when
 /// its stop is what ended the call, else the call's own.
 fn end_reason(lost: Option<&Failure>, ended: Option<&Ended>, peer: Option<&Peer>) -> String {
@@ -773,6 +771,8 @@ fn end_reason(lost: Option<&Failure>, ended: Option<&Ended>, peer: Option<&Peer>
     }
 }
 
+/// One line on standard output; one that cannot be written (`answer`'s, gone with `join`) is
+/// dropped rather than ending the run before it saves.
 fn print_line(text: &str) {
     use std::io::Write as _;
     let _ = writeln!(std::io::stdout(), "{text}");
@@ -1437,8 +1437,9 @@ fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failur
         log.say("relay", "answered join: the panel goes to the owner through the relay; their voice is not handed to a model");
     }
     let peer = Peer::new(Arc::new(session), hangup, log);
-    let watch =
-        args.test_relay_watch.map_or((relay::SWAP_TIMEOUT, relay::LOST_AFTER), |s| (Duration::from_secs(s), Duration::from_secs(s)));
+    let watch = args.test_relay_watch.map_or((relay::SWAP_TIMEOUT, relay::LOST_AFTER), |s| {
+        (Duration::from_secs(s).min(relay::SWAP_TIMEOUT), Duration::from_secs(s).min(relay::LOST_AFTER))
+    });
     watch_owner(&peer, watch, log);
     let result = run(args, settings, log, None, Some(&peer));
     // The last line: `join` may see this run end before its own watch tells why.
@@ -1880,6 +1881,8 @@ fn watch_join(
             if !ended {
                 far_output_ended(&far, Duration::from_secs(2), &mut reason);
             }
+            // Media may have connected since the last look.
+            let connected = connected || session.connected();
             return Ok(Ending::FarEnded { reason, connected });
         }
     }
@@ -1923,6 +1926,16 @@ mod tests {
 
     fn args(extra: &[&str]) -> Args {
         Args::try_parse_from(std::iter::once("skydive-roborock").chain(extra.iter().copied())).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    #[test]
+    fn the_relay_watch_test_knob_only_shortens_the_watch() {
+        assert_eq!(args(&["--test-relay-watch", "2"]).test_relay_watch, Some(2));
+        assert_eq!(args(&["--test-relay-watch", "10"]).test_relay_watch, Some(10));
+        assert_eq!(args(&[]).test_relay_watch, None);
+        for bad in ["0", "11", "18446744073709551615"] {
+            assert!(Args::try_parse_from(["skydive-roborock", "--test-relay-watch", bad]).is_err(), "{bad}");
+        }
     }
 
     #[test]

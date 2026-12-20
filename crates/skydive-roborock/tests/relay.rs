@@ -263,17 +263,23 @@ fn join_fails_when_the_relay_is_lost_even_when_the_far_run_notices_first() {
     let turn = FakeTurnServer::spawn(USER, PASS);
     let model = FakeSkydive::start(Script::input_text());
     let endpoint = model.endpoint();
-    // The far run calls it lost after 2 s of quiet, long before `join`'s own 10 s.
+    // The far run calls it lost after 2 s of quiet, long before `join`'s own 10 s. `join` sends a
+    // tone every 20 ms, so the far side never goes 2 s without a packet while the relay is there.
     let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-watch", "2"];
-    let join = Proc::spawn(join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--mic", "off"], &far));
+    let join = Proc::spawn(join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--test-tone"], &far));
     join.until("the far panel's first picture", |t| t.contains(FIRST_PICTURE));
+    join.until("the tone to reach the far run", |t| t.contains("the owner's voice from join reaches the model"));
+    let before = join.out.text();
+    assert!(!before.contains("nothing from the owner") && !before.contains("RELAY_LOST"), "lost before the drop:\n{before}");
     drop(turn);
     let lost = Instant::now();
     let (code, text) = join.finish();
+    assert!(lost.elapsed() >= Duration::from_secs(1), "lost sooner than the quiet window after the drop:\n{text}");
     assert!(lost.elapsed() < relay::LOST_AFTER, "join did not wait for its own watch:\n{text}");
     assert_eq!(code, i32::from(exit::FAILURE), "{text}");
     assert_eq!(exit_reason(&text), "RELAY_LOST", "{text}");
-    assert!(text.contains("nothing from the owner through the relay for 2 s"), "the far run said why:\n{text}");
+    let after = text.get(before.len()..).unwrap_or_default();
+    assert!(after.contains("nothing from the owner through the relay for 2 s"), "the far run said why, after the drop:\n{text}");
     assert!(far_ended(dir.path()).contains("exit 0"), "the far run stopped too");
     no_secrets(&text);
 }
