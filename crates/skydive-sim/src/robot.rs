@@ -240,6 +240,12 @@ impl SimRobot {
         self.sound_until.is_some_and(|until| now < until)
     }
 
+    /// Draws what the robot's camera sees into `out` as RGBA8 (resized to `width * height * 4`
+    /// bytes): a first-person view with a 70 degree horizontal field of view.
+    pub fn render(&self, width: u32, height: u32, out: &mut Vec<u8>) {
+        crate::render::render(&self.world, self.pose, width, height, out);
+    }
+
     /// The room the robot is in.
     #[must_use]
     pub fn world(&self) -> &World {
