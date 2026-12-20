@@ -15,7 +15,9 @@ mod error;
 #[cfg(any(test, feature = "test-util"))]
 pub mod fake;
 mod md5;
+mod socket;
 mod stun;
 
 pub use client::{TurnClient, TurnEvent};
 pub use error::TurnError;
+pub use socket::TurnSocket;

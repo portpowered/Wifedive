@@ -206,6 +206,7 @@ impl Builder {
         self.attr(typ, &value)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn error_code(&mut self, code: u16, reason: &str) -> &mut Builder {
         let mut value = vec![0, 0, u8::try_from(code / 100).unwrap_or(0) & 0x07, u8::try_from(code % 100).unwrap_or(0)];
         value.extend_from_slice(reason.as_bytes());
@@ -373,9 +374,17 @@ pub(crate) fn parse_channel_data(data: &[u8]) -> Result<(u16, &[u8]), TurnError>
 pub(crate) fn new_txid() -> [u8; 12] {
     let mut id = [0u8; 12];
     if getrandom::fill(&mut id).is_err() {
-        // No OS randomness: fall back to the clock, so ids still differ between requests.
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        id.copy_from_slice(&nanos.to_be_bytes()[4..16]);
+        // No OS randomness: hash a counter with std's randomly keyed hasher, so ids still differ.
+        use std::hash::{BuildHasher, Hasher};
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let state = std::collections::hash_map::RandomState::new();
+        let mut a = state.build_hasher();
+        a.write_u64(n);
+        let mut b = state.build_hasher();
+        b.write_u64(!n);
+        id[..8].copy_from_slice(&a.finish().to_be_bytes());
+        id[8..].copy_from_slice(&b.finish().to_be_bytes()[..4]);
     }
     id
 }
