@@ -147,7 +147,7 @@ impl App {
         }
         let s = &self.shared;
         s.controls.release_all();
-        s.controls.stop();
+        s.controls.shutdown();
         match s.parts.robot.end_session() {
             Ok(()) => s.timeline.row("session", json!({ "what": "remote control ended" })),
             Err(e) => s.timeline.row("session", json!({ "what": "remote control end failed", "error": e.to_string() })),

@@ -44,7 +44,7 @@ fn a_click_drives_the_simulated_robot_one_step_and_a_turn_turns_it() {
     Panel::default().draw(&mut out, frame.as_ref(), &state);
     assert_eq!(out.len(), 1280 * 720 * 4);
 
-    controls.stop();
+    controls.shutdown();
     assert_eq!(sim.end_session(), Ok(()));
     sim.shutdown();
 }
@@ -96,5 +96,34 @@ fn stop_halts_the_simulator_mid_move_and_go_home_docks_it() {
     let home = sim.pose();
     assert!((home.x - 1.0).abs() < 0.01 && (home.y - 1.0).abs() < 0.01 && home.heading.abs() < 0.02, "{home:?}");
     assert_eq!(sim.send_move(2, MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 }), Err(skydive_roborock::RobotError::NotActive));
+    sim.shutdown();
+}
+
+#[test]
+fn a_line_drives_the_simulator_and_stop_and_go_home_end_it() {
+    let sim = LocalSim::start(World::demo(), Bounds::default());
+    assert_eq!(sim.start_session(), Ok(()));
+    let controls = Controls::start(Arc::clone(&sim) as Arc<dyn Robot>);
+
+    assert_eq!(controls.run_line("F0.3 L90"), Ok(()));
+    until("the line to finish", &controls, |s| s.queued_ms == 0 && s.running.is_none() && s.last_done == Some(2));
+    wait("the robot to come to rest", || !sim.moving());
+    let pose = sim.pose();
+    // The turn is sent 150 ms early and takes over: with no trip through the cloud to use up that
+    // lead, the simulator drives up to 150 ms x 0.3 m/s less.
+    assert!(pose.x > 1.25 - 0.01 && pose.x < 1.3 + 0.01 && (pose.y - 1.0).abs() < 0.03, "{pose:?}");
+    assert!((pose.heading.to_degrees() - 90.0).abs() < 3.0, "{pose:?}");
+
+    assert_eq!(controls.run_line("F0.9"), Ok(()));
+    wait("the line to drive", || sim.moving());
+    controls.stop();
+    assert!(!sim.moving(), "stop halts at once");
+    assert_eq!(controls.status().queued_ms, 0);
+
+    controls.go_home();
+    assert!(controls.status().going_home);
+    until("the robot to dock", &controls, |s| !s.going_home);
+    assert_eq!(sim.docked(), Ok(Some(true)));
+    controls.shutdown();
     sim.shutdown();
 }

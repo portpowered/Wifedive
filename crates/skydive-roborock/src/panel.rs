@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn drawing_is_deterministic_and_survives_odd_sizes() {
         let state = PanelState {
-            status: ControlStatus { running: Some(4), last_done: Some(3), held: Some(Motion::Forward), last_error: None },
+            status: ControlStatus { running: Some(4), last_done: Some(3), held: Some(Motion::Forward), ..ControlStatus::default() },
             camera_age_ms: Some(40),
             note: Some("x".repeat(500)),
             sound_playing: None,

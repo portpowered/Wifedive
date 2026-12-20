@@ -25,7 +25,7 @@ pub mod sim;
 pub mod sounds;
 pub mod timeline;
 
-pub use controls::{ControlStatus, Controls, MoveRecord};
+pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
 pub use keys::{key_action, key_holds};
 pub use moves::{Motion, step};
 pub use panel::{Panel, PanelButton, PanelState, status_line};

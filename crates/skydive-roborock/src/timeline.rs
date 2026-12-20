@@ -3,7 +3,7 @@
 //! Every row is one JSON object with `t_ms` (milliseconds since the run started) and `kind`:
 //!
 //! - `input`: the model's (or a script's) input on the panel: `seq`, `what`.
-//! - `move`: a finished move: `seq`, `motion`, `pressed_ms`, `sent_ms`, `done_ms`, `queue_ms`
+//! - `move`: a finished move: `seq`, `motion` (the button, or the line's tokens), `pressed_ms`, `sent_ms`, `done_ms`, `queue_ms`
 //!   (press to send), `robot_ms` (send to reply), `ok`, `error`, `distance_m`, `turned_deg`.
 //! - `visible`: the first camera picture taken after a move finished: `seq`, `after_ms`.
 //! - `call`: the call's timing, about once a second: `reaction_ms`, `agent_ms`, `action_ms`,
@@ -106,7 +106,7 @@ impl Timeline {
             "move",
             json!({
                 "seq": m.seq,
-                "motion": m.motion.label(),
+                "motion": m.what,
                 "pressed_ms": self.ms(m.pressed),
                 "sent_ms": self.ms(m.sent),
                 "done_ms": self.ms(m.done),
@@ -187,7 +187,8 @@ mod tests {
         t.row_at(at, "input", json!({ "seq": 1, "what": "press forward" }));
         let rec = MoveRecord {
             seq: 1,
-            motion: Motion::Forward,
+            motion: Some(Motion::Forward),
+            what: Motion::Forward.label().to_owned(),
             pressed: at,
             sent: at + Duration::from_millis(2),
             done: at + Duration::from_millis(1002),
