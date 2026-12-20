@@ -12,10 +12,11 @@
 //! Options are taken as ssh takes them: `-o <option>` (and `-p`, `-l`, `-i`, `-F`, `-J` with their
 //! value) or a flag such as `-T`. With `PORTOS_FAKE_SSH_LOG` set, it appends `options <options>`,
 //! `target <target>`, `command <command>` and, once the child has ended, `exit <code>` lines to
-//! that file. It exits with the child's code (255 for its
-//! own failures, as ssh does).
+//! that file. With `PORTOS_FAKE_SSH_SPOIL_ICE` set, it changes the ICE password in the far run's
+//! answer line on its way out, so the swap works but media never connects. It exits with the
+//! child's code (255 for its own failures, as ssh does).
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -62,6 +63,17 @@ fn split(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+/// The line with every character of its `a=ice-pwd:` value changed (still a valid ICE password).
+fn spoil_ice(line: &str) -> String {
+    const KEY: &str = "a=ice-pwd:";
+    let Some(start) = line.find(KEY).map(|i| i + KEY.len()) else {
+        return line.to_owned();
+    };
+    let end = line[start..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '/')).map_or(line.len(), |i| start + i);
+    let spoiled: String = line[start..end].chars().map(|c| if c == 'a' { 'b' } else { 'a' }).collect();
+    format!("{}{spoiled}{}", &line[..start], &line[end..])
+}
+
 fn fail(why: &str) -> ExitCode {
     eprintln!("portos-fake-ssh: {why}");
     log(&format!("error {why}"));
@@ -103,10 +115,24 @@ fn main() -> ExitCode {
     let Some(program) = std::env::var_os("PORTOS_FAKE_SSH_PROGRAM") else {
         return fail("PORTOS_FAKE_SSH_PROGRAM is not set");
     };
-    let mut child = match Command::new(program).args(rest).stdin(Stdio::piped()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).spawn() {
+    let spoil = std::env::var_os("PORTOS_FAKE_SSH_SPOIL_ICE").is_some();
+    let stdout = if spoil { Stdio::piped() } else { Stdio::inherit() };
+    let mut child = match Command::new(program).args(rest).stdin(Stdio::piped()).stdout(stdout).stderr(Stdio::inherit()).spawn() {
         Ok(c) => c,
         Err(e) => return fail(&format!("cannot start the program: {e}")),
     };
+    // Copies the child's lines out, the answer's ICE password changed; ends with the child.
+    let copier = child.stdout.take().map(|from| {
+        std::thread::spawn(move || {
+            let mut out = std::io::stdout();
+            for line in std::io::BufReader::new(from).lines().map_while(Result::ok) {
+                let line = if line.contains("\"skydive\":\"answer\"") { spoil_ice(&line) } else { line };
+                if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+        })
+    });
     let Some(mut to_child) = child.stdin.take() else {
         return fail("no input pipe");
     };
@@ -145,6 +171,9 @@ fn main() -> ExitCode {
         // A poll interval inside a deadline loop.
         std::thread::sleep(Duration::from_millis(20));
     };
+    if let Some(copier) = copier {
+        let _ = copier.join();
+    }
     let code = status.and_then(|s| s.code()).unwrap_or(255);
     log(&format!("exit {code}"));
     ExitCode::from(u8::try_from(code).unwrap_or(255))

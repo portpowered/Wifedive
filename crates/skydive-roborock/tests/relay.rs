@@ -110,10 +110,16 @@ fn binary() -> Command {
 /// `join test-vm` through the fake ssh, with the relay on both sides and `far_flags` for the far
 /// run.
 fn join(dir: &Path, turn: &FakeTurnServer, join_flags: &[&str], far_flags: &[&str]) -> Proc {
+    Proc::spawn(join_command(dir, turn, &[], join_flags, far_flags))
+}
+
+/// `join`'s command line, `global` flags first, for a test that adds to it.
+fn join_command(dir: &Path, turn: &FakeTurnServer, global: &[&str], join_flags: &[&str], far_flags: &[&str]) -> Command {
     let (turn_addr, creds) = (turn.addr().to_string(), creds_file(dir));
     let relay = ["--turn", turn_addr.as_str(), "--turn-credentials", creds.to_str().unwrap()];
     let mut c = binary();
     c.args(relay)
+        .args(global)
         .arg("join")
         .arg("test-vm")
         .args(["--ssh", portos_testkit::workspace_bin("portos-fake-ssh").to_str().unwrap(), "--container", "robot-test"])
@@ -124,7 +130,14 @@ fn join(dir: &Path, turn: &FakeTurnServer, join_flags: &[&str], far_flags: &[&st
         .env("PORTOS_FAKE_SSH_PROGRAM", env!("CARGO_BIN_EXE_skydive-roborock"))
         .env("PORTOS_FAKE_SSH_LOG", dir.join("ssh.log"))
         .stdin(Stdio::null());
-    Proc::spawn(c)
+    c
+}
+
+/// The reason in `join`'s JSON exit line.
+fn exit_reason(text: &str) -> String {
+    let exit_line = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["event"] == "exit");
+    let exit_line = exit_line.unwrap_or_else(|| panic!("no exit line: {text}"));
+    exit_line["error"]["reason"].as_str().unwrap_or_default().to_owned()
 }
 
 /// The fake ssh's log, once the far run has ended (`exit <code>`).
@@ -162,7 +175,9 @@ fn join_sees_the_far_panel_and_the_far_model_hears_the_owner_through_the_relay()
         std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
     }
 
-    // The far model hangs up: the far run ends by itself, and `join` with it.
+    // The far model hangs up once the far call is open (sooner, the call fails to open): the far
+    // run ends by itself, and `join` with it.
+    join.until("the far call to open", |t| t.contains("the call is open: the model is driving"));
     model.push(json!({"type": "session.closed", "reason": "server_closed"}));
     let (code, text) = join.finish();
     assert_eq!(code, 0, "{text}");
@@ -217,6 +232,50 @@ fn a_killed_join_still_stops_the_far_run_and_says_when_the_model_does_not_hear_t
     let log = far_ended(dir.path());
     assert!(log.contains("exit 0"), "{log}");
     join.until("the far run to say why it stopped", |t| t.contains(FAR_STOPPED_BY_PIPE));
+}
+
+#[test]
+fn join_fails_when_media_never_connects_even_when_the_far_run_ends_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = FakeTurnServer::spawn(USER, PASS);
+    let model = FakeSkydive::start(Script::input_text());
+    let endpoint = model.endpoint();
+    // The answer's ICE password is changed on the way: the lines cross, media never connects. The
+    // far run's watch gives up after 2 s, long before `join`'s own 30 s: `join` sees it end first
+    // and must still tell why.
+    let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-watch", "2"];
+    let mut c = join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--mic", "off"], &far);
+    c.env("PORTOS_FAKE_SSH_SPOIL_ICE", "1");
+    let started = Instant::now();
+    let (code, text) = Proc::spawn(c).finish();
+    assert!(started.elapsed() < relay::SWAP_TIMEOUT, "join did not wait for its own deadline:\n{text}");
+    assert_eq!(code, i32::from(exit::FAILURE), "{text}");
+    assert_eq!(exit_reason(&text), "RELAY_NOT_CONNECTED", "{text}");
+    assert!(text.contains("no media from the owner through the relay within 2 s"), "the far run said why:\n{text}");
+    assert!(!text.contains("connected through the relay (") && !text.contains(FIRST_PICTURE), "{text}");
+    assert!(far_ended(dir.path()).contains("exit 0"), "the far run stopped by itself");
+    no_secrets(&text);
+}
+
+#[test]
+fn join_fails_when_the_relay_is_lost_even_when_the_far_run_notices_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = FakeTurnServer::spawn(USER, PASS);
+    let model = FakeSkydive::start(Script::input_text());
+    let endpoint = model.endpoint();
+    // The far run calls it lost after 2 s of quiet, long before `join`'s own 10 s.
+    let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-watch", "2"];
+    let join = Proc::spawn(join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--mic", "off"], &far));
+    join.until("the far panel's first picture", |t| t.contains(FIRST_PICTURE));
+    drop(turn);
+    let lost = Instant::now();
+    let (code, text) = join.finish();
+    assert!(lost.elapsed() < relay::LOST_AFTER, "join did not wait for its own watch:\n{text}");
+    assert_eq!(code, i32::from(exit::FAILURE), "{text}");
+    assert_eq!(exit_reason(&text), "RELAY_LOST", "{text}");
+    assert!(text.contains("nothing from the owner through the relay for 2 s"), "the far run said why:\n{text}");
+    assert!(far_ended(dir.path()).contains("exit 0"), "the far run stopped too");
+    no_secrets(&text);
 }
 
 /// `answer` run directly, with the test as its `join` (the test holds the pipe open, so only the
@@ -291,6 +350,7 @@ fn the_far_run_stops_when_the_relay_is_lost_even_with_the_pipe_open() {
     assert!(lost.elapsed() >= relay::LOST_AFTER.saturating_sub(Duration::from_secs(1)), "not before LOST_AFTER");
     assert_eq!(session.link(), relay::Link::Lost);
     assert_eq!(end_reason(dir.path()), "relay_lost");
+    assert!(text.lines().any(|l| relay::parse_stopped(l).as_deref() == Some("relay_lost")), "it tells join why:\n{text}");
     drop(to_far);
 }
 
@@ -312,6 +372,7 @@ fn the_far_run_stops_when_media_never_connects_even_with_the_pipe_open() {
     assert!(!text.contains(FAR_STOPPED_BY_PIPE) && !text.contains("the owner is connected"), "{text}");
     assert!(started.elapsed() >= relay::SWAP_TIMEOUT.saturating_sub(Duration::from_secs(2)), "not before SWAP_TIMEOUT");
     assert_eq!(end_reason(dir.path()), "relay_not_connected");
+    assert!(text.lines().any(|l| relay::parse_stopped(l).as_deref() == Some("relay_not_connected")), "it tells join why:\n{text}");
     drop(to_far);
 }
 
@@ -332,7 +393,7 @@ fn a_far_run_that_cannot_answer_ends_join_with_its_reason() {
     assert_eq!(code, i32::from(exit::FAILURE), "{text}");
     let exit_line = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["event"] == "exit");
     let exit_line = exit_line.unwrap_or_else(|| panic!("no exit line: {text}"));
-    assert_eq!(exit_line["error"]["reason"], "RELAY_NO_ANSWER", "{text}");
+    assert_eq!(exit_reason(&text), "RELAY_NO_ANSWER", "{text}");
     assert!(exit_line["error"]["message"].as_str().unwrap().contains("exit code 2"), "{text}");
     assert!(text.contains("answer needs a TURN relay"), "the far run's own reason is shown: {text}");
     assert!(far_ended(dir.path()).contains("exit 2"));

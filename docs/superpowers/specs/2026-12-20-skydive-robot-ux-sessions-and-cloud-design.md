@@ -481,8 +481,9 @@ port for the owner to send it to. Two ways to carry it:
     end `join`'s side of SSH within about 15 s, but that alone does not reach the VM: its sshd may
     not notice for a long time. So the run watches the relay for packets from the owner. WebRTC's
     own checks flow every few seconds, so a silent owner does not trip it. The run stops when
-    nothing has come for 10 s after connecting, or when media never connects within 30 s of the
-    answer. The robot then stops and remote control goes off.
+    nothing has come for 10 s after connecting, or when media has not connected 30 s after it wrote
+    its answer line. The robot then stops and remote control goes off, and its last line on the
+    pipe names the reason, so `join` reports it even when the run ends first.
   - **The far run's lines and exit code come back over the pipe**, so `join` reports how it ended.
   - **Open:** joining a run that is already going, such as the unattended run of 7.3, would need a
     local IPC into that run (and a way to authorise it). It is not built.

@@ -395,8 +395,8 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `RELAY_NO_ANSWER` | 1 | `join`: the far side ended before it answered (its exit code is in the message, its lines are above; with OpenSSH, 255 is often a prompt `BatchMode` refused), or did not answer within 30 s | Read the far side's lines; check the container name and the far flags after `--` |
 | `RELAY_BAD_SDP` | 1 | `answer` or `join`: the other side's line is not text, not an offer or answer of this version, or its SDP cannot be used | Use the same version of `skydive-roborock` on both sides |
 | `RELAY_FAILED` | 1 | `answer` or `join`: the WebRTC session could not be set up (a codec or a thread) | Start again |
-| `RELAY_LOST` | 1 | `join`: the session connected, then nothing came from the far run through the relay for 10 s (the network or the relay went away); the far run stops itself the same way | Check the network and the relay, then join again |
-| `RELAY_NOT_CONNECTED` | 1 | `join`: no media through the relay within 30 s of the answer | Check that both sides reach the same relay over UDP |
+| `RELAY_LOST` | 1 | `join`: the session connected, then nothing came through the relay for 10 s (the network or the relay went away), seen here or by the far run, which stops itself the same way | Check the network and the relay, then join again |
+| `RELAY_NOT_CONNECTED` | 1 | `join`: media had not connected through the relay 30 s after the answer line, seen here or by the far run, or the far run ended before it connected | Check that both sides reach the same relay over UDP |
 | `RELAY_REMOTE_FAILED` | 1 | `join`: the far run ended with a non-zero exit code after it answered | Read its last lines (above) and its own reason |
 | `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`, `join --mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` (`--mic off`) |
 | `AUDIO_FAILED` | 1 | The thread that mixes what the model hears (or, in `answer`, the one taking the owner's voice from the relay) could not start | Start again |
@@ -491,8 +491,11 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
 - The two sides swap one line each over that pipe:
   - `join` writes the offer (`{"skydive": "offer", "v": 1, "sdp": ...}`).
   - `answer` writes the answer (`{"skydive": "answer", "v": 1, "sdp": ..., "hears_owner": true|false}`).
-  - The lines carry SDP only: codecs, the session's ICE and DTLS values and the relayed addresses.
-    Never a token or the relay's password.
+  - When its relay watch stops it (below), `answer` writes one last line:
+    `{"skydive": "stopped", "v": 1, "reason": "relay_lost"|"relay_not_connected"}`. `join` may see
+    the far run end before its own watch does, and still tells why.
+  - The lines carry SDP and that reason only: codecs, the session's ICE and DTLS values and the
+    relayed addresses. Never a token or the relay's password.
   - Every other line the far run writes on standard output (its JSON log, its summary) is shown by
     `join` as a `remote` event. Its text log comes through SSH's error stream.
 - `answer` reads the offer within 30 s, answers, then runs as a run does with the same flags:
@@ -512,8 +515,8 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
     noticed. The run stops when:
     - nothing has come for 10 s after connecting: `relay` warning `nothing from the owner through
       the relay for 10 s: stopping the run`, end reason `relay_lost` in the saved session;
-    - media never connects within 30 s of the answer: `no media from the owner through the relay
-      within 30 s: stopping the run`, end reason `relay_not_connected`.
+    - media has not connected 30 s after it wrote its answer line: `no media from the owner
+      through the relay within 30 s: stopping the run`, end reason `relay_not_connected`.
 - `join --mic on|hold|off`: this computer's microphone goes to the robot's call.
   - `on` is the default on Windows; `hold` sends only while Space is held in the window; `off` is
     the default elsewhere.
@@ -525,11 +528,14 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
   - you close its window;
   - `--seconds N` is up (counted from when media connects);
   - the far run ends;
-  - the connection goes quiet for 10 s (`RELAY_LOST`), or media never connects within 30 s
-    (`RELAY_NOT_CONNECTED`).
+  - the connection goes quiet for 10 s (`RELAY_LOST`), or media has not connected 30 s after the
+    answer line arrived (`RELAY_NOT_CONNECTED`).
 
   It then closes the pipe and waits up to 30 s for SSH to end (and kills it after). Its exit code
   is then decided like this:
+  - `RELAY_LOST` or `RELAY_NOT_CONNECTED` if either side saw that, whichever saw it first (the far
+    run's `stopped` line says which);
+  - `RELAY_NOT_CONNECTED` too if the far run ended before media ever connected;
   - 0 if the far run exited 0;
   - `RELAY_REMOTE_FAILED` if the far run ended with a failure;
   - `RELAY_NO_ANSWER` if the far run could not answer.

@@ -135,13 +135,13 @@ pub enum Link {
     Lost,
 }
 
-fn link(connected: bool, seen: &AtomicBool, heard: &Heard) -> Link {
+fn link(connected: bool, seen: &AtomicBool, heard: &Heard, lost_after: Duration) -> Link {
     if connected {
         seen.store(true, Ordering::Relaxed);
     }
     if !seen.load(Ordering::Relaxed) {
         Link::Connecting
-    } else if heard.quiet() >= LOST_AFTER {
+    } else if heard.quiet() >= lost_after {
         Link::Lost
     } else {
         Link::Up
@@ -269,6 +269,29 @@ pub fn parse_answer(line: &str) -> Option<Result<Answer, String>> {
     // Missing means no: `join` then says the model does not hear the owner.
     let hears_owner = value.get("hears_owner").and_then(Value::as_bool).unwrap_or(false);
     Some(parse_line(line, "answer").map(|sdp| Answer { sdp, hears_owner }))
+}
+
+/// The reason `answer`'s relay watch gives when the owner's side has been quiet for
+/// [`LOST_AFTER`]: the saved session's end reason and the stopped line's.
+pub const STOPPED_LOST: &str = "relay_lost";
+/// The reason `answer`'s relay watch gives when media never connected within [`SWAP_TIMEOUT`].
+pub const STOPPED_NOT_CONNECTED: &str = "relay_not_connected";
+
+/// The last line `answer` writes when its relay watch stopped the run (`relay_lost`,
+/// `relay_not_connected`), so `join` tells that reason even when the far run ends first.
+#[must_use]
+pub fn stopped_line(reason: &str) -> String {
+    json!({ "skydive": "stopped", "v": LINE_VERSION, "reason": reason }).to_string()
+}
+
+/// The reason of a stopped line; `None` for any other line.
+#[must_use]
+pub fn parse_stopped(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    if value.get("skydive").and_then(Value::as_str) != Some("stopped") || value.get("v").and_then(Value::as_u64) != Some(LINE_VERSION) {
+        return None;
+    }
+    value.get("reason").and_then(Value::as_str).map(str::to_owned)
 }
 
 fn parse_line(line: &str, kind: &str) -> Result<String, String> {
@@ -485,7 +508,7 @@ impl JoinSession {
     /// How the session is doing ([`Link::Lost`] after [`LOST_AFTER`] without the far side).
     #[must_use]
     pub fn link(&self) -> Link {
-        link(self.session.connected(), &self.seen, &self.path.heard)
+        link(self.session.connected(), &self.seen, &self.path.heard, LOST_AFTER)
     }
 
     /// Whether the far side takes the voice this side sends.
@@ -537,7 +560,14 @@ impl AnswerSession {
     /// How the session is doing ([`Link::Lost`] after [`LOST_AFTER`] without the far side).
     #[must_use]
     pub fn link(&self) -> Link {
-        link(self.session.connected(), &self.seen, &self.path.heard)
+        link(self.session.connected(), &self.seen, &self.path.heard, LOST_AFTER)
+    }
+
+    /// [`AnswerSession::link`], lost after `lost_after` without the far side instead (a test's
+    /// shorter watch).
+    #[must_use]
+    pub fn link_after(&self, lost_after: Duration) -> Link {
+        link(self.session.connected(), &self.seen, &self.path.heard, lost_after)
     }
 
     /// Hands the owner's voice (48 kHz mono) to `sink` from now on, on a thread of its own: in the
@@ -764,6 +794,10 @@ mod tests {
         let newer = json!({"skydive": "offer", "v": 2, "sdp": "SECRETSDP"}).to_string();
         assert!(parse_offer(&newer).is_err_and(|e| e.contains("format 2") && !e.contains("SECRETSDP")));
         assert!(parse_offer("SECRETSDP garbage").is_err_and(|e| !e.contains("SECRETSDP")));
+        assert_eq!(parse_stopped(&stopped_line("relay_lost")).as_deref(), Some("relay_lost"));
+        assert_eq!(parse_stopped(&answer_line(sdp, true)), None, "an answer is not a stop");
+        assert_eq!(parse_stopped("{\"skydive\":\"stopped\",\"v\":2,\"reason\":\"relay_lost\"}"), None, "another format");
+        assert_eq!(parse_answer(&stopped_line("relay_lost")), None, "a stop is not an answer");
         assert_eq!(candidate_ips(sdp), ["203.0.113.9".parse::<IpAddr>().unwrap_or_else(|e| unreachable!("{e}"))]);
     }
 

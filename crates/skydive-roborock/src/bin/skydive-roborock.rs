@@ -155,6 +155,10 @@ struct Args {
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
+    /// `answer`: the relay watch's connect and lost times in seconds, instead of 30 and 10 (for
+    /// tests).
+    #[arg(long, hide = true, value_parser = clap::value_parser!(u64).range(1..))]
+    test_relay_watch: Option<u64>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -737,11 +741,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
     let lost = signed_out(messenger.as_deref());
     if let Some(s) = session {
         let ended = result.as_ref().ok();
-        let end_reason = match (&lost, ended) {
-            (Some(f), _) => f.reason().unwrap_or("signed_out").to_ascii_lowercase(),
-            (None, Some(e)) => peer.and_then(Peer::why).map_or_else(|| e.reason.clone(), str::to_owned),
-            (None, None) => "error".to_owned(),
-        };
+        let end_reason = end_reason(lost.as_ref(), ended, peer);
         let line = RunLine {
             start: started.0,
             seconds: started.1.elapsed().as_secs_f64(),
@@ -760,6 +760,19 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
 
 /// One line on standard output; one that cannot be written (`answer`'s, gone with `join`) is
 /// dropped rather than ending the run before it saves.
+/// The saved session's end reason: a sign-in that went away, else the relay watch's reason when
+/// its stop is what ended the call, else the call's own.
+fn end_reason(lost: Option<&Failure>, ended: Option<&Ended>, peer: Option<&Peer>) -> String {
+    match (lost, ended) {
+        (Some(f), _) => f.reason().unwrap_or("signed_out").to_ascii_lowercase(),
+        (None, Some(e)) => match peer.and_then(Peer::why) {
+            Some(why) if e.reason == "user_stop" => why.to_owned(),
+            _ => e.reason.clone(),
+        },
+        (None, None) => "error".to_owned(),
+    }
+}
+
 fn print_line(text: &str) {
     use std::io::Write as _;
     let _ = writeln!(std::io::stdout(), "{text}");
@@ -1424,32 +1437,39 @@ fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failur
         log.say("relay", "answered join: the panel goes to the owner through the relay; their voice is not handed to a model");
     }
     let peer = Peer::new(Arc::new(session), hangup, log);
-    watch_owner(&peer, log);
-    run(args, settings, log, None, Some(&peer))
+    let watch =
+        args.test_relay_watch.map_or((relay::SWAP_TIMEOUT, relay::LOST_AFTER), |s| (Duration::from_secs(s), Duration::from_secs(s)));
+    watch_owner(&peer, watch, log);
+    let result = run(args, settings, log, None, Some(&peer));
+    // The last line: `join` may see this run end before its own watch tells why.
+    if let Some(why) = peer.why() {
+        print_line(&relay::stopped_line(why));
+    }
+    result
 }
 
-/// Tells when the owner connects, and stops the run when media never connects within
-/// [`relay::SWAP_TIMEOUT`] or the connection has been lost for [`relay::LOST_AFTER`]: a run that
-/// `join` started never goes on unwatched (the VM's sshd may not notice a dropped network). It
-/// holds the session weakly, so the session closes when `answer` returns.
-fn watch_owner(peer: &Peer, log: &Log) {
+/// Tells when the owner connects, and stops the run when media never connects within `connect`
+/// of the answer line ([`relay::SWAP_TIMEOUT`]) or the connection has been lost for `lost`
+/// ([`relay::LOST_AFTER`]): a run that `join` started never goes on unwatched (the VM's sshd may
+/// not notice a dropped network). It holds the session weakly, so the session closes when
+/// `answer` returns.
+fn watch_owner(peer: &Peer, (connect, lost): (Duration, Duration), log: &Log) {
     let (session, stop, why, log) = (Arc::downgrade(&peer.session), peer.stop.clone(), Arc::clone(&peer.why), log.clone());
     std::thread::spawn(move || {
-        let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+        let deadline = Instant::now() + connect;
         let mut up = false;
         while !stop.is_stopped() {
-            let Some(link) = session.upgrade().map(|s| s.link()) else {
+            let Some(link) = session.upgrade().map(|s| s.link_after(lost)) else {
                 return;
             };
             let (reason, line) = match link {
                 relay::Link::Connecting if Instant::now() > deadline => (
-                    "relay_not_connected",
-                    format!("no media from the owner through the relay within {} s: stopping the run", relay::SWAP_TIMEOUT.as_secs()),
+                    relay::STOPPED_NOT_CONNECTED,
+                    format!("no media from the owner through the relay within {} s: stopping the run", connect.as_secs()),
                 ),
-                relay::Link::Lost => (
-                    "relay_lost",
-                    format!("nothing from the owner through the relay for {} s: stopping the run", relay::LOST_AFTER.as_secs()),
-                ),
+                relay::Link::Lost => {
+                    (relay::STOPPED_LOST, format!("nothing from the owner through the relay for {} s: stopping the run", lost.as_secs()))
+                }
                 relay::Link::Up if !up => {
                     up = true;
                     log.say("relay", "the owner is connected through the relay");
@@ -1471,7 +1491,18 @@ fn watch_owner(peer: &Peer, log: &Log) {
 /// What `join`'s output reader saw on the far side's standard output.
 enum Far {
     Answer(Result<relay::Answer, String>),
+    /// Its relay watch stopped it, for this reason (its last line).
+    Stopped(String),
     Ended,
+}
+
+/// How `join`'s watch ended, when it did not fail itself.
+enum Ending {
+    /// `join` stopped (Ctrl-C, the window, `--seconds`): closing the pipe stops the far run.
+    Stopped,
+    /// The far run ended first: why its relay watch stopped it (when it did), and whether media had
+    /// connected.
+    FarEnded { reason: Option<String>, connected: bool },
 }
 
 /// `skydive-roborock join <target>`: the far run answers over SSH, then its panel shows here and
@@ -1527,6 +1558,8 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
     let answer = loop {
         match far.recv_timeout(Duration::from_millis(100)) {
             Ok(Far::Answer(a)) => break a,
+            // Only after an answer.
+            Ok(Far::Stopped(_)) => {}
             Ok(Far::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 drop(to_far);
                 return Err(relay::no_answer(end_child(&mut ssh).and_then(|s| s.code())));
@@ -1545,6 +1578,8 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
+    // Media must connect within this of the answer line.
+    let connect_by = Instant::now() + relay::SWAP_TIMEOUT;
     let accepted =
         answer.map_err(|why| RelayError::BadLine(format!("join: {why}"))).and_then(|a| Ok((joiner.accept(&a.sdp)?, a.hears_owner)));
     let (session, hears_owner) = match accepted {
@@ -1582,7 +1617,7 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
 
     let seconds = j.seconds.map(Duration::from_secs);
     let result = std::thread::scope(|scope| {
-        let worker = scope.spawn(|| watch_join(&session, &mut ssh, &stop, seconds, log));
+        let worker = scope.spawn(|| watch_join(&session, &mut ssh, far, &stop, (connect_by, seconds), log));
         if let Some(v) = &view {
             if let Err(why) = v.run_window(|| worker.is_finished()) {
                 log.warn("view", &format!("{why}; join goes on without its window (Ctrl-C to stop)"));
@@ -1606,12 +1641,19 @@ fn join_rest(log: &Log, j: &JoinArgs, mode: OwnerMic, relay: &RelayConfig) -> Re
     log.numbers("summary", json!({ "pictures": pictures, "voice_samples": sent }), || {
         format!("join ended: {pictures} pictures received, {voice_s:.1} s of your voice sent")
     });
-    // Whoever stopped it, the far run's own exit code says how it ended; a lost connection or one
-    // that never came up is the reason before that.
-    result?;
-    match ended.and_then(|s| s.code()) {
-        Some(0) => Ok(()),
-        code => Err(relay::remote_failed(code)),
+    join_outcome(result?, ended.and_then(|s| s.code()))
+}
+
+/// `join`'s result once the far run has ended: a lost connection, or one that never came up, is
+/// the reason before all else, whichever side saw it first; then the far run's exit code says how
+/// it ended.
+fn join_outcome(ending: Ending, code: Option<i32>) -> Result<(), Failure> {
+    match ending {
+        Ending::FarEnded { reason: Some(why), .. } if why == relay::STOPPED_LOST => Err(relay::lost()),
+        Ending::FarEnded { reason: Some(why), .. } if why == relay::STOPPED_NOT_CONNECTED => Err(relay::not_connected()),
+        _ if code != Some(0) => Err(relay::remote_failed(code)),
+        Ending::FarEnded { connected: false, .. } => Err(relay::not_connected()),
+        Ending::FarEnded { .. } | Ending::Stopped => Ok(()),
     }
 }
 
@@ -1662,6 +1704,10 @@ fn forward_far_lines(ssh: &mut std::process::Child, log: &Log) -> std::sync::mps
         let mut answered = false;
         for line in std::io::BufReader::new(out).lines() {
             let Ok(line) = line else { break };
+            if let Some(why) = relay::parse_stopped(&line) {
+                let _ = tx.send(Far::Stopped(why));
+                continue;
+            }
             match relay::parse_answer(&line) {
                 Some(answer) if !answered => {
                     answered = true;
@@ -1794,22 +1840,23 @@ fn send_voice(
 }
 
 /// Watches the joined session until a stop here (Ctrl-C, the window, `--seconds` after media
-/// connected) or the far run ends. Media must connect within [`relay::SWAP_TIMEOUT`]
-/// (`RELAY_NOT_CONNECTED`), and a connection that goes quiet for [`relay::LOST_AFTER`] ends it
-/// (`RELAY_LOST`).
+/// connected) or the far run ends. Media must connect by `deadline` ([`relay::SWAP_TIMEOUT`] after
+/// the answer line, `RELAY_NOT_CONNECTED`), and a connection that goes quiet for
+/// [`relay::LOST_AFTER`] ends it (`RELAY_LOST`). The far run's stopped line is kept for the caller.
 fn watch_join(
     session: &JoinSession,
     ssh: &mut std::process::Child,
+    far: std::sync::mpsc::Receiver<Far>,
     stop: &Stop,
-    seconds: Option<Duration>,
+    (deadline, seconds): (Instant, Option<Duration>),
     log: &Log,
-) -> Result<(), Failure> {
-    let deadline = Instant::now() + relay::SWAP_TIMEOUT;
+) -> Result<Ending, Failure> {
     let mut connected = false;
     let mut stop_at: Option<Instant> = None;
+    let mut reason = None;
     loop {
-        if stop.is_stopped() || matches!(ssh.try_wait(), Ok(Some(_))) {
-            return Ok(());
+        if stop.is_stopped() {
+            return Ok(Ending::Stopped);
         }
         match session.link() {
             relay::Link::Connecting if Instant::now() > deadline => return Err(relay::not_connected()),
@@ -1824,9 +1871,31 @@ fn watch_join(
         }
         if stop_at.is_some_and(|t| Instant::now() >= t) {
             log.say("state", "stopping: --seconds is up");
-            return Ok(());
+            return Ok(Ending::Stopped);
         }
-        std::thread::sleep(Duration::from_millis(50)); // a poll interval
+        // Waiting for the far side's lines is the poll interval.
+        let ended = far_output_ended(&far, Duration::from_millis(50), &mut reason);
+        if ended || matches!(ssh.try_wait(), Ok(Some(_))) {
+            // Its last line may still be on its way.
+            if !ended {
+                far_output_ended(&far, Duration::from_secs(2), &mut reason);
+            }
+            return Ok(Ending::FarEnded { reason, connected });
+        }
+    }
+}
+
+/// Reads what the far side sends for up to `wait`, keeping its stop reason; whether its output
+/// has ended.
+fn far_output_ended(far: &std::sync::mpsc::Receiver<Far>, wait: Duration, reason: &mut Option<String>) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        match far.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Far::Stopped(why)) => *reason = Some(why),
+            Ok(Far::Answer(_)) => {}
+            Ok(Far::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return true,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return false,
+        }
     }
 }
 
@@ -1850,10 +1919,25 @@ fn end_child(child: &mut std::process::Child) -> Option<std::process::ExitStatus
 mod tests {
     use clap::Parser as _;
 
-    use super::{Args, Hear, Hearing, check_hearing, mic_opened_line, mic_state_line, test_server};
+    use super::{Args, Ending, Hear, Hearing, check_hearing, join_outcome, mic_opened_line, mic_state_line, relay, test_server};
 
     fn args(extra: &[&str]) -> Args {
         Args::try_parse_from(std::iter::once("skydive-roborock").chain(extra.iter().copied())).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    #[test]
+    fn join_tells_a_relay_stop_whichever_side_saw_it_then_the_far_exit_code() {
+        let far = |reason: Option<&str>, connected| Ending::FarEnded { reason: reason.map(str::to_owned), connected };
+        let reason = |r: Result<(), skydive_roborock::exit::Failure>| r.err().and_then(|f| f.reason().map(str::to_owned));
+        assert_eq!(reason(join_outcome(far(Some(relay::STOPPED_LOST), true), Some(0))).as_deref(), Some("RELAY_LOST"));
+        assert_eq!(reason(join_outcome(far(Some(relay::STOPPED_NOT_CONNECTED), false), Some(0))).as_deref(), Some("RELAY_NOT_CONNECTED"));
+        assert_eq!(reason(join_outcome(far(None, false), Some(0))).as_deref(), Some("RELAY_NOT_CONNECTED"), "never connected");
+        assert_eq!(reason(join_outcome(far(None, false), Some(1))).as_deref(), Some("RELAY_REMOTE_FAILED"));
+        assert_eq!(reason(join_outcome(far(None, true), Some(1))).as_deref(), Some("RELAY_REMOTE_FAILED"));
+        assert_eq!(reason(join_outcome(Ending::Stopped, None)).as_deref(), Some("RELAY_REMOTE_FAILED"), "killed after the wait");
+        assert!(join_outcome(far(None, true), Some(0)).is_ok());
+        assert!(join_outcome(far(Some("other"), true), Some(0)).is_ok(), "only the relay's reasons count");
+        assert!(join_outcome(Ending::Stopped, Some(0)).is_ok());
     }
 
     #[test]
