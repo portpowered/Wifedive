@@ -22,7 +22,7 @@ In our [60-second click race](#compared-with-skydive), WifeDive hit 123 targets 
 
 ## Compared with Skydive
 
-In the December 19 [Click Trials](https://wifedive-click-trials.usefulfrond16.chatgpt.site/) replay, WifeDive hit **19 more targets in 60 seconds** (18% more). Both agents finished with 100% accuracy.
+In the [Click Trials](https://wifedive-click-trials.usefulfrond16.chatgpt.site/) replay, WifeDive hit **19 more targets in 60 seconds** (18% more). Both agents finished with 100% accuracy.
 
 ![Side-by-side replay of WifeDive and Skydive clicking blue squares on matching 16 by 16 grids.](docs/media/click-race.gif)
 
