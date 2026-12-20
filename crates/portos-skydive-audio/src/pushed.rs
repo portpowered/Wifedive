@@ -81,7 +81,7 @@ impl Pusher {
 /// The rate only: never the audio.
 impl std::fmt::Debug for Pusher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pusher").field("rate", &self.rate).field("dropped", &self.dropped()).finish()
+        f.debug_struct("Pusher").field("rate", &self.rate).field("dropped", &self.dropped()).finish_non_exhaustive()
     }
 }
 
@@ -124,7 +124,7 @@ mod tests {
         }
         let out = read(&mut source);
         assert!(out.len().abs_diff(48_000) <= 3, "{}", out.len());
-        assert!(read(&mut source).is_empty(), "read once");
+        assert_eq!(read(&mut source), Vec::<f32>::new(), "read once");
     }
 
     #[test]
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn nothing_pushed_reads_nothing() {
         let (_pusher, mut source) = pushed(16_000);
-        assert!(read(&mut source).is_empty());
+        assert_eq!(read(&mut source), Vec::<f32>::new());
     }
 
     #[test]
@@ -156,14 +156,14 @@ mod tests {
         let (pusher, mut source) = pushed(RATE);
         pusher.push(&[5; 100]);
         assert_eq!(source.discard(), 100);
-        assert!(read(&mut source).is_empty());
+        assert_eq!(read(&mut source), Vec::<f32>::new());
     }
 
     #[test]
     fn debug_shows_counts_not_audio() {
         let (pusher, source) = pushed(RATE);
         pusher.push(&[7; 16]);
-        assert_eq!(format!("{pusher:?}"), "Pusher { rate: 48000, dropped: 0 }");
+        assert_eq!(format!("{pusher:?}"), "Pusher { rate: 48000, dropped: 0, .. }");
         assert_eq!(format!("{source:?}"), "PushedSource { queued: 16 }");
     }
 }

@@ -59,7 +59,7 @@ pub(super) struct Running {
 
 impl Running {
     pub(super) fn new(lanes: AudioLanes, ctx: AudioCtx, view: Arc<AudioView>) -> Self {
-        let levels = [lanes.up.level(), lanes.down.as_ref().map(AudioDown::level).unwrap_or_default()];
+        let levels = [lanes.up.level(), lanes.down.as_ref().map_or_else(LevelReader::default, AudioDown::level)];
         view.opened.store(true, Ordering::Release);
         Self { lanes, ctx, view, levels, base: None, up_live: true, speech: crate::latency::Speech::default() }
     }
