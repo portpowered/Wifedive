@@ -300,8 +300,9 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
 - **Ending a run** (Ctrl-C, `SIGTERM`, `--seconds`, or the model hanging up): the queue is cleared
   and `stop-session` is sent at once, before the call winds down, so a long batch or macro does not
   play on; nothing new is taken from the model. Then the call ends, `end-session`, then
-  `disconnect-session`. The robot stays where it stopped; one sent home (GO HOME) is left to dock.
-  A second Ctrl-C sends `stop-session` again, waits at most 1 s for it, and exits with 130.
+  `disconnect-session`. The robot stays where it stopped; one sent home (GO HOME) is left to dock,
+  unless go home's own `stop-session` failed. A second Ctrl-C (also during `measure`) sends
+  `stop-session` again, waits at most 1 s for it, and exits with 130.
 - **IDs:** `--endpoint` and `--route` take the short IDs Port OS shows (`me/ep/...`, `me/r/...`),
   a bare UUID, or the full `port1/principals/...` ID. Short ones are the linked account's.
 - **PIN:** usually not needed. A PIN saved on the robot's endpoint in Port OS (its

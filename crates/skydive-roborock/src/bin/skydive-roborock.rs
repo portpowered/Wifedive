@@ -726,19 +726,25 @@ type Halt = Arc<dyn Fn() -> Result<(), skydive_roborock::RobotError> + Send + Sy
 struct LastStop(Arc<Mutex<Option<Halt>>>);
 
 impl LastStop {
-    /// The rig's robot: the simulated one, or the real one while it is in remote control (one sent
-    /// home is left to dock).
+    /// The rig's robot: the simulated one, or the real one while a stop is owed (one sent home is
+    /// left to dock).
     fn arm(&self, rig: &Rig) {
-        let halt: Halt = match rig {
-            Rig::Sim(_) => {
-                let robot = rig.parts().robot;
-                Arc::new(move || robot.stop())
-            }
-            Rig::PortOs(r) => {
-                let robot = Arc::clone(&r.robot);
-                Arc::new(move || if robot.started() { robot.stop() } else { Ok(()) })
-            }
-        };
+        match rig {
+            Rig::Sim(_) => self.arm_robot(rig.parts().robot),
+            Rig::PortOs(r) => self.arm_portos(&r.robot),
+        }
+    }
+
+    fn arm_robot(&self, robot: Arc<dyn skydive_roborock::Robot>) {
+        self.set(Arc::new(move || robot.stop()));
+    }
+
+    fn arm_portos(&self, robot: &Arc<skydive_roborock::portos::PortOsRobot>) {
+        let robot = Arc::clone(robot);
+        self.set(Arc::new(move || if robot.halt_owed() { robot.stop() } else { Ok(()) }));
+    }
+
+    fn set(&self, halt: Halt) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(halt);
     }
 
@@ -1031,9 +1037,10 @@ fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>
         (_, None) => settings.robot,
     };
     let stop = Stop::new();
-    watch_ctrl_c(&stop, &LastStop::default(), log);
+    let last_stop = LastStop::default();
+    watch_ctrl_c(&stop, &last_stop, log);
     let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold: m.threshold, stop, ..measure::Options::default() };
-    measure_command(args, settings, log, robot, m, &options)
+    measure_command(args, settings, log, robot, m, &options, &last_stop)
 }
 
 /// `measure`'s own arguments.
@@ -1058,6 +1065,7 @@ fn measure_command(
     robot: RobotKind,
     m: &MeasureArgs<'_>,
     options: &measure::Options,
+    last_stop: &LastStop,
 ) -> Result<(), Failure> {
     let check = measure::Check::parse(m.check).map_err(Failure::usage)?;
     let unwritable = |path: &Path, e: std::io::Error| Failure::other("REPORT_UNWRITABLE", format!("cannot write {}: {e}", path.display()));
@@ -1067,6 +1075,7 @@ fn measure_command(
     let outcome = match robot {
         RobotKind::Sim => {
             let sim = LocalSim::start(World::demo(), Bounds::default());
+            last_stop.arm_robot(Arc::clone(&sim) as _);
             let pose = Arc::clone(&sim);
             let rig = measure::Rig {
                 robot: Arc::clone(&sim) as _,
@@ -1083,6 +1092,7 @@ fn measure_command(
             log.warn("measure", "measuring on the real robot: it will drive");
             let (rig, endpoint) = start_portos(settings, log, signed_in, pin, &options.stop)?;
             messenger = Some(endpoint);
+            last_stop.arm_portos(&rig.robot);
             let parts = rig.parts();
             let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
             let outcome = measure::run(check, &measured, options);

@@ -634,6 +634,30 @@ fn the_stop_flag_clears_the_queue_at_once_and_takes_no_new_move() {
 }
 
 #[test]
+fn a_robot_whose_go_home_stop_failed_is_still_halted_when_the_rig_stops() {
+    let robot = FakeRoborock::new();
+    let stops = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&stops);
+    // The first stop-session (go home's) times out; later ones go through.
+    let fake = robot.messenger_hook(move |name, _| {
+        if name != "remote-control/stop-session" {
+            return None;
+        }
+        let mut n = counted.lock().unwrap();
+        *n += 1;
+        (*n == 1).then_some(Err(ControllerError::Timeout))
+    });
+    let rig = start_rig(&fake);
+    assert!(rig.robot.go_home().is_err());
+    assert!(!rig.robot.started() && rig.robot.halt_owed());
+    rig.stop();
+    assert!(!rig.robot.halt_owed());
+    let names = fake.names();
+    let home = names.iter().position(|n| n == "robotic-vacuum-cleaner/return-to-dock").unwrap();
+    assert_eq!(names[home + 1..], ["remote-control/stop-session", "rtc-session/disconnect-session"]);
+}
+
+#[test]
 fn the_rig_halts_a_robot_still_in_remote_control_before_ending_it() {
     let robot = FakeRoborock::new();
     let fake = robot.messenger();

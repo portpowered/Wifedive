@@ -313,6 +313,9 @@ struct RobotState {
     seq_num: u64,
     /// Stops sent: a move held by `move_and_wait` ends when this changes.
     stops: u64,
+    /// Go home's `stop-session` failed and no stop has gone through since: the robot may still be
+    /// driving although remote control was ended.
+    stop_owed: bool,
 }
 
 /// The robot's moves over `remote-control`: `start-session`, `move` (answered on accept; a newer
@@ -365,6 +368,14 @@ impl PortOsRobot {
     #[must_use]
     pub fn started(&self) -> bool {
         self.state().started
+    }
+
+    /// Whether a `stop-session` is owed at the end of a run: remote control is on, or go home's
+    /// own stop failed.
+    #[must_use]
+    pub fn halt_owed(&self) -> bool {
+        let state = self.state();
+        state.started || state.stop_owed
     }
 
     fn check(&self, m: MoveCmd) -> Result<(), RobotError> {
@@ -465,7 +476,11 @@ impl Robot for PortOsRobot {
     fn stop(&self) -> Result<(), RobotError> {
         self.state().stops += 1;
         self.halted.notify_all();
-        self.messenger.send("remote-control", "stop-session", json!({}), STOP_TIMEOUT).map(|_| ()).map_err(robot_error)
+        let result = self.messenger.send("remote-control", "stop-session", json!({}), STOP_TIMEOUT).map(|_| ()).map_err(robot_error);
+        if result.is_ok() {
+            self.state().stop_owed = false;
+        }
+        result
     }
 
     /// `stop-session`, `end-session`, then `robotic-vacuum-cleaner/return-to-dock`, in that order.
@@ -473,6 +488,7 @@ impl Robot for PortOsRobot {
     /// first failure is returned.
     fn go_home(&self) -> Result<(), RobotError> {
         let stopped = self.stop();
+        self.state().stop_owed = stopped.is_err();
         let ended = {
             self.state().started = false;
             self.messenger.send("remote-control", "end-session", json!({}), SESSION_TIMEOUT).map(|_| ()).map_err(robot_error)
@@ -835,10 +851,11 @@ impl PortOsRig {
         Arc::new(MicGate::new(move || speaker.playing(), tail))
     }
 
-    /// Halts the robot (`stop-session`) and ends remote control if the panel has not already,
-    /// then closes the camera session (`disconnect-session`). Twice is fine.
+    /// Halts the robot (`stop-session`, while remote control is on or go home's own stop failed)
+    /// and ends remote control if the panel has not already, then closes the camera session
+    /// (`disconnect-session`). Twice is fine.
     pub fn stop(&self) {
-        if self.robot.started()
+        if self.robot.halt_owed()
             && let Err(e) = self.robot.stop()
         {
             tracing::warn!(error = %e, "the robot did not take the stop");
