@@ -18,7 +18,8 @@
 //! source whose clock runs a little fast never builds up delay. A source made with
 //! [`Mixer::source_with_backlog`] can queue a whole sound at once and is played out in real time.
 //! Less than a block waits for the rest, so a source's audio is never split by made-up silence;
-//! only when nothing more came since the last tick does the short end go out, filled with silence.
+//! only when a tick found it short and nothing more came by the next does the short end go out,
+//! filled with silence.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -81,7 +82,8 @@ struct Source {
     pushed: AtomicU64,
     dropped: AtomicU64,
     gated: AtomicU64,
-    /// Samples came since the last tick.
+    /// Samples came since the last tick that found less than a block (a whole block taken does
+    /// not clear it, so what is left of a big push still waits one tick for more).
     fresh: AtomicBool,
 }
 
@@ -96,12 +98,11 @@ impl Source {
         let mut block = [0_i16; BLOCK];
         let n = {
             let mut q = self.queue();
-            let fresh = self.fresh.swap(false, Ordering::Relaxed);
             let n = match q.len() {
                 len if len >= BLOCK => BLOCK,
                 // A short block that is still coming: carried over to the next tick.
-                _ if fresh => 0,
-                // Nothing came since the last tick: the short end goes out now.
+                _ if self.fresh.swap(false, Ordering::Relaxed) => 0,
+                // Nothing came since the last short tick: the short end goes out now.
                 len => len,
             };
             for (d, s) in block.iter_mut().zip(q.drain(..n)) {
@@ -477,9 +478,12 @@ mod tests {
         assert_eq!(BLOCK, 960);
         let (m, out) = mixer();
         let ours = m.source_with_backlog("ours", Duration::from_secs(12));
-        // 2.5 blocks: two whole and a short last one, filled out with silence.
+        // 2.5 blocks: two whole and a short last one, which waits one tick for more and then goes
+        // out filled with silence.
         ours.push(&[500; 2400]);
-        assert!(m.mix_block() && m.mix_block() && m.mix_block());
+        assert!(m.mix_block() && m.mix_block());
+        assert!(!m.mix_block(), "the short end waits a tick");
+        assert!(m.mix_block());
         assert!(!m.mix_block(), "nothing left: nothing handed on");
         let blocks = taken(&out);
         assert!(blocks.iter().all(|b| b.len() == BLOCK));
@@ -530,6 +534,16 @@ mod tests {
         assert!(m.mix_block());
         let blocks = taken(&out);
         assert!(blocks[1][..BLOCK / 2].iter().all(|&s| s == 1) && blocks[1][BLOCK / 2..].iter().all(|&s| s == 2));
+        // 1.5 blocks, two ticks, then the rest: the second tick waits, so the remainder is joined
+        // by the next push and not filled with silence.
+        owner.push(&[3; BLOCK + BLOCK / 2]);
+        assert!(m.mix_block(), "a whole block");
+        assert!(!m.mix_block(), "the half block left waits, though the tick before took a whole one");
+        owner.push(&[4; BLOCK / 2]);
+        assert!(m.mix_block());
+        let blocks = taken(&out);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[1][..BLOCK / 2].iter().all(|&s| s == 3) && blocks[1][BLOCK / 2..].iter().all(|&s| s == 4), "no silence inside");
         // While a source waits, another one is still mixed.
         owner.push(&[5; BLOCK / 2]);
         let robot = m.source("robot");
