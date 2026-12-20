@@ -24,3 +24,7 @@ crc32fast = "1"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The crate itself with `test-util`, so the integration tests can use the fake server.
+skydive-turn = { path = ".", features = ["test-util"] }

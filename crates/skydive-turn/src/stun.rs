@@ -1,5 +1,5 @@
 //! STUN message codec (RFC 5389 / RFC 8489 framing) with the TURN attributes (RFC 8656) this crate
-//! uses, plus ChannelData framing. Pure functions over bytes.
+//! uses, plus `ChannelData` framing. Pure functions over bytes.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -15,6 +15,7 @@ const HEADER: usize = 20;
 const FINGERPRINT_XOR: u32 = 0x5354_554e;
 
 /// Methods.
+#[cfg(test)]
 pub(crate) const BINDING: u16 = 0x001;
 pub(crate) const ALLOCATE: u16 = 0x003;
 pub(crate) const REFRESH: u16 = 0x004;
@@ -36,6 +37,7 @@ pub(crate) const NONCE: u16 = 0x0015;
 pub(crate) const XOR_RELAYED_ADDRESS: u16 = 0x0016;
 pub(crate) const REQUESTED_TRANSPORT: u16 = 0x0019;
 pub(crate) const XOR_MAPPED_ADDRESS: u16 = 0x0020;
+#[cfg(test)]
 pub(crate) const SOFTWARE: u16 = 0x8022;
 pub(crate) const FINGERPRINT: u16 = 0x8028;
 
@@ -100,7 +102,7 @@ pub(crate) fn hmac_sha1(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
 }
 
 /// The long-term credential key: MD5(username ":" realm ":" password). The password is used as given
-/// (no SASLprep), which is right for ASCII passwords.
+/// (no `SASLprep`), which is right for ASCII passwords.
 pub(crate) fn long_term_key(username: &str, realm: &str, password: &str) -> [u8; 16] {
     let mut input = Vec::with_capacity(username.len() + realm.len() + password.len() + 2);
     input.extend_from_slice(username.as_bytes());
@@ -187,7 +189,7 @@ impl Builder {
         self.buf.extend_from_slice(&typ.to_be_bytes());
         self.buf.extend_from_slice(&u16::try_from(value.len()).unwrap_or(u16::MAX).to_be_bytes());
         self.buf.extend_from_slice(value);
-        while self.buf.len() % 4 != 0 {
+        while !self.buf.len().is_multiple_of(4) {
             self.buf.push(0);
         }
         let len = self.buf.len() - HEADER;
@@ -342,12 +344,12 @@ impl<'a> Message<'a> {
     }
 }
 
-/// Whether `data` is a ChannelData message (channel numbers 0x4000-0x7FFF start with bits 01).
+/// Whether `data` is a `ChannelData` message (channel numbers 0x4000-0x7FFF start with bits 01).
 pub(crate) fn is_channel_data(data: &[u8]) -> bool {
     data.len() >= 4 && data[0] & 0xC0 == 0x40
 }
 
-/// Frames `data` as ChannelData, padded to a multiple of four (required over UDP by RFC 8656 12.5).
+/// Frames `data` as `ChannelData`, padded to a multiple of four (required over UDP by RFC 8656 12.5).
 pub(crate) fn channel_data(channel: u16, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + data.len() + 3);
     out.extend_from_slice(&channel.to_be_bytes());
@@ -359,7 +361,7 @@ pub(crate) fn channel_data(channel: u16, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Parses ChannelData into (channel, application data).
+/// Parses `ChannelData` into (channel, application data).
 pub(crate) fn parse_channel_data(data: &[u8]) -> Result<(u16, &[u8]), TurnError> {
     let (Some(channel), Some(len)) = (be16(data, 0), be16(data, 2)) else {
         return Err(TurnError::Malformed("short ChannelData".into()));
@@ -388,7 +390,11 @@ mod tests {
     }
 
     fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        b.iter().fold(String::new(), |mut s, b| {
+            use std::fmt::Write;
+            let _ = write!(s, "{b:02x}");
+            s
+        })
     }
 
     const SHORT_TERM_PASSWORD: &[u8] = b"VOkJxbRl1RmTxUk/WvJxBt";
@@ -440,7 +446,11 @@ mod tests {
             (vec![0xaa; 20], vec![0xdd; 50], "125d7342b9ac11cd91a39af48aa17b4f63f175d3"),
             (k4, vec![0xcd; 50], "4c9007f4026250c6bc8414f9bf50c86c2d7235da"),
             (vec![0x0c; 20], b"Test With Truncation".to_vec(), "4c1a03424b55e07fe7f27be1d58bb9324a9a5a04"),
-            (vec![0xaa; 80], b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(), "aa4ae5e15272d00e95705637ce8a3b55ed402112"),
+            (
+                vec![0xaa; 80],
+                b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(),
+                "aa4ae5e15272d00e95705637ce8a3b55ed402112",
+            ),
             (vec![0xaa; 80], long_data.to_vec(), "e8e99d0f45237d786d6bbaa7965c7808bbff1a91"),
         ];
         for (key, data, want) in cases {
@@ -492,10 +502,7 @@ mod tests {
         let raw = rfc5769_response_v6();
         let msg = Message::decode(&raw).unwrap();
         assert!(msg.verify_integrity(SHORT_TERM_PASSWORD));
-        assert_eq!(
-            msg.xor_addr(XOR_MAPPED_ADDRESS).unwrap().unwrap(),
-            "[2001:db8:1234:5678:11:2233:4455:6677]:32853".parse().unwrap()
-        );
+        assert_eq!(msg.xor_addr(XOR_MAPPED_ADDRESS).unwrap().unwrap(), "[2001:db8:1234:5678:11:2233:4455:6677]:32853".parse().unwrap());
     }
 
     #[test]
