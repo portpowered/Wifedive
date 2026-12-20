@@ -13,7 +13,9 @@
 //! Push at the audio's own pace, as it is captured: a block when its 20 ms have gone by, not in a
 //! loop as fast as you can. What comes faster than real time piles up (and past one second is
 //! dropped, see [`AudioIn::dropped`]); a pause, when nothing is pushed for more than 60 ms, is
-//! kept as time, so what comes after it is placed when it was captured.
+//! kept as time, so what comes after it is placed when it was captured. A backlog after a stall
+//! (in one push or in pieces) counts as audio, not as a pause; to tell the two apart, the first
+//! 60 ms after a pause go up that much late.
 //!
 //! The model has no voice: a call only listens, and nothing comes back down. The samples go up as
 //! 48 kHz Opus, 20 ms a packet, on Windows, macOS and Linux; elsewhere the call has no audio.

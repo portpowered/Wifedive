@@ -59,7 +59,8 @@ mic.push(&block);                                   // &[i16], about 20 ms at a 
 - Push at the audio's own pace, a block as its time goes by, not in a loop as fast as you can.
 - Nothing pushed means nothing sent: the server would take silence for a quiet user. A pause
   (nothing for more than 60 ms) is kept as time, so what comes after it is placed when it was
-  captured.
+  captured. A backlog after a stall (in one push or in pieces) counts as audio, not as a pause.
+  To tell the two apart, the first 60 ms after a pause go up that much late.
 - At most one second waits to be sent; past that the oldest samples go (`AudioIn::dropped`
   counts them). What is pushed before the call connects is dropped.
 - Without `audio_in` the model hears nothing. No audio is kept or logged.
