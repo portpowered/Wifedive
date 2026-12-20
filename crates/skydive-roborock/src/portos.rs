@@ -481,6 +481,14 @@ impl Robot for PortOsRobot {
         Some(KEEP_ALIVE)
     }
 
+    /// Whole seconds where the route allows them: Port OS answers a whole-second move as soon as
+    /// the robot accepts it (and corrects its rate for the robot), but any other duration only
+    /// after it has run and a robot stop has followed (about 0.3 s more). A held button sends its
+    /// next step on the last one's reply, so a 650 ms step would stop the robot between steps.
+    fn step_bounds(&self) -> Bounds {
+        whole_seconds(self.bounds)
+    }
+
     /// Sends `stop-session` at once: nothing here waits for a running move.
     fn stop(&self) -> Result<(), RobotError> {
         self.state().stops += 1;
@@ -805,6 +813,16 @@ pub fn wav(pcm: &[i16]) -> Vec<u8> {
         out.extend_from_slice(&s.to_le_bytes());
     }
     out
+}
+
+/// `b` with durations in whole seconds, when 1 s is one of its durations; else `b`.
+#[must_use]
+pub fn whole_seconds(b: Bounds) -> Bounds {
+    let inc = b.duration_increment_ms.max(1);
+    if 1000 % inc != 0 || b.min_duration_ms > 1000 || b.max_duration_ms < 1000 {
+        return b;
+    }
+    Bounds { min_duration_ms: 1000, max_duration_ms: b.max_duration_ms / 1000 * 1000, duration_increment_ms: 1000, ..b }
 }
 
 /// The real robot wired for the panel: remote control and the camera session started together;

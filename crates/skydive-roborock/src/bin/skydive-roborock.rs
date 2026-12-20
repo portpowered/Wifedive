@@ -862,7 +862,7 @@ fn set_up_panel(app: &App, timeline: &Timeline, settings: &Settings, log: &Log, 
         log.warn("macros", row["problem"].as_str().unwrap_or_default());
     }
     app.controls().set_steps(settings.steps);
-    if let Some(warning) = skydive_roborock::steps_beyond(settings.steps, &app.controls().bounds()) {
+    if let Some(warning) = skydive_roborock::steps_beyond(settings.steps, &app.controls().step_bounds()) {
         log.warn("steps", &format!("{warning}; the step is cut to that"));
     }
 }

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use skydive_roborock::app::App;
 use skydive_roborock::measure::{self, Check};
 use skydive_roborock::portos::{
-    CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint,
+    CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint, whole_seconds,
 };
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
@@ -492,6 +492,26 @@ fn seq_keeps_counting_after_idle() {
     assert_eq!(fake.count("remote-control/start-session"), 1, "no start-session after idle");
     let seqs: Vec<u64> = fake.bodies("remote-control/move").iter().map(|b| b["seqNum"].as_u64().unwrap()).collect();
     assert_eq!(seqs, [1, 2, 3]);
+}
+
+#[test]
+fn button_steps_keep_to_whole_seconds_where_the_route_allows() {
+    let fine = Bounds { min_duration_ms: 100, max_duration_ms: 5000, duration_increment_ms: 50, ..Bounds::default() };
+    let whole = whole_seconds(fine);
+    assert_eq!((whole.min_duration_ms, whole.max_duration_ms, whole.duration_increment_ms), (1000, 5000, 1000));
+    assert_eq!((whole.max_velocity, whole.max_omega), (fine.max_velocity, fine.max_omega), "only durations change");
+    let odd = Bounds { min_duration_ms: 100, max_duration_ms: 5000, duration_increment_ms: 300, ..Bounds::default() };
+    assert_eq!(whole_seconds(odd), odd, "1 s is not one of its durations");
+    let short = Bounds { min_duration_ms: 100, max_duration_ms: 800, duration_increment_ms: 100, ..Bounds::default() };
+    assert_eq!(whole_seconds(short), short);
+
+    // The robot fits button steps to whole seconds; lines and batches keep the fine bounds.
+    let fake = FakeMessenger::new(|_, _| Ok(Value::Null));
+    let robot = PortOsRobot::new(Arc::clone(&fake) as Arc<dyn Messenger>, fine);
+    assert_eq!(robot.bounds(), fine);
+    assert_eq!(robot.step_bounds(), whole);
+    let turn = skydive_roborock::moves::step(Motion::TurnLeft, &robot.step_bounds());
+    assert_eq!(turn.duration_ms, 1000, "30 degrees in one whole second, not 650 ms");
 }
 
 #[test]

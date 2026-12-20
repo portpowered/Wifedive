@@ -261,6 +261,8 @@ struct Shared {
     robot: Arc<dyn Robot>,
     bounds: Bounds,
     batch: Option<BatchLimits>,
+    /// What a button step is fitted to ([`Robot::step_bounds`]).
+    step_bounds: Bounds,
     /// How long an idle robot goes before a keep-alive move ([`Robot::keep_alive`]).
     keep_alive: Option<Duration>,
     /// There is no halt thread: the worker sends a halt asked for by a reply.
@@ -366,6 +368,7 @@ impl Controls {
             bounds: robot.bounds(),
             batch: robot.batch_limits(),
             keep_alive: robot.keep_alive(),
+            step_bounds: robot.step_bounds(),
             inline_halts: AtomicBool::new(false),
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
@@ -437,6 +440,12 @@ impl Controls {
     #[must_use]
     pub fn bounds(&self) -> Bounds {
         self.shared.bounds
+    }
+
+    /// What a drive button's step is fitted to (see [`Robot::step_bounds`]).
+    #[must_use]
+    pub fn step_bounds(&self) -> Bounds {
+        self.shared.step_bounds
     }
 
     /// The limits a line's moves are fitted to: the robot's bounds.
@@ -872,6 +881,17 @@ enum Job {
     KeepAlive,
 }
 
+/// A keep-alive's length: 1 s where the robot allows it (Port OS sends a whole second as one
+/// robot command, answered on accept; a shorter move ends with a robot stop, which does not keep
+/// remote control alive), else the nearest it allows.
+fn keep_alive_ms(l: &Limits) -> u32 {
+    let step = l.step_ms.max(1);
+    (KEEP_ALIVE_MS.div_ceil(step) * step).clamp(l.min_ms, l.max_ms)
+}
+
+/// The keep-alive length asked for: see [`keep_alive_ms`].
+const KEEP_ALIVE_MS: u32 = 1000;
+
 /// The worker: waits for something to do, does it, records the reply.
 fn run(shared: &Arc<Shared>) {
     while let Some(job) = next_job(shared) {
@@ -879,8 +899,7 @@ fn run(shared: &Arc<Shared>) {
             Job::Step(motion, pressed, generation, activity) => send_step(shared, motion, pressed, generation, activity),
             Job::Send(queued, generation, activity) => send_entry(shared, queued, generation, activity),
             Job::KeepAlive => {
-                let b = &shared.bounds;
-                let zero = MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: Limits::from(b).min_ms };
+                let zero = MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: keep_alive_ms(&Limits::from(&shared.bounds)) };
                 if let Err(e) = shared.robot.send_move(0, zero) {
                     tracing::debug!(error = %e, "the keep-alive move failed");
                 }
@@ -1110,7 +1129,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
     };
     let sent = Instant::now();
     let configured = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
-    let cmd = step_with(motion, &shared.bounds, configured);
+    let cmd = step_with(motion, &shared.step_bounds, configured);
     let steps = steps_sent(motion, &cmd, configured);
     let result = shared.robot.move_and_wait(seq, cmd);
     let done = Instant::now();
@@ -1947,7 +1966,7 @@ mod tests {
         q.until("the first keep-alive", |q| moves_at(q).len() == 1);
         let (at, zero) = moves_at(&q)[0];
         assert!(at >= secs(15), "not before 15 s idle: {at:?}");
-        assert_eq!(zero, MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: 500 }, "no speed, the route's shortest move");
+        assert_eq!(zero, MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: 1000 }, "no speed, a whole second");
 
         // A line at 20 s: the next keep-alive is 15 s after it, not after the last keep-alive.
         q.clock.advance(secs(5));
@@ -1959,6 +1978,16 @@ mod tests {
         let (at, zero) = moves_at(&q)[2];
         assert!(at >= secs(35), "15 s after the line's move: {at:?}");
         assert_eq!(zero.velocity, 0.0);
+    }
+
+    #[test]
+    fn a_keep_alive_is_a_second_where_the_route_allows() {
+        let l = |min_ms, step_ms, max_ms| Limits { min_ms, max_ms, step_ms, ..Limits::from(&route()) };
+        assert_eq!(keep_alive_ms(&l(100, 50, 5000)), 1000);
+        assert_eq!(keep_alive_ms(&l(1000, 1000, 5000)), 1000);
+        assert_eq!(keep_alive_ms(&l(1500, 1500, 6000)), 1500, "the shortest the robot takes");
+        assert_eq!(keep_alive_ms(&l(100, 300, 5000)), 1200, "the next step up");
+        assert_eq!(keep_alive_ms(&l(100, 100, 500)), 500, "at most the longest");
     }
 
     #[test]

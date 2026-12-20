@@ -80,6 +80,11 @@ pub struct BatchLimits {
 pub trait Robot: Send + Sync {
     /// The limits a move must respect.
     fn bounds(&self) -> Bounds;
+    /// The limits a drive button's step is fitted to: [`bounds`](Robot::bounds), or narrower where
+    /// the robot drives some durations better (a held button chains steps on their replies).
+    fn step_bounds(&self) -> Bounds {
+        self.bounds()
+    }
     /// Opens (or refreshes) the remote-control session.
     fn start_session(&self) -> Result<(), RobotError>;
     /// Sends one move and waits until it is done (the drive buttons' one-step-at-a-time). A move

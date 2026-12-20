@@ -291,7 +291,11 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
 - **Moves:** a `move` is answered once the robot accepts it, and a newer move takes over the one
   running. A button step is held for its length, so a hold drives without stopping. Released
   after its first step, a hold also sends `stop-session`, so the robot does not drive on for the
-  rest of a 1 s step; a shorter press drives one whole step, like a click. A move line's
+  rest of a 1 s step; a shorter press drives one whole step, like a click. Button steps keep to
+  whole seconds where the route allows them (`Robot::step_bounds`): Port OS answers a
+  whole-second move once the robot accepts it, but a 650 ms one only after it has run and a robot
+  stop followed, so held steps would stop between them. Lines and macros use the route's finer
+  steps (100 ms and up, in 50 ms steps on the owner's robot) through `move-batch`. A move line's
   moves are chained the same way, or sent as `move-batch` when the route reports its batch limits
   (`maxBatchMoves`, `maxBatchDuration`). A longer line goes as several batches, each sent 150 ms
   before the last one's planned end: a batch answers only after it has run, and STOP never waits
