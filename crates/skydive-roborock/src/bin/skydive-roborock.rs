@@ -19,7 +19,7 @@
 //! directory or `--session` names a session (see `skydive_roborock::sessions`).
 
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,13 +30,14 @@ use portos_cloud::{FileGrantStore, GrantStore as _};
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
 use skydive_roborock::app::{App, PANEL_GUIDE, Parts};
+use skydive_roborock::measure;
 use skydive_roborock::mic::{self, MicPump};
 use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::sessions::{self, RunLine};
 use skydive_roborock::timeline::Timeline;
-use skydive_roborock::{Bounds, Panel, World, script};
+use skydive_roborock::{Bounds, LocalSim, Panel, World, script};
 use skydive_rtc::UdpPath;
 
 /// The panel the model sees: a size the model is sent unscaled (`skydive::fitted` keeps it).
@@ -119,6 +120,24 @@ enum Command {
         #[command(subcommand)]
         action: Option<SessionsAction>,
     },
+    /// Scripted checks of how the robot behaves, measured with its camera (spec 8.1). They drive
+    /// the robot: on the real one, run them only when you mean to.
+    Measure {
+        /// start, stop, takeover, short-moves, turn, square, chain, idle or home.
+        check: String,
+        /// The robot to measure; `portos` needs the connection options before `measure`.
+        #[arg(long, value_enum, default_value = "sim")]
+        robot: RobotKind,
+        /// Write the JSON report here; it goes to standard output otherwise.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The idle check's still pause, in seconds.
+        #[arg(long, default_value_t = 35)]
+        idle_secs: u64,
+        /// The share of pixels, in percent, that must change for two pictures to count as different.
+        #[arg(long, default_value_t = 0.05)]
+        threshold: f64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -176,6 +195,10 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), String> {
+    if let Some(Command::Measure { check, robot, out, idle_secs, threshold }) = &args.command {
+        let options = measure::Options { idle: Duration::from_secs(*idle_secs), threshold: *threshold, ..measure::Options::default() };
+        return measure_command(args, check, *robot, out.as_deref(), &options);
+    }
     if let Some(Command::Sessions { action }) = &args.command {
         return sessions_command(args, action.as_ref());
     }
@@ -367,6 +390,42 @@ fn start_portos(args: &Args) -> Result<PortOsRig, String> {
     let opts = CameraOptions { pin, ..CameraOptions::default() };
     eprintln!("starting remote control and the robot's camera ...");
     PortOsRig::start(messenger, remote_control, Box::new(path), &opts).map_err(|e| e.to_string())
+}
+
+/// `skydive-roborock measure <check>`: runs the check on the simulator, or (when the owner asks) the
+/// robot behind `--endpoint`, and prints the JSON report or writes it to `out`.
+fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path>, options: &measure::Options) -> Result<(), String> {
+    let check = measure::Check::parse(check)?;
+    let report = match robot {
+        RobotKind::Sim => {
+            let sim = LocalSim::start(World::demo(), Bounds::default());
+            let pose = Arc::clone(&sim);
+            let rig = measure::Rig {
+                robot: Arc::clone(&sim) as _,
+                camera: Arc::clone(&sim) as _,
+                pose: Some(Arc::new(move || pose.pose())),
+                label: "sim".into(),
+            };
+            let report = measure::run(check, &rig, options);
+            sim.shutdown();
+            report?
+        }
+        RobotKind::Portos => {
+            eprintln!("measuring on the real robot: it will drive");
+            let rig = start_portos(args)?;
+            let parts = rig.parts();
+            let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
+            let report = measure::run(check, &measured, options);
+            rig.stop();
+            report?
+        }
+    };
+    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    if let Some(path) = out {
+        return std::fs::write(path, text + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()));
+    }
+    println!("{text}");
+    Ok(())
 }
 
 fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), String> {
