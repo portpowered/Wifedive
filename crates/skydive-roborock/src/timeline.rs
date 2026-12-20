@@ -197,6 +197,7 @@ mod tests {
         let rec = MoveRecord {
             seq: 1,
             motion: Some(Motion::Forward),
+            steps: crate::moves::Steps::default(),
             what: Motion::Forward.label().to_owned(),
             pressed: at,
             sent: at + Duration::from_millis(2),

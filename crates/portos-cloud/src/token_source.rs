@@ -41,6 +41,13 @@ impl TokenSource {
         Ok(token)
     }
 
+    /// When the token expires (its `exp` claim, Unix seconds, read without checking its signature).
+    /// `None` when the file cannot be read or the token has no `exp`.
+    #[must_use]
+    pub fn expires_at(&self) -> Option<u64> {
+        exp_of(&self.read().ok()?)
+    }
+
     /// The principal the token's `sub` names (`port1/principals/<id>`), for short IDs. `None` when the
     /// file cannot be read or the token names none.
     #[must_use]

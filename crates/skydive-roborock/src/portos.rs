@@ -106,16 +106,67 @@ fn is_uuid(s: &str) -> bool {
 }
 
 /// The robot's Port OS endpoint (and optionally one of its routes) over this computer's link.
+///
+/// It remembers the first sign-in failure (no link, an expired injected token, a revoked link):
+/// [`signed_out`](Self::signed_out), and [`on_signed_out`](Self::on_signed_out) is told once, so a
+/// run can end instead of sending into a sign-in that is gone.
 pub struct EndpointMessenger {
     controller: BlockingController,
     endpoint: String,
     route: Option<String>,
+    signed_out: Mutex<Option<ControllerError>>,
+    on_signed_out: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+/// A failure that no retry fixes: there is no Port OS sign-in, the injected token expired, or the
+/// link was revoked.
+#[must_use]
+pub fn is_sign_in_error(e: &ControllerError) -> bool {
+    matches!(e, ControllerError::NotLinked | ControllerError::TokenExpired | ControllerError::Unauthorized)
 }
 
 impl EndpointMessenger {
     #[must_use]
     pub fn new(controller: BlockingController, endpoint: impl Into<String>, route: Option<String>) -> EndpointMessenger {
-        EndpointMessenger { controller, endpoint: endpoint.into(), route }
+        EndpointMessenger { controller, endpoint: endpoint.into(), route, signed_out: Mutex::new(None), on_signed_out: Mutex::new(None) }
+    }
+
+    /// Calls `f` once, the first time a message or read fails for want of a sign-in.
+    pub fn on_signed_out(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self.on_signed_out.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
+    }
+
+    /// The first sign-in failure, if there was one.
+    #[must_use]
+    pub fn signed_out(&self) -> Option<ControllerError> {
+        self.signed_out.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn watch<T>(&self, result: Result<T, ControllerError>) -> Result<T, ControllerError> {
+        if let Err(e) = &result
+            && is_sign_in_error(e)
+        {
+            let first = {
+                let mut seen = self.signed_out.lock().unwrap_or_else(PoisonError::into_inner);
+                let first = seen.is_none();
+                seen.get_or_insert_with(|| e.clone());
+                first
+            };
+            if first && let Some(f) = self.on_signed_out.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                f();
+            }
+        }
+        result
+    }
+
+    /// The robot's remote-control configuration as Port OS describes it (a read; nothing is sent to
+    /// the robot): `Ok(None)` when the endpoint has no remote control.
+    ///
+    /// # Errors
+    /// The endpoint could not be read (a sign-in failure among them).
+    pub fn read_remote_control(&self) -> Result<Option<RemoteControl>, ControllerError> {
+        let endpoint = self.watch(self.controller.endpoint(&self.endpoint))?;
+        Ok(remote_control_from_endpoint(&endpoint, self.route.as_deref()))
     }
 
     /// The robot's remote-control bounds as Port OS describes them (a read; nothing is sent to the
@@ -129,8 +180,8 @@ impl EndpointMessenger {
     /// sent to the robot). `None` when the endpoint cannot be read or has no remote control.
     #[must_use]
     pub fn remote_control(&self) -> Option<RemoteControl> {
-        match self.controller.endpoint(&self.endpoint) {
-            Ok(endpoint) => remote_control_from_endpoint(&endpoint, self.route.as_deref()),
+        match self.read_remote_control() {
+            Ok(rc) => rc,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the robot's endpoint for its bounds");
                 None
@@ -148,7 +199,7 @@ impl fmt::Debug for EndpointMessenger {
 impl Messenger for EndpointMessenger {
     fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError> {
         let started = Instant::now();
-        let result = self.controller.send_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout);
+        let result = self.watch(self.controller.send_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout));
         // The message's name, how long it took and whether it worked: never its body or the IDs.
         let ms = started.elapsed().as_millis();
         match &result {
@@ -242,9 +293,9 @@ pub fn robot_error(e: ControllerError) -> RobotError {
             }
         }
         e @ (ControllerError::Timeout | ControllerError::OutcomeUnknown) => RobotError::OutcomeUnknown(e.to_string()),
-        e @ (ControllerError::NotLinked | ControllerError::Unauthorized | ControllerError::TokenExpired | ControllerError::Http(_)) => {
-            RobotError::Unavailable(e.to_string())
-        }
+        e @ (ControllerError::NotLinked | ControllerError::TokenExpired) => RobotError::NotSignedIn(e.to_string()),
+        e @ ControllerError::Unauthorized => RobotError::LinkRevoked(e.to_string()),
+        e @ ControllerError::Http(_) => RobotError::Unavailable(e.to_string()),
     }
 }
 
@@ -852,8 +903,10 @@ mod tests {
         assert!(matches!(refused("camera_refused"), RobotError::Unavailable(_)));
         assert!(matches!(robot_error(ControllerError::OutcomeUnknown), RobotError::OutcomeUnknown(_)));
         assert!(matches!(robot_error(ControllerError::Timeout), RobotError::OutcomeUnknown(_)));
-        assert!(matches!(robot_error(ControllerError::NotLinked), RobotError::Unavailable(_)));
-        assert!(matches!(robot_error(ControllerError::Unauthorized), RobotError::Unavailable(_)));
+        assert!(matches!(robot_error(ControllerError::NotLinked), RobotError::NotSignedIn(_)));
+        assert!(matches!(robot_error(ControllerError::TokenExpired), RobotError::NotSignedIn(m) if m.contains("token --export")));
+        assert!(matches!(robot_error(ControllerError::Unauthorized), RobotError::LinkRevoked(_)));
+        assert!(matches!(robot_error(ControllerError::Http("down".into())), RobotError::Unavailable(_)));
     }
 
     #[test]

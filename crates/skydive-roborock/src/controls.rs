@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use skydive_sim::Bounds;
 
 use crate::line::{Item, Limits, LineError, MAX_TOKENS, compile_token, parse_line};
-use crate::moves::{Motion, step};
+use crate::moves::{Motion, Steps, step_with};
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
 /// The most driving (move and wait time) a line may queue, in milliseconds.
@@ -138,6 +138,8 @@ pub struct MoveRecord {
     pub seq: u64,
     /// The drive button, for a button's step.
     pub motion: Option<Motion>,
+    /// The button step sizes in force when the move was sent (how far a button's step went).
+    pub steps: Steps,
     /// What asked for the move: the button's label, or the line's tokens (`macro` for a macro).
     pub what: String,
     /// The press (or line) that asked for this move; for a hold's later steps, when the previous
@@ -244,6 +246,8 @@ struct Shared {
     inline_halts: AtomicBool,
     resolver: Mutex<Arc<dyn Resolver>>,
     speaker: Mutex<Option<Arc<dyn Speaker>>>,
+    /// How far one button step goes.
+    steps: Mutex<Steps>,
 }
 
 impl Shared {
@@ -340,6 +344,7 @@ impl Controls {
             robot,
             resolver: Mutex::new(Arc::new(NoMacros)),
             speaker: Mutex::new(None),
+            steps: Mutex::new(Steps::default()),
         });
         let for_worker = Arc::clone(&shared);
         let worker = std::thread::Builder::new().name("skydive-controls".into()).spawn(move || run(&for_worker));
@@ -386,9 +391,26 @@ impl Controls {
         *self.shared.resolver.lock().unwrap_or_else(PoisonError::into_inner) = r;
     }
 
+    /// How far one button step goes from now on (0.3 m and 30 degrees until set).
+    pub fn set_steps(&self, steps: Steps) {
+        *self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner) = steps;
+    }
+
+    /// How far one button step goes now (see [`Controls::set_steps`]).
+    #[must_use]
+    pub fn steps(&self) -> Steps {
+        *self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The speaker a line's or macro's sounds play on (by default none: they fail when reached).
     pub fn set_speaker(&self, s: Arc<dyn Speaker>) {
         *self.shared.speaker.lock().unwrap_or_else(PoisonError::into_inner) = Some(s);
+    }
+
+    /// The robot's bounds, as it reported them when the panel started.
+    #[must_use]
+    pub fn bounds(&self) -> Bounds {
+        self.shared.bounds
     }
 
     /// The limits a line's moves are fitted to: the robot's bounds.
@@ -910,7 +932,8 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         seq
     };
     let sent = Instant::now();
-    let result = shared.robot.move_and_wait(seq, step(motion, &shared.bounds));
+    let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = shared.robot.move_and_wait(seq, step_with(motion, &shared.bounds, steps));
     let done = Instant::now();
     {
         let now = shared.clock.now();
@@ -918,7 +941,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         if halted_since(&mut state, generation, activity) {
             drop(state);
             shared.wake.notify_all();
-            shared.record(&MoveRecord { seq, motion: Some(motion), what: motion.label().to_owned(), pressed, sent, done, result });
+            shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
             return;
         }
         state.status.running = None;
@@ -929,7 +952,10 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
                 state.status.last_error = None;
             }
             Err(e) => {
-                if !matches!(e, RobotError::Unavailable(_) | RobotError::OutcomeUnknown(_)) {
+                if !matches!(
+                    e,
+                    RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_)
+                ) {
                     state.status.last_done = Some(seq);
                 }
                 tracing::warn!(seq, motion = ?motion, error = %e, "move failed");
@@ -938,7 +964,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
             }
         }
     }
-    shared.record(&MoveRecord { seq, motion: Some(motion), what: motion.label().to_owned(), pressed, sent, done, result });
+    shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
 }
 
 /// One queued entry: a move sent and answered on accept, a batch sent from its own thread (it
@@ -1070,7 +1096,8 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
     };
     let (distance_m, turned_deg) = moves.iter().map(asked_for).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     let result = result.map(|()| Moved { seq, distance_m, turned_deg, pose: None });
-    shared.record(&MoveRecord { seq, motion: None, what: label, pressed: asked, sent, done, result });
+    let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    shared.record(&MoveRecord { seq, motion: None, steps, what: label, pressed: asked, sent, done, result });
 }
 
 #[cfg(test)]
@@ -1080,6 +1107,7 @@ mod tests {
 
     use super::*;
     use crate::line::Item;
+    use crate::moves::step;
     use crate::robot::MoveCmd;
 
     const DEADLINE: Duration = Duration::from_secs(10);

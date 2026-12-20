@@ -7,18 +7,22 @@
 //! skydive-roborock --robot portos --endpoint me/ep/<id>                # the owner's Roborock
 //! skydive-roborock --robot sim --session kitchen-tour                 # save the agent's session
 //! skydive-roborock --robot sim --macros shapes.json                   # the owner's macros, read only
+//! skydive-roborock --config robot.toml --log json                     # settings from a file, JSON logs
+//! skydive-roborock check                                              # everything a run needs, no moves
 //! skydive-roborock sessions                                           # list saved sessions
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
-//! (`portos cloud link`; the home is `--portos-home`, `PORTOS_HOME` or the default). The camera's
-//! PIN, when the robot asks for one, comes from `--pin` or `SKYDIVE_ROBOROCK_PIN`.
+//! (`portos cloud link`; the home is `--portos-home`, `PORTOS_HOME` or the default), or with an
+//! injected access token (`--portos-token-file`). The camera's PIN, when the robot asks for one,
+//! comes from the file `SKYDIVE_ROBOROCK_PIN_FILE` names. Secrets come only from files.
 //!
-//! Start: remote control, the camera session, the first picture, then the call. Stop with Ctrl-C,
-//! `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move finishes),
-//! remote control ends and the camera disconnects. Nothing is written unless `--record` names a
-//! directory or `--session` names a session (see `skydive_roborock::sessions`); a session keeps its
-//! macros in `macros.json` in its folder.
+//! Start: the sign-ins, remote control, the camera session, the first picture, then the call. Stop
+//! with Ctrl-C, `SIGTERM` or `--seconds`: the call ends, no new move is sent (a running move
+//! finishes), remote control ends and the camera disconnects. Nothing is written unless `--record`
+//! names a directory or `--session` names a session (see `skydive_roborock::sessions`); a session
+//! keeps its macros in `macros.json` in its folder. The exit code says why it stopped
+//! (`skydive_roborock::exit`); `measure` exits through the same codes.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -26,15 +30,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use portos_cloud::controller::BlockingController;
-use portos_cloud::{FileGrantStore, GrantStore as _};
+use portos_cloud::{FileGrantStore, GrantStore as _, TokenSource};
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
 use skydive_roborock::app::{App, MacroFiles, Parts};
+use skydive_roborock::check::{self, Outcome, PortOsSignIn};
+use skydive_roborock::config::{self, Flags, LogFormat, RobotConfig, RobotKind, Settings};
+use skydive_roborock::exit::Failure;
+use skydive_roborock::log::Log;
 use skydive_roborock::measure;
 use skydive_roborock::mic::{self, MicPump};
-use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
+use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id, is_sign_in_error};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::sessions::{self, RunLine};
@@ -44,24 +52,21 @@ use skydive_rtc::UdpPath;
 
 /// The panel the model sees: a size the model is sent unscaled (`skydive::fitted` keeps it).
 const PANEL: Size = Size::new(1024, 576);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-enum RobotKind {
-    /// The simulated room, with the camera over local WebRTC.
-    Sim,
-    /// The owner's Roborock through Port OS Cloud (needs `--endpoint`).
-    Portos,
-}
+/// The environment variable that once held the PIN itself; it is refused now (a file only).
+const OLD_PIN_ENV: &str = "SKYDIVE_ROBOROCK_PIN";
 
 #[derive(Parser, Debug)]
 #[command(name = "skydive-roborock", version, about = "The model drives a robot vacuum through its camera.")]
 struct Args {
-    /// Which robot (`sim` unless given).
+    /// Settings from a TOML file (endpoint, instructions, step sizes, session, ...); flags win.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Which robot [default: sim].
     #[arg(long, value_enum)]
     robot: Option<RobotKind>,
     /// What the model should do: text, or @file to read it from a file.
-    #[arg(long, default_value = "Look around the room and drive to the red ball. Play Happy when you reach it.")]
-    instructions: String,
+    #[arg(long)]
+    instructions: Option<String>,
     /// Record the camera, what the model saw and the timeline into this directory.
     #[arg(long)]
     record: Option<PathBuf>,
@@ -76,24 +81,29 @@ struct Args {
     #[arg(long)]
     seconds: Option<u64>,
     /// Codex's auth.json, when not in the usual place.
-    #[arg(long)]
+    #[arg(long, global = true)]
     codex_auth: Option<PathBuf>,
     /// `--robot portos`: the robot's Port OS endpoint ID: `me/ep/...` as Port OS shows it, a UUID
     /// or the full `port1/principals/.../endpoints/...`.
-    #[arg(long)]
+    #[arg(long, global = true)]
     endpoint: Option<String>,
     /// `--robot portos`: one of the endpoint's routes, when Port OS should not pick.
-    #[arg(long)]
+    #[arg(long, global = true)]
     route: Option<String>,
-    /// `--robot portos`: the camera's PIN (or `SKYDIVE_ROBOROCK_PIN`), when the robot asks for one.
-    #[arg(long)]
-    pin: Option<String>,
-    /// `--robot portos`: STUN servers that tell the camera socket its public address.
-    #[arg(long, default_value = "stun.l.google.com:19302")]
+    /// `--robot portos`: STUN servers that tell the camera socket its public address
+    /// [default: stun.l.google.com:19302].
+    #[arg(long, global = true)]
     stun: Vec<String>,
+    /// `check`: a TURN relay (`host:port`) to reach.
+    #[arg(long, global = true)]
+    turn: Option<String>,
     /// `--robot portos`: the Port OS home holding this computer's link.
-    #[arg(long)]
+    #[arg(long, global = true)]
     portos_home: Option<PathBuf>,
+    /// `--robot portos`: a file holding an injected Port OS access token (`portos cloud token
+    /// --export`), used instead of this computer's link and never refreshed.
+    #[arg(long, global = true)]
+    portos_token_file: Option<PathBuf>,
     /// Start or continue the saved session with this name (lower-case letters, digits and `-`,
     /// up to 40). Without it nothing is saved.
     #[arg(long)]
@@ -112,6 +122,9 @@ struct Args {
     /// opens them but saves a copy under a new name.
     #[arg(long)]
     macros: Option<PathBuf>,
+    /// `text` for people on stderr, or `json`: one object a line on stdout [default: text].
+    #[arg(long, value_enum, global = true)]
+    log: Option<LogFormat>,
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
@@ -145,6 +158,9 @@ enum Command {
         #[arg(long, default_value_t = 0.05)]
         threshold: f64,
     },
+    /// Check everything a run needs, without moving the robot: the sign-ins, the robot's endpoint,
+    /// chatgpt.com, STUN and the TURN relay. Prints each round trip.
+    Check,
 }
 
 #[derive(Subcommand, Debug)]
@@ -190,37 +206,142 @@ impl Rig {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
     let args = Args::parse();
-    match run(&args) {
+    let settings = match settings(&args) {
+        Ok(s) => s,
+        Err(f) => {
+            Log::stdout(args.log.unwrap_or_default()).failure(&f);
+            return ExitCode::from(f.exit);
+        }
+    };
+    let log = Log::stdout(settings.log);
+    init_tracing(&log);
+    for id in settings.endpoint.iter().chain(&settings.route) {
+        log.redact_id(id);
+    }
+    let result = match &args.command {
+        Some(Command::Sessions { action }) => sessions_command(&settings, action.as_ref()),
+        Some(Command::Check) => check_command(&args, &settings, &log),
+        Some(Command::Measure { check, robot, out, idle_secs, threshold }) => {
+            let m = MeasureArgs { check, robot: *robot, out: out.as_deref(), idle_secs: *idle_secs, threshold: *threshold };
+            measure_main(&args, &settings, &log, &m)
+        }
+        None => run(&args, &settings, &log),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("skydive-roborock: {e}");
-            ExitCode::FAILURE
+        Err(f) => {
+            log.failure(&f);
+            ExitCode::from(f.exit)
         }
     }
 }
 
-fn run(args: &Args) -> Result<(), String> {
-    if let Some(Command::Measure { check, robot, out, idle_secs, threshold }) = &args.command {
-        return measure_main(args, check, *robot, out.as_deref(), *idle_secs, *threshold);
+/// Flags, then `--config`, then the defaults.
+fn settings(args: &Args) -> Result<Settings, Failure> {
+    let file = args.config.as_deref().map(RobotConfig::load).transpose()?.unwrap_or_default();
+    let flags = Flags {
+        robot: args.robot,
+        endpoint: args.endpoint.clone(),
+        route: args.route.clone(),
+        instructions: args.instructions.clone(),
+        session: args.session.clone(),
+        store: args.store.clone(),
+        portos_token_file: args.portos_token_file.clone(),
+        pin_file: std::env::var_os(config::PIN_FILE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from),
+        codex_auth: args.codex_auth.clone(),
+        stun: args.stun.clone(),
+        turn: args.turn.clone(),
+        log: args.log,
+        macros: args.macros.clone(),
+    };
+    Settings::merge(flags, file)
+}
+
+fn init_tracing(log: &Log) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    use tracing_subscriber::{EnvFilter, Layer as _};
+    match log.format() {
+        LogFormat::Text => tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).with_writer(std::io::stderr).init(),
+        LogFormat::Json => {
+            let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+            tracing_subscriber::registry().with(log.layer().with_filter(filter)).init();
+        }
     }
-    if let Some(Command::Sessions { action }) = &args.command {
-        return sessions_command(args, action.as_ref());
+}
+
+/// The Port OS controller, its principal, and the camera's PIN, for `--robot portos`.
+type PortOsStart = ((BlockingController, Option<String>), Option<String>);
+
+/// What is checked before a session opens or the robot starts: the command line, the PIN file and
+/// the sign-ins. An expired or missing sign-in ends the run here with its own exit code; nothing
+/// retries.
+fn preflight(args: &Args, settings: &Settings, log: &Log) -> Result<Option<PortOsStart>, Failure> {
+    refuse_old_pin_env()?;
+    let portos = match settings.robot {
+        RobotKind::Portos => Some(portos_preflight(args, settings, log)?),
+        RobotKind::Sim => None,
+    };
+    if !args.no_agent && args.test_server.is_none() {
+        chatgpt_ready(settings, log)?;
     }
-    // The session first: one in use, or a store that cannot be written, is refused before the
+    Ok(portos)
+}
+
+/// `SKYDIVE_ROBOROCK_PIN` held the PIN itself once; it is refused now.
+fn refuse_old_pin_env() -> Result<(), Failure> {
+    if std::env::var_os(OLD_PIN_ENV).is_some_and(|v| !v.is_empty()) {
+        return Err(Failure::usage(format!(
+            "{OLD_PIN_ENV} is no longer read: put the PIN in a file and name it with {}",
+            config::PIN_FILE_ENV
+        )));
+    }
+    Ok(())
+}
+
+/// What the real robot needs before it starts (a run's or `measure`'s): `--endpoint`, the PIN file
+/// (redacted from every later line) and the Port OS sign-in.
+fn portos_preflight(args: &Args, settings: &Settings, log: &Log) -> Result<PortOsStart, Failure> {
+    if settings.endpoint.is_none() {
+        return Err(Failure::usage("--robot portos needs --endpoint <id>"));
+    }
+    refuse_old_pin_env()?;
+    let pin = read_pin(settings.pin_file.as_deref())?;
+    if let Some(pin) = &pin {
+        log.redact_exact(pin);
+    }
+    Ok((portos_controller(args, settings, log)?, pin))
+}
+
+/// `--record DIR`: the timeline written there and the recorder; the timeline in memory otherwise.
+fn recording(args: &Args) -> Result<(Arc<Timeline>, Option<Arc<Recorder>>), Failure> {
+    let failed = |e: std::io::Error| Failure::other("RECORD_FAILED", format!("cannot record: {e}"));
+    let Some(dir) = &args.record else {
+        return Ok((Arc::new(Timeline::memory()), None));
+    };
+    std::fs::create_dir_all(dir).map_err(|e| Failure::other("RECORD_FAILED", format!("cannot create {}: {e}", dir.display())))?;
+    let timeline = Arc::new(Timeline::recording(dir).map_err(failed)?);
+    let recorder = Arc::new(Recorder::create(dir, Arc::clone(&timeline)).map_err(failed)?);
+    Ok((timeline, Some(recorder)))
+}
+
+fn run(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
+    let portos = preflight(args, settings, log)?;
+
+    // The session next: one in use, or a store that cannot be written, is refused before the
     // robot starts.
-    let request = sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: args.store.clone() };
+    let request = sessions::Request { session: settings.session.clone(), new: args.new, fresh: args.fresh, store: settings.store.clone() };
     let mut session = sessions::open(&request, sessions::wall_now())?;
     if let Some(s) = &session {
-        eprintln!("{}", s.banner());
+        log.say("session", &s.banner());
         if let Some(notice) = s.notice() {
-            eprintln!("{}", sessions::notice_line(notice));
+            log.say("session", sessions::notice_line(notice));
         }
     }
     let started = (sessions::wall_now(), Instant::now());
     let stop = Stop::new();
-    watch_ctrl_c(&stop);
+    watch_ctrl_c(&stop, log);
     if let Some(s) = args.seconds {
         let stop = stop.clone();
         std::thread::spawn(move || {
@@ -228,25 +349,17 @@ fn run(args: &Args) -> Result<(), String> {
             stop.stop();
         });
     }
-    if let Some(dir) = &args.record {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    let timeline = Arc::new(match &args.record {
-        Some(dir) => Timeline::recording(dir).map_err(|e| format!("cannot record: {e}"))?,
-        None => Timeline::memory(),
-    });
-    let recorder = match &args.record {
-        Some(dir) => Some(Arc::new(Recorder::create(dir, Arc::clone(&timeline)).map_err(|e| format!("cannot record: {e}"))?)),
-        None => None,
-    };
+    let (timeline, recorder) = recording(args)?;
 
     // Start: remote control and the camera, the first picture, then the panel and the call.
-    let rig = match args.robot.unwrap_or(RobotKind::Sim) {
-        RobotKind::Sim => {
-            eprintln!("starting the simulated robot and its camera ...");
-            Rig::Sim(SimRig::start(World::demo(), Bounds::default()).map_err(|e| e.to_string())?)
-        }
-        RobotKind::Portos => Rig::PortOs(start_portos(args)?),
+    let mut messenger = None;
+    let rig = if let Some((signed_in, pin)) = portos {
+        let (rig, m) = start_portos(settings, log, signed_in, pin, &stop)?;
+        messenger = Some(m);
+        Rig::PortOs(rig)
+    } else {
+        log.say("state", "starting the simulated robot and its camera ...");
+        Rig::Sim(SimRig::start(World::demo(), Bounds::default())?)
     };
     if let Some(rec) = &recorder {
         let rec = Arc::clone(rec);
@@ -258,32 +371,28 @@ fn run(args: &Args) -> Result<(), String> {
         Rig::PortOs(r) => MicPump::start(r.camera.rtc().microphone(), r.mic_gate(mic::DEFAULT_TAIL), |_pcm: &[i16]| {}).ok(),
         Rig::Sim(_) => None,
     };
-    let first = Duration::from_secs(30);
-    if wait_for(&stop, first, || rig.camera().frames_received() > 0).is_none() {
-        rig.stop();
-        return Err(format!("no camera picture within {} s", first.as_secs()));
+    if !first_picture(&rig, &stop, messenger.as_deref(), log)? {
+        return Ok(());
     }
     timeline.row("camera", json!({ "what": "first picture" }));
 
     let (surface, frames) = skydive::surface(PANEL);
-    let files = MacroFiles { own: session.as_ref().map(|s| s.dir.join("macros.json")), shared: args.macros.clone() };
+    let files = MacroFiles { own: session.as_ref().map(|s| s.dir.join("macros.json")), shared: settings.macros.clone() };
     let app = match App::start_with(rig.parts(), frames, Panel::new(PANEL.width, PANEL.height), Arc::clone(&timeline), &files) {
         Ok(app) => app,
         Err(e) => {
             rig.stop();
-            return Err(e.to_string());
+            return Err(e.into());
         }
     };
-    for row in timeline.rows("macros") {
-        eprintln!("macros: {}", row["problem"].as_str().unwrap_or_default());
-    }
+    set_up_panel(&app, &timeline, settings, log);
 
     let result = if args.no_agent {
         drive_by_script(args, &app, &stop)
             .map(|()| Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), reaction_ms: None })
     } else {
         let store = session.as_mut().and_then(sessions::Session::take_store);
-        drive_by_model(args, &app, surface, recorder.as_deref(), &rig, &stop, store)
+        drive_by_model(args, settings, log, &app, surface, recorder.as_deref(), &rig, &stop, store)
     };
 
     // Stop: the call has ended; no new move, remote control off, camera off.
@@ -297,20 +406,70 @@ fn run(args: &Args) -> Result<(), String> {
     if let Some(rec) = &recorder {
         rec.flush();
     }
-    println!("{}", timeline.summary());
+    let summary = timeline.summary();
+    match log.format() {
+        LogFormat::Text => println!("{summary}"),
+        LogFormat::Json => log.line("info", "summary", json!({ "msg": summary, "moves": timeline.moves_answered() })),
+    }
+    // A sign-in that went away mid-run is why the run ended, whatever the call said.
+    let lost = signed_out(messenger.as_deref());
     if let Some(s) = session {
         let ended = result.as_ref().ok();
+        let end_reason = match (&lost, ended) {
+            (Some(f), _) => f.reason().unwrap_or("signed_out").to_ascii_lowercase(),
+            (None, Some(e)) => e.reason.clone(),
+            (None, None) => "error".to_owned(),
+        };
         let line = RunLine {
             start: started.0,
             seconds: started.1.elapsed().as_secs_f64(),
-            end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
+            end_reason,
             moves: timeline.moves_answered(),
             reaction_ms: ended.and_then(|e| e.reaction_ms),
             recording: args.record.clone(),
         };
         s.finish(&line)?;
     }
-    result.map(drop)
+    match lost {
+        Some(f) => Err(f),
+        None => result.map(drop),
+    }
+}
+
+/// Tells the macro files' problems and gives the controls the run's step sizes (the one source the
+/// buttons, Rec and the model's guide read), warning when one robot move cannot cover a step.
+fn set_up_panel(app: &App, timeline: &Timeline, settings: &Settings, log: &Log) {
+    for row in timeline.rows("macros") {
+        log.warn("macros", row["problem"].as_str().unwrap_or_default());
+    }
+    app.controls().set_steps(settings.steps);
+    if let Some(warning) = skydive_roborock::steps_beyond(settings.steps, &app.controls().bounds()) {
+        log.warn("steps", &format!("{warning}; the step is cut to that"));
+    }
+}
+
+/// Waits up to 30 s for the camera's first picture: true when it came, false when a stop
+/// (Ctrl-C, `SIGTERM`, `--seconds`) came first, which is a stop and not a fault. The rig is stopped
+/// unless the picture came.
+fn first_picture(rig: &Rig, stop: &Stop, messenger: Option<&EndpointMessenger>, log: &Log) -> Result<bool, Failure> {
+    let first = Duration::from_secs(30);
+    if wait_for(stop, first, || rig.camera().frames_received() > 0).is_some() {
+        return Ok(true);
+    }
+    rig.stop();
+    if let Some(f) = signed_out(messenger) {
+        return Err(f);
+    }
+    if stop.is_stopped() {
+        log.say("state", "stopped before the first camera picture");
+        return Ok(false);
+    }
+    Err(Failure::robot_unavailable(format!("no camera picture within {} s", first.as_secs())))
+}
+
+/// The robot's sign-in failure, if one ended the run.
+fn signed_out(messenger: Option<&EndpointMessenger>) -> Option<Failure> {
+    messenger.and_then(EndpointMessenger::signed_out).map(Failure::from)
 }
 
 /// How a run's driving ended, for the session's run log.
@@ -320,8 +479,8 @@ struct Ended {
 }
 
 /// `skydive-roborock sessions [show <name> | rm <name> [--yes]]`.
-fn sessions_command(args: &Args, action: Option<&SessionsAction>) -> Result<(), String> {
-    let root = sessions::store_root(args.store.as_deref());
+fn sessions_command(settings: &Settings, action: Option<&SessionsAction>) -> Result<(), Failure> {
+    let root = sessions::store_root(settings.store.as_deref());
     let out = match action {
         None => sessions::list(&root),
         Some(SessionsAction::Show { name }) => sessions::show(&root, name)?,
@@ -329,6 +488,143 @@ fn sessions_command(args: &Args, action: Option<&SessionsAction>) -> Result<(), 
     };
     print!("{out}");
     Ok(())
+}
+
+/// `skydive-roborock check`: each rung on its own line (or JSON line), then the first failure's
+/// exit code.
+fn check_command(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failure> {
+    let portos = match &settings.portos_token_file {
+        Some(path) => {
+            if let Ok(token) = std::fs::read_to_string(path) {
+                log.redact(&token);
+            }
+            PortOsSignIn::TokenFile(path.clone())
+        }
+        None => PortOsSignIn::Link(home(args)?),
+    };
+    let chatgpt_auth = check::codex_auth_path(settings.codex_auth.as_deref());
+    if let Some(s) = chatgpt_auth.as_deref().and_then(|p| check::read_chatgpt(p).ok()) {
+        log.redact(&s.access_token);
+        if let Some(account) = &s.account_id {
+            log.redact(account);
+        }
+    }
+    let endpoint = settings.endpoint.as_ref().map(|_| {
+        Box::new(move || {
+            let messenger = messenger(args, settings, log)?;
+            messenger.read_remote_control().map_err(Failure::from)
+        }) as check::EndpointRead<'_>
+    });
+    let plan = check::Plan {
+        portos,
+        chatgpt_auth,
+        endpoint,
+        chatgpt: check::CHATGPT.to_owned(),
+        stun: settings.stun.clone(),
+        turn: settings.turn.clone(),
+        now: portos_cloud::unix_now(),
+    };
+    let result = check::run(plan, |rung| match log.format() {
+        LogFormat::Text => println!("{}", rung.line()),
+        LogFormat::Json => log.line(if matches!(rung.outcome, Outcome::Failed(_)) { "error" } else { "info" }, "check", rung.json()),
+    });
+    if result.is_ok() {
+        log.say("check", "every check passed");
+    }
+    result
+}
+
+/// The Port OS home `--portos-home`, `PORTOS_HOME` or the default names.
+fn home(args: &Args) -> Result<portos_config::Home, Failure> {
+    portos_config::Home::resolve(args.portos_home.clone())
+        .map_err(|e| Failure::invalid_config("PORTOS_HOME_INVALID", format!("the Port OS home {}: {}", e.path.display(), e.message)))
+}
+
+/// The Port OS service the home's `portos.toml` names; Port OS Cloud itself without one (as in the
+/// container, which has a token file and no home).
+fn device_client(args: &Args, log: &Log) -> portos_config::model::DeviceClientSection {
+    let Ok(home) = portos_config::Home::resolve(args.portos_home.clone()) else {
+        return portos_config::model::DeviceClientSection::default();
+    };
+    match portos_config::load_config(&home) {
+        Ok(c) => c.device_client,
+        Err(e) => {
+            if home.config_file().exists() {
+                log.warn("config", &format!("{}: {e}; using Port OS Cloud's defaults", home.config_file().display()));
+            }
+            portos_config::model::DeviceClientSection::default()
+        }
+    }
+}
+
+/// The controller for the robot, over the injected token or this computer's link, and the
+/// principal short IDs belong to. An expired token or a missing link fails here, before anything
+/// is sent.
+fn portos_controller(args: &Args, settings: &Settings, log: &Log) -> Result<(BlockingController, Option<String>), Failure> {
+    let device_client = device_client(args, log);
+    let (controller, principal) = if let Some(path) = &settings.portos_token_file {
+        let source = TokenSource::file(path);
+        let token = source.access_token().map_err(|e| check::token_failure(&e))?;
+        log.redact(&token);
+        let principal = source.principal();
+        (BlockingController::from_token_source(source, &device_client)?, principal)
+    } else {
+        let home = home(args)?;
+        let controller = BlockingController::from_link(&home, &device_client)?;
+        (controller, FileGrantStore::new(&home).load().ok().flatten().and_then(|g| g.principal()))
+    };
+    if let Some(p) = &principal {
+        log.redact_id(p);
+    }
+    Ok((controller, principal))
+}
+
+/// The messenger to the endpoint the settings name.
+fn messenger(args: &Args, settings: &Settings, log: &Log) -> Result<EndpointMessenger, Failure> {
+    let signed_in = portos_controller(args, settings, log)?;
+    endpoint_messenger(settings, log, signed_in)
+}
+
+fn endpoint_messenger(
+    settings: &Settings,
+    log: &Log,
+    (controller, principal): (BlockingController, Option<String>),
+) -> Result<EndpointMessenger, Failure> {
+    let endpoint = settings.endpoint.as_deref().ok_or_else(|| Failure::usage("--robot portos needs --endpoint <id>"))?;
+    // Short IDs (`me/ep/...`, a bare UUID) are the signed-in principal's.
+    let endpoint = full_id(endpoint, IdKind::Endpoint, principal.as_deref()).map_err(Failure::usage)?;
+    log.redact_id(&endpoint);
+    let route = settings.route.as_deref().map(|r| full_id(r, IdKind::Route, principal.as_deref())).transpose().map_err(Failure::usage)?;
+    if let Some(r) = &route {
+        log.redact_id(r);
+    }
+    Ok(EndpointMessenger::new(controller, endpoint, route))
+}
+
+/// The ChatGPT sign-in, read locally: a missing file is left to the call (it finds it as Codex
+/// does), an expired token ends the run now.
+fn chatgpt_ready(settings: &Settings, log: &Log) -> Result<(), Failure> {
+    let Some(path) = check::codex_auth_path(settings.codex_auth.as_deref()).filter(|p| p.exists()) else {
+        return Ok(());
+    };
+    let sign_in = check::read_chatgpt(&path)?;
+    log.redact(&sign_in.access_token);
+    if let Some(account) = &sign_in.account_id {
+        log.redact(account);
+    }
+    sign_in.valid_at(portos_cloud::unix_now())
+}
+
+/// The camera's PIN from the file `SKYDIVE_ROBOROCK_PIN_FILE` (or `pin_file`) names.
+fn read_pin(path: Option<&Path>) -> Result<Option<String>, Failure> {
+    let Some(path) = path else { return Ok(None) };
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Failure::invalid_config("PIN_FILE_UNREADABLE", format!("cannot read the PIN file {}: {e}", path.display())))?;
+    let pin = text.trim();
+    if pin.is_empty() {
+        return Err(Failure::invalid_config("PIN_FILE_INVALID", format!("the PIN file {} is empty", path.display())));
+    }
+    Ok(Some(pin.to_owned()))
 }
 
 /// Asks on the terminal; anything but `y` or `yes` is no.
@@ -357,79 +653,97 @@ fn test_server(url: &str) -> Result<&str, String> {
     if loopback { Ok(url) } else { Err(refused()) }
 }
 
-/// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud.
-fn start_portos(args: &Args) -> Result<PortOsRig, String> {
-    let endpoint = args.endpoint.clone().ok_or("--robot portos needs --endpoint <id>")?;
-    let home = portos_config::Home::resolve(args.portos_home.clone())
-        .map_err(|e| format!("the Port OS home {}: {}", e.path.display(), e.message))?;
-    // A home holding only the link (as in the container) has no portos.toml: Port OS Cloud itself.
-    let device_client = match portos_config::load_config(&home) {
-        Ok(c) => c.device_client,
+/// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud. A
+/// sign-in that goes away later stops the run (`stop`).
+fn start_portos(
+    settings: &Settings,
+    log: &Log,
+    signed_in: (BlockingController, Option<String>),
+    pin: Option<String>,
+    stop: &Stop,
+) -> Result<(PortOsRig, Arc<EndpointMessenger>), Failure> {
+    let messenger = Arc::new(endpoint_messenger(settings, log, signed_in)?);
+    {
+        let stop = stop.clone();
+        messenger.on_signed_out(move || stop.stop());
+    }
+    let remote_control = match messenger.read_remote_control() {
+        Ok(Some(rc)) => rc,
+        Ok(None) => {
+            log.warn("bounds", "the robot's remote-control bounds are unknown; using the defaults");
+            Bounds::default().into()
+        }
+        Err(e) if is_sign_in_error(&e) => return Err(e.into()),
         Err(e) => {
-            if home.config_file().exists() {
-                eprintln!("warning: {}: {e}; using Port OS Cloud's defaults", home.config_file().display());
-            }
-            portos_config::model::DeviceClientSection::default()
+            log.warn("bounds", &format!("cannot read the robot's endpoint ({e}); using the default bounds"));
+            Bounds::default().into()
         }
     };
-    let controller = BlockingController::from_link(&home, &device_client).map_err(|e| e.to_string())?;
-    // Short IDs (`me/ep/...`, a bare UUID) are the linked principal's.
-    let principal = FileGrantStore::new(&home).load().ok().flatten().and_then(|g| g.principal());
-    let endpoint = full_id(&endpoint, IdKind::Endpoint, principal.as_deref())?;
-    let route = args.route.as_deref().map(|r| full_id(r, IdKind::Route, principal.as_deref())).transpose()?;
-    let messenger = Arc::new(EndpointMessenger::new(controller, endpoint, route));
-    let remote_control = messenger.remote_control().unwrap_or_else(|| {
-        eprintln!("warning: the robot's remote-control bounds are unknown; using the defaults");
-        Bounds::default().into()
-    });
 
     // No trickle ICE: the offer must already carry the public address the robot can reach.
-    let host = skydive_rtc::stun::default_route_addr().ok_or("no network route for the camera")?;
-    let servers: Vec<SocketAddr> = args
+    let host = skydive_rtc::stun::default_route_addr().ok_or_else(|| Failure::robot_unavailable("no network route for the camera"))?;
+    let servers: Vec<SocketAddr> = settings
         .stun
         .iter()
-        .filter_map(|s| s.to_socket_addrs().map_err(|e| eprintln!("warning: STUN server {s}: {e}")).ok())
+        .filter_map(|s| s.to_socket_addrs().map_err(|e| log.warn("stun", &format!("STUN server {s}: {e}"))).ok())
         .flatten()
         .filter(SocketAddr::is_ipv4)
         .collect();
-    let path = UdpPath::bind_with_stun(host, &servers, Duration::from_secs(2)).map_err(|e| format!("camera socket: {e}"))?;
+    let path = UdpPath::bind_with_stun(host, &servers, Duration::from_secs(2))
+        .map_err(|e| Failure::robot_unavailable(format!("camera socket: {e}")))?;
     if path.reflexive_addr().is_none() {
-        eprintln!("warning: no STUN answer; the robot may not reach the camera");
+        log.warn("stun", "no STUN answer; the robot may not reach the camera");
     }
-    let pin = args.pin.clone().or_else(|| std::env::var("SKYDIVE_ROBOROCK_PIN").ok().filter(|p| !p.is_empty()));
     let opts = CameraOptions { pin, ..CameraOptions::default() };
-    eprintln!("starting remote control and the robot's camera ...");
-    PortOsRig::start(messenger, remote_control, Box::new(path), &opts).map_err(|e| e.to_string())
+    log.say("state", "starting remote control and the robot's camera ...");
+    let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
+    let rig = PortOsRig::start(dyn_messenger, remote_control, Box::new(path), &opts)
+        .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
+    Ok((rig, messenger))
 }
 
-/// `measure`: settles which robot, installs the Ctrl-C stop hook and runs the check.
-fn measure_main(
-    args: &Args,
-    check: &str,
-    robot: Option<RobotKind>,
-    out: Option<&Path>,
-    idle_secs: u64,
-    threshold: f64,
-) -> Result<(), String> {
-    let robot = match (args.robot, robot) {
+/// `measure`: settles which robot (`--robot` after `measure`, else the run's: the flag before it,
+/// `--config`, then `sim`; the two flags must agree), installs the Ctrl-C stop hook and runs the
+/// check.
+fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>) -> Result<(), Failure> {
+    let robot = match (args.robot, m.robot) {
         (Some(a), Some(b)) if a != b => {
-            return Err(format!("--robot {a:?} before measure and --robot {b:?} after it disagree; give it once"));
+            return Err(Failure::usage(format!("--robot {a:?} before measure and --robot {b:?} after it disagree; give it once")));
         }
-        (a, b) => a.or(b).unwrap_or(RobotKind::Sim),
+        (_, Some(b)) => b,
+        (_, None) => settings.robot,
     };
     let stop = Stop::new();
-    watch_ctrl_c(&stop);
-    let options = measure::Options { idle: Duration::from_secs(idle_secs), threshold, stop, ..measure::Options::default() };
-    measure_command(args, check, robot, out, &options)
+    watch_ctrl_c(&stop, log);
+    let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold: m.threshold, stop, ..measure::Options::default() };
+    measure_command(args, settings, log, robot, m, &options)
+}
+
+/// `measure`'s own arguments.
+struct MeasureArgs<'a> {
+    check: &'a str,
+    robot: Option<RobotKind>,
+    out: Option<&'a Path>,
+    idle_secs: u64,
+    threshold: f64,
 }
 
 /// `skydive-roborock measure <check>`: runs the check on the simulator, or (when the owner asks) the
 /// robot behind `--endpoint`, and prints the JSON report or writes it to `out`. A failed check still
-/// reports what it measured, then fails; a check stopped by Ctrl-C reports and succeeds.
-fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path>, options: &measure::Options) -> Result<(), String> {
-    let check = measure::Check::parse(check)?;
+/// reports what it measured, then fails (`MEASURE_FAILED`, exit 1); a check stopped by Ctrl-C
+/// reports and succeeds. The robot's sign-ins fail with their own exit codes, as a run's do.
+fn measure_command(
+    args: &Args,
+    settings: &Settings,
+    log: &Log,
+    robot: RobotKind,
+    m: &MeasureArgs<'_>,
+    options: &measure::Options,
+) -> Result<(), Failure> {
+    let check = measure::Check::parse(m.check).map_err(Failure::usage)?;
+    let unwritable = |path: &Path, e: std::io::Error| Failure::other("REPORT_UNWRITABLE", format!("cannot write {}: {e}", path.display()));
     // The report's file first: a path that cannot be written is found before the robot moves.
-    let mut file = out.map(|path| std::fs::File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))).transpose()?;
+    let mut file = m.out.map(|path| std::fs::File::create(path).map_err(|e| unwritable(path, e))).transpose()?;
     let outcome = match robot {
         RobotKind::Sim => {
             let sim = LocalSim::start(World::demo(), Bounds::default());
@@ -445,8 +759,9 @@ fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path
             outcome
         }
         RobotKind::Portos => {
-            eprintln!("measuring on the real robot: it will drive");
-            let rig = start_portos(args)?;
+            let (signed_in, pin) = portos_preflight(args, settings, log)?;
+            log.warn("measure", "measuring on the real robot: it will drive");
+            let (rig, _messenger) = start_portos(settings, log, signed_in, pin, &options.stop)?;
             let parts = rig.parts();
             let measured = measure::Rig { robot: parts.robot, camera: parts.camera, pose: None, label: "portos".into() };
             let outcome = measure::run(check, &measured, options);
@@ -454,48 +769,58 @@ fn measure_command(args: &Args, check: &str, robot: RobotKind, out: Option<&Path
             outcome
         }
     };
-    let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| e.to_string())?;
-    match (&mut file, out) {
+    match (&mut file, m.out) {
         (Some(f), Some(path)) => {
             use std::io::Write as _;
-            f.write_all(format!("{text}\n").as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| Failure::other("REPORT_UNWRITABLE", e.to_string()))?;
+            f.write_all(format!("{text}\n").as_bytes()).map_err(|e| unwritable(path, e))?;
         }
-        _ => println!("{text}"),
+        _ => match log.format() {
+            LogFormat::Text => {
+                let text = serde_json::to_string_pretty(&outcome.report).map_err(|e| Failure::other("REPORT_UNWRITABLE", e.to_string()))?;
+                println!("{text}");
+            }
+            // One JSON object a line on stdout, as every other line of a JSON log.
+            LogFormat::Json => log.line("info", "measure", json!({ "report": outcome.report })),
+        },
     }
-    outcome.error.map_or(Ok(()), |e| Err(format!("the {} check failed: {e}", check.name())))
+    outcome.error.map_or(Ok(()), |e| Err(Failure::other("MEASURE_FAILED", format!("the {} check failed: {e}", check.name()))))
 }
 
-fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), String> {
+fn drive_by_script(args: &Args, app: &App, stop: &Stop) -> Result<(), Failure> {
     let text = match &args.script {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {}: {e}", path.display())))?,
         None => script::DEMO.to_owned(),
     };
-    let steps = script::parse(&text)?;
+    let steps = script::parse(&text).map_err(Failure::usage)?;
     script::run(app, &steps, || stop.is_stopped());
     // Let the last move finish before stopping.
     wait_for(stop, Duration::from_secs(10), || app.controls().status().running.is_none());
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drive_by_model(
     args: &Args,
+    settings: &Settings,
+    log: &Log,
     app: &App,
     surface: skydive::Surface,
     recorder: Option<&Recorder>,
     rig: &Rig,
     stop: &Stop,
     store: Option<skydive::Store>,
-) -> Result<Ended, String> {
-    let instructions = match args.instructions.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
-        None => args.instructions.clone(),
+) -> Result<Ended, Failure> {
+    let instructions = match settings.instructions.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
+        None => settings.instructions.clone(),
     };
     let mut builder = Config::builder().surface(surface).input(app.input()).instructions(format!("{}\n\n{instructions}", app.guide()));
-    if let Some(path) = &args.codex_auth {
+    if let Some(path) = &settings.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
     }
     if let Some(url) = &args.test_server {
-        builder = builder.credentials(Credentials::Fake).endpoint(test_server(url)?).loopback();
+        builder = builder.credentials(Credentials::Fake).endpoint(test_server(url).map_err(Failure::usage)?).loopback();
     }
     if let Some(store) = store {
         builder = builder.store(store);
@@ -503,14 +828,14 @@ fn drive_by_model(
     if let Some(rec) = recorder {
         builder = builder.on_sent(rec.sent_tap());
     }
-    let config = builder.build().map_err(|e| e.to_string())?;
-    eprintln!("connecting to the model ...");
-    let mut call = skydive::start(config).map_err(|e| e.to_string())?;
+    let config = builder.build()?;
+    log.say("state", "connecting to the model ...");
+    let mut call = skydive::start(config)?;
     // An unreadable store was told at the start.
     if let Some(notice) = call.notice().filter(|n| *n != skydive::StoreNotice::Unreadable) {
-        eprintln!("{}", sessions::notice_line(notice));
+        log.say("session", sessions::notice_line(notice));
     }
-    eprintln!("the call is open: the model is driving (Ctrl-C to stop)");
+    log.say("state", "the call is open: the model is driving (Ctrl-C to stop)");
     let mut reaction_ms = None;
     let mut events = Vec::new();
     let mut last_row = Instant::now();
@@ -519,7 +844,7 @@ fn drive_by_model(
         call.poll_events(&mut events);
         for e in &events {
             if let Event::Closed { reason } = e {
-                eprintln!("the call ended: {reason}");
+                log.say("call", &format!("the call ended: {reason}"));
             }
         }
         if last_row.elapsed() >= Duration::from_secs(1) {
@@ -530,30 +855,33 @@ fn drive_by_model(
             // A round trip is a few hundred milliseconds at most: clamped and non-negative.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let camera_rtt = rig.camera().stats().rtt_ms.map(|ms| ms.clamp(0.0, 1e9).round() as u64);
-            app.timeline().row(
-                "call",
-                json!({ "reaction_ms": t.reaction_ms, "agent_ms": t.agent_ms, "action_ms": t.action_ms, "network_ms": t.network_ms,
-                    "model_ms": t.model_ms, "camera_rtt_ms": camera_rtt, "actions": s.actions, "clicks": s.clicks }),
-            );
+            let row = json!({ "reaction_ms": t.reaction_ms, "agent_ms": t.agent_ms, "action_ms": t.action_ms, "network_ms": t.network_ms,
+                "model_ms": t.model_ms, "camera_rtt_ms": camera_rtt, "actions": s.actions, "clicks": s.clicks });
+            app.timeline().row("call", row.clone());
             let st = app.controls().status();
-            eprintln!(
-                "{} · actions {} · reaction {} (model ~{}, network {}, ours {})",
-                skydive_roborock::status_line(&st),
-                s.actions,
-                show(t.reaction_ms),
-                show(t.model_ms),
-                show(t.network_ms),
-                show(t.action_ms)
-            );
+            log.numbers("status", row, || {
+                format!(
+                    "{} · actions {} · reaction {} (model ~{}, network {}, ours {})",
+                    skydive_roborock::status_line(&st),
+                    s.actions,
+                    show(t.reaction_ms),
+                    show(t.model_ms),
+                    show(t.network_ms),
+                    show(t.action_ms)
+                )
+            });
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let report = call.end();
-    eprintln!(
-        "call ended ({}): {} actions, {} pictures sent",
-        report.reason.as_deref().unwrap_or("closed"),
-        report.actions,
-        report.frames_sent
+    log.say(
+        "call",
+        &format!(
+            "call ended ({}): {} actions, {} pictures sent",
+            report.reason.as_deref().unwrap_or("closed"),
+            report.actions,
+            report.frames_sent
+        ),
     );
     Ok(Ended { reason: report.reason.unwrap_or_else(|| "closed".into()), reaction_ms })
 }
@@ -576,15 +904,16 @@ fn wait_for(stop: &Stop, limit: Duration, done: impl Fn() -> bool) -> Option<()>
 
 /// Ctrl-C (or `SIGTERM`, as `docker stop` sends) sets `stop` the first time; a second one ends the
 /// process.
-fn watch_ctrl_c(stop: &Stop) {
+fn watch_ctrl_c(stop: &Stop, log: &Log) {
     let stop = stop.clone();
+    let log = log.clone();
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
             return;
         };
         rt.block_on(async {
             if interrupted().await {
-                eprintln!("stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
+                log.say("state", "stopping: no new move, then remote control off and camera off (Ctrl-C again to quit now)");
                 stop.stop();
             }
             if interrupted().await {

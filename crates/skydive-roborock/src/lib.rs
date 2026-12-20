@@ -9,11 +9,15 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod check;
+pub mod config;
 pub mod controls;
+pub mod exit;
 pub mod font;
 pub mod keys;
 pub mod letters;
 pub mod line;
+pub mod log;
 pub mod macros;
 pub mod measure;
 pub mod mic;
@@ -31,7 +35,7 @@ pub mod timeline;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
 pub use keys::{key_action, key_holds};
-pub use moves::{Motion, step};
+pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use panel::{Panel, PanelButton, PanelState, status_line};
 pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
 pub use sim::LocalSim;

@@ -17,7 +17,7 @@ use crate::keys::{key_action, key_holds};
 use crate::letters::font;
 use crate::line::{Item, Limits, compile_token};
 use crate::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroError, Snapshot};
-use crate::moves::Motion;
+use crate::moves::{Motion, Steps};
 use crate::panel::writer::{TEXT_MAX, Writer};
 use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
 use crate::robot::{Camera, Robot, RobotError, Speaker};
@@ -84,14 +84,17 @@ fn field_max(f: Field) -> usize {
     }
 }
 
-/// A drive button's step as move-line text, for Rec.
-fn step_token(m: Motion) -> &'static str {
+/// A drive button's step of `steps` as move-line text, for Rec.
+fn step_token(m: Motion, steps: Steps) -> String {
+    // Millimetres and tenths of a degree: the default turn is 29.999... degrees in radians' terms.
+    let drive = (steps.drive_m * 1000.0).round() / 1000.0;
+    let turn = (steps.turn_deg * 10.0).round() / 10.0;
     match m {
-        Motion::Forward => "F0.3",
-        Motion::Back => "B0.3",
-        Motion::TurnLeft => "L30",
-        Motion::TurnRight => "R30",
-        Motion::TurnAround => "L180",
+        Motion::Forward => format!("F{drive}"),
+        Motion::Back => format!("B{drive}"),
+        Motion::TurnLeft => format!("L{turn}"),
+        Motion::TurnRight => format!("R{turn}"),
+        Motion::TurnAround => "L180".to_owned(),
     }
 }
 
@@ -172,7 +175,7 @@ impl App {
                 if m.result.is_ok() {
                     lock(&unseen).push((m.seq, m.done));
                     if let (Some(motion), Some(tokens)) = (m.motion, lock(&rec).as_mut()) {
-                        tokens.push(step_token(motion).to_owned());
+                        tokens.push(step_token(motion, m.steps));
                     }
                 }
             });
@@ -239,7 +242,8 @@ impl App {
     /// [`panel_guide`].
     #[must_use]
     pub fn guide(&self) -> String {
-        panel_guide(&self.book())
+        let steps = self.shared.controls.steps();
+        panel_guide(&self.book(), steps)
     }
 
     /// Panels drawn so far.
@@ -975,16 +979,20 @@ impl InputSink for PanelInput {
     }
 }
 
-/// What the model is told the panel is, before the owner's own instructions: the buttons, the
-/// move line, the macros (the pinned ones by name, and how many others there are) and the writer,
-/// in under 600 characters.
+/// What the model is told the panel is, before the owner's own instructions: the buttons with the
+/// step sizes the run uses (`steps`, as the controls drive them), the move line, the macros (the
+/// pinned ones by name, and how many others there are) and the writer, in under 600 characters.
 #[must_use]
-pub fn panel_guide(book: &Book) -> String {
-    const HEAD: &str = "You drive a robot vacuum through its camera. Buttons: Forward/Back 30 cm, Turn left/right 30 deg, \
+pub fn panel_guide(book: &Book, steps: Steps) -> String {
+    const TAIL: &str = "Esc is STOP. STOP when unsure.";
+    let head = format!(
+        "You drive a robot vacuum through its camera. Buttons: Forward/Back {} cm, Turn left/right {} deg, \
 Turn around, STOP, GO HOME; hold one (or an arrow key) to repeat. Click MOVE, type, Enter: F0.6 forward m, B0.3 back, L45/R90 \
 turn deg, AL0.5/AR0.5 quarter arc radius m, M0.2,0,0.5 raw (m/s, rad/s, s), W2 wait s, @name macro, \u{266a}name sound; 12 \
-tokens, 6 s. NOTES: C5 E5 G5 /fast. ";
-    const TAIL: &str = "Esc is STOP. STOP when unsure.";
+tokens, 6 s. NOTES: C5 E5 G5 /fast. ",
+        (steps.drive_m * 100.0).round(),
+        steps.turn_deg.round()
+    );
     let pinned: Vec<&str> = book.pinned().iter().map(String::as_str).collect();
     let others = book.page(Filter::All, 0).total.saturating_sub(pinned.len());
     let letters = book.page(Filter::Letters, 0).total;
@@ -999,10 +1007,27 @@ tokens, 6 s. NOTES: C5 E5 G5 /fast. ";
     // Long pinned names are cut from the end, so the guide stays short.
     let mut shown = pinned.len();
     loop {
-        let guide = format!("{HEAD}{}{TAIL}", macros(&pinned[..shown], pinned.len() - shown));
+        let guide = format!("{head}{}{TAIL}", macros(&pinned[..shown], pinned.len() - shown));
         if guide.len() < 600 || shown == 0 {
             return guide;
         }
         shown -= 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guide_names_the_step_sizes() {
+        let book = Book::new(Vec::new());
+        let g = panel_guide(&book, Steps::default());
+        assert!(g.contains("Forward/Back 30 cm, Turn left/right 30 deg"), "{g}");
+        let g = panel_guide(&book, Steps { drive_m: 0.5, turn_deg: 45.0 });
+        assert!(g.contains("Forward/Back 50 cm, Turn left/right 45 deg") && !g.contains("30 cm"), "{g}");
+        assert!(g.len() < 600, "{} characters", g.len());
+        assert_eq!(step_token(Motion::TurnLeft, Steps::default()), "L30");
+        assert_eq!(step_token(Motion::Back, Steps { drive_m: 0.45, turn_deg: 45.0 }), "B0.45");
     }
 }

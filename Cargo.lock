@@ -4433,6 +4433,7 @@ dependencies = [
  "getrandom 0.4.3",
  "portos-cloud",
  "portos-config",
+ "portos-jsonrpc 0.8.3",
  "portos-testkit",
  "serde",
  "serde_json",
@@ -4442,6 +4443,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
 ]

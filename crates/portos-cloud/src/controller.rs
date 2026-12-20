@@ -149,8 +149,8 @@ impl Controller {
     }
 
     /// The controller for an injected access token (see [`TokenSource`]), against the service
-    /// `device_client` names. The token is sent as it is and never refreshed; when it expires, calls
-    /// fail with [`ControllerError::Unauthorized`].
+    /// `device_client` names. The token is sent as it is and never refreshed; when it expires or is
+    /// refused, calls fail with [`ControllerError::TokenExpired`].
     pub fn from_token_source(source: TokenSource, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
         let endpoints = Endpoints::from_config(device_client).map_err(|e| ControllerError::Http(e.message))?;
         Self::with(Credentials::Injected(source), &endpoints)
@@ -226,7 +226,11 @@ impl Controller {
         let fresh = self.tokens.refresh_after_unauthorized(&token).await.map_err(token_error)?;
         let second = self.once(url, call, &fresh, deadline).await?;
         if second.0 == 401 {
-            return Err(ControllerError::Unauthorized);
+            // A newer injected token refused too is still an expired token: nothing is stored to revoke.
+            return Err(match self.tokens {
+                Credentials::Link(_) => ControllerError::Unauthorized,
+                Credentials::Injected(_) => ControllerError::TokenExpired,
+            });
         }
         Ok(second)
     }

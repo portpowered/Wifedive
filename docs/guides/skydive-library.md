@@ -262,8 +262,123 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --re
   a bare UUID, or the full `port1/principals/...` ID. Short ones are the linked account's.
 - **PIN:** usually not needed. A PIN saved on the robot's endpoint in Port OS (its
   `authorization-requirements` status is `CONFIGURED`) is applied by Port OS. Only when none is
-  saved and the camera asks for one, set `SKYDIVE_ROBOROCK_PIN` (or `--pin`).
+  saved and the camera asks for one, put it in a file and name the file with
+  `SKYDIVE_ROBOROCK_PIN_FILE` (or `pin_file` in `--config`). The PIN is never an argument or an
+  environment value: `SKYDIVE_ROBOROCK_PIN` is refused.
 - **Bounds:** read from the endpoint's remote-control configuration; the defaults otherwise.
+- **Sign-in:** this computer's link, or `--portos-token-file FILE`: an injected access token
+  (`portos cloud token --export`), never refreshed. The token is checked before anything is sent;
+  an expired one ends the run at once with the not-signed-in exit code. A link revoked mid-run, or
+  a token refused mid-run, ends the run the same way (link revoked has its own code).
+
+### Checks, settings and exit codes
+
+`skydive-roborock check` tries everything a run needs without moving the robot, in order, and
+stops at the first failure (the rest show as `not run`). Each network check prints its round
+trip; the sign-ins print how long their tokens have left, read from the token's `exp`.
+
+```text
+$ skydive-roborock check --portos-token-file token --endpoint me/ep/... --turn relay.example.net:3478
+Port OS sign-in    ok     token file, 2 h 10 min left
+ChatGPT sign-in    ok     access token, 6 h 2 min left
+robot endpoint     ok     84 ms  bounds -0.3..0.3 m/s, -1.5..1.5 rad/s, 100..3000 ms in steps of 100 ms; move-batch up to 20 moves, 30000 ms
+chatgpt.com        ok     21 ms  TCP connect
+STUN               ok     35 ms  public address found
+TURN relay         ok     40 ms  relay answered (asks for credentials)
+```
+
+The TURN relay is checked only when `--turn` (or `turn` in the config) names one; nothing in a
+run uses TURN yet.
+
+`--config robot.toml` holds a run's settings. Every key is optional, and a flag wins over the
+file. Relative paths are relative to the file. Secrets are never values in it, only the files
+that hold them. Unknown keys are refused, and an error names the line, never its text.
+
+```toml
+robot = "portos"                                  # or "sim"
+endpoint = "me/ep/..."
+route = "me/r/..."                                # optional
+instructions = "@instructions.txt"                # text, or @file
+session = "kitchen-tour"
+store = "/data/sessions"
+portos_token_file = "/run/secrets/portos/token"
+pin_file = "/run/secrets/pin"                     # only when the camera asks for a PIN
+codex_auth = "/run/secrets/codex/auth.json"
+stun = ["stun.l.google.com:19302"]
+turn = "relay.example.net:3478"                   # for check
+log = "json"
+macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
+
+[steps]
+drive_m = 0.3                                     # Forward and Back, up to 2 m
+turn_deg = 30                                     # Turn left and right, up to 180
+```
+
+A step longer than one robot move can cover (the robot's longest move at the step speed) is cut
+to that move, and the run says so at the start (`warning: a step is longer than one robot move
+can go: ...`, or a `warn` line with event `steps`).
+
+`--log json` writes one JSON object a line to stdout instead of text: `t_ms`, `level`, `event`
+(`state`, `status`, `session`, `call`, `summary`, `check`, `exit`, ...) and its fields. Tokens,
+the ChatGPT account, the PIN, endpoint, route and principal IDs are never in it; where a message
+would name one it says `[redacted]` (text lines too). The PIN is redacted wherever it stands as a
+whole word, however short. A `--config` that cannot be read or parsed is reported in the format
+`--log` asks for (text without it): the file's own `log` key is not known yet. Pass `--log json`
+on the command line where a program reads the output, as the container does. The last line of a failed run is
+`{"event":"exit","exit":11,"error":{"code":...,"type":"DENIED","reason":"TOKEN_EXPIRED",...}}`.
+
+| Exit | Why | Restart helps? |
+|---|---|---|
+| 0 | The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop came before the first camera picture, or `check` passed | - |
+| 1 | Anything else: the network, the model's service, a recording that cannot be written, a `measure` check that failed | yes |
+| 2 | The command line is wrong (a bad ID, `--new` on an existing name, `SKYDIVE_ROBOROCK_PIN`) | no |
+| 3 | `--config`, or a file it names (the PIN file), cannot be read or is not valid | no |
+| 6 | A message to the robot may have arrived, but no reply came; check the robot first | no |
+| 10 | The robot cannot be reached, refused remote control, or its camera did not start | yes |
+| 11 | Not signed in: no Port OS link, an injected token that expired or was refused, no ChatGPT sign-in or an expired one | no: inject a fresh token |
+| 12 | Port OS no longer accepts this computer's link | no: `portos cloud link` |
+| 13 | The session is in use by another run | no |
+| 14 | The session store cannot be made or written | no |
+| 15 | The session was saved by a newer version | no |
+| 130 | A second Ctrl-C | - |
+
+#### Error reasons
+
+The `exit` line's `error.reason`, its exit code, what it means and what to do.
+
+| Reason | Exit | Means | What to do |
+|---|---|---|---|
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script` | Fix the command; the message names the flag |
+| `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
+| `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
+| `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
+| `CONFIG_INVALID` | 3 | `--config` is not valid TOML, has an unknown key, or a step size out of range | Fix the line the message names |
+| `PIN_FILE_UNREADABLE` | 3 | The PIN file cannot be read | Check `SKYDIVE_ROBOROCK_PIN_FILE` or `pin_file` |
+| `PIN_FILE_INVALID` | 3 | The PIN file is empty | Put the PIN in it |
+| `PORTOS_HOME_INVALID` | 3 | The Port OS home (`--portos-home`, `PORTOS_HOME`) cannot be used | Point it at a Port OS home, or use `--portos-token-file` |
+| `INVALID_CONFIG` | 3 | The call's settings are refused, when the engine gives no reason of its own | Check `--codex-auth` and `--instructions` |
+| `OUTCOME_UNKNOWN` | 6 | A message to the robot may have arrived but no reply came (or a request timed out) | Look at the robot before starting again |
+| `ROBOT_UNAVAILABLE` | 10 | The robot cannot be reached, refused remote control, or sent no camera picture within 30 s | Check the robot is on and online, then start again |
+| `NOT_LINKED` | 11 | No Port OS link in the home, or it cannot be read; or the `--portos-token-file` cannot be read | `portos cloud link`, or `--portos-token-file` |
+| `TOKEN_EXPIRED` | 11 | The injected Port OS token has expired (or has under a minute left), or Port OS refused it twice | Inject a fresh one: `portos cloud token --export` |
+| `NOT_SIGNED_IN` | 11 | A robot message was refused because the sign-in went away | Link again, or inject a fresh token |
+| `CHATGPT_NOT_SIGNED_IN` | 11 | No ChatGPT sign-in (no Codex `auth.json`, or no access token in it) | Sign in with Codex, or inject `auth.json` (`scripts/skydive-signin.py`) |
+| `CHATGPT_TOKEN_EXPIRED` | 11 | The ChatGPT access token has expired or has under a minute left | Inject a fresh `auth.json` |
+| `LINK_REVOKED` | 12 | Port OS no longer accepts this computer's link | `portos cloud link` again |
+| `SESSION_IN_USE` | 13 | Another run holds the session | Wait for it to end, or use another session |
+| `STORE_UNWRITABLE` | 14 | The session store cannot be made or written | Check `--store` (or `SKYDIVE_STORE`) and its permissions |
+| `STORE_UNREADABLE` | 15 | The session was saved by a newer version | Use that version, or another session |
+| `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
+| `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
+| `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
+| `RECORD_FAILED` | 1 | `--record` cannot be created or written | Check the directory and the free space |
+| `CALL_FAILED` | 1 | The call failed and the engine gave no reason of its own | Start again; `--log json` shows what led to it |
+| `MEASURE_FAILED` | 1 | `measure`: the check failed; its partial report was still written, with `error` set | Read the report's `error` and `messages` |
+| `REPORT_UNWRITABLE` | 1 | `measure`: the `--out` file cannot be created or written | Check the path and its folder |
+
+A failure of the call itself (exit 1, 3, 6 or 11) carries the engine's own reason, upper-cased,
+when it gives one (its `Error::reason`, see [Calls](#calls)); the rows above for `INVALID_CONFIG`,
+`CHATGPT_NOT_SIGNED_IN`, `OUTCOME_UNKNOWN` and `CALL_FAILED` are what it says when it does not.
 
 ### Measuring the robot: `measure`
 
@@ -297,7 +412,9 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
 - **Ending:** the check always halts the robot (`stop-session`) and ends remote control
   (`end-session`) before it returns, also after a failed call. Ctrl-C or `SIGTERM` ends the
   check early the same way and writes the report so far with `"stopped": true` (exit 0). A
-  failed check writes its partial report with `error` set and exits non-zero. A `home` that
+  failed check writes its partial report with `error` set and exits 1 (`MEASURE_FAILED`); its
+  failures use the run's exit codes and `--log json` (where the report itself is a `measure` line
+  when there is no `--out`). A `home` that
   reached the dock sends neither. `noise_floor` is the largest picture difference over the
   second of standing still before the first move. `--out` is created before anything drives, so
   an unwritable path is refused at once. `--robot` may come before or after `measure`, but not
@@ -307,8 +424,10 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
   Run `start` on a robot standing still first and look at `frames`: if standing pictures show
   differences, raise `--threshold` above them.
 - **On the real robot** these checks drive it, so run them only when you mean to. The checks
-  send no sound. `--robot sim` is the default and never reaches Port OS. The connection options
-  (`--endpoint`, `--route`, `--pin`, `--portos-home`) go before `measure`.
+  send no sound. `--robot sim` is the default (or the config's `robot`) and never reaches Port OS.
+  The connection options (`--endpoint`, `--route`, `--portos-home`, `--portos-token-file`,
+  `--config`) go before or after `measure`; the PIN comes from `SKYDIVE_ROBOROCK_PIN_FILE`, as
+  for a run.
 - The results set Port OS's `durationIncrement` and the simulator's start delay and turn error.
 
 The library pieces are `skydive_roborock::portos`: `PortOsRig` (start and stop in that order),

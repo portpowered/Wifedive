@@ -538,3 +538,33 @@ async fn an_expired_or_rejected_injected_token_is_not_signed_in_and_nothing_loop
     std::fs::remove_file(&path).unwrap();
     assert_eq!(controller.endpoint(ENDPOINT).await.unwrap_err(), ControllerError::NotLinked);
 }
+
+/// F3: an injected token that is replaced mid-call by one that is refused too is still an expired
+/// token, never a revoked link; one resend, no refresh.
+#[tokio::test]
+async fn a_replaced_injected_token_that_is_refused_too_is_expired_not_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("token");
+    std::fs::write(&path, jwt(&json!({"exp": unix_now() + 600, "n": 1}))).unwrap();
+    let replace = path.clone();
+    let api = Api::start(move |_| {
+        // Each request finds a newer token in the file afterwards, as a re-injection would leave it.
+        std::fs::write(&replace, jwt(&json!({"exp": unix_now() + 600, "n": unix_now(), "pad": SECRET}))).unwrap();
+        Answer::Reply(401, json!({}))
+    });
+    let controller = Controller::from_token_source(TokenSource::file(&path), &api.device_client()).unwrap();
+    let e = controller.endpoint(ENDPOINT).await.unwrap_err();
+    assert_eq!(e, ControllerError::TokenExpired);
+    assert_eq!(api.requests().len(), 2, "the newer token is tried once");
+    assert!(api.to("/auth").is_empty(), "no refresh");
+}
+
+#[test]
+fn an_injected_tokens_expiry_is_read_from_its_exp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("token");
+    std::fs::write(&path, jwt(&json!({"exp": 1_900_000_000_u64}))).unwrap();
+    assert_eq!(TokenSource::file(&path).expires_at(), Some(1_900_000_000));
+    std::fs::write(&path, "opaque").unwrap();
+    assert_eq!(TokenSource::file(&path).expires_at(), None);
+}

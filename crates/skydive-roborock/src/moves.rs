@@ -49,11 +49,49 @@ pub const TURN_SPEED: f64 = 0.785;
 /// to the bounds.
 #[must_use]
 pub fn step(m: Motion, b: &Bounds) -> MoveCmd {
+    step_with(m, b, Steps::default())
+}
+
+/// How far one button step goes: `drive_m` for Forward and Back, `turn_deg` for Turn left and
+/// right (Turn around is always 180 degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steps {
+    pub drive_m: f64,
+    pub turn_deg: f64,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Steps { drive_m: STEP_M, turn_deg: TURN_RAD.to_degrees() }
+    }
+}
+
+impl Steps {
+    /// Steps within reason: a drive of more than 0 and at most 2 m, a turn of more than 0 and at most
+    /// 180 degrees.
+    ///
+    /// # Errors
+    /// Either is out of that range (or not a number).
+    pub fn new(drive_m: f64, turn_deg: f64) -> Result<Steps, String> {
+        if !(drive_m > 0.0 && drive_m <= 2.0) {
+            return Err(format!("a drive step is more than 0 and at most 2 m, not {drive_m}"));
+        }
+        if !(turn_deg > 0.0 && turn_deg <= 180.0) {
+            return Err(format!("a turn step is more than 0 and at most 180 degrees, not {turn_deg}"));
+        }
+        Ok(Steps { drive_m, turn_deg })
+    }
+}
+
+/// [`step`] with step sizes of the caller's.
+#[must_use]
+pub fn step_with(m: Motion, b: &Bounds, steps: Steps) -> MoveCmd {
+    let turn = steps.turn_deg.to_radians();
     let (distance, angle) = match m {
-        Motion::Forward => (STEP_M, 0.0),
-        Motion::Back => (-STEP_M, 0.0),
-        Motion::TurnLeft => (0.0, TURN_RAD),
-        Motion::TurnRight => (0.0, -TURN_RAD),
+        Motion::Forward => (steps.drive_m, 0.0),
+        Motion::Back => (-steps.drive_m, 0.0),
+        Motion::TurnLeft => (0.0, turn),
+        Motion::TurnRight => (0.0, -turn),
         Motion::TurnAround => (0.0, PI),
     };
     if distance == 0.0 {
@@ -63,6 +101,26 @@ pub fn step(m: Motion, b: &Bounds) -> MoveCmd {
         let (duration_ms, velocity) = fit(distance, DRIVE_SPEED, b.min_velocity, b.max_velocity, b);
         MoveCmd { velocity, omega: 0.0, duration_ms }
     }
+}
+
+/// What a button step of `steps` falls short by on a robot with bounds `b`, when one move cannot
+/// cover it (the step is then clamped to the longest move): a warning for people, `None` when
+/// both step sizes fit.
+#[must_use]
+pub fn steps_beyond(steps: Steps, b: &Bounds) -> Option<String> {
+    let travelled = |m: MoveCmd| (m.velocity.abs() + m.omega.abs()) * f64::from(m.duration_ms) / 1000.0;
+    let mut short = Vec::new();
+    for (motion, wanted, unit, scale) in [
+        (Motion::Forward, steps.drive_m, "m", 1.0),
+        (Motion::Back, steps.drive_m, "m", 1.0),
+        (Motion::TurnLeft, steps.turn_deg, "deg", PI / 180.0),
+    ] {
+        let got = travelled(step_with(motion, b, steps)) / scale;
+        if got + 1e-6 < wanted * 0.99 {
+            short.push(format!("{motion:?} {wanted} {unit} goes only {got:.2} {unit}"));
+        }
+    }
+    (!short.is_empty()).then(|| format!("a step is longer than one robot move can go: {}", short.join(", ")))
 }
 
 /// The duration and rate that cover `amount` at up to `speed` within `min_rate..=max_rate`.
@@ -94,6 +152,30 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn step_sizes_are_the_callers() {
+        let b = Bounds::default();
+        assert_eq!(step_with(Motion::Forward, &b, Steps::default()), step(Motion::Forward, &b));
+        let s = Steps::new(0.6, 90.0).unwrap_or_else(|e| unreachable!("{e}"));
+        let f = step_with(Motion::Forward, &b, s);
+        assert!(close(f.velocity * f64::from(f.duration_ms) / 1000.0, 0.6), "{f:?}");
+        let l = step_with(Motion::TurnLeft, &b, s);
+        assert!(close(l.omega * f64::from(l.duration_ms) / 1000.0, PI / 2.0), "{l:?}");
+        for (d, t) in [(0.0, 30.0), (2.5, 30.0), (0.3, 0.0), (0.3, 181.0), (f64::NAN, 30.0)] {
+            assert!(Steps::new(d, t).is_err(), "{d} {t}");
+        }
+    }
+
+    #[test]
+    fn a_step_one_move_cannot_cover_is_named() {
+        let b = Bounds::default();
+        assert_eq!(steps_beyond(Steps::default(), &b), None);
+        let short = Bounds { max_duration_ms: 1000, ..b };
+        let warning = steps_beyond(Steps::new(1.0, 30.0).unwrap_or_else(|e| unreachable!("{e}")), &short);
+        let warning = warning.unwrap_or_else(|| unreachable!("1 m in at most 1 s at 0.3 m/s"));
+        assert!(warning.contains("Forward 1 m goes only 0.30 m") && !warning.contains("TurnLeft"), "{warning}");
     }
 
     #[test]
