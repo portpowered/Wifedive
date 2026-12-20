@@ -5,7 +5,7 @@
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MAGIC_COOKIE: u32 = 0x2112_A442;
 const BINDING_REQUEST: u16 = 0x0001;
@@ -19,18 +19,21 @@ const RETRANSMIT: Duration = Duration::from_millis(250);
 /// A STUN transaction ID: 96 bits, random per request.
 pub type TransactionId = [u8; 12];
 
-/// A fresh transaction ID. The standard library's per-process random hash keys, mixed with the
-/// clock, are random enough to tell our own transactions apart (STUN needs no more here).
+/// A fresh transaction ID from the OS's randomness; without it, the standard library's per-process
+/// random hash keys and a counter, random enough to tell our own transactions apart.
 #[must_use]
 pub fn transaction_id() -> TransactionId {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let mut out = [0u8; 12];
-    for (i, chunk) in out.chunks_mut(8).enumerate() {
-        let mut h = std::hash::RandomState::new().build_hasher();
-        h.write_u128(nanos);
-        h.write_usize(i);
-        let bytes = h.finish().to_be_bytes();
-        chunk.copy_from_slice(&bytes[..chunk.len()]);
+    if getrandom::fill(&mut out).is_err() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for (i, chunk) in out.chunks_mut(8).enumerate() {
+            let mut h = std::hash::RandomState::new().build_hasher();
+            h.write_u64(n);
+            h.write_usize(i);
+            let bytes = h.finish().to_be_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
     }
     out
 }

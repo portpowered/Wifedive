@@ -4427,6 +4427,7 @@ version = "0.8.3"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "getrandom 0.4.3",
  "portos-cloud",
  "portos-config",
  "portos-testkit",
@@ -4445,6 +4446,7 @@ dependencies = [
 name = "skydive-rtc"
 version = "0.8.3"
 dependencies = [
+ "getrandom 0.4.3",
  "openh264",
  "opus",
  "str0m",

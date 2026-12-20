@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+getrandom.workspace = true
 # WebRTC (ICE, DTLS, SRTP, RTP packetizing) as a sans-IO state machine, driven here by one
 # blocking thread per peer. Pure-Rust crypto. Already in Cargo.lock.
 str0m.workspace = true
