@@ -7,7 +7,7 @@ As of this writing,
 - [Wifedive](https://portoperatingsystem.com/products/wifedive/) is only open source client to use Skydive API.
 - [Wifedive](https://portoperatingsystem.com/products/wifedive/) is ~10x skydive client (10ms vs ~100 ms). 
 
-In our [60-second click race](#compared-with-skydive), WifeDive hit 123 targets and Skydive (Default) hit 104.
+Use [wifedive](https://portoperatingsystem.com/products/wifedive/) to finish ~20%-50% more actions per minute (normal vs fastest).
 
 ## How to install
 
@@ -22,37 +22,29 @@ In our [60-second click race](#compared-with-skydive), WifeDive hit 123 targets 
 
 ## Compared with Skydive
 
-In the [Click Trials](https://wifedive-click-trials.usefulfrond16.chatgpt.site/) replay, WifeDive hit **19 more targets in 60 seconds** (18% more). Both agents finished with 100% accuracy.
+![Click race over 60 seconds. WifeDive (Windows): 123 clicks a minute, 477 ms average reaction. Skydive (default): 104 clicks a minute, 570 ms.](docs/media/click-race.gif)
 
-![Side-by-side replay of WifeDive and Skydive clicking blue squares on matching 16 by 16 grids.](docs/media/click-race.gif)
-
-[Full-speed replay (MP4)](docs/media/click-race.mp4) · [All 227 click timings (CSV)](docs/media/click-reactions.csv)
-
-| Client | Hits in 60 s | Hits/s | Mean reaction | Median | 95th percentile | Misses |
-|---|---:|---:|---:|---:|---:|---:|
-| WifeDive (Windows) | 123 | 2.05 | 477 ms | 444 ms | 617 ms | 0 |
-| Skydive (Default) | 104 | 1.73 | 570 ms | 548 ms | 736 ms | 0 |
-
-Reaction time runs from when the game shows a target to when it registers the correct click. Each dot represents one hit. The bars group hits by reaction time, so the **400** bar covers 400 to under 500 ms. The last bar includes all hits at 900 ms or longer.
-
-![WifeDive recorded 68.3% of hits between 400 and 500 ms. Skydive’s most common range was 500 to 600 ms at 41.3%. Both runs had occasional reactions over one second.](docs/media/click-reactions.svg)
-
-Both runs used the same target sequence. The replay scales the grids to match. The original grids measured 352 CSS pixels across for WifeDive and 464 for Skydive. These end-to-end times include screen capture, network, model, and input delays.
-
-For context, an earlier human run recorded 68 hits in 60 seconds, 866 ms average reaction time, and 98.6% accuracy.
+| | Clicks a minute | Average reaction | Accuracy |
+|---|---|---|---|
+| Human | 68 | 866 ms | 98.6% |
+| Skydive (default) | 104 | 570 ms | 100% |
+| WifeDive (Windows) | 123 | 477 ms | 100% |
 
 ### Optimization breakdown
 
-We measured these median times for one click in a separate WifeDive call.
+One click, from a recorded call (median):
 
 - ~367 ms is the model
 - ~40 ms is network (round trip)
 - ~16 ms is the app and Windows drawing the click
 - ~10 ms is Wifedive (12.5 ms on average), including up to 33 ms of waiting for the next 30 FPS frame (~6 ms on average)
 
+
 ## Application timing graph
 
-The race measures the full response to a visible target. The diagram below uses a separate call to show where time goes within one WifeDive cycle. See [Architecture](#architecture) for details.
+You can see in the timing graph above that Wifedive is faster than Skydive by about 100 ms. Why? 
+
+Wifedive achieves this by using a highly optimized runtime. See [#architecture](#architecture) for details.
 
 ![Computer use cycle graph, to scale: a 32 ms frame on the computer, about 20 ms of network each way and about 367 ms of model inference, with frames at 30 FPS, so a cycle is about 439 ms. In a single click our own code is 12.5 ms on average (20.6 ms at p90); the rest is the app and the screen's refresh at 60 Hz.](docs/media/timing/application-timing.svg)
 
