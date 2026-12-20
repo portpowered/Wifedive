@@ -35,6 +35,12 @@ pub const STORE_ENV: &str = "SKYDIVE_STORE";
 /// The longest session name.
 const NAME_MAX: usize = 40;
 
+/// The wall clock, for the times a session notes (`created`, a run's `start`) and names a
+/// `--new` session by. Not a deadline: those use `Instant`.
+#[rustfmt::skip]
+#[must_use]
+pub fn wall_now() -> SystemTime { SystemTime::now() }
+
 /// The platform's folder for saved sessions: `%LOCALAPPDATA%\Skydive\sessions`,
 /// `~/.local/share/skydive/sessions` or `~/Library/Application Support/Skydive/sessions`.
 #[must_use]

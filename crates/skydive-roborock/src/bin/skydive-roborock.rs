@@ -22,7 +22,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use portos_cloud::controller::BlockingController;
@@ -182,14 +182,14 @@ fn run(args: &Args) -> Result<(), String> {
     // The session first: one in use, or a store that cannot be written, is refused before the
     // robot starts.
     let request = sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: args.store.clone() };
-    let mut session = sessions::open(&request, SystemTime::now())?;
+    let mut session = sessions::open(&request, sessions::wall_now())?;
     if let Some(s) = &session {
         eprintln!("{}", s.banner());
         if let Some(notice) = s.notice() {
             eprintln!("{}", sessions::notice_line(notice));
         }
     }
-    let started = (SystemTime::now(), Instant::now());
+    let started = (sessions::wall_now(), Instant::now());
     let stop = Stop::new();
     watch_ctrl_c(&stop);
     if let Some(s) = args.seconds {
