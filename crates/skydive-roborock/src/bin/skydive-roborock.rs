@@ -4,7 +4,7 @@
 //! skydive-roborock --robot sim --instructions "Find the red ball."     # the model drives the simulator
 //! skydive-roborock --robot sim --no-agent --script moves.txt          # a script drives it instead
 //! skydive-roborock --robot sim --record run1                          # also record into ./run1
-//! skydive-roborock --robot portos --endpoint <endpoint-id>             # the owner's Roborock
+//! skydive-roborock --robot portos --endpoint me/ep/<id>                # the owner's Roborock
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -24,11 +24,12 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use portos_cloud::controller::BlockingController;
+use portos_cloud::{FileGrantStore, GrantStore as _};
 use serde_json::json;
 use skydive::{Config, Credentials, Event, Size, Stop};
 use skydive_roborock::app::{App, PANEL_GUIDE, Parts};
 use skydive_roborock::mic::{self, MicPump};
-use skydive_roborock::portos::{CameraOptions, EndpointMessenger, PortOsRig};
+use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::rtc::{RtcCamera, SimRig};
 use skydive_roborock::timeline::Timeline;
@@ -70,7 +71,8 @@ struct Args {
     /// Codex's auth.json, when not in the usual place.
     #[arg(long)]
     codex_auth: Option<PathBuf>,
-    /// `--robot portos`: the robot's Port OS endpoint ID.
+    /// `--robot portos`: the robot's Port OS endpoint ID: `me/ep/...` as Port OS shows it, a UUID
+    /// or the full `port1/principals/.../endpoints/...`.
     #[arg(long)]
     endpoint: Option<String>,
     /// `--robot portos`: one of the endpoint's routes, when Port OS should not pick.
@@ -221,7 +223,11 @@ fn start_portos(args: &Args) -> Result<PortOsRig, String> {
         }
     };
     let controller = BlockingController::from_link(&home, &device_client).map_err(|e| e.to_string())?;
-    let messenger = Arc::new(EndpointMessenger::new(controller, endpoint, args.route.clone()));
+    // Short IDs (`me/ep/...`, a bare UUID) are the linked principal's.
+    let principal = FileGrantStore::new(&home).load().ok().flatten().and_then(|g| g.principal());
+    let endpoint = full_id(&endpoint, IdKind::Endpoint, principal.as_deref())?;
+    let route = args.route.as_deref().map(|r| full_id(r, IdKind::Route, principal.as_deref())).transpose()?;
+    let messenger = Arc::new(EndpointMessenger::new(controller, endpoint, route));
     let bounds = messenger.bounds().unwrap_or_else(|| {
         eprintln!("warning: the robot's remote-control bounds are unknown; using the defaults");
         Bounds::default()

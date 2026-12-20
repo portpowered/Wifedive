@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use portos_config::Home;
 use portos_jsonrpc::RpcError;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,16 @@ impl Grant {
             scope: reply.scope.clone().unwrap_or_default(),
             dpop_seed: STANDARD.encode(key.seed()),
         }
+    }
+
+    /// The principal the link acts for (`port1/principals/<id>`): the access token's subject. Read
+    /// without checking the token's signature, which only Port OS Cloud can do; it names whose
+    /// endpoints `me/...` IDs mean and grants nothing. `None` when the token carries no subject.
+    #[must_use]
+    pub fn principal(&self) -> Option<String> {
+        let payload = self.access_token.split('.').nth(1)?;
+        let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
+        claims["sub"].as_str().filter(|s| s.starts_with("port1/principals/")).map(str::to_owned)
     }
 
     /// The DPoP key the tokens are bound to.
@@ -86,5 +96,31 @@ impl GrantStore for FileGrantStore {
 
     fn clear(&self) -> Result<(), RpcError> {
         files::remove(&self.path)
+    }
+}
+
+#[cfg(test)]
+mod principal_tests {
+    use super::*;
+
+    fn grant_with(access_token: String) -> Grant {
+        Grant { access_token, refresh_token: None, expires_at: 0, scope: String::new(), dpop_seed: String::new() }
+    }
+
+    fn token(claims: &serde_json::Value) -> String {
+        format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims.to_string()))
+    }
+
+    #[test]
+    fn the_principal_is_the_access_tokens_subject() {
+        let g = grant_with(token(&serde_json::json!({"sub": "port1/principals/p1", "aud": "x"})));
+        assert_eq!(g.principal().as_deref(), Some("port1/principals/p1"));
+    }
+
+    #[test]
+    fn a_token_without_a_principal_subject_has_none() {
+        assert_eq!(grant_with(token(&serde_json::json!({"aud": "x"}))).principal(), None);
+        assert_eq!(grant_with(token(&serde_json::json!({"sub": "someone"}))).principal(), None);
+        assert_eq!(grant_with("not-a-jwt".into()).principal(), None);
     }
 }

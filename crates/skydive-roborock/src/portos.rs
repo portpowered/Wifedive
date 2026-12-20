@@ -52,6 +52,55 @@ pub trait Messenger: Send + Sync {
     fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError>;
 }
 
+/// What a Port OS ID names: an endpoint (`me/ep/...`) or one of its routes (`me/r/...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdKind {
+    Endpoint,
+    Route,
+}
+
+/// The full Port OS ID (`port1/principals/<owner>/endpoints/<uuid>`) for an ID as people copy it:
+/// a full ID is kept; a short one (`me/ep/<base64url>` or `me/r/<base64url>`, as Port OS shows
+/// them) or a bare UUID is the linked principal's.
+///
+/// # Errors
+///
+/// When the ID has none of those shapes, or is short and the link names no principal.
+pub fn full_id(id: &str, kind: IdKind, principal: Option<&str>) -> Result<String, String> {
+    let id = id.trim();
+    if id.starts_with("port1/") {
+        return Ok(id.to_owned());
+    }
+    let (short, collection) = match kind {
+        IdKind::Endpoint => ("me/ep/", "endpoints"),
+        IdKind::Route => ("me/r/", "routes"),
+    };
+    let uuid = if let Some(b64) = id.strip_prefix(short) {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b64.trim_end_matches('=')).ok();
+        bytes.and_then(|b| <[u8; 16]>::try_from(b).ok()).map(|b| uuid_text(&b))
+    } else {
+        is_uuid(id).then(|| id.to_ascii_lowercase())
+    };
+    let uuid = uuid.ok_or_else(|| format!("`{id}` is not a Port OS {collection} ID (port1/..., {short}... or a UUID)"))?;
+    let principal = principal.ok_or("this computer's Port OS link names no principal; run `portos cloud link`, or give the full ID")?;
+    Ok(format!("{principal}/{collection}/{uuid}"))
+}
+
+fn uuid_text(b: &[u8; 16]) -> String {
+    let mut s = String::with_capacity(36);
+    for (i, byte) in b.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            s.push('-');
+        }
+        let _ = write!(s, "{byte:02x}");
+    }
+    s
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
 /// The robot's Port OS endpoint (and optionally one of its routes) over this computer's link.
 pub struct EndpointMessenger {
     controller: BlockingController,
@@ -87,7 +136,15 @@ impl fmt::Debug for EndpointMessenger {
 
 impl Messenger for EndpointMessenger {
     fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError> {
-        self.controller.send_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout)
+        let started = Instant::now();
+        let result = self.controller.send_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout);
+        // The message's name, how long it took and whether it worked: never its body or the IDs.
+        let ms = started.elapsed().as_millis();
+        match &result {
+            Ok(_) => tracing::debug!(interface, message, ms, "Port OS message answered"),
+            Err(e) => tracing::debug!(interface, message, ms, error = %e, "Port OS message failed"),
+        }
+        result
     }
 }
 
@@ -609,6 +666,35 @@ impl PortOsRig {
 impl Drop for PortOsRig {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    const P: &str = "port1/principals/p1";
+
+    #[test]
+    fn short_and_bare_ids_become_the_linked_principals() {
+        let uuid = "11111111-2222-4333-8444-555555555555";
+        let full = format!("{P}/endpoints/{uuid}");
+        assert_eq!(full_id("me/ep/ERERESIiQzOERFVVVVVVVQ", IdKind::Endpoint, Some(P)).unwrap(), full);
+        assert_eq!(full_id(uuid, IdKind::Endpoint, Some(P)).unwrap(), full);
+        assert_eq!(full_id(&uuid.to_uppercase(), IdKind::Endpoint, Some(P)).unwrap(), full);
+        assert_eq!(full_id(&full, IdKind::Endpoint, None).unwrap(), full, "a full ID is kept as it is");
+        assert_eq!(
+            full_id("me/r/qqqqqru7TMyN3e7u7u7u7g", IdKind::Route, Some(P)).unwrap(),
+            format!("{P}/routes/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        );
+    }
+
+    #[test]
+    fn a_wrong_shape_or_a_missing_principal_is_refused() {
+        assert!(full_id("thermostat", IdKind::Endpoint, Some(P)).is_err());
+        assert!(full_id("me/r/qqqqqru7TMyN3e7u7u7u7g", IdKind::Endpoint, Some(P)).is_err(), "a route is not an endpoint");
+        assert!(full_id("me/ep/short", IdKind::Endpoint, Some(P)).is_err());
+        assert!(full_id("me/ep/ERERESIiQzOERFVVVVVVVQ", IdKind::Endpoint, None).is_err());
     }
 }
 

@@ -31,6 +31,7 @@ docker run --rm -it \
     --instructions "Look around and drive to the kitchen."
 ```
 
+- `--endpoint` takes `me/ep/...` as Port OS shows it, a UUID or the full ID.
 - `--route <route-id>` picks one of the endpoint's routes; without it Port OS picks.
 - A PIN saved on the endpoint in Port OS needs nothing here. Only when none is saved, the
   camera's PIN comes from `SKYDIVE_ROBOROCK_PIN` (or `--pin`,
