@@ -815,21 +815,39 @@ fn a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head() {
     };
 
     // The bottom edge, down then up past the shortest: the head stays where
-    // it is, the same size (give or take her breathing and settling into
-    // her pose: 6% of its height).
+    // it is, the same size. She breathes, sways and now and then plays an
+    // idle gesture (a stretch, a peek) meanwhile, which moves her head more
+    // than a resize may, so each resize is compared with the frame just
+    // before it, in the same pose, and only what the resizes did is added up.
     window.drag(&mut page, (180.0, 475.0), (0.0, 240.0), 12);
     let bottom = window.size.height - 5.0;
     window.drag(&mut page, (180.0, bottom), (0.0, -600.0), 25);
     let framed = samples(&mut page);
     blank("the bottom edge", &framed, &mut problems);
-    let heads: Vec<(f64, f64)> =
-        framed.iter().filter(|s| s["red"]["count"].as_u64() > Some(0)).map(|s| (num(&s["red"], "top"), num(&s["red"], "bottom"))).collect();
+    let head = |s: &Value| (s["red"]["count"].as_u64() > Some(0)).then(|| (num(&s["red"], "top"), num(&s["red"], "bottom")));
+    let steps: Vec<_> = framed.iter().filter_map(|s| Some((head(&s["before"])?, head(s)?))).collect();
+    if steps.len() < 5 {
+        problems.push(format!("too few resizes by the bottom edge with the head before and after: {} of {}", steps.len(), framed.len()));
+    }
+    // How far the resizes so far have moved the head's top and changed its
+    // height (about 205 px). The top stays put (4 px at most, measured on
+    // macOS in every idle gesture). The height changes a little: the camera stands
+    // further back from a taller stage, which flattens the perspective of a
+    // head that leans (11 px at most, over this drag). A head scaled with
+    // the window's height would change by about 100 px.
     let spread = |f: fn(&(f64, f64)) -> f64| {
-        let v: Vec<f64> = heads.iter().map(f).collect();
-        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+        let (mut at, mut low, mut high) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (before, after) in &steps {
+            at += f(after) - f(before);
+            (low, high) = (low.min(at), high.max(at));
+        }
+        high - low
     };
-    if heads.len() > 1 && (spread(|h| h.0) > 12.0 || spread(|h| h.1 - h.0) > 12.0) {
-        problems.push(format!("the bottom edge moved or scaled the head (top, bottom): {heads:?}"));
+    let (moved, scaled) = (spread(|h| h.0), spread(|h| h.1 - h.0));
+    if moved > 12.0 || scaled > 20.0 {
+        problems.push(format!(
+            "the bottom edge moved the head by {moved} px or scaled it by {scaled} px ((top, bottom) before and after each resize): {steps:?}"
+        ));
     }
 
     // The shortest window: the head, its chin near the bottom, no torso.
