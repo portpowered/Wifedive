@@ -5,7 +5,7 @@
 use crate::classify::{Button, Classifier, HookEvent, KeyState};
 use crate::edge::{InputEpoch, Kind, Scope};
 
-pub use portos_windows_desktop::keys::{DEFAULT_SHORTCUT, PRESS_KEYS, SHORTCUT_MODIFIERS, shortcut, shortcut_keys};
+pub use portos_desktop_contract::keys::{DEFAULT_SHORTCUT, PRESS_KEYS, SHORTCUT_MODIFIERS, shortcut, shortcut_keys};
 
 #[derive(Default)]
 pub struct Chord {

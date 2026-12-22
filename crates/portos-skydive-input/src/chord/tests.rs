@@ -57,7 +57,7 @@ fn shortcut_grammar_reuses_key_names_and_accepts_only_one_main_key() {
 
 #[test]
 fn a_modifiers_fresh_press_during_hook_startup_is_physical() {
-    use portos_windows_desktop::keys::HeldPress;
+    use portos_desktop_contract::keys::HeldPress;
 
     let binding = shortcut(DEFAULT_SHORTCUT).unwrap();
     let mut confirmed = HeldPress::snapshot(binding, |vk| [CTRL, ALT, b'W'].contains(&vk));

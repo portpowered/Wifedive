@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub use portos_windows_desktop::input_timing::StepTimes as InputTimes;
+pub use portos_desktop_contract::input_timing::StepTimes as InputTimes;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepTimes {

@@ -7,6 +7,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::input::{InputLane, InstantMap};
 use portos_skydive::edge::{LoopClock, UiIn};
 use portos_skydive_core::wire::types::{Out, ResultStatus};
@@ -14,7 +15,6 @@ use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
-use portos_windows_desktop::keys::Key;
 use serde_json::json;
 use support::{LIMIT, NTP0, Rig, START, mark, rig_exec, wires};
 

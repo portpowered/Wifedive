@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use portos_windows_desktop::keys::Key;
+use portos_desktop_contract::keys::Key;
 use serde_json::Value;
 
 /// The most clicks one `computer.click` makes: a triple click.

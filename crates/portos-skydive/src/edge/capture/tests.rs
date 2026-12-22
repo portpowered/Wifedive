@@ -6,6 +6,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_core::bounded::BumpArena;
 use portos_skydive_core::effects::Effect;
 use portos_skydive_core::ids::IdStr;
@@ -19,7 +20,6 @@ use portos_skydive_input::executor::{Config, FixedMap, MapSource};
 use portos_skydive_input::fake::{FakeSink, SinkEvent};
 use portos_skydive_media::Epoch as MediaEpoch;
 use portos_skydive_transport::transport::Outbound;
-use portos_windows_desktop::keys::Key;
 
 use super::fake::{Fake, LIMIT, Rig, Script, Wiring, builder, letterbox, lock, rig, session_rings, started};
 use super::*;

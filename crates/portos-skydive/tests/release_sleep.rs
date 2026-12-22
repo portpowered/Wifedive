@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::desktop::{CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SUSPEND_RELEASE_WAIT};
 use portos_skydive::edge::input::{InputLane, InstantMap};
 use portos_skydive::edge::{EffectSink, LoopClock, ManualClock, UiIn};
@@ -27,7 +28,6 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
-use portos_windows_desktop::keys::Key;
 
 const SHIFT: Key = Key { vk: 0x10, extended: false };
 /// How long a test waits for a state, in a deadline loop.

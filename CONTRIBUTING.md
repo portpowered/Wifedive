@@ -24,6 +24,7 @@ cargo test --workspace
 | `portos-plugin-sdk` | Rust SDK for writing a plugin worker |
 | `portos-jsonrpc` | Newline-delimited JSON-RPC peer used by every stdio and IPC link |
 | `portos-domain` | Shared types: names, routes, messages, the plugin protocol |
+| `portos-desktop-contract` | Types the call engine and each OS's desktop package share: keys and input timing. No OS code, no policy |
 | `portos-local-mcp` | MCP server mapping tools onto the local API |
 | `portos-computer-use` | The bundled computer-use plugin (policy engine, backends, worker) |
 | `portos-testkit` | Test fixtures; never shipped |

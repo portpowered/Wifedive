@@ -12,8 +12,9 @@ use std::process::Command;
 use serde_json::Value;
 
 /// The engine box.
-const ENGINE: [&str; 7] = [
+const ENGINE: [&str; 8] = [
     "skydive",
+    "portos-desktop-contract",
     "portos-skydive-core",
     "portos-skydive-transport",
     "portos-skydive-media",
@@ -31,7 +32,7 @@ const ALLOWED: [(&str, &str); 4] = [
     ("portos-skydive-transport", "portos-jsonrpc"),
     // Step 1 removes it: the facade's errors stop wrapping `RpcError`.
     ("skydive", "portos-jsonrpc"),
-    // Step 4 removes it: the portable `Key` (today in the Win32 crate, its `keys` module only off Windows).
+    // Step 3 removes it: `SendInput`, the hooks and the display list (Windows only, checked below).
     ("portos-skydive-input", "portos-windows-desktop"),
     // Steps 1 and 3 remove it: the session loop moves out of the plugin crate, its Windows parts to `skydive-windows`.
     ("skydive", "portos-skydive"),
@@ -96,8 +97,8 @@ fn the_engine_depends_on_no_port_os_crate_but_the_listed_ones() {
 fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_windows_only() {
     let (_, edges) = graph();
     let to = |from: &str, to: &str| edges.iter().filter(|e| e.from == from && e.to == to).collect::<Vec<_>>();
-    // The direct edge only: the facade still reaches the Win32 crate through the allowed engine
-    // edges above (its portable `keys` module off Windows) until the engine carve.
+    // The direct edge only: on Windows the facade still reaches the Win32 crate through the allowed
+    // engine edges above, until the engine carve.
     assert!(to("skydive", "portos-windows-desktop").is_empty(), "the facade must not depend on portos-windows-desktop directly");
     let desktop = to("skydive-windows", "portos-windows-desktop");
     assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
@@ -105,4 +106,21 @@ fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_window
     // The CLI pulls the add-on in on Windows only, so it builds on every OS.
     let addon = to("skydive-cli", "skydive-windows");
     assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{addon:?}");
+}
+
+#[test]
+fn off_windows_the_engine_builds_without_the_win32_crate() {
+    let (_, edges) = graph();
+    // Everything the facade reaches through edges that are not limited to Windows.
+    let mut reached = BTreeSet::from(["skydive"]);
+    let mut todo = vec!["skydive"];
+    while let Some(from) = todo.pop() {
+        for e in edges.iter().filter(|e| e.from == from && e.target.as_deref() != Some("cfg(windows)")) {
+            if reached.insert(&e.to) {
+                todo.push(&e.to);
+            }
+        }
+    }
+    assert!(reached.contains("portos-desktop-contract"), "the engine's keys come from the contract: {reached:?}");
+    assert!(!reached.contains("portos-windows-desktop"), "{reached:?}");
 }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::{Button, Command, Coord, KeyRef};
 use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, ExecReport, Execute, Failure, InputEpoch, Outcome};
@@ -16,7 +17,6 @@ use portos_skydive_input::executor::{Config, EpochMaps, Executor, FixedMap, MapS
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
 use portos_skydive_input::keymap::{KeyError, Modifier, Modifiers};
 use portos_skydive_input::sink::{Axis, KeyPhase};
-use portos_windows_desktop::keys::Key;
 use serde_json::json;
 
 const CTRL: Key = Key { vk: 0x11, extended: false };

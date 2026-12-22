@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use portos_windows_desktop::keys::Key;
+use portos_desktop_contract::keys::Key;
 
 use crate::command::Button;
 use crate::coords::ScreenPx;

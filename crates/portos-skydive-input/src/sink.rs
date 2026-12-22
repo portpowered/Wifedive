@@ -6,7 +6,7 @@ use std::time::Duration;
 
 /// The key the executor presses (a virtual-key code and whether it is extended): named here so a
 /// sink outside the engine needs no Windows crate for it.
-pub use portos_windows_desktop::keys::Key;
+pub use portos_desktop_contract::keys::Key;
 
 use crate::command::Button;
 use crate::coords::ScreenPx;

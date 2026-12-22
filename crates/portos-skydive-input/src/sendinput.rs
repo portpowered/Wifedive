@@ -8,7 +8,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use portos_windows_desktop::keys::Key;
+use portos_desktop_contract::keys::Key;
 use portos_windows_desktop::{
     Button as WinButton, button_flags, foreground, foreground_stroke, key_down, key_up, keyboard, mouse, send, type_text, virtual_screen,
 };

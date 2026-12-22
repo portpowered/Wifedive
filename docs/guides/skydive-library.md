@@ -46,9 +46,8 @@ the model is told that the step failed.
 
 ## The desktop (Windows)
 
-The facade builds on Windows, Linux and macOS and does not depend on the Windows desktop crate
-directly; it still reaches that crate's portable key table through the engine (only that part is
-built off Windows) until the engine is carved out. The desktop is an add-on, `skydive-windows`: a surface showing the whole screen (every monitor, scaled to fit the
+The facade builds on Windows, Linux and macOS. Off Windows it does not build the Windows desktop
+crate at all; on Windows it still reaches it through the engine until the engine is carved out. The desktop is an add-on, `skydive-windows`: a surface showing the whole screen (every monitor, scaled to fit the
 size you ask for) and an input sink that drives the real mouse and keyboard. Pull it in for
 Windows only, in your `Cargo.toml`:
 

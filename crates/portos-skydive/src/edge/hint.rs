@@ -10,11 +10,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::Button;
 use portos_skydive_input::coords::ScreenPx;
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
 use portos_skydive_media::pace::InputHint;
-use portos_windows_desktop::keys::Key;
 
 /// `inner`, noting the time of each input expected to change the screen just before it is sent.
 pub struct HintSink<S> {

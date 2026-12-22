@@ -17,10 +17,10 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::Button;
 use portos_skydive_input::coords::ScreenPx;
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
-use portos_windows_desktop::keys::Key;
 use serde_json::{Value, json};
 
 /// The file's name in the instance's data directory.

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::audio::{AudioLanes, AudioStart};
 use portos_skydive::edge::shutdown_trace::{Dispatch, Trace};
 use portos_skydive::edge::store::OsDisk;
@@ -13,7 +14,6 @@ use portos_skydive_input::fake::SinkEvent;
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::transport::Outbound;
 use portos_testkit::skydive::Step;
-use portos_windows_desktop::keys::Key;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use super::*;

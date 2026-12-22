@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+# The portable key table and input timing, re-exported here. A workspace crate with no dependencies.
+portos-desktop-contract.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # Already in Cargo.lock through tokio; no download. Only declarations are used.
 windows-sys = { version = "0.61", features = [
