@@ -479,7 +479,7 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
 | `start` | one 1 s move from standing | `start_ms`: send to the first changed picture |
 | `stop` | a 3 s move, Stop after 1 s | `stop_ms`: Stop to the last changed picture |
 | `takeover` | a 3 s forward, a turn after 1 s | `turn_started_ms` (simulator only), `longest_still_ms` |
-| `short-moves` | 0.1 m forward as 500, 250 and 100 ms moves | per move: accepted, moved, `distance_m` (simulator only) |
+| `short-moves` | 0.1 m forward as 500, 250 and 100 ms moves (`--short-ms` lists others) | per move: accepted, moved, when motion started and how long it showed, the peak picture change, `distance_m` (simulator only) |
 | `turn` | `L360`, then `L90` four times | the last picture against the first; heading error (simulator only) |
 | `square` | `F0.6 L90` four times | the last picture against the first; offset and heading error (simulator only) |
 | `chain` | `F0.6 F0.6 F0.6` | `still_pictures` and `longest_still_ms` between the moves |

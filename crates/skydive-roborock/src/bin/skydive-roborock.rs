@@ -266,6 +266,9 @@ enum Command {
         /// The idle check's still pause, in seconds.
         #[arg(long, default_value_t = 35)]
         idle_secs: u64,
+        /// The short-moves check's durations, in milliseconds, in the order sent.
+        #[arg(long, value_delimiter = ',', default_value = "500,250,100")]
+        short_ms: Vec<u32>,
         /// The share of pixels, in percent, that must change for two pictures to count as different
         /// (0.05 on the simulator, 2 on the real robot, whose camera is never quite still).
         #[arg(long)]
@@ -526,8 +529,8 @@ fn main() -> ExitCode {
     let result = with_view(view.as_ref(), &log, || match &args.command {
         Some(Command::Sessions { action }) => sessions_command(&settings, action.as_ref()),
         Some(Command::Check) => check_command(&args, &settings, &log),
-        Some(Command::Measure { check, robot, out, idle_secs, threshold }) => {
-            let m = MeasureArgs { check, robot: *robot, out: out.as_deref(), idle_secs: *idle_secs, threshold: *threshold };
+        Some(Command::Measure { check, robot, out, idle_secs, short_ms, threshold }) => {
+            let m = MeasureArgs { check, robot: *robot, out: out.as_deref(), idle_secs: *idle_secs, short_ms, threshold: *threshold };
             measure_main(&args, &settings, &log, &m)
         }
         Some(Command::Answer) => answer_main(&args, &settings, &log),
@@ -1137,7 +1140,13 @@ fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>
     let last_stop = LastStop::default();
     watch_ctrl_c(&stop, &last_stop, log);
     let threshold = m.threshold.unwrap_or_else(|| measure::default_threshold(robot));
-    let options = measure::Options { idle: Duration::from_secs(m.idle_secs), threshold, stop, ..measure::Options::default() };
+    let options = measure::Options {
+        idle: Duration::from_secs(m.idle_secs),
+        threshold,
+        short_ms: m.short_ms.to_vec(),
+        stop,
+        ..measure::Options::default()
+    };
     measure_command(args, settings, log, robot, m, &options, &last_stop)
 }
 
@@ -1147,6 +1156,7 @@ struct MeasureArgs<'a> {
     robot: Option<RobotKind>,
     out: Option<&'a Path>,
     idle_secs: u64,
+    short_ms: &'a [u32],
     threshold: Option<f64>,
 }
 
