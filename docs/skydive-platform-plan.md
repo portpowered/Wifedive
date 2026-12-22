@@ -26,8 +26,8 @@ Mac viewer next, and the first real camera session locally once the stationary s
 
 | Plan item | State |
 | --- | --- |
-| Cloud provider | Azure, per the 2026-12-20 design (sections 7 and 11, milestone R6). The [cloud VM guide](guides/skydive-cloud-vm.md) is provider-neutral: one Linux VM with Docker and injected short-lived tokens. No Azure VM exists yet and nothing has been deployed. |
-| Headless robot image | Built: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md), the validation ladder in the guide. Run locally on Linux ARM64 (section 1). Not yet built for `linux/amd64` or run on a VM. |
+| Cloud provider | Azure, per the 2026-12-20 design (sections 7 and 11, milestone R6). The [cloud VM guide](guides/skydive-cloud-vm.md) is provider-neutral: one Linux VM with Docker and injected short-lived tokens. A `Standard_D2as_v5` VM in West US 2 runs the robot image; ladder rungs 1–3 passed on 2026-12-22 ([results](guides/skydive-cloud-vm.md#where-each-rung-stands)). |
+| Headless robot image | Built: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md), the validation ladder in the guide. Run locally on Linux ARM64 (section 1), and built and run on `linux/amd64` on the Azure VM. |
 | P0 baseline | The Clippy, letters and idle-drop failures named below are fixed on `claude/fix-main-checks` (PR 101, open). The continuation-test timeout is still open. |
 | P1 session split | Started: `portos-desktop-contract` with the portable key and screen geometry, and Win32 code built only on Windows, on `claude/project-thread-cw690z` (PR 99, open). That is step 2 of the seven-step split under P1 below. |
 | Linux computer use | Not started. `skydive run --desktop` on Linux exits with "desktop control is not available on Linux yet"; only `--grid` runs. There is no Linux capture or input backend. |

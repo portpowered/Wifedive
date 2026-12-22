@@ -192,7 +192,18 @@ Rungs 6 and 7 need your go-ahead each time. Rung 2 also prints how long the inje
 
 ### Where each rung stands
 
-Everything rungs 1 to 7 need is in the binary. `check`, the config file, the token file, JSON logs and the exit codes are tested against fakes on loopback; none of the rungs has been run against the real robot or a VM yet. No TURN relay is configured anywhere today, so rung 2's TURN line shows as skipped until one is named.
+Everything rungs 1 to 7 need is in the binary. `check`, the config file, the token file, JSON logs and the exit codes are tested against fakes on loopback.
+
+First run on a VM, 2026-12-22: Azure `Standard_D2as_v5` (2 AMD vCPUs, 8 GB, not burstable) in West US 2, Ubuntu 24.04, Docker 29, SSH open to the owner's address only. The image was built on the VM from the committed tree (`e17ea010`), since the desktop's Docker was not running.
+
+| Rung | Result on the VM |
+|---|---|
+| 1 | Built in 11 min on the VM; `--version` prints `skydive-roborock 0.8.3`. 40.4 MB of content, 156 MB on disk: over the 150 MB target. |
+| 2 | Every check OK: robot endpoint 108 ms (147 ms from the owner's desktop), chatgpt.com 8 ms (14 ms), STUN 51 ms. TURN skipped: no relay configured. |
+| 3 | The scripted simulator run carried out 6 of 6 moves with networking off and exited 0 in 8.3 s. |
+| 4–7 | Not run yet. Rung 5 needs a camera-only start first: today the robot's start also enters remote control, which can undock it. |
+
+The installed `portos` must be one with `portos cloud token`; an older install says `unrecognized subcommand 'token'`.
 
 ## Limits
 
