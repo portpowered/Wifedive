@@ -2285,7 +2285,8 @@ mod tests {
         q.until("the macro to finish", |q| q.robot.moves().len() == 6);
 
         // A macro at the front of the queue does not keep a line behind it from being dropped.
-        let q = queue(BATCH, None, 0);
+        // The batch's reply is held: it clears the error, maybe before this thread has seen it.
+        let mut q = queue(BATCH, Some(2), 0);
         q.clock.manual.store(true, std::sync::atomic::Ordering::Relaxed);
         let macro_moves = vec![one_s.clone(), Item::Wait(500), one_s.clone(), one_s.clone()];
         assert_eq!(q.controls.run_macro(macro_moves), Ok(()));
@@ -2297,6 +2298,7 @@ mod tests {
         });
         q.clock.advance(Duration::from_secs(5));
         q.until("the macro's batch", |q| q.robot.calls().iter().any(|c| matches!(c, Call::Batch(..))));
+        q.release();
         q.clock.advance(Duration::from_secs(5));
         q.until("the macro to finish", |q| q.controls.status().queued_ms == 0);
         assert!(q.robot.moves().iter().all(|m| m.velocity > 0.0), "no move of the line: {:?}", q.robot.calls());
