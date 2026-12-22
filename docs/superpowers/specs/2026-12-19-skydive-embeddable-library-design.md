@@ -128,6 +128,17 @@ moving to a separate repository now (churn before the boundary is proven).
 
 ## 4. Package structure
 
+> **Update (owner, 2026-12-22).** Two parts of this section changed; the rest stands.
+>
+> - The engine moves into its own package, `portos-skydive-session`, not into `skydive`. The facade and
+>   the Wifedive worker both depend on it, so overlays, input hooks and grants stay out of the public API.
+> - Each OS gets one desktop package behind a small shared contract, `portos-desktop-contract` (keys and
+>   input timing so far). `portos-skydive-input` takes `Key` from it, and depends on
+>   `portos-windows-desktop` on Windows only.
+>
+> Where the tree, the graph and section 12 below put the engine in `skydive`, read
+> `portos-skydive-session`.
+
 ```text
 crates/
   skydive/                 NEW  public facade: the stable API (Config, run/start, Call, Surface,

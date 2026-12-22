@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use portos_windows_desktop::keys::{Key, virtual_key};
+use portos_desktop_contract::keys::{Key, virtual_key};
 
 const CTRL: Key = Key { vk: 0x11, extended: false };
 const ALT: Key = Key { vk: 0x12, extended: false };

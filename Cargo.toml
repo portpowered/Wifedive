@@ -24,6 +24,7 @@ portos-testkit = { path = "crates/portos-testkit" }
 portos-agent = { path = "crates/portos-agent" }
 portos-ruby = { path = "crates/portos-ruby" }
 portos-ipc-security = { path = "crates/portos-ipc-security" }
+portos-desktop-contract = { path = "crates/portos-desktop-contract" }
 portos-windows-desktop = { path = "crates/portos-windows-desktop" }
 portos-skydive-core = { path = "crates/portos-skydive-core" }
 portos-skydive = { path = "crates/portos-skydive" }

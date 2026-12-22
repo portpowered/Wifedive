@@ -52,13 +52,14 @@ uuid.workspace = true
 # The one `skydive connect:` timing line (times only, never an id, header or SDP). A workspace
 # dependency already in Cargo.lock; nothing new is downloaded.
 tracing.workspace = true
-# Keys on every platform, and on Windows whether the user's input desktop is up
-# (`worker::ThisDesktop`), the check computer use makes, and the worker's per-monitor DPI
-# awareness before a capture pipeline is built; its `unsafe` stays in that crate. A workspace
-# crate already in Cargo.lock; nothing is downloaded.
-portos-windows-desktop.workspace = true
+# The portable `Key` the engine holds and releases. A workspace crate with no dependencies.
+portos-desktop-contract.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# Whether the user's input desktop is up (`worker::ThisDesktop`), the check computer use makes, and
+# the worker's per-monitor DPI awareness before a capture pipeline is built; its `unsafe` stays in
+# that crate. A workspace crate already in Cargo.lock; nothing is downloaded.
+portos-windows-desktop.workspace = true
 # `src/os.rs` (wire Task 19): the window under a point and its process's elevation, the foreground
 # window's monitor, the displays by device name, and session notifications (lock, logoff) on a
 # message-only window, and the store's atomic replace (MoveFileExW, Task 41). Already in Cargo.lock (0.61.2); no download. Features added here:
@@ -82,8 +83,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # The owner-run window test reads one pixel from a local Windows Graphics Capture frame.
 portos-skydive-media = { path = "../portos-skydive-media", features = ["test-util"] }
-# `Key` for the fake sink's log in the input edge tests.
-portos-windows-desktop.workspace = true
 tempfile.workspace = true
 # The fake Skydive server (signalling and a str0m answerer on loopback) the session tests connect to.
 portos-testkit = { workspace = true, features = ["skydive"] }

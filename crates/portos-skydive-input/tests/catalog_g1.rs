@@ -6,11 +6,11 @@ mod cases;
 #[path = "catalog/desktop.rs"]
 mod desktop;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::Command;
 use portos_skydive_input::edge::{CoordEpoch, Execute, InputEpoch};
 use portos_skydive_input::executor::{Config, Executor};
 use portos_skydive_input::keymap::{self, KeyError, Translation};
-use portos_windows_desktop::keys::Key;
 include!("catalog/render.rs");
 
 #[test]

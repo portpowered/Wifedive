@@ -25,7 +25,7 @@ pub use thread::{ExecutorHandle, SubmitError, spawn};
 use std::sync::Arc;
 use std::time::Instant;
 
-use portos_windows_desktop::keys::Key;
+use portos_desktop_contract::keys::Key;
 
 use crate::command::{Button, Command, Coord, HeldInput, KeyRef, Ledger, ReleaseEvent};
 use crate::coords::{DesktopDelta, OutOfBounds, Picture, ScreenPx, desktop_delta_to_screen};

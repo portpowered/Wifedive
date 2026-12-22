@@ -1,0 +1,11 @@
+[package]
+name = "portos-desktop-contract"
+description = "Types the call engine and each OS's desktop package share: keys and input timing. No OS code and no policy."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use portos_computer_use::DisplayGrant;
 use portos_computer_use::DisplaySelection;
 use portos_computer_use::grant::{DisplayInfo, Elevation, ScreenRect, WindowId, WindowInfo};
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::desktop::{
     CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SECURE_WAIT, ScriptedDesktop, power_notice, wts_notice,
 };
@@ -52,7 +53,6 @@ use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
 use portos_skydive_input::sink::{InputSink, KeyPhase};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
-use portos_windows_desktop::keys::Key;
 use serde_json::json;
 
 mod call;

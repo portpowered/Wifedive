@@ -9,10 +9,12 @@ publish = false
 
 [dependencies]
 portos-skydive-media = { path = "../portos-skydive-media" }
-portos-windows-desktop.workspace = true
+portos-desktop-contract.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# `SendInput`, the call shortcut and the displays, through the Win32 wrappers.
+portos-windows-desktop.workspace = true
 # Already in Cargo.lock (0.61.2); no download. Only declarations are used.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

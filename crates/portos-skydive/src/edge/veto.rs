@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::Button;
 use portos_skydive_input::coords::ScreenPx;
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
-use portos_windows_desktop::keys::Key;
 
 /// Enter, the one key allowed only right after the allowed text.
 const ENTER: u16 = 0x0D;

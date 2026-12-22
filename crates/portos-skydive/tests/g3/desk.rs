@@ -189,7 +189,7 @@ impl Notepad {
     /// typed, so the file must fill; otherwise it is read once, without waiting.
     pub fn save(&self, expect: bool) -> Option<String> {
         focus(self.window, "Notepad");
-        let keys = portos_windows_desktop::keys::chord("ctrl+s").ok()?;
+        let keys = portos_desktop_contract::keys::chord("ctrl+s").ok()?;
         portos_windows_desktop::chords(&[keys], self.window, SAVE_PACE, Instant::now() + SETUP).ok()?;
         let read = || std::fs::read_to_string(&self.file).ok().filter(|t| !t.is_empty());
         if !expect {

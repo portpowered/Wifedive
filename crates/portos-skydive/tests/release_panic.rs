@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::input::SinkLane;
 use portos_skydive::edge::store::panic_knob;
 use portos_skydive::session::{Session, unjoined_threads};
@@ -20,7 +21,6 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent};
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
-use portos_windows_desktop::keys::Key;
 use serde_json::json;
 use tracing_subscriber::util::SubscriberInitExt;
 

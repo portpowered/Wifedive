@@ -7,12 +7,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive_input::command::{Button, Command, Coord, KeyRef};
 use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, ExecReport, Execute, Failure, InputEpoch, Outcome};
 use portos_skydive_input::executor::{Config, Executor, FixedMap, MapSource};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
-use portos_windows_desktop::keys::Key;
 
 const CTRL: Key = Key { vk: 0x11, extended: false };
 const HOME: Key = Key { vk: 0x24, extended: true };

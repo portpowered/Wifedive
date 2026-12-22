@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use portos_desktop_contract::keys::Key;
 use portos_skydive::edge::input::{ExecSink, InputLane, InstantMap, Unsupported, held_keys, to_core_report, to_input_command};
 use portos_skydive::edge::{EffectSink, LoopClock, ManualClock};
 use portos_skydive::rings::{InRing, Policy, RingRx, Rings, Senders};
@@ -22,7 +23,6 @@ use portos_skydive_input::edge::{ExecReport, Failure, InputEpoch, Outcome};
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
 use portos_skydive_input::keymap::{KeyError, Modifier, Modifiers};
-use portos_windows_desktop::keys::Key;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SHIFT: Key = Key { vk: 0x10, extended: false };

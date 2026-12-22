@@ -18,9 +18,9 @@
 //!
 //! `unsafe` is allowed only in the `windows`, `layered` and `start_apps` modules, where each block makes
 //! one call or pointer access and says why it is sound. On other systems
-//! only [`keys`] is built.
+//! nothing is built but the re-exported [`keys`], which live in `portos-desktop-contract`.
 
-pub mod keys;
+pub use portos_desktop_contract::keys;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -30,6 +30,7 @@ mod windows;
 #[allow(unsafe_code)]
 mod start_apps;
 
+#[cfg(windows)]
 pub mod input_timing;
 
 #[cfg(windows)]
