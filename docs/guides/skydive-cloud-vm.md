@@ -1,6 +1,6 @@
 # Run Skydive on a cloud VM
 
-One small Linux VM running Docker, with one `skydive-roborock` container per robot session. The container makes outbound connections only, writes only to its data volume and holds two short-lived access tokens, never a refresh token. Nothing on the VM can renew or spend your sign-ins.
+One small Linux VM (Azure, West US 2: see the [platform plan](../skydive-platform-plan.md#6-decide-when-to-use-azure)) running Docker, with one `skydive-roborock` container per robot session. The container makes outbound connections only, writes only to its data volume and holds two short-lived access tokens, never a refresh token. Nothing on the VM can renew or spend your sign-ins.
 
 This guide is for the owner's own robot. The design is in `docs/superpowers/specs/2026-12-20-skydive-robot-ux-sessions-and-cloud-design.md`, section 7; the image is described in [`docker/skydive-roborock`](../../docker/skydive-roborock/README.md).
 
