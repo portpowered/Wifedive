@@ -10,6 +10,7 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
 
 use crate::audio::Samples;
+use crate::call::Stop;
 use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::input::{Button, InputError, InputSink, Key, SinkAdapter};
@@ -35,6 +36,7 @@ pub struct Config {
     pub(crate) endpoint: Option<String>,
     pub(crate) loopback: bool,
     pub(crate) connect_timeout: Option<Duration>,
+    pub(crate) stop: Option<Stop>,
     pub(crate) sent: Option<SentTap>,
     pub(crate) store: Option<Store>,
     pub(crate) audio: Option<Samples>,
@@ -70,6 +72,7 @@ pub struct ConfigBuilder {
     endpoint: Option<String>,
     loopback: bool,
     connect_timeout: Option<Duration>,
+    stop: Option<Stop>,
     sent: Option<SentTap>,
     store: Option<Store>,
     audio: Option<Samples>,
@@ -154,6 +157,16 @@ impl ConfigBuilder {
         self
     }
 
+    /// Stops waiting for the connection to open as soon as `stop` is set: [`start`](crate::start)
+    /// then fails with `Ended` instead of waiting out [`connect_timeout`](Self::connect_timeout).
+    /// The offer's request to the server is not cut short; it keeps its own timeout.
+    /// [`run`](crate::run) uses its own stop here when none is given.
+    #[must_use]
+    pub fn stop(mut self, stop: Stop) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
     /// What the model hears: the samples the host pushes into the [`AudioIn`](crate::AudioIn)
     /// paired with `samples` ([`audio_in`](crate::audio_in)). Without it the model hears nothing.
     /// The model has no voice either way.
@@ -185,6 +198,7 @@ impl ConfigBuilder {
             endpoint: self.endpoint,
             loopback: self.loopback,
             connect_timeout: self.connect_timeout,
+            stop: self.stop,
             sent: self.sent,
             store: self.store,
             audio: self.audio,

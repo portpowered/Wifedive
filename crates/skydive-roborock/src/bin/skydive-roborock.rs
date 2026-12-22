@@ -1258,7 +1258,8 @@ fn drive_by_model(
         Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
         None => settings.instructions.clone(),
     };
-    let mut builder = Config::builder().surface(surface).input(app.input()).instructions(format!("{}\n\n{instructions}", app.guide()));
+    let mut builder =
+        Config::builder().surface(surface).input(app.input()).instructions(format!("{}\n\n{instructions}", app.guide())).stop(stop.clone());
     if let Some(path) = &settings.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
     }
@@ -1280,7 +1281,10 @@ fn drive_by_model(
         h.start()?;
     }
     log.say("state", "connecting to the model ...");
-    let mut call = skydive::start(config)?;
+    let Some(mut call) = start_call(config, stop, log)? else {
+        app.halt();
+        return Ok(Ended { reason: "user_stop".into(), reaction_ms: None });
+    };
     // An unreadable store was told at the start.
     let told = |notice: Option<skydive::StoreNotice>| notice.filter(|n| *n != skydive::StoreNotice::Unreadable);
     let mut notice = told(call.notice());
@@ -1349,6 +1353,20 @@ fn drive_by_model(
         ),
     );
     Ok(Ended { reason: report.reason.unwrap_or_else(|| "closed".into()), reaction_ms })
+}
+
+/// Starts the call; `None` when `stop` was set while it was still connecting (Ctrl-C, `--seconds`,
+/// `join` hanging up): the owner's stop, not a failed call. The call never opened, so nothing is
+/// owed.
+fn start_call(config: Config, stop: &Stop, log: &Log) -> Result<Option<skydive::Call>, Failure> {
+    match skydive::start(config) {
+        Ok(call) => Ok(Some(call)),
+        Err(e) if stop.is_stopped() => {
+            log.say("call", &format!("call ended (stopped before it opened: {e}): 0 actions, 0 pictures sent"));
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn show(ms: Option<u64>) -> String {

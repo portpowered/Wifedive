@@ -274,3 +274,20 @@ fn a_run_that_fails_after_the_session_opens_is_noted_as_an_error() {
     assert_eq!((line["end_reason"].as_str(), line["moves"].as_u64()), (Some("error"), Some(0)), "{line}");
     assert_eq!(session_json(&store, "t")["runs"], 1);
 }
+
+/// A stop while the call is still connecting is the owner's stop, not a failed call: a model server
+/// that takes the connection and never answers, and `--seconds` running out first.
+#[test]
+fn a_stop_before_the_call_opens_ends_well() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1/realtime", listener.local_addr().unwrap());
+    // Held open, never read or answered, until the run has ended.
+    let held = std::thread::spawn(move || listener.accept().map(|(conn, _)| conn).ok());
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    let out = run(&["--robot", "sim", "--owner-mic", "off", "--seconds", "3", "--store", store, "--test-server", &endpoint]);
+    let t = text(&out);
+    assert!(out.status.success(), "a stop before the call opened ends well: {t}");
+    assert!(t.contains("call ended (stopped before it opened"), "{t}");
+    drop(held);
+}
