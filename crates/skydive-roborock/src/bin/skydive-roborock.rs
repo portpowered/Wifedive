@@ -1901,6 +1901,8 @@ impl Drop for Voice {
 
 /// Starts sending this computer's voice (`--mic`), and tells the owner it is going to the robot's
 /// call.
+// Only opening the Windows microphone can fail; elsewhere the `Result` is always `Ok`.
+#[cfg_attr(not(windows), allow(clippy::unnecessary_wraps))]
 fn send_voice(
     session: &Arc<JoinSession>,
     mode: OwnerMic,
