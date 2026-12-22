@@ -6,7 +6,12 @@
 // `__canvasProbe.watch(canvas)` looks at the canvas at the end of every
 // frame in which its size changed (a ResizeObserver made after the
 // character's own runs after them, before the frame is painted) and keeps
-// what it holds in `samples`. `__canvasProbe.next(canvas)` is what the
+// what it holds in `samples`. For a VRM character each sample also has
+// `before`: what the canvas held at the last frame drawn before its size
+// changed, placed where the canvas was then. The runtime redraws at the new
+// size without moving on its animation, so whatever differs between the two
+// is the resize's doing, not her breathing or a gesture.
+// `__canvasProbe.next(canvas)` is what the
 // next frame of a VRM character (vrm.js counts them in `data-frames`)
 // holds, read as it is drawn.
 //
@@ -30,11 +35,13 @@
     return { data: canvas.getContext("2d").getImageData(0, 0, w, h).data, flipped: false };
   }
 
-  function look(canvas) {
+  // `top`: where to take the canvas's top to be, when not where it is now.
+  function look(canvas, top) {
     const w = canvas.width;
     const h = canvas.height;
-    const rect = canvas.getBoundingClientRect();
-    const k = w / Math.max(1, rect.width);
+    const now = canvas.getBoundingClientRect();
+    const rect = { left: now.left, top: top === undefined ? now.top : top };
+    const k = w / Math.max(1, now.width);
     const { data, flipped } = pixels(canvas);
     const box = () => ({ count: 0, top: Infinity, bottom: -Infinity, left: Infinity, right: -Infinity });
     const red = box();
@@ -73,10 +80,24 @@
 
   probe.watch = (canvas) => {
     let size = [canvas.width, canvas.height];
+    let before = null;
+    // The window and the canvas's top in it when they last agreed: a frame
+    // drawn once the window has changed but the canvas has not yet is read
+    // as it stood in the old window.
+    let settled = [innerWidth, innerHeight];
+    let top = canvas.getBoundingClientRect().top;
+    new MutationObserver(() => {
+      if (innerWidth === settled[0] && innerHeight === settled[1]) top = canvas.getBoundingClientRect().top;
+      before = look(canvas, top);
+    }).observe(canvas, { attributes: true, attributeFilter: ["data-frames"] });
     new ResizeObserver(() => {
       if (canvas.width === size[0] && canvas.height === size[1]) return;
       size = [canvas.width, canvas.height];
-      probe.samples.push(look(canvas));
+      settled = [innerWidth, innerHeight];
+      top = canvas.getBoundingClientRect().top;
+      const sample = look(canvas);
+      probe.samples.push({ ...sample, before });
+      before = sample;
     }).observe(canvas);
     return true;
   };
