@@ -830,8 +830,8 @@ fn a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head() {
         problems.push(format!("too few resizes by the bottom edge with the head before and after: {} of {}", steps.len(), framed.len()));
     }
     // How far the resizes so far have moved the head's top and changed its
-    // height (about 205 px). The top stays put (2 px at most, measured in
-    // every idle gesture). The height changes a little: the camera stands
+    // height (about 205 px). The top stays put (4 px at most, measured on
+    // macOS in every idle gesture). The height changes a little: the camera stands
     // further back from a taller stage, which flattens the perspective of a
     // head that leans (11 px at most, over this drag). A head scaled with
     // the window's height would change by about 100 px.
@@ -844,7 +844,7 @@ fn a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head() {
         high - low
     };
     let (moved, scaled) = (spread(|h| h.0), spread(|h| h.1 - h.0));
-    if moved > 6.0 || scaled > 20.0 {
+    if moved > 12.0 || scaled > 20.0 {
         problems.push(format!(
             "the bottom edge moved the head by {moved} px or scaled it by {scaled} px ((top, bottom) before and after each resize): {steps:?}"
         ));
