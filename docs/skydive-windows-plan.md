@@ -4,7 +4,7 @@ Status: proposed (2026-12-15), revision 4 (fixed-step loop core; milestones to t
 default; the `wifedive` fork; Mac-to-Windows alternatives); updated 2026-12-16 with the answers to
 our open protocol questions (§13)
 Companion documents: [internal architecture options](skydive-architecture-options.md), [core spec: systems, order, timing and state](skydive-core-spec.md), [customer experience](wifedive-cx.md), [PRFAQ](wifedive-prfaq.md) and the
-[README draft](wifedive-readme-draft.md).
+[README draft](wifedive-readme-draft.md). macOS, Linux and the Azure VM: the [platform plan](skydive-platform-plan.md).
 Inputs:
 
 - protocol notes on the macOS client (its architecture, protocol rules and gaps, a Python model
