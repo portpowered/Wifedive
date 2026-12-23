@@ -31,13 +31,33 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use portos_skydive_core::ids::Revision;
 
 use super::format::{Malformed, StoreState};
 use super::{PageSource, STORE_BYTES, Store, StoreError, history, log, retention};
-use crate::ledger_file::retried;
+
+/// Tries of a write (a virus scanner or an indexer may hold the file a moment), and the wait between.
+const TRIES: u32 = 3;
+const TRY_GAP: Duration = Duration::from_millis(10);
+
+/// Runs `f` up to [`TRIES`] times, [`TRY_GAP`] apart (about 30 ms in all), until it succeeds.
+///
+/// # Errors
+/// The last try's error.
+pub(crate) fn retried<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match f() {
+            Err(_) if tries < TRIES => {
+                tries += 1;
+                std::thread::sleep(TRY_GAP);
+            }
+            done => return done,
+        }
+    }
+}
 
 /// The store's folder in the instance's data directory: all of it is the store's.
 pub const STORE_DIR: &str = "store";
@@ -114,10 +134,7 @@ impl Disk for OsDisk {
     }
 
     fn replace(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        #[cfg(windows)]
-        return crate::os::replace_file(from, to);
-        #[cfg(not(windows))]
-        fs::rename(from, to)
+        super::super::platform::replace_file(from, to)
     }
 }
 

@@ -7,7 +7,65 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
-use crate::analytics::event::{TOOL_FAMILIES, Tool};
+/// How many tool families there are.
+pub const TOOL_FAMILIES: usize = 11;
+
+/// The tool family of a server command: the engine's own vocabulary, in the order the counts are
+/// kept. The usage statistics (`wd_tools`) report the counts under these labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Pointer,
+    Keyboard,
+    Text,
+    Scroll,
+    Drag,
+    Ink,
+    Inspect,
+    Review,
+    Spotlight,
+    Sleep,
+    Memory,
+}
+
+impl Tool {
+    /// Every family, in order.
+    pub const ALL: &'static [Self] = &[
+        Self::Pointer,
+        Self::Keyboard,
+        Self::Text,
+        Self::Scroll,
+        Self::Drag,
+        Self::Ink,
+        Self::Inspect,
+        Self::Review,
+        Self::Spotlight,
+        Self::Sleep,
+        Self::Memory,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pointer => "pointer",
+            Self::Keyboard => "keyboard",
+            Self::Text => "text",
+            Self::Scroll => "scroll",
+            Self::Drag => "drag",
+            Self::Ink => "ink",
+            Self::Inspect => "inspect",
+            Self::Review => "review",
+            Self::Spotlight => "spotlight",
+            Self::Sleep => "sleep",
+            Self::Memory => "memory",
+        }
+    }
+
+    /// The family a label names.
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|t| t.label() == label)
+    }
+}
 
 /// The family of a command of type `ty` (`computer.click`); `hotkey` is a `computer.hotkey`'s
 /// name. `None`: not a tool (`computer.stop`, `computer.hangup`, a task command, an unknown type).

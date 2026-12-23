@@ -73,57 +73,6 @@ pub trait WindowProbe: Send + Sync + 'static {
     }
 }
 
-/// The real desktop, through `os`.
-#[cfg(windows)]
-pub struct OsProbe;
-
-#[cfg(windows)]
-impl WindowProbe for OsProbe {
-    fn candidates(&self) -> Option<Vec<super::spotlight::Candidate>> {
-        crate::os::windows()
-    }
-
-    fn refresh(&self, id: portos_computer_use::grant::WindowId) -> Option<WindowInfo> {
-        crate::os::window_info(id)
-    }
-
-    fn allow_foreground(&self, activator: u32) -> bool {
-        crate::os::allow_foreground(activator)
-    }
-
-    fn minimized(&self, window: &WindowInfo) -> bool {
-        crate::os::minimized(window)
-    }
-
-    fn restore(&self, window: &WindowInfo) -> bool {
-        crate::os::restore(window)
-    }
-
-    fn focus(&self, window: &WindowInfo) -> bool {
-        crate::os::focus(window)
-    }
-
-    fn in_front(&self, target: &WindowInfo) -> bool {
-        crate::os::in_front(target)
-    }
-
-    fn open(&self, grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
-        super::spotlight::open(grant, query, permitted)
-    }
-
-    fn window_at(&self, at: ScreenPoint) -> Option<WindowInfo> {
-        crate::os::window_at(at)
-    }
-
-    fn foreground(&self) -> Option<WindowInfo> {
-        crate::os::foreground()
-    }
-
-    fn displays(&self) -> Vec<DisplayInfo> {
-        crate::os::displays()
-    }
-}
-
 /// The capture lane's maps, with the grant asked before each step.
 pub struct GrantedMaps {
     inner: Arc<dyn MapSource>,

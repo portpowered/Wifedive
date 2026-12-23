@@ -38,7 +38,7 @@ fn worker(config: &SkydiveConfig) -> SkydivePlugin {
     let make = Box::new(move || {
         let (mut deps, _) = call::deps(&endpoint);
         (deps.init, deps.store) = for_call(&dir, &deps.profile, deps.init.history.number)?;
-        deps.output = OutputOptions { data_dir: Some(dir.clone()), record: true, trace: true };
+        deps.output = OutputOptions { data_dir: Some(dir.clone()), record: true, trace: true, ..OutputOptions::default() };
         Ok(deps)
     });
     let plugin = SkydivePlugin::with(make, Box::new(Interactive), Arc::new(Mutex::new(Some(config.clone()))));

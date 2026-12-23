@@ -19,6 +19,7 @@ mod lane;
 mod manual_clock;
 pub mod media;
 pub mod overlay;
+pub mod platform;
 pub mod pool;
 #[cfg(any(test, feature = "test-util"))]
 pub mod shutdown_trace;

@@ -73,7 +73,7 @@ const LANE_JOIN: Duration = Duration::from_secs(5);
 /// What a session needs.
 pub struct SessionDeps {
     /// The granted desktop overlay or a recording offscreen surface.
-    pub overlay: Option<Box<dyn crate::deps::OverlayStart>>,
+    pub overlay: Option<Box<dyn overlay::OverlayStart>>,
     /// The recorded request shape and the endpoint.
     pub profile: Profile,
     pub credentials: Arc<dyn CredentialSource>,
@@ -91,10 +91,10 @@ pub struct SessionDeps {
     pub media: Box<dyn MediaStart>,
     /// The executor the model's commands run on (`edge::input::SinkLane`).
     pub input: Box<dyn InputStart>,
-    /// The source of the user's real input (`edge::hooks::WindowsHooks`); it bumps the executor's
+    /// The source of the user's real input (the desktop's `desktop_edges::WindowsHooks`); it bumps the executor's
     /// epoch.
     pub hooks: Box<dyn HookStart>,
-    /// The session watch (`edge::desktop::OsDesktop`: lock, logoff, secure desktop), or none
+    /// The session watch (the desktop's `desktop_edges::OsDesktop`: lock, logoff, secure desktop), or none
     /// (`NoDesktop`) for a call whose input goes to a fake desktop.
     pub desktop: Box<dyn DesktopStart>,
     /// The microphone and speaker (`edge::audio::SystemAudio`); `None`: a call without audio.
@@ -175,8 +175,7 @@ impl Session {
         timings: &mut ConnectTimings,
         checkpoint: Option<std::sync::mpsc::SyncSender<()>>,
     ) -> Result<Reservation<impl FnOnce() -> Result<SessionHandle, RpcError> + use<>>, RpcError> {
-        let overlay =
-            deps.overlay.map(|o| o.start(deps.profile.screen)).transpose().map_err(|_| crate::deps::OVERLAY_UNAVAILABLE.to_rpc_error())?;
+        let overlay = deps.overlay.map(|o| o.start(deps.profile.screen)).transpose().map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
         let origin = Instant::now();
         let clock = SessionClock::sample();
         let loop_clock: Arc<dyn LoopClock> = Arc::new(OsClock::new(clock));
@@ -571,6 +570,14 @@ const fn reason_label(r: CloseReason) -> &'static str {
         CloseReason::Server(_) => "server",
     }
 }
+
+/// The call's overlay could not start (`SessionDeps::overlay`, or the desktop's native window), so
+/// the call is not started.
+pub(crate) const OVERLAY_UNAVAILABLE: Refusal = Refusal {
+    code: error_codes::UNAVAILABLE,
+    reason: "OVERLAY_UNAVAILABLE",
+    message: "the call was not started: the ink overlay could not be created",
+};
 
 /// A refusal, typed (`data.type`, `data.reason`). Its reasons are listed in
 /// `docs/reference/errors.md` (the docs test reads the reason literals in this crate's top-level files).

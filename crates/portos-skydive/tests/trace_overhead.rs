@@ -67,7 +67,7 @@ fn one_call(record: bool) -> Run {
     let frames = Arc::new(Mutex::new(fake::Script::default()));
     deps.media = Box::new(CaptureLane::spawn(fake::builder(frames), Arc::default()).unwrap());
     deps.audio = Some(Box::new(Devices(devices.clone())));
-    deps.output = OutputOptions { data_dir: Some(home.path().to_owned()), record, trace: record };
+    deps.output = OutputOptions { data_dir: Some(home.path().to_owned()), record, trace: record, ..OutputOptions::default() };
     let session = Session::start(deps).unwrap();
     wait("the call to open and frames to follow", || {
         let seen = fake.seen();

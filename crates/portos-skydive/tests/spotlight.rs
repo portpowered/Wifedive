@@ -388,7 +388,7 @@ fn spotlight_batch_edits_captured_pixels_and_focuses_without_input() {
 #[test]
 #[ignore = "owner only, focuses an existing Notepad on the primary monitor"]
 fn spotlight_focuses_notepad_on_the_granted_display() {
-    use portos_skydive::edge::grant::OsProbe;
+    use portos_skydive::desktop_edges::OsProbe;
     if std::env::var("PORTOS_SKYDIVE_LIVE").as_deref() != Ok("1") || std::env::var("PORTOS_SKYDIVE_DESKTOP").as_deref() != Ok("1") {
         return;
     }

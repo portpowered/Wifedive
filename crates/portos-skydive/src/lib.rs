@@ -22,6 +22,8 @@ pub mod clock;
 pub mod config;
 mod delete;
 pub mod deps;
+#[cfg(windows)]
+pub mod desktop_edges;
 pub mod displays;
 pub mod edge;
 mod ends;
@@ -31,7 +33,6 @@ pub mod ledger_file;
 mod os;
 pub mod own_file;
 pub mod perf;
-pub mod priority;
 
 /// The OS's key state, for the live release test (`tests/live_release.rs`).
 #[cfg(all(windows, feature = "test-util"))]
@@ -61,7 +62,7 @@ use portos_plugin_sdk::{Context, Plugin};
 use serde_json::{Map, Value, json};
 
 use crate::analytics::Analytics;
-use crate::analytics::event::Input;
+use crate::analytics::event::{Event, Feature, Input};
 use crate::deps::ConfigCell;
 
 #[cfg(windows)]
@@ -466,7 +467,7 @@ async fn answer(plugin: &SkydivePlugin, name: &str, body: &Value) -> Result<Valu
             .await
         }
         "get-displays" => Ok(displays::answer(config.lock().unwrap_or_else(PoisonError::into_inner).as_ref())),
-        "get-tasks" => plugin.tasks.answer(config, body, stats).await,
+        "get-tasks" => tasks(plugin, body).await,
         _ => {
             let mut v = session.status_json();
             let config = config.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default();
@@ -481,6 +482,16 @@ async fn answer(plugin: &SkydivePlugin, name: &str, body: &Value) -> Result<Valu
             Ok(v)
         }
     }
+}
+
+/// `get-tasks`: a page of the saved tasks. A new snapshot from the menu counts as the feature's use;
+/// a cursor's next page does not.
+async fn tasks(plugin: &SkydivePlugin, body: &Value) -> Result<Value, RpcError> {
+    if body.get("cursor").is_none() && body["menu"] == true {
+        plugin.analytics.record(Event::Feature { name: Feature::TasksAndNotes });
+    }
+    let dir = plugin.config.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|c| c.data_dir.clone());
+    plugin.tasks.answer(dir, body).await
 }
 
 impl Plugin for SkydivePlugin {

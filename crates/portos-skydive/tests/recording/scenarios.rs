@@ -41,7 +41,7 @@ fn session(fake: &FakeSkydive, dir: &Path, display: DisplayRect) -> (Session, Fa
         let maps = Arc::new(EpochMaps::new());
         deps.input = Box::new(fake_desktop(maps.clone()).0);
         deps.media = Box::new(CaptureLane::spawn(fake::builder(frames), maps).unwrap());
-        deps.output = OutputOptions { data_dir: Some(data_dir.clone()), record: true, trace: false };
+        deps.output = OutputOptions { data_dir: Some(data_dir.clone()), record: true, trace: false, ..OutputOptions::default() };
         Ok(deps)
     });
     (Session::new(make, Box::new(Interactive)), physical)

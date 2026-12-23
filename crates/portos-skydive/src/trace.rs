@@ -36,6 +36,9 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     pub record: bool,
     pub trace: bool,
+    /// What the call's first row notes about the client that made it (`client`): the host's build
+    /// stamp (Wifedive's is `build_info::json()`); `null` when the host gives none.
+    pub client: serde_json::Value,
 }
 
 #[repr(u8)]
@@ -112,7 +115,7 @@ enum Data {
     Binary { incoming: bool, bytes: Vec<u8> },
     Video { mark: VideoMark, rtp: u64, bytes: Option<Arc<[u8]>>, inspect_size: Option<[u32; 2]>, send: Option<VideoSend> },
     Audio { incoming: bool, rtp: u64, opus: Vec<u8>, pcm: Option<Arc<[f32]>> },
-    Signal { offer_ns: u64, post: PostStamps },
+    Signal { offer_ns: u64, post: PostStamps, client: Arc<serde_json::Value> },
     Diagnostic(Box<crate::latency::e2e::Event>),
     ChannelOpen,
 }
@@ -190,6 +193,7 @@ pub struct Tap {
     tx: SyncSender<Entry>,
     view: View,
     origin: Instant,
+    client: Arc<serde_json::Value>,
 }
 
 impl Tap {
@@ -277,7 +281,7 @@ impl Tap {
 
     pub(crate) fn signal(&self, offered: Instant, post: PostStamps) {
         let offer_ns = ns(offered.saturating_duration_since(self.origin));
-        self.offer(0, false, || Data::Signal { offer_ns, post });
+        self.offer(0, false, || Data::Signal { offer_ns, post, client: Arc::clone(&self.client) });
     }
 }
 
@@ -314,7 +318,7 @@ impl Output {
         let join = thread::Builder::new().name("skydive-trace".into()).spawn(move || {
             files.run(&rx, &writer_view, origin, writer_secrets);
         })?;
-        let tap = Some(Tap { tx, view: view.clone(), origin });
+        let tap = Some(Tap { tx, view: view.clone(), origin, client: Arc::new(options.client) });
         Ok(Self { tap, view, secrets, join: Some(Counted::new(join)) })
     }
 

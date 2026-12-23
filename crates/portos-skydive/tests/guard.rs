@@ -532,8 +532,8 @@ fn a_session_runs_its_hooks_on_the_executors_epoch_and_joins_them() {
 #[ignore = "installs global hooks: needs an interactive desktop and a person at it"]
 fn live_the_hooks_class_real_input() {
     use portos_skydive::clock::SessionClock;
+    use portos_skydive::desktop_edges::WindowsHooks;
     use portos_skydive::edge::OsClock;
-    use portos_skydive::edge::hooks::WindowsHooks;
     use portos_skydive::rings::Rings;
     use portos_skydive_core::input::{InputKind, PhysicalKind, Scope as CoreScope};
 

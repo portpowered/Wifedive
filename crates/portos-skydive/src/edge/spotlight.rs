@@ -158,7 +158,7 @@ fn activate(
 }
 
 #[cfg(windows)]
-pub(super) fn open(grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
+pub(crate) fn open(grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
     use portos_computer_use::{DisplayGrant, LocalBackend};
     let backend = LocalBackend::named("native").ok_or_else(unavailable)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|_| unavailable())?;

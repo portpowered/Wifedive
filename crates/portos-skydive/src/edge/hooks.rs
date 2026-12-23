@@ -92,7 +92,7 @@ pub trait HookSource: Send {
     fn shutdown(self: Box<Self>);
 }
 
-/// A source of real input the session can start: the low-level hooks ([`WindowsHooks`]), none
+/// A source of real input the session can start: the low-level hooks (the desktop's `WindowsHooks`), none
 /// ([`NoHooks`]), or a test's fake ([`FakeHooks`]).
 pub trait HookStart: Send {
     /// Wifedive's confirmed shortcut press that opened this call.
@@ -120,73 +120,6 @@ impl HookSource for Nothing {
 impl HookStart for NoHooks {
     fn start(self: Box<Self>, _epoch: InputEpoch, _tx: HookReports) -> io::Result<Box<dyn HookSource>> {
         Ok(Box::new(Nothing))
-    }
-}
-
-/// The low-level mouse and keyboard hooks (`WH_MOUSE_LL`, `WH_KEYBOARD_LL`) on their own thread.
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy)]
-pub struct WindowsHooks {
-    pub hotkey: Option<[u8; 2]>,
-    pub start_press: Option<[u32; 2]>,
-    /// The pointer dead zone's radius in logical pixels (`pointer_deadzone_px`); 0: off.
-    pub pointer_deadzone_px: u32,
-}
-
-#[cfg(windows)]
-impl Default for WindowsHooks {
-    fn default() -> Self {
-        Self { hotkey: None, start_press: None, pointer_deadzone_px: DEFAULT_DEADZONE_PX }
-    }
-}
-
-#[cfg(windows)]
-const fn source_stats(s: &portos_skydive_input::MonitorStats) -> SourceStats {
-    SourceStats {
-        physical: s.physical,
-        injected: s.injected,
-        dropped: s.dropped,
-        repeats: s.repeats,
-        slow: s.slow,
-        reconciled: s.reconciled,
-        deadzone: s.deadzone,
-        callback_us: s.callback_us,
-        late_ms: s.late_ms,
-    }
-}
-
-#[cfg(windows)]
-impl HookSource for portos_skydive_input::Monitor {
-    fn stats(&self) -> SourceStats {
-        source_stats(&portos_skydive_input::Monitor::stats(self))
-    }
-
-    fn reader(&self) -> StatsReader {
-        let read = self.stats_reader();
-        Arc::new(move || source_stats(&read()))
-    }
-
-    fn shutdown(self: Box<Self>) {
-        portos_skydive_input::Monitor::shutdown(*self);
-    }
-}
-
-#[cfg(windows)]
-impl HookStart for WindowsHooks {
-    fn start_press(&mut self, press: [u32; 2]) {
-        self.start_press = Some(press);
-    }
-
-    fn start(self: Box<Self>, epoch: InputEpoch, tx: HookReports) -> io::Result<Box<dyn HookSource>> {
-        let controls = tx.clone();
-        Ok(Box::new(portos_skydive_input::Monitor::with_controls(
-            epoch,
-            move |p| tx.try_send(p),
-            self.hotkey,
-            self.start_press,
-            move |vk| controls.plain_key(vk),
-            self.pointer_deadzone_px,
-        )?))
     }
 }
 
@@ -332,7 +265,7 @@ pub struct HookReports {
 }
 
 impl HookReports {
-    fn plain_key(&self, vk: u8) -> bool {
+    pub(crate) fn plain_key(&self, vk: u8) -> bool {
         let painted = self.painted_review.load(Ordering::Acquire);
         if vk != VK_TAB || painted == 0 {
             return false;

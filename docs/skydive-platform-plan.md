@@ -22,17 +22,18 @@ The headless robot already runs on the Mac. The Linux ARM64 Roborock simulator c
 under Docker Desktop with a one-CPU, 256 MiB limit. That excludes the desktop and model. Test the native
 Mac viewer next, and the first real camera session locally once the stationary safeguards are in place.
 
-## Where the code stands (2026-12-22)
+## Where the code stands (2026-12-23)
 
 | Plan item | State |
 | --- | --- |
-| Cloud provider | Azure, per the 2026-12-20 design (sections 7 and 11, milestone R6). The [cloud VM guide](guides/skydive-cloud-vm.md) is provider-neutral: one Linux VM with Docker and injected short-lived tokens. A `Standard_D2as_v5` VM in West US 2 runs the robot image; ladder rungs 1–3 passed on 2026-12-22 ([results](guides/skydive-cloud-vm.md#where-each-rung-stands)). |
-| Headless robot image | Built: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md), the validation ladder in the guide. Run locally on Linux ARM64 (section 1), and built and run on `linux/amd64` on the Azure VM. |
-| P0 baseline | The Clippy, letters and idle-drop failures named below are fixed (PR 101). The continuation-test timeout is still open. |
-| P1 session split | Started: `portos-desktop-contract` with the portable keys and the input timing types; the engine and input packages depend on the Win32 package only on Windows (PR 99). Screen geometry has not moved. That is step 2 of the seven-step split under P1 below. |
-| Linux computer use | Capture first (P4, step 7): `skydive-linux` captures the X11 screen (MIT-SHM, `GetImage` fallback) and has an opt-in XTEST input sink behind the `input` feature and a stop control. `skydive run --desktop --no-agent` captures under Xorg, Xwayland or Xvfb and sends no input. Wayland (portal and PipeWire) is next; pure Wayland is refused with `PLATFORM_UNSUPPORTED`. |
-| macOS computer use | Not started. macOS CI excludes four Wifedive crates. |
-| Robot latency | Port OS move-batch is live, and Skydive starts the camera with remote control, keeps remote control alive and stops on hold release (`981fb873`, `d2b5f79d`). |
+| Cloud provider | Azure, per the 2026-12-20 design (sections 7 and 11, milestone R6). The [cloud VM guide](guides/skydive-cloud-vm.md) is provider-neutral: one Linux VM with Docker and injected short-lived tokens. A `Standard_D2as_v5` VM in West US 2 runs the robot image and a coturn relay; `scripts/skydive-vm.py` injects the tokens, starts and stops the container and joins a run from the owner's desktop. Ladder rungs 1–5 passed ([results](guides/skydive-cloud-vm.md#where-each-rung-stands)); rungs 6–7 move the robot and wait for the owner. |
+| Headless robot image (P2) | Built on distroless, 66 MB (AZ-1 target 150 MB), with a size-checked smoke test in CI: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md). Release builds per-OS and per-CPU bundles and, on a tag, one image per CPU ([release plan](release-plan.md) section 3a; the jobs have not run on a tag yet). |
+| P0 baseline | The Clippy, letters and idle-drop failures are fixed on `main` (from PR 101). Some process tests still time out now and then on CI runners (store, catalog, voice, browser); they pass on a rerun. |
+| P1 session split | Steps 2 and 3 are on `main`: `portos-desktop-contract` holds the portable keys and the input timing types (screen geometry has not moved), Win32 code builds only on Windows (from PR 99), and the engine names no desktop module (`crates/skydive/tests/dependency_rule.rs` lists no ties). The engine's own OS needs (the loop's timer, thread priority, the atomic file replace) are in `edge::platform`. Step 4, moving the engine to its own package, is next. |
+| Linux computer use | Capture first (P4, step 7): `skydive-linux` captures the X11 screen (MIT-SHM, `GetImage` fallback; 1920x1080 in about 1 ms on the Azure VM under Xvfb) and has an opt-in XTEST input sink behind the `input` feature and a stop control. `skydive run --desktop --no-agent` captures under Xorg, Xwayland or Xvfb and sends no input. Wayland (portal and PipeWire) is next; pure Wayland is refused with `PLATFORM_UNSUPPORTED`. |
+| macOS computer use | Capture first: `skydive-macos` captures one display with ScreenCaptureKit and checks the Screen Recording grant without prompting. It is built and linted for `aarch64-apple-darwin` but has not run on a Mac; there is no input yet, and `skydive run --desktop` still refuses macOS. |
+| Robot latency | Port OS move-batch is live, and Skydive starts the camera with remote control, keeps remote control alive and stops on hold release (`981fb873`, `d2b5f79d`). Through the VM and the relay the model's reaction was 410–620 ms, of which the network was 25 ms. |
+| Stationary camera mode (P5) | `--stationary` opens the robot's camera only: no `remote-control` message, every move and sound refused. Rung 5 used it on the real robot. The token supervisor is not built: tokens are re-injected per run. |
 
 ## Implementation order
 
@@ -64,7 +65,7 @@ alone with Windows behaviour unchanged. The first five replace P1.
    lists the exceptions to the engine boundary. Each change below removes entries. Get main passing first.
 2. **Add the desktop contract** (`portos-desktop-contract`): the portable keys and the input timing types.
    The engine and input packages stop depending on the Win32 package on other OSes. Screen geometry
-   follows when a second desktop needs it. *(PR 99.)*
+   has not moved. *(PR 99.)*
 3. **Cut the engine's ties in place**: the overlay thread, input hooks, desktop watch, screen change
    markers, tool names, timers and file helpers, the build stamp and the Windows key type. No files move.
 4. **Move the engine to its own package** (`portos-skydive-session`): a file move plus imports. `skydive`

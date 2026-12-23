@@ -29,6 +29,7 @@ use portos_skydive_core::time::{MonoTime, NS_PER_S, NS_PER_US};
 use portos_skydive_media::{CodecSettings, EncoderInfo, MediaSetup};
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::synthetic::{FRAME_RATE, StillPicture};
+use portos_skydive_transport::timing::ObservationSender;
 use portos_skydive_transport::transport::{Outbound, VideoMark};
 use serde_json::{Value, json};
 
@@ -120,11 +121,32 @@ impl EffectSink for InspectSink {
     }
 }
 
+/// Where a video lane sends its change readings of the screen (each frame's `Change`, the
+/// reaction measure's markers); the latency lane records them. Empty: no reader.
+#[derive(Default)]
+pub(crate) struct Changes(pub Option<ObservationSender<(u64, portos_skydive_media::change::Change)>>);
+
+impl std::fmt::Debug for Changes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Changes")
+    }
+}
+
+/// Where the lane sends each input's prediction outcome (the latency lane records them).
+#[derive(Default)]
+pub(crate) struct Predictions(pub Option<ObservationSender<portos_skydive_media::pace::Prediction>>);
+
+impl std::fmt::Debug for Predictions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Predictions")
+    }
+}
+
 /// What the media lane counted (shared with the session; every field only rises).
 #[derive(Debug, Default)]
 pub struct MediaCounts {
-    pub(crate) changes: super::capture::change::Changes,
-    pub(crate) predictions: super::capture::change::Predictions,
+    pub(crate) changes: Changes,
+    pub(crate) predictions: Predictions,
     pub(super) frames_sent: AtomicU64,
     pub(super) frames_dropped: AtomicU64,
     late_frames: AtomicU64,

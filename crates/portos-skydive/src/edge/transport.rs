@@ -334,7 +334,7 @@ impl Pump {
         match portos_skydive_transport::events::event_type_borrowed(text).as_deref() {
             Some("memory.update") => {
                 bump(&c.memory_updates);
-                c.tools.bump(crate::analytics::event::Tool::Memory);
+                c.tools.bump(tools::Tool::Memory);
                 if text.contains("\"spoken_summary\"") {
                     bump(&c.spoken_updates);
                 }

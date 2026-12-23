@@ -1,28 +1,7 @@
 //! Translate the source epoch only after the normal delivery path has
 //! registered it. A diagnostic observation must never advance the lane.
 use super::{FrameSource, Real};
-use portos_skydive_media::pace::Prediction;
-use portos_skydive_media::{MediaError, change::Change};
-use portos_skydive_transport::timing::ObservationSender;
-
-#[derive(Default)]
-pub(crate) struct Changes(pub Option<ObservationSender<(u64, Change)>>);
-
-impl std::fmt::Debug for Changes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Changes")
-    }
-}
-
-/// Where the lane sends each input's prediction outcome (the latency lane records them).
-#[derive(Default)]
-pub(crate) struct Predictions(pub Option<ObservationSender<Prediction>>);
-
-impl std::fmt::Debug for Predictions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Predictions")
-    }
-}
+use portos_skydive_media::MediaError;
 
 impl<S: FrameSource, B: FnMut() -> Result<S, MediaError>> Real<S, B> {
     pub(super) fn observe_changes(&mut self, source: &mut S, closing: bool) {

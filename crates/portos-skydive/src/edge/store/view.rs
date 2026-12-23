@@ -14,11 +14,6 @@ use serde_json::{Value, json};
 use super::STORE_BYTES;
 use super::disk::{STATE_FILE, STORE_DIR, STORE_UNREADABLE};
 use super::format::{StoreState, Unreadable};
-use crate::analytics::{
-    Analytics,
-    event::{Event, Feature},
-};
-use crate::deps::ConfigCell;
 use crate::session::Refusal;
 
 const UNREADABLE: Refusal =
@@ -47,15 +42,13 @@ impl Snapshots {
         cache.saved.clear();
     }
 
-    pub(crate) async fn answer(&self, config: &ConfigCell, body: &Value, stats: &Analytics) -> Result<Value, RpcError> {
+    /// The next page of `get-tasks`: of the snapshot `body`'s cursor names, or of a new snapshot of
+    /// the store under `dir` (the instance's data directory; `None`: no store, no tasks).
+    pub(crate) async fn answer(&self, dir: Option<PathBuf>, body: &Value) -> Result<Value, RpcError> {
         let generation = self.0.lock().unwrap_or_else(PoisonError::into_inner).generation;
         let mut pages = if let Some(cursor) = body.get("cursor") {
             self.resume(cursor)?
         } else {
-            if body["menu"] == true {
-                stats.record(Event::Feature { name: Feature::TasksAndNotes });
-            }
-            let dir = config.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|c| c.data_dir.clone());
             tokio::task::spawn_blocking(move || read(dir).map(|state| pages::project(&state)))
                 .await
                 .map_err(|_| UNREADABLE.to_rpc_error())?

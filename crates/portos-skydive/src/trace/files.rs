@@ -174,7 +174,7 @@ fn line(at: u64, signal: &str, kind: Value, data: Value) -> Value {
     json!({"dt_ms": Duration::from_nanos(at).as_secs_f64() * MS_PER_S, "signal": signal, "type": kind, "data": data})
 }
 
-fn signalling(at: u64, origin: Instant, offer_ns: u64, post: &super::PostStamps) -> Value {
+fn signalling(at: u64, origin: Instant, offer_ns: u64, post: &super::PostStamps, client: &Value) -> Value {
     let stamp = |t: Instant| ns(t.saturating_duration_since(origin));
     let attempts: Vec<_> = post
         .attempts
@@ -187,8 +187,7 @@ fn signalling(at: u64, origin: Instant, offer_ns: u64, post: &super::PostStamps)
             })
         })
         .collect();
-    // The call's first row also says which build made it (`client`, see `crate::build_info`).
-    let client = crate::build_info::json();
+    // The call's first row also says which build made it (`client`, as the host gave it).
     line(at, "client_log", json!("signalling"), json!({"offer_ns": offer_ns, "attempts": attempts, "client": client}))
 }
 
@@ -470,7 +469,7 @@ impl Recording {
                     "wav_offset": pcm.as_ref().filter(|p| !p.is_empty()).map(|_| self.wav.size()),
                     "wav_bytes": pcm.as_ref().map_or(0, |p| p.len()) * 2}),
             ),
-            Data::Signal { offer_ns, post } => signalling(at, origin, *offer_ns, post),
+            Data::Signal { offer_ns, post, client } => signalling(at, origin, *offer_ns, post, client),
             Data::ChannelOpen => line(at, "client_log", json!("data.channel.open"), json!({})),
         }
     }

@@ -31,7 +31,7 @@ fn start(peer: &FakeSkydive, script: fake::Shared, record: Option<&Path>) -> (Se
     let (mut deps, _) = call::deps(&peer.endpoint());
     deps.media = Box::new(CaptureLane::spawn(fake::builder(script), Arc::default()).unwrap());
     if let Some(dir) = record {
-        deps.output = OutputOptions { data_dir: Some(dir.to_owned()), trace: true, record: true };
+        deps.output = OutputOptions { data_dir: Some(dir.to_owned()), trace: true, record: true, ..OutputOptions::default() };
     }
     let session = Session::start(deps).unwrap();
     until(|| session.status().opened.then_some(()));

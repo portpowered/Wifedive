@@ -9,14 +9,14 @@ use portos_testkit::skydive::FAKE_SECRETS;
 use super::*;
 
 fn opts(dir: &tempfile::TempDir, record: bool, trace: bool) -> Options {
-    Options { data_dir: Some(dir.path().to_owned()), record, trace }
+    Options { data_dir: Some(dir.path().to_owned()), record, trace, ..Options::default() }
 }
 
 #[test]
 fn the_full_writer_queue_drops_and_counts_for_both_outputs() {
     let (tx, rx) = sync_channel(SLOTS);
     let view = View { recording: Some("unused".into()), trace: true, shared: Arc::default() };
-    let tap = Tap { tx, view, origin: Instant::now() };
+    let tap = Tap { tx, view, origin: Instant::now(), client: Arc::default() };
     for _ in 0..=SLOTS {
         tap.message(true, false, b"{}");
     }
@@ -33,7 +33,7 @@ fn the_transport_thread_shares_media_with_the_recording() {
     const N: u32 = 500;
     let (tx, rx) = sync_channel(SLOTS);
     let view = View { recording: Some("unused".into()), trace: true, shared: Arc::default() };
-    let tap = Tap { tx, view, origin: Instant::now() };
+    let tap = Tap { tx, view, origin: Instant::now(), client: Arc::default() };
     let frame: Arc<[u8]> = vec![7; 200_000].into();
     let pcm: Arc<[f32]> = vec![0.25; 960].into();
     let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 0, inspect: false, display: None };
@@ -62,7 +62,7 @@ fn the_transport_thread_shares_media_with_the_recording() {
 fn a_trace_only_queues_inspect_dimensions_without_screen_bytes() {
     let (tx, rx) = sync_channel(SLOTS);
     let view = View { recording: None, trace: true, shared: Arc::default() };
-    let tap = Tap { tx, view, origin: Instant::now() };
+    let tap = Tap { tx, view, origin: Instant::now(), client: Arc::default() };
     let mark = VideoMark { seq: 1, epoch: 1, ntp_ms: 1, mono_ns: 0, inspect: true, display: None };
     let timing = portos_skydive_transport::timing::VideoTiming {
         captured: 0,

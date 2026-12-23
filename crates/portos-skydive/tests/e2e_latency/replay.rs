@@ -34,7 +34,7 @@ pub fn check() {
     let frames = Arc::new(Mutex::new(fake::Script { change: Some(portos_skydive_media::change::Change::default()), ..Default::default() }));
     deps.media = Box::new(CaptureLane::spawn(fake::builder(frames.clone()), Arc::default()).unwrap());
     deps.audio = Some(Box::new(Audio));
-    deps.output = OutputOptions { data_dir: Some(home.path().to_owned()), trace: true, record: true };
+    deps.output = OutputOptions { data_dir: Some(home.path().to_owned()), trace: true, record: true, ..OutputOptions::default() };
     let handle = Session::start(deps).unwrap();
     // 35 packets to speech end, then the configured 100 ms decision interval.
     wait(|| fake.audio().len() >= 40 && fake.script_finished() && !fake.video_frames().is_empty());
