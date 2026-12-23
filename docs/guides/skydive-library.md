@@ -231,7 +231,7 @@ right, Turn around, STOP, GO HOME) and the macro row; under the camera two text 
   bad token, or one that would queue more, refuses the whole line and the status line names it
   (`token 1 "X1": ...`). A refused line stays in the field to be fixed, and is a `refused` row on
   the timeline (a warning too when a `--script` wrote it). The real robot rounds each move up to
-  its step (1 s on the owner's), so a line of short moves fills the 6 s sooner. A line that is a single
+  its step (50 ms on the owner's since December 2026; it was 1 s), so a line of short moves fills the 6 s sooner. A line that is a single
   `@name` (or `@name*0.5`) is a macro played on its own and may queue up to the macro's own cap
   (below); `F0.3 @P` is a line and keeps the 6 s cap.
 - **NOTES** plays a note line: `C4` to `C7` with `#` or `b`, `-` for a rest, a glide `C5~G6`, a

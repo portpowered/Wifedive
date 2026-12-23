@@ -13,7 +13,7 @@ them.
 | AZ-1 | Minimal image on the VM: `--version`, simulator smoke, `check` with injected tokens, JSON logs, exit codes, size and resources | Passed for rungs 1–3 on a `Standard_D2as_v5`; the distroless image is 66 MB, under the 150 MB target (see the guide) |
 | AZ-2 | `join` from the desktop through a real TURN relay: owner audio, panel video, every way to stop | Rung 4 ran through `join` and the relay on the VM (see the guide). Every stop case passed from the Windows desktop on 2026-12-23 ([below](#az-2-stop-cases)); a Mac operator is not yet run |
 | AZ-3 | Token injection and rotation, clean stop at expiry, volume ownership, service restarts | Passed on 2026-12-23 ([below](#az-3)). Renewal with the operator offline is out of scope: the owner's ruling is that tokens are injected for a short time per run, and nothing on the VM renews them |
-| AZ-4 | The live robot: validation ladder rungs 5–7 with redacted evidence | Rung 5 passed with `--stationary` (camera only, see the guide); rungs 6–7 move the robot and need the owner's go-ahead each time |
+| AZ-4 | The live robot: validation ladder rungs 5–7 with redacted evidence | Rung 5 passed with `--stationary` (camera only). Rungs 6 and 7 passed on 2026-12-23 with the owner's go-ahead ([below](#az-4)); each run of them needs that go-ahead again |
 
 Run them with `scripts/skydive-vm.py trial <name>` (or `trial all`): each prints what it saw and an
 `ok` or `FAIL` line per check, with no address, ID or token. Every trial that drives uses
@@ -58,6 +58,33 @@ the token's end, and refuses to start inside that time.
 
 One `az3-rotate` attempt (the first) ended with an error after 10.8 s; the trial did not yet print
 the reason. Two reruns passed, and the trial now prints the exit code and reason.
+
+### AZ-4
+
+2026-12-23, with the owner's go-ahead: the real robot driven from the VM's container (image
+`bb0afe24`) through `join` from the Windows desktop and coturn on the VM. Fresh tokens came from
+`skydive-vm.py secrets`, and `check` passed first. The robot's bounds now read 100–5000 ms in
+steps of 50 ms. Each run's timeline was kept with `--record` in the container's volume; this page
+gives the times only.
+
+- **Rung 6** (`--no-agent`, a script):
+  - The robot was off the dock and under remote control at 20.2 s.
+  - `F0.3 L90 R90` took 5.3 s and the macro `@wiggle` (`L30 R30`, from `--macros`) 1.7 s.
+  - Stop ended `F1.5` after 735 ms of its 5 s.
+  - Go home sent no stop, and the robot was charging a minute later.
+  - The first attempt failed before moving: `start-session` returned `OUTCOME_UNKNOWN` at 24 s
+    and the run exited 6. A retry a minute later passed. The Port OS side gave up there, not
+    the CLI's 45 s limit.
+- **Rung 7** (the model, two 120 s runs of one session):
+  - Run 1 moved twice (0.1 m, a 23° turn), pressed Go home and saved the task "Survey near
+    dock" as done.
+  - In run 2 the server refused the saved history. The call started again with the tasks and
+    notes and without the conversation, and the session says so (`the saved conversation was
+    dropped; tasks and notes kept`).
+  - The model then added and finished a task of its own, but did not go home. `return-to-dock`
+    sent afterwards docked the robot.
+  - `sessions show` lists both runs and three tasks. The notes are sealed by the server: since
+    this run it names the task each one belongs to rather than printing a blank line.
 
 ## Linux desktop (D)
 
