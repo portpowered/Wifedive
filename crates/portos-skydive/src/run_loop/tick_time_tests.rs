@@ -128,7 +128,7 @@ fn a_slow_tick_writes_one_e2e_slow_tick_row() {
     let home = portos_testkit::TestHome::new();
     let native = Instant::now();
     let origin = InstantMap::new(native, START);
-    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false };
+    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false, ..Options::default() };
     let output = Output::start(options, native).unwrap().unwrap();
     let mut collector = Collector::new(origin, None, None, None, 0);
     let (_changes, changes) = portos_skydive_transport::timing::observations(8);

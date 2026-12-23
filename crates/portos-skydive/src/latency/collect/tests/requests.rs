@@ -183,7 +183,7 @@ fn two_unanswered_acceptances_do_not_guess_a_turn() {
 fn mapped_timeline(offset: u64, ntp: u64, anchor_ms: u64, rec_ms: u64, voice: bool, lose_change: bool) -> Measurement {
     let home = portos_testkit::TestHome::new();
     let base = Instant::now();
-    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false };
+    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false, ..Options::default() };
     let output = Output::start(options, base + Duration::from_millis(rec_ms)).unwrap().unwrap();
     let mut rig = Rig::new(0);
     let at = |ms| MonoTime(offset + ms * NS_PER_MS);

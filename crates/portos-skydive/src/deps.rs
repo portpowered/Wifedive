@@ -192,7 +192,12 @@ fn deps_for(config: &SkydiveConfig, capture: bool, avatar: AvatarPids) -> Result
         desktop,
         overlay: Some(overlay),
         audio: audio(config),
-        output: crate::trace::Options { data_dir: config.data_dir.clone(), record: config.record, trace: config.trace },
+        output: crate::trace::Options {
+            data_dir: config.data_dir.clone(),
+            record: config.record,
+            trace: config.trace,
+            client: crate::build_info::json(),
+        },
     })
 }
 

@@ -12,7 +12,7 @@ fn recorded(run: impl FnOnce(Rig)) -> Vec<Value> {
 fn recorded_with(run: impl FnOnce(Rig, crate::trace::Tap)) -> Vec<Value> {
     let home = portos_testkit::TestHome::new();
     let mut rig = Rig::new(0);
-    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false };
+    let options = Options { data_dir: Some(home.path().to_owned()), record: true, trace: false, ..Options::default() };
     let output = Output::start(options, rig.instant).unwrap().unwrap();
     let (_changes, rx) = observations(8);
     let clock = media::ClockMap { mono0: media::MonoTime(0), ntp0: media::NtpMs(0) }.into();

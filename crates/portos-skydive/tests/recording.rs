@@ -114,7 +114,8 @@ fn recorded_session(fake: &FakeSkydive, dir: &Path, devices: &Arc<FakeDevices>, 
         deps.init.state_snapshot = json!({"account_id": SNAPSHOT});
         deps.media = Box::new(CaptureLane::spawn(fake::builder(frames.clone()), Arc::default()).unwrap());
         deps.audio = Some(Box::new(Devices(devices.clone())));
-        deps.output = OutputOptions { data_dir: Some(data_dir.clone()), trace: true, record: false };
+        deps.output =
+            OutputOptions { data_dir: Some(data_dir.clone()), trace: true, record: false, client: portos_skydive::build_info::json() };
         Ok(deps)
     });
     Session::new(make, Box::new(Interactive))
