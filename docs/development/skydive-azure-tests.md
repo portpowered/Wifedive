@@ -86,6 +86,18 @@ gives the times only.
   - `sessions show` lists both runs and three tasks. The notes are sealed by the server: since
     this run it names the task each one belongs to rather than printing a blank line.
 
+### AZ-5: exploring the house (2026-12-23)
+
+The model tours the house for 4 minutes with `briefs/explore.txt`
+(`--instructions @/data/explore.txt --seconds 240 --session ...`), from the robot VM's container. The
+status line shows the time left, and the brief says to press GO HOME under a minute.
+
+| Run | Result |
+| --- | --- |
+| 1 | Every move was refused with HTTP 404 while a Port OS change was going out; `stop-session` worked again a few minutes later. Not a Skydive fault. |
+| 2 | 19 moves, all carried out: 5 m forward and 525° of turns in the first 90 s. Then the model marked its "explore and return" task done and took no action for the last 150 s; it never pressed GO HOME, so the robot was sent home by hand. |
+| 3 | After the brief said the tour lasts until the last minute and is marked done only after GO HOME: 39 moves, all carried out, 13 m forward and 765° of turns over 160 s. It named three rooms (laundry, bathroom, living area) as tasks with notes, pressed GO HOME at 180 s with a minute left, and the robot docked by itself. Model reaction 3.4 s; the robot took 1.5 s a move. |
+
 ## Linux desktop (D)
 
 | Trial | What it shows | Status |
