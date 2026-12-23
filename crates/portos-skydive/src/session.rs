@@ -73,7 +73,7 @@ const LANE_JOIN: Duration = Duration::from_secs(5);
 /// What a session needs.
 pub struct SessionDeps {
     /// The granted desktop overlay or a recording offscreen surface.
-    pub overlay: Option<Box<dyn crate::deps::OverlayStart>>,
+    pub overlay: Option<Box<dyn overlay::OverlayStart>>,
     /// The recorded request shape and the endpoint.
     pub profile: Profile,
     pub credentials: Arc<dyn CredentialSource>,
@@ -175,8 +175,7 @@ impl Session {
         timings: &mut ConnectTimings,
         checkpoint: Option<std::sync::mpsc::SyncSender<()>>,
     ) -> Result<Reservation<impl FnOnce() -> Result<SessionHandle, RpcError> + use<>>, RpcError> {
-        let overlay =
-            deps.overlay.map(|o| o.start(deps.profile.screen)).transpose().map_err(|_| crate::deps::OVERLAY_UNAVAILABLE.to_rpc_error())?;
+        let overlay = deps.overlay.map(|o| o.start(deps.profile.screen)).transpose().map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
         let origin = Instant::now();
         let clock = SessionClock::sample();
         let loop_clock: Arc<dyn LoopClock> = Arc::new(OsClock::new(clock));
@@ -571,6 +570,14 @@ const fn reason_label(r: CloseReason) -> &'static str {
         CloseReason::Server(_) => "server",
     }
 }
+
+/// The call's overlay could not start (`SessionDeps::overlay`, or the desktop's native window), so
+/// the call is not started.
+pub(crate) const OVERLAY_UNAVAILABLE: Refusal = Refusal {
+    code: error_codes::UNAVAILABLE,
+    reason: "OVERLAY_UNAVAILABLE",
+    message: "the call was not started: the ink overlay could not be created",
+};
 
 /// A refusal, typed (`data.type`, `data.reason`). Its reasons are listed in
 /// `docs/reference/errors.md` (the docs test reads the reason literals in this crate's top-level files).

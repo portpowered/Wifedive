@@ -8,6 +8,8 @@ use portos_skydive_core::input::InputKind;
 use portos_skydive_core::schedule::Emitted;
 use portos_skydive_core::wire::types::ResultCode;
 
+use portos_skydive_transport::profile::Size;
+
 use super::{EffectSink, LoopClock, Refused};
 use crate::rings::InRing;
 
@@ -25,6 +27,24 @@ mod windows;
 pub use windows::{WindowsOverlay, open_window};
 
 const FAIL: ResultCode = ResultCode::ExecutionFailed;
+
+/// A call's overlay, started as the call starts (`SessionDeps::overlay`). Implemented by
+/// [`FakeOverlay`] (an offscreen surface for calls with synthetic media) and by
+/// [`OverlayThread`] itself: the desktop's deps open the native window, bound to the display
+/// grant, before the call.
+pub trait OverlayStart: Send {
+    /// The overlay's thread, its surface the size of `screen`.
+    ///
+    /// # Errors
+    /// The surface or its thread could not be made.
+    fn start(self: Box<Self>, screen: Size) -> std::io::Result<OverlayThread>;
+}
+
+impl OverlayStart for OverlayThread {
+    fn start(self: Box<Self>, _: Size) -> std::io::Result<OverlayThread> {
+        Ok(*self)
+    }
+}
 
 pub(crate) fn sink(lane: Option<&mut OverlayThread>, reports: InRing<InputKind>, time: Arc<dyn LoopClock>) -> Box<dyn EffectSink> {
     if let Some(lane) = lane {

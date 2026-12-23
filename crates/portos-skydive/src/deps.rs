@@ -18,7 +18,6 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_input::executor::{FixedMap, MapSource};
 use portos_skydive_input::fake::FakeSink;
-use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 use portos_skydive_transport::{Profile, SkydiveError};
 
@@ -31,24 +30,13 @@ use crate::edge::capture::avatar::Pids as AvatarPids;
 use crate::edge::desktop::{DesktopStart, NoDesktop};
 use crate::edge::hooks::{HookStart, NoHooks};
 use crate::edge::input::{InputStart, SinkLane};
-pub use crate::edge::overlay::FakeOverlay;
 use crate::edge::overlay::OverlayThread;
+pub use crate::edge::overlay::{FakeOverlay, OverlayStart};
 use crate::edge::{MediaLane, MediaStart, StoreStart};
 use crate::ledger_file::HeldFile;
-use crate::session::{Refusal, SessionDeps};
+use crate::session::{OVERLAY_UNAVAILABLE, Refusal, SessionDeps};
 use crate::worker::MakeDeps;
 use sign_in::credentials;
-
-/// An offscreen surface for synthetic calls or the native window already bound to the grant.
-pub trait OverlayStart: Send {
-    fn start(self: Box<Self>, screen: Size) -> std::io::Result<OverlayThread>;
-}
-
-impl OverlayStart for OverlayThread {
-    fn start(self: Box<Self>, _: Size) -> std::io::Result<OverlayThread> {
-        Ok(*self)
-    }
-}
 
 /// The history number a new conversation gets.
 const FIRST_HISTORY: u64 = 1;
@@ -266,12 +254,6 @@ fn real_input(
     };
     Ok(((input, Box::new(OsDesktop { flags, grant, secure_wait: config.secure_wait() })), overlay))
 }
-
-pub(crate) const OVERLAY_UNAVAILABLE: Refusal = Refusal {
-    code: portos_jsonrpc::error_codes::UNAVAILABLE,
-    reason: "OVERLAY_UNAVAILABLE",
-    message: "the call was not started: the ink overlay could not be created",
-};
 
 /// Built for tests (`test-util`), the real sink sits behind the test hook's veto (wire Task 23,
 /// `edge::veto`), outside the held-input file, so a refused key reaches neither; off unless a test

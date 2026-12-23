@@ -9,8 +9,7 @@ use portos_skydive_overlay::window::{Rect, WindowSurface, WindowTeardown};
 use portos_skydive_overlay::{Command, Point, Pt, Rgba};
 use portos_skydive_transport::profile::Size;
 
-use super::OverlayThread;
-use crate::deps::OverlayStart;
+use super::{OverlayStart, OverlayThread};
 
 const HISTORY: usize = 256;
 
