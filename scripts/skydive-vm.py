@@ -7,6 +7,7 @@ check it, join it, take it down (docs/guides/skydive-cloud-vm.md).
     python scripts/skydive-vm.py --vm ... check
     python scripts/skydive-vm.py --vm ... join --relay <host>:3478 --turn-credentials turn.json -- --robot sim --seconds 60
     python scripts/skydive-vm.py --vm ... down
+    python scripts/skydive-vm.py --vm ... trial all --relay <host>:3478 --turn-credentials turn.json --portos portos
 
 `--vm` and `--key` may come from SKYDIVE_VM and SKYDIVE_VM_KEY instead. The VM is the one the
 guide sets up: Docker, the robot's settings in /etc/skydive/robot.toml, and the secret folders under
@@ -23,6 +24,11 @@ guide sets up: Docker, the robot's settings in /etc/skydive/robot.toml, and the 
 - `join` runs this desktop's `skydive-roborock join` against it; the arguments after `--` are the
   far run's (before its `answer`). `--config /config/robot.toml` is added first.
 - `down` removes the container (the sessions stay in the `skydive-data` volume).
+- `trial` runs named, repeatable trials (docs/development/skydive-azure-tests.md and
+  skydive-resource-tests.md) and prints `ok` or `FAIL` per check, redacted: no address, ID or token.
+  `all` is the quick set; `az3-expiry` waits for the injected token's end, and `resources`, `local`
+  and `vm-plain` are the measured runs. Anything that drives uses `--robot sim`; the real robot is
+  opened only `--stationary`. Exits 1 when a trial failed.
 
 Exit codes: the command's own (ssh, docker, skydive-roborock); 2 for a usage or input error.
 Standard library only.
