@@ -15,6 +15,7 @@
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --stationary   # the camera only: it never moves
 //! skydive-roborock join vm --container robot-kitchen -- --config /config/robot.toml
 //!                                                    # talk to a run on a VM, see its panel
+//! skydive-roborock idle                               # an attended container's first process
 //! ```
 //!
 //! `--robot portos` drives the robot through Port OS Cloud with this computer's Port OS link
@@ -27,7 +28,9 @@
 //! where it is, and every move and sound is refused). Stop
 //! with Ctrl-C, `SIGTERM` or `--seconds` (or the model hangs up): the queue is cleared and the
 //! robot halted (`stop-session`) at once, then the call ends, remote control ends and the camera
-//! disconnects. A second Ctrl-C halts the robot again (waiting at most 1 s) and exits. Nothing is
+//! disconnects. A second Ctrl-C halts the robot again (waiting at most 1 s) and exits. A run on an
+//! injected token (`--portos-token-file`) stops itself the same way 90 s before the token expires,
+//! unless a fresh one is written over the file (`skydive_roborock::token`). Nothing is
 //! written unless `--record` names a directory or `--session` names a session (see
 //! `skydive_roborock::sessions`); a session keeps its macros in `macros.json` in its folder, and
 //! every run that got as far as opening it, failed or not, adds a line to its run log. The exit
@@ -294,6 +297,10 @@ enum Command {
     /// <container> skydive-roborock <args after --> answer`, swaps the offer and the answer over
     /// that pipe, then sends this computer's microphone and shows the panel, through the TURN relay.
     Join(JoinArgs),
+    /// Keep an attended container idle for `join` (its first process, `docker run ... idle`): on
+    /// `docker stop` it passes the stop to the runs in the container, waits for them to end and
+    /// exits 0. Linux containers only.
+    Idle,
 }
 
 /// `join`'s own arguments.
@@ -543,6 +550,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Answer) => answer_main(&args, &settings, &log),
         Some(Command::Join(j)) => join_main(&settings, &log, j),
+        Some(Command::Idle) => skydive_roborock::idle::run(&|line| log.say("idle", line)),
         None => run(&args, &settings, &log, view.as_ref(), None),
     });
     match result {
@@ -649,7 +657,33 @@ fn portos_preflight(args: &Args, settings: &Settings, log: &Log) -> Result<PortO
     if let Some(pin) = &pin {
         log.redact_exact(pin);
     }
-    Ok((portos_controller(args, settings, log)?, pin))
+    let signed_in = portos_controller(args, settings, log)?;
+    token_lasts_for_a_run(settings)?;
+    Ok((signed_in, pin))
+}
+
+/// An injected token that the run's token watch would stop at once is refused before anything
+/// starts: the camera would open only to close again.
+fn token_lasts_for_a_run(settings: &Settings) -> Result<(), Failure> {
+    use skydive_roborock::token;
+    let Some(exp) = settings.portos_token_file.as_ref().and_then(|p| TokenSource::file(p).expires_at()) else {
+        return Ok(());
+    };
+    let now = portos_cloud::unix_now();
+    if now < token::stop_at(exp, token::STOP_LEAD) {
+        return Ok(());
+    }
+    Err(Failure::new(
+        skydive_roborock::exit::NOT_SIGNED_IN,
+        portos_jsonrpc::error_codes::DENIED,
+        "TOKEN_EXPIRED",
+        format!(
+            "the injected Port OS token expires in {} s: too soon for a run, which stops {} s before it does; inject a fresh one with \
+             `portos cloud token --export`",
+            exp.saturating_sub(now),
+            token::stop_before_secs()
+        ),
+    ))
 }
 
 /// `--record DIR`: the timeline written there and the recorder; the timeline in memory otherwise.
@@ -793,7 +827,12 @@ fn drive_run(
     match log.format() {
         // `answer`'s standard output may be gone with `join`: the session is still saved below.
         LogFormat::Text => print_line(&summary),
-        LogFormat::Json => log.line("info", "summary", json!({ "msg": summary, "moves": timeline.moves_answered() })),
+        // The camera's pictures decoded and the panels drawn: what CPU per fresh frame divides by.
+        LogFormat::Json => log.line(
+            "info",
+            "summary",
+            json!({ "msg": summary, "moves": timeline.moves_answered(), "camera_frames": rig.camera().frames_received(), "panels": app.painted() }),
+        ),
     }
     *moves = timeline.moves_answered();
     // A sign-in that went away mid-run is why the run ended, whatever the call said.
@@ -1104,6 +1143,9 @@ fn start_portos(
         let stop = stop.clone();
         messenger.on_signed_out(move || stop.stop());
     }
+    if let Some(path) = &settings.portos_token_file {
+        watch_token(path, &messenger, log);
+    }
     let path = camera_path(settings, log)?;
     let opts = CameraOptions { pin, ..CameraOptions::default() };
     let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
@@ -1129,6 +1171,32 @@ fn start_portos(
     let rig = PortOsRig::start(dyn_messenger, remote_control, Box::new(path), &opts)
         .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
     Ok((rig, messenger))
+}
+
+/// Stops the run shortly before the injected Port OS token stops being usable, while it can still
+/// halt the robot, and tells when a fresh one moves that later ([`skydive_roborock::token`]).
+fn watch_token(path: &Path, messenger: &Arc<EndpointMessenger>, log: &Log) {
+    use skydive_roborock::token::{self, TokenNews};
+    let (log, before) = (log.clone(), token::stop_before_secs());
+    let span = |s: u64| if s >= 120 { format!("{} min", s / 60) } else { format!("{s} s") };
+    token::watch(TokenSource::file(path), messenger, (token::STOP_LEAD, token::LOOK_EVERY), move |news| {
+        match news {
+        TokenNews::Lasts { stops_in } => log.say(
+            "token",
+            &format!("the injected Port OS token lets this run go on for {} (it stops {before} s before the token expires, unless a fresh one is injected)", span(stops_in)),
+        ),
+        TokenNews::Fresh { stops_in } => {
+            log.say("token", &format!("a fresh Port OS token was injected: this run can go on for {} more", span(stops_in)));
+        }
+        TokenNews::Expiring { expires_in } => log.warn(
+            "token",
+            &format!(
+                "the injected Port OS token expires in {expires_in} s and no fresh one came: stopping the run while the robot can still be \
+                 stopped (inject one with `portos cloud token --export`)"
+            ),
+        ),
+    }
+    });
 }
 
 /// The camera's socket, with its public address from STUN.
@@ -1456,7 +1524,7 @@ fn watch_ctrl_c_saying(stop: &Stop, last_stop: &LastStop, log: &Log, line: &'sta
     });
 }
 
-/// The next Ctrl-C or `SIGTERM`; false when neither can be watched.
+/// The next Ctrl-C or `SIGTERM` (Ctrl-Break on Windows); false when none can be watched.
 async fn interrupted() -> bool {
     #[cfg(unix)]
     {
@@ -1469,7 +1537,19 @@ async fn interrupted() -> bool {
             r = term.recv() => r.is_some(),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Ctrl-Break too: a console's other stop key, and the one a program can send a process
+        // group it started (`join` under a test runner).
+        let Ok(mut brk) = tokio::signal::windows::ctrl_break() else {
+            return tokio::signal::ctrl_c().await.is_ok();
+        };
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r.is_ok(),
+            r = brk.recv() => r.is_some(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         tokio::signal::ctrl_c().await.is_ok()
     }

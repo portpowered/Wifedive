@@ -171,6 +171,59 @@ fn a_run_with_an_expired_token_exits_not_signed_in_before_anything_starts() {
     assert!(!store.join("t").exists(), "no session was opened");
 }
 
+/// AZ-3: a token still valid, but too close to its end for the run's token watch to let it go on,
+/// is refused at start the same way, saying why, instead of opening the camera only to close it.
+#[test]
+fn a_run_on_a_token_about_to_expire_is_refused_before_anything_starts() {
+    let s = Scratch::new();
+    // Past Port OS's own 60 s margin (so the token is still sent), inside the run's 90 s.
+    let token = s.token(now() + 80);
+    let store = s.path("store");
+    let args = ["--robot", "portos", "--endpoint", &endpoint(), "--portos-token-file", &token, "--no-agent", "--log", "json"];
+    let out = s.run(&[&args[..], &["--store", store.to_str().unwrap(), "--session", "t", "--new"]].concat());
+    assert_eq!(code(&out), i32::from(exit::NOT_SIGNED_IN), "{}", text(&out));
+    let lines = json_lines(&out);
+    let last = lines.last().unwrap();
+    assert_eq!(last["error"]["reason"], "TOKEN_EXPIRED");
+    assert!(last["error"]["message"].as_str().unwrap().contains("too soon for a run"), "{last}");
+    assert!(!store.join("t").exists(), "no session was opened");
+}
+
+/// `idle`, an attended container's first process: on Linux a `SIGTERM` ends it at once with 0 (not
+/// being PID 1 here, it passes the stop to nobody); elsewhere it is refused as a usage error.
+#[test]
+fn idle_ends_on_sigterm_and_is_linux_only() {
+    let s = Scratch::new();
+    if !cfg!(target_os = "linux") {
+        let out = s.run(&["idle"]);
+        assert_eq!(code(&out), i32::from(exit::USAGE), "{}", text(&out));
+        assert!(text(&out).contains("Linux container"), "{}", text(&out));
+        return;
+    }
+    let mut c = s.bin();
+    c.arg("idle").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let waiting = rx.recv_timeout(RUN_LIMIT).unwrap_or_else(|_| {
+        let _ = child.kill();
+        panic!("idle never said it was waiting")
+    });
+    assert!(waiting.contains("not the container's first process"), "{waiting}");
+    let killed = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(killed.success());
+    let out = finish(child);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    reader.join().unwrap();
+    assert!(rx.try_iter().any(|l| l == "idle: stopped"), "it said it stopped");
+}
+
 /// An expired ChatGPT sign-in ends an agent run before the robot starts, with the same code.
 #[test]
 fn an_expired_chatgpt_sign_in_exits_not_signed_in() {

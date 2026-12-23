@@ -16,6 +16,7 @@ pub mod config;
 pub mod controls;
 pub mod exit;
 pub mod font;
+pub mod idle;
 pub mod keys;
 pub mod letters;
 pub mod line;
@@ -36,6 +37,7 @@ pub mod sessions;
 pub mod sim;
 pub mod sounds;
 pub mod timeline;
+pub mod token;
 pub mod view;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};

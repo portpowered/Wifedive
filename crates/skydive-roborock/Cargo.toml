@@ -45,6 +45,12 @@ tracing-subscriber.workspace = true
 # with dlopen at run time, so no system library is needed to build.
 minifb = "0.28"
 
+# `idle`, an attended container's first process, passes `docker stop` on to the runs in it
+# (kill(-1), waitpid). Already in Cargo.lock through skydive-linux, x11rb and tempfile; nothing is
+# downloaded, and its safe API keeps this crate free of `unsafe`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
 tempfile.workspace = true
