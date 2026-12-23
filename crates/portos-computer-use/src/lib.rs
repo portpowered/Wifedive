@@ -13,17 +13,21 @@
 //! does.
 //!
 //! The OS work sits behind [`ComputerBackend`]. This build has the
-//! deterministic [`FakeBackend`] and, on Windows, the native backend
-//! (`native_windows`); [`LocalBackend`] picks one by the instance's
+//! deterministic [`FakeBackend`] and the native backend on Windows
+//! (`native_windows`) and on Linux with X11 (`native_linux`); [`LocalBackend`] picks one by the instance's
 //! `backend` setting. When the daemon runs in the user's session, its
 //! worker runs the backend in-process. When it does not, the backend lives
 //! in the user-session helper and the worker reaches it through
 //! [`RemoteBackend`] (the helper protocol in [`remote`]), which the daemon
 //! connects via the user-session [`broker`].
 //!
-//! Not yet: native backends for macOS and Linux, UI Automation elements on
-//! Windows, and the consent prompt, session indicator and stop control of
-//! the computer-use contract.
+//! Live desktop input outside a session is guarded by policy that lives
+//! here too: the display grant ([`grant`]) and physical takeover
+//! ([`takeover`]); a backend's activity monitor only reports.
+//!
+//! Not yet: a native backend for macOS, UI Automation elements on Windows,
+//! AT-SPI elements on Linux, and the consent prompt, session indicator and
+//! stop control of the computer-use contract.
 
 mod actions;
 pub mod backend;
@@ -35,10 +39,13 @@ pub mod encode;
 pub mod fake;
 pub mod grant;
 pub mod local;
+#[cfg(target_os = "linux")]
+pub mod native_linux;
 #[cfg(windows)]
 pub mod native_windows;
 mod open;
 pub mod remote;
+pub mod takeover;
 pub mod transport;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -56,6 +63,7 @@ pub use crate::fake::FakeBackend;
 pub use crate::grant::{DisplayGrant, DisplaySelection};
 pub use crate::local::LocalBackend;
 pub use crate::remote::{RemoteBackend, serve_backend};
+pub use crate::takeover::{Takeover, UserActive};
 
 pub const ROUTE_ID: &str = "computer";
 /// Every `computer-use` operation the engine implements.

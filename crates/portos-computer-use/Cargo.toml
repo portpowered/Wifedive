@@ -1,6 +1,6 @@
 [package]
 name = "portos-computer-use"
-description = "The bundled computer-use plugin: session policy, observation binding, the native backend seam and the Windows backend."
+description = "The bundled computer-use plugin: session policy, observation binding, the native backend seam and the Windows and Linux (X11) backends."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,6 +27,15 @@ tokio.workspace = true
 [target.'cfg(windows)'.dependencies]
 portos-ipc-security.workspace = true
 portos-windows-desktop.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+portos-desktop-contract.workspace = true
+portos-linux-desktop.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+portos-linux-desktop = { workspace = true, features = ["test-util"] }
+# The Linux backend's tests make their own windows on a private Xvfb.
+x11rb = "0.13"
 
 [lints]
 workspace = true

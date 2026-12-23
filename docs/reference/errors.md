@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: Skydive's [`NO_CREDENTIALS`](#no_credentials), [`CREDENTIALS_INVALID`](#credentials_invalid), [`SERVER_UNREACHABLE`](#server_unreachable), [`TRANSPORT`](#transport), [`STAGE_TIMEOUT`](#stage_timeout), [`SESSION_CREATED_MISMATCH`](#session_created_mismatch), [`SERVER_ERROR`](#server_error), [`SERVER_CLOSED`](#server_closed), [`SKYDIVE_CALL_ENDED`](#skydive_call_ended), [`SKYDIVE_NOT_INTERACTIVE`](#skydive_not_interactive), [`SKYDIVE_NOT_CONFIGURED`](#skydive_not_configured), [`SCREEN_CAPTURE_UNAVAILABLE`](#screen_capture_unavailable), [`OVERLAY_UNAVAILABLE`](#overlay_unavailable), [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](#skydive_overlay_teardown_failed), [`SECURE_DESKTOP`](#secure_desktop), [`SKYDIVE_SUSPENDED`](#skydive_suspended) and [`DATA_DIR_UNWRITABLE`](#data_dir_unwritable), then [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`USAGE_UNAVAILABLE`](#usage_unavailable), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`WIFEDIVE_NOT_AVAILABLE`](#wifedive_not_available), [`WIFEDIVE_UNREACHABLE`](#wifedive_unreachable), [`WIFEDIVE_CALL_FAILED`](#wifedive_call_failed), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`SIGN_IN_FAILED`](#sign_in_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`WIFEDIVE_SETUP_FAILED`](#wifedive_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
+- Reasons: Skydive's [`NO_CREDENTIALS`](#no_credentials), [`CREDENTIALS_INVALID`](#credentials_invalid), [`SERVER_UNREACHABLE`](#server_unreachable), [`TRANSPORT`](#transport), [`STAGE_TIMEOUT`](#stage_timeout), [`SESSION_CREATED_MISMATCH`](#session_created_mismatch), [`SERVER_ERROR`](#server_error), [`SERVER_CLOSED`](#server_closed), [`SKYDIVE_CALL_ENDED`](#skydive_call_ended), [`SKYDIVE_NOT_INTERACTIVE`](#skydive_not_interactive), [`SKYDIVE_NOT_CONFIGURED`](#skydive_not_configured), [`SCREEN_CAPTURE_UNAVAILABLE`](#screen_capture_unavailable), [`OVERLAY_UNAVAILABLE`](#overlay_unavailable), [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](#skydive_overlay_teardown_failed), [`SECURE_DESKTOP`](#secure_desktop), [`SKYDIVE_SUSPENDED`](#skydive_suspended) and [`DATA_DIR_UNWRITABLE`](#data_dir_unwritable), then [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`USAGE_UNAVAILABLE`](#usage_unavailable), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`WIFEDIVE_NOT_AVAILABLE`](#wifedive_not_available), [`WIFEDIVE_UNREACHABLE`](#wifedive_unreachable), [`WIFEDIVE_CALL_FAILED`](#wifedive_call_failed), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`SIGN_IN_FAILED`](#sign_in_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`WIFEDIVE_SETUP_FAILED`](#wifedive_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed), and the [`skydive` command line's](#the-skydive-command-line) [`NO_INTERACTIVE_SESSION`](#no_interactive_session).
 
 ### `OVERLOADED`
 
@@ -88,7 +88,7 @@ Reasons: Skydive's [`TOO_LARGE`](#too_large), [`UNSUPPORTED_OPERATION`](#unsuppo
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: Skydive's [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running), [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy), [`WIFEDIVE_REFUSED`](#wifedive_refused), and the [`skydive` command line's](#the-skydive-command-line) [`SESSION_IN_USE`](#session_in_use).
+Reasons: Skydive's [`SKYDIVE_ALREADY_RUNNING`](#skydive_already_running), [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy), [`WIFEDIVE_REFUSED`](#wifedive_refused), [`USER_ACTIVE`](#user_active), and the [`skydive` command line's](#the-skydive-command-line) [`SESSION_IN_USE`](#session_in_use).
 
 ## Reasons
 
@@ -130,6 +130,8 @@ window forward or rejects a restore or focus request. Enter reports `failed` / `
 
 Type `DENIED`, exit code 8. A whole-display session (the droid's Wifedive call) has no display to act on: the instance's `display_grant` is `"off"` (the default), or the granted monitor is not connected. Nothing was sent. The droid shows **Choose a screen**. Set `display_grant` in the computer-use instance's `[config]`. A Wifedive call refuses to start with it too when the Wifedive instance's `display` is `"off"` or not set (the default: setup skipped, or the screen step not finished); choose a screen in Droid settings (**Screen and microphone**, with the tick), or set `display` yourself (see [its settings](config.md#wifedive-plugin-settings-config) for what that grants). The same reason comes back for a step after the display session ended (lock, logoff, the grant turned off); that one is never shown as a card, because the call already ended, and a session that ended never resumes by itself. A Wifedive call whose display is disconnected while it runs ends with this reason (anything it held is let go first), and the droid shows **Choose a screen**. A display missing at one look only (a mode change, a driver reset) refuses steps meanwhile; missing at two looks in a row ends the call.
 
+The [`skydive` command line](#the-skydive-command-line) uses it too, exit code 2: on Linux, `skydive run --desktop` with the model needs `--display-grant primary` (or `monitor:<name>`), and was refused before anything was opened or written. The same exit comes when the named monitor is not on the X11 display (the message lists the monitors it has), or after the run's input was revoked.
+
 #### `OUTSIDE_GRANT`
 
 Type `DENIED`, exit code 8. The point, or the window that keys would go to, is not on the granted monitor (or there is no such window). Nothing was sent. In a Wifedive call the step is answered `failed` to the model and the daemon's log names the reason; the call goes on.
@@ -142,13 +144,17 @@ Type `DENIED`, exit code 8. The input would have landed on a Port OS window (the
 
 Type `DENIED`, exit code 8. The target window belongs to a program running as administrator, so Windows would silently drop the input, or Port OS could not tell whether it does. Nothing was sent; the message names the program. Use it yourself, or run it normally. In a Wifedive call the step is answered `failed` to the model and the daemon's log names the program. The `refused` attribute counts the step with the fixed reason `ELEVATED_TARGET`, the droid shakes its head once, and the call continues.
 
+#### `USER_ACTIVE`
+
+Type `CONFLICT`. The person is using their own keyboard or mouse (on Linux, an X11 input event that did not come from XTEST), so the agent's input was refused and anything it held was let go. Nothing was sent. The message says how long to wait: steps go through again once the person has been still for 1.5 seconds. Look again before acting, because the screen may have changed. The `skydive` command line's guarded desktop on Linux answers a model's step with it.
+
 #### `SESSION_EXPIRED`
 
 Type `NOT_FOUND`. The session ended, timed out or never existed. Sessions do not survive a helper restart. Start a new one.
 
 #### `SESSION_UNAVAILABLE`
 
-Type `UNAVAILABLE`. No interactive desktop session is reachable, usually because the desktop helper is not running or the user is signed out. Nothing was sent. Open sessions end.
+Type `UNAVAILABLE`. No interactive desktop session is reachable, usually because the desktop helper is not running or the user is signed out. On Linux the native backend also returns it when there is no X11 display to bind to: a pure Wayland session, no `DISPLAY` and no local graphical login of this user, or an X server that refuses the connection; the message says which. Nothing was sent. Open sessions end.
 
 #### `STALE_OBSERVATION`
 
@@ -160,7 +166,7 @@ Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked f
 
 #### `BACKEND_UNAVAILABLE`
 
-Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows only so far; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
+Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows and for Linux under X11 so far; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
 
 #### `OBSERVE_INVALID`
 
@@ -1145,7 +1151,11 @@ Type `UNSUPPORTED`, exit code 4. `skydive run --desktop` on an OS with no deskto
 
 #### `DESKTOP_POLICY_MISSING`
 
-Type `UNSUPPORTED`, exit code 2. `skydive run --desktop` with the model: refused until permission and activity checks stand in front of the real mouse and keyboard, as they do for Wifedive. Nothing was opened or written. For desktop control with those checks, use Wifedive (`portos wifedive`). `skydive run --desktop --no-agent` still checks the screen capture.
+Type `UNSUPPORTED`, exit code 2. On Windows, `skydive run --desktop` with the model: refused until permission and activity checks stand in front of the real mouse and keyboard, as they do for Wifedive. (On Linux under X11 they do: there the run needs [`--display-grant`](#display_grant_required) instead.) Nothing was opened or written. For desktop control with those checks, use Wifedive (`portos wifedive`). `skydive run --desktop --no-agent` still checks the screen capture.
+
+#### `NO_INTERACTIVE_SESSION`
+
+Type `UNAVAILABLE`, exit code 1. Linux: `skydive run --desktop` found no `DISPLAY` of its own and no active local X11 login of the same user to bind to. This happens from a service or an SSH shell while nobody is logged in at the screen. Nothing was opened or written. Log in at the computer's screen (an X11 session), run it from a terminal there, or set `DISPLAY` (and `XAUTHORITY`) yourself, for example under `xvfb-run`.
 
 #### `SESSION_IN_USE`
 

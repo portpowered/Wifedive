@@ -2,7 +2,8 @@
 //! engine (the facade `skydive`, the session engine `portos-skydive-session` and the
 //! `portos-skydive-*` crates under them) depends on no Port OS crate and on no add-on or consumer,
 //! but the listed edges that the engine carve removes. Desktop control lives in the OS add-ons
-//! (`skydive-windows`), which the CLI pulls in per OS, and the Wifedive worker (`portos-skydive`)
+//! (`skydive-windows`, `skydive-linux`, on `portos-windows-desktop` and `portos-linux-desktop`),
+//! which the CLI pulls in per OS, and the Wifedive worker (`portos-skydive`)
 //! is a consumer of the session engine, never a dependency of the facade.
 //!
 //! The session engine's source names none of the worker's or the desktop's modules, and it has no
@@ -142,6 +143,24 @@ fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_window
     assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{addon:?}");
 }
 
+#[test]
+fn the_facade_has_no_direct_linux_desktop_edge_and_the_add_on_has_it_on_linux_only() {
+    let (_, edges) = graph();
+    let to = |from: &str, to: &str| edges.iter().filter(|e| e.from == from && e.to == to).collect::<Vec<_>>();
+    let linux = Some(r#"cfg(target_os = "linux")"#);
+    // The direct edge only: on Linux the session engine reaches the X11 crate through the allowed
+    // `portos-skydive-session → portos-computer-use` edge, until the engine carve.
+    assert!(to("skydive", "portos-linux-desktop").is_empty(), "the facade must not depend on portos-linux-desktop directly");
+    for from in ["skydive-linux", "portos-computer-use"] {
+        let desktop = to(from, "portos-linux-desktop");
+        assert!(!desktop.is_empty(), "{from} drives the X11 desktop through portos-linux-desktop");
+        assert!(desktop.iter().all(|e| e.target.as_deref() == linux), "{desktop:?}");
+    }
+    // The CLI pulls the add-on in on Linux only.
+    let addon = to("skydive-cli", "skydive-linux");
+    assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == linux), "{addon:?}");
+}
+
 /// Everything `from` reaches through the edges `keep` keeps.
 fn reached<'a>(edges: &'a [Edge], from: &'a str, keep: impl Fn(&Edge) -> bool) -> BTreeSet<&'a str> {
     let mut reached = BTreeSet::from([from]);
@@ -176,6 +195,14 @@ fn off_windows_the_engine_builds_without_the_win32_crate() {
     assert!(reached.contains("portos-desktop-contract"), "the engine's keys come from the contract: {reached:?}");
     assert!(!reached.contains("portos-windows-desktop"), "{reached:?}");
     assert!(!reached.contains("skydive-sound"), "{reached:?}");
+}
+
+#[test]
+fn off_linux_the_engine_builds_without_the_x11_crate() {
+    let (_, edges) = graph();
+    // Everything the facade reaches through edges that are not limited to Linux.
+    let reached = reached(&edges, "skydive", |e| e.target.as_deref() != Some(r#"cfg(target_os = "linux")"#));
+    assert!(!reached.contains("portos-linux-desktop"), "{reached:?}");
 }
 
 /// The session engine's source, every file of which is scanned.

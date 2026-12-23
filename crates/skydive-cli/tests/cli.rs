@@ -1,6 +1,7 @@
 //! The `skydive` binary as people run it: the grid game without a model, the desktop refusals (on
-//! macOS, and on Linux without an X11 display), `check`, and saved sessions. Temporary store folders only; the one call talks to the
-//! fake model server on loopback.
+//! macOS, on Windows with the model, and on Linux without an X11 display or a display grant), the
+//! guarded Linux desktop against a private Xvfb, `check`, and saved sessions. Temporary store
+//! folders only; the calls talk to the fake model server on loopback.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -123,28 +124,28 @@ fn desktop_under_pure_wayland_is_refused_before_anything_is_opened() {
     let v = error_json(&out);
     assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED")));
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
-    // No display at all: the capture is unavailable, exit 1.
+    // No display at all: the capture is unavailable, exit 1. Where systemd-logind reports logins
+    // of this user but no local X11 one (an SSH shell), the reason says so.
     let out = run_without_display(&["run", "--desktop", "--no-agent", "--session", "d", "--store", store], false);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert_eq!(error_json(&out)["error"]["reason"].as_str(), Some("SCREEN_CAPTURE_UNAVAILABLE"));
+    let reason = error_json(&out)["error"]["reason"].as_str().map(str::to_owned);
+    assert!(matches!(reason.as_deref(), Some("SCREEN_CAPTURE_UNAVAILABLE" | "NO_INTERACTIVE_SESSION")), "{reason:?}");
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
 }
 
-/// Under X11 (Xvfb in CI: `xvfb-run -a`), one capture is reported and no input is sent.
+/// Under X11 (a private Xvfb; skipped where there is none), one capture is reported and no input is sent.
 #[cfg(target_os = "linux")]
 #[test]
 fn desktop_without_the_model_captures_the_x11_screen_once() {
-    if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
-        eprintln!("skipped: DISPLAY is not set (run under xvfb-run -a)");
-        return;
-    }
+    let Some(xvfb) = portos_linux_desktop::fixture::Xvfb::start(800, 600) else { return };
+    let display = xvfb.session().display.clone();
     let tmp = tempfile::tempdir().unwrap();
-    let t = ok(&run(&["run", "--desktop", "--no-agent", "--store", tmp.path().to_str().unwrap()]));
+    let t = ok(&run_env(&["run", "--desktop", "--no-agent", "--store", tmp.path().to_str().unwrap()], &[("DISPLAY", display.as_str())]));
     assert!(t.contains("desktop: captured the screen into a ") && t.contains("no input was sent"), "{t}");
     assert_eq!(entries(tmp.path()), 0, "nothing is written without --session");
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
 #[test]
 fn desktop_with_the_model_is_refused_until_it_has_a_policy_layer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -156,6 +157,86 @@ fn desktop_with_the_model_is_refused_until_it_has_a_policy_layer() {
     let v = error_json(&out);
     assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
+}
+
+/// On Linux the model needs a display grant, refused before anything is opened; the grant is only
+/// for a desktop run with the model.
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_with_the_model_needs_a_display_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    let out = run_env(&["run", "--desktop", "--session", "d", "--store", store], &[("SKYDIVE_ERROR_FORMAT", "json")]);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(2), "{t}");
+    assert!(t.contains("--display-grant primary"), "{t}");
+    let v = error_json(&out);
+    assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("DISPLAY_GRANT_REQUIRED"), Some("DENIED")));
+    assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
+    for args in [
+        &["run", "--grid", "--no-agent", "--display-grant", "primary"][..],
+        &["run", "--desktop", "--no-agent", "--display-grant", "primary"],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("--display-grant is only for"), "{}", text(&out));
+    }
+}
+
+/// The guarded desktop end to end on a private Xvfb (D2, scripted): the fake model server takes the
+/// capture over WebRTC and sends one `press "a"`; it reaches the focused disposable window through
+/// the guarded input. A monitor the display does not have is refused before the call.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_model_drives_a_disposable_window_on_the_granted_monitor() {
+    use portos_linux_desktop::fixture::Xvfb;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, MapState, WindowClass};
+
+    let Some(xvfb) = Xvfb::start(1024, 768) else { return };
+    let display = xvfb.session().display.clone();
+    let env = [("DISPLAY", display.as_str()), ("SKYDIVE_ERROR_FORMAT", "json")];
+    let out =
+        run_env(&["run", "--desktop", "--display-grant", "monitor:HDMI-9", "--seconds", "5", "--test-server", "http://127.0.0.1:9"], &env);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(error_json(&out)["error"]["reason"].as_str(), Some("DISPLAY_GRANT_REQUIRED"));
+
+    let (conn, n) = x11rb::connect(Some(&display)).unwrap();
+    let root = conn.setup().roots[n].root;
+    let win = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x10_60_30).event_mask(EventMask::KEY_PRESS);
+    conn.create_window(0, win, root, 100, 100, 400, 300, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    let deadline = Instant::now() + RUN_LIMIT;
+    while conn.get_window_attributes(win).unwrap().reply().unwrap().map_state != MapState::VIEWABLE {
+        assert!(Instant::now() < deadline, "the window was not mapped");
+        std::thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    }
+    conn.set_input_focus(InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME).unwrap();
+    conn.flush().unwrap();
+
+    let fake = FakeSkydive::start(Script::press_a());
+    let endpoint = fake.endpoint();
+    let out = run_env(&["run", "--desktop", "--display-grant", "primary", "--seconds", "8", "--test-server", &endpoint], &env);
+    let t = ok(&out);
+    assert!(t.contains("the model may drive monitor") && t.contains("call ended"), "{t}");
+    assert_eq!(fake.script_error(), None, "{t}");
+    assert!(fake.script_finished(), "the fake got the command's result: {t}");
+    assert!(!fake.video_frames().is_empty(), "the capture went over WebRTC: {t}");
+    let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    let map = conn.get_keyboard_mapping(min, max - min + 1).unwrap().reply().unwrap();
+    let per = usize::from(map.keysyms_per_keycode);
+    let mut pressed = Vec::new();
+    while let Some(e) = conn.poll_for_event().unwrap() {
+        if let Event::KeyPress(k) = e
+            && k.event == win
+        {
+            pressed.push(map.keysyms[usize::from(k.detail - min) * per]);
+        }
+    }
+    assert!(pressed.contains(&u32::from(b'a')), "`a` reached the disposable window: {pressed:x?}; {t}");
 }
 
 #[test]
@@ -179,14 +260,17 @@ fn check_on_linux_names_the_display_or_why_there_is_none() {
     let none = store.path().join("none");
     let t = ok(&run_without_display(&["check", "--store", none.to_str().unwrap()], true));
     assert!(t.contains("✗ desktop control") && t.contains("Wayland is not supported yet"), "{t}");
-    let mut c = bin();
-    c.env("DISPLAY", ":99")
-        .args(["check", "--store", none.to_str().unwrap()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let t = ok(&finish(c.spawn().unwrap()));
-    assert!(t.contains("✓ desktop control") && t.contains("DISPLAY=:99") && t.contains("screen capture only"), "{t}");
+    // A display nobody serves: named, with why it cannot be used.
+    let t = ok(&run_env(&["check", "--store", none.to_str().unwrap()], &[("DISPLAY", ":65530")]));
+    assert!(t.contains("✗ desktop control") && t.contains("X11 display :65530"), "{t}");
+    // A private Xvfb: named, with its monitors, and what the model may do there.
+    let Some(xvfb) = portos_linux_desktop::fixture::Xvfb::start(640, 480) else { return };
+    let display = xvfb.session().display.clone();
+    let t = ok(&run_env(&["check", "--store", none.to_str().unwrap()], &[("DISPLAY", display.as_str())]));
+    assert!(
+        t.contains("✓ desktop control") && t.contains(&format!("display {display}; monitors: ")) && t.contains("--display-grant"),
+        "{t}"
+    );
 }
 
 #[test]

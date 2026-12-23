@@ -1,4 +1,5 @@
-//! One X11 screen, captured on demand: the root window (every monitor) as 4-byte BGRX pixels.
+//! One X11 screen, captured on demand: the root window (every monitor), or a part of it, as 4-byte
+//! BGRX pixels.
 //!
 //! With MIT-SHM (a local server, version 1.2) the server writes each picture straight into one
 //! shared buffer that is reused for every picture. Without it each picture is a plain `GetImage`
@@ -6,17 +7,27 @@
 
 use std::io;
 
-use skydive::{Frame, Size};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat, ImageOrder};
 use x11rb::rust_connection::RustConnection;
 
-use crate::display;
+use crate::session::X11Session;
 use crate::shm::{Mapping, bytes_for, fits};
+use crate::windows::Rect;
 
 /// The `GetImage` reply's header before the pixels.
 const REPLY_HEADER: usize = 32;
+
+/// A picture: 4-byte BGRX pixels (the fourth byte is not alpha), `stride` bytes a row. It borrows
+/// the [`Screen`]'s buffer until the next picture.
+#[derive(Debug, Clone, Copy)]
+pub struct Image<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub stride: usize,
+    pub pixels: &'a [u8],
+}
 
 /// An X11 screen to capture. Not shared between threads: a capture thread owns one.
 pub struct Screen {
@@ -38,15 +49,14 @@ fn x_error(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl Screen {
-    /// Connects to the X11 display (`DISPLAY`) and checks that its pixels are 32-bit BGRX.
+    /// Connects to the session's display and checks that its pixels are 32-bit BGRX.
     ///
     /// # Errors
-    /// No display or a Wayland session ([`crate::x11_display`]), the server refuses the connection,
-    /// or its pixel format is not 24-bit colour in 32-bit little-endian pixels.
-    pub fn open() -> io::Result<Screen> {
-        let name = display::x11_display()?;
-        let (conn, screen_num) = x11rb::connect(Some(&name))
-            .map_err(|e| io::Error::new(io::ErrorKind::ConnectionRefused, format!("cannot open the X11 display {name}: {e}")))?;
+    /// The server refuses the connection, or its pixel format is not 24-bit colour in 32-bit
+    /// little-endian pixels.
+    pub fn open(session: &X11Session) -> io::Result<Screen> {
+        let name = &session.display;
+        let (conn, screen_num) = crate::conn::connect(session)?;
         let setup = conn.setup();
         let screen = setup.roots.get(screen_num).ok_or_else(|| x_error(format!("display {name} has no screen {screen_num}")))?;
         check_format(setup, screen)?;
@@ -58,10 +68,10 @@ impl Screen {
         Ok(s)
     }
 
-    /// The screen's size as of the last picture.
+    /// The screen's size (width, height) as of the last picture.
     #[must_use]
-    pub fn size(&self) -> Size {
-        Size::new(u32::from(self.size.0), u32::from(self.size.1))
+    pub fn size(&self) -> (u32, u32) {
+        (u32::from(self.size.0), u32::from(self.size.1))
     }
 
     /// Whether pictures come through MIT-SHM (else plain `GetImage`).
@@ -95,38 +105,53 @@ impl Screen {
         Some(Grab::Shared { seg, map })
     }
 
-    /// The screen now, as BGRX pixels (`Frame::Bgra`; the fourth byte is not alpha). The frame
-    /// borrows this screen's buffer until the next picture.
+    /// The whole screen now. The picture borrows this screen's buffer until the next one.
     ///
     /// # Errors
     /// The connection broke or the server refused the request.
-    pub fn grab(&mut self) -> io::Result<Frame<'_>> {
+    pub fn grab(&mut self) -> io::Result<Image<'_>> {
+        self.grab_area(None)
+    }
+
+    /// The part of the screen in `rect` (root coordinates), clipped to the screen; an empty
+    /// part is an error.
+    ///
+    /// # Errors
+    /// The part is off the screen, the connection broke or the server refused the request.
+    pub fn grab_rect(&mut self, rect: Rect) -> io::Result<Image<'_>> {
+        self.grab_area(Some(rect))
+    }
+
+    fn grab_area(&mut self, rect: Option<Rect>) -> io::Result<Image<'_>> {
         let geometry = self.conn.get_geometry(self.root).map_err(x_error)?.reply().map_err(x_error)?;
         let size = (geometry.width, geometry.height);
         if size != self.size {
             self.resize(size);
         }
-        let (w, h) = size;
+        let (x, y, w, h) = match rect {
+            None => (0, 0, size.0, size.1),
+            Some(r) => clip(r, size).ok_or_else(|| x_error(format!("{r:?} is not on the {}x{} screen", size.0, size.1)))?,
+        };
         let len = bytes_for(w, h);
         let pixels = match &mut self.grab {
             Grab::Shared { seg, map } => {
-                let cookie = self.conn.shm_get_image(self.root, 0, 0, w, h, !0, ImageFormat::Z_PIXMAP.into(), *seg, 0).map_err(x_error)?;
+                let cookie = self.conn.shm_get_image(self.root, x, y, w, h, !0, ImageFormat::Z_PIXMAP.into(), *seg, 0).map_err(x_error)?;
                 let reply = cookie.reply().map_err(x_error)?;
                 let n = usize::try_from(reply.size).unwrap_or(usize::MAX);
                 if n < len {
-                    return Err(x_error(format!("ShmGetImage gave {n} bytes for a {w}x{h} screen")));
+                    return Err(x_error(format!("ShmGetImage gave {n} bytes for a {w}x{h} picture")));
                 }
                 map.bytes(len)
             }
             Grab::Plain { reply } => {
-                let cookie = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, w, h, !0).map_err(x_error)?;
+                let cookie = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, x, y, w, h, !0).map_err(x_error)?;
                 *reply = cookie.raw_reply().map_err(x_error)?;
                 reply
                     .get(REPLY_HEADER..REPLY_HEADER + len)
-                    .ok_or_else(|| x_error(format!("GetImage gave too few bytes for a {w}x{h} screen")))?
+                    .ok_or_else(|| x_error(format!("GetImage gave too few bytes for a {w}x{h} picture")))?
             }
         };
-        Ok(Frame::Bgra { width: u32::from(w), height: u32::from(h), stride: usize::from(w) * 4, pixels })
+        Ok(Image { width: u32::from(w), height: u32::from(h), stride: usize::from(w) * 4, pixels })
     }
 
     /// The screen changed size: keep the shared buffer if it still fits, else make a larger one
@@ -157,6 +182,17 @@ impl Drop for Screen {
     }
 }
 
+/// `rect` clipped to a `size` screen, as `GetImage` takes it; `None` when nothing is left.
+fn clip(r: Rect, size: (u16, u16)) -> Option<(i16, i16, u16, u16)> {
+    let (sw, sh) = (i64::from(size.0), i64::from(size.1));
+    let (x0, y0) = (i64::from(r.x).max(0), i64::from(r.y).max(0));
+    let (x1, y1) = ((i64::from(r.x) + i64::from(r.width)).min(sw), (i64::from(r.y) + i64::from(r.height)).min(sh));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some((i16::try_from(x0).ok()?, i16::try_from(y0).ok()?, u16::try_from(x1 - x0).ok()?, u16::try_from(y1 - y0).ok()?))
+}
+
 /// The root's pixels must be 24-bit colour in 32-bit little-endian pixels (BGRX in memory): what
 /// Xorg, Xwayland and Xvfb use at depth 24 or 32.
 fn check_format(setup: &xproto::Setup, screen: &xproto::Screen) -> io::Result<()> {
@@ -180,5 +216,20 @@ fn check_format(setup: &xproto::Setup, screen: &xproto::Screen) -> io::Result<()
                 setup.image_byte_order
             ),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_clipped_to_the_screen() {
+        let r = |x, y, width, height| Rect { x, y, width, height };
+        assert_eq!(clip(r(10, 20, 100, 50), (1280, 720)), Some((10, 20, 100, 50)));
+        assert_eq!(clip(r(-10, -20, 100, 50), (1280, 720)), Some((0, 0, 90, 30)));
+        assert_eq!(clip(r(1200, 700, 200, 200), (1280, 720)), Some((1200, 700, 80, 20)));
+        assert_eq!(clip(r(1280, 0, 10, 10), (1280, 720)), None);
+        assert_eq!(clip(r(0, 0, 0, 10), (1280, 720)), None);
     }
 }

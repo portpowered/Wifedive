@@ -4,6 +4,7 @@
 //! skydive run --grid                                  # the model plays the grid game
 //! skydive run --grid --no-agent                       # a scripted walker plays it instead (no model)
 //! skydive run --desktop --no-agent                    # one capture of this desktop (Windows, Linux X11)
+//! skydive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
 //! skydive run --grid --session practice               # save the agent's session
 //! skydive check                                       # what this computer can run
 //! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
@@ -61,11 +62,15 @@ struct RunArgs {
     /// The toy grid game, drawn in-process (every OS).
     #[arg(long)]
     grid: bool,
-    /// This computer's desktop (Windows, and Linux under X11, for now). Only with `--no-agent` for
-    /// now: the model is refused until permission and activity checks are in front of the real mouse
-    /// and keyboard.
+    /// This computer's desktop (Windows, and Linux under X11, for now). On Linux the model drives
+    /// the real mouse and keyboard only inside `--display-grant`, and stops whenever you use your own
+    /// keyboard or mouse. On Windows only with `--no-agent` for now.
     #[arg(long)]
     desktop: bool,
+    /// Linux, `--desktop` with the model: the one monitor it may drive, `primary` or
+    /// `monitor:<name>` (the names `skydive check` lists). Required there.
+    #[arg(long, value_name = "primary|monitor:NAME")]
+    display_grant: Option<String>,
     /// What the model should do: text, or @file to read it from a file.
     #[arg(long)]
     instructions: Option<String>,
@@ -143,6 +148,16 @@ fn os_name() -> &'static str {
 
 /// Whether this OS has a desktop add-on built in.
 const DESKTOP_BUILT: bool = cfg!(any(windows, target_os = "linux"));
+/// Whether this OS's add-on has the guarded live input the model needs (display grant, takeover,
+/// revocation): Linux under X11.
+const DESKTOP_GUARDED: bool = cfg!(target_os = "linux");
+
+/// What the model is told when it drives the desktop.
+#[cfg(target_os = "linux")]
+const DESKTOP_INSTRUCTIONS: &str = "You see this computer's screen and can use its mouse and keyboard, on one monitor only. \
+     The person can take over at any moment by using their own keyboard or mouse; then your input is refused \
+     (USER_ACTIVE) until they have been still for a moment: wait and look again. Input outside the granted \
+     monitor or into this program's own windows is refused too.";
 
 /// How a run's driving ended, for the session's run log.
 struct Ended {
@@ -156,8 +171,17 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
     if args.desktop && !DESKTOP_BUILT {
         return Err(Failure::platform_unsupported(os_name()));
     }
-    if args.desktop && !args.no_agent {
+    let live_desktop = args.desktop && !args.no_agent;
+    if live_desktop && !DESKTOP_GUARDED {
         return Err(Failure::desktop_policy_missing());
+    }
+    if args.display_grant.is_some() && !live_desktop {
+        return Err(Failure::usage("--display-grant is only for `skydive run --desktop` with the model"));
+    }
+    if live_desktop && args.display_grant.is_none() {
+        return Err(Failure::display_grant_required(
+            "`skydive run --desktop` with the model needs --display-grant primary (or monitor:<name>): the one monitor it may drive",
+        ));
     }
     if args.desktop {
         desktop_session()?;
@@ -181,7 +205,13 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             stop.stop();
         });
     }
-    let result = if args.grid { run_grid(args, &stop, session.as_mut()) } else { run_desktop() };
+    let result = if args.grid {
+        run_grid(args, &stop, session.as_mut())
+    } else if args.no_agent {
+        run_desktop()
+    } else {
+        run_desktop_live(args, &stop, session.as_mut())
+    };
     if let Some(s) = session {
         let ended = result.as_ref().ok();
         let line = RunLine {
@@ -259,8 +289,7 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     result.map(|(reason, reaction_ms)| Ended { reason, moves: w.steps, reaction_ms })
 }
 
-/// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent. (With the
-/// model it is refused before this, [`Failure::desktop_policy_missing`].)
+/// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent.
 fn run_desktop() -> Result<Ended, Failure> {
     let (size, picture) = capture_once()?;
     println!(
@@ -279,11 +308,47 @@ fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
 }
 
 /// The desktop's surface size and the picture size the model would be sent, from one capture of
-/// the X11 screen. The Linux add-on is built without its `input` feature: nothing here can send input.
+/// the X11 screen. No input is opened.
 #[cfg(target_os = "linux")]
 fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
-    let desktop = skydive_linux::desktop(skydive::Size::new(1920, 1080)).map_err(|e| desktop_failure(&e))?;
+    let x11 = skydive_linux::session::resolve().map_err(session_failure)?;
+    let desktop = skydive_linux::desktop_on(&x11, skydive::Size::new(1920, 1080)).map_err(|e| desktop_failure(&e))?;
     Ok((desktop.surface.size(), desktop.surface.picture_size()))
+}
+
+/// `run --desktop` with the model (Linux, X11): the model drives the real mouse and keyboard
+/// through the guarded input: only on the granted monitor, never into this program's windows,
+/// yielding to the person's own keyboard and mouse, and revoked when the run stops.
+#[cfg(target_os = "linux")]
+fn run_desktop_live(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Result<Ended, Failure> {
+    let text = args.display_grant.as_deref().unwrap_or_default();
+    let grant = skydive_linux::DisplaySelection::parse(text).map_err(|e| Failure::usage(format!("--display-grant: {}", e.message)))?;
+    if grant == skydive_linux::DisplaySelection::Off {
+        return Err(Failure::display_grant_required("--display-grant off grants no monitor: name primary or monitor:<name>"));
+    }
+    let x11 = skydive_linux::session::resolve().map_err(session_failure)?;
+    let desktop = skydive_linux::desktop_on(&x11, skydive::Size::new(1920, 1080)).map_err(|e| desktop_failure(&e))?;
+    let input = desktop.guarded_input(grant, stop.clone()).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied { Failure::display_grant_required(e.to_string()) } else { desktop_failure(&e) }
+    })?;
+    if let Some((name, (x, y, w, h))) = input.granted() {
+        eprintln!(
+            "desktop: the model may drive monitor {name} ({w}x{h} at {x},{y}) on {}; use your own keyboard or mouse to take over, Ctrl-C to stop",
+            x11.display
+        );
+    }
+    let revoke = input.revoke_handle();
+    let builder = Config::builder().surface(desktop.surface).input(input);
+    let result = call(args, builder, DESKTOP_INSTRUCTIONS, stop, session);
+    // The run is over: nothing more is sent, and whatever is held is let go.
+    revoke.revoke();
+    drop(desktop.capture);
+    result.map(|(reason, reaction_ms)| Ended { reason, moves: 0, reaction_ms })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_desktop_live(_args: &RunArgs, _stop: &Stop, _session: Option<&mut Session>) -> Result<Ended, Failure> {
+    Err(Failure::desktop_policy_missing())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -292,12 +357,23 @@ fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
 }
 
 /// Refuses a desktop session the add-on cannot capture before anything is opened or written: on
-/// Linux, pure Wayland or no display at all.
+/// Linux, pure Wayland, no display at all, or a service with no interactive login.
 #[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))] // only Linux can refuse here
 fn desktop_session() -> Result<(), Failure> {
     #[cfg(target_os = "linux")]
-    skydive_linux::x11_display().map_err(|e| desktop_failure(&e))?;
+    skydive_linux::session::resolve().map_err(session_failure)?;
     Ok(())
+}
+
+/// Why there is no X11 display to bind to, as the typed failure.
+#[cfg(target_os = "linux")]
+fn session_failure(e: skydive_linux::session::SessionError) -> Failure {
+    use skydive_linux::session::SessionErrorKind;
+    match e.kind {
+        SessionErrorKind::Wayland => Failure::display_unsupported(e.message),
+        SessionErrorKind::NoDisplay => Failure::screen_capture_unavailable(e.message),
+        SessionErrorKind::NoInteractiveSession => Failure::no_interactive_session(e.message),
+    }
 }
 
 /// A Linux capture failure: an unsupported session (pure Wayland, a pixel format) is
@@ -401,6 +477,10 @@ fn check(store: Option<&Path>) {
     println!("skydive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
     println!("  ✓ grid game (run --grid): built in");
     match desktop_check() {
+        Ok(add_on) if DESKTOP_GUARDED => {
+            println!("  ✓ desktop control (run --desktop): {add_on}");
+            println!("    the model drives only the monitor --display-grant names, and stops when you use your keyboard or mouse");
+        }
         Ok(add_on) => {
             println!("  ✓ desktop control (run --desktop): {add_on}; screen capture only (--no-agent)");
             println!("    for now: the model is refused until permission and activity checks are in front of it");
@@ -423,11 +503,20 @@ fn desktop_check() -> Result<String, String> {
     #[cfg(windows)]
     return Ok("the Windows add-on is built in".to_owned());
     #[cfg(target_os = "linux")]
-    return skydive_linux::x11_display()
-        .map(|display| format!("the Linux add-on is built in (X11, DISPLAY={display})"))
-        .map_err(|e| format!("the Linux add-on is built in, but {e}"));
+    return linux_desktop_check();
     #[cfg(not(any(windows, target_os = "linux")))]
     Err(format!("not available on {} yet", os_name()))
+}
+
+/// The display the Linux add-on would bind to and its monitors, or why there is none.
+#[cfg(target_os = "linux")]
+fn linux_desktop_check() -> Result<String, String> {
+    let x11 = skydive_linux::session::resolve().map_err(|e| format!("the Linux add-on is built in, but {e}"))?;
+    let monitors =
+        skydive_linux::monitors(&x11).map_err(|e| format!("the Linux add-on is built in, but X11 display {}: {e}", x11.display))?;
+    let names: Vec<String> =
+        monitors.iter().map(|(name, primary)| if *primary { format!("{name} (primary)") } else { name.clone() }).collect();
+    Ok(format!("the Linux add-on is built in (X11, display {}; monitors: {})", x11.display, names.join(", ")))
 }
 
 /// `skydive sessions [show <name> | rm <name> [--yes]]`.

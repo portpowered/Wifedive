@@ -9,8 +9,8 @@ use skydive::sessions::{Refusal, SessionError};
 use skydive::{Error, ErrorKind};
 
 pub const FAILURE: u8 = 1;
-/// A usage error (also clap's code), a bad session name, no such session, or `run --desktop` with
-/// the model while there is no policy layer for it.
+/// A usage error (also clap's code), a bad session name, no such session, `run --desktop` with the
+/// model where there is no policy layer for it (Windows), or without a display grant (Linux).
 pub const USAGE: u8 = 2;
 /// No usable model sign-in, or the server refused it.
 pub const NOT_SIGNED_IN: u8 = 3;
@@ -24,9 +24,15 @@ pub const OUTCOME_UNKNOWN: u8 = 6;
 
 /// `run --desktop` where this OS has no desktop add-on, or this session's display is not supported.
 pub const REASON_PLATFORM_UNSUPPORTED: &str = "PLATFORM_UNSUPPORTED";
-/// `run --desktop` with the model: refused until the desktop has Permission and Activity in front
-/// of it (the policy `portos-computer-use` gives Wifedive).
+/// `run --desktop` with the model on Windows: refused until the desktop has Permission and Activity
+/// in front of it (the policy `portos-computer-use` gives Wifedive). Linux has it: see below.
 pub const REASON_DESKTOP_POLICY_MISSING: &str = "DESKTOP_POLICY_MISSING";
+/// `run --desktop` with the model on Linux without `--display-grant`, or naming a monitor the
+/// display does not have.
+pub const REASON_DISPLAY_GRANT_REQUIRED: &str = "DISPLAY_GRANT_REQUIRED";
+/// `run --desktop` on Linux with no display in this process and no active, local X11 login of
+/// this user to bind to (a service or a remote shell).
+pub const REASON_NO_INTERACTIVE_SESSION: &str = "NO_INTERACTIVE_SESSION";
 /// A session another run holds.
 pub const REASON_SESSION_IN_USE: &str = "SESSION_IN_USE";
 /// A session name that is not allowed (or `--new`/`--fresh` without a session to apply to).
@@ -73,7 +79,7 @@ impl Failure {
         match self.reason() {
             Some(REASON_PLATFORM_UNSUPPORTED) => return PLATFORM_UNSUPPORTED,
             Some(REASON_SESSION_IN_USE) => return SESSION_IN_USE,
-            Some(REASON_DESKTOP_POLICY_MISSING) => return USAGE,
+            Some(REASON_DESKTOP_POLICY_MISSING | REASON_DISPLAY_GRANT_REQUIRED) => return USAGE,
             _ => {}
         }
         match self.0.code {
@@ -107,7 +113,21 @@ impl Failure {
         Failure::typed(error_codes::UNSUPPORTED, message, Some(REASON_PLATFORM_UNSUPPORTED))
     }
 
-    /// `run --desktop` with the model: no policy layer in front of the real mouse and keyboard yet.
+    /// `run --desktop` with the model on Linux needs `--display-grant` (or named a monitor that is
+    /// not there): `message` says which.
+    #[must_use]
+    pub fn display_grant_required(message: impl Into<String>) -> Failure {
+        Failure::typed(error_codes::DENIED, message, Some(REASON_DISPLAY_GRANT_REQUIRED))
+    }
+
+    /// No X11 display to bind to: a service or a remote shell with no interactive login.
+    #[must_use]
+    pub fn no_interactive_session(message: impl Into<String>) -> Failure {
+        Failure::typed(error_codes::UNAVAILABLE, message, Some(REASON_NO_INTERACTIVE_SESSION))
+    }
+
+    /// `run --desktop` with the model on Windows: no policy layer in front of the real mouse and
+    /// keyboard in this command line yet.
     #[must_use]
     pub fn desktop_policy_missing() -> Failure {
         Failure::typed(
@@ -202,6 +222,10 @@ mod tests {
         let f = Failure::desktop_policy_missing();
         assert_eq!((f.code(), f.reason(), f.0.kind()), (USAGE, Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
         assert!(f.message().contains("portos wifedive"), "{}", f.message());
+        let f = Failure::display_grant_required("pass --display-grant");
+        assert_eq!((f.code(), f.reason(), f.0.kind()), (USAGE, Some("DISPLAY_GRANT_REQUIRED"), Some("DENIED")));
+        let f = Failure::no_interactive_session("no login");
+        assert_eq!((f.code(), f.reason(), f.0.kind()), (FAILURE, Some("NO_INTERACTIVE_SESSION"), Some("UNAVAILABLE")));
         assert_eq!(Failure::usage("no").code(), USAGE);
         assert_eq!(Failure::usage("no").0.kind(), Some("INVALID_PARAMS"));
         assert_eq!(Failure::failed("no").code(), FAILURE);

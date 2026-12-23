@@ -1,4 +1,5 @@
-//! Keys between the facade and X11: the portable `skydive::Key` (a virtual-key code) as an X
+//! Keys for X11: a portable key (a virtual-key code, as `skydive::Key` and the desktop contract's
+//! key names carry it) as an X
 //! keysym, a character as the keysym that types it, and the server's keyboard map that turns a
 //! keysym into a keycode. Plain tables, built and tested on every OS.
 
@@ -7,7 +8,7 @@ pub const NO_SYMBOL: u32 = 0;
 /// `Shift_L`, pressed for keysyms in a keycode's second column.
 pub const SHIFT_L: u32 = 0xffe1;
 
-/// The X keysym for a virtual-key code (`skydive::Key::vk`); `None` for codes with no X key.
+/// The X keysym for a virtual-key code; `None` for codes with no X key.
 ///
 /// Letters map to their lower-case keysym (the unshifted key, as a virtual key is), digits to
 /// the digit, and the US punctuation keys (`VK_OEM_*`) to their unshifted character.
@@ -159,36 +160,36 @@ fn letter_cases(keysym: u32) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skydive::Key;
 
     #[test]
     fn the_facades_keys_have_x_keysyms() {
+        // Backspace, Tab, Enter, Shift, Control, Alt, Escape, Space, the arrows and Delete.
         let cases = [
-            (Key::BACKSPACE, 0xff08),
-            (Key::TAB, 0xff09),
-            (Key::ENTER, 0xff0d),
-            (Key::SHIFT, 0xffe1),
-            (Key::CONTROL, 0xffe3),
-            (Key::ALT, 0xffe9),
-            (Key::ESCAPE, 0xff1b),
-            (Key::SPACE, 0x20),
-            (Key::ARROW_LEFT, 0xff51),
-            (Key::ARROW_UP, 0xff52),
-            (Key::ARROW_RIGHT, 0xff53),
-            (Key::ARROW_DOWN, 0xff54),
-            (Key::DELETE, 0xffff),
+            (0x08, 0xff08),
+            (0x09, 0xff09),
+            (0x0D, 0xff0d),
+            (0x10, 0xffe1),
+            (0x11, 0xffe3),
+            (0x12, 0xffe9),
+            (0x1B, 0xff1b),
+            (0x20, 0x20),
+            (0x25, 0xff51),
+            (0x26, 0xff52),
+            (0x27, 0xff53),
+            (0x28, 0xff54),
+            (0x2E, 0xffff),
         ];
-        for (key, sym) in cases {
-            assert_eq!(keysym(key.vk()), Some(sym), "{:#x}", key.vk());
+        for (vk, sym) in cases {
+            assert_eq!(keysym(vk), Some(sym), "{vk:#x}");
         }
     }
 
     #[test]
     fn letters_digits_function_keys_and_the_numpad_map_in_order() {
-        assert_eq!(Key::letter('A').and_then(|k| keysym(k.vk())), Some(u32::from(b'a')));
-        assert_eq!(Key::letter('z').and_then(|k| keysym(k.vk())), Some(u32::from(b'z')));
-        assert_eq!(Key::digit(0).and_then(|k| keysym(k.vk())), Some(u32::from(b'0')));
-        assert_eq!(Key::digit(9).and_then(|k| keysym(k.vk())), Some(u32::from(b'9')));
+        assert_eq!(keysym(u16::from(b'A')), Some(u32::from(b'a')));
+        assert_eq!(keysym(u16::from(b'Z')), Some(u32::from(b'z')));
+        assert_eq!(keysym(u16::from(b'0')), Some(u32::from(b'0')));
+        assert_eq!(keysym(u16::from(b'9')), Some(u32::from(b'9')));
         assert_eq!(keysym(0x70), Some(0xffbe)); // F1
         assert_eq!(keysym(0x7B), Some(0xffc9)); // F12
         assert_eq!(keysym(0x87), Some(0xffd5)); // F24

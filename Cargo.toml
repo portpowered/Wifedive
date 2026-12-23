@@ -26,6 +26,7 @@ portos-ruby = { path = "crates/portos-ruby" }
 portos-ipc-security = { path = "crates/portos-ipc-security" }
 portos-desktop-contract = { path = "crates/portos-desktop-contract" }
 portos-windows-desktop = { path = "crates/portos-windows-desktop" }
+portos-linux-desktop = { path = "crates/portos-linux-desktop" }
 portos-skydive-core = { path = "crates/portos-skydive-core" }
 portos-skydive-session = { path = "crates/portos-skydive-session" }
 portos-skydive = { path = "crates/portos-skydive" }

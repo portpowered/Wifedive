@@ -9,34 +9,38 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The XTEST input sink (`Desktop::input`). Off by default: a host opts in at build time, and again
-# at run time with a stop control. The generic `skydive` command line leaves it off and stays
-# capture-only.
-input = []
+# The XTEST input sinks (`Desktop::input`, and `Desktop::guarded_input` with the display grant and
+# takeover policy of `portos-computer-use`). Off by default: a host opts in at build time, and again
+# at run time with a stop control.
+input = ["dep:portos-computer-use"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 skydive = { path = "../skydive" }
 # Only its plain arithmetic between surface and screen (`place`: sizes, points, wheel notches,
 # what is held), which it builds on every OS; that moves to the desktop contract with P1 step 2.
 skydive-windows = { path = "../skydive-windows" }
-# A pure-Rust X11 protocol client (no libX11/libxcb, no C toolchain): GetImage, MIT-SHM and XTEST.
-x11rb = { version = "0.13", features = ["shm", "xtest"] }
-# The MIT-SHM capture buffer: `memfd_create` and `mmap`. Already in Cargo.lock (through tempfile
-# and x11rb).
-rustix = { version = "1", features = ["fs", "mm"] }
+# The X11 desktop itself: session, capture, windows, monitors, XTEST and the activity monitor.
+portos-linux-desktop.workspace = true
+# The policy guarded input asks before each step: the display grant and physical takeover. Already
+# in the facade's graph (through the session engine).
+portos-computer-use = { workspace = true, optional = true }
 # A warning when the screen cannot be captured; already in Cargo.lock.
 tracing.workspace = true
 
 [dev-dependencies]
 # The key table's tests use the facade's `Key` on every OS.
 skydive = { path = "../skydive" }
-# The tests drive the XTEST sink too.
+# The tests drive the XTEST sinks too.
 skydive-linux = { path = ".", features = ["input"] }
 
-# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
-# module. `unsafe` is denied here too, except in `shm` (the capture mapping), which allows it
-# explicitly; every `unsafe` block there says why it is sound. Everything else mirrors the
-# workspace's lints.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Each test starts its own Xvfb and never touches the desktop it runs in.
+portos-linux-desktop = { workspace = true, features = ["test-util"] }
+# The tests' own windows and event checks.
+x11rb = { version = "0.13", features = ["xinput"] }
+
+# Not `workspace = true`: the tests count allocations with a global allocator, which needs `unsafe`
+# (allowed there explicitly). Everything else mirrors the workspace's lints.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

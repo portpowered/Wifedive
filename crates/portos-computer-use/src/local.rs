@@ -3,6 +3,8 @@
 
 use crate::backend::{AppRef, BackendCapabilities, BackendResult, ComputerBackend, NativeObservation, ValidatedAction, WindowRef};
 use crate::fake::FakeBackend;
+#[cfg(target_os = "linux")]
+use crate::native_linux::LinuxBackend;
 #[cfg(windows)]
 use crate::native_windows::WindowsBackend;
 
@@ -12,11 +14,13 @@ pub enum LocalBackend {
     Fake(FakeBackend),
     #[cfg(windows)]
     Native(WindowsBackend),
+    #[cfg(target_os = "linux")]
+    Native(LinuxBackend),
 }
 
 impl LocalBackend {
     /// The names [`LocalBackend::named`] accepts on this system.
-    pub const KINDS: &[&str] = if cfg!(windows) { &["native", "fake"] } else { &["fake"] };
+    pub const KINDS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["native", "fake"] } else { &["fake"] };
 
     /// The backend called `kind`, if this build has it.
     #[must_use]
@@ -25,6 +29,8 @@ impl LocalBackend {
             "fake" => Some(Self::Fake(FakeBackend::default())),
             #[cfg(windows)]
             "native" => Some(Self::Native(WindowsBackend::new())),
+            #[cfg(target_os = "linux")]
+            "native" => Some(Self::Native(LinuxBackend::new())),
             _ => None,
         }
     }
@@ -35,7 +41,7 @@ macro_rules! each {
     ($self:ident, $b:ident => $call:expr) => {
         match $self {
             LocalBackend::Fake($b) => $call,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             LocalBackend::Native($b) => $call,
         }
     };

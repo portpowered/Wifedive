@@ -10,10 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use skydive::{Frames, Size, Surface};
+use portos_linux_desktop::{Image, Screen, X11Session};
+use skydive::{Frame, Frames, Size, Surface};
 use skydive_windows::place::{self, Area};
-
-use crate::screen::Screen;
 
 /// How often the screen is captured while a call takes pictures (10 a second): the model looks a
 /// few times a second, and a full-screen copy costs a few milliseconds.
@@ -24,33 +23,57 @@ const CAPTURE_EVERY: Duration = Duration::from_millis(100);
 pub struct Desktop {
     pub surface: Surface,
     pub capture: Capture,
+    #[cfg_attr(not(feature = "input"), allow(dead_code))]
+    session: X11Session,
+    #[cfg_attr(not(feature = "input"), allow(dead_code))]
     area: Arc<Mutex<Area>>,
     size: Size,
 }
 
-/// Starts capturing the X11 screen (`DISPLAY`) into a surface of at most `max`.
+/// Starts capturing the interactive login's X11 screen (the session resolver's display) into a
+/// surface of at most `max`.
 ///
 /// # Errors
 /// - [`io::ErrorKind::Unsupported`]: a Wayland session with no `DISPLAY`, or a screen whose pixel
 ///   format is not 24-bit colour.
-/// - [`io::ErrorKind::NotFound`]: no display at all.
+/// - [`io::ErrorKind::NotFound`]: no display at all; [`io::ErrorKind::PermissionDenied`]: a service
+///   with no interactive login to bind to. Call [`crate::session::resolve`] first to tell them
+///   apart.
 /// - Otherwise the X server could not be reached or refused the first capture.
 pub fn desktop(max: Size) -> io::Result<Desktop> {
-    let mut screen = Screen::open()?;
-    let first = screen.grab()?;
-    let (width, height) = match first {
-        skydive::Frame::Rgba { width, height, .. } | skydive::Frame::Bgra { width, height, .. } => (width, height),
-    };
-    let size = place::surface_size(width, height, max);
-    let (surface, frames) = skydive::surface(size);
-    frames.push(first);
-    let area = Arc::new(Mutex::new(area_of(screen.size())));
-    let capture = Capture::start(screen, frames, Arc::clone(&area));
-    Ok(Desktop { surface, capture, area, size })
+    desktop_on(&portos_linux_desktop::session::resolve()?, max)
 }
 
-fn area_of(s: Size) -> Area {
-    Area { left: 0, top: 0, width: s.width, height: s.height }
+/// Starts capturing `session`'s X11 screen into a surface of at most `max`.
+///
+/// # Errors
+/// As [`desktop`], but for the session.
+pub fn desktop_on(session: &X11Session, max: Size) -> io::Result<Desktop> {
+    let mut screen = Screen::open(session)?;
+    let first = screen.grab()?;
+    let size = place::surface_size(first.width, first.height, max);
+    let (surface, frames) = skydive::surface(size);
+    frames.push(frame(&first));
+    let area = Arc::new(Mutex::new(area_of(screen.size())));
+    let capture = Capture::start(screen, frames, Arc::clone(&area));
+    Ok(Desktop { surface, capture, session: session.clone(), area, size })
+}
+
+/// The display's monitors (`RandR`): each one's name and whether it is the primary.
+///
+/// # Errors
+/// The X server cannot be reached.
+pub fn monitors(session: &X11Session) -> io::Result<Vec<(String, bool)>> {
+    Ok(portos_linux_desktop::Observer::open(session)?.monitors()?.into_iter().map(|m| (m.name, m.primary)).collect())
+}
+
+/// A capture as a Skydive frame: BGRX (the fourth byte is not alpha; the surface ignores it).
+fn frame<'a>(image: &Image<'a>) -> Frame<'a> {
+    Frame::Bgra { width: image.width, height: image.height, stride: image.stride, pixels: image.pixels }
+}
+
+fn area_of((width, height): (u32, u32)) -> Area {
+    Area { left: 0, top: 0, width, height }
 }
 
 impl Desktop {
@@ -61,14 +84,27 @@ impl Desktop {
     }
 
     /// The real mouse and keyboard through XTEST, at the screen point under the surface pixel the
-    /// model names. Live input is opt-in twice: the `input` feature at build time and this call at
-    /// run time. Once `stop` is stopped every input is refused and whatever is held is let go.
+    /// model names, with no policy but the stop control: for hosts that bring their own (and tests).
+    /// Live input is opt-in twice: the `input` feature at build time and this call at run time.
+    /// Once `stop` is stopped every input is refused and whatever is held is let go.
     ///
     /// # Errors
     /// The X server cannot be reached or has no XTEST extension.
     #[cfg(feature = "input")]
     pub fn input(&self, stop: skydive::Stop) -> io::Result<crate::input::DesktopInput> {
-        crate::input::DesktopInput::open(Arc::clone(&self.area), self.size, stop)
+        crate::input::DesktopInput::open(&self.session, Arc::clone(&self.area), self.size, stop)
+    }
+
+    /// The real mouse and keyboard guarded by the display grant and physical takeover
+    /// ([`crate::GuardedInput`]): only inside the granted monitor, never into this process's own
+    /// windows, and never while the person is using their keyboard or mouse.
+    ///
+    /// # Errors
+    /// The X server cannot be reached, has no XTEST or `XInput` 2.2, or the granted monitor is not
+    /// there (`DISPLAY_GRANT_REQUIRED`, [`io::ErrorKind::PermissionDenied`]).
+    #[cfg(feature = "input")]
+    pub fn guarded_input(&self, grant: portos_computer_use::DisplaySelection, stop: skydive::Stop) -> io::Result<crate::GuardedInput> {
+        crate::GuardedInput::open(&self.session, self.input(stop)?, grant)
     }
 }
 
@@ -95,8 +131,8 @@ impl Capture {
                     let started = Instant::now();
                     if frames.wanted() {
                         match screen.grab() {
-                            Ok(frame) => {
-                                frames.push_at(frame, started);
+                            Ok(image) => {
+                                frames.push_at(frame(&image), started);
                                 *area.lock().unwrap_or_else(PoisonError::into_inner) = area_of(screen.size());
                                 p.fetch_add(1, Ordering::Relaxed);
                             }

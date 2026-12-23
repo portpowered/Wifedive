@@ -3265,14 +3265,17 @@ name = "portos-computer-use"
 version = "0.8.3"
 dependencies = [
  "base64 0.22.1",
+ "portos-desktop-contract",
  "portos-domain",
  "portos-ipc-security",
  "portos-jsonrpc 0.8.3",
+ "portos-linux-desktop",
  "portos-plugin-sdk",
  "portos-windows-desktop",
  "serde",
  "serde_json",
  "tokio",
+ "x11rb",
 ]
 
 [[package]]
@@ -3334,6 +3337,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "portos-linux-desktop"
+version = "0.8.3"
+dependencies = [
+ "portos-linux-desktop",
+ "rustix",
+ "x11rb",
 ]
 
 [[package]]
@@ -4513,6 +4525,7 @@ version = "0.8.3"
 dependencies = [
  "clap",
  "portos-jsonrpc 0.8.3",
+ "portos-linux-desktop",
  "portos-testkit",
  "serde_json",
  "skydive",
@@ -4522,13 +4535,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x11rb",
 ]
 
 [[package]]
 name = "skydive-linux"
 version = "0.8.3"
 dependencies = [
- "rustix",
+ "portos-computer-use",
+ "portos-linux-desktop",
  "skydive",
  "skydive-linux",
  "skydive-windows",
