@@ -84,8 +84,15 @@ password. Any other standard-output line from the far run is passed through as a
 
 ## 4. The desktop contract package
 
-`portos-desktop-contract` (plan P1 step 2, PR 99) carries the portable key and screen geometry only, so
-the input package stops depending on Windows code on other OSes. It is not on this branch yet; when it
-lands, this section should list its public types. Policy stays in the plugin engine
+[`portos-desktop-contract`](../crates/portos-desktop-contract/src/lib.rs) (plan P1 step 2, PR 99) has no
+dependencies, OS code or policy. With it, the engine and input packages build without the Win32 package on
+other OSes. `portos-windows-desktop` re-exports its items. Screen geometry has not moved.
+
+| Module | Public items |
+| --- | --- |
+| `keys` | `Key`, `virtual_key`, `chord`, `shortcut`, `shortcut_keys`, `HeldPress`, `SHORTCUT_MODIFIERS`, `DEFAULT_SHORTCUT`, `PRESS_KEYS`. Codes are Windows virtual-key codes; another OS's adapter maps them. |
+| `input_timing` | `StepTimes`, `STEP_BUCKETS`: how long each input step took. |
+
+Policy stays in the plugin engine
 ([computer-use contract](computer-use-contract.md)); an OS adapter only reports what it sees and does what
 it is told.

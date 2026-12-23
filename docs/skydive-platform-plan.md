@@ -65,8 +65,9 @@ alone with Windows behaviour unchanged. The first five replace P1.
 
 1. **Start from the existing guard.** [`dependency_rule.rs`](../crates/skydive/tests/dependency_rule.rs)
    lists the exceptions to the engine boundary. Each change below removes entries. Get main passing first.
-2. **Add the desktop contract** (`portos-desktop-contract`): the portable key and screen geometry only.
-   The input package stops depending on Windows code on every OS. *(PR 99.)*
+2. **Add the desktop contract** (`portos-desktop-contract`): the portable keys and the input timing types.
+   The engine and input packages stop depending on the Win32 package on other OSes. Screen geometry
+   has not moved. *(PR 99.)*
 3. **Cut the engine's ties in place**: the overlay thread, input hooks, desktop watch, screen change
    markers, tool names, timers and file helpers, the build stamp and the Windows key type. No files move.
 4. **Move the engine to its own package** (`portos-skydive-session`): a file move plus imports. `skydive`
