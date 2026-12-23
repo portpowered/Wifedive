@@ -13,7 +13,7 @@ them.
 | AZ-1 | Minimal image on the VM: `--version`, simulator smoke, `check` with injected tokens, JSON logs, exit codes, size and resources | Passed for rungs 1–3 on a `Standard_D2as_v5`; the distroless image is 66 MB, under the 150 MB target (see the guide) |
 | AZ-2 | `join` from the desktop through a real TURN relay: owner audio, panel video, every way to stop | Rung 4 ran through `join` and the relay on the VM (see the guide); a Mac operator and the stop cases are not yet run |
 | AZ-3 | Token injection and rotation, renewal with the operator offline, clean stop at expiry, volume ownership, service restarts | Not yet |
-| AZ-4 | The live robot: validation ladder rungs 5–7 with redacted evidence | Not yet; rung 5 needs a camera-only start first. Live: owner's go-ahead each time |
+| AZ-4 | The live robot: validation ladder rungs 5–7 with redacted evidence | Rung 5 passed with `--stationary` (camera only, see the guide); rungs 6–7 move the robot and need the owner's go-ahead each time |
 
 ## Linux desktop (D)
 
