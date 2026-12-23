@@ -12,7 +12,7 @@ Baseline commands for every change: `cargo build --workspace`, then `cargo test 
 | ID | Proves | How it runs | Status |
 | --- | --- | --- | --- |
 | F01 | The default customer build (SDK and robot graphs) contains no desktop package | [`dependency_rule.rs`](../../crates/skydive/tests/dependency_rule.rs), `cargo test -p skydive --test dependency_rule` | Runs; it flags all ten current graphs, so it fails until P1 removes the exceptions |
-| F02 (proposed) | The portable key and screen geometry compile and behave the same on every OS | Unit tests of `portos-desktop-contract`, in the per-OS CI jobs | Not yet; package is in PR 99 |
+| F02 (proposed) | The portable keys and input timing types compile and behave the same on every OS | Unit tests of `portos-desktop-contract`, in the per-OS CI jobs | Not yet recorded; the package has its key tests (PR 99) |
 | F03 (proposed) | The session library builds and runs with fake surface, input and audio on every target | `cargo test` for the session package on macOS, Linux and Windows jobs | Not yet; engine still inside `portos-skydive` |
 | F04 (proposed) | Windows behaviour is unchanged after the split | Existing Windows suite plus the hand tests ([hand tests](../skydive-hand-tests.md)) | Passing today; re-run per P1 step |
 | F05 (proposed) | The recorded protocol profile is unchanged | Replay of the catalogue fixtures ([test matrix](../skydive-test-matrix.md)) | Passing today; re-run per P1 step |

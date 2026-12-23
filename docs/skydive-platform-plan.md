@@ -28,8 +28,8 @@ Mac viewer next, and the first real camera session locally once the stationary s
 | --- | --- |
 | Cloud provider | Azure, per the 2026-12-20 design (sections 7 and 11, milestone R6). The [cloud VM guide](guides/skydive-cloud-vm.md) is provider-neutral: one Linux VM with Docker and injected short-lived tokens. A `Standard_D2as_v5` VM in West US 2 runs the robot image; ladder rungs 1–3 passed on 2026-12-22 ([results](guides/skydive-cloud-vm.md#where-each-rung-stands)). |
 | Headless robot image | Built: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md), the validation ladder in the guide. Run locally on Linux ARM64 (section 1), and built and run on `linux/amd64` on the Azure VM. |
-| P0 baseline | The Clippy, letters and idle-drop failures named below are fixed on `claude/fix-main-checks` (PR 101, open). The continuation-test timeout is still open. |
-| P1 session split | Started: `portos-desktop-contract` with the portable key and screen geometry, and Win32 code built only on Windows, on `claude/project-thread-cw690z` (PR 99, open). That is step 2 of the seven-step split under P1 below. |
+| P0 baseline | The Clippy, letters and idle-drop failures named below are fixed (PR 101). The continuation-test timeout is still open. |
+| P1 session split | Started: `portos-desktop-contract` with the portable keys and the input timing types; the engine and input packages depend on the Win32 package only on Windows (PR 99). Screen geometry has not moved. That is step 2 of the seven-step split under P1 below. |
 | Linux computer use | Capture first (P4, step 7): `skydive-linux` captures the X11 screen (MIT-SHM, `GetImage` fallback) and has an opt-in XTEST input sink behind the `input` feature and a stop control. `skydive run --desktop --no-agent` captures under Xorg, Xwayland or Xvfb and sends no input. Wayland (portal and PipeWire) is next; pure Wayland is refused with `PLATFORM_UNSUPPORTED`. |
 | macOS computer use | Not started. macOS CI excludes four Wifedive crates. |
 | Robot latency | Port OS move-batch is live, and Skydive starts the camera with remote control, keeps remote control alive and stops on hold release (`981fb873`, `d2b5f79d`). |
@@ -62,8 +62,9 @@ alone with Windows behaviour unchanged. The first five replace P1.
 
 1. **Start from the existing guard.** [`dependency_rule.rs`](../crates/skydive/tests/dependency_rule.rs)
    lists the exceptions to the engine boundary. Each change below removes entries. Get main passing first.
-2. **Add the desktop contract** (`portos-desktop-contract`): the portable key and screen geometry only.
-   The input package stops depending on Windows code on every OS. *(PR 99.)*
+2. **Add the desktop contract** (`portos-desktop-contract`): the portable keys and the input timing types.
+   The engine and input packages stop depending on the Win32 package on other OSes. Screen geometry
+   follows when a second desktop needs it. *(PR 99.)*
 3. **Cut the engine's ties in place**: the overlay thread, input hooks, desktop watch, screen change
    markers, tool names, timers and file helpers, the build stamp and the Windows key type. No files move.
 4. **Move the engine to its own package** (`portos-skydive-session`): a file move plus imports. `skydive`
