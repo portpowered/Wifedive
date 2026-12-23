@@ -67,7 +67,7 @@ pub struct ServerCounts {
     /// Of those, ones holding a `computer.stop`.
     pub stop_batches: u64,
     /// The `ready` commands and the `memory.update`s, by tool family ([`super::tools`]).
-    pub tools: [u64; crate::analytics::event::TOOL_FAMILIES],
+    pub tools: [u64; super::tools::TOOL_FAMILIES],
 }
 
 /// The counts, shared by the sink (loop thread) and the pump.

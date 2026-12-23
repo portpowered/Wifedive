@@ -52,16 +52,10 @@ labels!(
     /// A menu item that was used (`wd_feature.name`).
     Feature { Screen => "screen", TasksAndNotes => "tasks_and_notes" }
 );
-labels!(
-    /// The tool families `wd_tools` counts, in its parameter order.
-    Tool {
-        Pointer => "pointer", Keyboard => "keyboard", Text => "text", Scroll => "scroll", Drag => "drag", Ink => "ink",
-        Inspect => "inspect", Review => "review", Spotlight => "spotlight", Sleep => "sleep", Memory => "memory",
-    }
-);
 
-/// How many tool families there are.
-pub const TOOL_FAMILIES: usize = 11;
+/// The tool families `wd_tools` counts, in its parameter order: the engine's own (the call's
+/// transport counts them).
+pub use crate::edge::transport::tools::{TOOL_FAMILIES, Tool};
 
 /// The error codes an event may carry: the CX §5 cards (the droid's and the call's own), the call
 /// link's failures, the first-run steps' errors, and `OTHER` for any other reason, which is never
