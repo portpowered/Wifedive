@@ -321,6 +321,9 @@ pub struct PanelState {
     pub camera_age_ms: Option<u64>,
     /// A line of text for the model (for example what the agent said last).
     pub note: Option<String>,
+    /// Whole seconds until a run with a time limit (`--seconds`) ends, so the model can go home in
+    /// time; `None` without a limit.
+    pub time_left_s: Option<u64>,
     /// The sound macro playing: its button is drawn pressed and the other sounds greyed out.
     pub sound_playing: Option<String>,
     /// The text in the MOVE line.
@@ -406,7 +409,8 @@ fn status_rows(state: &PanelState) -> Vec<(String, [u8; 4])> {
         Some(age) => format!("camera {age} ms"),
         None => "no camera".to_owned(),
     };
-    let mut rows = vec![(format!("{} · {camera}", status_line(&state.status)), STATUS_TEXT)];
+    let left = state.time_left_s.map_or_else(String::new, |s| format!(" · {}:{:02} left", s / 60, s % 60));
+    let mut rows = vec![(format!("{} · {camera}{left}", status_line(&state.status)), STATUS_TEXT)];
     if let Some(error) = &state.status.last_error {
         rows.push((format!("error: {error}"), ERROR_TEXT));
     }
@@ -1112,6 +1116,15 @@ mod tests {
         panel.draw(&mut out, None, &state);
         assert!(count_in(&out, 1280, bottom, ERROR_TEXT) > 100);
         assert!(count_in(&out, 1280, bottom, NOTE_TEXT) > 50);
+    }
+
+    #[test]
+    fn the_status_line_shows_the_time_left_only_with_a_limit() {
+        let state = |time_left_s| PanelState { camera_age_ms: Some(40), time_left_s, ..PanelState::default() };
+        let line = |s: &PanelState| status_lines(s)[0].clone();
+        assert!(line(&state(Some(125))).ends_with("camera 40 ms · 2:05 left"), "{}", line(&state(Some(125))));
+        assert!(line(&state(Some(0))).ends_with("· 0:00 left"));
+        assert!(!line(&state(None)).contains("left"));
     }
 
     #[test]

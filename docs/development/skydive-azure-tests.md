@@ -139,16 +139,49 @@ runtime; on Linux the debug build from the robot VM was used.
 
 | Desktop | Result |
 | --- | --- |
-| Owner's Windows 11 desktop, one 3840x2160 display at 150 % | `--input`: all checks passed. Capture took 80.6 ms a picture, median (p95 93.3 ms; 480 ms in a debug build). The hooks saw the 2 moves and F24 as 4 injected events and 0 physical. All 5 pointer landings were exact. `--takeover` not run (needs the owner at the keyboard). |
+| Owner's Windows 11 desktop, one 3840x2160 display at 150 % | `--input`: all checks passed. Capture took 80.6 ms a picture, median (p95 93.3 ms; 480 ms in a debug build). The hooks saw the 2 moves and F24 as 4 injected events and 0 physical. All 5 pointer landings were exact. `--takeover`, later the same day with the owner moving the mouse: all 6 checks passed; the person's mouse movement was seen 0.0 ms after it happened and moved the input epoch, so a running step would stop. The first attempt failed only because no one touched the mouse within 120 s. |
 | Azure Windows Server 2022 (Desktop Experience), auto-logon console session, 1024x768 | Run in the logged-in session (an interactive scheduled task), `--input`: all checks passed. Capture took 16.0 ms (p95 31.6 ms). Injected input was seen as 4 injected and 0 physical, and all 5 landings were exact. From SSH (no desktop) capture was refused with "Access is denied" and the pointer could not be read, so the run exited 1 with `SELF_TEST_FAILED`, as it should. `--takeover` not run: there is no person or hardware input on the VM. |
 | Azure Ubuntu 24.04: Xorg with the dummy video driver (one 1920x1080 monitor), lightdm auto-logon into Xfce, a logind session on seat0 | Run from SSH with no `DISPLAY`: it bound to the active local login through logind. With `--takeover`, all 6 checks passed. Capture through MIT-SHM took 0.4 ms (p95 0.4 ms). The 3 guarded XTEST moves landed and were not taken for the person's. The "person" was a uinput virtual mouse (a kernel input device that Xorg treats as physical, not XTEST) moving 50 px; the guard counted it and refused the next step with `USER_ACTIVE`. `skydive check` named display `:0` and monitor `DUMMY0`. |
 
-**Limits:** no hands on real hardware; the Linux "person" is a virtual kernel device, and Windows'
-takeover is not run anywhere yet. The dummy video driver has no GPU, so its capture time is a lower
+**Limits:** the Linux "person" is a virtual kernel device; Windows' takeover ran with a real person
+only on the owner's desktop. The dummy video driver has no GPU, so its capture time is a lower
 bound. macOS is not available on Azure, so its checks (Screen Recording, displays, capture) are not run
 yet. No model was involved.
 
 Cost: about $0.15 for both VMs (about 30 minutes of Windows and 25 minutes of Linux).
+
+## Ring camera (R)
+
+The owner's Ring Stick Up Cam (a pan-and-tilt model) through Port OS, camera only. Skydive cannot
+reach the Ring's own WebRTC peer: in a single-peer session ICE connected, but DTLS failed, because
+the Ring's side uses an RSA certificate and Skydive's DTLS stack (str0m with its Rust crypto) takes
+ECDSA only. A shared session (`--camera-session shared`) is answered by Port OS's relay instead,
+which Skydive's DTLS accepts. That session lasts only while its message request is held
+(`GET /message-requests/{id}/hold`); without the hold the relay sent two short bursts of video
+with no keyframe and stopped.
+
+| Rung | Run | Pass condition |
+| --- | --- | --- |
+| R1 | `--robot portos --endpoint <ring> --stationary --no-agent --camera-session shared`, 10 s | first picture under 20 s, the hold opened, `disconnect-session` and the hold closed at the end |
+| R2 | The same for 2 minutes | pictures the whole time, no camera lost |
+| R3 | The model with the camera only, 60 s | the call opens and the model gets pictures the whole time; no move or sound goes out |
+| R4 | Pan and tilt as the model's moves (`camera/step-ptz`) | not built yet |
+
+`alarm/ring-alarm` (the siren) is never sent.
+
+### R1 and R2 (2026-12-23, the owner's desktop)
+
+- **R1:** the answer came 2.2 s after the offer and the first picture 2.1 s after the run started
+  its camera. In 8 s the recording got 2.1 MB of H.264: 4 keyframes with their SPS and PPS and
+  212 other frames. Ending the run sent `disconnect-session`, and Port OS ended the hold with
+  `DETACHED`.
+- **R2:** 115 s, 27.6 MB of 1920x1080 H.264: 2,771 frames (about 24 a second) with no gap. The
+  panel took 1,091 pictures. 116 s of the camera's audio arrived. The run exited 0.
+- **R3:** the model for 60 s with instructions that this is a fixed camera: the call opened 4.9 s
+  in, 553 pictures went to the model, the camera round trip was 20–36 ms, and the model took no
+  action. What it said is not recorded (a stationary run plays no sound and keeps no transcript
+  without `--session`). The owner's microphone was on for this run by default; use
+  `--owner-mic off` for camera trials.
 
 ## Cost
 

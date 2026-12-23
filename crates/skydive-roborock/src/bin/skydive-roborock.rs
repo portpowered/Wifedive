@@ -55,7 +55,7 @@ use skydive_roborock::log::Log;
 use skydive_roborock::measure;
 use skydive_roborock::mic::{self, MicPump, OwnerFeed, OwnerMic, TalkKey};
 use skydive_roborock::mixer::{self, HeardSpeaker, Mixer, SourceHandle};
-use skydive_roborock::portos::{CameraOptions, EndpointMessenger, IdKind, PortOsRig, full_id, is_sign_in_error};
+use skydive_roborock::portos::{CameraOptions, CameraSession, EndpointMessenger, IdKind, PortOsRig, full_id, is_sign_in_error};
 use skydive_roborock::recorder::Recorder;
 use skydive_roborock::relay::{self, AnswerSession, Answerer, JoinSession, Joiner, RelayConfig, RelayError, TurnCredentials};
 use skydive_roborock::robot::stop_within;
@@ -103,6 +103,11 @@ struct Args {
     /// in `--config`.
     #[arg(long)]
     stationary: bool,
+    /// `--robot portos`: `single` (the default) asks the camera's own peer for the picture;
+    /// `shared` asks Port OS's relay, for a camera this run cannot reach directly, such as a Ring.
+    /// Also `camera_session` in `--config`.
+    #[arg(long, value_enum)]
+    camera_session: Option<CameraSession>,
     /// Codex's auth.json, when not in the usual place.
     #[arg(long, global = true)]
     codex_auth: Option<PathBuf>,
@@ -600,6 +605,7 @@ fn settings(args: &Args) -> Result<Settings, Failure> {
         log: args.log,
         macros: args.macros.clone(),
         stationary: args.stationary.then_some(true),
+        camera_session: args.camera_session,
     };
     Settings::merge(flags, file)
 }
@@ -720,6 +726,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
     let stop = peer.map_or_else(Stop::new, |p| p.stop.clone());
     let last_stop = LastStop::default();
     watch_ctrl_c(&stop, &last_stop, log);
+    let ends = args.seconds.map(|s| Instant::now() + Duration::from_secs(s));
     if let Some(s) = args.seconds {
         let stop = stop.clone();
         std::thread::spawn(move || {
@@ -729,7 +736,7 @@ fn run(args: &Args, settings: &Settings, log: &Log, view: Option<&View>, peer: O
     }
     // From here on every run, failed or not, is noted in the session's run log.
     let mut moves = 0;
-    let result = drive_run(args, settings, log, (view, peer), portos, (&stop, &last_stop), session.as_mut(), &mut moves);
+    let result = drive_run(args, settings, log, (view, peer), portos, (&stop, &last_stop, ends), session.as_mut(), &mut moves);
     if let Some(s) = session {
         let ended = result.as_ref().ok();
         let line = RunLine {
@@ -758,7 +765,7 @@ fn drive_run(
     log: &Log,
     (view, peer): (Option<&View>, Option<&Peer>),
     portos: Option<PortOsStart>,
-    (stop, last_stop): (&Stop, &LastStop),
+    (stop, last_stop, ends): (&Stop, &LastStop, Option<Instant>),
     session: Option<&mut sessions::Session>,
     moves: &mut u64,
 ) -> Result<Ended, Failure> {
@@ -798,6 +805,7 @@ fn drive_run(
             return Err(e.into());
         }
     };
+    app.set_ends(ends);
     set_up_panel(&app, &timeline, settings, log, view, peer);
 
     let result = if args.no_agent {
@@ -1147,7 +1155,7 @@ fn start_portos(
         watch_token(path, &messenger, log);
     }
     let path = camera_path(settings, log)?;
-    let opts = CameraOptions { pin, ..CameraOptions::default() };
+    let opts = CameraOptions { pin, session: settings.camera_session, ..CameraOptions::default() };
     let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
     if settings.stationary {
         log.say("state", "stationary run: starting the robot's camera only; remote control stays off, so it does not move ...");

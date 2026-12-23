@@ -17,6 +17,7 @@
 //! log = "json"                                      # or "text"
 //! macros = "/data/macros.json"                      # the owner's macros, read only
 //! stationary = true                                 # camera only: the robot never moves
+//! camera_session = "shared"                         # or "single" (the default); "shared" for a Ring
 //!
 //! [steps]
 //! drive_m = 0.3                                     # Forward and Back
@@ -32,6 +33,7 @@ use serde::Deserialize;
 
 use crate::exit::Failure;
 use crate::moves::Steps;
+use crate::portos::CameraSession;
 
 /// The default instructions when neither a flag nor the file gives any.
 pub const DEFAULT_INSTRUCTIONS: &str = "Look around the room and drive to the red ball. Play Happy when you reach it.";
@@ -81,6 +83,7 @@ pub struct RobotConfig {
     pub log: Option<LogFormat>,
     pub macros: Option<PathBuf>,
     pub stationary: Option<bool>,
+    pub camera_session: Option<CameraSession>,
     pub steps: Option<StepsConfig>,
 }
 
@@ -164,6 +167,8 @@ pub struct Flags {
     pub macros: Option<PathBuf>,
     /// `--stationary` (`Some(true)` when given).
     pub stationary: Option<bool>,
+    /// `--camera-session`.
+    pub camera_session: Option<CameraSession>,
 }
 
 /// The run's settings: flags, then the file, then the defaults.
@@ -187,6 +192,8 @@ pub struct Settings {
     pub macros: Option<PathBuf>,
     /// A camera-only run: remote control is never started, every move and sound is refused.
     pub stationary: bool,
+    /// The kind of camera session (`--robot portos`).
+    pub camera_session: CameraSession,
     pub steps: Steps,
 }
 
@@ -221,6 +228,7 @@ impl Settings {
             log: flags.log.or(config.log).unwrap_or_default(),
             macros: flags.macros.or(config.macros),
             stationary: flags.stationary.or(config.stationary).unwrap_or(false),
+            camera_session: flags.camera_session.or(config.camera_session).unwrap_or_default(),
             steps,
         })
     }
@@ -304,6 +312,19 @@ turn_deg = 45
         assert_eq!(merged(Some(false), "stationary = true").ok(), Some(false), "a flag's no wins too");
         assert_eq!(merged(None, "").ok(), Some(false));
         assert!(RobotConfig::parse("stationary = \"yes\"").is_err(), "a bool only");
+    }
+
+    #[test]
+    fn the_camera_session_comes_from_the_flag_then_the_file() {
+        let merged = |flag: Option<CameraSession>, file: &str| {
+            let flags = Flags { camera_session: flag, ..Flags::default() };
+            Settings::merge(flags, RobotConfig::parse(file).unwrap_or_else(|e| unreachable!("{e}"))).map(|s| s.camera_session)
+        };
+        assert_eq!(merged(None, "").ok(), Some(CameraSession::Single), "single by default");
+        assert_eq!(merged(None, "camera_session = \"shared\"").ok(), Some(CameraSession::Shared));
+        assert_eq!(merged(Some(CameraSession::Single), "camera_session = \"shared\"").ok(), Some(CameraSession::Single));
+        assert!(RobotConfig::parse("camera_session = \"SHARED\"").is_err(), "lower case, as written in the docs");
+        assert_eq!((CameraSession::Single.wire(), CameraSession::Shared.wire()), ("SINGLE_PEER", "SHARED"));
     }
 
     #[test]

@@ -15,10 +15,11 @@ use std::fmt::{self, Write as _};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use portos_cloud::controller::{BlockingController, ControllerError};
+use portos_cloud::controller::{BlockingController, ControllerError, HoldCancel, HoldEnd, Sent};
 use serde_json::{Value, json};
 use skydive_rtc::PacketPath;
 use skydive_sim::{Bounds, Pose};
@@ -54,11 +55,101 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The camera session's lease, in seconds, when the caller names none.
 pub const DEFAULT_SESSION_SECS: u32 = 3600;
 
+/// How long a dropped hold is retried before the camera is given up: Port OS detaches a shared
+/// subscriber 30 s after its last hold closed.
+const HOLD_RETRY_FOR: Duration = Duration::from_secs(25);
+/// How long after a failed hold the next one is opened.
+const HOLD_RETRY_EVERY: Duration = Duration::from_secs(1);
+
 /// One capability message to the robot and its reply.
 pub trait Messenger: Send + Sync {
     /// Sends `interface/message` with `body` and waits up to `timeout` for the reply message
     /// (`{header, body}`), or `null` when the robot acknowledged without one.
     fn send(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Value, ControllerError>;
+
+    /// [`send`](Self::send), and the ID of the message request that carried it, for a message
+    /// whose effect lasts only while that request is held (a shared camera session).
+    fn send_request(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Sent, ControllerError>;
+
+    /// Holds message request `request_id` open until Port OS ends it or `cancel` closes it.
+    fn hold(&self, request_id: &str, cancel: &HoldCancel) -> Result<HoldEnd, ControllerError>;
+}
+
+/// Keeps a message request held on its own thread (`skydive-hold`) until Port OS ends it or this
+/// is dropped. A hold that fails is opened again every second for up to 25 s, so a lost connection
+/// does not lose a shared camera.
+pub struct Held {
+    cancel: HoldCancel,
+    thread: Option<JoinHandle<HoldEnd>>,
+}
+
+impl Held {
+    /// Starts holding `request_id` through `messenger`.
+    ///
+    /// # Errors
+    /// The thread cannot start.
+    pub fn start(messenger: Arc<dyn Messenger>, request_id: String) -> Result<Held, RobotError> {
+        let cancel = HoldCancel::new();
+        let stop = cancel.clone();
+        let thread = std::thread::Builder::new()
+            .name("skydive-hold".into())
+            .spawn(move || hold_loop(messenger.as_ref(), &request_id, &stop))
+            .map_err(|e| RobotError::Unavailable(format!("hold thread: {e}")))?;
+        Ok(Held { cancel, thread: Some(thread) })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// [`Held`]'s thread. Returns how the hold ended.
+fn hold_loop(messenger: &dyn Messenger, request_id: &str, cancel: &HoldCancel) -> HoldEnd {
+    let mut failing_since: Option<Instant> = None;
+    loop {
+        match messenger.hold(request_id, cancel) {
+            Ok(end) => {
+                match &end {
+                    HoldEnd::Released(reason) => tracing::warn!(reason, "Port OS ended the shared camera session"),
+                    HoldEnd::Gone => tracing::warn!("the shared camera session is gone"),
+                    HoldEnd::Cancelled => {}
+                }
+                return end;
+            }
+            Err(e) if is_sign_in_error(&e) => {
+                tracing::warn!(error = %e, "the shared camera session cannot be held");
+                return HoldEnd::Gone;
+            }
+            Err(e) => {
+                let since = *failing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= HOLD_RETRY_FOR {
+                    tracing::warn!(error = %e, "the shared camera session could not be held again");
+                    return HoldEnd::Gone;
+                }
+                tracing::debug!(error = %e, "holding the shared camera session again");
+                if wait_cancelled(cancel, HOLD_RETRY_EVERY) {
+                    return HoldEnd::Cancelled;
+                }
+            }
+        }
+    }
+}
+
+/// Waits up to `d`; true as soon as `cancel` is cancelled.
+fn wait_cancelled(cancel: &HoldCancel, d: Duration) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if cancel.is_cancelled() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20).min(until.saturating_duration_since(Instant::now())));
+    }
+    cancel.is_cancelled()
 }
 
 /// What a Port OS ID names: an endpoint (`me/ep/...`) or one of its routes (`me/r/...`).
@@ -220,6 +311,21 @@ impl Messenger for EndpointMessenger {
             Err(e) => tracing::debug!(interface, message, ms, error = %e, "Port OS message failed"),
         }
         result
+    }
+
+    fn send_request(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Sent, ControllerError> {
+        let started = Instant::now();
+        let result = self.watch(self.controller.send_request_via(&self.endpoint, self.route.as_deref(), interface, message, body, timeout));
+        let ms = started.elapsed().as_millis();
+        match &result {
+            Ok(_) => tracing::debug!(interface, message, ms, "Port OS message answered"),
+            Err(e) => tracing::debug!(interface, message, ms, error = %e, "Port OS message failed"),
+        }
+        result
+    }
+
+    fn hold(&self, request_id: &str, cancel: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+        self.watch(self.controller.hold(request_id, cancel))
     }
 }
 
@@ -579,6 +685,29 @@ fn moved(seq: u64, body: &Value) -> Moved {
     }
 }
 
+/// Which kind of camera session to ask for (`camera_session` in `--config`, `--camera-session`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraSession {
+    /// The camera's own peer answers this run alone (`SINGLE_PEER`, the default; the Roborock).
+    #[default]
+    Single,
+    /// Port OS's relay answers and shares the camera's stream (`SHARED`). For cameras whose own
+    /// peer this run cannot reach, such as a Ring.
+    Shared,
+}
+
+impl CameraSession {
+    /// `sessionMode` in the offer.
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            CameraSession::Single => "SINGLE_PEER",
+            CameraSession::Shared => "SHARED",
+        }
+    }
+}
+
 /// How the camera session is opened.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CameraOptions {
@@ -586,13 +715,13 @@ pub struct CameraOptions {
     pub pin: Option<String>,
     /// The session's lease in seconds.
     pub session_secs: u32,
-    /// `sessionMode` (such as `SHARED`); left out when `None`, which is a single-peer session.
-    pub session_mode: Option<String>,
+    /// The kind of session. A single-peer offer leaves `sessionMode` out, as it always has.
+    pub session: CameraSession,
 }
 
 impl Default for CameraOptions {
     fn default() -> Self {
-        CameraOptions { pin: None, session_secs: DEFAULT_SESSION_SECS, session_mode: None }
+        CameraOptions { pin: None, session_secs: DEFAULT_SESSION_SECS, session: CameraSession::Single }
     }
 }
 
@@ -601,7 +730,7 @@ impl fmt::Debug for CameraOptions {
         f.debug_struct("CameraOptions")
             .field("pin", &self.pin.as_ref().map(|_| "<hidden>"))
             .field("session_secs", &self.session_secs)
-            .field("session_mode", &self.session_mode)
+            .field("session", &self.session)
             .finish()
     }
 }
@@ -617,8 +746,8 @@ fn offer_body(session_id: &str, offer: &str, opts: &CameraOptions) -> Value {
     if let Some(pin) = &opts.pin {
         body["authorization"] = json!([{ "type": "ROBOROCK_PIN", "pin": pin }]);
     }
-    if let Some(mode) = &opts.session_mode {
-        body["sessionMode"] = json!(mode);
+    if opts.session == CameraSession::Shared {
+        body["sessionMode"] = json!(opts.session.wire());
     }
     body
 }
@@ -661,6 +790,8 @@ pub struct PortOsCamera {
     messenger: Arc<dyn Messenger>,
     session_id: String,
     disconnected: AtomicBool,
+    /// A shared session's message request, held while the camera is open.
+    held: Mutex<Option<Held>>,
 }
 
 impl PortOsCamera {
@@ -672,8 +803,22 @@ impl PortOsCamera {
     pub fn open(messenger: Arc<dyn Messenger>, path: Box<dyn PacketPath>, opts: &CameraOptions) -> Result<PortOsCamera, RobotError> {
         let session_id = session_id();
         let may_exist = Cell::new(false);
+        let held = Cell::new(None);
         let opened = RtcCamera::open_on(path, |offer| {
-            let reply = messenger.send("rtc-session", "initiate-session-with-offer", offer_body(&session_id, offer, opts), CAMERA_TIMEOUT);
+            let body = offer_body(&session_id, offer, opts);
+            // A shared session lasts while its request is held, and Port OS wants the first hold
+            // within 30 s of the answer: hold it before ICE starts.
+            let reply = match opts.session {
+                CameraSession::Single => messenger.send("rtc-session", "initiate-session-with-offer", body, CAMERA_TIMEOUT),
+                CameraSession::Shared => {
+                    messenger.send_request("rtc-session", "initiate-session-with-offer", body, CAMERA_TIMEOUT).and_then(|sent| {
+                        held.set(Some(
+                            Held::start(Arc::clone(&messenger), sent.request_id).map_err(|e| ControllerError::Http(e.to_string()))?,
+                        ));
+                        Ok(sent.reply)
+                    })
+                }
+            };
             may_exist.set(matches!(reply, Ok(_) | Err(ControllerError::OutcomeUnknown | ControllerError::Timeout)));
             let reply = reply.map_err(|e| match e {
                 ControllerError::Refused { code, .. } if code == "camera_pin_required" => {
@@ -684,8 +829,9 @@ impl PortOsCamera {
             answer_sdp(&reply).ok_or_else(|| RobotError::Unavailable("the robot's camera answer has no SDP".into()))
         });
         match opened {
-            Ok(rtc) => Ok(PortOsCamera { rtc, messenger, session_id, disconnected: AtomicBool::new(false) }),
+            Ok(rtc) => Ok(PortOsCamera { rtc, messenger, session_id, disconnected: AtomicBool::new(false), held: Mutex::new(held.take()) }),
             Err(e) => {
+                drop(held.take());
                 if may_exist.get() {
                     disconnect(messenger.as_ref(), &session_id);
                 }
@@ -706,6 +852,7 @@ impl PortOsCamera {
         if !self.disconnected.swap(true, Ordering::AcqRel) {
             disconnect(self.messenger.as_ref(), &self.session_id);
         }
+        drop(self.held.lock().unwrap_or_else(PoisonError::into_inner).take());
     }
 }
 
@@ -1069,9 +1216,42 @@ mod tests {
         assert_eq!(body["sessionDuration"], DEFAULT_SESSION_SECS);
         assert_eq!(body["offer"], json!({"format": "SDP", "value": "v=0"}));
         assert_eq!(body["authorization"], json!([{"type": "ROBOROCK_PIN", "pin": "1234"}]));
-        assert!(body.get("sessionMode").is_none());
+        assert!(body.get("sessionMode").is_none(), "a single-peer offer leaves the mode out");
+        let shared = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
+        assert_eq!(offer_body("sid", "v=0", &shared)["sessionMode"], "SHARED");
         assert!(offer_body("sid", "v=0", &CameraOptions::default()).get("authorization").is_none());
         assert!(!format!("{opts:?}").contains("1234"), "Debug hides the PIN");
+    }
+
+    /// Answers holds from a script; sends are never made.
+    struct Holds(Mutex<Vec<Result<HoldEnd, ControllerError>>>);
+
+    impl Messenger for Holds {
+        fn send(&self, _: &str, _: &str, _: Value, _: Duration) -> Result<Value, ControllerError> {
+            unreachable!("only holds")
+        }
+        fn send_request(&self, _: &str, _: &str, _: Value, _: Duration) -> Result<Sent, ControllerError> {
+            unreachable!("only holds")
+        }
+        fn hold(&self, _: &str, _: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(0)
+        }
+    }
+
+    #[test]
+    fn a_dropped_hold_is_opened_again_and_port_os_ending_it_stops_it() {
+        let script = Holds(Mutex::new(vec![
+            Err(ControllerError::Timeout),
+            Err(ControllerError::Http("reset".into())),
+            Ok(HoldEnd::Released("SESSION_CLOSED".into())),
+        ]));
+        assert_eq!(hold_loop(&script, "req", &HoldCancel::new()), HoldEnd::Released("SESSION_CLOSED".into()));
+        let signed_out = Holds(Mutex::new(vec![Err(ControllerError::TokenExpired)]));
+        assert_eq!(hold_loop(&signed_out, "req", &HoldCancel::new()), HoldEnd::Gone, "no retry without a sign-in");
+        let cancel = HoldCancel::new();
+        cancel.cancel();
+        let failing = Holds(Mutex::new(vec![Err(ControllerError::Timeout)]));
+        assert_eq!(hold_loop(&failing, "req", &cancel), HoldEnd::Cancelled, "a cancelled hold is not retried");
     }
 
     #[test]

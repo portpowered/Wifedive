@@ -568,3 +568,48 @@ fn an_injected_tokens_expiry_is_read_from_its_exp() {
     std::fs::write(&path, "opaque").unwrap();
     assert_eq!(TokenSource::file(&path).expires_at(), None);
 }
+
+/// A shared camera session lasts while its message request is held: the send gives the request's
+/// ID, the hold waits for Port OS to end it, 404 is nothing left to hold, and cancelling closes it.
+#[test]
+fn a_message_request_is_held_until_port_os_ends_it_or_it_is_cancelled() {
+    let holds = Arc::new(Mutex::new(0u32));
+    let seen = holds.clone();
+    let api = Api::start(move |r| match (r.method.as_str(), r.target.as_str()) {
+        ("POST", "/message-requests") => Answer::Reply(200, succeeded(json!({"header": {"name": "answer-generated-for-session"}}))),
+        ("GET", "/message-requests/req-1/hold") => {
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => Answer::Reply(200, json!({"reason": "SESSION_CLOSED"})),
+                2 => Answer::Reply(404, json!({"family": "NOT_FOUND", "code": "NOT_FOUND", "message": "attach again"})),
+                _ => Answer::Stall,
+            }
+        }
+        _ => Answer::Reply(404, json!({"family": "NOT_FOUND", "code": "NOT_FOUND", "message": "no"})),
+    });
+    let h = linked_home();
+    let controller = Arc::new(BlockingController::from_link(&h.home, &api.device_client()).unwrap());
+
+    let sent = controller.send_request_via(ENDPOINT, None, "rtc-session", "initiate-session-with-offer", json!({}), SEC).unwrap();
+    assert_eq!(sent.request_id, "req-1");
+    assert_eq!(sent.reply["header"]["name"], "answer-generated-for-session");
+
+    let cancel = HoldCancel::new();
+    assert_eq!(controller.hold("req-1", &cancel).unwrap(), HoldEnd::Released("SESSION_CLOSED".into()));
+    assert_eq!(controller.hold("req-1", &cancel).unwrap(), HoldEnd::Gone);
+    let hold = api.to("/message-requests/req-1/hold");
+    assert_eq!((hold[0].method.as_str(), bearer(&hold[0])), ("GET", format!("Bearer at-{SECRET}-1").as_str()));
+
+    // The third hold stalls until it is cancelled from another thread.
+    let (c, cancelled) = (controller.clone(), cancel.clone());
+    let holder = std::thread::spawn(move || c.hold("req-1", &cancelled));
+    let deadline = std::time::Instant::now() + SEC;
+    while *holds.lock().unwrap() < 3 {
+        assert!(std::time::Instant::now() < deadline, "the third hold never arrived");
+        std::thread::yield_now();
+    }
+    cancel.cancel();
+    assert_eq!(holder.join().unwrap().unwrap(), HoldEnd::Cancelled);
+    assert_eq!(controller.hold("req-1", &cancel).unwrap(), HoldEnd::Cancelled, "a cancelled hold ends at once");
+}

@@ -18,6 +18,10 @@
 //!   code (such as `remote_control_move_in_progress`), and a `TIMED_OUT`
 //!   delivery means the outcome is unknown.
 //! - `GET {api}/endpoints?id=<endpoint>` answers `{results: [endpoint]}`.
+//! - `GET {api}/message-requests/<id>/hold` keeps what a request set up (a shared camera
+//!   subscriber) for as long as it stays open: a long poll that answers `{reason}` (`DETACHED`,
+//!   `SESSION_CLOSED` or `EXPIRED`) when it ends, or 404 when there is nothing left to hold. Port
+//!   OS detaches the subscriber when no hold is open for 30 s.
 //! - Errors are `{family, code, message}`.
 //!
 //! Port OS addresses messages to endpoints and picks the route; a route ID
@@ -28,6 +32,8 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use portos_config::Home;
@@ -121,6 +127,66 @@ impl Credentials {
     }
 }
 
+/// The longest a hold stays open: Port OS ends one by the session's end, at most an hour.
+pub const HOLD_LIMIT: Duration = Duration::from_secs(3700);
+
+/// A message's reply and the durable request that carried it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    /// The message request's ID: what [`Controller::hold`] holds.
+    pub request_id: String,
+    /// The response message, or `null` when the device acknowledged without one.
+    pub reply: Value,
+}
+
+/// How a hold ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldEnd {
+    /// Port OS ended it, with its reason (`DETACHED`, `SESSION_CLOSED`, `EXPIRED`).
+    Released(String),
+    /// Nothing is left to hold (HTTP 404): the subscriber is gone.
+    Gone,
+    /// [`HoldCancel::cancel`] closed it.
+    Cancelled,
+}
+
+/// Closes a hold from another thread. Cancelling before the hold starts ends it at once.
+#[derive(Clone, Default)]
+pub struct HoldCancel {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl HoldCancel {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+        self.notify.notify_one();
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        while !self.is_cancelled() {
+            self.notify.notified().await;
+        }
+    }
+}
+
+impl fmt::Debug for HoldCancel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HoldCancel").field("cancelled", &self.is_cancelled()).finish()
+    }
+}
+
 /// What one request is.
 #[derive(Clone, Copy)]
 enum Call<'a> {
@@ -194,6 +260,20 @@ impl Controller {
         body: Value,
         timeout: Duration,
     ) -> Result<Value, ControllerError> {
+        self.send_request_via(endpoint, route, interface, message, body, timeout).await.map(|sent| sent.reply)
+    }
+
+    /// [`send_via`](Self::send_via), and the ID of the message request that carried it, for a
+    /// message whose effect lasts only while the request is held ([`hold`](Self::hold)).
+    pub async fn send_request_via(
+        &self,
+        endpoint: &str,
+        route: Option<&str>,
+        interface: &str,
+        message: &str,
+        body: Value,
+        timeout: Duration,
+    ) -> Result<Sent, ControllerError> {
         let deadline = Instant::now() + timeout;
         let request = message_request(endpoint, route, interface, message, body);
         let bytes = serde_json::to_vec(&request).map_err(|e| ControllerError::Http(e.to_string()))?;
@@ -201,6 +281,32 @@ impl Controller {
         let url = format!("{}/message-requests", self.api);
         let (status, reply) = self.exchange(&url, Call::Send { body: &bytes, key: &key }, deadline).await?;
         sent_reply(status, &reply)
+    }
+
+    /// Holds message request `request_id` open until Port OS ends it, `cancel` closes it, or
+    /// [`HOLD_LIMIT`] passes ([`ControllerError::Timeout`]). Only the request's sender may hold it.
+    /// A lost connection is an error: hold again within 30 s to keep what the request set up.
+    pub async fn hold(&self, request_id: &str, cancel: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+        let mut url = reqwest::Url::parse(&self.api).map_err(|e| ControllerError::Http(e.to_string()))?;
+        url.path_segments_mut().map_err(|()| ControllerError::Http("the API address cannot take a path".into()))?.pop_if_empty().extend([
+            "message-requests",
+            request_id,
+            "hold",
+        ]);
+        let held = self.exchange(url.as_str(), Call::Read, Instant::now() + HOLD_LIMIT);
+        let (status, reply) = tokio::select! {
+            r = held => r?,
+            () = cancel.cancelled() => return Ok(HoldEnd::Cancelled),
+        };
+        match status {
+            200..=299 => {}
+            404 => return Ok(HoldEnd::Gone),
+            401 => return Err(ControllerError::Unauthorized),
+            400..=499 => return Err(refused(status, &reply)),
+            _ => return Err(ControllerError::Http(format!("Port OS Cloud answered a hold with HTTP {status}"))),
+        }
+        let reason = serde_json::from_slice::<Value>(&reply).ok().and_then(|v| v["reason"].as_str().map(str::to_owned));
+        Ok(HoldEnd::Released(reason.unwrap_or_else(|| "UNKNOWN".into())))
     }
 
     /// The endpoint `endpoint` as Port OS describes it, with its interfaces
@@ -342,6 +448,8 @@ struct ErrorDetails {
 
 #[derive(Deserialize)]
 struct MessageRequest {
+    #[serde(default)]
+    id: String,
     status: String,
     #[serde(default)]
     results: Vec<RequestResult>,
@@ -370,7 +478,7 @@ fn refused(status: u16, body: &[u8]) -> ControllerError {
     }
 }
 
-fn sent_reply(status: u16, body: &[u8]) -> Result<Value, ControllerError> {
+fn sent_reply(status: u16, body: &[u8]) -> Result<Sent, ControllerError> {
     match status {
         200..=299 => {}
         401 => return Err(ControllerError::Unauthorized),
@@ -387,7 +495,9 @@ fn sent_reply(status: u16, body: &[u8]) -> Result<Value, ControllerError> {
         return Err(ControllerError::OutcomeUnknown);
     };
     match request.status.as_str() {
-        "SUCCEEDED" => Ok(request.results.into_iter().find_map(|r| r.message).unwrap_or(Value::Null)),
+        "SUCCEEDED" => {
+            Ok(Sent { request_id: request.id, reply: request.results.into_iter().find_map(|r| r.message).unwrap_or(Value::Null) })
+        }
         "FAILED" => Err(request.errors.into_iter().next().map_or(ControllerError::OutcomeUnknown, delivery_error)),
         // QUEUED or IN_PROGRESS after the synchronous wait, or part of it done.
         _ => Err(ControllerError::OutcomeUnknown),
@@ -468,6 +578,24 @@ impl BlockingController {
         timeout: Duration,
     ) -> Result<Value, ControllerError> {
         self.block(self.inner.send_via(endpoint, route, interface, message, body, timeout))
+    }
+
+    /// See [`Controller::send_request_via`].
+    pub fn send_request_via(
+        &self,
+        endpoint: &str,
+        route: Option<&str>,
+        interface: &str,
+        message: &str,
+        body: Value,
+        timeout: Duration,
+    ) -> Result<Sent, ControllerError> {
+        self.block(self.inner.send_request_via(endpoint, route, interface, message, body, timeout))
+    }
+
+    /// See [`Controller::hold`]. Blocks the calling thread until the hold ends.
+    pub fn hold(&self, request_id: &str, cancel: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+        self.block(self.inner.hold(request_id, cancel))
     }
 
     /// See [`Controller::endpoint`].

@@ -343,7 +343,17 @@ link (`portos cloud link`). The same panel, controls and timeline run; only the 
 skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port OS picks the route
 skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
 skydive-roborock --robot portos --endpoint <endpoint-id> --stationary    # the camera only: it never moves
+skydive-roborock --robot portos --endpoint <ring-id> --stationary --camera-session shared   # a Ring camera
 ```
+
+- **Shared camera session** (`--camera-session shared`, or `camera_session = "shared"`): the offer
+  asks for `sessionMode: SHARED`, and Port OS's relay answers in place of the camera's own peer.
+  Use it for a camera whose peer Skydive cannot reach, such as a Ring (its DTLS certificate is RSA,
+  and Skydive's DTLS takes ECDSA only). The session lasts while its message request is held: right
+  after the answer, the run opens `GET /message-requests/{id}/hold` on its own thread and keeps it
+  open until the camera closes. A dropped hold is opened again every second for up to 25 s (Port
+  OS detaches the camera 30 s after its last hold). When Port OS ends the hold, the run logs the
+  reason and the camera stops; the run then ends as it does when any camera is lost.
 
 - **Stationary run** (`--stationary`, or `stationary = true` in `--config`): only the camera
   session is opened. No `remote-control` message is ever sent (no `start-session`, so a docked
@@ -458,6 +468,7 @@ turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in (answer 
 log = "json"
 macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
 stationary = false                                # true: the camera only, the robot never moves (--stationary)
+camera_session = "single"                         # "shared" for a camera behind Port OS's relay, such as a Ring (--camera-session)
 
 [steps]
 drive_m = 0.3                                     # Forward and Back, up to 2 m

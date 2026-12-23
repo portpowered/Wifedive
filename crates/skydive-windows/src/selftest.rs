@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use portos_desktop_contract::keys::virtual_key;
 use portos_skydive_input::coords::{DisplayRect, ScreenPx};
-use portos_skydive_input::edge::{InputEpoch, PhysicalInput};
+use portos_skydive_input::edge::{InputEpoch, Kind, PhysicalInput};
 use portos_skydive_input::sink::InputSink as _;
 use portos_windows_desktop as win;
 use skydive::selftest::{Check, Options, median_p95, ms};
@@ -191,7 +191,11 @@ fn takeover_check(epoch: &InputEpoch, rx: &Receiver<PhysicalInput>, within: Dura
     if epoch.get() == before {
         return Check::fail(NAME, "your input was seen but the input epoch did not move: a running step would not stop");
     }
-    Check::pass(NAME, format!("your {:?} stopped the model's input; seen {} after it happened", input.kind, ms(seen)))
+    let what = match input.kind {
+        Kind::Motion => "mouse movement",
+        Kind::Down | Kind::Up => "key or button press",
+    };
+    Check::pass(NAME, format!("your {what} stopped the model's input; seen {} after it happened", ms(seen)))
 }
 
 /// Empties the channel; how many were waiting.

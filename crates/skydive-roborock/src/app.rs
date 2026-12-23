@@ -124,6 +124,8 @@ struct Shared {
     /// The sound macro playing, and until when.
     sound: Mutex<Option<(String, Instant)>>,
     note: Mutex<Option<String>>,
+    /// When the run's time limit ends it, if it has one.
+    ends: Mutex<Option<Instant>>,
     ui: Mutex<Ui>,
     rec: Recording,
     inputs: AtomicU64,
@@ -198,6 +200,7 @@ impl App {
             book,
             sound: Mutex::new(None),
             note: Mutex::new(problems.first().map(|p| format!("macros: {p}"))),
+            ends: Mutex::new(None),
             ui: Mutex::new(Ui::default()),
             rec,
             inputs: AtomicU64::new(0),
@@ -273,6 +276,11 @@ impl App {
     /// A line shown under the status line (`None` clears it).
     pub fn set_note(&self, note: Option<String>) {
         *lock(&self.shared.note) = note;
+    }
+
+    /// When the run's time limit ends it: the status line then shows the time left (`None` hides it).
+    pub fn set_ends(&self, at: Option<Instant>) {
+        *lock(&self.shared.ends) = at;
     }
 
     /// Presses a button (a move button stays held until [`App::release`]).
@@ -411,6 +419,7 @@ impl Shared {
             status: self.controls.status(),
             camera_age_ms,
             note: lock(&self.note).clone(),
+            time_left_s: lock(&self.ends).map(|at| at.saturating_duration_since(now).as_secs()),
             sound_playing: sound,
             move_text: ui.move_text.clone(),
             notes_text: ui.notes_text.clone(),
@@ -1090,6 +1099,22 @@ tokens, 6 s. NOTES: C5 E5 G5 /fast. ",
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The explore brief (`briefs/explore.txt`) names what the panel shows: the moves it suggests
+    /// parse, and GO HOME and the time left are where it says they are.
+    #[test]
+    fn the_explore_brief_matches_the_panel() {
+        let brief = include_str!("../briefs/explore.txt");
+        for line in ["F1.0", "F1.5", "L90", "R90", "B0.3"] {
+            let limits = Limits { max_velocity: 0.3, max_omega: 0.8, min_ms: 500, max_ms: 5000, step_ms: 500 };
+            assert!(crate::line::parse_line(line, &limits).is_ok(), "{line} does not parse");
+            assert!(brief.contains(line), "{line}");
+        }
+        assert!(brief.contains("GO HOME") && brief.contains("time left on the status line"), "{brief}");
+        let left = crate::panel::status_lines(&PanelState { time_left_s: Some(50), ..PanelState::default() });
+        assert!(left[0].ends_with("0:50 left"), "{left:?}");
+        assert!(brief.len() < 1200, "{} characters", brief.len());
+    }
 
     #[test]
     fn the_guide_names_the_step_sizes() {

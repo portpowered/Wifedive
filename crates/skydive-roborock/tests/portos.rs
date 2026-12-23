@@ -11,12 +11,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use portos_cloud::controller::ControllerError;
+use portos_cloud::controller::{ControllerError, HoldCancel, HoldEnd, Sent};
 use serde_json::{Value, json};
 use skydive_roborock::app::{App, STATIONARY_GUIDE};
 use skydive_roborock::measure::{self, Check};
 use skydive_roborock::portos::{
-    CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint, whole_seconds,
+    CameraOptions, CameraSession, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint,
+    whole_seconds,
 };
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
@@ -66,6 +67,26 @@ impl Messenger for FakeMessenger {
         self.log.lock().unwrap().push((name.clone(), body.clone()));
         self.timeouts.lock().unwrap().push((name.clone(), timeout));
         (self.handler)(&name, &body)
+    }
+
+    /// Answers as [`Messenger::send`] does, with the request ID `req-<n>`.
+    fn send_request(&self, interface: &str, message: &str, body: Value, timeout: Duration) -> Result<Sent, ControllerError> {
+        let reply = self.send(interface, message, body, timeout)?;
+        Ok(Sent { request_id: format!("req-{}", self.log.lock().unwrap().len()), reply })
+    }
+
+    /// Logs `hold` with the request ID, then holds until cancelled.
+    fn hold(&self, request_id: &str, cancel: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+        self.log.lock().unwrap().push(("hold".into(), json!(request_id)));
+        let deadline = Instant::now() + DEADLINE;
+        while !cancel.is_cancelled() {
+            if Instant::now() > deadline {
+                return Err(ControllerError::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.log.lock().unwrap().push(("hold ended".into(), json!(request_id)));
+        Ok(HoldEnd::Cancelled)
     }
 }
 
@@ -336,6 +357,32 @@ fn a_camera_that_fails_ends_remote_control_and_disconnects_a_session_that_may_ex
         fake.bodies("rtc-session/initiate-session-with-offer")[0]["authorization"],
         json!([{"type": "ROBOROCK_PIN", "pin": "0000"}])
     );
+}
+
+/// A Ring: Port OS's relay answers a shared session, which lasts while its request is held. The
+/// hold opens with the answer, before the first picture, and closes after `disconnect-session`.
+#[test]
+fn a_shared_camera_holds_its_request_until_it_closes() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let shared = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
+    let rig = PortOsRig::start_stationary(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &shared).unwrap();
+    assert_eq!(fake.bodies("rtc-session/initiate-session-with-offer")[0]["sessionMode"], "SHARED");
+    until("the hold", || fake.count("hold") == 1);
+    assert_eq!(fake.bodies("hold")[0], "req-1", "the offer's own request is held");
+    until("the first picture from the shared camera", || rig.camera.rtc().frames_received() > 0);
+    assert_eq!(fake.count("hold ended"), 0, "held while the camera is open");
+    drop(rig);
+    let names = fake.names();
+    let at = |n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| unreachable!("no {n} in {names:?}"));
+    assert!(at("rtc-session/disconnect-session") < at("hold ended"), "{names:?}");
+
+    // A single-peer session (the Roborock) holds nothing.
+    let fake = robot.messenger();
+    let rig = PortOsRig::start_stationary(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    until("the first picture", || rig.camera.rtc().frames_received() > 0);
+    drop(rig);
+    assert_eq!(fake.count("hold"), 0);
 }
 
 #[test]
