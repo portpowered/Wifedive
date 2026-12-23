@@ -277,22 +277,17 @@ Expect the robot VM to save little per move: a move goes from Skydive to the Por
 Roborock's cloud to the robot, and the VM shortens only the first hop and the hop to the model. Measure it
 in AZ-4 rather than assume it.
 
-## Companion documents still to write
+## Companion documents
 
-The draft linked these; none is in the repository yet. Write each before the step that needs it, and link it
-here:
+- [Platform contracts](skydive-platform-contracts.md): the library host API, the robot CLI's config, token
+  files and exit codes, the `join` and `answer` lines, and the desktop contract package.
+- [Functional tests](development/skydive-platform-tests.md): F01–F13.
+- [Resource tests](development/skydive-resource-tests.md): R1–R6.
+- [Azure tests](development/skydive-azure-tests.md): AZ-1 to AZ-4, D1 and D2, and cost.
+- [macOS reference](development/skydive-macos-reference.md).
+- [Linux sessions](development/skydive-linux-sessions.md).
 
-- `skydive-platform-contracts.md`: how the Wifedive CLI runs a call, what customers install, what is
-  coupled to Windows today, the method-by-method OS comparison, the build and package matrix, packaging
-  and promotion, and how to prove the separation.
-- `development/skydive-platform-tests.md`: the baseline commands, functional tests F01–F13, the
-  end-to-end test on the M1 Max, and evidence and CI ownership.
-- `development/skydive-resource-tests.md`: R1–R6, the local ARM64 measurements and the local Xfce sizing
-  experiment.
-- `development/skydive-azure-tests.md`: the desktop trials D1 and D2, AZ-1 to AZ-4, and the price table
-  for West US 2. (The draft called this the GCP tests document.)
-- `development/skydive-macos-reference.md`: decisions checked against the sibling `wifedive` workspace.
-- `development/skydive-linux-sessions.md`: the Linux session resolver and its qualification matrix.
+Not yet written: the method-by-method OS comparison and the build and package matrix the draft also named.
 
 ## Definition of done
 

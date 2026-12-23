@@ -53,6 +53,8 @@ docs/
     RELEASING.md               # release runbook (implements release-plan.md checklist)
     plugin-authoring.md        # native and Python plugin walkthrough with the mock-light fixture
     shared-crates.md           # working with portos-rs (local path override, bumping pins)
+    skydive-platform-tests.md  # Skydive functional matrix F01-F13 (also skydive-resource-tests, skydive-azure-tests,
+                               #   skydive-macos-reference, skydive-linux-sessions)
   operations/
     diagnostics.md             # portos doctor, log locations per OS, diagnostic export
     known-issues.md            # per release
