@@ -68,7 +68,9 @@ mod linux {
 
     fn focus(conn: &RustConnection, win: u32) {
         conn.set_input_focus(InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME).unwrap();
-        conn.flush().unwrap();
+        // Input arrives on another connection: a round trip, not a flush, makes sure the server
+        // has applied the focus first.
+        assert_eq!(conn.get_input_focus().unwrap().reply().unwrap().focus, win);
     }
 
     fn pointer(conn: &RustConnection, n: usize) -> ((i32, i32), KeyButMask) {

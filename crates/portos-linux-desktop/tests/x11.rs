@@ -237,7 +237,9 @@ mod linux {
         inj.move_to(123, 45).unwrap();
         assert_eq!(inj.pointer().unwrap(), (123, 45));
         conn.set_input_focus(xproto::InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME).unwrap();
-        conn.flush().unwrap();
+        // The injector has its own connection: a round trip makes sure the server has applied the
+        // focus before the first key arrives, as a flush alone does not.
+        assert_eq!(conn.get_input_focus().unwrap().reply().unwrap().focus, win);
         for c in "Hi!".chars() {
             inj.type_keysym(portos_linux_desktop::keys::char_keysym(c)).unwrap();
         }
