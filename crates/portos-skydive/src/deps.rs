@@ -19,7 +19,6 @@ use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_input::executor::{FixedMap, MapSource};
 use portos_skydive_input::fake::FakeSink;
 use portos_skydive_session::edge::audio::AudioStart;
-#[cfg(windows)]
 use portos_skydive_session::edge::capture::avatar::Pids as AvatarPids;
 use portos_skydive_session::edge::desktop::{DesktopStart, NoDesktop};
 use portos_skydive_session::edge::hooks::{HookStart, NoHooks};

@@ -191,7 +191,13 @@ class SbomTests(unittest.TestCase):
         self.assertNotIn(str(REPO.as_posix()), text.replace("\\\\", "/"))
         self.assertEqual(bom["metadata"]["properties"][0], {"name": "portos:platform", "value": host})
         self.assertEqual("codex" in names, not host.startswith("linux-"), "the agent's Codex ships on Windows and macOS")
-        registry = [c for c in bom["components"] if c["purl"].startswith("pkg:cargo/") and not c["name"].startswith("portos")]
+        # Workspace members carry scope "required" and git crates a vcs_url; the rest come from crates.io.
+        registry = [
+            c
+            for c in bom["components"]
+            if c["purl"].startswith("pkg:cargo/") and c.get("scope") != "required" and "vcs_url" not in c["purl"]
+        ]
+        self.assertIn("serde", {c["name"] for c in registry})
         self.assertTrue(all(len(c["hashes"][0]["content"]) == 64 for c in registry), "every crates.io crate is pinned")
         self.assertEqual(sbom.package.verify(out), [])
         with contextlib.redirect_stderr(io.StringIO()):
