@@ -132,6 +132,15 @@ pub trait Robot: Send + Sync {
     fn stationary(&self) -> bool {
         false
     }
+    /// What the model is told about this robot before the panel guide, when it is not a robot
+    /// that drives (a stationary run, a pan-tilt camera).
+    fn first_note(&self) -> Option<&'static str> {
+        None
+    }
+    /// The timeline's line for a started session.
+    fn start_note(&self) -> &'static str {
+        "remote control started"
+    }
 }
 
 /// A stationary run's robot: the camera only. Every move, batch and go home is refused with
@@ -182,6 +191,12 @@ impl Robot for StationaryRobot {
     }
     fn stationary(&self) -> bool {
         true
+    }
+    fn first_note(&self) -> Option<&'static str> {
+        Some(crate::app::STATIONARY_GUIDE)
+    }
+    fn start_note(&self) -> &'static str {
+        "stationary: camera only, remote control not started"
     }
 }
 

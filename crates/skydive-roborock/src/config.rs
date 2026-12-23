@@ -18,6 +18,7 @@
 //! macros = "/data/macros.json"                      # the owner's macros, read only
 //! stationary = true                                 # camera only: the robot never moves
 //! camera_session = "shared"                         # or "single" (the default); "shared" for a Ring
+//! pan_tilt = true                                   # a pan-tilt camera: turns pan it, nothing drives
 //!
 //! [steps]
 //! drive_m = 0.3                                     # Forward and Back
@@ -84,6 +85,7 @@ pub struct RobotConfig {
     pub macros: Option<PathBuf>,
     pub stationary: Option<bool>,
     pub camera_session: Option<CameraSession>,
+    pub pan_tilt: Option<bool>,
     pub steps: Option<StepsConfig>,
 }
 
@@ -169,6 +171,8 @@ pub struct Flags {
     pub stationary: Option<bool>,
     /// `--camera-session`.
     pub camera_session: Option<CameraSession>,
+    /// `--pan-tilt` (`Some(true)` when given).
+    pub pan_tilt: Option<bool>,
 }
 
 /// The run's settings: flags, then the file, then the defaults.
@@ -194,6 +198,9 @@ pub struct Settings {
     pub stationary: bool,
     /// The kind of camera session (`--robot portos`).
     pub camera_session: CameraSession,
+    /// A pan-tilt camera run: camera only, and a turn pans the camera. Implies `stationary`
+    /// (remote control is never started), so every check on it holds here too.
+    pub pan_tilt: bool,
     pub steps: Steps,
 }
 
@@ -212,6 +219,7 @@ impl Settings {
         } else {
             flags.stun
         };
+        let pan_tilt = flags.pan_tilt.or(config.pan_tilt).unwrap_or(false);
         Ok(Settings {
             robot: flags.robot.or(config.robot).unwrap_or_default(),
             endpoint: flags.endpoint.or(config.endpoint),
@@ -227,8 +235,9 @@ impl Settings {
             turn_credentials: flags.turn_credentials.or(config.turn_credentials),
             log: flags.log.or(config.log).unwrap_or_default(),
             macros: flags.macros.or(config.macros),
-            stationary: flags.stationary.or(config.stationary).unwrap_or(false),
+            stationary: pan_tilt || flags.stationary.or(config.stationary).unwrap_or(false),
             camera_session: flags.camera_session.or(config.camera_session).unwrap_or_default(),
+            pan_tilt,
             steps,
         })
     }
@@ -312,6 +321,18 @@ turn_deg = 45
         assert_eq!(merged(Some(false), "stationary = true").ok(), Some(false), "a flag's no wins too");
         assert_eq!(merged(None, "").ok(), Some(false));
         assert!(RobotConfig::parse("stationary = \"yes\"").is_err(), "a bool only");
+    }
+
+    #[test]
+    fn a_pan_tilt_run_is_camera_only() {
+        let merged = |flag: Option<bool>, file: &str| {
+            let flags = Flags { pan_tilt: flag, ..Flags::default() };
+            Settings::merge(flags, RobotConfig::parse(file).unwrap_or_else(|e| unreachable!("{e}"))).map(|s| (s.pan_tilt, s.stationary))
+        };
+        assert_eq!(merged(None, "pan_tilt = true").ok(), Some((true, true)), "the file alone, and it never starts remote control");
+        assert_eq!(merged(Some(true), "").ok(), Some((true, true)), "the flag alone");
+        assert_eq!(merged(Some(false), "pan_tilt = true").ok(), Some((false, false)), "a flag's no wins");
+        assert_eq!(merged(None, "").ok(), Some((false, false)));
     }
 
     #[test]

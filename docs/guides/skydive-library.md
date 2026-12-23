@@ -344,6 +344,7 @@ skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port 
 skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
 skydive-roborock --robot portos --endpoint <endpoint-id> --stationary    # the camera only: it never moves
 skydive-roborock --robot portos --endpoint <ring-id> --stationary --camera-session shared   # a Ring camera
+skydive-roborock --robot portos --endpoint <ring-id> --pan-tilt --camera-session shared     # a Ring that pans
 ```
 
 - **Shared camera session** (`--camera-session shared`, or `camera_session = "shared"`): the offer
@@ -354,6 +355,13 @@ skydive-roborock --robot portos --endpoint <ring-id> --stationary --camera-sessi
   open until the camera closes. A dropped hold is opened again every second for up to 25 s (Port
   OS detaches the camera 30 s after its last hold). When Port OS ends the hold, the run logs the
   reason and the camera stops; the run then ends as it does when any camera is lost.
+- **Pan-tilt camera** (`--pan-tilt`, or `pan_tilt = true`): the endpoint is a camera that turns,
+  such as a Ring Stick Up Cam Pan-Tilt, not a robot. The run is camera only, as `--stationary`,
+  but the panel's turns pan the camera by their angle (`L45` pans 45° left) through
+  `camera/step-ptz` in the run's own RTC session, and STOP sends `camera/stop-ptz`. Forward, back
+  and GO HOME are refused with a reason the model reads ("this camera cannot drive"), and no sound
+  is sent. The model is told this first. Tilt is not offered yet. `--pan-tilt` needs
+  `--robot portos`.
 
 - **Stationary run** (`--stationary`, or `stationary = true` in `--config`): only the camera
   session is opened. No `remote-control` message is ever sent (no `start-session`, so a docked
@@ -468,6 +476,7 @@ turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in (answer 
 log = "json"
 macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
 stationary = false                                # true: the camera only, the robot never moves (--stationary)
+pan_tilt = false          # true for a pan-tilt camera such as a Ring (--pan-tilt)
 camera_session = "single"                         # "shared" for a camera behind Port OS's relay, such as a Ring (--camera-session)
 
 [steps]

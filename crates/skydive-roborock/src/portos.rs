@@ -26,6 +26,7 @@ use skydive_sim::{Bounds, Pose};
 
 use crate::app::Parts;
 use crate::mic::MicGate;
+use crate::pantilt::PanTiltCamera;
 use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
 use crate::rtc::RtcCamera;
 use crate::sounds::SAMPLE_RATE;
@@ -419,7 +420,8 @@ pub fn robot_error(e: ControllerError) -> RobotError {
 }
 
 /// The reply message's body (`{header, body}`), or the value itself when it has no body.
-fn body_of(reply: &Value) -> &Value {
+/// A reply's `body`, or the reply itself when it has none.
+pub(crate) fn body_of(reply: &Value) -> &Value {
     reply.get("body").filter(|b| b.is_object()).unwrap_or(reply)
 }
 
@@ -795,6 +797,12 @@ pub struct PortOsCamera {
 }
 
 impl PortOsCamera {
+    /// The ID of this camera's RTC session: the `sessionId` its pan-tilt messages name.
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     /// Opens the camera session.
     ///
     /// # Errors
@@ -981,15 +989,28 @@ pub fn whole_seconds(b: Bounds) -> Bounds {
 }
 
 /// The real robot wired for the panel: remote control and the camera session started together;
-/// stopped remote control first. A stationary rig ([`PortOsRig::start_stationary`]) opens the
-/// camera only.
+/// stopped remote control first. A camera-only rig opens the camera and nothing else: a
+/// stationary one ([`PortOsRig::start_stationary`]) refuses every move, a pan-tilt one
+/// ([`PortOsRig::start_pan_tilt`]) pans the camera on turns.
 pub struct PortOsRig {
-    /// Remote control. A stationary rig never starts it and never hands it to the panel.
+    /// Remote control. A camera-only rig never starts it and never hands it to the panel.
     pub robot: Arc<PortOsRobot>,
     pub camera: Arc<PortOsCamera>,
-    /// The speaker. A stationary rig never hands it to the panel.
+    /// The speaker. A camera-only rig never hands it to the panel.
     pub speaker: Arc<PortOsSpeaker>,
-    stationary: bool,
+    mode: RigMode,
+    messenger: Arc<dyn Messenger>,
+}
+
+/// What a [`PortOsRig`] drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RigMode {
+    /// The robot, through remote control.
+    Robot,
+    /// Nothing: the camera only.
+    Stationary,
+    /// The camera's pan, through `camera/step-ptz`.
+    PanTilt,
 }
 
 impl PortOsRig {
@@ -1022,8 +1043,8 @@ impl PortOsRig {
         match (started, camera) {
             (Ok(()), Ok(camera)) => {
                 let camera = Arc::new(camera);
-                let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
-                Ok(PortOsRig { robot, camera, speaker, stationary: false })
+                let speaker = Arc::new(PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))));
+                Ok(PortOsRig { robot, camera, speaker, mode: RigMode::Robot, messenger })
             }
             (Err(e), camera) => {
                 if let Ok(camera) = camera {
@@ -1052,28 +1073,52 @@ impl PortOsRig {
         path: Box<dyn PacketPath>,
         opts: &CameraOptions,
     ) -> Result<PortOsRig, RobotError> {
+        PortOsRig::camera_only(messenger, path, opts, RigMode::Stationary)
+    }
+
+    /// Opens the camera session of a pan-tilt camera (such as a Ring) over `path`, like
+    /// [`start_stationary`](PortOsRig::start_stationary), but the panel's robot is a
+    /// [`PanTiltCamera`]: a turn pans the camera inside this session and STOP stops it. Nothing
+    /// drives and no sound is sent.
+    ///
+    /// # Errors
+    /// The camera session could not be opened.
+    pub fn start_pan_tilt(messenger: Arc<dyn Messenger>, path: Box<dyn PacketPath>, opts: &CameraOptions) -> Result<PortOsRig, RobotError> {
+        PortOsRig::camera_only(messenger, path, opts, RigMode::PanTilt)
+    }
+
+    fn camera_only(
+        messenger: Arc<dyn Messenger>,
+        path: Box<dyn PacketPath>,
+        opts: &CameraOptions,
+        mode: RigMode,
+    ) -> Result<PortOsRig, RobotError> {
         let camera = Arc::new(PortOsCamera::open(Arc::clone(&messenger), path, opts)?);
         let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), Bounds::default()));
-        let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
-        Ok(PortOsRig { robot, camera, speaker, stationary: true })
+        let speaker = Arc::new(PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))));
+        Ok(PortOsRig { robot, camera, speaker, mode, messenger })
     }
 
-    /// Whether this rig opened the camera only ([`PortOsRig::start_stationary`]).
+    /// Whether this rig opened the camera only (stationary or pan-tilt): remote control is never
+    /// started, so there is no robot to halt or send home.
     #[must_use]
     pub fn stationary(&self) -> bool {
-        self.stationary
+        self.mode != RigMode::Robot
     }
 
-    /// The robot, camera and speaker for the panel; in a stationary rig a [`StationaryRobot`] and
-    /// a [`SilentSpeaker`], which send nothing.
+    /// The robot, camera and speaker for the panel. A camera-only rig hands over a
+    /// [`StationaryRobot`] or a [`PanTiltCamera`], and a [`SilentSpeaker`].
     #[must_use]
     pub fn parts(&self) -> Parts {
-        if self.stationary {
-            return Parts {
-                robot: Arc::new(StationaryRobot::new(self.robot.bounds())),
-                camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
-                speaker: Arc::new(SilentSpeaker),
-            };
+        let robot: Option<Arc<dyn Robot>> = match self.mode {
+            RigMode::Robot => None,
+            RigMode::Stationary => Some(Arc::new(StationaryRobot::new(self.robot.bounds()))),
+            RigMode::PanTilt => {
+                Some(Arc::new(PanTiltCamera::new(Arc::clone(&self.messenger), self.camera.session_id(), self.robot.bounds())))
+            }
+        };
+        if let Some(robot) = robot {
+            return Parts { robot, camera: Arc::clone(&self.camera) as Arc<dyn Camera>, speaker: Arc::new(SilentSpeaker) };
         }
         Parts {
             robot: Arc::clone(&self.robot) as Arc<dyn Robot>,
@@ -1091,9 +1136,9 @@ impl PortOsRig {
 
     /// Halts the robot (`stop-session`, while remote control is on or go home's own stop failed)
     /// and ends remote control if the panel has not already, then closes the camera session
-    /// (`disconnect-session`). A stationary rig only closes the camera session. Twice is fine.
+    /// (`disconnect-session`). A camera-only rig only closes the camera session. Twice is fine.
     pub fn stop(&self) {
-        if self.stationary {
+        if self.stationary() {
             self.camera.close();
             return;
         }

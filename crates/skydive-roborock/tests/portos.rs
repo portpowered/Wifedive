@@ -15,6 +15,7 @@ use portos_cloud::controller::{ControllerError, HoldCancel, HoldEnd, Sent};
 use serde_json::{Value, json};
 use skydive_roborock::app::{App, STATIONARY_GUIDE};
 use skydive_roborock::measure::{self, Check};
+use skydive_roborock::pantilt::PAN_TILT_GUIDE;
 use skydive_roborock::portos::{
     CameraOptions, CameraSession, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint,
     whole_seconds,
@@ -780,6 +781,46 @@ fn the_rig_halts_a_robot_still_in_remote_control_before_ending_it() {
             "rtc-session/disconnect-session"
         ]
     );
+}
+
+#[test]
+fn a_pan_tilt_rig_pans_the_camera_on_turns_and_never_drives() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let rig = PortOsRig::start_pan_tilt(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    assert!(rig.stationary(), "camera only: remote control is never started");
+    until("the first picture from the camera", || rig.camera.rtc().frames_received() > 0);
+    let session = fake.bodies("rtc-session/initiate-session-with-offer")[0]["sessionId"].clone();
+
+    // A turn pans by its angle inside the camera's own session; driving and go home send nothing.
+    let parts = rig.parts();
+    let quarter_left = MoveCmd { velocity: 0.0, omega: std::f64::consts::FRAC_PI_4, duration_ms: 2000 };
+    let moved = parts.robot.move_and_wait(1, quarter_left).unwrap();
+    assert_eq!(moved.turned_deg, 90.0);
+    assert_eq!(fake.bodies("camera/step-ptz"), [json!({ "direction": "LEFT", "degrees": 90.0, "sessionId": session })]);
+    let drive = parts.robot.send_move(2, MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 1000 }).unwrap_err();
+    assert!(matches!(&drive, RobotError::OutOfRange(why) if why.contains("cannot drive")), "{drive:?}");
+    assert!(matches!(parts.robot.go_home(), Err(RobotError::OutOfRange(_))));
+    assert_eq!(parts.robot.stop(), Ok(()));
+    assert_eq!(fake.bodies("camera/stop-ptz"), [json!({ "sessionId": session })]);
+    assert_eq!(parts.speaker.play(&pcm(Sound::Happy)), Err(RobotError::Stationary), "no sound");
+
+    // The model is told first what it is driving, and the panel's lines pan it.
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(rig.parts(), frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+    assert!(app.guide().starts_with(PAN_TILT_GUIDE), "{}", app.guide());
+    app.run_line("R45");
+    until("the line's pan", || fake.bodies("camera/step-ptz").len() == 2);
+    assert_eq!(fake.bodies("camera/step-ptz")[1]["direction"], "RIGHT");
+
+    app.stop();
+    rig.stop();
+    drop(app);
+    drop(rig);
+    let names = fake.names();
+    assert!(names.iter().all(|n| !n.starts_with("remote-control/")), "nothing drives: {names:?}");
+    assert_eq!(names.last().map(String::as_str), Some("rtc-session/disconnect-session"));
 }
 
 #[test]

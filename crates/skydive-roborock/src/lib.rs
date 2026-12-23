@@ -27,6 +27,7 @@ pub mod mic;
 pub mod mixer;
 pub mod moves;
 pub mod panel;
+pub mod pantilt;
 pub mod portos;
 pub mod recorder;
 pub mod relay;

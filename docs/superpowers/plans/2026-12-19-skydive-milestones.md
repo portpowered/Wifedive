@@ -1,6 +1,6 @@
 # Skydive milestones M1–M4 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Build the `skydive` facade over today's engine (M1), a simulated robot in a simulated world driven through an on-screen panel (M2), the agent driving it (M3), and the agent driving the owner's real Roborock through Port OS Cloud from a container (M4).
 
@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-19-skydive-embeddable-library-design.md` (sections 5, 11, 11.1, 12 milestones, 15.3).
 
+
+**Status (2026-12-23):** every task here is merged on `main`; the live results are in [the Azure test log](../../development/skydive-azure-tests.md).
 ## Global Constraints
 
 - Build, test, clippy (`-D warnings`) and fmt (width 140) green on every merge; each track runs tests only for the crates it changed; the controller runs the full `cargo test --workspace` once at merge. At most about 6 cargo builds at once.
@@ -44,11 +46,11 @@
 - `Call::say(&self, text: &str) -> Result<(), Error>`, `Call::status(&self) -> Status`, `Call::poll_events(&mut self, out: &mut Vec<Event>)`, `Call::is_finished(&self) -> bool`, `Call::end(self) -> Report`.
 - `pub enum Event { Connecting, Open, Thinking(bool), Action(ActionEvent), Closed { reason: String } }`; `pub struct ActionEvent { pub kind: String, pub received: Instant, pub done: Option<Instant>, pub frame_captured: Option<Instant> }`.
 
-- [ ] Write `tests/fake_call.rs::a_call_through_the_facade_opens_and_ends` against `portos_testkit::skydive::FakeSkydive`: build a config with a 640×360 surface, a recording sink, `Credentials::fake()`, `.endpoint(fake.endpoint())`, `.loopback()`; push frames while `wanted()`; assert `Event::Open` within the deadline, then `call.end()` returns a report with `reason == "user_stop"`.
-- [ ] Run it: fails (crate missing).
-- [ ] Implement `start` by building `SessionDeps` as `crates/portos-skydive-session/tests/call/mod.rs::deps` does (memory store, `NoHooks`, `NoDesktop`, `FakeOverlay`), with the profile's `context` set from `instructions`, media from the surface (Task A2) and input from the sink (Task A3). Status and events come from `SessionHandle::status()` on a small watcher thread.
-- [ ] Run the test: passes. Run `cargo test -p skydive`, clippy, fmt.
-- [ ] Commit.
+- [x] Write `tests/fake_call.rs::a_call_through_the_facade_opens_and_ends` against `portos_testkit::skydive::FakeSkydive`: build a config with a 640×360 surface, a recording sink, `Credentials::fake()`, `.endpoint(fake.endpoint())`, `.loopback()`; push frames while `wanted()`; assert `Event::Open` within the deadline, then `call.end()` returns a report with `reason == "user_stop"`.
+- [x] Run it: fails (crate missing).
+- [x] Implement `start` by building `SessionDeps` as `crates/portos-skydive-session/tests/call/mod.rs::deps` does (memory store, `NoHooks`, `NoDesktop`, `FakeOverlay`), with the profile's `context` set from `instructions`, media from the surface (Task A2) and input from the sink (Task A3). Status and events come from `SessionHandle::status()` on a small watcher thread.
+- [x] Run the test: passes. Run `cargo test -p skydive`, clippy, fmt.
+- [x] Commit.
 
 ### Task A2: Surface, `Frames`, and the pushed-frames video lane
 
@@ -56,9 +58,9 @@
 
 **Interfaces — Produces:** `pub fn surface(size: Size) -> (Surface, Frames)`; `pub struct Size { pub width: u32, pub height: u32 }`; `Frames::wanted(&self) -> bool`, `Frames::push(&self, Frame<'_>)`, `push_at(&self, Frame<'_>, captured: Instant)`, `push_seen(&self, Frame<'_>, captured: Instant, seen: u64)`, `Frames::latest_seen(&self) -> u64`; `pub enum Frame<'a> { Rgba { width, height, stride, pixels: &'a [u8] }, Bgra { .. } }`.
 
-- [ ] Unit tests: `newest_frame_wins` (two pushes, one taken), `a_frame_of_another_size_is_scaled_into_the_surface` (Review Focus 1), `an_older_capture_time_is_dropped`.
-- [ ] Implement the lane as `edge::media::Synthetic` does (wait for `signals.connected`, pace on the session clock at up to 10 fps, STIME and `CaptureMark` from one instant, keyframe on `signals.keyframe` and on inspect), but the picture comes from the newest pushed frame, converted to I420 and encoded with openh264 (`openh264::encoder::Encoder`, constrained baseline, no B-frames, one frame in flight, bitrate capped). The access unit goes out as Annex B with the STIME SEI first, built with `portos_skydive_transport::synthetic::{stime_sei, annex_b}`. Surface sizes for `MediaStart::sizes` come from `portos_skydive_media::geom` rules with a long side of at least 1024 (design 5.3).
-- [ ] Tests pass; commit.
+- [x] Unit tests: `newest_frame_wins` (two pushes, one taken), `a_frame_of_another_size_is_scaled_into_the_surface` (Review Focus 1), `an_older_capture_time_is_dropped`.
+- [x] Implement the lane as `edge::media::Synthetic` does (wait for `signals.connected`, pace on the session clock at up to 10 fps, STIME and `CaptureMark` from one instant, keyframe on `signals.keyframe` and on inspect), but the picture comes from the newest pushed frame, converted to I420 and encoded with openh264 (`openh264::encoder::Encoder`, constrained baseline, no B-frames, one frame in flight, bitrate capped). The access unit goes out as Annex B with the STIME SEI first, built with `portos_skydive_transport::synthetic::{stime_sei, annex_b}`. Surface sizes for `MediaStart::sizes` come from `portos_skydive_media::geom` rules with a long side of at least 1024 (design 5.3).
+- [x] Tests pass; commit.
 
 ### Task A3: Public input: `InputSink`, `Key`, `Button`
 
@@ -66,9 +68,9 @@
 
 **Interfaces — Produces:** `pub trait InputSink: Send + 'static { fn pointer(&mut self, x: u32, y: u32) -> Result<(), InputError>; fn button(&mut self, b: Button, down: bool) -> Result<(), InputError>; fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), InputError>; fn key(&mut self, key: Key, down: bool) -> Result<(), InputError>; fn text(&mut self, text: &str) -> Result<(), InputError>; fn acknowledged(&self) -> u64 { 0 } }`; `pub enum Button { Left, Right, Middle }`; `pub struct Key(u16)` with `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`, `ARROW_RIGHT`, `SPACE`, `ENTER`, `ESCAPE`, `TAB`, `BACKSPACE`, `Key::digit(u8)`, `Key::letter(char)`, `Key::vk(self) -> u16`; `pub struct InputError(pub String)`.
 
-- [ ] Tests: `pointer_positions_are_surface_pixels` (the adapter maps the engine's `ScreenPx` on a `DisplayRect(0,0,w,h,96)` straight through), `char_key_becomes_a_key_or_text`, `arrow_keys_round_trip_their_vk`.
-- [ ] Implement an adapter `SinkAdapter<S: InputSink>` that implements `portos_skydive_input::sink::InputSink` (`char_key` maps letters and digits to `key`, anything else to `text`; `pause` sleeps), and plug it into `SinkLane` with `FixedMap(Mapper::new(DisplayRect::new(0,0,w,h,96)))`.
-- [ ] Tests pass; commit.
+- [x] Tests: `pointer_positions_are_surface_pixels` (the adapter maps the engine's `ScreenPx` on a `DisplayRect(0,0,w,h,96)` straight through), `char_key_becomes_a_key_or_text`, `arrow_keys_round_trip_their_vk`.
+- [x] Implement an adapter `SinkAdapter<S: InputSink>` that implements `portos_skydive_input::sink::InputSink` (`char_key` maps letters and digits to `key`, anything else to `text`; `pause` sleeps), and plug it into `SinkLane` with `FixedMap(Mapper::new(DisplayRect::new(0,0,w,h,96)))`.
+- [x] Tests pass; commit.
 
 ### Task A4: Audio in and out (needed by M4)
 
@@ -76,9 +78,9 @@
 
 **Interfaces — Produces:** `pub fn audio_in() -> (AudioIn, Samples)`; `Samples::push(&self, pcm: &[i16])` (48 kHz mono); `pub trait AudioOut: Send + 'static { fn play(&mut self, pcm: &[i16]); }`; `ConfigBuilder::audio_in(AudioIn)`, `.audio_out(impl AudioOut)`.
 
-- [ ] Test `pushed_samples_reach_the_server` with `FakeSkydive`'s audio counters.
-- [ ] Implement an `AudioStart` over the engine's audio edge (`edge::audio`), fed from a ring the host pushes into, and handing the speaker lane's PCM to `AudioOut`.
-- [ ] Commit.
+- [x] Test `pushed_samples_reach_the_server` with `FakeSkydive`'s audio counters.
+- [x] Implement an `AudioStart` over the engine's audio edge (`edge::audio`), fed from a ring the host pushes into, and handing the speaker lane's PCM to `AudioOut`.
+- [x] Commit.
 
 **Merge M1:** full gate, PR, merge to main.
 

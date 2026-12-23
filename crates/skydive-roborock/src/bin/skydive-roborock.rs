@@ -13,6 +13,7 @@
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --hear robot   # the model hears the robot only
 //! skydive-roborock --robot sim --view                                 # watch what the model sees
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --stationary   # the camera only: it never moves
+//! skydive-roborock --robot portos --endpoint me/ep/<id> --pan-tilt --camera-session shared   # a Ring: turns pan it
 //! skydive-roborock join vm --container robot-kitchen -- --config /config/robot.toml
 //!                                                    # talk to a run on a VM, see its panel
 //! skydive-roborock idle                               # an attended container's first process
@@ -103,6 +104,12 @@ struct Args {
     /// in `--config`.
     #[arg(long)]
     stationary: bool,
+    /// `--robot portos`: the endpoint is a pan-tilt camera (such as a Ring Stick Up Cam
+    /// Pan-Tilt), not a robot. The camera only, as `--stationary`, but a turn pans the camera by
+    /// its angle (`camera/step-ptz`) and STOP stops it; driving and GO HOME are refused. Also
+    /// `pan_tilt = true` in `--config`.
+    #[arg(long)]
+    pan_tilt: bool,
     /// `--robot portos`: `single` (the default) asks the camera's own peer for the picture;
     /// `shared` asks Port OS's relay, for a camera this run cannot reach directly, such as a Ring.
     /// Also `camera_session` in `--config`.
@@ -606,6 +613,7 @@ fn settings(args: &Args) -> Result<Settings, Failure> {
         macros: args.macros.clone(),
         stationary: args.stationary.then_some(true),
         camera_session: args.camera_session,
+        pan_tilt: args.pan_tilt.then_some(true),
     };
     Settings::merge(flags, file)
 }
@@ -777,6 +785,8 @@ fn drive_run(
         let (rig, m) = start_portos(settings, log, signed_in, pin, stop)?;
         messenger = Some(m);
         Rig::PortOs(rig)
+    } else if settings.pan_tilt {
+        return Err(Failure::usage("--pan-tilt drives a Port OS camera: add --robot portos and its --endpoint"));
     } else if settings.stationary {
         log.say("state", "stationary run: starting the simulated robot's camera only; moves and sounds are off ...");
         Rig::Sim(SimRig::start_stationary(World::demo(), Bounds::default())?)
@@ -1157,6 +1167,12 @@ fn start_portos(
     let path = camera_path(settings, log)?;
     let opts = CameraOptions { pin, session: settings.camera_session, ..CameraOptions::default() };
     let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
+    if settings.pan_tilt {
+        log.say("state", "pan-tilt run: starting the camera; a turn pans it, and nothing drives ...");
+        let rig = PortOsRig::start_pan_tilt(dyn_messenger, Box::new(path), &opts)
+            .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
+        return Ok((rig, messenger));
+    }
     if settings.stationary {
         log.say("state", "stationary run: starting the robot's camera only; remote control stays off, so it does not move ...");
         let rig = PortOsRig::start_stationary(dyn_messenger, Box::new(path), &opts)

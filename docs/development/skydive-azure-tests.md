@@ -177,9 +177,9 @@ with no keyframe and stopped.
 | R1 | `--robot portos --endpoint <ring> --stationary --no-agent --camera-session shared`, 10 s | first picture under 20 s, the hold opened, `disconnect-session` and the hold closed at the end |
 | R2 | The same for 2 minutes | pictures the whole time, no camera lost |
 | R3 | The model with the camera only, 60 s | the call opens and the model gets pictures the whole time; no move or sound goes out |
-| R4 | Pan and tilt as the model's moves (`camera/step-ptz`) | not built yet |
+| R4 | `--pan-tilt`: a script, then the model, pans the camera | every pan carried out and seen in the picture; nothing drives, no sound |
 
-`alarm/ring-alarm` (the siren) is never sent.
+`alarm/ring-alarm` (the siren) is never sent. Tilt is not offered yet.
 
 ### R1 and R2 (2026-12-23, the owner's desktop)
 
@@ -194,6 +194,11 @@ with no keyframe and stopped.
   action. What it said is not recorded (a stationary run plays no sound and keeps no transcript
   without `--session`). The owner's microphone was on for this run by default; use
   `--owner-mic off` for camera trials.
+- **R4:** with `--pan-tilt`, a script panned 45° left, 90° right and 45° left, then pressed STOP:
+  all three pans were carried out (2.1, 4.0 and 1.8 s for Port OS to answer), with `step-ptz`
+  reporting the angle asked, and the picture changed after each pan. Then the model for 60 s,
+  told to look around by panning: it typed L45, R45 and R45, all carried out and each seen in the
+  picture, with STOP between them. No `remote-control` message and no sound went out.
 
 ## Cost
 
