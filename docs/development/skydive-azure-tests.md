@@ -11,9 +11,53 @@ them.
 | Trial | What it shows | Status |
 | --- | --- | --- |
 | AZ-1 | Minimal image on the VM: `--version`, simulator smoke, `check` with injected tokens, JSON logs, exit codes, size and resources | Passed for rungs 1–3 on a `Standard_D2as_v5`; the distroless image is 66 MB, under the 150 MB target (see the guide) |
-| AZ-2 | `join` from the desktop through a real TURN relay: owner audio, panel video, every way to stop | Rung 4 ran through `join` and the relay on the VM (see the guide); a Mac operator and the stop cases are not yet run |
-| AZ-3 | Token injection and rotation, renewal with the operator offline, clean stop at expiry, volume ownership, service restarts | Not yet |
+| AZ-2 | `join` from the desktop through a real TURN relay: owner audio, panel video, every way to stop | Rung 4 ran through `join` and the relay on the VM (see the guide). Every stop case passed from the Windows desktop on 2026-12-23 ([below](#az-2-stop-cases)); a Mac operator is not yet run |
+| AZ-3 | Token injection and rotation, clean stop at expiry, volume ownership, service restarts | Passed on 2026-12-23 ([below](#az-3)). Renewal with the operator offline is out of scope: the owner's ruling is that tokens are injected for a short time per run, and nothing on the VM renews them |
 | AZ-4 | The live robot: validation ladder rungs 5–7 with redacted evidence | Rung 5 passed with `--stationary` (camera only, see the guide); rungs 6–7 move the robot and need the owner's go-ahead each time |
+
+Run them with `scripts/skydive-vm.py trial <name>` (or `trial all`): each prints what it saw and an
+`ok` or `FAIL` line per check, with no address, ID or token. Every trial that drives uses
+`--robot sim`; the real robot is opened only `--stationary`.
+
+### AZ-2 stop cases
+
+2026-12-23, image `bb0afe24` (66.3 MB) on the `Standard_D2as_v5`, the Windows desktop's release
+`join` through coturn on the VM, the far run `--robot sim --no-agent` with a scripted loop of moves.
+Each case ended both sides; the far run's line in the session's `runs.jsonl` gives the end reason.
+
+| Trial | How it stops | Result |
+| --- | --- | --- |
+| `az2-join-stop` | `join --seconds 15` (the same path as Ctrl-C or closing the window) | `join` 0 after 16.4 s, 457 pictures; the far run saw `join closed the pipe`, carried out 15 of 15 moves, `user_stop` |
+| `az2-join-break` | Ctrl-Break sent to `join` 15 s after it connected | `join` 0 after 16.3 s, 457 pictures; the far run 15 of 15 moves, `user_stop` |
+| `az2-far-seconds` | the far run's `--seconds 20` | `join` 0 after 21.8 s, 597 pictures; the far run 20 of 20 moves, `user_stop` |
+| `az2-relay-lost` | `systemctl stop coturn` 5 s into the call (restarted after) | `join` 1, `RELAY_LOST`, after 17.2 s; the far run stopped itself 10 s later and saved `relay_lost`; coturn active again |
+| `az2-container-stop` | `docker stop` on the container 5 s into the call | the container's `idle` exited 0; the far run halted and saved `user_stop`; `join` 0 after 7.6 s |
+
+Fixed on the way: with `sleep` as the container's first process, `docker stop` killed the run at
+Docker's timeout (10 s on that container): no halt, no run line, and `join` exited 1 with
+`RELAY_REMOTE_FAILED` ("the robot's run ended with exit code 137"), seen on image `fab32cb1`. The
+image's entrypoint for an attended container is now `skydive-roborock idle`, which passes the stop
+on to the runs. Ctrl-Break used to end `join` (or a run) on Windows at once, without its wind-down; it now stops it like Ctrl-C.
+
+### AZ-3
+
+The same day, image and VM. Camera-only trials open the real robot `--stationary`: it never moves
+or plays a sound.
+
+| Trial | What it checks | Result |
+| --- | --- | --- |
+| `az3-volume` | Read-only root, read-only secret and config mounts, owner of every file | Root read-only; the three secret mounts and `robot.toml` read-only; only `/data` writable. No file in the data volume is owned by anyone but 10001; every secret file is 10001, mode 0400 |
+| `az3-rotate` | Re-running `secrets` replaces the token file, between runs | With 31 min left, `secrets` wrote the same token again (Port OS hands out a fresh one only under 10 min) and a 20 s camera-only run started on it and exited 0. After the expiry trial (token 62 s past its end), `secrets` wrote a fresh one with 60 min left, and the next run said `the injected Port OS token lets this run go on for 58 min` and exited 0. A fresh token written mid-run is picked up at the next message and moves the stop (unit test `token::tests`; not run live, since it needs a token under 10 min) |
+| `az3-expiry` | A run on an injected token ends cleanly at its end | A camera-only run started with 1,779 s left said it could go on for 28 min, warned `expires in 90 s and no fresh one came` and stopped itself after 1,689 s: exit 11, `TOKEN_EXPIRED`, session saved with `token_expired` |
+| `az3-restart` | Docker's restart policy on an unattended run | `--restart on-failure:3`, simulator run in a named session. Its process killed from the host: Docker restarted it once and the run continued the named session. `docker stop`: exit 0, `user_stop` saved, not restarted |
+
+Before this, a stationary run sent Port OS nothing after the camera opened: it outlived its token
+and its final `disconnect-session` failed. A moving run failed a keep-alive inside Port OS's 60 s
+margin, so its own `stop-session` and `end-session` were refused too. The run now stops 90 s before
+the token's end, and refuses to start inside that time.
+
+One `az3-rotate` attempt (the first) ended with an error after 10.8 s; the trial did not yet print
+the reason. Two reruns passed, and the trial now prints the exit code and reason.
 
 ## Linux desktop (D)
 

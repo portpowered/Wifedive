@@ -48,7 +48,9 @@ python scripts/skydive-signin.py | ssh vm 'sudo install -o 10001 -g 10001 -m 040
 
 Use a tmpfs such as `/run` on the VM, so the files vanish at reboot. If the script exits with 2, it says what is missing on stderr: sign in with Codex on the desktop first.
 
-When a token expires, the run ends. Inject a fresh one and start it again; Skydive also re-reads `auth.json` once when the server answers 401, so a fresh file written mid-run is picked up. (Write it with `install` again; the new file replaces the old one.) A Port OS token that expires fails as [`TOKEN_EXPIRED`](../reference/errors.md#token_expired), which is not a revoked link.
+When a token expires, the run ends. Inject a fresh one and start it again. (Write it with `install` again, or re-run `scripts/skydive-vm.py secrets`; the new file replaces the old one.) Both files are read again while a run goes on, so a fresh one written mid-run is used: the Port OS token on its next message, `auth.json` once the server answers 401.
+
+A run on an injected Port OS token stops itself 90 s before the token expires, unless a fresh one was written over it: it halts the robot and ends remote control while Port OS still takes the token, saves the session with end reason `token_expired` and exits 11 with [`TOKEN_EXPIRED`](../reference/errors.md#token_expired), which is not a revoked link. It says at start how long the token lets it run. A token with under 90 s left is refused before anything starts. Nothing on the VM renews a token: `portos cloud token --export` on the desktop hands out a fresh one only when the current one has under 10 minutes left.
 
 ## 3. Run it
 
@@ -98,7 +100,7 @@ log = "json"
 - To update, load a new tag, change `<tag>` in the unit and restart it. The data volume keeps the sessions; tokens are injected again for each run.
 - A camera PIN saved on the endpoint in Port OS needs nothing here. If none is saved, put it in a file, mount it read-only and name it with `pin_file` in `robot.toml` (or `-e SKYDIVE_ROBOROCK_PIN_FILE=/run/secrets/pin/pin`); never an argument.
 
-**Without systemd.** Docker's own policy is simpler but cannot tell the codes apart: `docker run -d --restart on-failure:3 ...` (the same flags and arguments as above) restarts on any non-zero exit. An expired token then costs three quick offline exits before the container stays down, and an outcome-unknown exit (6) is restarted without anyone looking at the robot.
+**Without systemd.** Docker's own policy is simpler but cannot tell the codes apart: `docker run -d --restart on-failure:3 ...` (the same flags and arguments as above) restarts on any non-zero exit. An expired token then costs three quick offline exits before the container stays down, and an outcome-unknown exit (6) is restarted without anyone looking at the robot. A crashed container (killed from outside) restarts and its run continues the named session; `docker stop` ends the run cleanly (exit 0, end reason `user_stop`) and the policy leaves it stopped. `scripts/skydive-vm.py trial az3-restart` checks both.
 
 ### Talk to the run from your desktop
 
@@ -106,30 +108,36 @@ A container runs in one of two modes:
 
 - **Unattended (above):** the container is the run. systemd or Docker's restart policy and the
   exit codes decide what happens when it stops.
-- **Attended, through `join`:** the container is idle (`--entrypoint sleep ... infinity`, the same
+- **Attended, through `join`:** the container is idle (`skydive-roborock:<tag> idle`, the same
   mounts and limits). `skydive-roborock join` on your desktop starts the run in it with
   `docker exec` over SSH, then sends your microphone to it and shows you its panel, through a TURN
   relay ([the details](skydive-library.md#talking-to-a-run-far-away-join-and-answer)). The run
   lives as long as the SSH session: it ends when `join` leaves or the connection is lost, and its
-  exit code goes back to `join`, not to a restart policy.
+  exit code goes back to `join`, not to a restart policy. `docker stop` on the container passes
+  the stop to the runs in it, which halt the robot and save their sessions before it goes
+  (`join` exits 0); give it `--stop-timeout 30` so Docker does not kill them first.
 
 You cannot yet `join` an unattended run that is already going: that would need a local IPC into
-the run. For an attended run, start the container with `sleep` instead of the run, and mount the
+the run. For an attended run, start the container with `idle` instead of the run, and mount the
 relay's credentials next to the tokens:
 
 ```sh
 ssh vm 'sudo install -d -o 10001 -g 10001 -m 0700 /run/skydive/turn'
 ssh vm 'sudo install -o 10001 -g 10001 -m 0400 /dev/stdin /run/skydive/turn/turn.json' < turn.json
-ssh vm docker run -d --rm --name robot-kitchen \
+ssh vm docker run -d --rm --name robot-kitchen --stop-timeout 30 \
   --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 1g \
   -v /run/skydive/portos:/run/secrets/portos:ro -v skydive-data:/data \
   -v /run/skydive/codex:/run/secrets/codex:ro -e CODEX_HOME=/run/secrets/codex \
   -v /run/skydive/turn:/run/secrets/turn:ro \
   -v /etc/skydive/robot.toml:/config/robot.toml:ro \
-  --entrypoint sleep skydive-roborock:<tag> infinity
+  skydive-roborock:<tag> idle
 skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
   join vm --container robot-kitchen -- --config /config/robot.toml --log json
 ```
+
+To have the idle container come back after a VM reboot, start it with `--restart unless-stopped`
+instead of `--rm`. The secrets live on tmpfs, so inject them again (`secrets`) before the next
+`join`.
 
 `turn.json` is `{"username": "...", "password": "..."}` from your relay. The VM's `robot.toml`
 names the relay for its side:
@@ -222,7 +230,11 @@ az network nsg rule create -g <group> --nsg-name <vm>NSG -n turn-from-owner --pr
 The desktop names the VM's public address (`--turn <public address>:3478`); the VM's `robot.toml`
 names the private one (`turn = "<private address>:3478"`). [`scripts/skydive-vm.py`](../../scripts/skydive-vm.py)
 does the rest from the desktop: `secrets` (the Port OS token, the ChatGPT sign-in and `turn.json`),
-`up` (the idle container), `check`, `join` and `down`.
+`up` (the idle container), `check`, `join` and `down`. `trial` runs the named, repeatable checks of
+the [Azure tests](../development/skydive-azure-tests.md) and the
+[resource tests](../development/skydive-resource-tests.md) and prints redacted results (no address,
+ID or token): `trial all`, or names such as `az2-relay-lost`, `az3-expiry` or `resources`. Every
+trial that drives uses `--robot sim`; the real robot is opened only `--stationary`.
 
 ## 4. The validation ladder
 
@@ -255,6 +267,9 @@ First run on a VM, 2026-12-22: Azure `Standard_D2as_v5` (2 AMD vCPUs, 8 GB, not 
 | 4 | Through `join` from the owner's desktop and the relay, 60 s, the default instructions: the model carried out 27 of 27 moves; reaction 410–620 ms (model 383–590 ms, network 25 ms, Skydive 0–2 ms), against 0.55 s on the desktop. 1,830 pictures reached the desktop; the run ended with `user_stop` and `join` exited 0. |
 | 5 | `--stationary` on the 66 MB image (`fab32cb1`), the real robot's camera only: three 20 s runs with `--no-agent` exited 0 and refused every scripted move without a message to the robot. Then 40 s through `join` with the model: 951 pictures sent to the model and 982 received on the owner's desktop through the relay, camera round trip 125 ms, network 24 ms; the model sent no action, no `remote-control` or sound message went out, and `join` exited 0. |
 | 6–7 | Not run: they move the robot and need the owner's go-ahead each time. |
+| Stops (AZ-2) | 2026-12-23, image `bb0afe24` with `idle`: `join` from the Windows desktop through coturn, far run `--robot sim`. `join --seconds`, Ctrl-Break and the far run's `--seconds` each ended both sides with `join` 0 and `user_stop`; coturn stopped mid-call gave `RELAY_LOST` (exit 1) here and `relay_lost` in the far session; `docker stop` on the container gave `idle` 0, `user_stop` and `join` 0 ([details](../development/skydive-azure-tests.md#az-2-stop-cases)). |
+| Tokens and restarts (AZ-3) | A camera-only run stopped itself 90 s before its token's end (exit 11, `TOKEN_EXPIRED`, `token_expired` saved); re-running `secrets` handed the next run a fresh token; volume files all uid 10001, secret mounts read-only; `--restart on-failure:3` restarted a killed run into the same session, and `docker stop` ended it cleanly ([details](../development/skydive-azure-tests.md#az-3)). |
+| Resources | 60 s simulator runs: the container used 38 MiB and 11.3 ms of CPU per picture delivered through `join`, the desktop's `join` 27 MiB and 1.2 ms per picture; without `join`, 9.1 CPU s in the container against 8.2 s natively on the desktop ([details](../development/skydive-resource-tests.md#measured-2026-12-23)). |
 
 The installed `portos` must be one with `portos cloud token`; an older install says `unrecognized subcommand 'token'`.
 
