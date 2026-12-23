@@ -2,7 +2,7 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Windows system service (a per-user logon task works now; see [running as a daemon or service](run-as-daemon.md)), signed installers and archives, built-in Port OS release keys, the native computer-use backend on macOS and Linux (on Windows it controls real windows, without an accessibility tree yet), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Windows system service (a per-user logon task works now; see [running as a daemon or service](run-as-daemon.md)), signed installers and archives, built-in Port OS release keys, the native computer-use backend on macOS and on Linux under Wayland (on Windows and on Linux under X11 it controls real windows, without an accessibility tree yet), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
 
 ## Install
 
@@ -15,7 +15,7 @@ cargo build --workspace --release
 
 To make the standalone archive that releases will publish, run `python scripts/package.py` after the build; the [archive install guide](install-cli-archive.md) installs it. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/`, the bundled plugins, ready for `portos plugin install --from`: `computer-use`, and on Windows and macOS the [RTC receiver](rtc-receiver.md) (`rtc-receiver`). The Windows archive also bundles wifedive. A plugin installed from that `plugins` folder loads without `allow_unsigned` when the `portos` beside the folder runs it: it is [bundled](#plugin-signatures) with the binary. Unsigned plugins are allowed by default for now.
 
-The build also produces `portos-computer-use-helper`. Until the user-session helper ships, it serves a backend on stdio (`--backend fake`, or `--backend native` on Windows, optionally registering a login session with the broker via `--session`) and is used by tests. The daemon's computer-use worker does not need it: it runs the backend itself.
+The build also produces `portos-computer-use-helper`. Until the user-session helper ships, it serves a backend on stdio (`--backend fake`, or `--backend native` on Windows and Linux, optionally registering a login session with the broker via `--session`) and is used by tests. The daemon's computer-use worker does not need it: it runs the backend itself.
 
 ## The tray launcher (`portos-tray`)
 
@@ -916,25 +916,33 @@ An unexpected worker exit, including during startup, creates a `worker_crashed` 
 
 ## The `skydive` command line
 
-`skydive` (crate `skydive-cli`) is the generic Skydive command line: the model plays a toy grid game through the [Skydive library](skydive-library.md), and the command checks this computer's desktop capture. It builds on Windows, Linux and macOS; each OS's desktop add-on comes with it where one exists (Windows: `skydive-windows`; Linux: `skydive-linux`, X11 capture only). The robot has its own command line, `skydive-roborock` (see [the library guide](skydive-library.md#example-a-robot-panel)).
+`skydive` (crate `skydive-cli`) is the generic Skydive command line: the model plays a toy grid game through the [Skydive library](skydive-library.md), and the command checks this computer's desktop capture. It builds on Windows, Linux and macOS; each OS's desktop add-on comes with it where one exists (Windows: `skydive-windows`, capture only; Linux: `skydive-linux`, X11 capture and guarded input). The robot has its own command line, `skydive-roborock` (see [the library guide](skydive-library.md#example-a-robot-panel)).
 
 ```text
 skydive run --grid                                  # the model plays the grid game (every OS)
 skydive run --grid --no-agent                       # a scripted walker plays it: no model, no sign-in
 skydive run --desktop --no-agent                    # one capture of the screen (Windows, Linux X11), reported; no input is sent
+skydive run --desktop --display-grant primary       # the model drives one monitor, guarded (Linux X11)
 skydive run --grid --session practice               # save the agent's session
 skydive check                                       # what this computer can run; writes nothing
 skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
 ```
 
 - **`run --grid`** draws a 320×240 grid in-process: a blue square, moved by the arrow keys (or W, A, S, D, or a click towards a cell), walks to a red door, which moves on when it is reached. `--no-agent` stops after three doors, or at `--seconds`, and prints `grid: N steps, N doors reached, N pictures drawn`.
-- **`run --desktop --no-agent`** captures the whole screen once (every monitor, scaled to at most 1920×1080), says what the model would be sent, and sends no input. On Linux it captures the X11 display in `DISPLAY`: an Xorg desktop, Xwayland in a Wayland session that sets `DISPLAY`, or Xvfb. The Linux add-on is built into `skydive` without its input feature, so the command cannot send input there at all.
-- **`run --desktop` with the model is refused for now**: exit 2, `UNSUPPORTED` / [`DESKTOP_POLICY_MISSING`](../reference/errors.md#desktop_policy_missing). It would let the model click and type anywhere with the real mouse and keyboard, and nothing checks permission or activity in front of that yet. For desktop control with those checks, use Wifedive (`portos wifedive`).
+- **`run --desktop --no-agent`** captures the whole screen once (every monitor, scaled to at most 1920×1080), says what the model would be sent, and sends no input. On Linux it captures the X11 display it finds: `DISPLAY` (with `XAUTHORITY`) if set, otherwise the active local X11 login of the same user (systemd-logind), so a run from an SSH shell or a user service binds to the person's desktop. That can be an Xorg desktop, Xwayland in a Wayland session that sets `DISPLAY`, or Xvfb.
+- **`run --desktop` with the model on Linux (X11)** needs `--display-grant primary` or `--display-grant monitor:<name>` (the monitor names `skydive check` lists). Without it, the run exits 2 (`DENIED` / [`DISPLAY_GRANT_REQUIRED`](../reference/errors.md#display_grant_required)) before anything is opened or written. The model then sees the whole screen and drives the real mouse and keyboard through XTEST, with these guards in front of every step:
+  - every point, and the window that keys go to, must be on the granted monitor and must not be one of `skydive`'s own windows. Otherwise the step is refused (`OUTSIDE_GRANT`, `OWN_WINDOW`, or `NO_TARGET` when no window has the keyboard focus) and nothing is sent;
+  - when you use your own keyboard or mouse (any input that did not come from XTEST; the pointer must move more than 8 pixels to count), held keys and buttons are let go and the model's steps are refused ([`USER_ACTIVE`](../reference/errors.md#user_active)) until you have been still for 1.5 seconds;
+  - if the granted monitor is disconnected, the grant ends and every later step is refused;
+  - when the run stops (Ctrl-C, `--seconds`, the call ending), the input is revoked and anything still held is let go.
+
+  `--display-grant` is refused (exit 2) with `--grid` or `--no-agent`.
+- **On Windows, `run --desktop` with the model is refused for now**: exit 2, `UNSUPPORTED` / [`DESKTOP_POLICY_MISSING`](../reference/errors.md#desktop_policy_missing). It would let the model click and type anywhere with the real mouse and keyboard, and nothing checks permission or activity in front of that yet. For desktop control with those checks, use Wifedive (`portos wifedive`).
 - **On macOS**, `run --desktop` exits 4 with "desktop control is not available on macOS yet" (`UNSUPPORTED` / [`PLATFORM_UNSUPPORTED`](../reference/errors.md#platform_unsupported)).
-- **On Linux under pure Wayland** (no `DISPLAY`), `run --desktop` exits 4 with "desktop capture on Wayland is not supported yet; run under Xorg/Xwayland or set DISPLAY" (`UNSUPPORTED` / `PLATFORM_UNSUPPORTED`); Wayland capture through the desktop portal and PipeWire is not built yet. With no display at all it exits 1 (`UNAVAILABLE` / [`SCREEN_CAPTURE_UNAVAILABLE`](../reference/errors.md#screen_capture_unavailable)). These refusals come before anything is opened or written.
+- **On Linux under pure Wayland** (no `DISPLAY`), `run --desktop` exits 4 with "desktop capture on Wayland is not supported yet; run under Xorg/Xwayland or set DISPLAY" (`UNSUPPORTED` / `PLATFORM_UNSUPPORTED`); Wayland capture through the desktop portal and PipeWire is not built yet. With no display at all it exits 1 (`UNAVAILABLE` / [`SCREEN_CAPTURE_UNAVAILABLE`](../reference/errors.md#screen_capture_unavailable)). From a service or an SSH shell with no `DISPLAY`, while this user has no active local X11 login, it also exits 1 (`UNAVAILABLE` / [`NO_INTERACTIVE_SESSION`](../reference/errors.md#no_interactive_session)). These refusals come before anything is opened or written.
 - **Sign-in:** a call signs in with Codex's `auth.json` (`$CODEX_HOME`, then `~/.codex`), or the file `--codex-auth` names. `--instructions TEXT` (or `@FILE`) says what the model should do.
 - **Sessions** are the same as `skydive-roborock`'s ([Saved sessions](skydive-library.md#saved-sessions)): `--session NAME`, `--new`, `--fresh`, `--store DIR` or `SKYDIVE_STORE`. Without `--session` (or `--new`) nothing is written. A run's `moves` in `runs.jsonl` counts the grid's steps.
-- **`check`** says what it covers: the grid game, desktop control on this OS (on Linux, the X11 display it would capture, or why there is none), and the session store (where, and how many sessions). It does not check the ChatGPT sign-in (present, not expired) or STUN reachability yet. It exits 0.
+- **`check`** says what it covers: the grid game, desktop control on this OS (on Linux, the X11 display it would bind to and its monitors, or why there is none), and the session store (where, and how many sessions). It does not check the ChatGPT sign-in (present, not expired) or STUN reachability yet. It exits 0.
 - Stop a run with Ctrl-C, `SIGTERM` or `--seconds`.
 
 ### `skydive` exit codes
@@ -942,8 +950,8 @@ skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
 | Code | Meaning | `data.type` / `data.reason` |
 |---|---|---|
 | 0 | Success | |
-| 1 | Failure: read the message on stderr | e.g. `UNAVAILABLE` / `SCREEN_CAPTURE_UNAVAILABLE`, `STORE_UNWRITABLE` |
-| 2 | Usage error, a bad session name, no such session, or `run --desktop` with the model | `INVALID_PARAMS` / `SESSION_INVALID`, `NOT_FOUND` / `SESSION_NOT_FOUND`, `INVALID_CONFIG` / `SESSION_NEWER`, `UNSUPPORTED` / `DESKTOP_POLICY_MISSING` |
+| 1 | Failure: read the message on stderr | e.g. `UNAVAILABLE` / `SCREEN_CAPTURE_UNAVAILABLE`, `NO_INTERACTIVE_SESSION`, `STORE_UNWRITABLE` |
+| 2 | Usage error, a bad session name, no such session, `run --desktop` with the model on Windows, or on Linux without a usable `--display-grant` | `INVALID_PARAMS` / `SESSION_INVALID`, `NOT_FOUND` / `SESSION_NOT_FOUND`, `INVALID_CONFIG` / `SESSION_NEWER`, `UNSUPPORTED` / `DESKTOP_POLICY_MISSING`, `DENIED` / `DISPLAY_GRANT_REQUIRED` |
 | 3 | Not signed in, or the server refused the sign-in | `DENIED` / `NOT_SIGNED_IN` (the Skydive reason in `data.cause`) |
 | 4 | Not available on this OS or display (`run --desktop` on macOS, or on Linux under pure Wayland) | `UNSUPPORTED` / `PLATFORM_UNSUPPORTED` |
 | 5 | The session is in use by another run | `CONFLICT` / `SESSION_IN_USE` |
