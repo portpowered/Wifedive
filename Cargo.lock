@@ -4530,6 +4530,7 @@ dependencies = [
  "serde_json",
  "skydive",
  "skydive-linux",
+ "skydive-macos",
  "skydive-windows",
  "tempfile",
  "tokio",

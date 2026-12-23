@@ -28,6 +28,8 @@
 //! Wayland session is refused with [`std::io::ErrorKind::Unsupported`]; capture through the desktop
 //! portal and `PipeWire` comes next.
 //!
+//! `selftest` holds the live checks `skydive test` runs on this desktop.
+//!
 //! Off Linux nothing is built.
 
 #[cfg(target_os = "linux")]
@@ -36,6 +38,8 @@ mod desktop;
 mod guarded;
 #[cfg(all(target_os = "linux", feature = "input"))]
 mod input;
+#[cfg(target_os = "linux")]
+pub mod selftest;
 
 #[cfg(target_os = "linux")]
 pub use desktop::{Capture, Desktop, desktop, desktop_on, monitors};

@@ -33,6 +33,7 @@
 //!   `WH_KEYBOARD_LL` on a thread of their own, classified by the input crate.
 //! - [`SendInputSink`]: the executor's real input sink, and [`displays`], the monitors it maps onto.
 //! - [`os`]: the Win32 reads the edges make (windows, displays, session notifications).
+//! - [`selftest`]: the live checks `skydive test` runs on this desktop.
 //!
 //! Policy is not here: the display grant (`portos-computer-use`) and the engine decide; these only
 //! report what they see and do what they are told.
@@ -63,6 +64,8 @@ pub mod hooks;
 pub mod os;
 #[cfg(windows)]
 pub mod overlay;
+#[cfg(windows)]
+pub mod selftest;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod send_input;

@@ -26,7 +26,8 @@
 //!
 //! The model can also hear: give the call samples you push ([`audio_in`], see [`audio`]).
 //!
-//! Named, saved sessions over a [`Store`] for command lines are in [`sessions`].
+//! Named, saved sessions over a [`Store`] for command lines are in [`sessions`]; the live checks a
+//! desktop add-on reports to `skydive test` are in [`selftest`].
 
 pub mod audio;
 mod call;
@@ -35,6 +36,7 @@ mod credentials;
 mod encode;
 mod error;
 mod input;
+pub mod selftest;
 pub mod sessions;
 pub mod store;
 mod surface;

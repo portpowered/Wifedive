@@ -7,6 +7,7 @@
 //! skydive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
 //! skydive run --grid --session practice               # save the agent's session
 //! skydive check                                       # what this computer can run
+//! skydive test [--input] [--takeover]                 # live checks of this desktop
 //! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
 //! ```
 //!
@@ -48,6 +49,8 @@ enum Command {
     Run(RunArgs),
     /// Say what this computer can run, and what this check does not cover yet.
     Check,
+    /// Live checks of this desktop: displays, capture and (when allowed) real input and takeover.
+    Test(TestArgs),
     /// List the saved sessions (or show or remove one).
     Sessions {
         #[command(subcommand)]
@@ -100,6 +103,24 @@ struct RunArgs {
     test_server: Option<String>,
 }
 
+#[derive(Args, Debug)]
+struct TestArgs {
+    /// Also send real input: a pointer move of a few pixels and back (and on Windows F24, a key no
+    /// normal keyboard has, and the pointer to every display's corners). Keep your hands off the
+    /// mouse and keyboard while it runs.
+    #[arg(long)]
+    input: bool,
+    /// Also check the takeover: you press a key or move the mouse when asked. Implies `--input`.
+    #[arg(long)]
+    takeover: bool,
+    /// How long the capture check takes pictures, in seconds.
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
+    seconds: u64,
+    /// How long `--takeover` waits for you, in seconds.
+    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=120))]
+    wait: u64,
+}
+
 #[derive(Subcommand, Debug)]
 enum SessionsAction {
     /// A session's tasks, notes and run log.
@@ -122,6 +143,7 @@ fn main() -> ExitCode {
             check(cli.store.as_deref());
             Ok(())
         }
+        Command::Test(args) => test_command(args),
         Command::Sessions { action } => sessions_command(cli.store.as_deref(), action.as_ref()),
     };
     match result {
@@ -517,6 +539,46 @@ fn linux_desktop_check() -> Result<String, String> {
     let names: Vec<String> =
         monitors.iter().map(|(name, primary)| if *primary { format!("{name} (primary)") } else { name.clone() }).collect();
     Ok(format!("the Linux add-on is built in (X11, display {}; monitors: {})", x11.display, names.join(", ")))
+}
+
+/// `skydive test`: this OS's live checks, one line each, then the totals. Fails (exit 1) when
+/// any check failed; skipped checks say which flag runs them.
+fn test_command(args: &TestArgs) -> Result<(), Failure> {
+    let opts = skydive::selftest::Options {
+        capture_for: Duration::from_secs(args.seconds),
+        input: args.input,
+        takeover: args.takeover,
+        person_within: Duration::from_secs(args.wait),
+    };
+    println!("skydive test on {}", os_name());
+    let checks = desktop_self_test(&opts);
+    for c in &checks {
+        println!("{c}");
+    }
+    let count = |v: skydive::selftest::Verdict| checks.iter().filter(|c| c.verdict == v).count();
+    let (passed, failed, skipped) =
+        (count(skydive::selftest::Verdict::Pass), count(skydive::selftest::Verdict::Fail), count(skydive::selftest::Verdict::Skip));
+    println!("{passed} passed, {failed} failed, {skipped} skipped");
+    if failed > 0 {
+        let names: Vec<&str> = checks.iter().filter(|c| c.verdict == skydive::selftest::Verdict::Fail).map(|c| c.name.as_str()).collect();
+        return Err(Failure::self_test_failed(&names));
+    }
+    Ok(())
+}
+
+/// This OS's desktop add-on's live checks.
+fn desktop_self_test(opts: &skydive::selftest::Options) -> Vec<skydive::selftest::Check> {
+    #[cfg(windows)]
+    return skydive_windows::selftest::run(opts);
+    #[cfg(target_os = "linux")]
+    return skydive_linux::selftest::run(opts);
+    #[cfg(target_os = "macos")]
+    return skydive_macos::selftest::run(opts);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = opts;
+        vec![skydive::selftest::Check::fail("desktop", format!("no desktop add-on for {}", os_name()))]
+    }
 }
 
 /// `skydive sessions [show <name> | rm <name> [--yes]]`.

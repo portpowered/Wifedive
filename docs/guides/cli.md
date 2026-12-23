@@ -916,7 +916,7 @@ An unexpected worker exit, including during startup, creates a `worker_crashed` 
 
 ## The `skydive` command line
 
-`skydive` (crate `skydive-cli`) is the generic Skydive command line: the model plays a toy grid game through the [Skydive library](skydive-library.md), and the command checks this computer's desktop capture. It builds on Windows, Linux and macOS; each OS's desktop add-on comes with it where one exists (Windows: `skydive-windows`, capture only; Linux: `skydive-linux`, X11 capture and guarded input). The robot has its own command line, `skydive-roborock` (see [the library guide](skydive-library.md#example-a-robot-panel)).
+`skydive` (crate `skydive-cli`) is the generic Skydive command line: the model plays a toy grid game through the [Skydive library](skydive-library.md), and the command checks this computer's desktop capture and runs live desktop checks (`skydive test`). It builds on Windows, Linux and macOS; each OS's desktop add-on comes with it where one exists (Windows: `skydive-windows`, capture only; Linux: `skydive-linux`, X11 capture and guarded input). The robot has its own command line, `skydive-roborock` (see [the library guide](skydive-library.md#example-a-robot-panel)).
 
 ```text
 skydive run --grid                                  # the model plays the grid game (every OS)
@@ -925,6 +925,7 @@ skydive run --desktop --no-agent                    # one capture of the screen 
 skydive run --desktop --display-grant primary       # the model drives one monitor, guarded (Linux X11)
 skydive run --grid --session practice               # save the agent's session
 skydive check                                       # what this computer can run; writes nothing
+skydive test [--input] [--takeover]                 # live checks of this desktop, one line each
 skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
 ```
 
@@ -943,6 +944,11 @@ skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
 - **Sign-in:** a call signs in with Codex's `auth.json` (`$CODEX_HOME`, then `~/.codex`), or the file `--codex-auth` names. `--instructions TEXT` (or `@FILE`) says what the model should do.
 - **Sessions** are the same as `skydive-roborock`'s ([Saved sessions](skydive-library.md#saved-sessions)): `--session NAME`, `--new`, `--fresh`, `--store DIR` or `SKYDIVE_STORE`. Without `--session` (or `--new`) nothing is written. A run's `moves` in `runs.jsonl` counts the grid's steps.
 - **`check`** says what it covers: the grid game, desktop control on this OS (on Linux, the X11 display it would bind to and its monitors, or why there is none), and the session store (where, and how many sessions). It does not check the ChatGPT sign-in (present, not expired) or STUN reachability yet. It exits 0.
+- **`test`** runs this desktop's live checks and prints one line each (`✓` passed, `✗` failed, `·` skipped, with the flag that runs it), then the totals. It writes nothing and needs no sign-in. By default it only reads: the displays (Linux: the X11 session it binds to, as `run --desktop` does, its monitors and windows) and `--seconds` (default 3) of whole-screen captures, with the median and 95th-percentile time per picture. On Windows it also installs the low-level mouse and keyboard hooks. Opt in to more:
+  - `--input` sends real input. On Windows: a pointer move of 3 points and back and F24 (a key no normal keyboard has), which the hooks must see as injected and never as yours; then the pointer goes to the corners and middle of every display, must land on the exact pixel, and is put back. On Linux: 3 pointer moves of 3 pixels through the guarded XTEST input on the primary monitor, which must land and must not be taken for yours. Keep your hands off the mouse and keyboard while it runs.
+  - `--takeover` (implies `--input`) asks you to press a key or move the mouse within `--wait` seconds (default 15). On Windows the input epoch that ends a running step must move; on Linux the guard must count it and refuse the next step with `USER_ACTIVE`.
+
+  macOS checks Screen Recording (it never asks for it), the displays and a capture of the main display; there is no input there yet. The run exits 0 when nothing failed, and 1 (`UNAVAILABLE` / [`SELF_TEST_FAILED`](../reference/errors.md#self_test_failed)) when a check failed.
 - Stop a run with Ctrl-C, `SIGTERM` or `--seconds`.
 
 ### `skydive` exit codes
@@ -950,7 +956,7 @@ skydive sessions [show NAME | rm NAME [--yes]]      # saved sessions
 | Code | Meaning | `data.type` / `data.reason` |
 |---|---|---|
 | 0 | Success | |
-| 1 | Failure: read the message on stderr | e.g. `UNAVAILABLE` / `SCREEN_CAPTURE_UNAVAILABLE`, `NO_INTERACTIVE_SESSION`, `STORE_UNWRITABLE` |
+| 1 | Failure: read the message on stderr | e.g. `UNAVAILABLE` / `SCREEN_CAPTURE_UNAVAILABLE`, `NO_INTERACTIVE_SESSION`, `STORE_UNWRITABLE`, `SELF_TEST_FAILED` |
 | 2 | Usage error, a bad session name, no such session, `run --desktop` with the model on Windows, or on Linux without a usable `--display-grant` | `INVALID_PARAMS` / `SESSION_INVALID`, `NOT_FOUND` / `SESSION_NOT_FOUND`, `INVALID_CONFIG` / `SESSION_NEWER`, `UNSUPPORTED` / `DESKTOP_POLICY_MISSING`, `DENIED` / `DISPLAY_GRANT_REQUIRED` |
 | 3 | Not signed in, or the server refused the sign-in | `DENIED` / `NOT_SIGNED_IN` (the Skydive reason in `data.cause`) |
 | 4 | Not available on this OS or display (`run --desktop` on macOS, or on Linux under pure Wayland) | `UNSUPPORTED` / `PLATFORM_UNSUPPORTED` |

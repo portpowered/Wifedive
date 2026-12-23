@@ -47,6 +47,8 @@ pub const REASON_SESSION_NEWER: &str = "SESSION_NEWER";
 pub const REASON_NOT_SIGNED_IN: &str = "NOT_SIGNED_IN";
 /// `run --desktop` could not capture the screen.
 pub const REASON_SCREEN_CAPTURE_UNAVAILABLE: &str = "SCREEN_CAPTURE_UNAVAILABLE";
+/// `skydive test`: at least one live check failed (each is printed with what happened).
+pub const REASON_SELF_TEST_FAILED: &str = "SELF_TEST_FAILED";
 
 /// A failed command: the typed error and its exit code.
 #[derive(Debug)]
@@ -151,6 +153,12 @@ impl Failure {
         Failure::typed(error_codes::UNAVAILABLE, message, Some(REASON_SCREEN_CAPTURE_UNAVAILABLE))
     }
 
+    /// `skydive test`: the checks named failed; each one's line says what happened.
+    #[must_use]
+    pub fn self_test_failed(names: &[&str]) -> Failure {
+        Failure::typed(error_codes::UNAVAILABLE, format!("failed: {}", names.join(", ")), Some(REASON_SELF_TEST_FAILED))
+    }
+
     /// One line of JSON for programs (`SKYDIVE_ERROR_FORMAT=json`):
     /// `{"error":{"code","type","reason","message"},"exit":N}`.
     #[must_use]
@@ -226,6 +234,9 @@ mod tests {
         assert_eq!((f.code(), f.reason(), f.0.kind()), (USAGE, Some("DISPLAY_GRANT_REQUIRED"), Some("DENIED")));
         let f = Failure::no_interactive_session("no login");
         assert_eq!((f.code(), f.reason(), f.0.kind()), (FAILURE, Some("NO_INTERACTIVE_SESSION"), Some("UNAVAILABLE")));
+        let f = Failure::self_test_failed(&["capture", "takeover"]);
+        assert_eq!((f.code(), f.reason(), f.0.kind()), (FAILURE, Some("SELF_TEST_FAILED"), Some("UNAVAILABLE")));
+        assert_eq!(f.message(), "failed: capture, takeover");
         assert_eq!(Failure::usage("no").code(), USAGE);
         assert_eq!(Failure::usage("no").0.kind(), Some("INVALID_PARAMS"));
         assert_eq!(Failure::failed("no").code(), FAILURE);

@@ -308,3 +308,36 @@ fn the_grid_call_opens_and_ends_against_the_test_server() {
     assert!(t.contains("the call is open") && t.contains("call ended"), "{t}");
     assert!(fake.offers() >= 1, "{t}");
 }
+
+/// `skydive test` takes its spans in whole seconds, within limits: a zero span is a usage error.
+#[test]
+fn the_self_test_refuses_a_zero_capture_span() {
+    let out = run(&["test", "--seconds", "0"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
+
+/// On a private Xvfb, `skydive test` binds to `DISPLAY`, captures, and skips what sends input; with
+/// `--input` the guarded XTEST moves land there and are not taken for a person's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_self_test_checks_a_private_x11_display() {
+    let Some(xvfb) = portos_linux_desktop::fixture::Xvfb::start(800, 600) else { return };
+    let display = xvfb.session().display.clone();
+    let t = ok(&run_env(&["test", "--seconds", "1"], &[("DISPLAY", display.as_str())]));
+    for line in ["✓ session", "✓ monitors", "✓ capture", "· guarded input", "· takeover", "0 failed"] {
+        assert!(t.contains(line), "no {line:?} in {t}");
+    }
+    assert!(t.contains("pictures of 800×600"), "{t}");
+    let t = ok(&run_env(&["test", "--seconds", "1", "--input"], &[("DISPLAY", display.as_str())]));
+    assert!(t.contains("✓ guarded input") && t.contains("· takeover"), "{t}");
+}
+
+/// With no display at all the session check fails, and the run exits 1 with `SELF_TEST_FAILED`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_self_test_without_a_display_fails_with_its_reason() {
+    let out = run_without_display(&["test", "--seconds", "1"], false);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("✗ session"), "{}", text(&out));
+    assert_eq!(error_json(&out)["error"]["reason"], "SELF_TEST_FAILED");
+}

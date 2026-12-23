@@ -55,6 +55,8 @@ mod frame;
 
 #[cfg(feature = "skydive")]
 mod desktop;
+#[cfg(feature = "skydive")]
+pub mod selftest;
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
