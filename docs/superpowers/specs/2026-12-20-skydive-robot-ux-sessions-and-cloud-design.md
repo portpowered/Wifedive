@@ -65,7 +65,7 @@ remember what it did and run unattended next to the services it talks to, the sa
 | Sounds | Three fixed clips, sent over the call's audio track (`media-player/play-audio` as a fallback). | `sounds.rs`, `portos.rs` |
 | Agent audio in | **None.** The facade has no audio input. The engine's audio lanes and Opus build only on Windows and macOS, and system devices open only on Windows: on Linux, so in the container, there is no audio at all. The robot's microphone goes through `MicGate` into a sink that only counts. | `skydive/src/call.rs` (`audio: None`), `mic.rs` |
 | Agent audio out | None, and none needed: the model has no voice. | same |
-| History | **None.** `StoreStart::memory()`. The engine's disk store (Wifedive's: one `state.json` plus `state.log`, locked by `state.lock`, capped at 64 MiB) is not reachable from the facade. | `skydive/src/call.rs`, `portos-skydive/src/edge/store/` |
+| History | **None.** `StoreStart::memory()`. The engine's disk store (Wifedive's: one `state.json` plus `state.log`, locked by `state.lock`, capped at 64 MiB) is not reachable from the facade. | `skydive/src/call.rs`, `portos-skydive-session/src/edge/store/` |
 | CLIs | `skydive-roborock` (robot, simulator). *Update (part 2, track E):* the generic `skydive` CLI (`skydive-cli`) and the `skydive-windows` add-on exist; the facade has no direct `portos-windows-desktop` edge, but still reaches it through the engine until the engine carve (6.1). | `crates/` |
 | Linux | `skydive-roborock` builds and its tests pass natively on Linux (checked in WSL, Rust 1.100). CI's Ubuntu and macOS jobs pass on main. Cross-checking from Windows stops at `ring`'s C build. | CI `ci.yml` matrix |
 | CI on main | Ubuntu and macOS pass. Windows failed three pushes running: twice on a test that flaked once each (`start_moves_and_stop_go_in_order` timed out waiting for a move's reply; a `portos-agent` card test, which also failed once on macOS), then on the SBOM script, which read `cargo metadata` as cp1252. The SBOM fix is on main (eace7d7e). The two flaky tests are not yet diagnosed. | GitHub Actions |
@@ -385,7 +385,7 @@ skydive-roborock sessions rm kitchen-tour       # asks first; --yes skips the qu
                      recording path)
 ```
 
-**(call)** This reuses the engine's existing disk store (`portos-skydive/src/edge/store/`), which
+**(call)** This reuses the engine's existing disk store (`portos-skydive-session/src/edge/store/`), which
 Wifedive already uses, as it is. The facade gains the `Store` from 7.1 over it: `Store::on(dir)`,
 `store.summary()`, `skydive::store::list(dir)` and `store.fresh_start()`. The CLI relies on the
 engine's `state.lock` and adds no second lock. A second run on a locked session is refused with
@@ -429,7 +429,7 @@ droid sounds and notes (what we play) ──────────────
 
 - **The facade gains audio input (call):** `audio_in(rate) -> (AudioIn, Samples)` as sketched in 5.6,
   wired to the engine's existing up lane. The model has no voice, so this design adds no `AudioOut` and
-  opens no down lane (`portos-skydive/src/edge/
+  opens no down lane (`portos-skydive-session/src/edge/
   audio.rs`). Today the lanes and their Opus coder build only on Windows and macOS, and open system
   devices only on Windows. They gain a "host pushes samples" source, and the up lane and Opus are
   built on Linux too: the container needs them.

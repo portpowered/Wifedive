@@ -46,13 +46,13 @@
 
 - [ ] Write `tests/fake_call.rs::a_call_through_the_facade_opens_and_ends` against `portos_testkit::skydive::FakeSkydive`: build a config with a 640×360 surface, a recording sink, `Credentials::fake()`, `.endpoint(fake.endpoint())`, `.loopback()`; push frames while `wanted()`; assert `Event::Open` within the deadline, then `call.end()` returns a report with `reason == "user_stop"`.
 - [ ] Run it: fails (crate missing).
-- [ ] Implement `start` by building `SessionDeps` as `crates/portos-skydive/tests/call/mod.rs::deps` does (memory store, `NoHooks`, `NoDesktop`, `FakeOverlay`), with the profile's `context` set from `instructions`, media from the surface (Task A2) and input from the sink (Task A3). Status and events come from `SessionHandle::status()` on a small watcher thread.
+- [ ] Implement `start` by building `SessionDeps` as `crates/portos-skydive-session/tests/call/mod.rs::deps` does (memory store, `NoHooks`, `NoDesktop`, `FakeOverlay`), with the profile's `context` set from `instructions`, media from the surface (Task A2) and input from the sink (Task A3). Status and events come from `SessionHandle::status()` on a small watcher thread.
 - [ ] Run the test: passes. Run `cargo test -p skydive`, clippy, fmt.
 - [ ] Commit.
 
 ### Task A2: Surface, `Frames`, and the pushed-frames video lane
 
-**Files:** Create `crates/skydive/src/surface.rs`, `src/encode.rs`; Modify `crates/portos-skydive/src/edge/mod.rs` (visibility of `MediaCtx`, `MediaStart`, `MediaSignals`, `InspectCell`, `MediaCounts`, `tell_capture` and the media helpers only, if not already public). Test: `crates/skydive/src/surface.rs` unit tests.
+**Files:** Create `crates/skydive/src/surface.rs`, `src/encode.rs`; Modify `crates/portos-skydive-session/src/edge/mod.rs` (visibility of `MediaCtx`, `MediaStart`, `MediaSignals`, `InspectCell`, `MediaCounts`, `tell_capture` and the media helpers only, if not already public). Test: `crates/skydive/src/surface.rs` unit tests.
 
 **Interfaces — Produces:** `pub fn surface(size: Size) -> (Surface, Frames)`; `pub struct Size { pub width: u32, pub height: u32 }`; `Frames::wanted(&self) -> bool`, `Frames::push(&self, Frame<'_>)`, `push_at(&self, Frame<'_>, captured: Instant)`, `push_seen(&self, Frame<'_>, captured: Instant, seen: u64)`, `Frames::latest_seen(&self) -> u64`; `pub enum Frame<'a> { Rgba { width, height, stride, pixels: &'a [u8] }, Bgra { .. } }`.
 

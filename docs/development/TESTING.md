@@ -248,7 +248,7 @@ record every call started with that home. `status` shows the path and `stop` pri
 flushing. The folder is `<instance data dir>/recordings/<UTC timestamp>/`. The files are written in
 batches about once a second, so they trail a call in progress by up to a second.
 
-What recording costs the call is measured offline by `cargo test -p portos-skydive --test
+What recording costs the call is measured offline by `cargo test -p portos-skydive-session --test
 trace_overhead -- --nocapture`: the same scripted call on fakes (loopback str0m, fake capture,
 fake audio devices, fake input) with recording and trace off and on, alternated five times. It
 prints, per mode, the loop's tick times, each `SendInput` step, a frame's capture to send, a command
@@ -318,7 +318,7 @@ finds a model turn's end in `batch_seq` (the last command of a batch), `e2e.comm
 `e2e.speech_start` / `speech_end`, `e2e.interrupted`, `e2e.spoken_summary` and incoming `memory.update`
 rows with `upsert_tasks`; `computer.commands` carries no response id.
 
-The Rust reader in `portos_skydive::recording` schedules both directions by `dt_ns` and `seq`. It restores
+The Rust reader in `portos_skydive_session::recording` schedules both directions by `dt_ns` and `seq`. It restores
 the type on text events, rebuilds binary history frames from the redacted page on the final
 chunk, and reads each media packet by its index offset with its RTP time. Memory update chunks
 use the redacted, re-encoded payload stored on the last row of their assembly. Attachment
@@ -638,7 +638,7 @@ The run, in order:
 
 **The read-only guard** belongs to the test harness, not to the product. It has two parts.
 
-- **The sink's veto** (`crates/portos-skydive/src/edge/veto.rs`) stops input before it is sent. It exists only in a build with the `test-util` feature, which the live tests have, and it is off until the test installs it. It sits in front of `SendInput` and the held-input file. It judges each piece of input as it goes out, against the window in front at that moment. A text goes out in chunks of up to 16 characters, so the veto judges each chunk, and also each key down and each character key.
+- **The sink's veto** (`crates/portos-skydive-session/src/edge/veto.rs`) stops input before it is sent. It exists only in a build with the `test-util` feature, which the live tests have, and it is off until the test installs it. It sits in front of `SendInput` and the held-input file. It judges each piece of input as it goes out, against the window in front at that moment. A text goes out in chunks of up to 16 characters, so the veto judges each chunk, and also each key down and each character key.
 - **The trace guard** (`g3/readonly.rs`) judges each command from the trace, as it starts and again at its result, and reports which command it was. It also stops the call when it trips.
 
 Typing into the test's Notepad is free. That means Notepad's main window only: its Save As and Open dialogs count as anything else. With anything else in front (the browser, or a menu or dialog over it), the guard allows only:
@@ -774,7 +774,7 @@ The broken character pack test holds the fallback model lookup until the pack ha
 The fake piano memory test checks update order and commit-before-ack and prints the p99 latency in the regular suite. Run the separate 15 ms acceptance test in release on an otherwise idle machine.
 
 ```powershell
-cargo build --workspace; if ($?) { cargo test --release -p portos-skydive --test memory ack_latency_p99_is_within_15_ms_in_release -- --ignored --nocapture }
+cargo build --workspace; if ($?) { cargo test --release -p portos-skydive-session --test memory ack_latency_p99_is_within_15_ms_in_release -- --ignored --nocapture }
 ```
 
 ## Wifedive response latency
@@ -782,7 +782,7 @@ cargo build --workspace; if ($?) { cargo test --release -p portos-skydive --test
 Run both offline targets in Windows PowerShell 5.1.
 
 ```powershell
-cargo build --workspace; if ($?) { cargo test -p portos-skydive --all-features --lib --test e2e_latency }
+cargo build --workspace; if ($?) { cargo test -p portos-skydive-session --all-features --lib --test e2e_latency }
 ```
 
 The collector tests shift RTC, native, audio, capture and recording clocks and check
@@ -806,7 +806,7 @@ Use a second Windows PowerShell 5.1 terminal.
 ```powershell
 $H = Join-Path $env:USERPROFILE 'wifedive-dev-home'
 $P = (Resolve-Path '.\target\debug\portos.exe').Path
-$Scene = (Resolve-Path '.\crates\portos-skydive\tests\fixtures\e2e-latency.html').Path
+$Scene = (Resolve-Path '.\crates\portos-skydive-session\tests\fixtures\e2e-latency.html').Path
 
 Start-Process -FilePath $Scene
 & $P --home $H wifedive start --record

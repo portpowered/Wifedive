@@ -466,7 +466,7 @@ sends `session.close` then closes; a killed fake server yields `ConnectionLost`;
 
 **Goal:** the M2 still frame, with STIME from the session clock.
 
-**Files:** `crates/portos-skydive/src/edge/media.rs`, `tests/video.rs`.
+**Files:** `crates/portos-skydive-session/src/edge/media.rs`, `tests/video.rs`.
 
 **Consumes:** `synthetic::{StillPicture::new, next_access_unit, FRAME_RATE}`, `SessionClock`,
 `Link::sender`.
@@ -491,7 +491,7 @@ core saw for that `seq`; a full link drops frames without blocking (counter rise
 
 **Goal:** memory updates commit and are acknowledged; chunked updates assemble on the job thread and history pages are framed on the store thread.
 
-**Files:** `crates/portos-skydive/src/edge/{job.rs, store.rs}`, `tests/memory.rs`.
+**Files:** `crates/portos-skydive-session/src/edge/{job.rs, store.rs}`, `tests/memory.rs`.
 
 No large decodes remain (wire Task 6 fix round: the reference caps every event at 65,536 B, so
 `Schedule::receive_text` rejects larger ones): this task also removes the core's barrier path
@@ -523,7 +523,7 @@ its `StoreCommitted` (I6); a 200 KiB history request round-trips through the sto
 
 **Goal:** `Execute` effects run on `FakeSink` and their results flow back.
 
-**Files:** `crates/portos-skydive/src/edge/input.rs`, `tests/execute.rs`.
+**Files:** `crates/portos-skydive-session/src/edge/input.rs`, `tests/execute.rs`.
 
 **Consumes:** `executor::{spawn, ExecutorHandle, FixedMap, Config}`, `fake::FakeSink::new`,
 `edge::{Execute, CoordEpoch, InputEpoch, ExecReport, Outcome}`, `command::Command`, the
@@ -690,7 +690,7 @@ captures the screen with WGC and checks the avatar's rectangle is not in it.
 
 ## Task 17: Hooks and the input guard
 
-**Files:** `crates/portos-skydive/src/edge/hooks.rs`, `src/session.rs`, `tests/guard.rs`.
+**Files:** `crates/portos-skydive-session/src/edge/hooks.rs`, `src/session.rs`, `tests/guard.rs`.
 
 **Consumes:** `monitor::Monitor::start(epoch, tx)`, `Monitor::{stats, shutdown}`, `InputEpoch`,
 `InputKind::Physical`.
@@ -726,7 +726,7 @@ periods come from `SkydiveConfig` (Task 5).
 
 ## Task 18: Real capture lane
 
-**Files:** `crates/portos-skydive/src/edge/media.rs`, `src/session.rs`, `tests/live_capture.rs`.
+**Files:** `crates/portos-skydive-session/src/edge/media.rs`, `src/session.rs`, `tests/live_capture.rs`.
 
 **Do:** `MediaLane::real(MediaPipeline, ..)` replaces the synthetic lane when `SkydiveConfig` says so
 (default on Windows); every `EncodedFrame` → `Outbound::Video` + `CaptureMark`; a new

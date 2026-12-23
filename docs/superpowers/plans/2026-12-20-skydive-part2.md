@@ -164,7 +164,7 @@
 
 ### Task D1: Up lane and Opus on Linux, host-pushed audio, facade `audio_in`
 
-**Files:** Modify `crates/portos-skydive-audio` (cfg gates), `crates/portos-skydive/src/edge/audio.rs`, `crates/skydive/src/call.rs`, `src/config.rs`, `src/lib.rs`; create `crates/skydive/src/audio.rs`.
+**Files:** Modify `crates/portos-skydive-audio` (cfg gates), `crates/portos-skydive-session/src/edge/audio.rs`, `crates/skydive/src/call.rs`, `src/config.rs`, `src/lib.rs`; create `crates/skydive/src/audio.rs`.
 
 **Interfaces — Produces:** `pub struct AudioIn` (`push(&self, samples: &[i16])`, mono, the rate given; resampled to 48 kHz inside); `pub fn audio_in(rate: u32) -> (AudioIn, Samples)`; `Configuration::audio_in(Samples)`. The lanes and Opus build on Linux (`cfg(any(windows, target_os = "macos", target_os = "linux"))`); system devices stay Windows-only. No down lane.
 
