@@ -40,6 +40,40 @@ pub struct Config {
     pub(crate) sent: Option<SentTap>,
     pub(crate) store: Option<Store>,
     pub(crate) audio: Option<Samples>,
+    pub(crate) effort: Option<Effort>,
+}
+
+/// How hard the model thinks before it acts: the server's `reasoning_effort`. Less thinking
+/// answers sooner. Without one the call asks for what the recorded app asks for, [`Effort::Xhigh`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl Effort {
+    pub const ALL: [Effort; 5] = [Effort::Minimal, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+
+    /// The name the server is sent.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Effort::Minimal => "minimal",
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+        }
+    }
+
+    /// The effort named `name` (as [`Effort::as_str`] gives it).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Effort> {
+        Effort::ALL.into_iter().find(|e| e.as_str() == name)
+    }
 }
 
 impl std::fmt::Debug for Config {
@@ -51,6 +85,7 @@ impl std::fmt::Debug for Config {
             .field("loopback", &self.loopback)
             .field("store", &self.store.is_some())
             .field("audio_in", &self.audio.is_some())
+            .field("effort", &self.effort)
             .finish_non_exhaustive()
     }
 }
@@ -76,9 +111,17 @@ pub struct ConfigBuilder {
     sent: Option<SentTap>,
     store: Option<Store>,
     audio: Option<Samples>,
+    effort: Option<Effort>,
 }
 
 impl ConfigBuilder {
+    /// How hard the model thinks before it acts (see [`Effort`]).
+    #[must_use]
+    pub fn effort(mut self, effort: Effort) -> Self {
+        self.effort = Some(effort);
+        self
+    }
+
     /// Sees each H.264 access unit sent to the model (Annex B, STIME SEI first) and whether it
     /// is a keyframe: to record what the model saw. Runs on the video lane: return quickly.
     #[must_use]
@@ -202,6 +245,7 @@ impl ConfigBuilder {
             sent: self.sent,
             store: self.store,
             audio: self.audio,
+            effort: self.effort,
         })
     }
 }

@@ -30,11 +30,18 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
   `Frames::sent_seen()` says which of those the model has been sent.
 - `Frames::wanted()` is true while a call takes pictures, so you can stop drawing between calls.
 - Pictures are encoded with OpenH264 at 30 frames a second, with no B-frames and one frame in flight.
+  A picture whose `seen` is newer than any the model has been sent does not wait for its slot:
+  the next frame goes out as soon as it is pushed (at most one slot early), which takes about
+  17 ms off the model's reaction. Push the first picture after each input with its `seen`.
 - The model gets the surface fitted to a picture budget of about 768 blocks of 32×32 pixels,
   with the aspect kept: `skydive::fitted(size)` gives the size it is sent at, and
   `Surface::picture_size()` gives the same. A 1280×720 surface goes out as 1024×576, so draw
   text large enough to read at that size, or pick a size `fitted` keeps (1024×576 or smaller).
   Input still arrives in surface pixels.
+- `ConfigBuilder::effort(Effort::Low)` asks for that reasoning effort in place of the recorded
+  app's `Xhigh`. In single click-race runs, low reacted 50–60 ms faster than `Xhigh`, with no more misses.
+- `Status::stages` has every stage the engine timed (count, p50, p90, p99, maximum), for a
+  latency report such as `skydive run --race --report`.
 - `ConfigBuilder::on_sent(|unit, keyframe| ..)` gets each H.264 access unit the model is sent,
   for recording. Nothing is written to disk unless you write it.
 

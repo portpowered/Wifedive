@@ -139,7 +139,14 @@ impl Profile {
         })
     }
 
-    /// The recorded request body, untouched.
+    /// Asks the server for this reasoning effort (`session.computer.reasoning_effort`) in place of
+    /// the recording's `xhigh`. The server's accepted values are its own; a refusal shows when the
+    /// session is opened.
+    pub fn set_reasoning_effort(&mut self, effort: &str) {
+        self.template["session"]["computer"]["reasoning_effort"] = json!(effort);
+    }
+
+    /// The recorded request body, untouched but for [`Profile::set_reasoning_effort`].
     #[must_use]
     pub fn template(&self) -> &Value {
         &self.template
@@ -385,6 +392,9 @@ mod tests {
         let c = &s["computer"];
         assert_eq!(c["platform"], "macos");
         assert_eq!(c["reasoning_effort"], "xhigh");
+        let mut low = Profile::macos_recorded().unwrap();
+        low.set_reasoning_effort("low");
+        assert_eq!(low.session_body(&low.template_init())["computer"]["reasoning_effort"], "low", "the effort asked for is sent");
         assert_eq!(c["inspect"], true);
         assert_eq!(c["command_extensions"], json!(["confirm", "hangup"]), "the recording is left as recorded");
         assert_eq!(p.session_body(&p.template_init())["computer"]["command_extensions"], c["command_extensions"]);

@@ -69,6 +69,21 @@ pub struct Status {
     pub reason: Option<String>,
     /// Where the time of an action goes, once the call has some.
     pub timing: Timing,
+    /// Every stage the engine times, with observations so far: the fine-grained breakdown behind
+    /// [`Timing`], for measuring.
+    pub stages: Vec<StageTime>,
+}
+
+/// One timed stage of the engine over the call so far, in microseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageTime {
+    /// The stage's stable name, such as `ice_rtt` or `change_to_send`.
+    pub name: String,
+    pub count: u64,
+    pub p50_us: u64,
+    pub p90_us: u64,
+    pub p99_us: u64,
+    pub max_us: u64,
 }
 
 /// Where the time from a screen change to the model's answering action goes, in milliseconds.
@@ -487,7 +502,24 @@ fn status(s: &SessionStatus) -> Status {
         ended: s.ended,
         reason: s.reason.map(|r| label(r).to_owned()),
         timing: timing(s),
+        stages: stages(s),
     }
+}
+
+fn stages(s: &SessionStatus) -> Vec<StageTime> {
+    s.latency
+        .stages
+        .iter()
+        .filter(|(_, p)| p.count > 0)
+        .map(|(stage, p)| StageTime {
+            name: serde_json::to_value(stage).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+            count: p.count,
+            p50_us: p.p50_us,
+            p90_us: p.p90_us,
+            p99_us: p.p99_us,
+            max_us: p.max_us,
+        })
+        .collect()
 }
 
 fn timing(s: &SessionStatus) -> Timing {
@@ -532,6 +564,7 @@ struct Parts {
     store: Option<Store>,
     /// The host's pushed samples: each attempt reads them through a source of its own.
     audio: Option<crate::audio::Samples>,
+    effort: Option<crate::config::Effort>,
 }
 
 impl Parts {
@@ -546,6 +579,7 @@ impl Parts {
             sent: config.sent.map(|tap| Arc::new(Mutex::new(tap))),
             store: config.store,
             audio: config.audio,
+            effort: config.effort,
         }
     }
 
@@ -564,6 +598,9 @@ impl Parts {
         let Size { width, height } = self.surface.picture_size();
         let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
         profile.screen = portos_skydive_transport::profile::Size { width, height };
+        if let Some(effort) = self.effort {
+            profile.set_reasoning_effort(effort.as_str());
+        }
         if let Some(endpoint) = &self.endpoint {
             endpoint.clone_into(&mut profile.endpoint);
         }

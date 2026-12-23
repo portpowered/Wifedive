@@ -6,6 +6,7 @@
 //! skydive run --desktop --no-agent                    # one capture of this desktop (Windows, Linux X11)
 //! skydive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
 //! skydive run --grid --session practice               # save the agent's session
+//! skydive run --race --seconds 60 --report race.json  # the click race, timed hit by hit
 //! skydive check                                       # what this computer can run
 //! skydive test [--input] [--takeover]                 # live checks of this desktop
 //! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
@@ -25,11 +26,14 @@ use skydive::sessions::{self, RunLine, Session};
 use skydive::{Config, Credentials, Event, Frame, Frames, InputSink as _, Stop};
 use skydive_cli::exit::Failure;
 use skydive_cli::grid::{self, GridInput};
+use skydive_cli::race::{self, Race, RaceInput};
 
 /// The scripted walker's pace: a step, then this long before the next.
 const STEP_PACE: Duration = Duration::from_millis(20);
 /// The doors the scripted walker reaches before it stops (without `--seconds`).
 const SCRIPT_DOORS: u64 = 3;
+/// The click race's target sequence: fixed, so runs are compared on the same jumps.
+const RACE_SEED: u64 = 0x5EED_2026;
 /// How often the grid is drawn while a call takes pictures.
 const DRAW_EVERY: Duration = Duration::from_millis(33);
 
@@ -45,7 +49,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Start a call: the model plays the grid game (`--grid`) or drives this desktop (`--desktop`).
+    /// Start a call: the model plays the grid game (`--grid`), the click race (`--race`) or drives
+    /// this desktop (`--desktop`).
     Run(RunArgs),
     /// Say what this computer can run, and what this check does not cover yet.
     Check,
@@ -60,11 +65,25 @@ enum Command {
 
 #[derive(Args, Debug)]
 #[allow(clippy::struct_excessive_bools)] // command-line switches
-#[command(group(ArgGroup::new("what").required(true).args(["grid", "desktop"])))]
+#[command(group(ArgGroup::new("what").required(true).args(["grid", "race", "desktop"])))]
 struct RunArgs {
     /// The toy grid game, drawn in-process (every OS).
     #[arg(long)]
     grid: bool,
+    /// The click race: click the blue square each time it jumps on a 16×16 board, timed hit by hit
+    /// (a stand-in for the click trials' Grid race, drawn in-process).
+    #[arg(long)]
+    race: bool,
+    /// `--race`: the board's size in pixels, width x height (even, 64 to 4096; default 512x512).
+    #[arg(long, value_name = "WxH", value_parser = parse_size, requires = "race")]
+    size: Option<skydive::Size>,
+    /// How hard the model thinks before acting: minimal, low, medium, high or xhigh (the recorded
+    /// app's, and the default).
+    #[arg(long, value_parser = parse_effort)]
+    effort: Option<skydive::Effort>,
+    /// `--race`: write the run's measurements here as JSON (every reaction, and every engine stage).
+    #[arg(long, value_name = "FILE", requires = "race")]
+    report: Option<PathBuf>,
     /// This computer's desktop (Windows, and Linux under X11, for now). On Linux the model drives
     /// the real mouse and keyboard only inside `--display-grant`, and stops whenever you use your own
     /// keyboard or mouse. On Windows only with `--no-agent` for now.
@@ -229,6 +248,8 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
     }
     let result = if args.grid {
         run_grid(args, &stop, session.as_mut())
+    } else if args.race {
+        run_race(args, &stop, session.as_mut())
     } else if args.no_agent {
         run_desktop()
     } else {
@@ -308,7 +329,100 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     let _ = drawer.join();
     let w = snapshot(&world);
     println!("grid: {} steps, {} doors reached", w.steps, w.doors);
-    result.map(|(reason, reaction_ms)| Ended { reason, moves: w.steps, reaction_ms })
+    result.map(|end| Ended { reason: end.reason, moves: w.steps, reaction_ms: end.reaction_ms })
+}
+
+/// `run --race`: the model plays the click race; each hit's reaction is timed, and `--report`
+/// writes them with the engine's stage times.
+fn run_race(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Result<Ended, Failure> {
+    let size = args.size.unwrap_or(race::SIZE);
+    if args.no_agent {
+        return Err(Failure::usage("--race has no scripted player: it measures the model"));
+    }
+    let shared: race::Shared = Arc::new(std::sync::Mutex::new(Race::new(size, RACE_SEED)));
+    let (surface, frames) = skydive::surface(size);
+    let picture = surface.picture_size();
+    let done = Arc::new(AtomicBool::new(false));
+    let drawer = {
+        let (shared, done, frames) = (Arc::clone(&shared), Arc::clone(&done), frames.clone());
+        std::thread::spawn(move || {
+            let mut pixels = Vec::new();
+            while !done.load(Ordering::Acquire) {
+                if frames.wanted() {
+                    race::present(&shared, &frames, &mut pixels);
+                }
+                std::thread::sleep(DRAW_EVERY); // the drawing pace; a hit draws at once
+            }
+        })
+    };
+    let builder = Config::builder().surface(surface).input(RaceInput::new(Arc::clone(&shared), frames));
+    let result = call(args, builder, race::INSTRUCTIONS, stop, session);
+    done.store(true, Ordering::Release);
+    let _ = drawer.join();
+    let r = shared.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let spread = r.spread();
+    match spread {
+        Some(s) => println!(
+            "race: {} hits, {} misses · reaction p10 {:.0} ms, p50 {:.0} ms, p90 {:.0} ms, mean {:.0} ms",
+            r.hits, r.misses, s.p10, s.p50, s.p90, s.mean
+        ),
+        None => println!("race: {} hits, {} misses", r.hits, r.misses),
+    }
+    let end = result?;
+    if let Some(path) = &args.report {
+        let report = race_report(args, &r, picture, &end);
+        let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+        std::fs::write(path, text).map_err(|e| Failure::failed(format!("cannot write {}: {e}", path.display())))?;
+        eprintln!("race: the measurements are in {}", path.display());
+    }
+    Ok(Ended { reason: end.reason, moves: r.hits + r.misses, reaction_ms: end.reaction_ms })
+}
+
+/// The race's measurements: the settings, every reaction, the engine's breakdown and stage times.
+fn race_report(args: &RunArgs, r: &Race, picture: skydive::Size, end: &CallEnd) -> serde_json::Value {
+    let ms = |d: Duration| (d.as_secs_f64() * 10_000.0).round() / 10.0;
+    let spread = r.spread().map(|s| serde_json::json!({"count": s.count, "p10": s.p10, "p50": s.p50, "p90": s.p90, "mean": s.mean}));
+    let timing = end.last.as_ref().map(|s| {
+        let t = s.timing;
+        serde_json::json!({"reaction_ms": t.reaction_ms, "agent_ms": t.agent_ms, "action_ms": t.action_ms,
+            "network_ms": t.network_ms, "model_ms": t.model_ms, "samples": t.samples, "frames_sent": s.frames_sent,
+            "frames_dropped": s.frames_dropped, "actions": s.actions, "clicks": s.clicks})
+    });
+    let stages: serde_json::Map<String, serde_json::Value> = end
+        .last
+        .iter()
+        .flat_map(|s| &s.stages)
+        .map(|st| {
+            (
+                st.name.clone(),
+                serde_json::json!({"count": st.count, "p50_us": st.p50_us, "p90_us": st.p90_us, "p99_us": st.p99_us, "max_us": st.max_us}),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "effort": args.effort.map_or("xhigh (recorded)", skydive::Effort::as_str),
+        "board": {"width": r.size().width, "height": r.size().height, "cells": race::BOARD},
+        "picture": {"width": picture.width, "height": picture.height},
+        "end_reason": end.reason,
+        "hits": r.hits,
+        "misses": r.misses,
+        "reaction_ms": spread,
+        "reactions": r.reactions.iter().map(|x| serde_json::json!([ms(x.shown_at), ms(x.took)])).collect::<Vec<_>>(),
+        "timing": timing,
+        "stages": stages,
+    })
+}
+
+/// `WIDTHxHEIGHT`.
+fn parse_size(text: &str) -> Result<skydive::Size, String> {
+    let (w, h) = text.split_once(['x', 'X']).ok_or("expected WIDTHxHEIGHT, such as 512x512")?;
+    let side = |s: &str| s.trim().parse::<u32>().map_err(|_| format!("{s:?} is not a whole number of pixels"));
+    Ok(skydive::Size::new(side(w)?, side(h)?))
+}
+
+fn parse_effort(text: &str) -> Result<skydive::Effort, String> {
+    skydive::Effort::named(text).ok_or_else(|| format!("{text:?} is not one of minimal, low, medium, high, xhigh"))
 }
 
 /// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent.
@@ -365,7 +479,7 @@ fn run_desktop_live(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) 
     // The run is over: nothing more is sent, and whatever is held is let go.
     revoke.revoke();
     drop(desktop.capture);
-    result.map(|(reason, reaction_ms)| Ended { reason, moves: 0, reaction_ms })
+    result.map(|end| Ended { reason: end.reason, moves: 0, reaction_ms: end.reaction_ms })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -410,14 +524,23 @@ fn desktop_failure(e: &std::io::Error) -> Failure {
     }
 }
 
-/// One call with the model until it ends or `stop`: the end reason and the last reaction time.
+/// How a call with the model ended.
+struct CallEnd {
+    reason: String,
+    /// The last reaction time the call reported.
+    reaction_ms: Option<u64>,
+    /// The call's last status before it ended: its timing and stage times.
+    last: Option<skydive::Status>,
+}
+
+/// One call with the model until it ends or `stop`.
 fn call(
     args: &RunArgs,
     mut builder: skydive::ConfigBuilder,
     default_instructions: &str,
     stop: &Stop,
     session: Option<&mut Session>,
-) -> Result<(String, Option<u64>), Failure> {
+) -> Result<CallEnd, Failure> {
     let instructions = match args.instructions.as_deref() {
         Some(text) => match text.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
@@ -435,6 +558,9 @@ fn call(
     if let Some(store) = session.and_then(Session::take_store) {
         builder = builder.store(store);
     }
+    if let Some(effort) = args.effort {
+        builder = builder.effort(effort);
+    }
     let config = builder.build()?;
     eprintln!("connecting to the model ...");
     let mut call = skydive::start(config)?;
@@ -446,6 +572,7 @@ fn call(
     }
     eprintln!("the call is open (Ctrl-C to stop)");
     let mut reaction_ms = None;
+    let mut last = None;
     let mut events = Vec::new();
     let mut last_row = Instant::now();
     while !stop.is_stopped() && !call.is_finished() {
@@ -477,6 +604,7 @@ fn call(
                 show(t.network_ms),
                 show(t.action_ms)
             );
+            last = Some(s);
         }
         std::thread::sleep(Duration::from_millis(50)); // the status loop's poll interval
     }
@@ -487,7 +615,7 @@ fn call(
         report.actions,
         report.frames_sent
     );
-    Ok((report.reason.unwrap_or_else(|| "closed".into()), reaction_ms))
+    Ok(CallEnd { reason: report.reason.unwrap_or_else(|| "closed".into()), reaction_ms, last })
 }
 
 fn show(ms: Option<u64>) -> String {

@@ -27,9 +27,11 @@ use portos_skydive_core::time::{MonoTime, NtpMs};
 use portos_skydive_session::clock::SessionClock;
 use portos_skydive_session::edge::{
     EffectSink, InspectCell, InspectSink, LoopClock, ManualClock, MediaCounts, MediaCtx, MediaLane, MediaSignals, MediaStart, OsClock,
+    Pictures, PicturesLane,
 };
 use portos_skydive_session::rings::{RingRx, Rings, Stamped};
 use portos_skydive_transport::str0m_transport::{Str0mConfig, Str0mTransport};
+use portos_skydive_transport::synthetic::StillPicture;
 use portos_skydive_transport::{FakeCredentials, Inbound, Link, Outbound, Profile, SignallingClient, Transport};
 use portos_testkit::skydive::{FakeSkydive, Script, VideoSeen, nal_types};
 
@@ -78,6 +80,10 @@ struct Lane {
 impl Lane {
     /// A lane on the session clock (`OsClock`), or on a [`ManualClock`] with the same map.
     fn start(profile: &Profile, link: SyncSender<Outbound>, manual: bool) -> Self {
+        Self::start_on(Box::new(MediaLane::synthetic(profile.screen)), link, manual)
+    }
+
+    fn start_on(media: Box<dyn MediaStart>, link: SyncSender<Outbound>, manual: bool) -> Self {
         let clock = SessionClock::sample();
         let manual = manual.then(|| Arc::new(ManualClock::new(MonoTime(clock.core.mono0.0 + 1_000_000_000), clock.core)));
         let loop_clock: Arc<dyn LoopClock> = match &manual {
@@ -98,7 +104,7 @@ impl Lane {
             stop: Arc::clone(&stop),
             release: portos_skydive_session::edge::input::ReleaseHandle::default(),
         };
-        let thread = Box::new(MediaLane::synthetic(profile.screen)).start(ctx).unwrap();
+        let thread = media.start(ctx).unwrap();
         Self { clock, manual, signals, inspect, counts, capture: rings.capture, stop, thread: Some(thread) }
     }
 
@@ -301,4 +307,61 @@ fn a_full_link_drops_frames_without_blocking() {
     seen.take(lane.drain());
     assert_eq!(u64::try_from(seen.marks.len()).unwrap(), counts.frames_sent, "no mark for a dropped frame: {counts:?}");
     assert!(counts.frames_sent >= 2 && counts.frames_dropped >= later, "{counts:?}");
+}
+
+/// The still picture, with one picture showing a newer input after the `after`th frame.
+struct FreshOnce {
+    still: StillPicture,
+    frames: u64,
+    after: u64,
+}
+
+impl Pictures for FreshOnce {
+    fn next_access_unit(&mut self, capture_ntp_ms: u64, clock_us: u64) -> (Vec<u8>, bool) {
+        self.frames += 1;
+        self.still.next_access_unit(capture_ntp_ms, clock_us)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.still.request_keyframe();
+    }
+
+    fn coded_size(&self) -> Option<[u32; 2]> {
+        Pictures::coded_size(&self.still)
+    }
+
+    fn wait_for_fresh(&mut self, _timeout: Duration) -> bool {
+        self.frames == self.after
+    }
+}
+
+#[test]
+fn a_fresh_picture_sends_the_next_slot_at_once() {
+    const AFTER: u64 = 40;
+    let profile = Profile::macos_recorded().unwrap();
+    let fake = FakeSkydive::start(Script::default());
+    let link = connect(&fake, &profile);
+    let (w, h) = (profile.screen.width, profile.screen.height);
+    let pictures = FreshOnce { still: StillPicture::new(w, h), frames: 0, after: AFTER };
+    let mut lane = Lane::start_on(Box::new(PicturesLane::new(profile.screen, Box::new(pictures))), link.sender(), true);
+    let mut seen = Seen::default();
+    run_until_frames(&link, &fake, &mut lane, &mut seen);
+    lane.finish();
+    seen.take(lane.drain());
+
+    assert_eq!(lane.counts.snapshot().early_frames, 1, "{:?}", lane.counts.snapshot());
+    // The early frame is still its slot's: on the RTP grid, its STIME its mark's.
+    for frame in &fake.video_frames() {
+        assert_eq!(frame.rtp_time % 3000, 0, "{frame:?}");
+        let mark = seen.marks.get(&(frame.rtp_time / 3000)).unwrap_or_else(|| panic!("no mark for {frame:?}")).item;
+        assert_eq!(frame.stime, Some(mark.ntp.0), "{frame:?} {mark:?}");
+    }
+    // On the test's clock a slot leaves exactly when due, and the early one with the frame before
+    // it: slot AFTER (the frame after the AFTERth) did not wait for its time.
+    let mono = |slot: u64| seen.marks[&slot].item.mono;
+    let early: Vec<u64> = (1..AFTER + 20).filter(|&s| mono(s) == mono(s - 1)).collect();
+    assert_eq!(early, [AFTER], "slots that left with the one before");
+    assert!((AFTER + 2..AFTER + 20).all(|s| mono(s) > mono(s - 1)), "the slots after go back to their times");
+    drop(lane);
+    link.close();
 }

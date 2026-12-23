@@ -1,7 +1,8 @@
 //! A surface the host draws into, and the [`Frames`] handle it pushes pictures through.
 //!
 //! The newest picture wins: the video lane takes whatever is newest at each 30 fps slot and a
-//! host that pushes faster only replaces the waiting picture. A picture of another size is scaled
+//! host that pushes faster only replaces the waiting picture. A picture that shows a newer input
+//! (a higher `seen`, see [`Frames::push_seen`]) does not wait for the slot: it goes out at once. A picture of another size is scaled
 //! into the surface's (nearest pixel), so a host never has to match the size exactly.
 //!
 //! The model sees the surface fitted to the picture budget the engine uses for a screen
@@ -9,8 +10,8 @@
 //! pixels either way. A host that draws small text should pick a size that [`fitted`] keeps.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Width and height in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +59,8 @@ pub(crate) struct Shared {
     /// The surface's own size: where input lands.
     pub size: Size,
     latest: Mutex<Option<Picture>>,
+    /// Told when a picture showing a newer input than the lane has sent is waiting.
+    fresh: Condvar,
     /// The `captured` of the newest picture pushed, to drop an older one that arrives late.
     newest: Mutex<Option<Instant>>,
     seen: AtomicU64,
@@ -76,6 +79,23 @@ impl Shared {
             self.sent_seen.fetch_max(p.seen, Ordering::AcqRel);
         }
         picture
+    }
+
+    /// Waits up to `timeout` for a waiting picture that shows a newer input than the lane has
+    /// sent. True when there is one.
+    pub fn wait_fresh(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if latest.as_ref().is_some_and(|p| p.seen > self.sent_seen.load(Ordering::Acquire)) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            latest = self.fresh.wait_timeout(latest, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 }
 
@@ -122,6 +142,7 @@ pub fn surface(size: Size) -> (Surface, Frames) {
         picture: fitted(size),
         size,
         latest: Mutex::new(None),
+        fresh: Condvar::new(),
         newest: Mutex::new(None),
         seen: AtomicU64::new(0),
         sent_seen: AtomicU64::new(0),
@@ -169,6 +190,9 @@ impl Frames {
         *latest = Some(Picture { rgba, seen });
         self.shared.seen.fetch_max(seen, Ordering::AcqRel);
         self.shared.pushed.fetch_add(1, Ordering::Relaxed);
+        if seen > self.shared.sent_seen.load(Ordering::Acquire) {
+            self.shared.fresh.notify_all();
+        }
     }
 
     /// The highest `seen` pushed so far.
@@ -239,6 +263,32 @@ mod tests {
         for kept in [Size::new(1024, 576), Size::new(640, 360), Size::new(320, 240)] {
             assert_eq!(fitted(kept), kept);
         }
+    }
+
+    #[test]
+    fn only_a_picture_showing_a_newer_input_is_fresh() {
+        let (surface, frames) = surface(Size::new(4, 4));
+        let px = solid(4, 4, [1, 2, 3, 255]);
+        let push = |seen| frames.push_seen(Frame::Rgba { width: 4, height: 4, stride: 16, pixels: &px }, Instant::now(), seen);
+        let none = Duration::ZERO;
+        assert!(!surface.shared.wait_fresh(none), "nothing pushed");
+        push(0);
+        assert!(!surface.shared.wait_fresh(none), "a redraw of the start shows no input");
+        push(1);
+        assert!(surface.shared.wait_fresh(none), "input 1 is on screen and not sent");
+        drop(surface.shared.take());
+        push(1);
+        assert!(!surface.shared.wait_fresh(none), "a redraw of a sent input is not fresh");
+    }
+
+    #[test]
+    fn a_fresh_picture_wakes_a_waiting_lane() {
+        let (surface, frames) = surface(Size::new(4, 4));
+        let shared = Arc::clone(&surface.shared);
+        let waiter = std::thread::spawn(move || shared.wait_fresh(Duration::from_secs(10)));
+        let px = solid(4, 4, [1, 2, 3, 255]);
+        frames.push_seen(Frame::Rgba { width: 4, height: 4, stride: 16, pixels: &px }, Instant::now(), 1);
+        assert!(waiter.join().unwrap(), "woken by the push, long before the timeout");
     }
 
     #[test]

@@ -150,6 +150,7 @@ pub struct MediaCounts {
     pub(super) frames_sent: AtomicU64,
     pub(super) frames_dropped: AtomicU64,
     late_frames: AtomicU64,
+    early_frames: AtomicU64,
     pub(super) inspects_sent: AtomicU64,
     pub(super) inspects_coalesced: AtomicU64,
     pub(super) display_epochs: AtomicU64,
@@ -173,6 +174,9 @@ pub struct MediaStats {
     pub frames_dropped: u64,
     /// Frame slots skipped because the lane woke more than a frame late.
     pub late_frames: u64,
+    /// Frames sent before their slot was due because the host pushed a picture showing a newer
+    /// input ([`Pictures::wait_for_fresh`]).
+    pub early_frames: u64,
     /// Inspect frames handed to the link queue (the writer reports acceptance separately).
     pub inspects_sent: u64,
     /// Inspect requests a newer one replaced before the lane took them ([`InspectCell`]).
@@ -277,6 +281,7 @@ impl MediaCounts {
             frames_sent: get(&self.frames_sent),
             frames_dropped: get(&self.frames_dropped),
             late_frames: get(&self.late_frames),
+            early_frames: get(&self.early_frames),
             inspects_sent: get(&self.inspects_sent),
             inspects_coalesced: get(&self.inspects_coalesced),
             display_epochs: get(&self.display_epochs),
@@ -332,6 +337,14 @@ pub trait Pictures: Send + 'static {
     /// when it knows nothing (the default), so no change readings are sent at all.
     fn change(&mut self) -> Option<PictureChange> {
         None
+    }
+    /// Waits up to `timeout` for a picture that shows a newer input than the last one taken, so
+    /// the lane sends the next slot at once instead of when it is due (a change waits half a slot
+    /// less, on average). True when one is waiting. The default knows of none and returns false at once:
+    /// the lane keeps to its slots.
+    fn wait_for_fresh(&mut self, timeout: Duration) -> bool {
+        let _ = timeout;
+        false
     }
 }
 
@@ -461,8 +474,25 @@ impl Synthetic {
             self.counts.late_frames.fetch_add(skipped, Ordering::Relaxed);
             self.counts.inspects_coalesced.store(self.inspect.coalesced(), Ordering::Relaxed);
             slot = next;
-            self.time.sleep_until(self.start.saturating_add_ns(slot_due(slot)));
+            self.wait_for_slot(slot);
         }
+    }
+
+    /// Waits until slot `slot` is due, or less when the host has a picture showing a newer input:
+    /// then the slot goes out at once, early. Early by less than a slot only, so a frame's RTP time
+    /// is never more than one slot ahead of when it leaves.
+    fn wait_for_slot(&mut self, slot: u64) {
+        let due = self.start.saturating_add_ns(slot_due(slot));
+        let mut wait = due.saturating_since(self.time.now());
+        if wait > slot_due(1) {
+            self.time.sleep_until(due.saturating_sub_ns(slot_due(1)));
+            wait = due.saturating_since(self.time.now());
+        }
+        if wait > 0 && self.picture.wait_for_fresh(Duration::from_nanos(wait)) {
+            bump(&self.counts.early_frames);
+            return;
+        }
+        self.time.sleep_until(due);
     }
 
     /// Captures, encodes and sends slot `slot`'s frame, then marks it. False when the link or the

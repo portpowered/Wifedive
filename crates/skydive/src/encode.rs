@@ -136,6 +136,10 @@ impl Pictures for SurfacePictures {
         self.reported = self.seen;
         Some(PictureChange { marker })
     }
+
+    fn wait_for_fresh(&mut self, timeout: std::time::Duration) -> bool {
+        self.shared.wait_fresh(timeout)
+    }
 }
 
 impl SurfacePictures {

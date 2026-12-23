@@ -44,8 +44,8 @@ mod surface;
 pub use audio::{AudioIn, MicState, Samples, audio_in};
 #[cfg(windows)]
 pub use audio::{Microphone, microphone};
-pub use call::{Call, Event, Report, Status, Stop, Timing, run, start};
-pub use config::{Config, ConfigBuilder};
+pub use call::{Call, Event, Report, StageTime, Status, Stop, Timing, run, start};
+pub use config::{Config, ConfigBuilder, Effort};
 pub use credentials::Credentials;
 pub use error::{Error, ErrorKind};
 pub use input::{Button, InputError, InputSink, Key};

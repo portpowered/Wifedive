@@ -4,3 +4,4 @@
 
 pub mod exit;
 pub mod grid;
+pub mod race;
