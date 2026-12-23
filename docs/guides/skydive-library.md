@@ -69,6 +69,30 @@ drop(desktop.capture);                                             // stops capt
   you do not want it to see or use. Keys and buttons it still holds are let go when the sink is
   dropped.
 
+## The desktop (macOS)
+
+`skydive-macos` captures one display with ScreenCaptureKit. It is capture only: there is no input
+sink yet, so give the config your own. It is built and checked, but not yet run on a Mac. Pull it in
+for macOS only:
+
+```text
+[target.'cfg(target_os = "macos")'.dependencies]
+skydive-macos = { path = "../skydive-macos" }
+```
+
+```rust
+let desktop = skydive_macos::desktop(Size::new(1920, 1080))?;     // the main display
+let config = Config::builder().surface(desktop.surface).input(my_input).build()?;
+```
+
+- Capture needs Screen Recording. Each call checks for it first and does not prompt. Without it,
+  the call fails with `CaptureError::NotGranted`, which names the app and the System Settings pane.
+  Call `skydive_macos::request_screen_recording()` only when the person asks to share the screen.
+- `desktop_on(&display, max)` captures one of `skydive_macos::displays()`. This process's own
+  windows are left out of the pictures.
+- The display is captured at most 10 times a second, and not at all while nothing changes.
+  `Capture::stopped()` says why the system ended the stream, for example a revoked grant.
+
 ## What the model hears
 
 The model can hear samples you push; it has no voice, so nothing comes back down.

@@ -95,6 +95,8 @@ jobs:
       # hangs is killed (.config/nextest.toml) rather than stalling the job.
       # Wifedive (the portos-skydive crates) ships on Windows only: on macOS its
       # crates are built and linted, and their tests run on Windows and Linux.
+      # skydive-macos (ScreenCaptureKit capture) is not excluded: its tests run here, and its
+      # capture test skips with a printed reason when the runner has no Screen Recording grant.
       - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
         timeout-minutes: 12
       # nextest does not run doctests.

@@ -1,0 +1,63 @@
+[package]
+name = "skydive-macos"
+description = "Skydive's macOS add-on: one display, captured with ScreenCaptureKit, as a surface the model sees. Capture only: no input yet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The `skydive` surface adapter (`desktop`). On by default; off, the crate is the bare capture
+# (`Capture::start` with a callback) and has no C-built dependency, so it cross-checks for macOS
+# from any OS (`cargo check --target aarch64-apple-darwin -p skydive-macos --no-default-features`).
+default = ["skydive"]
+skydive = ["dep:skydive"]
+
+[dependencies]
+skydive = { path = "../skydive", optional = true }
+# The typed capture error; already in Cargo.lock.
+thiserror.workspace = true
+
+# ScreenCaptureKit, CoreMedia, CoreVideo and CoreGraphics through the objc2 bindings: pure Rust
+# (generated declarations plus the Objective-C runtime's own `objc_msgSend`), so no C toolchain
+# and no Xcode at build time; the frameworks are linked from the system at run time.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Messages to Objective-C objects, `Retained` ownership and `define_class!` for the stream output.
+objc2 = "0.6"
+# NSArray, NSError and NSString, which the ScreenCaptureKit calls take and return.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSString", "NSValue"] }
+# SCShareableContent (the displays), SCContentFilter, SCStreamConfiguration and SCStream.
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCError", "SCShareableContent", "SCStream", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+# CMSampleBuffer (each delivered frame), its image buffer and CMTime for the frame interval.
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "CMBase", "CMSync", "CMFormatDescription", "objc2-core-video"] }
+# CVPixelBuffer: lock the frame's rows, read width, height and bytes per row.
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+# CGPreflightScreenCaptureAccess / CGRequestScreenCaptureAccess and CGMainDisplayID.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGWindow", "CGError"] }
+# CFArray and CFDictionary for a frame's attachments (its SCFrameStatus).
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber"] }
+# Completion handlers (`RcBlock`) for the asynchronous ScreenCaptureKit calls.
+block2 = "0.6"
+# The serial queue the stream delivers frames on.
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "objc2"] }
+
+[lints.rust]
+# The ScreenCaptureKit calls are foreign: unsafe is allowed only in `sck.rs`, each block with a
+# SAFETY note, as in portos-windows-desktop.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
