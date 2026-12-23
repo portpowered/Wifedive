@@ -6,7 +6,7 @@
 use portos_jsonrpc::error_codes;
 use portos_skydive_core::input::bus::CloseReason;
 
-use crate::session::{CALL_ENDED, Refusal};
+use portos_skydive_session::session::{CALL_ENDED, Refusal};
 
 /// The connection went away, or a connect stage after the answer ran out of time (CX C1).
 pub(crate) const CONNECTION_LOST: Refusal = Refusal {
@@ -60,8 +60,8 @@ pub(crate) fn refusal(reason: CloseReason) -> Option<&'static Refusal> {
         // The server ended it (a time limit, a policy): Call ended (CX C3), with the reason's label
         // when it is one this version knows; never the server's own text.
         CloseReason::Server(said) => {
-            let label = crate::edge::ui::server_label(said);
-            let known = crate::edge::ui::SERVER_ENDS.iter().position(|(_, l)| *l == label);
+            let label = portos_skydive_session::edge::ui::server_label(said);
+            let known = portos_skydive_session::edge::ui::SERVER_ENDS.iter().position(|(_, l)| *l == label);
             Some(known.map_or(&CALL_ENDED, |i| &SERVER_ENDED[i]))
         }
     }
@@ -86,7 +86,7 @@ mod tests {
         assert_eq!(reason(CloseReason::ClientOverloaded(o)), Some("SKYDIVE_CLIENT_OVERLOADED"));
         assert_eq!(reason(CloseReason::StoreUnreadable), Some("SKYDIVE_STORE_UNREADABLE"));
         assert_eq!(reason(CloseReason::Server(None)), Some("SKYDIVE_CALL_ENDED"));
-        for (said, label) in crate::edge::ui::SERVER_ENDS {
+        for (said, label) in portos_skydive_session::edge::ui::SERVER_ENDS {
             let ended = refusal(CloseReason::Server(IdStr::new(said).ok())).unwrap();
             assert_eq!((ended.reason, ended.message), ("SKYDIVE_CALL_ENDED", format!("the server ended the call ({label})").as_str()));
         }

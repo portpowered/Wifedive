@@ -1,5 +1,5 @@
-use portos_skydive::edge::store::{DiskStore, OsDisk, Store};
 use portos_skydive_core::ids::Revision;
+use portos_skydive_session::edge::store::{DiskStore, OsDisk, Store};
 use serde_json::Value;
 
 use super::{body, data_dir, start};

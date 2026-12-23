@@ -11,11 +11,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 #[path = "guard/deadzone.rs"]
 mod deadzone;
 #[path = "guard/shortcut.rs"]
 mod shortcut;
+#[path = "../../portos-skydive-session/tests/support/mod.rs"]
 mod support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,11 +25,6 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::hooks::{FakeHooks, FakePhysical, HookLane};
-use portos_skydive::edge::input::{InputLane, InstantMap};
-use portos_skydive::edge::{EffectSink, LoopClock, Refused};
-use portos_skydive::rings::cap;
-use portos_skydive::session::{Session, unjoined_threads};
 use portos_skydive_core::effects::Effect;
 use portos_skydive_core::ids::Epoch;
 use portos_skydive_core::input::views::Phase;
@@ -43,6 +40,11 @@ use portos_skydive_input::deadzone::Point;
 use portos_skydive_input::edge::{InputEpoch, Kind, PhysicalInput, Scope};
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
+use portos_skydive_session::edge::hooks::{FakeHooks, FakePhysical, HookLane};
+use portos_skydive_session::edge::input::{InputLane, InstantMap};
+use portos_skydive_session::edge::{EffectSink, LoopClock, Refused};
+use portos_skydive_session::rings::cap;
+use portos_skydive_session::session::{Session, unjoined_threads};
 use portos_skydive_transport::transport::Inbound;
 use portos_testkit::skydive::{FakeSkydive, Script};
 use serde_json::{Value, json};
@@ -531,11 +533,11 @@ fn a_session_runs_its_hooks_on_the_executors_epoch_and_joins_them() {
 #[test]
 #[ignore = "installs global hooks: needs an interactive desktop and a person at it"]
 fn live_the_hooks_class_real_input() {
-    use portos_skydive::clock::SessionClock;
     use portos_skydive::desktop_edges::WindowsHooks;
-    use portos_skydive::edge::OsClock;
-    use portos_skydive::rings::Rings;
     use portos_skydive_core::input::{InputKind, PhysicalKind, Scope as CoreScope};
+    use portos_skydive_session::clock::SessionClock;
+    use portos_skydive_session::edge::OsClock;
+    use portos_skydive_session::rings::Rings;
 
     if std::env::var("PORTOS_SKYDIVE_LIVE").as_deref() != Ok("1") || std::env::var("PORTOS_SKYDIVE_DESKTOP").as_deref() != Ok("1") {
         eprintln!("skipped: set PORTOS_SKYDIVE_LIVE=1 and PORTOS_SKYDIVE_DESKTOP=1 to install the hooks");

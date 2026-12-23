@@ -142,7 +142,7 @@ impl Default for SkydiveConfig {
             video_hold_early_changes: pace::DEFAULT_HOLD_EARLY_CHANGES,
             video_after_action_ms: pace::DEFAULT_AFTER_ACTION_MS,
             input_step_ms: STEP_MS,
-            slow_action_threshold_ms: crate::latency::DEFAULT_SLOW_ACTION_MS,
+            slow_action_threshold_ms: portos_skydive_session::latency::DEFAULT_SLOW_ACTION_MS,
             data_dir: None,
             own_windows: Vec::new(),
             own_processes: Vec::new(),
@@ -158,7 +158,7 @@ pub const MAX_QUIET_PERIOD_MS: u64 = 10_000;
 
 /// `secure_desktop_wait_ms` by default: the edge's 30 s (CX C5).
 #[allow(clippy::cast_possible_truncation)]
-const SECURE_WAIT_MS: u32 = crate::edge::desktop::SECURE_WAIT.as_millis() as u32;
+const SECURE_WAIT_MS: u32 = portos_skydive_session::edge::desktop::SECURE_WAIT.as_millis() as u32;
 /// From a second to ten minutes.
 const SECURE_WAIT_RANGE: RangeInclusive<u32> = 1_000..=600_000;
 const BITS_PER_KBIT: u32 = 1_000;
@@ -358,7 +358,7 @@ impl SkydiveConfig {
             slow_action_threshold_ms: ranged(
                 config,
                 "slow_action_threshold_ms",
-                crate::latency::DEFAULT_SLOW_ACTION_MS,
+                portos_skydive_session::latency::DEFAULT_SLOW_ACTION_MS,
                 SLOW_THRESHOLD_RANGE,
                 "milliseconds",
             )?,
@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn the_tunables_default_to_todays_values_and_reach_their_users() {
         let d = SkydiveConfig::from_value(&json!({})).unwrap();
-        assert_eq!(d.secure_wait(), crate::edge::desktop::SECURE_WAIT);
+        assert_eq!(d.secure_wait(), portos_skydive_session::edge::desktop::SECURE_WAIT);
         assert_eq!((d.context_bitrate(), d.inspect_bitrate()), (CONTEXT_BITRATE, INSPECT_BITRATE));
         assert_eq!(d.executor(), ExecutorConfig::default(), "the executor's own defaults");
         let c = SkydiveConfig::from_value(

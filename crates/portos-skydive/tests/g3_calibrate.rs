@@ -23,6 +23,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 mod g3;
 #[path = "g3_calibrate/inspect_fixture.rs"]
@@ -34,13 +35,13 @@ use g3::golden_live::{Golden, IMAGE_INSPECTION};
 use g3::inspect::{self, TrialResult, Verdict, attempts, still_for, verdict};
 use g3::scroll::{self, Geometry, ModelScroll, Moved, Units, from_model, from_probe};
 use g3::{Recorder, TAP_CAP};
-use portos_skydive::edge::transport::tap;
-use portos_skydive::session::{Session, unjoined_threads};
 use portos_skydive_core::ids::IdStr;
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_media::Size;
+use portos_skydive_session::edge::transport::tap;
+use portos_skydive_session::session::{Session, unjoined_threads};
 use portos_testkit::TestHome;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::{Value, json};

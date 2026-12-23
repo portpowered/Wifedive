@@ -138,6 +138,10 @@ moving to a separate repository now (churn before the boundary is proven).
 >
 > Where the tree, the graph and section 12 below put the engine in `skydive`, read
 > `portos-skydive-session`.
+>
+> **Done (2026-12-22, platform plan P1 step 4).** The engine now lives in `crates/portos-skydive-session`
+> (session, edge, run loop, rings, clock, latency, recording, trace, perf), with its tests. `skydive`
+> depends on it and not on `portos-skydive`; the worker keeps the overlay window and the perf publisher.
 
 ```text
 crates/

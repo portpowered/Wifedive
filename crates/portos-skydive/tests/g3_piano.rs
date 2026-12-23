@@ -18,6 +18,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 mod g3;
 
@@ -29,16 +30,16 @@ use call::LIMIT;
 #[cfg(windows)]
 use g3::live;
 use g3::{Injectable, PROMPT, Recorder, TAP_CAP, Trigger, manifest_checks, metrics, recorded, result_statuses, score, scrub};
-use portos_skydive::edge::hooks::NoHooks;
-use portos_skydive::edge::input::SinkLane;
-use portos_skydive::edge::transport::tap;
-use portos_skydive::session::{Session, SessionHandle, unjoined_threads};
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::{InputEpoch, Kind, PhysicalInput, Scope};
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
+use portos_skydive_session::edge::hooks::NoHooks;
+use portos_skydive_session::edge::input::SinkLane;
+use portos_skydive_session::edge::transport::tap;
+use portos_skydive_session::session::{Session, SessionHandle, unjoined_threads};
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::{Value, json};
 

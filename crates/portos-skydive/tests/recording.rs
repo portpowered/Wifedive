@@ -8,10 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use portos_skydive::edge::audio::{AudioLanes, AudioStart};
-use portos_skydive::edge::capture::{CaptureLane, fake};
-use portos_skydive::recording::{Destination, Packet, Recording};
-use portos_skydive::session::OutputOptions;
 use portos_skydive::worker::{Desktop, Session};
 use portos_skydive_audio::fake::{FakeDevices, Flow, microphone_lane_within, speaker_lane_within};
 use portos_skydive_audio::{AudioCounters, AudioError, FRAME, StartWait, wav};
@@ -20,11 +16,16 @@ use portos_skydive_core::wire::history::{FRAME_HEADER_LEN, decode_frame, inflate
 use portos_skydive_core::wire::{base64_decoded_len, decode_base64};
 use portos_skydive_media::nal::{nal_type, nal_units};
 use portos_skydive_media::stime::Stime;
+use portos_skydive_session::edge::audio::{AudioLanes, AudioStart};
+use portos_skydive_session::edge::capture::{CaptureLane, fake};
+use portos_skydive_session::recording::{Destination, Packet, Recording};
+use portos_skydive_session::session::OutputOptions;
 use portos_skydive_transport::synthetic::OPUS_SILENCE;
 use portos_testkit::TestHome;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::{Value, json};
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 #[path = "../../portos-skydive-core/tests/support/checks.rs"]
 mod checks;
@@ -44,6 +45,7 @@ mod norm;
 mod private_goldens;
 #[path = "recording/scenarios.rs"]
 mod scenarios;
+#[path = "../../portos-skydive-session/tests/support/mod.rs"]
 mod support;
 #[path = "../../portos-skydive-core/tests/support/timing.rs"]
 mod timing;

@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_U
 
 /// Reductions in flight: four refreshes at 144 Hz before one must be ready.
 pub(crate) const DEPTH: usize = 4;
-// BGRA8 colors and marker centre in tests/fixtures/e2e-latency.html.
+// BGRA8 colors and marker centre in portos-skydive-session/tests/fixtures/e2e-latency.html.
 const BGRA_BYTES: usize = 4;
 const ARMED: [u8; BGRA_BYTES] = [51, 34, 17, 255];
 const RESPONSE: [u8; BGRA_BYTES] = [102, 238, 34, 255];

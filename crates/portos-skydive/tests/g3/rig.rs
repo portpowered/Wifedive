@@ -17,13 +17,13 @@ use std::sync::MutexGuard;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::hooks::NoHooks;
-use portos_skydive::edge::transport::tap;
 use portos_skydive::ledger_file::HeldFile;
-use portos_skydive::session::{Session, SessionHandle, SessionReport, SessionStatus, unjoined_threads};
 use portos_skydive::{DisplayChoice, SkydiveConfig, deps};
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_input::edge::{Kind, PhysicalInput, Scope};
+use portos_skydive_session::edge::hooks::NoHooks;
+use portos_skydive_session::edge::transport::tap;
+use portos_skydive_session::session::{Session, SessionHandle, SessionReport, SessionStatus, unjoined_threads};
 use portos_windows_desktop::WindowHandle;
 use serde_json::Value;
 

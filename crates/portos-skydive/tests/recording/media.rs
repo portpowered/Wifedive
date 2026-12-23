@@ -7,10 +7,10 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use portos_skydive::recording::Recording;
 use portos_skydive_audio::{AudioDown, AudioError, AudioUp, FRAME, PcmSource, PlayTap, Pushed};
 use portos_skydive_media::nal::{NAL_IDR, NAL_SLICE, nal_type, nal_units};
 use portos_skydive_media::stime::Stime;
+use portos_skydive_session::recording::Recording;
 use portos_skydive_transport::synthetic::split_stap_a;
 use portos_skydive_transport::transport::VideoMark;
 

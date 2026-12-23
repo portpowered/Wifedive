@@ -1,5 +1,5 @@
 //! The surface's pictures as H.264 for the engine's paced video lane
-//! ([`portos_skydive::edge::Pictures`]): `OpenH264`, constrained baseline, no B-frames, one frame in
+//! ([`portos_skydive_session::edge::Pictures`]): `OpenH264`, constrained baseline, no B-frames, one frame in
 //! flight, a keyframe only on request or every two seconds. Each access unit starts with the STIME
 //! SEI and carries the SPS at the level the server is told (`write_access_unit`).
 //!
@@ -13,10 +13,10 @@ use std::sync::atomic::Ordering;
 use openh264::OpenH264API;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode, UsageType};
 use openh264::formats::{RgbaSliceU8, YUVBuffer};
-use portos_skydive::edge::{PictureChange, Pictures};
 use portos_skydive_media::clock::NtpMs;
 use portos_skydive_media::nal::{level_for, write_access_unit};
 use portos_skydive_media::stime::{Stime, ntp64_from_ms};
+use portos_skydive_session::edge::{PictureChange, Pictures};
 use portos_skydive_transport::synthetic::{FRAME_RATE, STIME_CLOCK_GAP_US, StillPicture};
 
 use crate::surface::{Shared, Size};

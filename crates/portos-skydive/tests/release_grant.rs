@@ -12,11 +12,6 @@ use portos_computer_use::DisplayGrant;
 use portos_computer_use::DisplaySelection;
 use portos_computer_use::grant::{DisplayInfo, Elevation, ScreenPoint, ScreenRect, WindowId, WindowInfo};
 use portos_desktop_contract::keys::Key;
-use portos_skydive::edge::desktop::{CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SECURE_WAIT, ScriptedDesktop};
-use portos_skydive::edge::grant::{GrantedMaps, WindowProbe};
-use portos_skydive::edge::input::{InputLane, InstantMap, ReleaseHandle, SinkLane};
-use portos_skydive::edge::{EffectSink, LoopClock, ManualClock};
-use portos_skydive::rings::Rings;
 use portos_skydive::worker::{Desktop, Session};
 use portos_skydive_core::bounded::BumpArena;
 use portos_skydive_core::effects::Effect;
@@ -30,10 +25,16 @@ use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, Execute, Failure, InputEpoch, Outcome};
 use portos_skydive_input::executor::{Config, Executor, FixedMap, MapSource};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
+use portos_skydive_session::edge::desktop::{CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SECURE_WAIT, ScriptedDesktop};
+use portos_skydive_session::edge::grant::{GrantedMaps, WindowProbe};
+use portos_skydive_session::edge::input::{InputLane, InstantMap, ReleaseHandle, SinkLane};
+use portos_skydive_session::edge::{EffectSink, LoopClock, ManualClock};
+use portos_skydive_session::rings::Rings;
 use portos_skydive_transport::SkydiveError;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::json;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 
 const CTRL: Key = Key { vk: 0x11, extended: false };

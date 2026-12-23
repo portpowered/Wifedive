@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use portos_skydive::edge::input::SinkLane;
 use portos_skydive_input::coords::{DisplayRect, Mapper, Picture, ScreenPx};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, EpochMaps};
 use portos_skydive_input::fake::{FakeSink, SinkLog};
 use portos_skydive_media::geom::Letterbox;
+use portos_skydive_session::edge::input::SinkLane;
 use portos_skydive_transport::transport::VideoDisplay;
 
 pub(super) const LEGACY_DISPLAY: DisplayRect = DisplayRect::new(0, 0, 2048, 1320, 96);

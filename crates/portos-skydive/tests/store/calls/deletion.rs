@@ -8,9 +8,9 @@ use portos_jsonrpc::{RpcError, error_codes};
 use portos_plugin_sdk::Plugin;
 use portos_skydive::analytics::event::{Event, Feature};
 use portos_skydive::analytics::files::{Files, OPT_OUT_FILE, SENT_FILE};
-use portos_skydive::edge::store::OsDisk;
-use portos_skydive::session::OutputOptions;
 use portos_skydive::{ROUTE_ID, SkydiveConfig, SkydivePlugin};
+use portos_skydive_session::edge::store::OsDisk;
+use portos_skydive_session::session::OutputOptions;
 use portos_testkit::FakeGa;
 
 use super::*;

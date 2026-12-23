@@ -1,6 +1,6 @@
 //! The performance panel under the droid (`assets/perfpanel.js`): with the wifedive instance's
 //! `performance_stats` on and a call open, the call's numbers from the route's `perf` attribute,
-//! which the Skydive worker publishes about once a second (`portos_skydive::perf`). Whole-call
+//! which the Skydive worker publishes about once a second (`portos_skydive_session::perf`). Whole-call
 //! figures, as a clicker benchmark shows them: clicks a second, clicks a minute, the mean reaction
 //! and its split (the agent's part, and ours: command received to input landed). A number the
 //! worker has not given yet is `None`, which the page shows as a dash.

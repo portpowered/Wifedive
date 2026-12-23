@@ -1,0 +1,90 @@
+[package]
+name = "portos-skydive-session"
+description = "The Skydive session engine: the call, its loop and its lanes, behind `SessionDeps`. The `skydive` library and the Wifedive worker both run calls on it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "portos_skydive_session"
+
+[features]
+# `edge::ManualClock`, a clock that moves only when a test moves it, and the test hooks (`edge::veto`,
+# `edge::shutdown_trace`, the transport's tap). The integration tests turn it on through the
+# dev-dependency on this crate below; the worker's `test-util` turns it on too.
+test-util = ["portos-skydive-transport/test-util", "portos-skydive-media/test-util"]
+
+[dependencies]
+portos-skydive-core.workspace = true
+portos-skydive-media = { path = "../portos-skydive-media" }
+# The WebRTC transport the call runs on.
+portos-skydive-transport = { path = "../portos-skydive-transport" }
+# The executor, keymap and coordinate mapper the input edge runs `Execute` on.
+portos-skydive-input = { path = "../portos-skydive-input" }
+portos-skydive-overlay = { path = "../portos-skydive-overlay" }
+# The display grant (`DisplaySelection`, `DisplayGrant`): the computer-use engine's policy, which
+# the executor asks before each step.
+portos-computer-use.workspace = true
+# The audio lanes (microphone or WAV up, speaker down, Opus) the session's audio edge runs.
+portos-skydive-audio = { path = "../portos-skydive-audio" }
+# `Refusal::to_rpc_error` and the error codes of a refused call.
+portos-jsonrpc.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# The signalling POST runs on a current-thread runtime; the task view reads on a blocking thread.
+tokio.workspace = true
+# Saved history ids and task cursors (version 4 UUIDs).
+uuid.workspace = true
+tracing.workspace = true
+# The portable `Key` the engine holds and releases. A workspace crate with no dependencies.
+portos-desktop-contract.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The avatar window watch of the capture lane (`edge/capture/avatar.rs`): the avatar's visible
+# frame and windows. Step 5 of the platform plan moves it to the Windows desktop package.
+portos-windows-desktop.workspace = true
+# `edge/platform/windows.rs`: the loop's high-resolution waitable timer, MMCSS and power throttling
+# for deadline threads, and the store's write-through atomic replace (`MoveFileExW`). Already in
+# Cargo.lock (0.61.2); every feature here is one other workspace crates already enable.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[dev-dependencies]
+portos-skydive-media = { path = "../portos-skydive-media", features = ["test-util"] }
+tempfile.workspace = true
+# The fake Skydive server (signalling and a str0m answerer on loopback) the session tests connect to.
+portos-testkit = { workspace = true, features = ["skydive"] }
+# The worker's capped log filter, installed as the worker installs it, for the leak scan.
+tracing-subscriber.workspace = true
+# The core's `sim` feature: tests read which inputs the schedule applied, in order.
+portos-skydive-core = { workspace = true, features = ["sim"] }
+# This crate with `test-util`, so the integration tests can drive the loop on `ManualClock`.
+portos-skydive-session = { workspace = true, features = ["test-util"] }
+# The audio crate's fake devices (`test-util`), for the session's microphone and speaker tests.
+portos-skydive-audio = { path = "../portos-skydive-audio", features = ["test-util"] }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
+# module or test. `edge/platform/windows.rs` makes the engine's Win32 calls, and `tests/alloc.rs`
+# needs `unsafe impl GlobalAlloc` for the counting allocator (core spec 3.4: the loop's job and
+# store sinks allocate nothing). `unsafe` is denied everywhere else. Everything else mirrors the
+# workspace's lints: KEEP THE LISTS BELOW IN SYNC with `[workspace.lints]` in the root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

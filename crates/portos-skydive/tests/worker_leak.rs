@@ -13,6 +13,7 @@ use portos_testkit::skydive::{FAKE_SECRETS, FAKE_SESSION_ID, FakeServer, PeerScr
 use serde_json::json;
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 

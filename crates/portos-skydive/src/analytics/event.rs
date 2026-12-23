@@ -55,7 +55,7 @@ labels!(
 
 /// The tool families `wd_tools` counts, in its parameter order: the engine's own (the call's
 /// transport counts them).
-pub use crate::edge::transport::tools::{TOOL_FAMILIES, Tool};
+pub use portos_skydive_session::edge::transport::tools::{TOOL_FAMILIES, Tool};
 
 /// The error codes an event may carry: the CX §5 cards (the droid's and the call's own), the call
 /// link's failures, the first-run steps' errors, and `OTHER` for any other reason, which is never

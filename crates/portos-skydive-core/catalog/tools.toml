@@ -155,7 +155,7 @@ layers = ["G0", "G1", "G2"]
 
 [tools."computer.input.nack"]
 specialized.cadence = "portos-skydive-core/src/systems/guard.rs::one_nack_per_newer_frame_with_the_same_since_and_the_newest_latest"
-specialized.cadence-g2 = "portos-skydive/tests/catalog/cadence.rs::simultaneous_scopes_each_nack_once_per_frame"
+specialized.cadence-g2 = "portos-skydive-session/tests/catalog/cadence.rs::simultaneous_scopes_each_nack_once_per_frame"
 specialized.suppression = "portos-skydive-core/src/systems/guard.rs::pending_lasts_until_a_frame_passes_with_no_new_event_then_nacks_stop"
 specialized.quiet = "portos-skydive-core/src/systems/guard.rs::quiet_periods_set_resume_at_to_the_later_of_the_scopes_that_end"
 specialized.held-modifiers = "portos-skydive-core/src/systems/guard.rs::each_pending_scope_sends_its_own_nack_per_frame_in_scope_order"
@@ -277,7 +277,7 @@ statuses = ["sent"]
 layers = ["G0", "G2"]
 
 [tools."memory.history.page"]
-specialized.chunked-history = "portos-skydive/tests/memory.rs::a_200_kib_history_request_round_trips_through_the_store_thread"
+specialized.chunked-history = "portos-skydive-session/tests/memory.rs::a_200_kib_history_request_round_trips_through_the_store_thread"
 kind = "Event"
 variants = ["binary", "tasks", "files", "items", "during-close"]
 statuses = ["sent", "suppressed"]
@@ -285,7 +285,7 @@ layers = ["G0", "G1", "G2"]
 
 [tools."memory.updated"]
 specialized.chunked-core = "portos-skydive-core/tests/memory.rs::a_chunked_update_is_joined_by_the_job_written_and_acknowledged"
-specialized.chunked-store = "portos-skydive/tests/memory.rs::a_chunked_update_is_assembled_by_the_job_and_written_by_the_store"
+specialized.chunked-store = "portos-skydive-session/tests/memory.rs::a_chunked_update_is_assembled_by_the_job_and_written_by_the_store"
 specialized.chunk-bounds = "portos-skydive-core/src/systems/memory/tests.rs::oversize_empty_and_out_of_range_chunks_are_refused"
 specialized.oversize = "portos-skydive-core/tests/memory.rs::oversize_and_empty_chunks_are_refused"
 specialized.missing-base = "portos-skydive-core/tests/memory.rs::missing_base_revision_is_refused"

@@ -18,21 +18,22 @@ pub mod analytics;
 pub mod build_info {
     include!("../../portos-tray/build/build_info.rs");
 }
-pub mod clock;
 pub mod config;
 mod delete;
 pub mod deps;
 #[cfg(windows)]
 pub mod desktop_edges;
 pub mod displays;
-pub mod edge;
 mod ends;
 pub mod ledger_file;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os;
+/// The overlay's native window, which the engine's overlay thread paints on.
+#[cfg(windows)]
+pub mod overlay_window;
 pub mod own_file;
-pub mod perf;
+mod perf_publish;
 
 /// The OS's key state, for the live release test (`tests/live_release.rs`).
 #[cfg(all(windows, feature = "test-util"))]
@@ -43,12 +44,6 @@ pub mod key_state {
         crate::os::key_down(vk)
     }
 }
-pub mod latency;
-pub mod recording;
-pub mod rings;
-pub mod run_loop;
-pub mod session;
-mod trace;
 pub mod worker;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,6 +54,9 @@ use portos_domain::protocol::{AttributesQueryParams, DispatchParams, DispatchRes
 use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, Message, MessageHeader, WorkerRoute};
 use portos_jsonrpc::{RpcError, error_codes};
 use portos_plugin_sdk::{Context, Plugin};
+use portos_skydive_session::edge::audio::Microphone;
+use portos_skydive_session::edge::store::view::Snapshots;
+use portos_skydive_session::session::Refusal;
 use serde_json::{Map, Value, json};
 
 use crate::analytics::Analytics;
@@ -67,7 +65,6 @@ use crate::deps::ConfigCell;
 
 #[cfg(windows)]
 mod hotkey;
-use crate::session::Refusal;
 use crate::worker::{Desktop, MakeDeps, Session, ThisDesktop};
 
 pub use config::{DisplayChoice, SkydiveConfig};
@@ -95,7 +92,7 @@ pub struct Status {
     pub busy: bool,
     pub thinking: bool,
     /// What the open call can hear from the microphone.
-    pub microphone: edge::audio::Microphone,
+    pub microphone: Microphone,
     /// Elevated-target refusals since the latest call attempt entered connecting.
     pub refused: u64,
     /// Strokes the overlay presented in this call, retained through idle.
@@ -113,7 +110,7 @@ impl Default for Status {
             paused: false,
             busy: false,
             thinking: false,
-            microphone: edge::audio::Microphone::Absent,
+            microphone: Microphone::Absent,
             refused: 0,
             ink_drawn: 0,
             notice: None,
@@ -169,7 +166,7 @@ pub struct SkydivePlugin {
     hotkey_report: Mutex<Option<hotkey::Report>>,
     /// The attribute watcher of the instance's current start.
     watchers: Watchers,
-    tasks: edge::store::view::Snapshots,
+    tasks: Snapshots,
     /// Usage statistics (W21), started with the instance when they are allowed.
     analytics: Arc<Analytics>,
     /// Releases what a killed worker left held, as the instance starts: `None` is
@@ -242,7 +239,7 @@ impl SkydivePlugin {
             session,
             config,
             watchers: Watchers::default(),
-            tasks: edge::store::view::Snapshots::default(),
+            tasks: Snapshots::default(),
             analytics: Arc::default(),
             left_held: None,
             #[cfg(windows)]
@@ -301,7 +298,7 @@ impl SkydivePlugin {
             let levels = (Arc::clone(&session), ctx.clone(), Arc::clone(&revision), Arc::clone(&stop));
             tokio::spawn(async move { publish_levels(levels.0, levels.1, &levels.3, &levels.2).await });
             let perf = (Arc::clone(&session), Arc::clone(&self.config), ctx.clone(), Arc::clone(&stop), Arc::clone(&revision));
-            tokio::spawn(perf::publish::publish(perf.0, perf.1, perf.2, perf.3, perf.4));
+            tokio::spawn(perf_publish::publish(perf.0, perf.1, perf.2, perf.3, perf.4));
             tokio::spawn(async move { publish_changes(session, ctx, &stop, &revision, tracker).await })
         });
     }

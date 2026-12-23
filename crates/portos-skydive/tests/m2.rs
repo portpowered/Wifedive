@@ -22,20 +22,21 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::{MediaCtx, MediaStart};
-use portos_skydive::rings::{InRing, Policy, Stamped};
-use portos_skydive::session::SessionReport;
 use portos_skydive::worker::{self, Desktop, Session};
 use portos_skydive_core::input::InputKind;
 use portos_skydive_core::wire::archive::archive_pages;
 use portos_skydive_core::wire::history::decode_frame;
 use portos_skydive_input::fake::SinkEvent;
 use portos_skydive_input::sink::KeyPhase;
+use portos_skydive_session::edge::{MediaCtx, MediaStart};
+use portos_skydive_session::rings::{InRing, Policy, Stamped};
+use portos_skydive_session::session::SessionReport;
 use portos_skydive_transport::profile::Size;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script};
 use serde_json::{Value, json};
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 

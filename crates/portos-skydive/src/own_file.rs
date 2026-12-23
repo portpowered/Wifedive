@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::edge::store::disk::retried;
+use portos_skydive_session::edge::store::disk::retried;
 
 /// The file's name in the instance's data directory.
 pub const FILE_NAME: &str = "skydive-own.json";

@@ -52,9 +52,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use checks::{Outcome, Traces};
-use portos_skydive::edge::hooks::{HookSource, HookStart, SourceStats};
-use portos_skydive::edge::transport::tap::{Dir, Tapped};
 use portos_skydive_input::edge::{InputEpoch, PhysicalInput};
+use portos_skydive_session::edge::hooks::{HookSource, HookStart, SourceStats};
+use portos_skydive_session::edge::transport::tap::{Dir, Tapped};
 use serde_json::{Map, Value, json};
 
 /// The golden recording the gate scores itself against.
@@ -342,7 +342,7 @@ impl Trigger {
     }
 }
 
-type End = Arc<Mutex<Option<(InputEpoch, portos_skydive::edge::hooks::HookReports)>>>;
+type End = Arc<Mutex<Option<(InputEpoch, portos_skydive_session::edge::hooks::HookReports)>>>;
 
 /// A hooks source (the real hooks, or none) whose channel the test can also feed, as the monitor
 /// does: bump the executor's epoch, then queue the report without blocking. The low-level hooks
@@ -395,7 +395,7 @@ impl HookSource for Source {
 }
 
 impl HookStart for Injectable {
-    fn start(self: Box<Self>, epoch: InputEpoch, tx: portos_skydive::edge::hooks::HookReports) -> io::Result<Box<dyn HookSource>> {
+    fn start(self: Box<Self>, epoch: InputEpoch, tx: portos_skydive_session::edge::hooks::HookReports) -> io::Result<Box<dyn HookSource>> {
         *self.end.lock().unwrap_or_else(PoisonError::into_inner) = Some((epoch.clone(), tx.clone()));
         match self.inner.start(epoch, tx) {
             Ok(inner) => Ok(Box::new(Source { inner, end: self.end })),

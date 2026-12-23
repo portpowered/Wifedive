@@ -452,7 +452,7 @@ review card and its countdown show, and every ending removes them.
 **Depends on:** 31
 
 **Files:**
-- `crates/portos-skydive/src/edge/{overlay.rs (new), mod.rs}`
+- `crates/portos-skydive-session/src/edge/{overlay.rs (new), mod.rs}`
 - `src/run_loop/{route.rs, stats.rs}`
 - `src/session.rs` (start / stop order)
 - `src/deps.rs` (`OverlayStart` trait, with a fake)
@@ -497,10 +497,10 @@ review card and its countdown show, and every ending removes them.
 **Depends on:** 34
 
 **Files:**
-- `crates/portos-skydive/src/edge/hooks.rs`
+- `crates/portos-skydive-session/src/edge/hooks.rs`
 - `crates/portos-skydive-input/src/monitor.rs` (report the virtual key with key-down)
 - `crates/portos-skydive-transport/src/profile.rs` (`command_extensions = ["confirm","hangup"]`)
-- `crates/portos-skydive/tests/review.rs` (new)
+- `crates/portos-skydive-session/tests/review.rs` (new)
 - `docs/guides/cli.md`
 
 **Do:**
@@ -540,7 +540,7 @@ Search (plan §7.3, core spec §6.5). Today `spotlight` fails with `execution_fa
 
 **Files:**
 - `crates/portos-skydive-input/src/{spotlight.rs (new), executor/mod.rs, edge.rs}`
-- `crates/portos-skydive/src/edge/{spotlight.rs (new: window matching and the call into the engine),
+- `crates/portos-skydive-session/src/edge/{spotlight.rs (new: window matching and the call into the engine),
   overlay.rs (box message)}`
 - `crates/portos-skydive/src/os.rs` (`EnumWindows`, `SetForegroundWindow` via `AllowSetForegroundWindow`)
 - `crates/portos-skydive-overlay/src/spotlight_box.rs`
@@ -657,7 +657,7 @@ answered.
 - `crates/portos-skydive-core/catalog/tools.toml` (new)
 - `crates/portos-skydive-core/tests/tools/<tool-id>/<case>.json` (new)
 - `tests/catalog.rs` (new: G0 runner and `catalog_is_covered`)
-- `crates/portos-skydive/tests/catalog_g2.rs` (new: the same fixtures over `FakeSkydive`)
+- `crates/portos-skydive-session/tests/catalog_g2.rs` (new: the same fixtures over `FakeSkydive`)
 - `crates/portos-skydive-input/tests/catalog_g1.rs` (new: `FakeSink` and the offscreen overlay)
 - `docs/skydive-test-matrix.md`
 
@@ -711,7 +711,7 @@ store").
 **Depends on:** —
 
 **Files:**
-- `crates/portos-skydive/src/edge/store/{mod.rs, mem.rs (today's MemStore, kept for tests),
+- `crates/portos-skydive-session/src/edge/store/{mod.rs, mem.rs (today's MemStore, kept for tests),
   disk.rs (new), format.rs (new)}`
 - `src/deps.rs` (the store directory)
 - `src/config.rs` (`store_cap_bytes` if it is made a key)
@@ -761,7 +761,7 @@ number. `memory.history` is served from the store (plan §5.3 memory/history; M4
 - `crates/portos-skydive/src/deps.rs` (`init` from the store, not `first_run_init(FIRST_HISTORY)`)
 - `crates/portos-skydive-transport/src/profile.rs` (`continuation_init(store view)`; `deferred_tasks`
   still omitted when empty)
-- `crates/portos-skydive/src/edge/store/history.rs`
+- `crates/portos-skydive-session/src/edge/store/history.rs`
 - `crates/portos-skydive-core/src/systems/{lifecycle.rs, history.rs}`
 - `crates/portos-testkit/src/skydive.rs` (`FakeSkydive` keeps state across two sessions)
 - `tests/continuation.rs`
@@ -924,7 +924,7 @@ up to about 8 s of a held key.
 **Depends on:** 45
 
 **Files:**
-- `crates/portos-skydive/src/edge/audio.rs` (reopen the lanes on a reconnect)
+- `crates/portos-skydive-session/src/edge/audio.rs` (reopen the lanes on a reconnect)
 - `tests/{audio.rs, g3/voice.rs}`
 - `docs/skydive-task-map.md`
 

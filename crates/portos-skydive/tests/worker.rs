@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portos_jsonrpc::{RpcError, error_codes};
-use portos_skydive::edge::desktop::{DesktopNotice, ScriptedDesktop};
 use portos_skydive::worker::{Desktop, Session};
 use portos_skydive_core::input::bus::CloseReason;
+use portos_skydive_session::edge::desktop::{DesktopNotice, ScriptedDesktop};
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 

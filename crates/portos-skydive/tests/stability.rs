@@ -2,16 +2,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use portos_skydive::edge::capture::{CaptureLane, fake};
 use portos_skydive::worker::{Desktop, Session};
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_input::executor::EpochMaps;
+use portos_skydive_session::edge::capture::{CaptureLane, fake};
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::json;
 use tracing_subscriber::util::SubscriberInitExt;

@@ -27,6 +27,7 @@ portos-ipc-security = { path = "crates/portos-ipc-security" }
 portos-desktop-contract = { path = "crates/portos-desktop-contract" }
 portos-windows-desktop = { path = "crates/portos-windows-desktop" }
 portos-skydive-core = { path = "crates/portos-skydive-core" }
+portos-skydive-session = { path = "crates/portos-skydive-session" }
 portos-skydive = { path = "crates/portos-skydive" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }
 tokio-util = "0.7"

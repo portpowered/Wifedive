@@ -5,13 +5,14 @@
 //! the agent's part and ours.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 
 use std::time::{Duration, Instant};
 
-use portos_skydive::latency::e2e::{Data, Engine};
 use portos_skydive_core::latency::CommandKind;
 use portos_skydive_core::latency::e2e::Outcome;
+use portos_skydive_session::latency::e2e::{Data, Engine};
 
 use portos_skydive::worker::{Desktop, Session};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};

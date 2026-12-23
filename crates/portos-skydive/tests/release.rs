@@ -28,14 +28,7 @@ use portos_computer_use::DisplayGrant;
 use portos_computer_use::DisplaySelection;
 use portos_computer_use::grant::{DisplayInfo, Elevation, ScreenRect, WindowId, WindowInfo};
 use portos_desktop_contract::keys::Key;
-use portos_skydive::edge::desktop::{
-    CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SECURE_WAIT, ScriptedDesktop, power_notice, wts_notice,
-};
-use portos_skydive::edge::input::{InputLane, InstantMap, SinkLane, joiner};
-use portos_skydive::edge::{EffectSink, LoopClock, ManualClock, UiIn};
 use portos_skydive::ledger_file::{FILE_NAME, Held, HeldFile, LedgerSink, release_stale};
-use portos_skydive::rings::Rings;
-use portos_skydive::session::{Session, SessionDeps, SessionHandle};
 use portos_skydive::worker::CallStatus;
 use portos_skydive::{SkydiveConfig, deps};
 use portos_skydive_core::bounded::BumpArena;
@@ -52,9 +45,17 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkEvent, SinkLog};
 use portos_skydive_input::sink::{InputSink, KeyPhase};
+use portos_skydive_session::edge::desktop::{
+    CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, SECURE_WAIT, ScriptedDesktop, power_notice, wts_notice,
+};
+use portos_skydive_session::edge::input::{InputLane, InstantMap, SinkLane, joiner};
+use portos_skydive_session::edge::{EffectSink, LoopClock, ManualClock, UiIn};
+use portos_skydive_session::rings::Rings;
+use portos_skydive_session::session::{Session, SessionDeps, SessionHandle};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::json;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 
@@ -267,9 +268,9 @@ struct Watched {
     log: SinkLog,
     flags: Arc<CallFlags>,
     grant: Arc<Mutex<DisplayGrant>>,
-    ui: portos_skydive::rings::RingRx<UiIn>,
+    ui: portos_skydive_session::rings::RingRx<UiIn>,
     lane: InputLane,
-    _senders: portos_skydive::rings::Senders,
+    _senders: portos_skydive_session::rings::Senders,
 }
 
 /// A guard on a real input lane (on `FakeSink`) that holds shift, and a bound grant.

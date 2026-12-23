@@ -7,12 +7,12 @@ use std::path::Path;
 use std::sync::PoisonError;
 
 use portos_jsonrpc::{RpcError, error_codes};
+use portos_skydive_session::edge::store::{delete_store, disk::STORE_DIR};
+use portos_skydive_session::session::Refusal;
 use serde_json::{Value, json};
 
 use crate::analytics::{Analytics, files::Files};
 use crate::deps::{ConfigCell, NOT_CONFIGURED};
-use crate::edge::store::{delete_store, disk::STORE_DIR};
-use crate::session::Refusal;
 
 const CONFIRM_REQUIRED: Refusal = Refusal {
     code: error_codes::INVALID_PARAMS,

@@ -4,16 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::PicturesLane;
-use portos_skydive::edge::audio::{AudioStart, SourceAudio};
-use portos_skydive::edge::store::fallback::{self, Fallback};
-use portos_skydive::session::{OutputOptions, Session, SessionDeps, SessionHandle, SessionStatus};
-use portos_skydive::worker::RefusalWatch;
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::latency::Stage;
 use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_core::wire::types::TextSource;
+use portos_skydive_session::edge::PicturesLane;
+use portos_skydive_session::edge::audio::{AudioStart, SourceAudio};
+use portos_skydive_session::edge::store::fallback::{self, Fallback};
+use portos_skydive_session::session::{OutputOptions, RefusalWatch, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 
@@ -121,7 +120,7 @@ pub struct Report {
 /// A running call.
 ///
 /// The server may refuse a saved conversation up to 5 s after the call opened (the engine's rule,
-/// `portos_skydive::worker::RefusalWatch`), later than [`start`] waits. Until then the call keeps
+/// `portos_skydive_session::session::RefusalWatch`), later than [`start`] waits. Until then the call keeps
 /// what it is made of: a refusal that comes after [`start`] returned makes the call again the same
 /// way, on the next [`Call::status`], [`Call::poll_events`] or [`Call::is_finished`], and says the
 /// instructions again. [`Call::notice`] then says so.
@@ -551,14 +550,14 @@ impl Parts {
             .map(|tap| Box::new(move |unit: &[u8], key: bool| (tap.lock().unwrap_or_else(PoisonError::into_inner))(unit, key)) as SentTap);
         let (init, mut store) = match &mut self.store {
             Some(saved) => saved.for_call(&profile)?,
-            None => (profile.first_run_init(1), portos_skydive::edge::StoreStart::memory()),
+            None => (profile.first_run_init(1), portos_skydive_session::edge::StoreStart::memory()),
         };
         if step.is_some() {
-            store.notice = store.notice.or(Some(portos_skydive::edge::store::StoreNotice::HistoryRefused));
+            store.notice = store.notice.or(Some(portos_skydive_session::edge::store::StoreNotice::HistoryRefused));
         }
         let offered = init.history.remaining_items;
         let deps = SessionDeps {
-            overlay: Some(Box::<portos_skydive::deps::FakeOverlay>::default()),
+            overlay: Some(Box::<portos_skydive_session::edge::overlay::FakeOverlay>::default()),
             init,
             store,
             media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures))),
@@ -566,10 +565,10 @@ impl Parts {
             profile,
             credentials,
             quiet: QuietPeriods::default(),
-            slow_action_threshold_ms: portos_skydive::latency::DEFAULT_SLOW_ACTION_MS,
+            slow_action_threshold_ms: portos_skydive_session::latency::DEFAULT_SLOW_ACTION_MS,
             input,
-            hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
-            desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
+            hooks: Box::new(portos_skydive_session::edge::hooks::NoHooks),
+            desktop: Box::new(portos_skydive_session::edge::desktop::NoDesktop),
             audio: self.audio.as_ref().map(|samples| Box::new(SourceAudio(Box::new(samples.0.again()))) as Box<dyn AudioStart>),
             output: OutputOptions::default(),
         };

@@ -743,7 +743,7 @@ struct ChunkAssembly { uid: IdStr, count: u8, next: u8, bytes: u32, job: u32, de
 - `StoreFailed` closes the session with `SKYDIVE_STORE_UNREADABLE`. No acknowledgement is sent for
   an update the store did not commit.
 - 16 pending acknowledgements is usually far more than the store needs: it commits in about 0.3 ms (an
-  append written through to the disk: `crates/portos-skydive/src/edge/store/disk.rs`), and every
+  append written through to the disk: `crates/portos-skydive-session/src/edge/store/disk.rs`), and every
   put already queued behind a commit goes in the next one (one append for all of them). A disk that
   stalls for longer than 16 updates take to arrive still fills the ring, which closes with
   `CLIENT_OVERLOADED`. ≈ 1.3 KiB.

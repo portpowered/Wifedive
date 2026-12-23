@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive_core::input::bus::CloseReason;
+use portos_skydive_session::session::SessionStatus;
 use portos_testkit::ga::check_event;
 use serde_json::{Value, json};
 
@@ -14,7 +15,6 @@ use super::files::Files;
 use super::pace::{BATCH, Client, Pace, QUEUE};
 use super::post::{Outcome, Post, Stop};
 use super::*;
-use crate::session::SessionStatus;
 use crate::worker::CallStatus;
 
 fn common() -> Common {
@@ -216,7 +216,7 @@ fn status(call_state: &'static str, session: Option<SessionStatus>) -> CallStatu
 
 #[allow(clippy::default_trait_access)] // the status's own types are private to their modules
 fn session(opened: bool, reason: Option<CloseReason>) -> SessionStatus {
-    let mut transport = crate::edge::transport::TransportCounts { interrupts: 2, ..Default::default() };
+    let mut transport = portos_skydive_session::edge::transport::TransportCounts { interrupts: 2, ..Default::default() };
     transport.server.tools[0] = 3;
     transport.server.tools[10] = 1;
     SessionStatus {

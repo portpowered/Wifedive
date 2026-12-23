@@ -14,11 +14,20 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-/// Names of the `#[test]` functions in the core's sources and tests, and in the client's tests
-/// (where the keymap agreement lives).
+/// Names of the `#[test]` functions in the core's sources and tests, and in the client's tests: the
+/// session engine's (where the keymap agreement lives) and the Wifedive worker's.
 fn test_fns() -> Vec<String> {
     let root = crate_dir();
-    let dirs = ["src", "src/systems", "src/systems/memory", "src/wire", "src/wire/tests", "tests", "../portos-skydive/tests"];
+    let dirs = [
+        "src",
+        "src/systems",
+        "src/systems/memory",
+        "src/wire",
+        "src/wire/tests",
+        "tests",
+        "../portos-skydive-session/tests",
+        "../portos-skydive/tests",
+    ];
     let mut files: Vec<PathBuf> = Vec::new();
     for dir in dirs {
         let entries = fs::read_dir(root.join(dir)).unwrap_or_else(|e| panic!("cannot list {dir}: {e}"));

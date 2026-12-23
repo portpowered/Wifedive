@@ -22,8 +22,6 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::audio::{AudioLanes, AudioStart, AudioStats, SourceAudio, rtp_at};
-use portos_skydive::session::{Session, SessionHandle, unjoined_threads};
 use portos_skydive::worker::CallStatus;
 use portos_skydive_audio::fake::{FakeDevices, Flow, microphone_lane_within, speaker_lane_within};
 use portos_skydive_audio::{
@@ -32,10 +30,13 @@ use portos_skydive_audio::{
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::wire::types::TextSource;
+use portos_skydive_session::edge::audio::{AudioLanes, AudioStart, AudioStats, SourceAudio, rtp_at};
+use portos_skydive_session::session::{Session, SessionHandle, unjoined_threads};
 use portos_skydive_transport::transport::LinkStats;
 use portos_testkit::skydive::{AudioSeen, FAKE_SECRETS, FakeSkydive, Script};
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 
@@ -582,8 +583,8 @@ fn an_unplugged_microphone_is_lost_then_live_and_the_stream_moves_on_in_time() {
 
 #[test]
 fn rtp_time_counts_samples_from_the_session_clocks_origin() {
-    use portos_skydive::clock::SessionClock;
     use portos_skydive_core::time::MonoTime;
+    use portos_skydive_session::clock::SessionClock;
     let clock = SessionClock::sample();
     let at = |ms: u64| MonoTime(clock.core.mono0.0 + ms * 1_000_000);
     assert_eq!(rtp_at(&clock, at(0)), 0);

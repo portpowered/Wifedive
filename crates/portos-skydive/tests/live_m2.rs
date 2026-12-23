@@ -19,17 +19,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::MediaLane;
-use portos_skydive::session::{SessionDeps, SessionReport};
 use portos_skydive::worker::{self, Desktop, Session};
 use portos_skydive_core::metrics::{EDGES_MS, Histogram};
 use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_core::wire::types::ResultStatus;
 use portos_skydive_input::fake::{SinkEvent, SinkLog};
+use portos_skydive_session::edge::MediaLane;
+use portos_skydive_session::session::{SessionDeps, SessionReport};
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 use portos_skydive_transport::{AuthFile, CredentialSource, Profile};
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 
 /// How long the model has to press the key, and the result to go out.
@@ -119,17 +120,17 @@ fn live_the_model_presses_a() {
     let (input, log) = call::fake_input();
     let deps = SessionDeps {
         overlay: None,
-        output: portos_skydive::session::OutputOptions::default(),
+        output: portos_skydive_session::session::OutputOptions::default(),
         init: profile.first_run_init(profile.template_init().history.number),
-        store: portos_skydive::edge::StoreStart::memory(),
+        store: portos_skydive_session::edge::StoreStart::memory(),
         media: Box::new(MediaLane::synthetic(profile.screen)),
         transport: Str0mConfig::from_profile(&profile),
         profile,
         credentials: Arc::clone(&credentials) as Arc<dyn CredentialSource>,
         quiet: QuietPeriods::default(),
-        slow_action_threshold_ms: portos_skydive::latency::DEFAULT_SLOW_ACTION_MS,
-        hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
-        desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
+        slow_action_threshold_ms: portos_skydive_session::latency::DEFAULT_SLOW_ACTION_MS,
+        hooks: Box::new(portos_skydive_session::edge::hooks::NoHooks),
+        desktop: Box::new(portos_skydive_session::edge::desktop::NoDesktop),
         input,
         audio: None,
     };

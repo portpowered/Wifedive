@@ -106,14 +106,14 @@ pub fn window_info(id: WindowId) -> Option<WindowInfo> {
 }
 
 /// The desktop crate already enumerates visible, uncloaked windows via `EnumWindows`.
-pub fn windows() -> Option<Vec<crate::edge::spotlight::Candidate>> {
+pub fn windows() -> Option<Vec<portos_skydive_session::edge::spotlight::Candidate>> {
     let windows = portos_windows_desktop::top_level_windows().ok()?;
     Some(
         windows
             .into_iter()
             .filter_map(|window| {
                 let info = info(window.handle.0 as HWND)?;
-                Some(crate::edge::spotlight::Candidate { info, title: window.title })
+                Some(portos_skydive_session::edge::spotlight::Candidate { info, title: window.title })
             })
             .collect(),
     )

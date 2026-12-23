@@ -246,7 +246,7 @@ mod tests {
         }
     }
 
-    /// A running call's refusals (`portos-skydive/src/session.rs`, `deps.rs`) exit 1, as
+    /// A running call's refusals (`portos-skydive-session/src/session.rs`, `deps.rs`) exit 1, as
     /// `docs/reference/errors.md` says.
     #[test]
     fn skydive_call_refusals_exit_failure() {

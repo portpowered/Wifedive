@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
+use portos_skydive_session::edge::hooks::HookLane;
+use portos_skydive_session::edge::input::InstantMap;
+use portos_skydive_session::rings::Rings;
 use serde_json::json;
 
 use super::*;
-use crate::edge::hooks::HookLane;
-use crate::edge::input::InstantMap;
-use crate::rings::Rings;
 
 fn auth(dir: &Path, token: &str, account: &str) -> std::path::PathBuf {
     let path = dir.join("auth.json");
@@ -41,7 +41,8 @@ fn a_call_is_made_of_the_settings() {
 #[test]
 fn a_call_to_a_test_server_has_no_hooks() {
     let config = SkydiveConfig { endpoint: Some("http://127.0.0.1:9/realtime".into()), ..SkydiveConfig::default() };
-    let clock: Arc<dyn crate::edge::LoopClock> = Arc::new(crate::edge::OsClock::new(crate::clock::SessionClock::sample()));
+    let clock: Arc<dyn portos_skydive_session::edge::LoopClock> =
+        Arc::new(portos_skydive_session::edge::OsClock::new(portos_skydive_session::clock::SessionClock::sample()));
     let (tx, mut rx) = Rings::new(&clock);
     let source = HookLane::spawn(hooks(&config), InputEpoch::new(), tx.hooks, InstantMap::sample(clock.as_ref())).unwrap();
     assert!(rx.hooks.try_next().is_none());

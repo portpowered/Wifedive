@@ -17,10 +17,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use portos_skydive::edge::StoreStart;
-use portos_skydive::edge::store::disk::{self, DiskStore, Opened, OsDisk, STATE_FILE, STORE_DIR};
-use portos_skydive::edge::store::format::StoreState;
-use portos_skydive::edge::store::{fallback, history};
+use portos_skydive_session::edge::StoreStart;
+use portos_skydive_session::edge::store::disk::{self, DiskStore, Opened, OsDisk, STATE_FILE, STORE_DIR};
+use portos_skydive_session::edge::store::format::StoreState;
+use portos_skydive_session::edge::store::{fallback, history};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::profile::SessionInit;
 

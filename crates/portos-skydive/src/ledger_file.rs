@@ -23,7 +23,7 @@ use portos_skydive_input::coords::ScreenPx;
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
 use serde_json::{Value, json};
 
-use crate::edge::store::disk::retried;
+use portos_skydive_session::edge::store::disk::retried;
 
 /// The file's name in the instance's data directory.
 pub const FILE_NAME: &str = "skydive-held.json";

@@ -200,7 +200,7 @@ let config = Config::builder().surface(surface).input(game).store(store).build()
   `StartedFresh`. A store that cannot be read is kept aside as `state.json.unreadable-<n>`, and the
   notice is `Unreadable`; `Store::notice()` says so before any call. The server refuses with a
   `protocol_error` close after the history frames went out, within 5 s of the call opening (the
-  engine's own rule, `portos_skydive::worker::RefusalWatch`); any other close keeps the saved
+  engine's own rule, `portos_skydive_session::session::RefusalWatch`); any other close keeps the saved
   conversation. `start` waits only briefly for a refusal; one that comes after it returned (the
   live server has taken about 3 s) makes the call again the same way on the next
   `Call::status`, `poll_events` or `is_finished`, says the instructions again, and changes

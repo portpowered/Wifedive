@@ -15,12 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portos_skydive_core::input::bus::CloseReason;
+use portos_skydive_session::session::SessionStatus;
 
 use super::bucket::{CountBucket, DurationBucket};
 use super::event::{EndReason, ErrorCode, Event, SessionEnd, TOOL_FAMILIES, Tool};
 use super::files::Files;
 use super::{Analytics, Launch};
-use crate::session::SessionStatus;
 use crate::worker::CallStatus;
 
 /// A call the tracker follows.

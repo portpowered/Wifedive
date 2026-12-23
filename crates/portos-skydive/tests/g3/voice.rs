@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::audio::{AudioLanes, AudioStart};
 use portos_skydive_audio::{AudioCounters, AudioDown, AudioError, AudioUp, PcmSource, RATE, SpeakerConfig, StartWait, wav};
+use portos_skydive_session::edge::audio::{AudioLanes, AudioStart};
 
 /// A poll interval inside the deadline loops.
 const POLL: Duration = Duration::from_millis(10);

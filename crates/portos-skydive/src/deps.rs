@@ -18,23 +18,22 @@ use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_input::executor::{FixedMap, MapSource};
 use portos_skydive_input::fake::FakeSink;
+use portos_skydive_session::edge::audio::AudioStart;
+#[cfg(windows)]
+use portos_skydive_session::edge::audio::SystemAudio;
+use portos_skydive_session::edge::capture::avatar::Pids as AvatarPids;
+use portos_skydive_session::edge::desktop::{DesktopStart, NoDesktop};
+use portos_skydive_session::edge::hooks::{HookStart, NoHooks};
+use portos_skydive_session::edge::input::{InputStart, SinkLane};
+use portos_skydive_session::edge::overlay::{FakeOverlay, OverlayStart, OverlayThread};
+use portos_skydive_session::edge::{MediaLane, MediaStart, StoreStart};
+use portos_skydive_session::session::{OVERLAY_UNAVAILABLE, Refusal, SessionDeps};
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 use portos_skydive_transport::{Profile, SkydiveError};
 
 use crate::SkydiveConfig;
 use crate::config::DisplayChoice;
-use crate::edge::audio::AudioStart;
-#[cfg(windows)]
-use crate::edge::audio::SystemAudio;
-use crate::edge::capture::avatar::Pids as AvatarPids;
-use crate::edge::desktop::{DesktopStart, NoDesktop};
-use crate::edge::hooks::{HookStart, NoHooks};
-use crate::edge::input::{InputStart, SinkLane};
-use crate::edge::overlay::OverlayThread;
-pub use crate::edge::overlay::{FakeOverlay, OverlayStart};
-use crate::edge::{MediaLane, MediaStart, StoreStart};
 use crate::ledger_file::HeldFile;
-use crate::session::{OVERLAY_UNAVAILABLE, Refusal, SessionDeps};
 use crate::worker::MakeDeps;
 use sign_in::credentials;
 
@@ -163,7 +162,7 @@ fn deps_for(config: &SkydiveConfig, capture: bool, avatar: AvatarPids) -> Result
         (media, fake_input(config, maps), Box::<FakeOverlay>::default() as Box<dyn OverlayStart>)
     };
     let (init, store) = match config.data_dir.as_deref() {
-        Some(dir) => crate::edge::store::history::for_call(dir, &profile, FIRST_HISTORY)?,
+        Some(dir) => portos_skydive_session::edge::store::history::for_call(dir, &profile, FIRST_HISTORY)?,
         None => (profile.first_run_init(FIRST_HISTORY), StoreStart::memory()),
     };
     Ok(SessionDeps {
@@ -180,7 +179,7 @@ fn deps_for(config: &SkydiveConfig, capture: bool, avatar: AvatarPids) -> Result
         desktop,
         overlay: Some(overlay),
         audio: audio(config),
-        output: crate::trace::Options {
+        output: portos_skydive_session::trace::Options {
             data_dir: config.data_dir.clone(),
             record: config.record,
             trace: config.trace,
@@ -231,18 +230,18 @@ fn real_input(
 ) -> Result<(Input, OverlayThread), RpcError> {
     use portos_skydive_input::SendInputSink;
 
-    use crate::edge::hint::HintSink;
+    use portos_skydive_session::edge::desktop::CallFlags;
+    use portos_skydive_session::edge::grant::GrantedMaps;
+    use portos_skydive_session::edge::hint::HintSink;
 
     use crate::desktop_edges::{OsDesktop, OsProbe};
-    use crate::edge::desktop::CallFlags;
-    use crate::edge::grant::GrantedMaps;
     use crate::ledger_file::LedgerSink;
 
     check_data_dir(config)?;
     let grant = call_grant(config, &crate::os::displays())?;
     let bounds = grant.display().ok_or_else(|| DISPLAY_OFF.to_rpc_error())?.bounds;
     let grant = Arc::new(Mutex::new(grant));
-    let overlay = OverlayThread::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
+    let overlay = crate::overlay_window::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
     grant.lock().unwrap_or_else(PoisonError::into_inner).add_own_window(overlay.hwnd);
     let flags = Arc::new(CallFlags::default());
     let maps = Arc::new(GrantedMaps::new(maps, Arc::clone(&grant), Box::new(OsProbe), Arc::clone(&flags)));
@@ -260,8 +259,8 @@ fn real_input(
 /// `edge::veto`), outside the held-input file, so a refused key reaches neither; off unless a test
 /// installs it.
 #[cfg(all(windows, feature = "test-util"))]
-fn vetoed<S: portos_skydive_input::sink::InputSink>(sink: S) -> crate::edge::veto::VetoSink<S> {
-    crate::edge::veto::VetoSink::new(sink)
+fn vetoed<S: portos_skydive_input::sink::InputSink>(sink: S) -> portos_skydive_session::edge::veto::VetoSink<S> {
+    portos_skydive_session::edge::veto::VetoSink::new(sink)
 }
 
 /// A product build sends straight to the real sink.
@@ -350,8 +349,8 @@ fn real_media(
 ) -> Result<Box<dyn MediaStart>, RpcError> {
     use portos_skydive_media::MonitorChoice;
 
-    use crate::edge::capture::VideoRates;
-    use crate::edge::capture::avatar::{AvatarWatch, POLL, look};
+    use portos_skydive_session::edge::capture::VideoRates;
+    use portos_skydive_session::edge::capture::avatar::{AvatarWatch, POLL, look};
     let DisplayChoice::Primary = config.display else { return Err(named_display()) };
     let started = std::time::Instant::now();
     let rates = VideoRates {
