@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use portos_cloud::controller::ControllerError;
 use serde_json::{Value, json};
-use skydive_roborock::app::App;
+use skydive_roborock::app::{App, STATIONARY_GUIDE};
 use skydive_roborock::measure::{self, Check};
 use skydive_roborock::portos::{
     CameraOptions, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint, whole_seconds,
 };
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
-use skydive_roborock::{BatchLimits, Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Speaker, World, pcm};
+use skydive_roborock::{BatchLimits, Bounds, LocalSim, Motion, MoveCmd, Panel, PanelButton, Robot, RobotError, Sound, Speaker, World, pcm};
 use skydive_rtc::{PacketPath, UdpPath};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -733,4 +733,53 @@ fn the_rig_halts_a_robot_still_in_remote_control_before_ending_it() {
             "rtc-session/disconnect-session"
         ]
     );
+}
+
+#[test]
+fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_without_a_message() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let rig = PortOsRig::start_stationary(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    assert!(rig.stationary());
+    assert_eq!(fake.names(), ["rtc-session/initiate-session-with-offer"], "the camera only");
+    until("the first picture from the robot's camera", || rig.camera.rtc().frames_received() > 0);
+
+    // The rig's own robot and speaker refuse at once, without a message.
+    let parts = rig.parts();
+    let m = MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 1000 };
+    assert!(parts.robot.stationary());
+    assert_eq!((parts.robot.keep_alive(), parts.robot.batch_limits()), (None, None), "no keep-alive, no batch");
+    assert_eq!(parts.robot.send_move(1, m), Err(RobotError::Stationary));
+    assert_eq!(parts.robot.move_and_wait(2, m).err(), Some(RobotError::Stationary));
+    assert_eq!(parts.robot.stop(), Ok(()), "halting is a no-op");
+    assert_eq!(parts.speaker.play(&pcm(Sound::Happy)), Err(RobotError::Stationary));
+    assert_eq!(fake.names(), ["rtc-session/initiate-session-with-offer"]);
+
+    // The panel says so, and refuses its buttons, lines, sounds and go home.
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(rig.parts(), frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+    assert!(app.controls().status().stationary);
+    assert!(skydive_roborock::status_line(&app.controls().status()).starts_with("stationary"));
+    assert!(app.guide().starts_with(STATIONARY_GUIDE), "the model is told first");
+    app.click(PanelButton::Move(Motion::Forward));
+    until("the step's refusal", || app.controls().status().last_done == Some(1));
+    let error = app.controls().status().last_error.unwrap_or_default();
+    assert!(error.contains("stationary run"), "{error}");
+    app.run_line("F0.3 L90");
+    until("the line's refusal", || timeline.rows("move").len() >= 2);
+    assert!(timeline.rows("move").iter().all(|r| r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("stationary"))));
+    app.click(PanelButton::Sound(Sound::Happy));
+    assert!(app.state().note.is_some_and(|n| n.contains("stationary run")), "the sound is refused on the panel");
+    app.controls().go_home();
+    until("go home's refusal", || app.controls().status().last_error.is_some_and(|e| e.starts_with("go home: stationary")));
+
+    // Stopping disconnects the camera, and that is all.
+    app.stop();
+    rig.stop();
+    rig.stop();
+    drop(app);
+    drop(rig);
+    assert_eq!(fake.names(), ["rtc-session/initiate-session-with-offer", "rtc-session/disconnect-session"]);
+    assert_eq!(robot.heard_samples(), 0, "no sound went over the session either");
 }

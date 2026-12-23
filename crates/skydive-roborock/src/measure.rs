@@ -100,6 +100,8 @@ pub struct Options {
     pub threshold: f64,
     /// The longest Go home may take before the check gives up.
     pub home_deadline: Duration,
+    /// The durations the short-moves check sends, in order, each about 10 cm at the speed that takes.
+    pub short_ms: Vec<u32>,
     /// Set from another thread (Ctrl-C, `SIGTERM`) to end the check early: the robot is halted and
     /// the report so far is returned, marked stopped.
     pub stop: skydive::Stop,
@@ -118,7 +120,13 @@ pub fn default_threshold(robot: crate::config::RobotKind) -> f64 {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { idle: Duration::from_secs(35), threshold: 0.05, home_deadline: Duration::from_secs(120), stop: skydive::Stop::new() }
+        Options {
+            idle: Duration::from_secs(35),
+            threshold: 0.05,
+            home_deadline: Duration::from_secs(120),
+            short_ms: vec![500, 250, 100],
+            stop: skydive::Stop::new(),
+        }
     }
 }
 
@@ -691,7 +699,7 @@ fn takeover(run: &mut Run) -> Result<Value, String> {
 fn short_moves(run: &mut Run) -> Result<Value, String> {
     let max_v = run.rig.robot.bounds().max_velocity;
     let mut out = Vec::new();
-    for ms in [500_u32, 250, 100] {
+    for ms in run.opts.short_ms.clone() {
         let v = (0.1 / (f64::from(ms) / 1000.0)).min(max_v);
         let pose = run.pose();
         let at = run.now_ms();
@@ -702,7 +710,15 @@ fn short_moves(run: &mut Run) -> Result<Value, String> {
                 run.wait_still(at, f64::from(ms) + 500.0, 300.0, 5000.0)?;
                 let samples = run.sampler.samples();
                 entry["accepted"] = json!(true);
-                entry["moved"] = json!(first_change(&samples, at, run.opts.threshold).is_some());
+                let thr = run.opts.threshold;
+                let (first, last) = (first_change(&samples, at, thr), last_change(&samples, at, thr));
+                entry["moved"] = json!(first.is_some());
+                if let (Some(first), Some(last)) = (first, last) {
+                    entry["motion_from_ms"] = json!(round(first - at));
+                    entry["motion_for_ms"] = json!(round(last - first));
+                }
+                let peak = samples.iter().filter(|s| s.at_ms >= at).map(|s| s.diff).fold(0.0, f64::max);
+                entry["peak_change_pct"] = json!(round(peak));
                 if let (Some(a), Some(b)) = (pose, run.pose()) {
                     entry["distance_m"] = json!(((b.x - a.x).hypot(b.y - a.y) * 1000.0).round() / 1000.0);
                 }

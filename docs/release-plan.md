@@ -61,6 +61,21 @@ This plan covers what we release, in which order, through which channels, and wh
 - **Archive updates (implemented).** `portos update --from <dir>` verifies `release.json` (product, version, `expires`, and each platform's archive name and SHA-256, written by `scripts/release.py metadata`) against its Ed25519 signature `release.json.sig` and the keys built into the binary at compile time (`PORTOS_RELEASE_PUBLIC_KEYS`). It refuses expired metadata and older versions, checks the archive hash, unpacks it beside the binary with the system `tar` (bsdtar reads `.zip` on Windows), swaps the binary (renaming the running one on Windows; an atomic rename elsewhere) together with the archive's `plugins/` folder and, on Windows, `portosw.exe` (all or nothing), keeps the previous ones as `portos.old`, `plugins.old` and `portosw.exe.old`, and restarts a registered per-user service. Development builds have no release key and trust only `PORTOS_UPDATE_TEST_PUBLIC_KEY`, the `dev` channel's isolated test trust. `portos update --url <url>` (or `[update] url`) takes the same files from a release channel over HTTPS (plain HTTP only on loopback, redirects held to the same rule, size caps per file): it verifies the signed metadata before downloading the archive beside the binary, checks the archive's signed hash, and removes the download afterwards. `portos update check` downloads and verifies only the metadata and reports whether it is newer. An older release on the channel is reported but never installed. `portos update --rollback` swaps `portos.old` back in (keeping the newer binary as `.old`) and restarts the service: the documented rollback path for archive installs. Not done: the release key and signing step, the hosted `beta` and `stable` channels and their URLs (none is built in, so `[update] url` has no default), signed rollback metadata, and reinstalling an updated bundled plugin into the home, which stays a manual `portos plugin install --from` so an update never grants a plugin new permissions (test plan §9).
 - **Support window:** the current stable release and the previous minor release. Older versions are told to upgrade by `portos doctor` and the app.
 
+## 3a. Skydive bundles and image
+
+Skydive (the model drives a robot or a desktop) ships apart from the `portos` archives, one bundle per OS and CPU: the generic `skydive` CLI and the robot CLI `skydive-roborock` together, built on a runner of that OS and CPU (`release.yml`, job `skydive-bundles`; `scripts/skydive_bundle.py`).
+
+| Target | Bundle |
+|---|---|
+| `x86_64-unknown-linux-gnu` | `skydive-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| `aarch64-unknown-linux-gnu` | `skydive-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| `aarch64-apple-darwin` | `skydive-<version>-aarch64-apple-darwin.tar.gz` |
+| `x86_64-pc-windows-msvc` | `skydive-<version>-x86_64-pc-windows-msvc.zip` |
+
+Each bundle holds the two executables and both licences, with a `.sha256` file beside it. There is no Intel Mac and no Windows ARM64 bundle. The bundles are attached to the draft release but are not in `SHA256SUMS`, the provenance or the evidence manifest, and they are unsigned (Windows and macOS signing covers the `portos` files only). A pull request that touches the workflow builds them as a dry run.
+
+The headless robot image (`docker/skydive-roborock/Dockerfile`, distroless, under 150 MB on disk, checked by `ci.yml`'s docker job) is built for `linux/amd64` and `linux/arm64` for a pushed tag only (job `skydive-image`). Each CPU builds natively, since an emulated arm64 Rust build takes hours, and exports an OCI archive as a workflow artifact. Nothing is pushed to a registry; joining the two into one multi-platform index is the publisher's step.
+
 ## 4. Ordering with the Port OS backend
 
 Desktop depends on monolith changes (see the plan validation). Each release follows this order:

@@ -1,4 +1,6 @@
-//! The robot interface both robots implement: moves, the camera and the speaker.
+//! The robot interface both robots implement: moves, the camera and the speaker; and the
+//! stationary run's stand-ins ([`StationaryRobot`], [`SilentSpeaker`]), which refuse every move
+//! and sound so a camera-only run never drives the robot or makes a sound.
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -62,6 +64,9 @@ pub enum RobotError {
     /// long for it).
     #[error("out of time: {0}")]
     OutOfTime(String),
+    /// A stationary run (`--stationary`): the camera only. Refused here, nothing was sent.
+    #[error("stationary run: moves and sounds are off")]
+    Stationary,
 }
 
 /// How much one `move-batch` may carry, as the route reports it.
@@ -122,6 +127,62 @@ pub trait Robot: Send + Sync {
     fn keep_alive(&self) -> Option<Duration> {
         None
     }
+    /// Whether this is a stationary run's robot, which refuses every move
+    /// ([`RobotError::Stationary`]).
+    fn stationary(&self) -> bool {
+        false
+    }
+}
+
+/// A stationary run's robot: the camera only. Every move, batch and go home is refused with
+/// [`RobotError::Stationary`] and nothing is sent; starting, stopping and ending remote control do
+/// nothing, and it needs no keep-alive.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StationaryRobot {
+    bounds: Bounds,
+}
+
+impl StationaryRobot {
+    /// A robot that would take moves within `bounds` (the panel still lays out its steps), but
+    /// refuses them all.
+    #[must_use]
+    pub fn new(bounds: Bounds) -> StationaryRobot {
+        StationaryRobot { bounds }
+    }
+}
+
+impl Robot for StationaryRobot {
+    fn bounds(&self) -> Bounds {
+        self.bounds
+    }
+    /// Nothing: remote control is never started.
+    fn start_session(&self) -> Result<(), RobotError> {
+        Ok(())
+    }
+    fn move_and_wait(&self, _seq: u64, _m: MoveCmd) -> Result<Moved, RobotError> {
+        Err(RobotError::Stationary)
+    }
+    fn send_move(&self, _seq: u64, _m: MoveCmd) -> Result<(), RobotError> {
+        Err(RobotError::Stationary)
+    }
+    fn send_batch(&self, _seq: u64, _moves: &[MoveCmd]) -> Result<(), RobotError> {
+        Err(RobotError::Stationary)
+    }
+    /// Nothing to halt: the robot was never moved.
+    fn stop(&self) -> Result<(), RobotError> {
+        Ok(())
+    }
+    /// Refused: going home drives the robot.
+    fn go_home(&self) -> Result<(), RobotError> {
+        Err(RobotError::Stationary)
+    }
+    /// Nothing: remote control was never started.
+    fn end_session(&self) -> Result<(), RobotError> {
+        Ok(())
+    }
+    fn stationary(&self) -> bool {
+        true
+    }
 }
 
 /// Runs `halt` (a robot's `stop`) on its own thread and waits at most `limit` for its answer: the
@@ -168,6 +229,17 @@ pub trait Camera: Send + Sync {
 pub trait Speaker: Send + Sync {
     /// Plays 48 kHz mono PCM. [`RobotError::SoundBusy`] while another sound plays.
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError>;
+}
+
+/// A stationary run's speaker: every sound is refused with [`RobotError::Stationary`] and nothing
+/// is sent.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SilentSpeaker;
+
+impl Speaker for SilentSpeaker {
+    fn play(&self, _pcm: &[i16]) -> Result<(), RobotError> {
+        Err(RobotError::Stationary)
+    }
 }
 
 #[cfg(test)]
@@ -232,5 +304,21 @@ mod tests {
         assert_eq!(RobotError::MoveInProgress.to_string(), "another move is in progress");
         assert_eq!(RobotError::OutcomeUnknown("reply lost".into()).to_string(), "outcome unknown: reply lost");
         assert_eq!(RobotError::OutOfTime("2 s left".into()).to_string(), "out of time: 2 s left");
+        assert_eq!(RobotError::Stationary.to_string(), "stationary run: moves and sounds are off");
+    }
+
+    #[test]
+    fn a_stationary_robot_refuses_every_move_and_sound() {
+        let robot = StationaryRobot::new(Bounds::default());
+        let m = MoveCmd { velocity: 0.2, omega: 0.0, duration_ms: 1000 };
+        assert!(robot.stationary());
+        assert_eq!(robot.start_session(), Ok(()), "remote control is never started");
+        assert_eq!(robot.move_and_wait(1, m), Err(RobotError::Stationary));
+        assert_eq!(robot.send_move(2, m), Err(RobotError::Stationary));
+        assert_eq!(robot.send_batch(3, &[m, m]), Err(RobotError::Stationary));
+        assert_eq!(robot.go_home(), Err(RobotError::Stationary), "going home drives");
+        assert_eq!((robot.stop(), robot.end_session()), (Ok(()), Ok(())), "halting is a no-op");
+        assert_eq!((robot.keep_alive(), robot.batch_limits()), (None, None));
+        assert_eq!(SilentSpeaker.play(&[0; 480]), Err(RobotError::Stationary));
     }
 }

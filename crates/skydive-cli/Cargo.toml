@@ -23,10 +23,12 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# Each OS's desktop add-on (part 2, section 6.1). Linux and macOS have none yet: `run --desktop`
-# exits with `PLATFORM_UNSUPPORTED` there.
+# Each OS's desktop add-on (part 2, section 6.1). macOS has none yet: `run --desktop` exits with
+# `PLATFORM_UNSUPPORTED` there. Linux's is X11 capture only: its `input` feature stays off here.
 [target.'cfg(windows)'.dependencies]
 skydive-windows = { path = "../skydive-windows" }
+[target.'cfg(target_os = "linux")'.dependencies]
+skydive-linux = { path = "../skydive-linux" }
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }

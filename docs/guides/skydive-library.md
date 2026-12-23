@@ -68,6 +68,68 @@ drop(desktop.capture);                                             // stops capt
   you do not want it to see or use. Keys and buttons it still holds are let go when the sink is
   dropped.
 
+## The desktop (macOS)
+
+`skydive-macos` captures one display with ScreenCaptureKit. It is capture only: there is no input
+sink yet, so give the config your own. It is built and checked, but not yet run on a Mac. Pull it in
+for macOS only:
+
+```text
+[target.'cfg(target_os = "macos")'.dependencies]
+skydive-macos = { path = "../skydive-macos" }
+```
+
+```rust
+let desktop = skydive_macos::desktop(Size::new(1920, 1080))?;     // the main display
+let config = Config::builder().surface(desktop.surface).input(my_input).build()?;
+```
+
+- Capture needs Screen Recording. Each call checks for it first and does not prompt. Without it,
+  the call fails with `CaptureError::NotGranted`, which names the app and the System Settings pane.
+  Call `skydive_macos::request_screen_recording()` only when the person asks to share the screen.
+- `desktop_on(&display, max)` captures one of `skydive_macos::displays()`. This process's own
+  windows are left out of the pictures.
+- The display is captured at most 10 times a second, and not at all while nothing changes.
+  `Capture::stopped()` says why the system ended the stream, for example a revoked grant.
+
+## The desktop (Linux, X11)
+
+`skydive-linux` is the Linux twin of `skydive-windows`: a surface showing the X11 screen (the
+root window, every monitor, scaled to fit the size you ask for), and, if you opt in, an input sink
+that drives the real mouse and keyboard through XTEST. It works with an Xorg desktop, with Xwayland
+in a Wayland session that sets `DISPLAY`, and with Xvfb. **Wayland is not supported yet**: in a pure
+Wayland session `desktop` fails with `io::ErrorKind::Unsupported` ("desktop capture on Wayland is
+not supported yet; run under Xorg/Xwayland or set DISPLAY"). Capture through the desktop portal and
+PipeWire comes next.
+
+```text
+[target.'cfg(target_os = "linux")'.dependencies]
+skydive-linux = { path = "../skydive-linux" }                         # capture only
+skydive-linux = { path = "../skydive-linux", features = ["input"] }   # and live input
+```
+
+```rust
+let stop = Stop::new();
+let desktop = skydive_linux::desktop(Size::new(1920, 1080))?;     // fails without an X11 display
+let input = desktop.input(stop.clone())?;                          // feature `input` only
+let config = Config::builder().surface(desktop.surface).input(input).build()?;
+let report = skydive::run(&stop, config)?;
+drop(desktop.capture);                                             // stops capturing
+```
+
+- The screen is captured about 10 times a second while a call takes pictures. With MIT-SHM (a
+  local X server) each picture lands in one shared buffer, reused for every picture; otherwise it
+  is a plain `GetImage` reply. `skydive_linux::Screen` captures one picture on demand, if you want
+  your own pace.
+- Live input is opt-in twice: the `input` feature at build time and `Desktop::input` at run time,
+  which takes a stop control. Once it is stopped every input is refused and what the model still
+  holds is let go (also when the sink is dropped). There is no policy layer here either.
+- Keys map from the portable `Key` (virtual-key codes) to X keysyms and then to this keyboard's
+  keycodes. Text types each character on its key (with Shift where needed); a character no key
+  gives is typed on a spare keycode, borrowed for the moment.
+- The `skydive` command line builds this add-on without `input`: `run --desktop --no-agent` only
+  captures.
+
 ## What the model hears
 
 The model can hear samples you push; it has no voice, so nothing comes back down.
@@ -279,7 +341,17 @@ link (`portos cloud link`). The same panel, controls and timeline run; only the 
 ```sh
 skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port OS picks the route
 skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
+skydive-roborock --robot portos --endpoint <endpoint-id> --stationary    # the camera only: it never moves
 ```
+
+- **Stationary run** (`--stationary`, or `stationary = true` in `--config`): only the camera
+  session is opened. No `remote-control` message is ever sent (no `start-session`, so a docked
+  robot stays on its dock, and no keep-alive), and no sound (`play-audio` or over the session).
+  Every move, line, macro, sound and GO HOME is refused before anything is sent, and the panel
+  shows `stationary run: moves and sounds are off`. The status line starts with
+  `stationary (camera only)`, and the model is told first that the robot will not move. STOP does
+  nothing. Ending the run sends only `disconnect-session`. `--robot sim --stationary` behaves the
+  same way on the simulator. `measure` drives the robot, so a stationary run refuses it (`USAGE`).
 
 - **Start:** `remote-control/start-session` and the camera session
   (`rtc-session/initiate-session-with-offer`; the offer carries the public address STUN reports,
@@ -374,6 +446,7 @@ turn = "relay.example.net:3478"                   # for check, answer and join
 turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in (answer and join)
 log = "json"
 macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
+stationary = false                                # true: the camera only, the robot never moves (--stationary)
 
 [steps]
 drive_m = 0.3                                     # Forward and Back, up to 2 m
@@ -414,7 +487,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `measure` in a stationary run, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
@@ -478,7 +551,7 @@ skydive-roborock --robot portos --endpoint <endpoint-id> measure start --robot p
 | `start` | one 1 s move from standing | `start_ms`: send to the first changed picture |
 | `stop` | a 3 s move, Stop after 1 s | `stop_ms`: Stop to the last changed picture |
 | `takeover` | a 3 s forward, a turn after 1 s | `turn_started_ms` (simulator only), `longest_still_ms` |
-| `short-moves` | 0.1 m forward as 500, 250 and 100 ms moves | per move: accepted, moved, `distance_m` (simulator only) |
+| `short-moves` | 0.1 m forward as 500, 250 and 100 ms moves (`--short-ms` lists others) | per move: accepted, moved, when motion started and how long it showed, the peak picture change, `distance_m` (simulator only) |
 | `turn` | `L360`, then `L90` four times | the last picture against the first; heading error (simulator only) |
 | `square` | `F0.6 L90` four times | the last picture against the first; offset and heading error (simulator only) |
 | `chain` | `F0.6 F0.6 F0.6` | `still_pictures` and `longest_still_ms` between the moves |

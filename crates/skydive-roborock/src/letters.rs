@@ -383,7 +383,10 @@ pub fn font_json() -> String {
             let strokes: Vec<Value> = s
                 .iter()
                 .map(|st| match *st {
-                    Stroke::Line { len_m, heading_deg } => json!({ "line": [round(len_m, 6), round(heading_deg, 6)] }),
+                    Stroke::Line { len_m, heading_deg } => {
+                        // Rounded first: a hair above -180 on one platform's math is 180 on another's.
+                        json!({ "line": [round(len_m, 6), norm(round(heading_deg, 6))] })
+                    }
                     Stroke::Arc { radius_m, sweep_deg } => json!({ "arc": [round(radius_m, 6), round(sweep_deg, 6)] }),
                 })
                 .collect();

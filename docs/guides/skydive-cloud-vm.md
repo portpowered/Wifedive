@@ -1,6 +1,6 @@
 # Run Skydive on a cloud VM
 
-One small Linux VM running Docker, with one `skydive-roborock` container per robot session. The container makes outbound connections only, writes only to its data volume and holds two short-lived access tokens, never a refresh token. Nothing on the VM can renew or spend your sign-ins.
+One small Linux VM (Azure, West US 2: see the [platform plan](../skydive-platform-plan.md#6-decide-when-to-use-azure)) running Docker, with one `skydive-roborock` container per robot session. The container makes outbound connections only, writes only to its data volume and holds two short-lived access tokens, never a refresh token. Nothing on the VM can renew or spend your sign-ins.
 
 This guide is for the owner's own robot. The design is in `docs/superpowers/specs/2026-12-20-skydive-robot-ux-sessions-and-cloud-design.md`, section 7; the image is described in [`docker/skydive-roborock`](../../docker/skydive-roborock/README.md).
 
@@ -174,6 +174,56 @@ log = "json"
   credentials, like the ones Port OS hands out for the robot's camera relay, are not supported yet,
   so keep the file as private as the tokens.
 
+### A relay on the VM
+
+`join` needs a TURN relay both sides can reach. The VM can run its own: coturn, with the relay's
+addresses on the VM's private network, so the two allocations talk to each other inside the VM and
+only UDP 3478 is open, to the owner's address:
+
+```sh
+ssh vm 'sudo apt-get install -y coturn'
+```
+
+`/etc/turnserver.conf` (owner `root:turnserver`, mode 0640; the password is the one in `turn.json`):
+
+```ini
+listening-port=3478
+listening-ip=<private address>
+listening-ip=172.17.0.1
+relay-ip=<private address>
+min-port=49160
+max-port=49200
+lt-cred-mech
+realm=skydive
+user=skydive:<password>
+fingerprint
+no-tls
+no-dtls
+no-tcp-relay
+no-cli
+allowed-peer-ip=<private address>
+denied-peer-ip=0.0.0.0-9.255.255.255
+denied-peer-ip=11.0.0.0-255.255.255.255
+```
+
+The private address is the VM's own (`10.0.0.4` on a default Azure network); `172.17.0.1` is the
+Docker bridge, where the container reaches the relay. The peer rules let only the relay's own
+allocations be peers. coturn takes no comment at the end of a line.
+
+Then start it and open UDP 3478 to your address only:
+
+```sh
+ssh vm 'sudo systemctl enable --now coturn'
+az network nsg rule create -g <group> --nsg-name <vm>NSG -n turn-from-owner --priority 1010 \
+  --access Allow --protocol Udp --direction Inbound --source-address-prefixes <your address>/32 \
+  --destination-port-ranges 3478
+```
+
+The desktop names the VM's public address (`--turn <public address>:3478`); the VM's `robot.toml`
+names the private one (`turn = "<private address>:3478"`). [`scripts/skydive-vm.py`](../../scripts/skydive-vm.py)
+does the rest from the desktop: `secrets` (the Port OS token, the ChatGPT sign-in and `turn.json`),
+`up` (the idle container), `check`, `join` and `down`.
+
 ## 4. The validation ladder
 
 Each rung must pass before the next. Rungs 1 to 5 run on the desktop's Docker first, then again on the VM.
@@ -184,7 +234,7 @@ Each rung must pass before the next. Rungs 1 to 5 run on the desktop's Docker fi
 | 2 | `skydive-roborock check --config /config/robot.toml`: reads the token file, reads the endpoint's bounds, reaches chatgpt.com, gets a public address from STUN, reaches the TURN relay (when `turn` names one). Prints each round trip. | no | every check OK; the times are logged as a baseline |
 | 3 | Scripted simulator run (`--robot sim --no-agent`) | no | the script's moves are carried out |
 | 4 | Simulator with the real model, 60 s, the act-fast instructions | no | reaction within 20% of the desktop's (0.55 s) |
-| 5 | Robot camera only: start, first picture, end; no moves, no sounds | no | first picture under 20 s, about 10 pictures a second |
+| 5 | Robot camera only (`--stationary`, or `stationary = true` in `robot.toml`): start, first picture, end. Remote control is never started, and every move and sound is refused. | no | first picture under 20 s, about 10 pictures a second; the run's messages are the camera's only |
 | 6 | Supervised robot run: one move line, one macro, Stop mid-move, Go home. You watch. | yes | you confirm the motion; the robot docks; the session is saved |
 | 7 | Supervised agent run, 2 minutes, a named session; a second run continues it | yes | the run log shows both runs; the second run knows the first's tasks |
 
@@ -192,7 +242,20 @@ Rungs 6 and 7 need your go-ahead each time. Rung 2 also prints how long the inje
 
 ### Where each rung stands
 
-Everything rungs 1 to 7 need is in the binary. `check`, the config file, the token file, JSON logs and the exit codes are tested against fakes on loopback; none of the rungs has been run against the real robot or a VM yet. No TURN relay is configured anywhere today, so rung 2's TURN line shows as skipped until one is named.
+Everything rungs 1 to 7 need is in the binary. `check`, the config file, the token file, JSON logs and the exit codes are tested against fakes on loopback.
+
+First run on a VM, 2026-12-22: Azure `Standard_D2as_v5` (2 AMD vCPUs, 8 GB, not burstable) in West US 2, Ubuntu 24.04, Docker 29, SSH open to the owner's address only. The image was built on the VM from the committed tree (`e17ea010`), since the desktop's Docker was not running.
+
+| Rung | Result on the VM |
+|---|---|
+| 1 | Built in 11 min on the VM; `--version` prints `skydive-roborock 0.8.3`. 40.4 MB of content, 156 MB on disk: over the 150 MB target. |
+| 1, smaller image | 2026-12-22, built on the same Azure VM from the distroless base (`docker/skydive-roborock/Dockerfile`): 18 MB of content, 66.3 MB on disk, under the 150 MB target. The scripted simulator run (rung 3) and `--version` pass on it with `--network none --read-only --cap-drop ALL`; `scripts/skydive-roborock-smoke.sh` does that and checks the size, and CI runs it on main. |
+| 2 | Every check OK: robot endpoint 108–124 ms (147 ms from the owner's desktop), chatgpt.com 7–8 ms (14 ms), STUN 12–51 ms, and the TURN relay on the VM itself 0–1 ms ([below](#a-relay-on-the-vm)). |
+| 3 | The scripted simulator run carried out 6 of 6 moves with networking off and exited 0 in 8.3 s. |
+| 4 | Through `join` from the owner's desktop and the relay, 60 s, the default instructions: the model carried out 27 of 27 moves; reaction 410–620 ms (model 383–590 ms, network 25 ms, Skydive 0–2 ms), against 0.55 s on the desktop. 1,830 pictures reached the desktop; the run ended with `user_stop` and `join` exited 0. |
+| 5–7 | Not run yet. Rung 5 is no longer blocked: `--stationary` opens the camera only, so the robot is never driven off its dock. |
+
+The installed `portos` must be one with `portos cloud token`; an older install says `unrecognized subcommand 'token'`.
 
 ## Limits
 

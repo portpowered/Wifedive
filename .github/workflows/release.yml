@@ -32,6 +32,8 @@ on:
       - scripts/release-gates.json
       - scripts/signing.py
       - scripts/package*.py
+      - scripts/skydive_bundle.py
+      - docker/skydive-roborock/**
       # The Codex the agent plugin ships (scripts/codex_release.py fetches it).
       - codex.release
       - scripts/codex_release.py
@@ -554,12 +556,96 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/release-signing.keychain-db" 2> /dev/null || true
           rm -f "$RUNNER_TEMP/application.p12" "$RUNNER_TEMP/installer.p12" "$RUNNER_TEMP/notary/AuthKey.p8"
 
+  # Skydive bundles: the generic `skydive` CLI and the robot CLI `skydive-roborock`, one archive per
+  # OS and CPU (release plan section 3a), built on a runner of that OS and CPU. Not part of the
+  # portos archives, gates or SHA256SUMS: they are uploaded as skydive-bundle-<target> artifacts
+  # (not release-*, so the evidence manifest does not see them) and the draft job attaches them
+  # with a .sha256 file each. No Intel Mac and no Windows ARM64 bundle is built.
+  skydive-bundles:
+    name: skydive bundle (${{ matrix.target }})
+    needs: [check]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          key: skydive-bundle-${{ matrix.target }}
+      # NASM speeds OpenH264's x86 assembly; the other CPUs build without it.
+      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm cmake
+      - shell: bash
+        run: cargo build --release --locked -p skydive-cli -p skydive-roborock
+        timeout-minutes: 35
+      - shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          python scripts/skydive_bundle.py --target "${{ matrix.target }}" --version "${TAG#v}" --out skydive-dist
+          ls -l skydive-dist
+      # The bundle's own binaries run here (not cross-built), so check them.
+      - shell: bash
+        run: |
+          exe=""; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          target/release/skydive-roborock$exe --version
+          target/release/skydive$exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skydive-bundle-${{ matrix.target }}
+          path: skydive-dist/
+          if-no-files-found: error
+
+  # The skydive-roborock image for both Linux CPUs. Each CPU builds on a runner of its own (an
+  # emulated arm64 Rust build would take hours), with the same Dockerfile as ci.yml's docker job,
+  # for a pushed tag only. The image is exported as an OCI archive and never pushed to a registry:
+  # joining the two into one linux/amd64,linux/arm64 index is the publisher's step.
+  skydive-image:
+    name: skydive-roborock image (${{ matrix.platform }})
+    if: github.ref_type == 'tag'
+    needs: [check]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, os: ubuntu-24.04, suffix: linux-amd64 }
+          - { platform: linux/arm64, os: ubuntu-24.04-arm, suffix: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          mkdir -p skydive-image
+          docker buildx build --platform "${{ matrix.platform }}" -f docker/skydive-roborock/Dockerfile \
+            --output "type=oci,dest=skydive-image/skydive-roborock-${{ needs.check.outputs.tag }}-${{ matrix.suffix }}.oci.tar" .
+          gzip skydive-image/*.oci.tar
+          ls -l skydive-image
+        timeout-minutes: 55
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skydive-image-${{ matrix.suffix }}
+          path: skydive-image/
+          retention-days: 14
+          if-no-files-found: error
+
   draft:
     name: evidence and draft release
-    needs: [check, tests, package, sign-windows, sign-macos]
+    needs: [check, tests, package, sign-windows, sign-macos, skydive-bundles]
     if: >-
       always() && needs.check.result == 'success' && needs.tests.result != 'cancelled' && needs.package.result != 'cancelled'
-      && needs.sign-windows.result != 'cancelled' && needs.sign-macos.result != 'cancelled'
+      && needs.sign-windows.result != 'cancelled' && needs.sign-macos.result != 'cancelled' && needs.skydive-bundles.result != 'cancelled'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -570,6 +656,12 @@ jobs:
         with:
           path: in
           pattern: release-*
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: skydive-in
+          pattern: skydive-bundle-*
+          merge-multiple: true
       - name: merge archives and gate results
         run: |
           mkdir -p gates
@@ -664,8 +756,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           python3 scripts/release.py notes "${TAG#v}" --out notes.md
+          # One Skydive bundle per target, each with its checksum: a failed bundle job fails the draft.
+          [ "$(ls skydive-in/*.sha256 2> /dev/null | wc -l)" -eq 4 ] || { echo "expected 4 skydive bundles" >&2; exit 1; }
           mkdir -p latest
           msi=$(ls dist/*-windows-x64.msi)
           cp "$msi" latest/portos-windows-x64.msi
           gh release create "$TAG" --draft --latest --verify-tag --title "Port OS Wifedive $TAG" --notes-file notes.md \
-            dist/* latest/portos-windows-x64.msi
+            dist/* latest/portos-windows-x64.msi $(ls skydive-in/skydive-* 2> /dev/null)

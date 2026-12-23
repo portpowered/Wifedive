@@ -42,7 +42,7 @@ pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemC
 pub use keys::{key_action, key_holds};
 pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use panel::{Panel, PanelButton, PanelState, status_line};
-pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
+pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
 pub use sim::LocalSim;
 pub use skydive_sim::{Bounds, Pose, World};
 pub use sounds::{SAMPLE_RATE, Sound, mix_into, pcm};

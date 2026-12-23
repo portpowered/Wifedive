@@ -148,6 +148,8 @@ struct Attempts {
     refusal: RefusalWatch,
     instructions: Option<String>,
     open_timeout: Duration,
+    /// The host's stop: connecting gives up once it is set.
+    stop: Option<Stop>,
 }
 
 impl Attempts {
@@ -159,7 +161,7 @@ impl Attempts {
             // The engine's own rule for a refused history (its worker retries by it too).
             self.refusal = RefusalWatch::new(self.step, self.parts.store.is_some(), offered);
             let handle = Session::start(deps)?;
-            if let Err(e) = open(&handle, self.open_timeout) {
+            if let Err(e) = open(&handle, self.open_timeout, self.stop.as_ref()) {
                 drop(handle.stop());
                 return Err(e);
             }
@@ -205,13 +207,15 @@ impl Attempts {
 /// # Errors
 /// `InvalidConfig`, `NotSignedIn`, `Unavailable` (safe to retry), `OutcomeUnknown` (the offer may
 /// have reached the server), `Transport`, `StoreInUse` (another run took the store),
-/// `StoreUnwritable` (the store could not be changed after the server refused its history).
+/// `StoreUnwritable` (the store could not be changed after the server refused its history),
+/// `Ended` (the config's [`Stop`](crate::ConfigBuilder::stop) was set before the call opened).
 pub fn start(config: Config) -> Result<Call, Error> {
     let started = Instant::now();
     let instructions = config.instructions.clone();
     let open_timeout = config.connect_timeout.unwrap_or(OPEN_TIMEOUT);
+    let stop = config.stop.clone();
     let mut attempts =
-        Attempts { parts: Parts::new(config), step: None, refusal: RefusalWatch::new(None, false, 0), instructions, open_timeout };
+        Attempts { parts: Parts::new(config), step: None, refusal: RefusalWatch::new(None, false, 0), instructions, open_timeout, stop };
     let handle = attempts.connect()?;
     let notice = attempts.notice(&handle);
     let connect = Some(started.elapsed());
@@ -226,11 +230,14 @@ pub fn start(config: Config) -> Result<Call, Error> {
     })
 }
 
-/// Waits for the call to open.
-fn open(handle: &SessionHandle, open_timeout: Duration) -> Result<(), Error> {
+/// Waits for the call to open, giving up when `stop` is set (looking at it every [`WATCH`]).
+fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> Result<(), Error> {
     let deadline = Instant::now() + open_timeout;
     let mut seen = 0;
     loop {
+        if stop.is_some_and(Stop::is_stopped) {
+            return Err(Error::new(ErrorKind::Ended, "stopped before the call opened"));
+        }
         let s = handle.status();
         if s.phase == Phase::Open {
             return Ok(());
@@ -243,7 +250,8 @@ fn open(handle: &SessionHandle, open_timeout: Duration) -> Result<(), Error> {
         if now >= deadline {
             return Err(Error::new(ErrorKind::Unavailable, "the call did not open in time"));
         }
-        seen = handle.watch().wait_change(seen, deadline - now);
+        let wait = if stop.is_some() { (deadline - now).min(WATCH) } else { deadline - now };
+        seen = handle.watch().wait_change(seen, wait);
     }
 }
 
@@ -295,7 +303,8 @@ fn fall_back(dir: Option<&std::path::Path>, step: Fallback) -> Result<(), Error>
 ///
 /// # Errors
 /// As [`start`].
-pub fn run(stop: &Stop, config: Config) -> Result<Report, Error> {
+pub fn run(stop: &Stop, mut config: Config) -> Result<Report, Error> {
+    config.stop.get_or_insert_with(|| stop.clone());
     let call = start(config)?;
     while !stop.is_stopped() && !call.is_finished() {
         std::thread::sleep(WATCH); // a poll interval on the host's stop flag

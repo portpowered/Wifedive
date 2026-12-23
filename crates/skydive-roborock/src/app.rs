@@ -24,6 +24,8 @@ use crate::robot::{Camera, Robot, RobotError, Speaker};
 use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
 use crate::timeline::Timeline;
 
+/// What the model is told first in a stationary run.
+pub const STATIONARY_GUIDE: &str = "This run is stationary: the robot stays where it is, and every move and sound is refused. Look through the camera and say what you see. ";
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
 const VK_BACKSPACE: u16 = 0x08;
@@ -161,7 +163,8 @@ impl App {
     /// The robot refused to start remote control.
     pub fn start_with(parts: Parts, frames: Frames, panel: Panel, timeline: Arc<Timeline>, files: &MacroFiles) -> Result<App, RobotError> {
         parts.robot.start_session()?;
-        timeline.row("session", json!({ "what": "remote control started" }));
+        let what = if parts.robot.stationary() { "stationary: camera only, remote control not started" } else { "remote control started" };
+        timeline.row("session", json!({ "what": what }));
         let controls = Controls::start(Arc::clone(&parts.robot));
         let limits = controls.limits();
         let (mut book, problems) = Book::load(builtins(&limits), files.own.as_deref(), files.shared.as_deref());
@@ -247,11 +250,12 @@ impl App {
     }
 
     /// What the model is told the panel is, before the owner's own instructions: see
-    /// [`panel_guide`].
+    /// [`panel_guide`]. A stationary run says first that the robot will not move.
     #[must_use]
     pub fn guide(&self) -> String {
         let steps = self.shared.controls.steps();
-        panel_guide(&self.book(), steps)
+        let guide = panel_guide(&self.book(), steps);
+        if self.shared.parts.robot.stationary() { format!("{STATIONARY_GUIDE}{guide}") } else { guide }
     }
 
     /// Sees every panel picture handed to the call from now on, the same pixels (`--view`). Runs on

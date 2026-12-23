@@ -16,6 +16,12 @@ docker run --rm skydive-roborock:dev --version
 docker image ls skydive-roborock:dev   # size
 ```
 
+The runtime base is distroless (`gcr.io/distroless/cc-debian12`): the binary, glibc, libstdc++, the CA
+certificates and `sleep` (for an attended run), with no shell. About 66 MB on disk. The user is the
+fixed UID 10001 (distroless's own `nonroot` is 65532). To look inside, use `--entrypoint` with a
+debug image of your own; this one has no shell.
+`scripts/skydive-roborock-smoke.sh <image>` checks the size and runs the image offline.
+
 ## Layout
 
 Run it non-root (UID 10001) with `--read-only`; only `/data` is written.

@@ -3,7 +3,7 @@
 //! ```text
 //! skydive run --grid                                  # the model plays the grid game
 //! skydive run --grid --no-agent                       # a scripted walker plays it instead (no model)
-//! skydive run --desktop --no-agent                    # one capture of this desktop (Windows)
+//! skydive run --desktop --no-agent                    # one capture of this desktop (Windows, Linux X11)
 //! skydive run --grid --session practice               # save the agent's session
 //! skydive check                                       # what this computer can run
 //! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
@@ -61,8 +61,9 @@ struct RunArgs {
     /// The toy grid game, drawn in-process (every OS).
     #[arg(long)]
     grid: bool,
-    /// This computer's desktop (Windows only for now). Only with `--no-agent` for now: the model is
-    /// refused until permission and activity checks are in front of the real mouse and keyboard.
+    /// This computer's desktop (Windows, and Linux under X11, for now). Only with `--no-agent` for
+    /// now: the model is refused until permission and activity checks are in front of the real mouse
+    /// and keyboard.
     #[arg(long)]
     desktop: bool,
     /// What the model should do: text, or @file to read it from a file.
@@ -140,6 +141,9 @@ fn os_name() -> &'static str {
     }
 }
 
+/// Whether this OS has a desktop add-on built in.
+const DESKTOP_BUILT: bool = cfg!(any(windows, target_os = "linux"));
+
 /// How a run's driving ended, for the session's run log.
 struct Ended {
     reason: String,
@@ -149,11 +153,14 @@ struct Ended {
 
 fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
     // Refused before anything is opened or written.
-    if args.desktop && !cfg!(windows) {
+    if args.desktop && !DESKTOP_BUILT {
         return Err(Failure::platform_unsupported(os_name()));
     }
     if args.desktop && !args.no_agent {
         return Err(Failure::desktop_policy_missing());
+    }
+    if args.desktop {
+        desktop_session()?;
     }
     let request =
         sessions::Request { session: args.session.clone(), new: args.new, fresh: args.fresh, store: store.map(Path::to_path_buf) };
@@ -254,11 +261,8 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
 
 /// `run --desktop --no-agent`: one capture of the screen, reported; no input is sent. (With the
 /// model it is refused before this, [`Failure::desktop_policy_missing`].)
-#[cfg(windows)]
 fn run_desktop() -> Result<Ended, Failure> {
-    let desktop = skydive_windows::desktop(skydive::Size::new(1920, 1080))
-        .map_err(|e| Failure::screen_capture_unavailable(format!("the screen cannot be captured: {e}")))?;
-    let (size, picture) = (desktop.surface.size(), desktop.surface.picture_size());
+    let (size, picture) = capture_once()?;
     println!(
         "desktop: captured the screen into a {}x{} surface; the model would be sent {}x{}; no input was sent",
         size.width, size.height, picture.width, picture.height
@@ -266,9 +270,46 @@ fn run_desktop() -> Result<Ended, Failure> {
     Ok(Ended { reason: "script_done".into(), moves: 0, reaction_ms: None })
 }
 
-#[cfg(not(windows))]
-fn run_desktop() -> Result<Ended, Failure> {
+/// The desktop's surface size and the picture size the model would be sent, from one capture.
+#[cfg(windows)]
+fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
+    let desktop = skydive_windows::desktop(skydive::Size::new(1920, 1080))
+        .map_err(|e| Failure::screen_capture_unavailable(format!("the screen cannot be captured: {e}")))?;
+    Ok((desktop.surface.size(), desktop.surface.picture_size()))
+}
+
+/// The desktop's surface size and the picture size the model would be sent, from one capture of
+/// the X11 screen. The Linux add-on is built without its `input` feature: nothing here can send input.
+#[cfg(target_os = "linux")]
+fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
+    let desktop = skydive_linux::desktop(skydive::Size::new(1920, 1080)).map_err(|e| desktop_failure(&e))?;
+    Ok((desktop.surface.size(), desktop.surface.picture_size()))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn capture_once() -> Result<(skydive::Size, skydive::Size), Failure> {
     Err(Failure::platform_unsupported(os_name()))
+}
+
+/// Refuses a desktop session the add-on cannot capture before anything is opened or written: on
+/// Linux, pure Wayland or no display at all.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))] // only Linux can refuse here
+fn desktop_session() -> Result<(), Failure> {
+    #[cfg(target_os = "linux")]
+    skydive_linux::x11_display().map_err(|e| desktop_failure(&e))?;
+    Ok(())
+}
+
+/// A Linux capture failure: an unsupported session (pure Wayland, a pixel format) is
+/// `PLATFORM_UNSUPPORTED`; anything else (no display, the server refused) is
+/// `SCREEN_CAPTURE_UNAVAILABLE`.
+#[cfg(target_os = "linux")]
+fn desktop_failure(e: &std::io::Error) -> Failure {
+    if e.kind() == std::io::ErrorKind::Unsupported {
+        Failure::display_unsupported(e.to_string())
+    } else {
+        Failure::screen_capture_unavailable(format!("the screen cannot be captured: {e}"))
+    }
 }
 
 /// One call with the model until it ends or `stop`: the end reason and the last reaction time.
@@ -359,11 +400,12 @@ fn show(ms: Option<u64>) -> String {
 fn check(store: Option<&Path>) {
     println!("skydive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
     println!("  ✓ grid game (run --grid): built in");
-    if cfg!(windows) {
-        println!("  ✓ desktop control (run --desktop): the Windows add-on is built in; screen capture only (--no-agent)");
-        println!("    for now: the model is refused until permission and activity checks are in front of it");
-    } else {
-        println!("  ✗ desktop control (run --desktop): not available on {} yet", os_name());
+    match desktop_check() {
+        Ok(add_on) => {
+            println!("  ✓ desktop control (run --desktop): {add_on}; screen capture only (--no-agent)");
+            println!("    for now: the model is refused until permission and activity checks are in front of it");
+        }
+        Err(why) => println!("  ✗ desktop control (run --desktop): {why}"),
     }
     let root = sessions::store_root(store);
     if root.is_dir() {
@@ -373,6 +415,19 @@ fn check(store: Option<&Path>) {
         println!("  · session store: {} (not made yet: nothing is written without --session)", root.display());
     }
     println!("  · not checked yet: the ChatGPT sign-in (present and not expired) and STUN reachability");
+}
+
+/// The desktop add-on built in and, on Linux, the display it would capture; or why there is none.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))] // fixed per OS but Linux
+fn desktop_check() -> Result<String, String> {
+    #[cfg(windows)]
+    return Ok("the Windows add-on is built in".to_owned());
+    #[cfg(target_os = "linux")]
+    return skydive_linux::x11_display()
+        .map(|display| format!("the Linux add-on is built in (X11, DISPLAY={display})"))
+        .map_err(|e| format!("the Linux add-on is built in, but {e}"));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Err(format!("not available on {} yet", os_name()))
 }
 
 /// `skydive sessions [show <name> | rm <name> [--yes]]`.

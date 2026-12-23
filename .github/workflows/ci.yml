@@ -95,8 +95,19 @@ jobs:
       # hangs is killed (.config/nextest.toml) rather than stalling the job.
       # Wifedive (the portos-skydive crates) ships on Windows only: on macOS its
       # crates are built and linted, and their tests run on Windows and Linux.
+      # skydive-macos (ScreenCaptureKit capture) is not excluded: its tests run here, and its
+      # capture test skips with a printed reason when the runner has no Screen Recording grant.
       - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
         timeout-minutes: 12
+      # The X11 desktop add-on against a real X server (Xvfb): capture, MIT-SHM and XTEST. Without
+      # a display the nextest run above skips these tests.
+      - name: skydive-linux under Xvfb
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
+          xvfb-run -a -s "-screen 0 1280x1024x24" cargo test -p skydive-linux --locked
+        timeout-minutes: 5
       # nextest does not run doctests.
       - run: cargo test --workspace --locked --doc
         timeout-minutes: 3
@@ -106,8 +117,11 @@ jobs:
         timeout-minutes: 6
 
   # The skydive-roborock container image builds (docker/skydive-roborock/README.md), on every push
-  # to main (part 2 spec 6.2), not on pull requests. Nothing is pushed or tagged for a registry; the
-  # image is thrown away with the runner.
+  # to main (part 2 spec 6.2), not on pull requests: the build takes about 11 minutes, too slow for
+  # every PR push. Then it is run offline (scripts/skydive-roborock-smoke.sh): under 150 MB on
+  # disk, `--version`, and a scripted simulator run with no network, a read-only root and no
+  # capabilities. Nothing is pushed or tagged for a registry; the image is thrown away with the
+  # runner.
   docker:
     name: docker build (skydive-roborock)
     if: github.event_name == 'push'
@@ -117,3 +131,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -f docker/skydive-roborock/Dockerfile -t skydive-roborock:ci .
         timeout-minutes: 22
+      - run: scripts/skydive-roborock-smoke.sh skydive-roborock:ci 150
+        timeout-minutes: 3

@@ -1,5 +1,5 @@
-//! The `skydive` binary as people run it: the grid game without a model, the desktop refusal off
-//! Windows, `check`, and saved sessions. Temporary store folders only; the one call talks to the
+//! The `skydive` binary as people run it: the grid game without a model, the desktop refusals (on
+//! macOS, and on Linux without an X11 display), `check`, and saved sessions. Temporary store folders only; the one call talks to the
 //! fake model server on loopback.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
@@ -43,6 +43,24 @@ fn run_env(args: &[&str], env: &[(&str, &str)]) -> Output {
     finish(c.spawn().unwrap())
 }
 
+/// A run with no display in its environment, as in a pure Wayland session when `wayland` is set.
+#[cfg(target_os = "linux")]
+fn run_without_display(args: &[&str], wayland: bool) -> Output {
+    let mut c = bin();
+    c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("XDG_SESSION_TYPE").env("SKYDIVE_ERROR_FORMAT", "json");
+    if wayland {
+        c.env("WAYLAND_DISPLAY", "wayland-0");
+    }
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    finish(c.spawn().unwrap())
+}
+
+/// The error line of a run with `SKYDIVE_ERROR_FORMAT=json`.
+fn error_json(out: &Output) -> serde_json::Value {
+    let line = String::from_utf8_lossy(&out.stderr).lines().find(|l| l.starts_with('{')).map(str::to_owned).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 fn run(args: &[&str]) -> Output {
     run_env(args, &[])
 }
@@ -76,18 +94,16 @@ fn run_needs_grid_or_desktop() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[test]
-fn desktop_is_refused_off_windows_with_its_own_code_and_reason() {
+fn desktop_is_refused_on_macos_with_its_own_code_and_reason() {
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().to_str().unwrap();
     let out = run_env(&["run", "--desktop", "--session", "d", "--store", store], &[("SKYDIVE_ERROR_FORMAT", "json")]);
     let t = text(&out);
     assert_eq!(out.status.code(), Some(4), "{t}");
-    let os = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
-    assert!(t.contains(&format!("desktop control is not available on {os} yet")), "{t}");
-    let line = String::from_utf8_lossy(&out.stderr).lines().find(|l| l.starts_with('{')).map(str::to_owned).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(t.contains("desktop control is not available on macOS yet"), "{t}");
+    let v = error_json(&out);
     assert_eq!(
         (v["error"]["reason"].as_str(), v["error"]["type"].as_str(), v["exit"].as_u64()),
         (Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED"), Some(4))
@@ -95,7 +111,40 @@ fn desktop_is_refused_off_windows_with_its_own_code_and_reason() {
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_under_pure_wayland_is_refused_before_anything_is_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    let out = run_without_display(&["run", "--desktop", "--no-agent", "--session", "d", "--store", store], true);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(4), "{t}");
+    assert!(t.contains("desktop capture on Wayland is not supported yet; run under Xorg/Xwayland or set DISPLAY"), "{t}");
+    let v = error_json(&out);
+    assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED")));
+    assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
+    // No display at all: the capture is unavailable, exit 1.
+    let out = run_without_display(&["run", "--desktop", "--no-agent", "--session", "d", "--store", store], false);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(error_json(&out)["error"]["reason"].as_str(), Some("SCREEN_CAPTURE_UNAVAILABLE"));
+    assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
+}
+
+/// Under X11 (Xvfb in CI: `xvfb-run -a`), one capture is reported and no input is sent.
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_without_the_model_captures_the_x11_screen_once() {
+    if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+        eprintln!("skipped: DISPLAY is not set (run under xvfb-run -a)");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let t = ok(&run(&["run", "--desktop", "--no-agent", "--store", tmp.path().to_str().unwrap()]));
+    assert!(t.contains("desktop: captured the screen into a ") && t.contains("no input was sent"), "{t}");
+    assert_eq!(entries(tmp.path()), 0, "nothing is written without --session");
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn desktop_with_the_model_is_refused_until_it_has_a_policy_layer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -104,8 +153,7 @@ fn desktop_with_the_model_is_refused_until_it_has_a_policy_layer() {
     let t = text(&out);
     assert_eq!(out.status.code(), Some(2), "{t}");
     assert!(t.contains("portos wifedive") && t.contains("--no-agent"), "{t}");
-    let line = String::from_utf8_lossy(&out.stderr).lines().find(|l| l.starts_with('{')).map(str::to_owned).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let v = error_json(&out);
     assert_eq!((v["error"]["reason"].as_str(), v["error"]["type"].as_str()), (Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
     assert_eq!(entries(tmp.path()), 0, "refused before the session was opened");
 }
@@ -118,10 +166,27 @@ fn check_says_what_it_covers_and_what_not() {
     assert!(t.contains("not checked yet"), "{t}");
     if cfg!(windows) {
         assert!(t.contains("✓ desktop control"), "{t}");
-    } else {
+    } else if cfg!(target_os = "macos") {
         assert!(t.contains("✗ desktop control"), "{t}");
     }
     assert!(!tmp.path().join("none").exists(), "check writes nothing");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn check_on_linux_names_the_display_or_why_there_is_none() {
+    let store = tempfile::tempdir().unwrap();
+    let none = store.path().join("none");
+    let t = ok(&run_without_display(&["check", "--store", none.to_str().unwrap()], true));
+    assert!(t.contains("✗ desktop control") && t.contains("Wayland is not supported yet"), "{t}");
+    let mut c = bin();
+    c.env("DISPLAY", ":99")
+        .args(["check", "--store", none.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let t = ok(&finish(c.spawn().unwrap()));
+    assert!(t.contains("✓ desktop control") && t.contains("DISPLAY=:99") && t.contains("screen capture only"), "{t}");
 }
 
 #[test]
