@@ -7,7 +7,7 @@
 //! never signs in, never opens a sign-in page, never types a password or code); it opens its own
 //! Notepad on `marketplace.txt` in the run's temporary directory; it prints what the read-only
 //! guard does and cannot do, and waits for the owner to press Enter in the console; it installs
-//! the sink's veto (`portos_skydive::edge::veto`: outside the Notepad's main window, a text chunk
+//! the sink's veto (`portos_skydive_session::edge::veto`: outside the Notepad's main window, a text chunk
 //! other than [`SEARCH_TERM`], a key other than the navigation keys, or Enter not right after the
 //! term, is refused before it is sent), starts the call ([`super::rig::Rig`]: primary display, real
 //! input and hooks, the silent voice up), types [`PROMPT`] and watches every pump step. The call
@@ -30,8 +30,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::transport::tap;
-use portos_skydive::edge::veto::{self, Rules};
+use portos_skydive_session::edge::transport::tap;
+use portos_skydive_session::edge::veto::{self, Rules};
 use portos_windows_desktop::WindowHandle;
 use serde_json::{Value, json};
 

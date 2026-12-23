@@ -7,16 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use portos_skydive::clock::SessionClock;
-use portos_skydive::edge::hooks::{FakeHooks, FakePhysical, HookLane};
-use portos_skydive::edge::input::{InputLane, InputStart, InstantMap};
-use portos_skydive::edge::transport::{Counts, TransportSink};
-use portos_skydive::edge::{
-    Assemblies, EffectSink, FramePool, JobDeps, JobLane, LoopClock, OsClock, Refused, Sinks, StoreDeps, StoreLane, UiIn,
-};
-use portos_skydive::recording::{Destination, Event, Packet, Recording};
-use portos_skydive::rings::{Rings, Senders};
-use portos_skydive::run_loop::Loop;
 use portos_skydive_core::effects::Effect;
 use portos_skydive_core::ids::{Epoch, FrameSeq, Revision};
 use portos_skydive_core::input::{CaptureMark, DisplayEpoch, InputKind};
@@ -29,6 +19,16 @@ use portos_skydive_input::edge::{CoordEpoch, Kind, PhysicalInput, Scope};
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_input::fake::{SinkEvent, SinkLog};
 use portos_skydive_input::sink::KeyPhase;
+use portos_skydive_session::clock::SessionClock;
+use portos_skydive_session::edge::hooks::{FakeHooks, FakePhysical, HookLane};
+use portos_skydive_session::edge::input::{InputLane, InputStart, InstantMap};
+use portos_skydive_session::edge::transport::{Counts, TransportSink};
+use portos_skydive_session::edge::{
+    Assemblies, EffectSink, FramePool, JobDeps, JobLane, LoopClock, OsClock, Refused, Sinks, StoreDeps, StoreLane, UiIn,
+};
+use portos_skydive_session::recording::{Destination, Event, Packet, Recording};
+use portos_skydive_session::rings::{Rings, Senders};
+use portos_skydive_session::run_loop::Loop;
 use portos_skydive_transport::transport::{Inbound, Outbound, VideoDisplay, VideoMark};
 use serde_json::{Value, json};
 
@@ -371,9 +371,12 @@ struct Busy(Arc<AtomicBool>);
 fn replay_sinks(tx: &Senders, input: &InputLane, wire: SyncSender<Outbound>, busy: Arc<AtomicBool>) -> (JobLane, StoreLane, Sinks) {
     let pool = FramePool::new();
     let assemblies = Assemblies::new();
-    let (job, job_sink) =
-        JobLane::spawn(JobDeps { job_ring: tx.job.clone(), assemblies: assemblies.clone(), slots: portos_skydive::edge::job::SLOTS })
-            .unwrap();
+    let (job, job_sink) = JobLane::spawn(JobDeps {
+        job_ring: tx.job.clone(),
+        assemblies: assemblies.clone(),
+        slots: portos_skydive_session::edge::job::SLOTS,
+    })
+    .unwrap();
     let (store, store_sink) = StoreLane::spawn(StoreDeps { store_ring: tx.store.clone(), assemblies, pool: pool.clone() }).unwrap();
     let sinks = Sinks {
         transport: Box::new(TransportSink::new(wire, Arc::<Counts>::default(), pool)),

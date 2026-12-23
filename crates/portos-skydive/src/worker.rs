@@ -20,19 +20,18 @@ use portos_jsonrpc::{RpcError, error_codes};
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::systems::lifecycle::{CONNECT_TIMEOUT_NS, CREATED_TIMEOUT_NS};
 use portos_skydive_core::wire::types::TextSource;
+use portos_skydive_session::edge::audio::{AudioStats, Microphone};
+use portos_skydive_session::edge::ui::{USER_TEXT_MAX, call_state, phase_label, reason_code, timings_json};
+use portos_skydive_session::session::{self, Refusal, STOP_GRACE, SessionDeps, SessionHandle, SessionReport, SessionStatus, Watch};
 use portos_skydive_transport::connect::ConnectTimings;
 use serde_json::{Value, json};
 
 use crate::Status;
-use crate::edge::audio::AudioStats;
-use crate::edge::ui::{USER_TEXT_MAX, call_state, phase_label, reason_code, timings_json};
-use crate::session::{self, Refusal, STOP_GRACE, SessionDeps, SessionHandle, SessionReport, SessionStatus, Watch};
 
 mod history;
 mod retry;
 
 use history::Attempt;
-pub use retry::RefusalWatch;
 use retry::{Plan, Retry};
 
 /// Whether this process runs on the interactive desktop a call can see and drive.
@@ -162,7 +161,7 @@ impl CallStatus {
     #[must_use]
     pub fn mic_level(&self) -> f32 {
         let audio = self.session.as_ref().filter(|_| self.call_state == "open").and_then(|s| s.audio.as_ref());
-        let Some(audio) = audio.filter(|a| a.microphone_state() == crate::edge::audio::Microphone::Live) else { return 0.0 };
+        let Some(audio) = audio.filter(|a| a.microphone_state() == Microphone::Live) else { return 0.0 };
         let level = if audio.up_level.is_finite() { (audio.up_level * MIC_GAIN).clamp(0.0, 1.0) } else { 0.0 };
         (level * MIC_STEPS).round() / MIC_STEPS
     }
@@ -657,9 +656,9 @@ pub fn unjoined_threads() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edge::MediaStats;
-    use crate::edge::transport::TransportCounts;
-    use crate::run_loop::LoopStats;
+    use portos_skydive_session::edge::MediaStats;
+    use portos_skydive_session::edge::transport::TransportCounts;
+    use portos_skydive_session::run_loop::LoopStats;
     use portos_skydive_transport::connect::ConnectTimings;
 
     struct Locked;
@@ -773,12 +772,7 @@ mod tests {
 
     #[test]
     fn the_mic_level_is_the_open_calls_live_microphone_in_steps() {
-        let audio = |up_level: f32, microphone| crate::edge::audio::AudioStats {
-            opened: true,
-            microphone: Some(microphone),
-            up_level,
-            ..Default::default()
-        };
+        let audio = |up_level: f32, microphone| AudioStats { opened: true, microphone: Some(microphone), up_level, ..Default::default() };
         let call = |state, audio| CallStatus { call_state: state, session: Some(open_status(audio)) };
         let live = portos_skydive_audio::DeviceState::Live;
         assert_eq!(call("open", Some(audio(0.0, live))).mic_level(), 0.0, "silence");
@@ -791,7 +785,7 @@ mod tests {
         assert_eq!(call("open", Some(audio(0.1, lost))).mic_level(), 0.0, "a lost microphone");
     }
 
-    fn open_status(audio: Option<crate::edge::audio::AudioStats>) -> SessionStatus {
+    fn open_status(audio: Option<AudioStats>) -> SessionStatus {
         SessionStatus {
             phase: Phase::Open,
             reason: None,
@@ -811,13 +805,26 @@ mod tests {
             stats: LoopStats::default(),
             transport: TransportCounts::default(),
             media: MediaStats::default(),
-            hooks: crate::edge::hooks::SourceStats::default(),
+            hooks: portos_skydive_session::edge::hooks::SourceStats::default(),
             audio,
-            latency: crate::latency::LatencySummary::default(),
-            perf: crate::perf::Snapshot::default(),
+            latency: portos_skydive_session::latency::LatencySummary::default(),
+            perf: portos_skydive_session::perf::Snapshot::default(),
             recording: None,
             trace_dropped: None,
         }
+    }
+
+    /// A call the transport's overflow ended reads `connection_lost`, with the overflow, in the
+    /// public status (the engine's own test checks the close itself).
+    #[test]
+    fn a_transport_overflow_reads_connection_lost_with_the_overflow() {
+        use portos_skydive_core::input::bus::CloseReason;
+        use portos_skydive_core::overflow::{Overflow, OverflowSource};
+        let overflow = Overflow { source: OverflowSource::TransportOutput, capacity: 64, fill: 64 };
+        let ended = SessionStatus { reason: Some(CloseReason::TransportOverflow(overflow)), ended: true, ..open_status(None) };
+        let public = CallStatus { call_state: "idle", session: Some(ended) }.to_json();
+        assert_eq!(public["reason"], "connection_lost");
+        assert_eq!(public["overflow"], json!(overflow));
     }
 
     #[test]
@@ -841,10 +848,10 @@ mod tests {
             stats: LoopStats::default(),
             transport: TransportCounts::default(),
             media: MediaStats::default(),
-            hooks: crate::edge::hooks::SourceStats::default(),
+            hooks: portos_skydive_session::edge::hooks::SourceStats::default(),
             audio: None,
-            latency: crate::latency::LatencySummary::default(),
-            perf: crate::perf::Snapshot::default(),
+            latency: portos_skydive_session::latency::LatencySummary::default(),
+            perf: portos_skydive_session::perf::Snapshot::default(),
             recording: None,
             trace_dropped: None,
         };

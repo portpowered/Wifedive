@@ -15,11 +15,16 @@ name = "portos-skydive-worker"
 path = "src/bin/portos-skydive-worker.rs"
 
 [features]
-# `edge::ManualClock`, a clock that moves only when a test moves it. The integration tests turn it
-# on through the dev-dependency on this crate below.
-test-util = ["portos-skydive-transport/test-util", "portos-skydive-media/test-util"]
+# The engine's test hooks (`portos-skydive-session/test-util`: `edge::ManualClock`, the veto on the
+# real-desktop sink), the OS key state for the live release test, and the usage statistics' sender
+# to a loopback endpoint (`build.rs`). The integration tests turn it on through the dev-dependency
+# on this crate below.
+test-util = ["portos-skydive-session/test-util", "portos-skydive-transport/test-util", "portos-skydive-media/test-util"]
 
 [dependencies]
+# The session engine: the call, its loop and its lanes, which this worker drives on this computer's
+# desktop. A workspace crate.
+portos-skydive-session.workspace = true
 portos-skydive-core.workspace = true
 # Not a workspace dependency yet: only this crate and the tests use it.
 portos-skydive-media = { path = "../portos-skydive-media" }
@@ -100,9 +105,8 @@ portos-skydive-audio = { path = "../portos-skydive-audio", features = ["test-uti
 serde.workspace = true
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
-# test. `tests/alloc.rs` needs `unsafe impl GlobalAlloc` for the counting allocator (core spec 3.4:
-# the loop's job and store sinks allocate nothing), as `portos-skydive-core`'s `tests/budgets.rs`
-# does. `unsafe` is denied here; in `src/` only `os.rs` allows it. Everything else mirrors the
+# module. `src/os.rs` makes the worker's Win32 calls (the counting allocator's test went to
+# `portos-skydive-session` with the engine). `unsafe` is denied everywhere else. Everything else mirrors the
 # workspace's lints: KEEP THE LISTS BELOW IN SYNC with `[workspace.lints]` in the root `Cargo.toml`.
 [lints.rust]
 unsafe_code = "deny"

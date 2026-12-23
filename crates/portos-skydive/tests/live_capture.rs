@@ -32,11 +32,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::desktop::NoDesktop;
-use portos_skydive::edge::input::SinkLane;
-use portos_skydive::edge::{MediaCtx, MediaStart};
-use portos_skydive::rings::{InRing, Policy, Stamped};
-use portos_skydive::session::{Session, SessionReport};
 use portos_skydive::{DisplayChoice, SkydiveConfig};
 use portos_skydive::{deps, worker};
 use portos_skydive_core::input::InputKind;
@@ -49,6 +44,11 @@ use portos_skydive_input::fake::FakeSink;
 use portos_skydive_media::clock::MonoTime;
 use portos_skydive_media::nal;
 use portos_skydive_media::stime::Stime;
+use portos_skydive_session::edge::desktop::NoDesktop;
+use portos_skydive_session::edge::input::SinkLane;
+use portos_skydive_session::edge::{MediaCtx, MediaStart};
+use portos_skydive_session::rings::{InRing, Policy, Stamped};
+use portos_skydive_session::session::{Session, SessionReport};
 use portos_skydive_transport::CredentialSource;
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::transport::Outbound;
@@ -119,7 +119,7 @@ impl MediaStart for Tap {
                         match nal::nal_units(annex_b).find_map(Stime::parse_nal) {
                             Some(st) => {
                                 s.frames.insert(st.capture_us, st.ntp_ms().0);
-                                let now = portos_skydive::clock::now().as_us();
+                                let now = portos_skydive_session::clock::now().as_us();
                                 s.latencies_us.push(now.saturating_sub(st.capture_us));
                             }
                             None => s.frames_without_stime += 1,

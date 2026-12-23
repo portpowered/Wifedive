@@ -1,5 +1,6 @@
 //! W19 catalogue. The only real desktop test is ignored and doubly gated.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 // Use the actual CLI conversion without linking the CLI to the desktop worker.
 #[path = "../../portos/src/exit/rpc.rs"]
@@ -11,12 +12,6 @@ use std::time::Instant;
 use portos_computer_use::grant::{DisplayInfo, Elevation, ScreenPoint, ScreenRect, WindowId, WindowInfo};
 use portos_computer_use::{DisplayGrant, DisplaySelection, FakeBackend};
 use portos_jsonrpc::{RpcError, error_codes};
-use portos_skydive::deps::FakeOverlay;
-use portos_skydive::edge::desktop::CallFlags;
-use portos_skydive::edge::grant::{GrantedMaps, SharedGrant, WindowProbe};
-use portos_skydive::edge::input::{InstantMap, SinkLane, to_core_report};
-use portos_skydive::edge::spotlight::Candidate;
-use portos_skydive::session::{Session, SessionHandle};
 use portos_skydive_core::input::InputKind;
 use portos_skydive_core::time::MonoTime;
 use portos_skydive_core::wire::types::{ResultCode, ResultStatus};
@@ -25,6 +20,12 @@ use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, Execute, Failure, InputEpoch, Outcome};
 use portos_skydive_input::executor::{Config, Executor, FixedMap};
 use portos_skydive_input::fake::{FakeSink, SinkLog};
+use portos_skydive_session::edge::desktop::CallFlags;
+use portos_skydive_session::edge::grant::{GrantedMaps, SharedGrant, WindowProbe};
+use portos_skydive_session::edge::input::{InstantMap, SinkLane, to_core_report};
+use portos_skydive_session::edge::overlay::FakeOverlay;
+use portos_skydive_session::edge::spotlight::Candidate;
+use portos_skydive_session::session::{Session, SessionHandle};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::{Value, json};
 

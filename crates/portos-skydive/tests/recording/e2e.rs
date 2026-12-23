@@ -26,15 +26,15 @@ fn replay_e2e_latency() {
     assert!(found > 0, "no recordings found");
 }
 
-use portos_skydive::latency::e2e::{Data, Event};
 use portos_skydive_core::latency::{
     CommandKind,
     e2e::{Reason, Source},
 };
+use portos_skydive_session::latency::e2e::{Data, Event};
 use portos_testkit::TestHome;
 use serde_json::{Value, json};
 
-fn analyze(rows: &[Value]) -> portos_skydive::recording::e2e::Analysis {
+fn analyze(rows: &[Value]) -> portos_skydive_session::recording::e2e::Analysis {
     let home = TestHome::new();
     for name in ["mic.wav", "audio.opus", "screen.h264"] {
         std::fs::write(home.path().join(name), []).unwrap();

@@ -13,6 +13,7 @@ use portos_skydive::worker::{self, Desktop, Session};
 use portos_testkit::skydive::{FakeSkydive, Script};
 use serde_json::{Value, json};
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 

@@ -4,10 +4,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::capture::{CaptureLane, fake};
-use portos_skydive::edge::hooks::{FakeHooks, FakePhysical};
-use portos_skydive::recording::Recording;
-use portos_skydive::session::OutputOptions;
 use portos_skydive::worker::Session;
 use portos_skydive_input::command::Button;
 use portos_skydive_input::coords::{DisplayRect, Mapper, Picture, ScreenPx, screen_to_desktop};
@@ -15,6 +11,10 @@ use portos_skydive_input::edge::{Kind, PhysicalInput, Scope};
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_input::fake::SinkEvent;
 use portos_skydive_input::sink::KeyPhase;
+use portos_skydive_session::edge::capture::{CaptureLane, fake};
+use portos_skydive_session::edge::hooks::{FakeHooks, FakePhysical};
+use portos_skydive_session::recording::Recording;
+use portos_skydive_session::session::OutputOptions;
 use portos_testkit::TestHome;
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::{Value, json};
@@ -128,7 +128,7 @@ fn piano_replay_scores_mouse_only_at_a_second_resolution_and_dpi() {
 fn barge_in_replay_interrupts_the_executor_and_releases_the_held_key() {
     let home = TestHome::new();
     let mut script = Script::input_text();
-    let future = portos_skydive::clock::now().0.saturating_add(10_000_000_000);
+    let future = portos_skydive_session::clock::now().0.saturating_add(10_000_000_000);
     script.steps.extend([
         await_client("input.text.append"),
         batch(1, "hold-piano", json!({"type":"computer.hold","key":"a"})),

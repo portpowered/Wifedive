@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use portos_jsonrpc::RpcError;
-use portos_skydive::edge::store::history;
-use portos_skydive::session::{Session, SessionDeps, SessionHandle, SessionReport, unjoined_threads};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::wire::types::TextSource;
+use portos_skydive_session::edge::store::history;
+use portos_skydive_session::session::{Session, SessionDeps, SessionHandle, SessionReport, unjoined_threads};
 use portos_skydive_transport::{CredentialSource, Secret};
 use serde_json::json;
 

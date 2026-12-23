@@ -11,13 +11,13 @@ use portos_computer_use::grant::{DisplayInfo, ScreenPoint, WindowInfo};
 use portos_jsonrpc::RpcError;
 use portos_skydive_input::deadzone::DEFAULT_DEADZONE_PX;
 use portos_skydive_input::edge::InputEpoch;
-
-use crate::edge::desktop::{
+use portos_skydive_session::edge::desktop::{
     CallFlags, DESKTOP_POLL, DesktopCtx, DesktopGuard, DesktopLane, DesktopNotice, DesktopStart, THREAD_NAME, power_notice, wts_notice,
 };
-use crate::edge::grant::{SharedGrant, WindowProbe};
-use crate::edge::hooks::{HookReports, HookSource, HookStart, SourceStats, StatsReader};
-use crate::edge::spotlight;
+use portos_skydive_session::edge::grant::{SharedGrant, WindowProbe};
+use portos_skydive_session::edge::hooks::{HookReports, HookSource, HookStart, SourceStats, StatsReader};
+use portos_skydive_session::edge::spotlight;
+
 use crate::os::{self, NoticeThread, OsNotice};
 
 /// The low-level mouse and keyboard hooks (`WH_MOUSE_LL`, `WH_KEYBOARD_LL`) on their own thread.
@@ -49,18 +49,21 @@ const fn source_stats(s: &portos_skydive_input::MonitorStats) -> SourceStats {
     }
 }
 
-impl HookSource for portos_skydive_input::Monitor {
+/// The running hooks ([`portos_skydive_input::Monitor`]) as the engine's [`HookSource`].
+struct Hooks(portos_skydive_input::Monitor);
+
+impl HookSource for Hooks {
     fn stats(&self) -> SourceStats {
-        source_stats(&portos_skydive_input::Monitor::stats(self))
+        source_stats(&self.0.stats())
     }
 
     fn reader(&self) -> StatsReader {
-        let read = self.stats_reader();
+        let read = self.0.stats_reader();
         Arc::new(move || source_stats(&read()))
     }
 
     fn shutdown(self: Box<Self>) {
-        portos_skydive_input::Monitor::shutdown(*self);
+        self.0.shutdown();
     }
 }
 
@@ -71,19 +74,19 @@ impl HookStart for WindowsHooks {
 
     fn start(self: Box<Self>, epoch: InputEpoch, tx: HookReports) -> io::Result<Box<dyn HookSource>> {
         let controls = tx.clone();
-        Ok(Box::new(portos_skydive_input::Monitor::with_controls(
+        Ok(Box::new(Hooks(portos_skydive_input::Monitor::with_controls(
             epoch,
             move |p| tx.try_send(p),
             self.hotkey,
             self.start_press,
             move |vk| controls.plain_key(vk),
             self.pointer_deadzone_px,
-        )?))
+        )?)))
     }
 }
 
 /// The real desktop's watch: session and sleep notifications and the secure-desktop poll, on
-/// [`THREAD_NAME`]. `flags` are the ones the call's [`GrantedMaps`](crate::edge::grant::GrantedMaps) read.
+/// [`THREAD_NAME`]. `flags` are the ones the call's [`GrantedMaps`](portos_skydive_session::edge::grant::GrantedMaps) read.
 pub struct OsDesktop {
     pub flags: Arc<CallFlags>,
     pub grant: SharedGrant,

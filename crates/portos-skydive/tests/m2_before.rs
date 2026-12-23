@@ -16,6 +16,7 @@ use portos_skydive_input::sink::KeyPhase;
 use portos_testkit::skydive::{FakeSkydive, Script};
 use serde_json::{Value, json};
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 

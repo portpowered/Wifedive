@@ -1,6 +1,7 @@
 //! G2, using the same queue, mapper, presenter and teardown as the desktop call. The ink comes from
 //! private recordings: those tests skip with one line when the private goldens are absent.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 #[path = "../../portos-skydive-core/tests/support/private_goldens.rs"]
 mod private_goldens;
@@ -8,15 +9,15 @@ mod private_goldens;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use portos_skydive::deps::FakeOverlay;
-use portos_skydive::edge::overlay::{OverlayThread, Recorded};
-use portos_skydive::edge::shutdown_trace::{Dispatch, Trace};
-use portos_skydive::session::{Session, unjoined_threads};
 use portos_skydive::worker;
 use portos_skydive_input::coords::{DisplayRect, Mapper, Picture};
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_overlay::window::Rect;
 use portos_skydive_overlay::{Point, Pt, Rgba};
+use portos_skydive_session::edge::overlay::FakeOverlay;
+use portos_skydive_session::edge::overlay::{OverlayThread, Recorded};
+use portos_skydive_session::edge::shutdown_trace::{Dispatch, Trace};
+use portos_skydive_session::session::{Session, unjoined_threads};
 use portos_testkit::skydive::{FakeSkydive, Script, Step};
 use serde_json::{Value, json};
 
@@ -191,9 +192,9 @@ fn end_call_hides_the_ink_and_closes_its_window_before_it_answers() {
 
 #[test]
 fn lock_hangup_server_close_error_and_connection_loss_remove_both_layers() {
-    use portos_skydive::edge::desktop::{DesktopNotice, ScriptedDesktop};
     use portos_skydive_core::input::bus::CloseReason;
     use portos_skydive_core::wire::types::TextSource;
+    use portos_skydive_session::edge::desktop::{DesktopNotice, ScriptedDesktop};
     let _guard = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // However the call ends, the ink and the review go with it.
     for end in ["lock", "hangup", "server", "error", "lost"] {

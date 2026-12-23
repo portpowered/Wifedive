@@ -4,11 +4,11 @@
 //! refused (`INVALID_PARAMS`, `ANALYTICS_EVENT_INVALID`), never passed on.
 
 use portos_jsonrpc::{RpcError, error_codes};
+use portos_skydive_session::session::Refusal;
 use serde_json::{Map, Value};
 
 use super::Launch;
 use super::event::{ErrorCode, Event, Feature, Input, Step, StepOutcome, Trigger, Version};
-use crate::session::Refusal;
 
 /// A `record` body, `trigger` or `analytics` that is not one this version declares.
 pub(crate) const ANALYTICS_INVALID: Refusal = Refusal {

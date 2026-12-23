@@ -3,7 +3,7 @@
 //! owner is already signed in, looks through the listings and types one line per listing (title,
 //! price, location, link) into a Notepad the test opened. The run: `g3/market.rs`.
 //!
-//! Read only: the request says so; the sink's veto (`portos_skydive::edge::veto`, built with
+//! Read only: the request says so; the sink's veto (`portos_skydive_session::edge::veto`, built with
 //! `test-util` only) refuses, before it is sent, any text but the search term and any key but the
 //! navigation keys while anything but the test's Notepad is in front, and the call stops; the
 //! trace guard (`g3/readonly.rs`) reports which command it was; the owner watches the run, the

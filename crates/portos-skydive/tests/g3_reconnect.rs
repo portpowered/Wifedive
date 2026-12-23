@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 mod g3;
 #[path = "../../portos-skydive-core/tests/support/golden.rs"]
@@ -11,6 +12,7 @@ mod golden;
 mod reconnect_probe;
 #[path = "g3/reconnect_trace.rs"]
 mod reconnect_trace;
+#[path = "../../portos-skydive-session/tests/support/mod.rs"]
 mod support;
 
 use std::path::Path;

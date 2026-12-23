@@ -1,7 +1,7 @@
 //! Wire Task 23's read-only guard on the trace: the test harness's report of what the model asked
 //! for in the Marketplace demo (D1), not product policy. Pure, so its every decision is checked
 //! offline (`marketplace.rs`). What stops a key before it is sent is the sink's veto
-//! (`portos_skydive::edge::veto`, the same table at the moment each chunk or key goes out); this
+//! (`portos_skydive_session::edge::veto`, the same table at the moment each chunk or key goes out); this
 //! guard also stops the call when it trips, and says which command did it.
 //!
 //! **While anything but the test's own Notepad is in front** (the browser, or a menu or dialog of

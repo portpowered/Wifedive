@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive::key_state;
-use portos_skydive::session::{SessionHandle, SessionReport};
 use portos_skydive_core::input::views::Phase;
+use portos_skydive_session::session::{SessionHandle, SessionReport};
 use portos_skydive_transport::{AuthFile, CredentialSource};
 use portos_windows_desktop::{ScreenRect, TopWindow, WindowHandle};
 use tracing_subscriber::util::SubscriberInitExt;

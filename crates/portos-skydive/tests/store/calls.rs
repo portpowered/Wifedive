@@ -2,16 +2,16 @@ use std::fs;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::StoreStart;
-use portos_skydive::edge::store::DiskStore;
-use portos_skydive::edge::store::disk::{STORE_DIR, UNREADABLE_PREFIX};
-use portos_skydive::edge::store::format::{HistoryKey, StoreState};
-use portos_skydive::edge::store::history::for_call;
-use portos_skydive::session::Session as Call;
 use portos_skydive::worker::{self, Desktop, Session};
 use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::wire::types::TextSource;
+use portos_skydive_session::edge::StoreStart;
+use portos_skydive_session::edge::store::DiskStore;
+use portos_skydive_session::edge::store::disk::{STORE_DIR, UNREADABLE_PREFIX};
+use portos_skydive_session::edge::store::format::{HistoryKey, StoreState};
+use portos_skydive_session::edge::store::history::for_call;
+use portos_skydive_session::session::Session as Call;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script};
 use serde_json::{Value, json};
 

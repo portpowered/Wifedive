@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::hooks::NoHooks;
-use portos_skydive::edge::transport::tap;
 use portos_skydive::ledger_file::HeldFile;
-use portos_skydive::session::{Session, SessionReport, unjoined_threads};
 use portos_skydive::{DisplayChoice, SkydiveConfig, deps};
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_input::edge::{Kind, PhysicalInput, Scope};
+use portos_skydive_session::edge::hooks::NoHooks;
+use portos_skydive_session::edge::transport::tap;
+use portos_skydive_session::session::{Session, SessionReport, unjoined_threads};
 use portos_testkit::app_log::{AppLogServer, app_log_metrics};
 use portos_windows_desktop::{TopWindow, WindowHandle};
 use serde_json::Value;

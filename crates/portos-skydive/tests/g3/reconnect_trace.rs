@@ -5,7 +5,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use portos_skydive::edge::transport::tap::{self, Dir, Tapped};
+use portos_skydive_session::edge::transport::tap::{self, Dir, Tapped};
 use portos_skydive_transport::{Secret, SessionInit};
 use serde_json::{Value, json};
 

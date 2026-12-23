@@ -15,13 +15,7 @@ use std::time::{Duration, Instant};
 use portos_computer_use::grant::{DisplayInfo, Elevation, ScreenPoint, ScreenRect, WindowId, WindowInfo};
 use portos_computer_use::{DisplayGrant, DisplaySelection};
 use portos_desktop_contract::keys::Key;
-use portos_skydive::edge::desktop::{CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, ScriptedDesktop};
-use portos_skydive::edge::grant::{GrantedMaps, WindowProbe};
-use portos_skydive::edge::input::{ReleaseHandle, SinkLane};
-use portos_skydive::edge::{LoopClock, ManualClock};
 use portos_skydive::ledger_file::{Held, HeldFile, release_stale};
-use portos_skydive::rings::Rings;
-use portos_skydive::session::Session;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::time::{ClockMap, MonoTime, NtpMs};
 use portos_skydive_core::wire::types::TextSource;
@@ -29,10 +23,17 @@ use portos_skydive_input::coords::{DisplayRect, Mapper, ScreenPx};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config, FixedMap, MapSource};
 use portos_skydive_input::fake::{FakeSink, SinkEvent};
+use portos_skydive_session::edge::desktop::{CallFlags, DesktopCtx, DesktopGuard, DesktopNotice, ScriptedDesktop};
+use portos_skydive_session::edge::grant::{GrantedMaps, WindowProbe};
+use portos_skydive_session::edge::input::{ReleaseHandle, SinkLane};
+use portos_skydive_session::edge::{LoopClock, ManualClock};
+use portos_skydive_session::rings::Rings;
+use portos_skydive_session::session::Session;
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::json;
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 use call::LIMIT;
 
@@ -81,8 +82,8 @@ impl WindowProbe for Nowhere {
 struct Elevated;
 
 impl WindowProbe for Elevated {
-    fn candidates(&self) -> Option<Vec<portos_skydive::edge::spotlight::Candidate>> {
-        Some(vec![portos_skydive::edge::spotlight::Candidate { info: self.foreground()?, title: FAKE_SECRETS.join(" ") }])
+    fn candidates(&self) -> Option<Vec<portos_skydive_session::edge::spotlight::Candidate>> {
+        Some(vec![portos_skydive_session::edge::spotlight::Candidate { info: self.foreground()?, title: FAKE_SECRETS.join(" ") }])
     }
 
     fn refresh(&self, _: WindowId) -> Option<WindowInfo> {

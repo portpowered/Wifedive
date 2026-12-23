@@ -3452,6 +3452,7 @@ dependencies = [
  "portos-skydive-input",
  "portos-skydive-media",
  "portos-skydive-overlay",
+ "portos-skydive-session",
  "portos-skydive-transport",
  "portos-testkit",
  "portos-windows-desktop",
@@ -3516,6 +3517,31 @@ dependencies = [
  "png",
  "portos-skydive-core",
  "serde_json",
+]
+
+[[package]]
+name = "portos-skydive-session"
+version = "0.8.3"
+dependencies = [
+ "portos-computer-use",
+ "portos-desktop-contract",
+ "portos-jsonrpc 0.8.3",
+ "portos-skydive-audio",
+ "portos-skydive-core",
+ "portos-skydive-input",
+ "portos-skydive-media",
+ "portos-skydive-overlay",
+ "portos-skydive-session",
+ "portos-skydive-transport",
+ "portos-testkit",
+ "portos-windows-desktop",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4471,11 +4497,11 @@ dependencies = [
  "dirs 6.0.0",
  "openh264",
  "portos-jsonrpc 0.8.3",
- "portos-skydive",
  "portos-skydive-audio",
  "portos-skydive-core",
  "portos-skydive-input",
  "portos-skydive-media",
+ "portos-skydive-session",
  "portos-skydive-transport",
  "portos-testkit",
  "serde_json",

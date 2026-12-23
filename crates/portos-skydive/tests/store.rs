@@ -30,13 +30,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use portos_skydive::clock::SessionClock;
-use portos_skydive::edge::store::disk::{Disk, Opened, PREVIOUS_FILE, STATE_FILE, STORE_DIR, STORE_UNREADABLE, TEMP_FILE, saved_state};
-use portos_skydive::edge::store::format::{HistoryKey, StoreState};
-use portos_skydive::edge::store::history::for_call;
-use portos_skydive::edge::store::{DiskStore, OsDisk, PageSource, STORE_BYTES, StoreError, StoreNotice, delete_store};
-use portos_skydive::edge::{Assemblies, EffectSink, FramePool, LoopClock, MemStore, OsClock, Store, StoreDeps, StoreLane, StoreSink};
-use portos_skydive::rings::{RingRx, Rings};
 use portos_skydive_core::bounded::{BumpArena, TextRef};
 use portos_skydive_core::effects::{Effect, JobRef, TextAt};
 use portos_skydive_core::ids::Revision;
@@ -44,10 +37,22 @@ use portos_skydive_core::input::InputKind;
 use portos_skydive_core::schedule::Emitted;
 use portos_skydive_core::systems::memory::ACKS;
 use portos_skydive_core::wire::types::TextSpan;
+use portos_skydive_session::clock::SessionClock;
+use portos_skydive_session::edge::store::disk::{
+    Disk, Opened, PREVIOUS_FILE, STATE_FILE, STORE_DIR, STORE_UNREADABLE, TEMP_FILE, saved_state,
+};
+use portos_skydive_session::edge::store::format::{HistoryKey, StoreState};
+use portos_skydive_session::edge::store::history::for_call;
+use portos_skydive_session::edge::store::{DiskStore, OsDisk, PageSource, STORE_BYTES, StoreError, StoreNotice, delete_store};
+use portos_skydive_session::edge::{
+    Assemblies, EffectSink, FramePool, LoopClock, MemStore, OsClock, Store, StoreDeps, StoreLane, StoreSink,
+};
+use portos_skydive_session::rings::{RingRx, Rings};
 use portos_skydive_transport::profile::first_run_state_snapshot;
 use portos_testkit::TestHome;
 use serde_json::{Value, json};
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 #[path = "store/calls.rs"]
 mod calls;

@@ -1,7 +1,7 @@
 use std::io;
 use std::time::Instant;
 
-use portos_skydive::recording::{Destination, Packet, Recording};
+use portos_skydive_session::recording::{Destination, Packet, Recording};
 use portos_skydive_transport::str0m_transport::Str0mTransport;
 use portos_skydive_transport::{FakeCredentials, Inbound, Link, Outbound, Profile, SignallingClient, Transport};
 use portos_testkit::skydive::{FakeSkydive, Script};

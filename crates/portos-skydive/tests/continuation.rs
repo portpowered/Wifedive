@@ -9,9 +9,6 @@ use std::time::{Duration, Instant};
 
 use portos_skydive::config::DisplayChoice;
 use portos_skydive::deps::session_deps;
-use portos_skydive::edge::store::disk::{STATE_FILE, STORE_DIR};
-use portos_skydive::edge::store::{STORE_BYTES, StoreError, format::StoreState, history::for_call};
-use portos_skydive::session::{Session, SessionHandle};
 use portos_skydive::{SkydiveConfig, worker};
 use portos_skydive_core::ids::Revision;
 use portos_skydive_core::input::bus::CloseReason;
@@ -20,6 +17,9 @@ use portos_skydive_core::wire::{
     EVENT_MAX, decode_base64, encode_base64,
     history::{FRAME_CHUNK_MAX, inflate_page},
 };
+use portos_skydive_session::edge::store::disk::{STATE_FILE, STORE_DIR};
+use portos_skydive_session::edge::store::{STORE_BYTES, StoreError, format::StoreState, history::for_call};
+use portos_skydive_session::session::{Session, SessionHandle};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::profile::MAX_SESSION_BODY;
 use portos_skydive_transport::{FakeCredentials, profile::first_run_state_snapshot};
@@ -74,7 +74,7 @@ fn config(home: &TestHome, server: &FakeSkydive) -> SkydiveConfig {
 }
 
 fn read_store(dir: &Path) -> Value {
-    let bytes = portos_skydive::edge::store::disk::saved_state(dir).unwrap().unwrap();
+    let bytes = portos_skydive_session::edge::store::disk::saved_state(dir).unwrap().unwrap();
     let contents = std::str::from_utf8(&bytes).unwrap();
     assert!(FAKE_SECRETS.into_iter().all(|secret| !contents.contains(secret)), "the saved state contains a credential or session ID");
     serde_json::from_slice(&bytes).unwrap()
@@ -428,7 +428,7 @@ fn an_older_unofferable_file_is_kept_aside_and_the_call_can_start() {
     let _ = read_store(&dir);
     let profile = Profile::macos_recorded().unwrap();
     let (init, opened) = for_call(&dir, &profile, 1).unwrap();
-    assert_eq!(opened.notice, Some(portos_skydive::edge::store::StoreNotice::Unreadable));
+    assert_eq!(opened.notice, Some(portos_skydive_session::edge::store::StoreNotice::Unreadable));
     assert_eq!(init.state_snapshot, first_run_state_snapshot());
     assert!(profile.request_body(&init, "").is_ok());
     assert!(fs::read(store.join("state.json.unreadable-1")).unwrap() == bytes, "recovery must preserve every byte");

@@ -1,16 +1,17 @@
 //! G2 latency budget on the real worker, fake input, synthetic frames and loopback str0m.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portos_skydive::latency::{LatencySummary, Stage};
 use portos_skydive::worker::{Desktop, Session};
 use portos_skydive_core::latency::CommandKind;
 use portos_skydive_input::executor::DEFAULT_STEP;
+use portos_skydive_session::latency::{LatencySummary, Stage};
 use portos_testkit::skydive::{FAKE_SECRETS, FakeSkydive, Script, Step};
 use serde_json::json;
 use tracing_subscriber::util::SubscriberInitExt;

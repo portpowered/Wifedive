@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use portos_computer_use::grant::ScreenPoint;
 use portos_skydive::desktop_edges::OsProbe;
-use portos_skydive::edge::grant::WindowProbe;
-use portos_skydive::edge::overlay::{WindowsOverlay, open_window};
+use portos_skydive::overlay_window::{WindowsOverlay, open_window};
 use portos_skydive_media::DesktopPixelProbe;
 use portos_skydive_overlay::window::Rect;
 use portos_skydive_overlay::{Command, Ink, Point, Pt};
+use portos_skydive_session::edge::grant::WindowProbe;
 
 #[test]
 #[ignore = "opens an overlay and captures the desktop; owner only"]

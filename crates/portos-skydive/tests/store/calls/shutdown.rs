@@ -4,13 +4,13 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 
 use portos_desktop_contract::keys::Key;
-use portos_skydive::edge::audio::{AudioLanes, AudioStart};
-use portos_skydive::edge::shutdown_trace::{Dispatch, Trace};
-use portos_skydive::edge::store::OsDisk;
-use portos_skydive::edge::store::disk::TEMP_FILE;
-use portos_skydive::edge::{MediaCtx, MediaStart};
 use portos_skydive_audio::{AudioCounters, AudioDown, AudioError, AudioUp, PcmSource, StartWait, WavEnd, WavSource};
 use portos_skydive_input::fake::SinkEvent;
+use portos_skydive_session::edge::audio::{AudioLanes, AudioStart};
+use portos_skydive_session::edge::shutdown_trace::{Dispatch, Trace};
+use portos_skydive_session::edge::store::OsDisk;
+use portos_skydive_session::edge::store::disk::TEMP_FILE;
+use portos_skydive_session::edge::{MediaCtx, MediaStart};
 use portos_skydive_transport::profile::Size;
 use portos_skydive_transport::transport::Outbound;
 use portos_testkit::skydive::Step;

@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 # The engine this crate is a facade over (design doc section 12, M1): the session, its loop and
 # its lanes, through `SessionDeps`. Workspace crates; nothing is downloaded.
-portos-skydive.workspace = true
+portos-skydive-session.workspace = true
 portos-skydive-core.workspace = true
 portos-skydive-transport = { path = "../portos-skydive-transport" }
 portos-skydive-input = { path = "../portos-skydive-input" }

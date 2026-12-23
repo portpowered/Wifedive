@@ -4,10 +4,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use portos_skydive::edge::input::{InputStart, SinkLane};
 use portos_skydive_input::coords::{DisplayRect, Mapper};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
+use portos_skydive_session::edge::input::{InputStart, SinkLane};
 
 use crate::audio::Samples;
 use crate::call::Stop;

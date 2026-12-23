@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use portos_computer_use::call_history::{CallHistory, elapsed_ms, format_utc_ms, now_unix_ms};
 use portos_jsonrpc::{RpcError, error_codes};
+use portos_skydive_session::edge::ui::timings_json;
 use portos_skydive_transport::connect::ConnectTimings;
 use portos_skydive_transport::transport::LinkStats;
 use serde_json::{Value, json};
 
 use super::{CallStatus, SessionReport, SessionStatus, Watch};
-use crate::edge::ui::timings_json;
 
 pub(super) struct Attempt {
     writer: Mutex<Option<(CallHistory, Receiver<()>)>>,
@@ -75,7 +75,7 @@ fn loop_failed() -> RpcError {
 }
 
 fn add_counts(entry: &mut Value, status: Option<&SessionStatus>, report: &SessionReport, l: &LinkStats) {
-    entry["loop"] = status.map_or_else(|| crate::run_loop::LoopStats::default().to_json(), |s| s.stats.to_json());
+    entry["loop"] = status.map_or_else(|| portos_skydive_session::run_loop::LoopStats::default().to_json(), |s| s.stats.to_json());
     let t = status.map_or(&report.transport, |s| &s.transport);
     entry["transport"] = json!({
         "textsSent": t.texts_sent, "framesSent": t.frames_sent, "framesMissing": t.frames_missing,

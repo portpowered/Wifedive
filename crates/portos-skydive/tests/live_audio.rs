@@ -34,16 +34,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use g3::voice::{Mouth, speech, voice};
-use portos_skydive::edge::MediaLane;
-use portos_skydive::edge::transport::ServerCounts;
-use portos_skydive::session::{Session, SessionDeps, SessionHandle, unjoined_threads};
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_input::fake::SinkLog;
+use portos_skydive_session::edge::MediaLane;
+use portos_skydive_session::edge::transport::ServerCounts;
+use portos_skydive_session::session::{Session, SessionDeps, SessionHandle, unjoined_threads};
 use portos_skydive_transport::str0m_transport::Str0mConfig;
 use portos_skydive_transport::{AuthFile, CredentialSource, Profile};
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[path = "../../portos-skydive-session/tests/call/mod.rs"]
 mod call;
 mod g3;
 
@@ -87,18 +88,18 @@ fn call() -> Call {
     let (input, sink) = call::fake_input();
     let deps = SessionDeps {
         overlay: None,
-        output: portos_skydive::session::OutputOptions::default(),
+        output: portos_skydive_session::session::OutputOptions::default(),
         init: profile.first_run_init(profile.template_init().history.number),
-        store: portos_skydive::edge::StoreStart::memory(),
+        store: portos_skydive_session::edge::StoreStart::memory(),
         media: Box::new(MediaLane::synthetic(profile.screen)),
         transport: Str0mConfig::from_profile(&profile),
         profile,
         credentials: Arc::clone(&credentials) as Arc<dyn CredentialSource>,
         quiet: QuietPeriods::default(),
-        slow_action_threshold_ms: portos_skydive::latency::DEFAULT_SLOW_ACTION_MS,
+        slow_action_threshold_ms: portos_skydive_session::latency::DEFAULT_SLOW_ACTION_MS,
         input,
-        hooks: Box::new(portos_skydive::edge::hooks::NoHooks),
-        desktop: Box::new(portos_skydive::edge::desktop::NoDesktop),
+        hooks: Box::new(portos_skydive_session::edge::hooks::NoHooks),
+        desktop: Box::new(portos_skydive_session::edge::desktop::NoDesktop),
         audio: Some(Box::new(live)),
     };
     let session = Session::start(deps).unwrap();
