@@ -7,12 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
-[dependencies]
-# The lanes and the device supervisor these devices plug into (`backend`). A workspace crate;
-# nothing is downloaded.
-portos-skydive-audio = { path = "../portos-skydive-audio" }
-
 [target.'cfg(windows)'.dependencies]
+# The lanes and the device supervisor these devices plug into (`backend`). A workspace crate;
+# nothing is downloaded. Windows only: elsewhere this package has no devices yet.
+portos-skydive-audio = { path = "../portos-skydive-audio" }
 # Moved here from portos-skydive-audio with the WASAPI code (platform plan P1 step 5). Already in
 # Cargo.lock (same version) through portos-rtc-receiver and portos-skydive-media; no download. WASAPI is COM, so `windows`, not
 # `windows-sys`: the endpoint enumerator, IAudioClient2 (the communications
