@@ -163,7 +163,7 @@ const DESKTOP_NAMES: [&str; 8] = [
 
 /// The engine's ties to them still to cut (step 3), as (file under `crates/portos-skydive/src`,
 /// name). Each entry must still exist: remove it when its tie goes.
-const ENGINE_TIES: [(&str, &str); 17] = [
+const ENGINE_TIES: [(&str, &str); 16] = [
     // The overlay's start, defined by the desktop's deps.
     ("session.rs", "crate::deps"),
     ("edge/overlay/fake.rs", "crate::deps"),
@@ -172,8 +172,6 @@ const ENGINE_TIES: [(&str, &str); 17] = [
     // The session watch (`OsDesktop`) and the display grant's window probe (`OsProbe`).
     ("edge/desktop.rs", "crate::os"),
     ("edge/grant.rs", "crate::os"),
-    // The screen change readings and prediction outcomes, defined by the Windows capture lane.
-    ("edge/media.rs", "super::capture::change"),
     // Tool families, defined by the usage statistics; the tasks view's statistics and settings.
     ("edge/transport.rs", "crate::analytics"),
     ("edge/transport/sink.rs", "crate::analytics"),
