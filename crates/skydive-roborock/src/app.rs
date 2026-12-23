@@ -302,14 +302,19 @@ impl App {
 
     /// Halts the robot for the end of the run, as soon as the run is told to stop: clears the
     /// queue, takes no new move from the model or a script, and sends `stop-session` (noted on the
-    /// timeline) unless the robot was sent home. Remote control stays on until [`App::stop`].
-    /// Twice is fine.
+    /// timeline) unless the robot was sent home. Remote control stays on until [`App::stop`]. A
+    /// stationary run sends nothing and notes that. Twice is fine.
     pub fn halt(&self) {
         if self.shared.halted.swap(true, Ordering::AcqRel) {
             return;
         }
         let s = &self.shared;
         s.controls.release_all();
+        if s.parts.robot.stationary() {
+            s.controls.stop_for_good().ok();
+            s.timeline.row("session", json!({ "what": "stationary: nothing to stop" }));
+            return;
+        }
         match s.controls.stop_for_good() {
             Ok(true) => s.timeline.row("session", json!({ "what": "robot stopped" })),
             Ok(false) => s.timeline.row("session", json!({ "what": "robot going home: no stop sent" })),
@@ -321,7 +326,8 @@ impl App {
     }
 
     /// Stops: halts the robot ([`App::halt`]: the queue cleared, `stop-session`), waits for a
-    /// running move's reply, ends remote control and stops the painter. Twice is fine.
+    /// running move's reply, ends remote control (a stationary run never started it) and stops the
+    /// painter. Twice is fine.
     pub fn stop(&self) {
         if self.shared.stop.swap(true, Ordering::AcqRel) {
             return;
@@ -329,9 +335,13 @@ impl App {
         self.halt();
         let s = &self.shared;
         s.controls.shutdown();
-        match s.parts.robot.end_session() {
-            Ok(()) => s.timeline.row("session", json!({ "what": "remote control ended" })),
-            Err(e) => s.timeline.row("session", json!({ "what": "remote control end failed", "error": e.to_string() })),
+        if s.parts.robot.stationary() {
+            s.timeline.row("session", json!({ "what": "stationary: remote control was never started" }));
+        } else {
+            match s.parts.robot.end_session() {
+                Ok(()) => s.timeline.row("session", json!({ "what": "remote control ended" })),
+                Err(e) => s.timeline.row("session", json!({ "what": "remote control end failed", "error": e.to_string() })),
+            }
         }
         let painter = lock(&self.painter).take();
         if let Some(p) = painter

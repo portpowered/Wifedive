@@ -246,7 +246,8 @@ fn config_values_apply_and_flags_override() {
 #[test]
 fn a_stationary_run_opens_the_camera_only_and_refuses_scripted_moves() {
     let s = Scratch::new();
-    let script = s.write("moves.txt", "click forward\nline F0.3 L90\nclick happy\nhome\n");
+    // `home` ends a script run, so the wait lets the refused moves reach the timeline first.
+    let script = s.write("moves.txt", "click forward\nline F0.3 L90\nclick happy\nwait 500\nhome\n");
     let record = s.path("record");
     let args =
         ["--robot", "sim", "--stationary", "--no-agent", "--seconds", "2", "--script", &script, "--record", record.to_str().unwrap()];
