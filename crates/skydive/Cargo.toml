@@ -29,6 +29,11 @@ tracing.workspace = true
 dirs.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The system's microphone (`microphone`): the sound devices' own package. A workspace crate; nothing
+# is downloaded.
+skydive-sound = { path = "../skydive-sound" }
+
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
 # Temporary store folders for the store tests (already in Cargo.lock).

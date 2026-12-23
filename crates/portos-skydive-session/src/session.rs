@@ -99,7 +99,7 @@ pub struct SessionDeps {
     /// The session watch (the desktop's `desktop_edges::OsDesktop`: lock, logoff, secure desktop), or none
     /// (`NoDesktop`) for a call whose input goes to a fake desktop.
     pub desktop: Box<dyn DesktopStart>,
-    /// The microphone and speaker (`edge::audio::SystemAudio`); `None`: a call without audio.
+    /// The microphone and speaker (`skydive-windows`' `audio::SystemAudio`); `None`: a call without audio.
     pub audio: Option<Box<dyn AudioStart>>,
     /// Local recording and diagnostic outputs for this call.
     pub output: OutputOptions,

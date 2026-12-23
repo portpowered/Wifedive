@@ -3459,6 +3459,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "skydive-sound",
  "skydive-windows",
  "tempfile",
  "tokio",
@@ -3473,8 +3474,6 @@ version = "0.8.3"
 dependencies = [
  "opus",
  "thiserror 2.0.21",
- "windows 0.101.0",
- "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -4502,6 +4501,7 @@ dependencies = [
  "portos-skydive-transport",
  "portos-testkit",
  "serde_json",
+ "skydive-sound",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4601,6 +4601,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "skydive-sound"
+version = "0.8.3"
+dependencies = [
+ "opus",
+ "portos-skydive-audio",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+]
+
+[[package]]
 name = "skydive-turn"
 version = "0.8.3"
 dependencies = [
@@ -4620,12 +4630,14 @@ dependencies = [
  "portos-computer-use",
  "portos-desktop-contract",
  "portos-jsonrpc 0.8.3",
+ "portos-skydive-audio",
  "portos-skydive-input",
  "portos-skydive-media",
  "portos-skydive-overlay",
  "portos-skydive-session",
  "portos-windows-desktop",
  "skydive",
+ "skydive-sound",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",

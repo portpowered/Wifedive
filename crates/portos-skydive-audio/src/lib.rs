@@ -1,16 +1,17 @@
-//! Skydive's audio lanes (Skydive Windows plan §5.2, W7 and W8): devices on Windows, Opus and
-//! host-pushed samples on Windows, macOS and Linux.
+//! Skydive's audio lanes (Skydive Windows plan §5.2, W7 and W8): Opus and host-pushed samples on
+//! Windows, macOS and Linux, and the supervisor that keeps a lane on a device. The devices
+//! themselves are `skydive-sound`'s (WASAPI on Windows).
 //!
-//! **Up (W7):** the microphone, captured by WASAPI in the communications
-//! category so Windows runs its echo cancellation on it, or a WAV file
+//! **Up (W7):** the microphone (on Windows captured by WASAPI in the communications
+//! category so Windows runs its echo cancellation on it), or a WAV file
 //! replayed in real time for tests ([`source`]); resampled to 48 kHz mono and
 //! encoded as Opus, one packet every 20 ms ([`AudioUp`]). Frame indices are
 //! contiguous and the RTP time goes up by 960 a packet; it also moves on by
 //! what [`AudioUp::discard`] threw away and by the time the microphone was
 //! gone, so it follows capture time.
 //!
-//! **Down (W8):** the model's Opus packets, decoded and played through a
-//! WASAPI render stream ([`AudioDown`]). That stream is the echo reference:
+//! **Down (W8):** the model's Opus packets, decoded and played through the
+//! speaker (on Windows a WASAPI render stream) ([`AudioDown`]). That stream is the echo reference:
 //! the microphone's echo canceller is pointed at the same (default
 //! communications) endpoint, and pointed again when Windows switches it.
 //!
@@ -59,16 +60,17 @@
 //! The pure parts build and test on every system: [`counters`], [`level`],
 //! [`resample`], [`wav`], [`source`] (the WAV replay), [`pushed`], the play
 //! queue and the device supervisor. The Opus lanes need libopus, built from
-//! its bundled source (Windows, macOS and Linux, as in `skydive-rtc`); the
-//! devices are Windows only (`wasapi`).
+//! its bundled source (Windows, macOS and Linux, as in `skydive-rtc`).
 //!
-//! `unsafe` is allowed only in `wasapi`, where each block makes one call or
-//! pointer access and says why it is sound.
+//! **The devices are their own package**, `skydive-sound` (WASAPI on Windows;
+//! platform plan P1 step 5): it builds them on the device supervisor and the
+//! sample queues in [`backend`], and the lanes on them with
+//! [`AudioUp::with_microphone`] and [`AudioDown::with_speaker`]. This crate
+//! has no system calls and no `unsafe`.
 
-// Without libopus (other systems) the lanes are left out, and without WASAPI
-// (macOS and Linux too) the device supervisor is driven only by tests: the
-// parts only they use would warn as unused.
-#![cfg_attr(not(windows), allow(dead_code))]
+// Without libopus (other systems) the lanes are left out: the parts only they
+// use would warn as unused.
+#![cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 
 mod anchor;
 pub use anchor::{CapturePacket, Continuity, SampleAnchor};
@@ -89,9 +91,16 @@ pub mod wav;
 mod down;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod up;
-#[cfg(windows)]
-#[allow(unsafe_code)]
-mod wasapi;
+
+/// What a sound device package builds its devices from: the supervisor that keeps a lane on a
+/// device ([`Supervisor`], one attempt at a time on a device thread of its own), the device
+/// notifications it follows ([`DeviceEvents`]), and the queues a device thread meets the lanes at
+/// ([`CaptureQueue`] up, [`PlayQueue`] down). `skydive-sound` and the tests' fakes use it.
+pub mod backend {
+    pub use crate::device::{CaptureQueue, DeviceThread, Ready, failed};
+    pub use crate::lane::{Attempt, DeviceEvents, Flow, Open, Opened, Supervisor};
+    pub use crate::play::{PlayQueue, Popped};
+}
 
 pub use counters::{AudioCounters, AudioCounts};
 pub use device::{START_TIMEOUT, StartWait};
@@ -104,8 +113,6 @@ pub use source::{PcmSource, WavEnd, WavSource};
 pub use status::{AecEffect, DeviceState, DeviceStatus, EchoCancellation, MicReport};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use up::AudioUp;
-#[cfg(windows)]
-pub use wasapi::{MicConfig, SpeakerConfig, microphone_named};
 
 /// The Opus clock, and the rate of every sample queue in the crate.
 pub const RATE: u32 = 48_000;

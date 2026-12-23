@@ -90,5 +90,10 @@ portos-skydive-audio = { path = "../portos-skydive-audio", features = ["test-uti
 # dependency already in this crate's graph (through serde_json); nothing is downloaded.
 serde.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# The owner-run voice tests' speaker (`tests/g3/voice.rs`): the sound devices' own package. A
+# workspace crate; nothing is downloaded.
+skydive-sound = { path = "../skydive-sound" }
+
 [lints]
 workspace = true

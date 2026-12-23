@@ -20,7 +20,6 @@ use portos_skydive_input::executor::{FixedMap, MapSource};
 use portos_skydive_input::fake::FakeSink;
 use portos_skydive_session::edge::audio::AudioStart;
 #[cfg(windows)]
-use portos_skydive_session::edge::audio::SystemAudio;
 use portos_skydive_session::edge::capture::avatar::Pids as AvatarPids;
 use portos_skydive_session::edge::desktop::{DesktopStart, NoDesktop};
 use portos_skydive_session::edge::hooks::{HookStart, NoHooks};
@@ -429,10 +428,10 @@ fn audio(config: &SkydiveConfig) -> Option<Box<dyn AudioStart>> {
 /// in; else (or with none named) the default communications microphone. The name is not logged:
 /// it can carry a person's name.
 #[cfg(windows)]
-fn system_audio(microphone: Option<&str>) -> SystemAudio {
-    let mut audio = SystemAudio::default();
+fn system_audio(microphone: Option<&str>) -> skydive_windows::audio::SystemAudio {
+    let mut audio = skydive_windows::audio::SystemAudio::default();
     if let Some(name) = microphone {
-        audio.microphone.endpoint = portos_skydive_audio::microphone_named(name);
+        audio.microphone.endpoint = skydive_windows::audio::microphone_named(name);
         if audio.microphone.endpoint.is_none() {
             tracing::info!("skydive: the chosen microphone is not plugged in; the call uses the default one");
         }

@@ -49,7 +49,7 @@ struct Inner {
 }
 
 /// Shared by the down lane and the speaker thread (or a [`PlayTap`]).
-pub(crate) struct PlayQueue {
+pub struct PlayQueue {
     inner: Mutex<Inner>,
     counters: Arc<AudioCounters>,
 }
@@ -63,12 +63,12 @@ impl fmt::Debug for PlayQueue {
 
 /// What one [`PlayQueue::pop`] gave the speaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Popped {
+pub struct Popped {
     /// Samples that were real audio (the rest is silence).
-    pub(crate) got: usize,
+    pub got: usize,
     /// A clear came since the last pop: the speaker throws away what it
     /// took before and has not written yet.
-    pub(crate) flushed: bool,
+    pub flushed: bool,
 }
 
 impl PlayQueue {
@@ -121,7 +121,7 @@ impl PlayQueue {
 
     /// The speaker wants `n` samples: `emit` gets up to `n` queued ones;
     /// the speaker plays silence for the rest.
-    pub(crate) fn pop(&self, n: usize, mut emit: impl FnMut(f32)) -> Popped {
+    pub fn pop(&self, n: usize, mut emit: impl FnMut(f32)) -> Popped {
         let mut q = self.lock();
         let flushed = std::mem::take(&mut q.flushed);
         if !q.primed && !q.samples.is_empty() && (q.samples.len() >= PRIME || q.waited >= TAIL_WAIT) {

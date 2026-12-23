@@ -7,7 +7,8 @@
 //!
 //! The session engine's source names none of the worker's or the desktop's modules, and it has no
 //! Windows desktop edge: its Windows adapters live in the Windows desktop package,
-//! `skydive-windows`, behind the engine's own traits (platform plan, P1 step 5).
+//! `skydive-windows`, behind the engine's own traits, and the sound devices in their own package,
+//! `skydive-sound` (platform plan, P1 step 5).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -17,8 +18,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// The engine box.
-const ENGINE: [&str; 9] = [
+/// The engine box. `skydive-sound` (the system's microphone and speaker) is in it: the facade's
+/// `microphone` opens one on Windows, and it depends on nothing but the audio crate.
+const ENGINE: [&str; 10] = [
     "skydive",
     "portos-skydive-session",
     "portos-desktop-contract",
@@ -27,6 +29,7 @@ const ENGINE: [&str; 9] = [
     "portos-skydive-media",
     "portos-skydive-input",
     "portos-skydive-audio",
+    "skydive-sound",
     "portos-skydive-overlay",
 ];
 
@@ -120,6 +123,16 @@ fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_window
             assert!(to(from, desktop).is_empty(), "{from} must not depend on {desktop}");
         }
     }
+    // The sound devices: the session engine and the audio crate have no edge to them, and the
+    // facade (its `microphone`) and the Windows desktop package (the session's `SystemAudio`) use
+    // them on Windows only.
+    for from in ["portos-skydive-session", "portos-skydive-audio"] {
+        assert!(to(from, "skydive-sound").is_empty(), "{from} must not depend on skydive-sound");
+    }
+    for from in ["skydive", "skydive-windows"] {
+        let sound = to(from, "skydive-sound");
+        assert!(!sound.is_empty() && sound.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{from}: {sound:?}");
+    }
     // The Wifedive worker wires the engine's Windows edges from the Windows desktop package, on
     // Windows only.
     let worker = to("portos-skydive", "skydive-windows");
@@ -162,6 +175,7 @@ fn off_windows_the_engine_builds_without_the_win32_crate() {
     let reached = reached(&edges, "skydive", |e| e.target.as_deref() != Some("cfg(windows)"));
     assert!(reached.contains("portos-desktop-contract"), "the engine's keys come from the contract: {reached:?}");
     assert!(!reached.contains("portos-windows-desktop"), "{reached:?}");
+    assert!(!reached.contains("skydive-sound"), "{reached:?}");
 }
 
 /// The session engine's source, every file of which is scanned.
@@ -169,7 +183,7 @@ const SESSION_SRC: &str = "../portos-skydive-session/src";
 
 /// What the session engine must not name: the Wifedive worker's modules (should one of them move
 /// in), the worker itself, and Windows desktop code.
-const DESKTOP_NAMES: [&str; 8] = [
+const DESKTOP_NAMES: [&str; 9] = [
     "crate::os",
     "crate::deps",
     "crate::analytics",
@@ -178,6 +192,7 @@ const DESKTOP_NAMES: [&str; 8] = [
     "portos_skydive::",
     "portos_windows_desktop",
     "skydive_windows",
+    "skydive_sound",
 ];
 
 /// Every `.rs` file under `path`.

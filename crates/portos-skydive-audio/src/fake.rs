@@ -185,7 +185,7 @@ impl FakeDevices {
 }
 
 /// An up lane on the fake microphone (a steady level of 0.1), waiting up
-/// to 5 s for it to open, as [`AudioUp::microphone`] does.
+/// to 5 s for it to open, as `skydive_sound::microphone` does.
 pub fn microphone_lane(devices: &Arc<FakeDevices>, counters: Arc<AudioCounters>) -> Result<AudioUp, AudioError> {
     microphone_lane_within(devices, counters, &StartWait::new())
 }

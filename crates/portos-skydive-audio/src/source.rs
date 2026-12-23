@@ -1,7 +1,7 @@
 //! Where the up lane's samples come from when it is not the microphone: a
 //! [`PcmSource`] gives 48 kHz mono samples as they are captured;
 //! [`WavSource`] replays a file in real time for tests. (The microphone is a
-//! device the lane keeps open itself: `AudioUp::microphone`.)
+//! device the lane keeps open itself: [`AudioUp::with_microphone`](crate::AudioUp::with_microphone).)
 
 use std::fmt;
 use std::time::Instant;

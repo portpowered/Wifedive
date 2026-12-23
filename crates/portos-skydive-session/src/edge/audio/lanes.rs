@@ -4,8 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender};
 
-#[cfg(windows)]
-use portos_skydive_audio::{AudioCounters, AudioError, StartWait};
 use portos_skydive_audio::{AudioDown, AudioUp, DeviceStatus, LevelReader};
 use portos_skydive_transport::transport::Outbound;
 
@@ -16,25 +14,6 @@ use super::{AudioCtx, AudioView, TICK_NS, rtp_at, state_code, what};
 pub struct AudioLanes {
     pub up: AudioUp,
     pub down: Option<AudioDown>,
-}
-
-/// The system's microphone and speaker: by default the default communications devices, followed
-/// as Windows switches them, the microphone with the OS echo cancellation pointed at the speaker.
-#[cfg(windows)]
-#[derive(Debug, Clone, Default)]
-pub struct SystemAudio {
-    pub microphone: portos_skydive_audio::MicConfig,
-    pub speaker: portos_skydive_audio::SpeakerConfig,
-}
-
-#[cfg(windows)]
-impl super::AudioStart for SystemAudio {
-    fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        // The speaker first: it is the microphone's echo reference. One wait for the two.
-        let down = AudioDown::speaker_within(self.speaker, counters.clone(), wait)?;
-        let up = AudioUp::microphone_within(self.microphone, counters, wait)?;
-        Ok(AudioLanes { up, down: Some(down) })
-    }
 }
 
 /// Sends one packet; whether the link took it (full or gone: the up lane counts it dropped).

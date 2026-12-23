@@ -15,10 +15,10 @@ use windows::Win32::System::Com::CLSCTX_ALL;
 
 use super::watch::watch;
 use super::{Com, Stream, WAIT_MS, aec, endpoint, os};
-use crate::device::{CaptureQueue, Ready, failed};
-use crate::lane::{Attempt, DeviceEvents, Flow, Open, Opened, Supervisor};
-use crate::resample::ToMono48k;
-use crate::{AudioError, MicReport};
+use portos_skydive_audio::backend::{Attempt, DeviceEvents, Flow, Open, Opened, Supervisor};
+use portos_skydive_audio::backend::{CaptureQueue, Ready, failed};
+use portos_skydive_audio::resample::ToMono48k;
+use portos_skydive_audio::{AudioError, MicReport};
 
 /// Which microphone, and how.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +175,7 @@ fn pump(
     let mut convert = ToMono48k::new(stream.rate, stream.channels);
     let (mut interleaved, mut mono) = (Vec::new(), Vec::new());
     // Where the device position should be for the next packet.
-    let mut continuity = crate::anchor::Continuity::new(stream.rate);
+    let mut continuity = portos_skydive_audio::Continuity::new(stream.rate);
     while !stop.load(Ordering::Relaxed) {
         // On a timeout too: a missed event must not strand data.
         stream.event.wait(WAIT_MS);
@@ -204,10 +204,10 @@ fn pump(
 fn take_packet(
     capture: &IAudioCaptureClient,
     format: (usize, u32),
-    continuity: &mut crate::anchor::Continuity,
+    continuity: &mut portos_skydive_audio::Continuity,
     queue: &CaptureQueue,
     out: &mut Vec<f32>,
-) -> Result<crate::SampleAnchor, AudioError> {
+) -> Result<portos_skydive_audio::SampleAnchor, AudioError> {
     // IAudioCaptureClient reports its QPC reading in 100 ns units.
     const NS_PER_QPC_UNIT: u64 = 100;
     let (channels, rate) = format;
@@ -227,14 +227,14 @@ fn take_packet(
         out.resize(usize::try_from(packet.fill).unwrap_or(0) * channels, 0.0);
     }
     let fill = (out.len() / channels) as u64;
-    let anchor = crate::SampleAnchor {
+    let anchor = portos_skydive_audio::SampleAnchor {
         qpc_ns: (!flag(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0))
-            .then(|| qpc.saturating_mul(NS_PER_QPC_UNIT).saturating_sub(fill * crate::NS_PER_S / u64::from(rate))),
+            .then(|| qpc.saturating_mul(NS_PER_QPC_UNIT).saturating_sub(fill * portos_skydive_audio::NS_PER_S / u64::from(rate))),
         rate,
         position: position.saturating_sub(packet.missing),
         restart: packet.restart,
         gap: packet.gap,
-        synthetic: fill * u64::from(crate::RATE) / u64::from(rate),
+        synthetic: fill * u64::from(portos_skydive_audio::RATE) / u64::from(rate),
         dropped: 0,
     };
     let n = frames as usize * channels;
@@ -258,9 +258,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Follow, REFERENCE_RETRY};
-    use crate::AudioCounters;
-    use crate::device::CaptureQueue;
-    use crate::lane::{DeviceEvents, Flow};
+    use portos_skydive_audio::AudioCounters;
+    use portos_skydive_audio::backend::CaptureQueue;
+    use portos_skydive_audio::backend::{DeviceEvents, Flow};
 
     /// Wakes `follow` at `now`; the ids it tried to point at, each answered `took`.
     fn wake(follow: &mut Follow<'_>, queue: &CaptureQueue, now: Instant, took: bool) -> Vec<String> {

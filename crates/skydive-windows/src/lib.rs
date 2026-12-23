@@ -25,6 +25,8 @@
 //! - [`capture`]: the capture lane on the screen (the media crate's `MediaPipeline` as the lane's
 //!   `FrameSource`) and where the droid's avatar windows are, for the engine's `AvatarWatch`.
 //! - [`overlay`]: the layered window the engine's overlay thread paints on.
+//! - [`audio`]: the system's microphone and speaker (`skydive-sound`'s devices) as the engine's
+//!   audio edge (`AudioStart`).
 //! - [`edges`]: the low-level input hooks (`HookStart`), the session watch (`DesktopStart`) and the
 //!   display grant's window probe (`WindowProbe`).
 //! - [`hooks`]: the physical input monitor (W12) those hooks run: `WH_MOUSE_LL` and
@@ -42,6 +44,8 @@
 
 pub mod place;
 
+#[cfg(windows)]
+pub mod audio;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
