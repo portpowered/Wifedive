@@ -14,7 +14,8 @@
 //! Strings are not scanned: a tunable string (a URL, a path, a name) is a `const` or a setting by
 //! review, while messages and reason ids stay inline.
 //!
-//! Every `crates/portos-skydive*` crate is found automatically, as in `skydive_size.rs`.
+//! Every `crates/portos-skydive*` crate is found automatically, as in `skydive_size.rs`, and the
+//! packages Skydive's Windows edges and sound devices moved to ([`MOVED_TO`]) are scanned with them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -122,13 +123,9 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         &["4", "8", "16", "20"],
         "the binary history frame's header offsets and field widths (spec 5.8)",
     ),
-    (
-        "portos-skydive-audio/src/wasapi/mod.rs",
-        &["4", "22", "32"],
-        "WAVEFORMATEXTENSIBLE: 32-bit float samples of 4 bytes, `cbSize` 22 (mmreg.h)",
-    ),
-    ("portos-skydive-audio/src/wasapi/capture.rs", &["4"], "bytes per f32 sample"),
-    ("portos-skydive-audio/src/wasapi/render.rs", &["4"], "bytes per f32 sample"),
+    ("skydive-sound/src/wasapi/mod.rs", &["4", "22", "32"], "WAVEFORMATEXTENSIBLE: 32-bit float samples of 4 bytes, `cbSize` 22 (mmreg.h)"),
+    ("skydive-sound/src/wasapi/capture.rs", &["4"], "bytes per f32 sample"),
+    ("skydive-sound/src/wasapi/render.rs", &["4"], "bytes per f32 sample"),
     (
         "portos-skydive-media/src/stime.rs",
         &["3", "6", "8", "16", "24", "31", "32", "40", "128", "255", "512", "4294967295"],
@@ -161,15 +158,27 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "Win32 virtual-key codes: mouse buttons, generic modifiers, 0xFF reserved (WinUser.h)",
     ),
     (
-        "portos-skydive-input/src/monitor.rs",
+        "skydive-windows/src/hooks.rs",
         &["3", "4", "16"],
         "X buttons 1 and 2 (buttons 3 and 4) and `mouseData`'s high word (WinUser.h `MSLLHOOKSTRUCT`)",
     ),
+    // The add-on's own desktop surface (part 2, E1), scanned since its package took the session's
+    // Windows edges.
+    (
+        "skydive-windows/src/place.rs",
+        &["3", "4", "33", "40", "44", "46", "60", "64", "91", "93", "111", "120", "144", "163", "165", "255"],
+        "Win32 extended virtual keys (WinUser.h), a wheel notch of 120 (`WHEEL_DELTA`) rounded at half, the H.264 encoder's 64-pixel smallest side, and 3-byte RGB to 4-byte opaque RGBA",
+    ),
+    ("skydive-windows/src/desktop.rs", &["4"], "bytes per RGBA pixel"),
 ];
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
+
+/// Skydive packages outside the `portos-skydive*` names: the Windows desktop package and the sound
+/// devices (platform plan P1 step 5), scanned with the Skydive crates.
+const MOVED_TO: &[&str] = &["skydive-windows", "skydive-sound"];
 
 /// The droid's call path, scanned with the Skydive crates.
 const DROID: &[&str] = &[
@@ -201,7 +210,9 @@ fn scanned() -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates).unwrap() {
         let dir = entry.unwrap().path();
-        if dir.is_dir() && dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portos-skydive")) {
+        if dir.is_dir()
+            && dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portos-skydive") || MOVED_TO.iter().any(|m| n == *m))
+        {
             rust_files(&dir.join("src"), &mut files);
         }
     }

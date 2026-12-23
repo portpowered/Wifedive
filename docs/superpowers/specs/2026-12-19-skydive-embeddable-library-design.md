@@ -142,6 +142,14 @@ moving to a separate repository now (churn before the boundary is proven).
 > **Done (2026-12-22, platform plan P1 step 4).** The engine now lives in `crates/portos-skydive-session`
 > (session, edge, run loop, rings, clock, latency, recording, trace, perf), with its tests. `skydive`
 > depends on it and not on `portos-skydive`; the worker keeps the overlay window and the perf publisher.
+>
+> **In code (platform plan P1 step 5).** `skydive-windows` is the Windows desktop package: it implements
+> the engine's traits on this computer (the capture lane on the media pipeline and the avatar's windows,
+> the overlay window, the hooks, the `SendInput` sink and display list, the session watch, the window
+> probe with spotlight's open, and the system audio edge), and the worker wires them in. WASAPI is its
+> own package, `skydive-sound`. `portos-skydive-input` and `portos-skydive-audio` no longer build Win32
+> code. Not moved: MF encode and the DXGI/WGC capture stay inside `portos-skydive-media`, and the grant
+> stays the engine's through `portos-computer-use` until step 1 of section 12.
 
 ```text
 crates/

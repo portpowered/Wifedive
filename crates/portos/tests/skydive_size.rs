@@ -11,7 +11,8 @@
 //! A code line is a non-blank, non-comment line before the first `#[cfg(test)]`. A file named
 //! `tests.rs` (the target of a `#[cfg(test)] mod tests;`) is test code and is not counted. Every
 //! `crates/portos-skydive*` crate is found automatically, so a new Skydive crate is covered from the day it
-//! exists.
+//! exists; the packages Skydive's Windows edges and sound devices moved to ([`MOVED_TO`]) are covered
+//! with them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -37,12 +38,19 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every `crates/portos-skydive*` crate directory.
+/// Skydive packages outside the `portos-skydive*` names: the Windows desktop package and the sound
+/// devices (platform plan P1 step 5).
+const MOVED_TO: &[&str] = &["skydive-windows", "skydive-sound"];
+
+/// Every `crates/portos-skydive*` crate directory, and [`MOVED_TO`].
 fn skydive_crates() -> Vec<PathBuf> {
     let mut crates: Vec<PathBuf> = std::fs::read_dir(repo().join("crates"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portos-skydive")))
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portos-skydive") || MOVED_TO.iter().any(|m| n == *m))
+        })
         .collect();
     crates.sort();
     crates
