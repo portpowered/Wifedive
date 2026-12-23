@@ -37,7 +37,7 @@ unsafe impl Send for AsyncResult {}
 
 /// The MMCSS task of the work queue the encoder's events are delivered on, and of the encoder's
 /// own threads when it offers to register them: "Games", the task the Skydive loop's thread joins
-/// too (`portos-skydive`'s `priority::Task::Games`).
+/// too (`portos-skydive`'s `edge::platform::Task::Games`).
 pub(super) const MMCSS_TASK: PCWSTR = w!("Games");
 /// The work queue's base priority relative to its task: the task's own.
 const QUEUE_BASE_PRIORITY: i32 = 0;

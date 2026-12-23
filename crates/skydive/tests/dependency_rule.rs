@@ -150,25 +150,14 @@ const ENGINE_MODULES: [&str; 14] = [
 
 /// What the engine's modules must not name: the plugin's and the desktop's modules of
 /// `portos-skydive`, which stay behind when the engine moves, and Windows code.
-const DESKTOP_NAMES: [&str; 8] = [
+const DESKTOP_NAMES: [&str; 7] = [
     "crate::os",
     "crate::deps",
     "crate::analytics",
-    "crate::priority",
     "crate::ledger_file",
     "crate::build_info",
     "portos_windows_desktop",
     "portos_skydive_input::Monitor",
-];
-
-/// The engine's ties to them still to cut (step 3), as (file under `crates/portos-skydive/src`,
-/// name). Each entry must still exist: remove it when its tie goes.
-const ENGINE_TIES: [(&str, &str); 4] = [
-    // The loop's high-resolution timer, thread priority and the store's atomic replace.
-    ("edge/clock.rs", "crate::os"),
-    ("run_loop.rs", "crate::priority"),
-    ("edge/capture.rs", "crate::priority"),
-    ("edge/store/disk.rs", "crate::os"),
 ];
 
 /// The Windows edges still inside the engine's modules, which step 5 gathers in the Windows desktop
@@ -204,16 +193,13 @@ fn the_engine_modules_name_no_desktop_module_but_the_listed_ties() {
         let text = std::fs::read_to_string(file).unwrap();
         // Code only: a doc comment may still say where a thing came from.
         let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
-        for needle in DESKTOP_NAMES.iter().chain(ENGINE_TIES.iter().map(|(_, n)| n)) {
+        for needle in DESKTOP_NAMES {
             if code.iter().any(|l| l.contains(needle)) {
                 found.insert((name.clone(), (*needle).to_owned()));
             }
         }
     }
-    let bad: Vec<_> = found.iter().filter(|(f, n)| !ENGINE_TIES.contains(&(f.as_str(), n.as_str()))).collect();
-    assert!(bad.is_empty(), "the engine names desktop modules: {bad:?}");
-    let stale: Vec<_> = ENGINE_TIES.iter().filter(|(f, n)| !found.contains(&((*f).to_owned(), (*n).to_owned()))).collect();
-    assert!(stale.is_empty(), "these ties are cut; remove them from ENGINE_TIES: {stale:?}");
+    assert!(found.is_empty(), "the engine names desktop modules: {found:?}");
     for file in WINDOWS_FILES {
         assert!(src.join(file).is_file(), "{file} moved: update WINDOWS_FILES");
     }

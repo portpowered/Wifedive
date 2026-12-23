@@ -266,7 +266,7 @@ where
 {
     // The lane waits on the encoder for every frame: it should wake as soon as a frame is out.
     // Held for the thread's life and reverted on it.
-    let raised = crate::priority::TimeCritical::above_normal();
+    let raised = crate::edge::platform::TimeCritical::above_normal();
     let source = match build() {
         Ok(s) => s,
         Err(e) => {

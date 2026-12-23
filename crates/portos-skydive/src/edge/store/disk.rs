@@ -134,10 +134,7 @@ impl Disk for OsDisk {
     }
 
     fn replace(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        #[cfg(windows)]
-        return crate::os::replace_file(from, to);
-        #[cfg(not(windows))]
-        fs::rename(from, to)
+        super::super::platform::replace_file(from, to)
     }
 }
 

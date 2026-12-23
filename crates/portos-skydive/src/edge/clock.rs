@@ -98,48 +98,7 @@ impl LoopClock for OsClock {
     }
 }
 
-#[cfg(windows)]
-pub(crate) use crate::os::LoopWaker as Waker;
-
-/// Not Windows (development builds only): a condition variable, whose timeouts are precise enough
-/// there.
-#[cfg(not(windows))]
-pub(crate) struct Waker {
-    woken: std::sync::Mutex<bool>,
-    changed: std::sync::Condvar,
-}
-
-#[cfg(not(windows))]
-impl Waker {
-    #[allow(clippy::unnecessary_wraps)] // the Windows one can fail
-    pub(crate) fn new() -> std::io::Result<Self> {
-        Ok(Self { woken: std::sync::Mutex::new(false), changed: std::sync::Condvar::new() })
-    }
-
-    pub(crate) fn wake(&self) {
-        *self.woken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-        self.changed.notify_all();
-    }
-
-    #[allow(clippy::unused_self)] // the Windows one counts its fallbacks
-    pub(crate) const fn fallbacks(&self) -> u64 {
-        0
-    }
-
-    pub(crate) fn wait(&self, ns: u64) -> bool {
-        let end = std::time::Instant::now() + std::time::Duration::from_nanos(ns);
-        let mut woken = self.woken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !*woken {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            woken = self.changed.wait_timeout(woken, left).map_or_else(|p| p.into_inner().0, |(g, _)| g);
-        }
-        *woken = false;
-        true
-    }
-}
+pub(crate) use super::platform::Waker;
 
 #[cfg(test)]
 mod tests {

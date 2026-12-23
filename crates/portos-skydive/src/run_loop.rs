@@ -17,7 +17,7 @@
 //! It measures itself without allocating: each tick's duration and how late each wait woke, in
 //! fixed histograms; a tick longer than `TICK_NS` is reported to the core (`note_overrun`), and
 //! one over [`SLOW_TICK_NS`] also sends an `e2e.slow_tick` row with what it drained and routed.
-//! On Windows the thread runs as a time-critical thread (`priority::TimeCritical`).
+//! On Windows the thread runs as a time-critical thread (`edge::platform::TimeCritical`).
 
 mod drain;
 mod route;
@@ -54,7 +54,7 @@ pub const SLOW_TICK_NS: u64 = 2_000_000;
 pub const LATE_WAKE_NS: u64 = 1_000_000;
 
 /// The MMCSS task the loop thread joins.
-const LOOP_TASK: crate::priority::Task = crate::priority::Task::Games;
+const LOOP_TASK: crate::edge::platform::Task = crate::edge::platform::Task::Games;
 
 /// Why the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +149,7 @@ impl Loop {
     pub fn spawn(self, stop: Arc<AtomicBool>) -> std::io::Result<JoinHandle<LoopReport>> {
         std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || {
             // Reverted when the loop returns, before the thread ends.
-            let _critical = crate::priority::TimeCritical::enter(LOOP_TASK);
+            let _critical = crate::edge::platform::TimeCritical::enter(LOOP_TASK);
             self.run(&stop)
         })
     }
