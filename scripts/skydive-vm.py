@@ -464,29 +464,52 @@ def cgroup(t):
     return f"/sys/fs/cgroup/system.slice/docker-{cid.strip()}.scope"
 
 
-def trial_resources(t):
+def fresh_container(t):
+    """Starts the idle container again, so its memory peak is the next run's; returns its cgroup.
+    Refuses while the VM compiles, which would skew the figures."""
     _, busy = t.ssh("pgrep -c rustc || true")
     if busy.strip() not in ("", "0"):
         fail(f"the VM is compiling ({busy.strip()} rustc): its figures would be wrong; try again later")
-    seconds = t.args.seconds
-    # A fresh container, so its memory peak is this run's.
     _, image = t.ssh(f"docker inspect --format '{{{{.Config.Image}}}}' {CONTAINER}")
-    t.vm.run(["docker", "rm", "-f", CONTAINER])
-    t.vm.run(["docker", "run", "-d", "--name", CONTAINER, *RUN_FLAGS, *IDLE_FLAGS, image.strip(), "idle"])
-    group = cgroup(t)
+    t.ssh(f"docker rm -f {CONTAINER}")
+    t.ssh(" ".join(["docker", "run", "-d", "--name", CONTAINER, *(shlex.quote(f) for f in RUN_FLAGS), *IDLE_FLAGS, image.strip(), "idle"]))
+    return cgroup(t)
+
+
+def trial_vm_plain(t):
+    """R6's VM half: the local trial's run, in the container, with no `join` (no video to encode)."""
+    seconds = t.args.seconds
+    group = fresh_container(t)
+    _, cpu0 = t.ssh(f"grep usage_usec {group}/cpu.stat")
+    code, out = t.ssh(f"docker exec {CONTAINER} skydive-roborock --config {CONFIG} --log json {' '.join(SIM_RUN)} --seconds {seconds}",
+                      timeout=seconds + 120)
+    _, cpu1 = t.ssh(f"grep usage_usec {group}/cpu.stat")
+    _, peak = t.ssh(f"cat {group}/memory.peak")
+    cpu = (int(cpu1.split()[1]) - int(cpu0.split()[1])) / 1e6
+    summary = (json_of(out.splitlines(), "summary") or [{}])[-1]
+    panels = summary.get("panels") or 0
+    t.note(f"{seconds} s run in the container: exit {code}, {summary.get('moves')} moves, {panels or '?'} panels drawn")
+    t.note(f"R1 container: memory.peak {int(peak) / 2**20:.0f} MiB; R2: {cpu:.1f} CPU s ({cpu / seconds * 100:.0f}% of one core)" +
+           (f" = {cpu / panels * 1000:.1f} ms per panel" if panels else ""))
+    t.expect(code == 0, "the run exited 0")
+
+
+def trial_resources(t):
+    seconds = t.args.seconds
+    group = fresh_container(t)
     _, cpu0 = t.ssh(f"grep usage_usec {group}/cpu.stat")
     samples = []
 
     def sample(trial):
-        while not done.is_set():
+        # From the connection on, for the run's length (`join` waits for this before it returns).
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
             _, out = trial.ssh(f"docker stats --no-stream --format '{{{{.MemUsage}}}}' {CONTAINER}")
             match = re.match(r"([\d.]+)(KiB|MiB|GiB)", out.strip())
             if match:
                 samples.append(float(match.group(1)) * {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}[match.group(2)])
 
-    done = threading.Event()
-    code, lines, wall, desk = t.join([*SIM_RUN, "--session", "trial-resources", "--seconds", str(seconds)], during=lambda tr: sample(tr))
-    done.set()
+    code, lines, wall, desk = t.join([*SIM_RUN, "--session", "trial-resources", "--seconds", str(seconds)], during=sample)
     _, cpu1 = t.ssh(f"grep usage_usec {group}/cpu.stat")
     _, peak = t.ssh(f"cat {group}/memory.peak")
     container_cpu = (int(cpu1.split()[1]) - int(cpu0.split()[1])) / 1e6
@@ -541,6 +564,7 @@ TRIALS = {
     "az3-expiry": trial_az3_expiry,
     "resources": trial_resources,
     "local": trial_local,
+    "vm-plain": trial_vm_plain,
 }
 # `all`: everything but the long expiry wait and the paired runs.
 QUICK = ["az1-smoke", "az3-volume", "az2-far-seconds", "az2-join-stop", "az2-join-break", "az2-relay-lost", "az2-container-stop",
