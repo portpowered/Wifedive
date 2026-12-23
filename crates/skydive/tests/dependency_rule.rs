@@ -163,7 +163,7 @@ const DESKTOP_NAMES: [&str; 8] = [
 
 /// The engine's ties to them still to cut (step 3), as (file under `crates/portos-skydive/src`,
 /// name). Each entry must still exist: remove it when its tie goes.
-const ENGINE_TIES: [(&str, &str); 11] = [
+const ENGINE_TIES: [(&str, &str); 10] = [
     // The overlay's start, defined by the desktop's deps.
     ("session.rs", "crate::deps"),
     ("edge/overlay/fake.rs", "crate::deps"),
@@ -177,8 +177,6 @@ const ENGINE_TIES: [(&str, &str); 11] = [
     ("run_loop.rs", "crate::priority"),
     ("edge/capture.rs", "crate::priority"),
     ("edge/store/disk.rs", "crate::os"),
-    // The file retry helper, in the held-input file's module.
-    ("edge/store/disk.rs", "crate::ledger_file"),
     // The build stamp each recording notes.
     ("trace/files.rs", "crate::build_info"),
 ];

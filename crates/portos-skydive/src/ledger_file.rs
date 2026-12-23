@@ -23,31 +23,12 @@ use portos_skydive_input::coords::ScreenPx;
 use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError};
 use serde_json::{Value, json};
 
+use crate::edge::store::disk::retried;
+
 /// The file's name in the instance's data directory.
 pub const FILE_NAME: &str = "skydive-held.json";
 /// The file a call writes and removes at its start, to learn whether the data directory can be written.
 const PROBE_NAME: &str = "skydive-probe.tmp";
-/// Tries of a write (a virus scanner or an indexer may hold the file a moment), and the wait between.
-const TRIES: u32 = 3;
-const TRY_GAP: Duration = Duration::from_millis(10);
-
-/// Runs `f` up to [`TRIES`] times, [`TRY_GAP`] apart (about 30 ms in all), until it succeeds.
-///
-/// # Errors
-/// The last try's error.
-pub(crate) fn retried<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut tries = 1;
-    loop {
-        match f() {
-            Err(_) if tries < TRIES => {
-                tries += 1;
-                std::thread::sleep(TRY_GAP);
-            }
-            done => return done,
-        }
-    }
-}
-
 /// Whether files can be written in `data_dir`: one is written and removed. A call on the real
 /// desktop checks this first, so the held-input file never fails mid-call.
 ///
