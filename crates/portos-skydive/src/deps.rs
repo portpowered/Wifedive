@@ -234,14 +234,14 @@ fn real_input(
     use portos_skydive_session::edge::grant::GrantedMaps;
     use portos_skydive_session::edge::hint::HintSink;
 
-    use crate::desktop_edges::{OsDesktop, OsProbe};
     use crate::ledger_file::LedgerSink;
+    use skydive_windows::edges::{OsDesktop, OsProbe};
 
     check_data_dir(config)?;
-    let grant = call_grant(config, &crate::os::displays())?;
+    let grant = call_grant(config, &skydive_windows::os::displays())?;
     let bounds = grant.display().ok_or_else(|| DISPLAY_OFF.to_rpc_error())?.bounds;
     let grant = Arc::new(Mutex::new(grant));
-    let overlay = crate::overlay_window::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
+    let overlay = skydive_windows::overlay::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
     grant.lock().unwrap_or_else(PoisonError::into_inner).add_own_window(overlay.hwnd);
     let flags = Arc::new(CallFlags::default());
     let maps = Arc::new(GrantedMaps::new(maps, Arc::clone(&grant), Box::new(OsProbe), Arc::clone(&flags)));
@@ -291,7 +291,7 @@ pub(crate) fn call_grant(
 fn worker_processes() -> Vec<u32> {
     let me = std::process::id();
     #[cfg(windows)]
-    let parent = crate::os::parent_process();
+    let parent = skydive_windows::os::parent_process();
     #[cfg(not(windows))]
     let parent: Option<u32> = None;
     std::iter::once(me).chain(parent).collect()
@@ -403,7 +403,7 @@ fn hooks(config: &SkydiveConfig) -> Box<dyn HookStart> {
         return Box::new(NoHooks);
     }
     #[cfg(windows)]
-    return Box::new(crate::desktop_edges::WindowsHooks {
+    return Box::new(skydive_windows::edges::WindowsHooks {
         hotkey: config.hotkey.as_deref().and_then(|text| portos_skydive_input::chord::shortcut(text).ok()),
         pointer_deadzone_px: config.pointer_deadzone_px,
         ..Default::default()

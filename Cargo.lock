@@ -3465,7 +3465,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4620,12 +4619,17 @@ dependencies = [
 name = "skydive-windows"
 version = "0.8.3"
 dependencies = [
+ "portos-computer-use",
+ "portos-jsonrpc 0.8.3",
  "portos-skydive-input",
  "portos-skydive-media",
+ "portos-skydive-overlay",
  "portos-skydive-session",
  "portos-windows-desktop",
  "skydive",
+ "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

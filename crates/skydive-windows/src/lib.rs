@@ -24,8 +24,18 @@
 //!
 //! - [`capture`]: the capture lane on the screen (the media crate's `MediaPipeline` as the lane's
 //!   `FrameSource`) and where the droid's avatar windows are, for the engine's `AvatarWatch`.
+//! - [`overlay`]: the layered window the engine's overlay thread paints on.
+//! - [`edges`]: the low-level input hooks (`HookStart`), the session watch (`DesktopStart`) and the
+//!   display grant's window probe (`WindowProbe`).
+//! - [`os`]: the Win32 reads those make (windows, displays, session notifications).
+//!
+//! Policy is not here: the display grant (`portos-computer-use`) and the engine decide; these only
+//! report what they see and do what they are told.
 //!
 //! Off Windows only the plain arithmetic ([`place`]) is built.
+
+// Denied everywhere but `os`, the module that calls Win32 itself.
+#![deny(unsafe_code)]
 
 pub mod place;
 
@@ -33,6 +43,13 @@ pub mod place;
 pub mod capture;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+pub mod edges;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod os;
+#[cfg(windows)]
+pub mod overlay;
 
 #[cfg(windows)]
 pub use desktop::{Capture, Desktop, DesktopInput, desktop};

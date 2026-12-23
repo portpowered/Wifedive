@@ -1,7 +1,7 @@
-//! The Windows implementations of the engine's edge traits: the low-level input hooks
+//! The Windows implementations of the session engine's edge traits: the low-level input hooks
 //! ([`WindowsHooks`], a [`HookStart`]), the session watch ([`OsDesktop`], a [`DesktopStart`]) and
-//! the display grant's window probe ([`OsProbe`], a [`WindowProbe`]). The plugin's deps build them
-//! for a call to the real server; the engine knows only the traits.
+//! the display grant's window probe ([`OsProbe`], a [`WindowProbe`]). The Wifedive worker's deps
+//! build them for a call to the real server; the engine knows only the traits.
 
 use std::io;
 use std::sync::Arc;
@@ -156,7 +156,7 @@ impl WindowProbe for OsProbe {
     }
 
     fn open(&self, grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
-        spotlight::open(grant, query, permitted)
+        open_application(grant, query, permitted)
     }
 
     fn window_at(&self, at: ScreenPoint) -> Option<WindowInfo> {
@@ -170,4 +170,17 @@ impl WindowProbe for OsProbe {
     fn displays(&self) -> Vec<DisplayInfo> {
         os::displays()
     }
+}
+
+/// Opens the application `query` names through the computer-use engine's native backend, on the
+/// grant's display; the engine's `DisplayGrant::open_application` decides whether it may.
+fn open_application(grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
+    use portos_computer_use::{DisplayGrant, LocalBackend};
+    let backend = LocalBackend::named("native").ok_or_else(spotlight::unavailable)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|_| spotlight::unavailable())?;
+    let result = runtime.block_on(DisplayGrant::open_application(grant, &backend, query, permitted));
+    // A blocked shell operation already has the backend's timeout. Do not wait
+    // indefinitely for a timed-out blocking task during executor shutdown.
+    runtime.shutdown_background();
+    result
 }
