@@ -36,6 +36,8 @@ tokio.workspace = true
 # monitor, the displays by device name, the parent process, and session notifications (lock,
 # logoff) and sleep on a message-only window. Already in Cargo.lock (0.61.2); the features are the
 # ones the Wifedive worker enabled for the same file.
+# `src/hooks.rs`, `src/send_input.rs` and `src/displays.rs` (from `portos-skydive-input`): the
+# low-level hooks, the cursor and key state, and the monitors with their DPI.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -44,13 +46,18 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The key type the `SendInput` sink presses. A workspace crate with no dependencies.
+portos-desktop-contract.workspace = true
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
-# module. `src/os.rs` makes the desktop's Win32 calls; `unsafe` is denied everywhere else. Everything
+# module. `os`, `hooks`, `send_input` and `displays` make the desktop's Win32 calls, each `unsafe`
+# block saying why it is sound; `unsafe` is denied everywhere else. Everything
 # else mirrors the workspace's lints: KEEP THE LISTS BELOW IN SYNC with `[workspace.lints]` in the
 # root `Cargo.toml`.
 [lints.rust]
@@ -67,6 +74,8 @@ many_single_char_names = "allow"
 match_same_arms = "allow"
 missing_panics_doc = "allow"
 missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

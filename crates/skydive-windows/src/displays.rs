@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 use portos_skydive_media::BASE_DPI;
 
-use crate::coords::DisplayRect;
+use portos_skydive_input::coords::DisplayRect;
 
 const MONITORINFOF_PRIMARY: u32 = 1;
 

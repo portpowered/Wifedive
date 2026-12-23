@@ -1,4 +1,4 @@
-//! The real [`InputSink`]: `SendInput`, through `portos-windows-desktop`'s helpers (one definition of the
+//! The executor's real [`InputSink`]: `SendInput`, through `portos-windows-desktop`'s helpers (one definition of the
 //! input records, the absolute-coordinate scaling and the typing pace). A character goes through the
 //! foreground window's keyboard layout first, as a Unicode packet only when the layout has no key for
 //! it, and text is paced to the speed the window reads it (some `WinUI` programs repeat the last
@@ -19,9 +19,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use crate::command::Button;
-use crate::coords::{DisplayRect, ScreenPx, to_absolute};
-use crate::sink::{Axis, InputSink, KeyPhase, SinkError};
+use portos_skydive_input::command::Button;
+use portos_skydive_input::coords::{DisplayRect, ScreenPx, to_absolute};
+use portos_skydive_input::sink::{Axis, InputSink, KeyPhase, SinkError, StepTimer};
 
 const VK_CAPITAL: i32 = 0x14;
 /// The wait after each key of typed text, the same as computer use's.
@@ -59,8 +59,8 @@ fn caps_lock() -> bool {
 }
 
 impl InputSink for SendInputSink {
-    fn native_timing(&self) -> bool {
-        true
+    fn step_timer(&self) -> Option<StepTimer> {
+        Some(|step| portos_windows_desktop::input_timing::measure(step).1)
     }
 
     fn cursor(&mut self) -> Option<ScreenPx> {

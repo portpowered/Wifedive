@@ -35,7 +35,7 @@ impl Default for WindowsHooks {
     }
 }
 
-const fn source_stats(s: &portos_skydive_input::MonitorStats) -> SourceStats {
+const fn source_stats(s: &crate::hooks::MonitorStats) -> SourceStats {
     SourceStats {
         physical: s.physical,
         injected: s.injected,
@@ -49,8 +49,8 @@ const fn source_stats(s: &portos_skydive_input::MonitorStats) -> SourceStats {
     }
 }
 
-/// The running hooks ([`portos_skydive_input::Monitor`]) as the engine's [`HookSource`].
-struct Hooks(portos_skydive_input::Monitor);
+/// The running hooks ([`crate::hooks::Monitor`]) as the engine's [`HookSource`].
+struct Hooks(crate::hooks::Monitor);
 
 impl HookSource for Hooks {
     fn stats(&self) -> SourceStats {
@@ -74,7 +74,7 @@ impl HookStart for WindowsHooks {
 
     fn start(self: Box<Self>, epoch: InputEpoch, tx: HookReports) -> io::Result<Box<dyn HookSource>> {
         let controls = tx.clone();
-        Ok(Box::new(Hooks(portos_skydive_input::Monitor::with_controls(
+        Ok(Box::new(Hooks(crate::hooks::Monitor::with_controls(
             epoch,
             move |p| tx.try_send(p),
             self.hotkey,

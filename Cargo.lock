@@ -3494,9 +3494,7 @@ version = "0.8.3"
 dependencies = [
  "portos-desktop-contract",
  "portos-skydive-media",
- "portos-windows-desktop",
  "serde_json",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4620,6 +4618,7 @@ name = "skydive-windows"
 version = "0.8.3"
 dependencies = [
  "portos-computer-use",
+ "portos-desktop-contract",
  "portos-jsonrpc 0.8.3",
  "portos-skydive-input",
  "portos-skydive-media",

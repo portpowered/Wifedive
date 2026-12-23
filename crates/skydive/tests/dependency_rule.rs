@@ -34,15 +34,13 @@ const ENGINE: [&str; 9] = [
 /// carve (library design section 12, steps 1, 3 and 4), a separate track. Each entry must still
 /// exist: remove it when its edge goes. The direct `skydive → portos-windows-desktop` edge went
 /// with `skydive-windows` (part 2, E1), `skydive → portos-skydive` with the session engine's own
-/// package (platform plan, P1 step 4), and `portos-skydive-session → portos-windows-desktop` with
-/// the Windows desktop package (P1 step 5).
-const ALLOWED: [(&str, &str); 5] = [
+/// package (platform plan, P1 step 4), and `portos-skydive-session → portos-windows-desktop` and
+/// `portos-skydive-input → portos-windows-desktop` with the Windows desktop package (P1 step 5).
+const ALLOWED: [(&str, &str); 4] = [
     // Step 1 removes it: the transport's typed errors become `skydive::Error` (same reasons).
     ("portos-skydive-transport", "portos-jsonrpc"),
     // Step 1 removes it: the facade's errors stop wrapping `RpcError`.
     ("skydive", "portos-jsonrpc"),
-    // Step 3 removes it: `SendInput`, the hooks and the display list (Windows only, checked below).
-    ("portos-skydive-input", "portos-windows-desktop"),
     // Step 1 removes it: the session's `Refusal`s become `skydive::Error` (same reasons).
     ("portos-skydive-session", "portos-jsonrpc"),
     // Step 1 removes it: the display grant, window info and spotlight go behind a `Permission` the
@@ -109,15 +107,18 @@ fn the_engine_depends_on_no_port_os_crate_but_the_listed_ones() {
 fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_windows_only() {
     let (_, edges) = graph();
     let to = |from: &str, to: &str| edges.iter().filter(|e| e.from == from && e.to == to).collect::<Vec<_>>();
-    // The direct edge only: on Windows the facade still reaches the Win32 crate through the allowed
-    // engine edges above, until the engine carve.
+    // The direct edge only: on Windows the facade still reaches the Win32 crate through the
+    // session engine's allowed `portos-computer-use` edge above, until the engine carve.
     assert!(to("skydive", "portos-windows-desktop").is_empty(), "the facade must not depend on portos-windows-desktop directly");
     let desktop = to("skydive-windows", "portos-windows-desktop");
     assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
     assert!(desktop.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{desktop:?}");
-    // The session engine has no Windows desktop edge, direct or through the add-on.
-    for desktop in ["portos-windows-desktop", "skydive-windows"] {
-        assert!(to("portos-skydive-session", desktop).is_empty(), "the session engine must not depend on {desktop}");
+    // The session engine and the input crate have no Windows desktop edge, direct or through the
+    // add-on: `SendInput`, the hooks and the display list are the add-on's.
+    for from in ["portos-skydive-session", "portos-skydive-input"] {
+        for desktop in ["portos-windows-desktop", "skydive-windows"] {
+            assert!(to(from, desktop).is_empty(), "{from} must not depend on {desktop}");
+        }
     }
     // The Wifedive worker wires the engine's Windows edges from the Windows desktop package, on
     // Windows only.
@@ -168,7 +169,7 @@ const SESSION_SRC: &str = "../portos-skydive-session/src";
 
 /// What the session engine must not name: the Wifedive worker's modules (should one of them move
 /// in), the worker itself, and Windows desktop code.
-const DESKTOP_NAMES: [&str; 9] = [
+const DESKTOP_NAMES: [&str; 8] = [
     "crate::os",
     "crate::deps",
     "crate::analytics",
@@ -177,7 +178,6 @@ const DESKTOP_NAMES: [&str; 9] = [
     "portos_skydive::",
     "portos_windows_desktop",
     "skydive_windows",
-    "portos_skydive_input::Monitor",
 ];
 
 /// Every `.rs` file under `path`.

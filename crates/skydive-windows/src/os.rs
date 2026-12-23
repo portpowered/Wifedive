@@ -422,13 +422,12 @@ fn run(on: Callback, poll: Duration, ready: &SyncSender<io::Result<u32>>) {
     let _ = ready.send(Ok(thread_id));
     pump(&mut msg);
     CALLBACK.set(None);
-    // SAFETY: the timer and the sleep registration are this thread's, each undone once.
-    unsafe {
-        if power != 0 {
-            UnregisterSuspendResumeNotification(power);
-        }
-        KillTimer(ptr::null_mut(), timer);
+    if power != 0 {
+        // SAFETY: the sleep registration is this thread's, undone once.
+        unsafe { UnregisterSuspendResumeNotification(power) };
     }
+    // SAFETY: the timer is this thread's, killed once.
+    unsafe { KillTimer(ptr::null_mut(), timer) };
     close_window(hwnd);
 }
 
@@ -460,11 +459,10 @@ fn session_window() -> io::Result<HWND> {
 
 /// Undoes [`session_window`]: the registration, then the window.
 fn close_window(hwnd: HWND) {
-    // SAFETY: the registration and the window are this thread's, each undone once.
-    unsafe {
-        WTSUnRegisterSessionNotification(hwnd);
-        DestroyWindow(hwnd);
-    }
+    // SAFETY: the registration is this thread's window's, undone once.
+    unsafe { WTSUnRegisterSessionNotification(hwnd) };
+    // SAFETY: the window is this thread's, destroyed once.
+    unsafe { DestroyWindow(hwnd) };
 }
 
 /// Registers `hwnd` for sleep and resume; 0 if Windows refused, which is not fatal: the lock watch

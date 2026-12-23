@@ -27,14 +27,17 @@
 //! - [`overlay`]: the layered window the engine's overlay thread paints on.
 //! - [`edges`]: the low-level input hooks (`HookStart`), the session watch (`DesktopStart`) and the
 //!   display grant's window probe (`WindowProbe`).
-//! - [`os`]: the Win32 reads those make (windows, displays, session notifications).
+//! - [`hooks`]: the physical input monitor (W12) those hooks run: `WH_MOUSE_LL` and
+//!   `WH_KEYBOARD_LL` on a thread of their own, classified by the input crate.
+//! - [`SendInputSink`]: the executor's real input sink, and [`displays`], the monitors it maps onto.
+//! - [`os`]: the Win32 reads the edges make (windows, displays, session notifications).
 //!
 //! Policy is not here: the display grant (`portos-computer-use`) and the engine decide; these only
 //! report what they see and do what they are told.
 //!
 //! Off Windows only the plain arithmetic ([`place`]) is built.
 
-// Denied everywhere but `os`, the module that calls Win32 itself.
+// Denied everywhere but the modules that call Win32 themselves.
 #![deny(unsafe_code)]
 
 pub mod place;
@@ -44,12 +47,25 @@ pub mod capture;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+#[allow(unsafe_code)]
+mod displays;
+#[cfg(windows)]
 pub mod edges;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod hooks;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod os;
 #[cfg(windows)]
 pub mod overlay;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod send_input;
 
 #[cfg(windows)]
 pub use desktop::{Capture, Desktop, DesktopInput, desktop};
+#[cfg(windows)]
+pub use displays::displays;
+#[cfg(windows)]
+pub use send_input::SendInputSink;

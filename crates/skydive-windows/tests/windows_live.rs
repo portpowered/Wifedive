@@ -12,7 +12,8 @@ use portos_skydive_input::coords::{Mapper, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, InputEpoch, Outcome};
 use portos_skydive_input::executor::{Config, FixedMap, RelativeMode, spawn};
 use portos_skydive_input::sink::InputSink;
-use portos_skydive_input::{Monitor, SendInputSink, displays};
+use skydive_windows::hooks::Monitor;
+use skydive_windows::{SendInputSink, displays};
 
 /// Installs the low-level hooks, sends pointer and keyboard input with `SendInput` through the
 /// executor, and confirms none of it is reported as physical: the hooks saw it (so they work and
@@ -21,7 +22,7 @@ use portos_skydive_input::{Monitor, SendInputSink, displays};
 /// It moves the pointer by 3 desktop points and back and taps F24 (a key no normal keyboard has).
 /// Run it on an interactive desktop and keep your hands off the mouse and keyboard for a second:
 ///
-/// `cargo test -p portos-skydive-input --test windows_live -- --ignored --nocapture`
+/// `cargo test -p skydive-windows --test windows_live -- --ignored --nocapture`
 #[test]
 #[ignore = "installs global hooks and sends real input; needs an interactive desktop"]
 fn injected_input_is_not_physical() {
@@ -78,7 +79,7 @@ fn injected_input_is_not_physical() {
 ///
 /// It moves the pointer all over the screen and puts it back. Keep your hands off the mouse:
 ///
-/// `cargo test -p portos-skydive-input --test windows_live -- --ignored --nocapture`
+/// `cargo test -p skydive-windows --test windows_live -- --ignored --nocapture`
 #[test]
 #[ignore = "moves the real pointer; needs an interactive desktop"]
 fn absolute_moves_land_on_the_requested_pixel() {

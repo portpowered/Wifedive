@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 use portos_desktop_contract::keys::Key;
 use portos_skydive::ledger_file::{HeldFile, LedgerSink};
 use portos_skydive::{SkydiveConfig, deps, key_state};
-use portos_skydive_input::SendInputSink;
 use portos_skydive_input::sink::InputSink;
+use skydive_windows::SendInputSink;
 
 const SHIFT: Key = Key { vk: 0x10, extended: false };
 const LIMIT: Duration = Duration::from_secs(10);

@@ -37,8 +37,9 @@ impl InputEpoch {
         self.0.value.load(Ordering::Acquire) & !Self::BLOCK
     }
 
-    /// Pause injection on a possible control without invalidating a dispatched step.
-    pub(crate) fn chord(&self, held: bool) {
+    /// Pause injection on a possible control without invalidating a dispatched step (the hooks
+    /// call it as a shortcut key goes down and up).
+    pub fn chord(&self, held: bool) {
         if held {
             self.0.value.fetch_or(Self::BLOCK, Ordering::AcqRel);
         } else if self.0.value.fetch_and(!Self::BLOCK, Ordering::AcqRel) & Self::BLOCK != 0 {

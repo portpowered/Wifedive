@@ -1,5 +1,5 @@
 //! The executor's one door to the operating system: [`InputSink`]. The real implementation is
-//! `sendinput::SendInputSink` (Windows); [`crate::fake::FakeSink`] records events for tests.
+//! `skydive-windows`' `SendInputSink`; [`crate::fake::FakeSink`] records events for tests.
 
 use std::fmt;
 use std::time::Duration;
@@ -10,6 +10,11 @@ pub use portos_desktop_contract::keys::Key;
 
 use crate::command::Button;
 use crate::coords::ScreenPx;
+use crate::timing::InputTimes;
+
+/// Runs one executor step (`step`) and returns how long each of its system calls took. A sink
+/// whose calls can be timed one by one supplies it ([`InputSink::step_timer`]).
+pub type StepTimer = fn(step: &mut dyn FnMut()) -> InputTimes;
 
 /// A wheel axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +68,10 @@ pub trait InputSink: Send + 'static {
     /// Waits between steps (the pace of a drag or a scroll). The fake does not wait.
     fn pause(&mut self, d: Duration);
 
-    /// Whether the sink uses the Windows helper that records individual `SendInput` calls.
-    fn native_timing(&self) -> bool {
-        false
+    /// What times this sink's system calls one by one (the Windows sink records each `SendInput`
+    /// call); without one the executor times each step as a single call.
+    fn step_timer(&self) -> Option<StepTimer> {
+        None
     }
 
     /// Disk persistence performed since the previous input primitive.

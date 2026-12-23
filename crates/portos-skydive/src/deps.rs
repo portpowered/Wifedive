@@ -228,7 +228,7 @@ fn real_input(
     maps: Arc<EpochMaps>,
     hint: Arc<portos_skydive_media::pace::InputHint>,
 ) -> Result<(Input, OverlayThread), RpcError> {
-    use portos_skydive_input::SendInputSink;
+    use skydive_windows::SendInputSink;
 
     use portos_skydive_session::edge::desktop::CallFlags;
     use portos_skydive_session::edge::grant::GrantedMaps;
@@ -320,7 +320,7 @@ pub fn release_left_held(config: &SkydiveConfig) -> usize {
 
 #[cfg(windows)]
 fn release_on_desktop(file: &HeldFile) -> usize {
-    crate::ledger_file::release_stale(file, &mut portos_skydive_input::SendInputSink::new())
+    crate::ledger_file::release_stale(file, &mut skydive_windows::SendInputSink::new())
 }
 
 #[cfg(not(windows))]

@@ -27,9 +27,15 @@ impl<S: InputSink> Executor<S> {
     }
 
     fn step(&mut self, run: impl FnOnce(&mut S) -> Result<(), SinkError>) -> (Result<(), SinkError>, InputTimes) {
-        #[cfg(windows)]
-        if self.sink.native_timing() {
-            return portos_windows_desktop::input_timing::measure(|| run(&mut self.sink));
+        if let Some(timer) = self.sink.step_timer() {
+            let (mut run, mut result) = (Some(run), Ok(()));
+            let sink = &mut self.sink;
+            let timing = timer(&mut || {
+                if let Some(run) = run.take() {
+                    result = run(sink);
+                }
+            });
+            return (result, timing);
         }
         let start = Instant::now();
         let result = run(&mut self.sink);
