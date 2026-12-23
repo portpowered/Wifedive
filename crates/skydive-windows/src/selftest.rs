@@ -31,6 +31,18 @@ const SEEN_WITHIN: Duration = Duration::from_secs(5);
 const NO_DESKTOP: &str = " (no interactive desktop here: run it in a logged-in desktop session, not from a service or SSH)";
 /// How long the pointer has to land after an absolute move.
 const LAND_WITHIN: Duration = Duration::from_millis(500);
+/// Room for the hooks' events while a check waits: far more than a check sends or a person makes.
+const HOOK_QUEUE: usize = 256;
+/// The DPI Windows calls 100 % (`USER_DEFAULT_SCREEN_DPI`).
+const BASE_DPI: u32 = 96;
+/// A whole, as a percentage.
+const PERCENT: u32 = 100;
+/// How far the injected check nudges the pointer, in pixels: enough to be a move, too little to see.
+const NUDGE_PX: i32 = 3;
+/// What the injected check sends: a nudge, the move back, F24 down and F24 up.
+const INJECTED_EVENTS: u64 = 4;
+/// How often a check looks again while it waits on the hooks.
+const POLL: Duration = Duration::from_millis(5);
 
 /// Runs every check `opts` allows, in order, and returns them all (skipped ones included).
 #[must_use]
@@ -39,7 +51,7 @@ pub fn run(opts: &Options) -> Vec<Check> {
     let all = displays();
     let mut checks = vec![display_check(&all), capture_check(opts.capture_for)];
     let epoch = InputEpoch::new();
-    let (tx, rx) = sync_channel(256);
+    let (tx, rx) = sync_channel(HOOK_QUEUE);
     let monitor = match Monitor::start(epoch.clone(), tx) {
         Ok(m) => {
             checks.push(Check::pass("hooks", "the low-level mouse and keyboard hooks are installed"));
@@ -71,12 +83,17 @@ pub fn run(opts: &Options) -> Vec<Check> {
     checks
 }
 
+/// A display's scale as Windows shows it: 96 DPI is 100 %.
+fn scale_percent(dpi: u32) -> u32 {
+    dpi * PERCENT / BASE_DPI
+}
+
 fn display_check(all: &[DisplayRect]) -> Check {
     if all.is_empty() {
         return Check::fail("displays", "no monitor is attached to this session");
     }
     let list: Vec<String> =
-        all.iter().map(|d| format!("{}×{} at ({},{}) {}%", d.width, d.height, d.left, d.top, d.dpi * 100 / 96)).collect();
+        all.iter().map(|d| format!("{}×{} at ({},{}) {}%", d.width, d.height, d.left, d.top, scale_percent(d.dpi))).collect();
     Check::pass("displays", format!("{}: {}", all.len(), list.join(", ")))
 }
 
@@ -111,7 +128,7 @@ fn injected_check(monitor: &Monitor, epoch: &InputEpoch, rx: &Receiver<PhysicalI
     let before = monitor.stats();
     let (epoch_before, _) = (epoch.get(), drain(rx));
     // Toward the middle of the screen, so the move is never clamped away at an edge.
-    let step = if start.x > 0 { -3 } else { 3 };
+    let step = if start.x > 0 { -NUDGE_PX } else { NUDGE_PX };
     let sent = sink
         .move_to(ScreenPx { x: start.x + step, y: start.y })
         .and_then(|()| sink.move_to(start))
@@ -121,11 +138,11 @@ fn injected_check(monitor: &Monitor, epoch: &InputEpoch, rx: &Receiver<PhysicalI
         return Check::fail(NAME, format!("SendInput refused: {e}"));
     }
     let deadline = Instant::now() + SEEN_WITHIN;
-    while monitor.stats().injected < before.injected + 4 {
+    while monitor.stats().injected < before.injected + INJECTED_EVENTS {
         if Instant::now() > deadline {
             return Check::fail(NAME, format!("the hooks did not see the input: {}", seen(&before, &monitor.stats())));
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(POLL);
     }
     let after = monitor.stats();
     if after.physical > before.physical || epoch.get() != epoch_before || drain(rx) > 0 {
