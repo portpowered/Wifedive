@@ -249,6 +249,7 @@ First run on a VM, 2026-12-22: Azure `Standard_D2as_v5` (2 AMD vCPUs, 8 GB, not 
 | Rung | Result on the VM |
 |---|---|
 | 1 | Built in 11 min on the VM; `--version` prints `skydive-roborock 0.8.3`. 40.4 MB of content, 156 MB on disk: over the 150 MB target. |
+| 1, smaller image | 2026-12-22, built on the same Azure VM from the distroless base (`docker/skydive-roborock/Dockerfile`): 18 MB of content, 66.3 MB on disk, under the 150 MB target. The scripted simulator run (rung 3) and `--version` pass on it with `--network none --read-only --cap-drop ALL`; `scripts/skydive-roborock-smoke.sh` does that and checks the size, and CI runs it on main. |
 | 2 | Every check OK: robot endpoint 108–124 ms (147 ms from the owner's desktop), chatgpt.com 7–8 ms (14 ms), STUN 12–51 ms, and the TURN relay on the VM itself 0–1 ms ([below](#a-relay-on-the-vm)). |
 | 3 | The scripted simulator run carried out 6 of 6 moves with networking off and exited 0 in 8.3 s. |
 | 4 | Through `join` from the owner's desktop and the relay, 60 s, the default instructions: the model carried out 27 of 27 moves; reaction 410–620 ms (model 383–590 ms, network 25 ms, Skydive 0–2 ms), against 0.55 s on the desktop. 1,830 pictures reached the desktop; the run ended with `user_stop` and `join` exited 0. |
