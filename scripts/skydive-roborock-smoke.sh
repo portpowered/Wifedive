@@ -43,6 +43,14 @@ echo "$out" | grep -q '^starting the simulated robot' || { echo "FAIL: no start 
 # "moves: N (N carried out)": every move was carried out, and there was at least one.
 echo "$out" | grep -Eq '^moves: ([1-9][0-9]*) \(\1 carried out\)' || { echo "FAIL: not every move was carried out" >&2; exit 1; }
 
-# An attended run idles the container with `sleep` and starts the run in it with `docker exec`.
-"${run[@]}" --entrypoint sleep "$image" 0
+# An attended run idles the container with `idle` and starts the run in it with `docker exec`:
+# `docker stop` must end it cleanly (exit 0), well inside its timeout.
+cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges "$image" idle)
+# It watches for the stop once it says it is waiting (before that, a first process ignores SIGTERM).
+for _ in $(seq 100); do docker logs "$cid" 2>&1 | grep -q '^idle: waiting' && break; sleep 0.1; done
+docker stop -t 20 "$cid" >/dev/null
+code=$(docker inspect --format '{{.State.ExitCode}}' "$cid")
+docker logs "$cid" 2>&1
+docker rm "$cid" >/dev/null
+[ "$code" = 0 ] || { echo "FAIL: idle exited $code on docker stop" >&2; exit 1; }
 echo "smoke ok"

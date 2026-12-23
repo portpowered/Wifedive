@@ -147,6 +147,14 @@ impl EndpointMessenger {
         self.signed_out.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// Takes `e`, a sign-in failure seen outside a message (the token watch: an injected token
+    /// about to expire), as if a message had failed with it: [`signed_out`](Self::signed_out)
+    /// keeps the first one, and [`on_signed_out`](Self::on_signed_out) is told once. Messages
+    /// still go out after it, so the run can halt the robot with the token it has left.
+    pub fn mark_signed_out(&self, e: ControllerError) {
+        let _ = self.watch::<()>(Err(e));
+    }
+
     fn watch<T>(&self, result: Result<T, ControllerError>) -> Result<T, ControllerError> {
         if let Err(e) = &result
             && is_sign_in_error(e)

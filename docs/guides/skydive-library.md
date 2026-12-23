@@ -408,6 +408,16 @@ skydive-roborock --robot portos --endpoint <endpoint-id> --stationary    # the c
   (`portos cloud token --export`), never refreshed. The token is checked before anything is sent;
   an expired one ends the run at once with the not-signed-in exit code. A link revoked mid-run, or
   a token refused mid-run, ends the run the same way (link revoked has its own code).
+- **An injected token's end:** the file is read again on every message, so a fresh one written
+  over it (`install` again) is used from the next message on. The run reads the token's expiry
+  each second and stops itself 90 s before it, unless a fresh one came: that leaves the 60 s
+  in which Port OS still takes the token, so `stop-session`, `end-session` and
+  `disconnect-session` still go out. It says so as it starts (`token` line: `the injected Port OS
+  token lets this run go on for 28 min`), when a fresh one comes (`a fresh Port OS token was
+  injected`), and as it stops (a `token` warning), and exits 11 with `TOKEN_EXPIRED`, end reason
+  `token_expired` in the saved session. A token with under 90 s left is refused at start the same
+  way. A stationary run sends Port OS nothing after the camera opens, so without this it would
+  outlive its token and fail its own `disconnect-session`.
 
 ### Checks, settings and exit codes
 
@@ -503,7 +513,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `OUTCOME_UNKNOWN` | 6 | A message to the robot may have arrived but no reply came (or a request timed out) | Look at the robot before starting again |
 | `ROBOT_UNAVAILABLE` | 10 | The robot cannot be reached, refused remote control, or sent no camera picture within 30 s | Check the robot is on and online, then start again |
 | `NOT_LINKED` | 11 | No Port OS link in the home, or it cannot be read; or the `--portos-token-file` cannot be read | `portos cloud link`, or `--portos-token-file` |
-| `TOKEN_EXPIRED` | 11 | The injected Port OS token has expired (or has under a minute left), or Port OS refused it twice | Inject a fresh one: `portos cloud token --export` |
+| `TOKEN_EXPIRED` | 11 | The injected Port OS token has expired (or has under a minute left), or Port OS refused it twice; or it expires within 90 s, at start or mid-run with no fresh one injected (the run stops itself while the robot can still be stopped, end reason `token_expired`) | Inject a fresh one: `portos cloud token --export` |
 | `NOT_SIGNED_IN` | 11 | A robot message was refused because the sign-in went away | Link again, or inject a fresh token |
 | `CHATGPT_NOT_SIGNED_IN` | 11 | No ChatGPT sign-in (no Codex `auth.json`, or no access token in it) | Sign in with Codex, or inject `auth.json` (`scripts/skydive-signin.py`) |
 | `CHATGPT_TOKEN_EXPIRED` | 11 | The ChatGPT access token has expired or has under a minute left | Inject a fresh `auth.json` |
@@ -526,6 +536,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `OWNER_MIC_FAILED` | 1 | This computer's microphone could not be opened (`--owner-mic on` or `hold`, `join --mic on` or `hold`) | Check the microphone and Windows' privacy setting, or use `--owner-mic off` (`--mic off`) |
 | `AUDIO_FAILED` | 1 | The thread that mixes what the model hears (or, in `answer`, the one taking the owner's voice from the relay) could not start | Start again |
 | `RECORD_FAILED` | 1 | `--record` cannot be created or written | Check the directory and the free space |
+| `IDLE_FAILED` | 1 | `idle`: the signal watch could not be set up | Start the container again |
 | `CALL_FAILED` | 1 | The call failed and the engine gave no reason of its own | Start again; `--log json` shows what led to it |
 | `MEASURE_FAILED` | 1 | `measure`: the check failed; its partial report was still written, with `error` set | Read the report's `error` and `messages` |
 | `REPORT_UNWRITABLE` | 1 | `measure`: the `--out` file cannot be created or written | Check the path and its folder |
@@ -605,6 +616,14 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
 - `join` starts an attended run. `answer` is the run itself, in an idle container. It is not a
   window onto a run that is already going: joining one of those is not built yet (it needs a local
   IPC into the run). The pipe stays open for the run's life.
+- `skydive-roborock idle` is the idle container's first process (`docker run ... idle`). It waits
+  for `SIGTERM` (or `SIGINT`), reaps the runs `docker exec` started, and on `docker stop` passes the
+  `SIGTERM` on to them and waits up to 60 s for them to end. Each run then halts the robot and
+  saves its session as it does on Ctrl-C, and `join` exits 0. Give the container a stop timeout
+  longer than a run's wind-down (`--stop-timeout 30`). Before `idle`, `docker stop` reached only
+  the container's `sleep`, and Docker killed the runs at its timeout: no halt, no saved run line,
+  and `join` saw `RELAY_REMOTE_FAILED` (exit code 137). `idle` is for Linux containers only; anywhere
+  else it is a usage error.
 - `join <target>` runs `ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 -o
   ServerAliveCountMax=3 -T <target> docker exec -i <container> skydive-roborock <far flags> answer`,
   each word quoted for the VM's shell.
@@ -652,7 +671,8 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
     (--mic off to stop)`.
   - `--no-view` opens no window (talk only).
 - `join` ends when any of these happens:
-  - Ctrl-C;
+  - Ctrl-C (or Ctrl-Break, which a program can send to a `join` it started in its own process
+    group on Windows);
   - you close its window;
   - `--seconds N` is up (counted from when media connects);
   - the far run ends;

@@ -4581,6 +4581,7 @@ dependencies = [
  "portos-config",
  "portos-jsonrpc 0.8.3",
  "portos-testkit",
+ "rustix",
  "serde",
  "serde_json",
  "skydive",

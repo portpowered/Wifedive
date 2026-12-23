@@ -45,9 +45,9 @@ RUN mkdir -p /skel/data /skel/config /skel/run/secrets/portos /skel/run/secrets/
 # only place anything is written.
 FROM gcr.io/distroless/cc-debian12:latest
 COPY --from=skeleton /skel/ /
-# `sleep` alone, for an attended run: the container idles and `join` starts the run in it with
-# `docker exec` (docs/guides/skydive-cloud-vm.md). It needs only libc, which the base holds.
-COPY --from=skeleton /bin/sleep /usr/bin/sleep
+# An attended run idles the container with the binary's own `idle` (`docker run ... idle`), which
+# `join` starts runs next to with `docker exec`, and which passes `docker stop` on to them
+# (docs/guides/skydive-cloud-vm.md).
 COPY --from=build /skydive-roborock /usr/local/bin/skydive-roborock
 USER 10001:10001
 WORKDIR /data
