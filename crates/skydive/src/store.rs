@@ -188,17 +188,44 @@ pub fn contents(dir: &Path) -> Contents {
 
 fn read(dir: &Path) -> Contents {
     let state = disk::saved_state(dir).ok().flatten().and_then(|bytes| StoreState::decode(&bytes).ok()).unwrap_or_default();
-    let tasks = state
-        .tasks
-        .iter()
-        .filter_map(|t| {
-            let state = t["state"].as_str()?;
-            let title = t["title"].as_str().filter(|s| !s.is_empty()).or_else(|| t["request"].as_str()).unwrap_or_default();
-            Some(Task { state: state.to_owned(), title: title.to_owned() })
-        })
-        .collect();
-    let notes = state.files.iter().map(|f| f["title"].as_str().unwrap_or_default().to_owned()).collect();
+    let tasks = state.tasks.iter().filter_map(|t| Some(Task { state: t["state"].as_str()?.to_owned(), title: task_title(t) })).collect();
+    let notes = state.files.iter().map(|f| note_label(f, &state.tasks)).collect();
     Contents { tasks, notes, summary: summarize(&state, last_saved(dir)) }
+}
+
+/// The most characters a task or note shows on its one line.
+const LABEL_CHARS: usize = 100;
+
+/// A task's title, or the request it was made from when it has none (a task the server made from
+/// the instructions), on one line.
+fn task_title(task: &serde_json::Value) -> String {
+    let title = task["title"].as_str().filter(|s| !s.is_empty()).or_else(|| task["request"].as_str()).unwrap_or_default();
+    one_line(title)
+}
+
+/// A note's title, or the task it belongs to when the server sealed it: an encrypted note has no
+/// title anyone but the model can read.
+fn note_label(note: &serde_json::Value, tasks: &[serde_json::Value]) -> String {
+    if let Some(title) = note["title"].as_str().filter(|s| !s.is_empty()) {
+        return one_line(title);
+    }
+    let owner = tasks.iter().find(|t| t["id"].as_u64().is_some_and(|id| Some(id) == note["owner_task_id"].as_u64()));
+    match owner.map(task_title).filter(|t| !t.is_empty()) {
+        Some(task) => format!("(encrypted) on task \"{task}\""),
+        None => "(encrypted)".to_owned(),
+    }
+}
+
+/// `text` with its whitespace runs made single spaces, cut to [`LABEL_CHARS`] with `…`.
+fn one_line(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= LABEL_CHARS {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(LABEL_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
 }
 
 fn summarize(state: &StoreState, last_saved: Option<SystemTime>) -> Summary {

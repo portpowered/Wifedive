@@ -96,6 +96,31 @@ fn fresh_start_keeps_tasks_and_notes() {
 }
 
 #[test]
+fn contents_name_a_sealed_note_by_its_task_and_keep_a_long_request_to_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = now();
+    let request = format!("You drive a robot vacuum.\nButtons: {}", "x ".repeat(100));
+    let state = json!({"version": 1, "revision": 4, "next_task_id": 3,
+        "history": {"id": "8E2C1C7A-2D4B-4F43-9A51-3C1F5C1D2E10", "number": 1},
+        "last_update_id": "upd:seed", "origin_event_id": null,
+        "tasks": [{"id": 1, "state": "done", "title": "Survey near dock", "created": now},
+                  {"id": 2, "state": "done", "request": request, "created": now}],
+        "files": [{"id": "f1", "revision": 1, "owner_task_id": 1, "ciphertext": "AQAA"},
+                  {"id": "f2", "revision": 1, "owner_task_id": 9, "ciphertext": "AQAA"},
+                  {"id": "f3", "revision": 1, "owner_task_id": 1, "title": "where", "body": "behind the sofa"}],
+        "items": [], "deferred_files": []});
+    let dir = tmp.path().join("store");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let c = store::contents(tmp.path());
+    assert_eq!(c.notes, ["(encrypted) on task \"Survey near dock\"", "(encrypted)", "where"]);
+    let long = &c.tasks[1].title;
+    assert!(long.starts_with("You drive a robot vacuum. Buttons: x x"), "{long}");
+    assert!(!long.contains('\n') && long.chars().count() <= 100 && long.ends_with('…'), "{long}");
+}
+
+#[test]
 fn list_reads_every_session_dir() {
     let tmp = tempfile::tempdir().unwrap();
     seed(&tmp.path().join("kitchen"));
