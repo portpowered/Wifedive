@@ -2,8 +2,8 @@
 //!
 //! The panel and the model keep their move grammar: a turn pans the camera by the same angle
 //! (`L45` pans 45° left, `R90` 90° right) through `camera/step-ptz`, and STOP sends
-//! `camera/stop-ptz`. Driving (`F`, `B`, a speed) and GO HOME are refused with a reason the
-//! model can read: the camera cannot move from its spot. Every message names the run's own RTC
+//! `camera/stop-ptz`. The move line's `U20` and `D20` tilt it. Driving (`F`, `B`, a speed) and
+//! GO HOME are refused with a reason the model can read: the camera cannot move from its spot. Every message names the run's own RTC
 //! session, as Port OS asks.
 
 use std::sync::Arc;
@@ -18,28 +18,41 @@ use crate::robot::{MoveCmd, Moved, Robot, RobotError};
 
 /// What the model is told first in a pan-tilt run.
 pub const PAN_TILT_GUIDE: &str = "This is a pan-tilt camera on a shelf, not a robot: a turn (L45, R90, Turn left) pans it by that \
-angle. It cannot drive, so forward, back and GO HOME are refused, and it plays no sound. ";
+angle, and U20/D20 on the move line tilt it up or down. It cannot drive, so forward, back and GO HOME are refused. Sounds play on \
+its speaker, and you hear its microphone. ";
 
 /// How long a `step-ptz` may take to answer: the camera turns at most 360° a step.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a `stop-ptz` may take to answer.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
-/// The smallest and largest pan Port OS takes in one step, in degrees.
+/// The smallest and largest pan or tilt Port OS takes in one step, in degrees.
 const MIN_DEGREES: f64 = 1.0;
 const MAX_DEGREES: f64 = 360.0;
 
-/// Which way a pan turns.
+/// Which way a step turns the camera: a pan (left, right) or a tilt (up, down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pan {
+pub enum Direction {
     Left,
     Right,
+    Up,
+    Down,
 }
 
-impl Pan {
+impl Direction {
     fn wire(self) -> &'static str {
         match self {
-            Pan::Left => "LEFT",
-            Pan::Right => "RIGHT",
+            Direction::Left => "LEFT",
+            Direction::Right => "RIGHT",
+            Direction::Up => "UP",
+            Direction::Down => "DOWN",
+        }
+    }
+
+    /// The sign of a step this way: left and up are positive.
+    fn sign(self) -> f64 {
+        match self {
+            Direction::Left | Direction::Up => 1.0,
+            Direction::Right | Direction::Down => -1.0,
         }
     }
 }
@@ -49,16 +62,28 @@ impl Pan {
 ///
 /// # Errors
 /// [`RobotError::OutOfRange`] with a reason the model can act on.
-pub fn pan_of(m: MoveCmd) -> Result<(Pan, f64), RobotError> {
+pub fn pan_of(m: MoveCmd) -> Result<(Direction, f64), RobotError> {
     if m.velocity != 0.0 {
         return Err(RobotError::OutOfRange("this camera cannot drive; turn it (L45, R90) to look around".into()));
     }
     let degrees = (m.omega * f64::from(m.duration_ms) / 1000.0).to_degrees();
-    if degrees.abs() < MIN_DEGREES {
-        return Err(RobotError::OutOfRange(format!("a pan of {degrees:.1}° is under the camera's 1° step")));
+    step_of("pan", degrees, Direction::Left, Direction::Right)
+}
+
+/// The tilt `degrees` (positive up) asks for: a direction and a size.
+///
+/// # Errors
+/// [`RobotError::OutOfRange`] for a tilt under a degree.
+pub fn tilt_of(degrees: f64) -> Result<(Direction, f64), RobotError> {
+    step_of("tilt", degrees, Direction::Up, Direction::Down)
+}
+
+fn step_of(what: &str, degrees: f64, positive: Direction, negative: Direction) -> Result<(Direction, f64), RobotError> {
+    if !degrees.is_finite() || degrees.abs() < MIN_DEGREES {
+        return Err(RobotError::OutOfRange(format!("a {what} of {degrees:.1}° is under the camera's 1° step")));
     }
-    let pan = if degrees > 0.0 { Pan::Left } else { Pan::Right };
-    Ok((pan, (degrees.abs() * 10.0).round() / 10.0))
+    let way = if degrees > 0.0 { positive } else { negative };
+    Ok((way, (degrees.abs() * 10.0).round() / 10.0))
 }
 
 /// A pan-tilt camera as the panel's robot: turns pan it, STOP stops it, and nothing drives.
@@ -76,19 +101,24 @@ impl PanTiltCamera {
         PanTiltCamera { messenger, session_id: session_id.into(), bounds }
     }
 
-    fn step(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
-        let (pan, degrees) = pan_of(m)?;
-        let body = json!({ "direction": pan.wire(), "degrees": degrees.min(MAX_DEGREES), "sessionId": self.session_id });
+    /// One `step-ptz` of `degrees` `way`, answered once the camera has moved: the signed angle
+    /// it reports.
+    fn step(&self, way: Direction, degrees: f64) -> Result<f64, RobotError> {
+        let body = json!({ "direction": way.wire(), "degrees": degrees.min(MAX_DEGREES), "sessionId": self.session_id });
         let reply = self.messenger.send("camera", "step-ptz", body, STEP_TIMEOUT).map_err(robot_error)?;
-        Ok(Moved { seq, distance_m: 0.0, turned_deg: turned(pan, degrees, &reply), pose: None })
+        Ok(moved(way, degrees, &reply))
+    }
+
+    fn pan(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        let (way, degrees) = pan_of(m)?;
+        Ok(Moved { seq, distance_m: 0.0, turned_deg: self.step(way, degrees)?, tilted_deg: 0.0, pose: None })
     }
 }
 
-/// The signed turn (left positive) a `ptz-position` reply reports, or the one asked for when it
-/// says nothing: `movedDegrees` is short of it at the end of the camera's range.
-fn turned(pan: Pan, asked: f64, reply: &Value) -> f64 {
-    let moved = body_of(reply).get("movedDegrees").and_then(Value::as_f64).unwrap_or(asked);
-    if pan == Pan::Left { moved } else { -moved }
+/// The signed angle (left and up positive) a `ptz-position` reply reports, or the one asked for
+/// when it says nothing: `movedDegrees` is short of it at the end of the camera's range.
+fn moved(way: Direction, asked: f64, reply: &Value) -> f64 {
+    way.sign() * body_of(reply).get("movedDegrees").and_then(Value::as_f64).unwrap_or(asked)
 }
 
 impl Robot for PanTiltCamera {
@@ -101,16 +131,21 @@ impl Robot for PanTiltCamera {
     }
     /// Pans and waits for the camera's `ptz-position` reply.
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
-        self.step(seq, m)
+        self.pan(seq, m)
     }
     /// The same step: Port OS answers it once the camera has turned.
     fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
-        self.step(seq, m).map(|_| ())
+        self.pan(seq, m).map(|_| ())
     }
     /// `camera/stop-ptz` on both axes.
     fn stop(&self) -> Result<(), RobotError> {
         let body = json!({ "sessionId": self.session_id });
         self.messenger.send("camera", "stop-ptz", body, STOP_TIMEOUT).map(|_| ()).map_err(robot_error)
+    }
+    /// Tilts and waits for the camera's `ptz-position` reply.
+    fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
+        let (way, degrees) = tilt_of(degrees)?;
+        Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: self.step(way, degrees)?, pose: None })
     }
     /// Refused: a camera has no dock.
     fn go_home(&self) -> Result<(), RobotError> {
@@ -124,7 +159,7 @@ impl Robot for PanTiltCamera {
         Some(PAN_TILT_GUIDE)
     }
     fn start_note(&self) -> &'static str {
-        "pan-tilt camera: turns pan it; nothing drives"
+        "pan-tilt camera: turns pan it, U and D tilt it; nothing drives"
     }
 }
 
@@ -139,8 +174,8 @@ mod tests {
     #[test]
     fn a_turn_pans_by_its_angle_left_positive() {
         let quarter = std::f64::consts::FRAC_PI_2;
-        assert_eq!(pan_of(turn(quarter / 2.0, 2000)).unwrap(), (Pan::Left, 90.0));
-        assert_eq!(pan_of(turn(-quarter / 2.0, 1000)).unwrap(), (Pan::Right, 45.0));
+        assert_eq!(pan_of(turn(quarter / 2.0, 2000)).unwrap(), (Direction::Left, 90.0));
+        assert_eq!(pan_of(turn(-quarter / 2.0, 1000)).unwrap(), (Direction::Right, 45.0));
     }
 
     #[test]
@@ -154,7 +189,16 @@ mod tests {
     #[test]
     fn the_reported_turn_follows_the_camera_at_its_range_end() {
         let reply = json!({ "header": { "name": "ptz-position" }, "body": { "movedDegrees": 30.0 } });
-        assert_eq!(turned(Pan::Right, 90.0, &reply), -30.0);
-        assert_eq!(turned(Pan::Left, 45.0, &json!({})), 45.0);
+        assert_eq!(moved(Direction::Right, 90.0, &reply), -30.0);
+        assert_eq!(moved(Direction::Left, 45.0, &json!({})), 45.0);
+        assert_eq!(moved(Direction::Down, 20.0, &reply), -30.0);
+    }
+
+    #[test]
+    fn a_tilt_is_up_for_positive_and_refused_under_a_degree() {
+        assert_eq!(tilt_of(20.0).unwrap(), (Direction::Up, 20.0));
+        assert_eq!(tilt_of(-15.04).unwrap(), (Direction::Down, 15.0));
+        let tiny = tilt_of(0.5).unwrap_err();
+        assert!(matches!(&tiny, RobotError::OutOfRange(why) if why.contains("tilt")), "{tiny:?}");
     }
 }

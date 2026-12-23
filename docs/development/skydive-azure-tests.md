@@ -177,9 +177,10 @@ with no keyframe and stopped.
 | R1 | `--robot portos --endpoint <ring> --stationary --no-agent --camera-session shared`, 10 s | first picture under 20 s, the hold opened, `disconnect-session` and the hold closed at the end |
 | R2 | The same for 2 minutes | pictures the whole time, no camera lost |
 | R3 | The model with the camera only, 60 s | the call opens and the model gets pictures the whole time; no move or sound goes out |
-| R4 | `--pan-tilt`: a script, then the model, pans the camera | every pan carried out and seen in the picture; nothing drives, no sound |
+| R4 | `--pan-tilt`: a script, then the model, pans and tilts the camera | every pan and tilt carried out and seen in the picture; nothing drives |
+| R5 | `--pan-tilt`: sounds on the camera's speaker; its microphone to the model | the sound plays on the camera (its own microphone hears it); the model gets the microphone the whole run |
 
-`alarm/ring-alarm` (the siren) is never sent. Tilt is not offered yet.
+`alarm/ring-alarm` (the siren) is never sent.
 
 ### R1 and R2 (2026-12-23, the owner's desktop)
 
@@ -199,6 +200,17 @@ with no keyframe and stopped.
   reporting the angle asked, and the picture changed after each pan. Then the model for 60 s,
   told to look around by panning: it typed L45, R45 and R45, all carried out and each seen in the
   picture, with STOP between them. No `remote-control` message and no sound went out.
+  Tilt, added after: a script ran `U20`, `L30`, `R30 D20`. The camera reported 15° each way for
+  the tilts (the end of its range from where it was), 30° for the pans, and the picture changed
+  after all four. The model, told it could pan and tilt, typed R90, D20 and R45 in 60 s, all
+  carried out and seen.
+- **R5:** a script pressed the happy and sad sounds. Both went out over the camera's session
+  (no `media-player`), and the microphone was shut for 2.4 s while they played. Decoded from the
+  recording (which is not gated), the camera's own microphone went from room noise (RMS about
+  11) to RMS 2,886 0.4 s after the first sound and about 600 after the second: the sounds played
+  on its speaker. In the 60 s model run above, 60 s of the camera's microphone reached the
+  model while it panned and tilted. The Roborock's microphone, in a 15 s camera-only run, passed
+  13.4 s to the mixer.
 
 ## Cost
 

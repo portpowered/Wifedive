@@ -17,8 +17,8 @@ use skydive_roborock::app::{App, STATIONARY_GUIDE};
 use skydive_roborock::measure::{self, Check};
 use skydive_roborock::pantilt::PAN_TILT_GUIDE;
 use skydive_roborock::portos::{
-    CameraOptions, CameraSession, Messenger, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl, remote_control_from_endpoint,
-    whole_seconds,
+    CameraOptions, CameraSession, Messenger, NO_CAMERA_AUDIO, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl,
+    remote_control_from_endpoint, whole_seconds,
 };
 use skydive_roborock::rtc::SimStreamer;
 use skydive_roborock::timeline::Timeline;
@@ -803,7 +803,13 @@ fn a_pan_tilt_rig_pans_the_camera_on_turns_and_never_drives() {
     assert!(matches!(parts.robot.go_home(), Err(RobotError::OutOfRange(_))));
     assert_eq!(parts.robot.stop(), Ok(()));
     assert_eq!(fake.bodies("camera/stop-ptz"), [json!({ "sessionId": session })]);
-    assert_eq!(parts.speaker.play(&pcm(Sound::Happy)), Err(RobotError::Stationary), "no sound");
+    // A sound goes to the camera's speaker over its own session, and shuts its microphone meanwhile.
+    let gate = rig.mic_gate(Duration::ZERO);
+    parts.speaker.play(&pcm(Sound::Happy)).unwrap();
+    assert!(!gate.admit(Instant::now()), "the camera's microphone is shut while it plays");
+    until("the camera's speaker to hear the sound", || robot.heard_samples() > 0);
+    until("the sound to finish", || !rig.speaker.playing());
+    assert_eq!(fake.count("media-player/play-audio"), 0, "a camera has no media player");
 
     // The model is told first what it is driving, and the panel's lines pan it.
     let timeline = Arc::new(Timeline::memory());
@@ -813,6 +819,20 @@ fn a_pan_tilt_rig_pans_the_camera_on_turns_and_never_drives() {
     app.run_line("R45");
     until("the line's pan", || fake.bodies("camera/step-ptz").len() == 2);
     assert_eq!(fake.bodies("camera/step-ptz")[1]["direction"], "RIGHT");
+    // U and D on the line tilt it, in the same session, and the timeline records the tilt.
+    app.run_line("U20 D10");
+    until("the line's tilts", || fake.bodies("camera/step-ptz").len() == 4);
+    let tilts = &fake.bodies("camera/step-ptz")[2..];
+    assert_eq!(
+        tilts,
+        [
+            json!({ "direction": "UP", "degrees": 20.0, "sessionId": session }),
+            json!({ "direction": "DOWN", "degrees": 10.0, "sessionId": session })
+        ]
+    );
+    until("the tilts in the timeline", || {
+        timeline.rows("move").iter().filter(|r| r["tilted_deg"].as_f64().is_some_and(|t| t != 0.0)).count() == 2
+    });
 
     app.stop();
     rig.stop();
@@ -821,6 +841,31 @@ fn a_pan_tilt_rig_pans_the_camera_on_turns_and_never_drives() {
     let names = fake.names();
     assert!(names.iter().all(|n| !n.starts_with("remote-control/")), "nothing drives: {names:?}");
     assert_eq!(names.last().map(String::as_str), Some("rtc-session/disconnect-session"));
+}
+
+#[test]
+fn a_pan_tilt_camera_whose_session_takes_no_audio_refuses_a_sound_without_a_media_player() {
+    let robot = FakeRoborock::new();
+    let inner = robot.messenger();
+    // The camera answers with audio it sends only: it takes none from us.
+    let fake = FakeMessenger::new(move |name, body| {
+        let (interface, message) = name.split_once('/').unwrap_or((name, ""));
+        let reply = inner.send(interface, message, body.clone(), Duration::from_secs(5));
+        if name != "rtc-session/initiate-session-with-offer" {
+            return reply;
+        }
+        let mut reply = reply?;
+        let sdp = &mut reply["body"]["answer"]["value"]["sdp"];
+        *sdp = json!(sdp.as_str().unwrap_or_default().replace("a=sendrecv", "a=sendonly"));
+        Ok(reply)
+    });
+    let rig = PortOsRig::start_pan_tilt(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    until("the first picture from the camera", || rig.camera.rtc().frames_received() > 0);
+    assert!(!rig.camera.rtc().sends_audio());
+    let refused = rig.parts().speaker.play(&pcm(Sound::Happy)).unwrap_err();
+    assert_eq!(refused, RobotError::Unavailable(NO_CAMERA_AUDIO.into()));
+    assert_eq!(fake.count("media-player/play-audio"), 0);
+    rig.stop();
 }
 
 #[test]
@@ -857,6 +902,10 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
     app.run_line("F0.3 L90");
     until("the line's refusal", || timeline.rows("move").len() >= 2);
     assert!(timeline.rows("move").iter().all(|r| r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("stationary"))));
+    let before = timeline.rows("move").len();
+    app.run_line("U20");
+    until("the tilt's refusal", || timeline.rows("move").len() > before);
+    assert!(timeline.rows("move")[before]["error"].as_str().is_some_and(|e| e.contains("stationary")), "a tilt is refused too");
     app.click(PanelButton::Sound(Sound::Happy));
     assert!(app.state().note.is_some_and(|n| n.contains("stationary run")), "the sound is refused on the panel");
     app.controls().go_home();

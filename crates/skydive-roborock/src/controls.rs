@@ -167,6 +167,8 @@ enum Step {
     Move(MoveCmd),
     Wait(u32),
     Sound(Arc<Vec<i16>>),
+    /// Degrees, positive up.
+    Tilt(f64),
 }
 
 /// What a queue entry sends.
@@ -176,6 +178,8 @@ enum Entry {
     Moves(Vec<MoveCmd>),
     Wait(u32),
     Sound(Arc<Vec<i16>>),
+    /// A pan-tilt camera's tilt, in degrees, positive up: sent and answered once it has tilted.
+    Tilt(f64),
 }
 
 impl Entry {
@@ -183,7 +187,7 @@ impl Entry {
         match self {
             Entry::Moves(moves) => moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add),
             Entry::Wait(ms) => *ms,
-            Entry::Sound(_) => 0,
+            Entry::Sound(_) | Entry::Tilt(_) => 0,
         }
     }
 }
@@ -805,6 +809,7 @@ fn expand(items: Vec<Item>, resolver: &dyn Resolver, depth: usize, budget: &mut 
         match item {
             Item::Move(m) => out.push(Step::Move(m)),
             Item::Wait(ms) => out.push(Step::Wait(ms)),
+            Item::Tilt(degrees) => out.push(Step::Tilt(degrees)),
             Item::Sound(name) => {
                 let pcm = if let Some(pcm) = budget.sounds.get(&name) {
                     Arc::clone(pcm)
@@ -832,7 +837,7 @@ fn steps_ms(steps: &[Step]) -> u32 {
         .map(|s| match s {
             Step::Move(m) => m.duration_ms,
             Step::Wait(ms) => *ms,
-            Step::Sound(_) => 0,
+            Step::Sound(_) | Step::Tilt(_) => 0,
         })
         .fold(0, u32::saturating_add)
 }
@@ -865,6 +870,7 @@ fn entries(steps: impl Iterator<Item = (String, Step)>, batch: Option<BatchLimit
             }
             Step::Wait(ms) => Entry::Wait(ms),
             Step::Sound(pcm) => Entry::Sound(pcm),
+            Step::Tilt(degrees) => Entry::Tilt(degrees),
         };
         out.push(Queued { entry, label, from_line, asked });
     }
@@ -1188,6 +1194,10 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
             shared.lock().in_flight_ms = 0;
             return;
         }
+        Entry::Tilt(degrees) => {
+            send_tilt(shared, &label, degrees, asked, generation);
+            return;
+        }
     };
     if !enter_again(shared) {
         put_back(&mut shared.lock(), activity);
@@ -1237,6 +1247,31 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
         let now = shared.clock.now();
         state.driving_until = state.driving_until.min(now);
     }
+}
+
+/// A tilt, sent unless a stop or go home came first, and recorded as a move. Like a sound it
+/// takes no time in the queue: the next entry waits for its answer.
+fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generation: u64) {
+    let seq = {
+        let mut state = shared.lock();
+        state.in_flight_ms = 0;
+        if state.generation != generation {
+            return;
+        }
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        seq
+    };
+    let sent = Instant::now();
+    let result = shared.robot.tilt(seq, degrees);
+    if let Err(e) = &result {
+        tracing::warn!(seq, what = %label, error = %e, "tilt failed");
+        let mut state = shared.lock();
+        state.status.last_error = Some(format!("{label}: {e}"));
+        state.queue.clear();
+    }
+    let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    shared.record(&MoveRecord { seq, motion: None, steps, what: label.to_owned(), pressed: asked, sent, done: Instant::now(), result });
 }
 
 /// A move or batch on its way to the robot.
@@ -1303,7 +1338,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
         (m.velocity.abs() * secs, (m.omega * secs).to_degrees())
     };
     let (distance_m, turned_deg) = moves.iter().map(asked_for).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    let result = result.map(|()| Moved { seq, distance_m, turned_deg, pose: None });
+    let result = result.map(|()| Moved { seq, distance_m, turned_deg, tilted_deg: 0.0, pose: None });
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     shared.record(&MoveRecord { seq, motion: None, steps, what: label, pressed: asked, sent, done, result });
 }
@@ -1374,7 +1409,7 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)] // a reply, as the robot gives it
     fn ok(seq: u64) -> Result<Moved, RobotError> {
-        Ok(Moved { seq, distance_m: 0.3, turned_deg: 0.0, pose: None })
+        Ok(Moved { seq, distance_m: 0.3, turned_deg: 0.0, tilted_deg: 0.0, pose: None })
     }
 
     impl Rig {
@@ -1785,7 +1820,7 @@ mod tests {
         fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
             self.log(Call::Move(seq, m));
             self.accepted()?;
-            Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, pose: None })
+            Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: 0.0, pose: None })
         }
         fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
             self.log(Call::Move(seq, m));

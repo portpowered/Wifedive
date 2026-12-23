@@ -3,6 +3,7 @@
 //! ```text
 //! F0.6   forward 0.6 m          B0.3   back 0.3 m
 //! L45    turn left 45 degrees   R90    turn right 90 degrees
+//! U20    tilt up 20 degrees     D20    tilt down 20 degrees (a pan-tilt camera only)
 //! AL0.5  quarter-circle arc to the left with radius 0.5 m (AR to the right)
 //! M0.2,0,0.5  one raw robot move: velocity m/s, omega rad/s, seconds
 //! W2     wait 2 s               @square  a saved macro (@name*0.5 scales it)
@@ -30,6 +31,8 @@ pub const MAX_TOKEN_MS: u32 = 60_000;
 /// The most items (moves, waits, sounds and the macros that hold them) one line or macro may come
 /// to as its macros are looked up: a wide nest of short macros is refused before it fans out.
 pub const MAX_EXPANDED: usize = 4096;
+/// The most one `U` or `D` token may tilt, in degrees: from straight down to straight up.
+pub const MAX_TILT_DEG: f64 = 180.0;
 
 /// Why a line or macro past [`MAX_EXPANDED`] is refused.
 #[must_use]
@@ -77,6 +80,8 @@ pub enum Item {
     Macro { name: String, scale: f64 },
     /// A saved sound.
     Sound(String),
+    /// Tilt a pan-tilt camera by this many degrees, positive up. A robot refuses it.
+    Tilt(f64),
 }
 
 /// Why a line was refused: the first bad token (`index` counts from 0) and what is wrong with it.
@@ -144,6 +149,13 @@ pub fn compile_token(tok: &str, limits: &Limits) -> Result<Vec<Item>, String> {
             within_a_minute(radius * FRAC_PI_2, angle, limits)?;
             Ok(split_equally(&fit(radius * FRAC_PI_2, angle, limits), limits.step_ms).into_iter().map(Item::Move).collect())
         }
+        "U" | "D" => {
+            let degrees = positive(arg, "degrees")?;
+            if degrees > MAX_TILT_DEG {
+                return Err(format!("a tilt is at most {MAX_TILT_DEG}°"));
+            }
+            Ok(vec![Item::Tilt(if head == "U" { degrees } else { -degrees })])
+        }
         "M" => raw_move(arg, limits).map(|m| vec![Item::Move(m)]),
         "W" => {
             let secs = number(arg, "seconds")?;
@@ -153,7 +165,7 @@ pub fn compile_token(tok: &str, limits: &Limits) -> Result<Vec<Item>, String> {
             }
             Ok(vec![Item::Wait(whole_ms(ms))])
         }
-        _ => Err("expected F, B, L, R, AL, AR, M, W, @name or ♪name".into()),
+        _ => Err("expected F, B, L, R, AL, AR, U, D, M, W, @name or ♪name".into()),
     }
 }
 
@@ -347,6 +359,16 @@ mod tests {
         for (g, w) in got.iter().zip(want) {
             assert!((g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3 && g.2 == w.2, "{tok}: got {got:?}, want {want:?}");
         }
+    }
+
+    #[test]
+    fn u_and_d_tilt_up_and_down_within_half_a_turn() {
+        let l = limits(500);
+        assert_eq!(one("U20", &l), Item::Tilt(20.0));
+        assert_eq!(one("d12.5", &l), Item::Tilt(-12.5));
+        assert!(compile_token("U181", &l).is_err_and(|e| e.contains("at most 180")));
+        assert!(compile_token("D", &l).is_err());
+        assert!(compile_token("X1", &l).is_err_and(|e| e.contains("U, D")));
     }
 
     fn one(tok: &str, l: &Limits) -> Item {

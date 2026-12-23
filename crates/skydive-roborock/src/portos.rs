@@ -683,6 +683,7 @@ fn moved(seq: u64, body: &Value) -> Moved {
         seq,
         distance_m: body["distanceMetres"].as_f64().unwrap_or(0.0).abs(),
         turned_deg: body["turnedDegrees"].as_f64().unwrap_or(0.0),
+        tilted_deg: 0.0,
         pose: xy.zip(heading).map(|((x, y), h)| Pose { x, y, heading: h.to_radians() }),
     }
 }
@@ -884,10 +885,13 @@ impl Camera for PortOsCamera {
 
 /// The robot's speaker: a sound goes out over the camera session when the robot's answer took
 /// its audio, otherwise (or when the session cannot take it) as a WAV through
-/// `media-player/play-audio`. One sound at a time either way.
+/// `media-player/play-audio`. One sound at a time either way. A camera's speaker
+/// ([`PortOsSpeaker::camera_only`]) has no media player to fall back on.
 pub struct PortOsSpeaker {
     messenger: Arc<dyn Messenger>,
     camera: Option<Arc<PortOsCamera>>,
+    /// Whether a sound the camera session cannot take goes through `media-player/play-audio`.
+    media_player: bool,
     /// Until when the robot plays (or may play) the last sound.
     until: Mutex<Option<Instant>>,
 }
@@ -895,7 +899,14 @@ pub struct PortOsSpeaker {
 impl PortOsSpeaker {
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, camera: Option<Arc<PortOsCamera>>) -> PortOsSpeaker {
-        PortOsSpeaker { messenger, camera, until: Mutex::new(None) }
+        PortOsSpeaker { messenger, camera, media_player: true, until: Mutex::new(None) }
+    }
+
+    /// A camera's speaker (such as a Ring's): sounds go out over `camera`'s session only, and are
+    /// refused when its answer took no audio.
+    #[must_use]
+    pub fn camera_only(messenger: Arc<dyn Messenger>, camera: Arc<PortOsCamera>) -> PortOsSpeaker {
+        PortOsSpeaker { messenger, camera: Some(camera), media_player: false, until: Mutex::new(None) }
     }
 
     /// Whether the robot is (or may be) playing a sound.
@@ -905,6 +916,9 @@ impl PortOsSpeaker {
         until.is_some_and(|u| u > Instant::now()) || self.camera.as_ref().is_some_and(|c| c.rtc.playing())
     }
 }
+
+/// Why a camera's speaker refuses a sound: its session's answer took no audio from us.
+pub const NO_CAMERA_AUDIO: &str = "the camera's session takes no audio from us, and a camera has no media player";
 
 /// How long `pcm` (48 kHz mono) plays.
 fn length(pcm: &[i16]) -> Duration {
@@ -930,8 +944,14 @@ impl Speaker for PortOsSpeaker {
                         return Ok(());
                     }
                     Err(RobotError::SoundBusy) => return Err(RobotError::SoundBusy),
-                    Err(e) => tracing::warn!(error = %e, "the camera session cannot take the sound; playing it through media-player"),
+                    Err(e) if self.media_player => {
+                        tracing::warn!(error = %e, "the camera session cannot take the sound; playing it through media-player");
+                    }
+                    Err(e) => return Err(e),
                 }
+            }
+            if !self.media_player {
+                return Err(RobotError::Unavailable(NO_CAMERA_AUDIO.into()));
             }
             // Busy while the message is out.
             *until = Some(now + PLAY_TIMEOUT + len);
@@ -1095,7 +1115,10 @@ impl PortOsRig {
     ) -> Result<PortOsRig, RobotError> {
         let camera = Arc::new(PortOsCamera::open(Arc::clone(&messenger), path, opts)?);
         let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), Bounds::default()));
-        let speaker = Arc::new(PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))));
+        let speaker = Arc::new(match mode {
+            RigMode::PanTilt => PortOsSpeaker::camera_only(Arc::clone(&messenger), Arc::clone(&camera)),
+            _ => PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))),
+        });
         Ok(PortOsRig { robot, camera, speaker, mode, messenger })
     }
 
@@ -1106,25 +1129,20 @@ impl PortOsRig {
         self.mode != RigMode::Robot
     }
 
-    /// The robot, camera and speaker for the panel. A camera-only rig hands over a
-    /// [`StationaryRobot`] or a [`PanTiltCamera`], and a [`SilentSpeaker`].
+    /// The robot, camera and speaker for the panel. A stationary rig hands over a
+    /// [`StationaryRobot`] and a [`SilentSpeaker`]; a pan-tilt rig a [`PanTiltCamera`] and the
+    /// camera's own speaker, over its session.
     #[must_use]
     pub fn parts(&self) -> Parts {
-        let robot: Option<Arc<dyn Robot>> = match self.mode {
-            RigMode::Robot => None,
-            RigMode::Stationary => Some(Arc::new(StationaryRobot::new(self.robot.bounds()))),
+        let speaker = Arc::clone(&self.speaker) as Arc<dyn Speaker>;
+        let (robot, speaker): (Arc<dyn Robot>, Arc<dyn Speaker>) = match self.mode {
+            RigMode::Robot => (Arc::clone(&self.robot) as Arc<dyn Robot>, speaker),
+            RigMode::Stationary => (Arc::new(StationaryRobot::new(self.robot.bounds())), Arc::new(SilentSpeaker)),
             RigMode::PanTilt => {
-                Some(Arc::new(PanTiltCamera::new(Arc::clone(&self.messenger), self.camera.session_id(), self.robot.bounds())))
+                (Arc::new(PanTiltCamera::new(Arc::clone(&self.messenger), self.camera.session_id(), self.robot.bounds())), speaker)
             }
         };
-        if let Some(robot) = robot {
-            return Parts { robot, camera: Arc::clone(&self.camera) as Arc<dyn Camera>, speaker: Arc::new(SilentSpeaker) };
-        }
-        Parts {
-            robot: Arc::clone(&self.robot) as Arc<dyn Robot>,
-            camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
-            speaker: Arc::clone(&self.speaker) as Arc<dyn Speaker>,
-        }
+        Parts { robot, camera: Arc::clone(&self.camera) as Arc<dyn Camera>, speaker }
     }
 
     /// A microphone gate shut while the robot's speaker plays, and for `tail` after.

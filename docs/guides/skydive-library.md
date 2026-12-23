@@ -226,7 +226,8 @@ right, Turn around, STOP, GO HOME) and the macro row; under the camera two text 
 
 - **MOVE** takes a move line: click it, type, press Enter (or Go). `F0.6` forward 0.6 m, `B0.3`
   back, `L45`/`R90` turn in degrees, `AL0.5`/`AR0.5` a quarter circle of that radius, `M0.2,0,0.5`
-  one raw robot move (m/s, rad/s, s), `W2` wait 2 s, `♪happy` a sound. Each token becomes the
+  one raw robot move (m/s, rad/s, s), `W2` wait 2 s, `♪happy` a sound, `U20`/`D20` tilt up or
+  down in degrees (a pan-tilt camera only: a robot refuses it). Each token becomes the
   shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
   bad token, or one that would queue more, refuses the whole line and the status line names it
   (`token 1 "X1": ...`). A refused line stays in the field to be fixed, and is a `refused` row on
@@ -358,10 +359,13 @@ skydive-roborock --robot portos --endpoint <ring-id> --pan-tilt --camera-session
 - **Pan-tilt camera** (`--pan-tilt`, or `pan_tilt = true`): the endpoint is a camera that turns,
   such as a Ring Stick Up Cam Pan-Tilt, not a robot. The run is camera only, as `--stationary`,
   but the panel's turns pan the camera by their angle (`L45` pans 45° left) through
-  `camera/step-ptz` in the run's own RTC session, and STOP sends `camera/stop-ptz`. Forward, back
-  and GO HOME are refused with a reason the model reads ("this camera cannot drive"), and no sound
-  is sent. The model is told this first. Tilt is not offered yet. `--pan-tilt` needs
-  `--robot portos`.
+  `camera/step-ptz` in the run's own RTC session, `U20`/`D20` on the move line tilt it, and STOP
+  sends `camera/stop-ptz`. A step reports what the camera did: at the end of its range it moves
+  less than asked, and the timeline's `turned_deg`/`tilted_deg` say so. Forward, back and GO HOME
+  are refused with a reason the model reads ("this camera cannot drive"). Sounds play on the
+  camera's speaker over the same session (a camera has no `media-player`, so a session whose
+  answer takes no audio refuses them), and the camera's microphone reaches the model, shut while
+  a sound plays. The model is told this first. `--pan-tilt` needs `--robot portos`.
 
 - **Stationary run** (`--stationary`, or `stationary = true` in `--config`): only the camera
   session is opened. No `remote-control` message is ever sent (no `start-session`, so a docked

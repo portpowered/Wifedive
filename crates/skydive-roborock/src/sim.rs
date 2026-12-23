@@ -151,7 +151,7 @@ impl Robot for LocalSim {
                 state.waiting.retain(|&s| s != seq);
                 return outcome
                     .result
-                    .map(|r| Moved { seq, distance_m: r.distance_m, turned_deg: r.turned_deg, pose: Some(r.pose) })
+                    .map(|r| Moved { seq, distance_m: r.distance_m, turned_deg: r.turned_deg, tilted_deg: 0.0, pose: Some(r.pose) })
                     .map_err(from_sim);
             }
             if state.stopped {

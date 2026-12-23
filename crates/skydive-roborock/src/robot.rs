@@ -25,6 +25,8 @@ pub struct Moved {
     pub distance_m: f64,
     /// Signed turn in degrees, positive to the left.
     pub turned_deg: f64,
+    /// Signed tilt in degrees, positive up (a pan-tilt camera; 0 for a robot).
+    pub tilted_deg: f64,
     /// Where the robot ended up, when the robot reports it.
     pub pose: Option<Pose>,
 }
@@ -134,6 +136,14 @@ pub trait Robot: Send + Sync {
     }
     /// What the model is told about this robot before the panel guide, when it is not a robot
     /// that drives (a stationary run, a pan-tilt camera).
+    /// Tilts a pan-tilt camera by `degrees` (positive up) and waits until it has. A robot cannot.
+    ///
+    /// # Errors
+    /// [`RobotError::OutOfRange`] for anything that cannot tilt; otherwise as [`Robot::move_and_wait`].
+    fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
+        let _ = (seq, degrees);
+        Err(RobotError::OutOfRange("this robot cannot tilt: U and D are for a pan-tilt camera".into()))
+    }
     fn first_note(&self) -> Option<&'static str> {
         None
     }
@@ -182,6 +192,9 @@ impl Robot for StationaryRobot {
         Ok(())
     }
     /// Refused: going home drives the robot.
+    fn tilt(&self, _seq: u64, _degrees: f64) -> Result<Moved, RobotError> {
+        Err(RobotError::Stationary)
+    }
     fn go_home(&self) -> Result<(), RobotError> {
         Err(RobotError::Stationary)
     }
@@ -283,7 +296,7 @@ mod tests {
             Ok(())
         }
         fn move_and_wait(&self, seq: u64, _m: MoveCmd) -> Result<Moved, RobotError> {
-            Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, pose: None })
+            Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: 0.0, pose: None })
         }
         fn send_move(&self, _seq: u64, _m: MoveCmd) -> Result<(), RobotError> {
             Ok(())

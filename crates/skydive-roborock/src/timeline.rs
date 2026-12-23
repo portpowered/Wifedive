@@ -122,9 +122,9 @@ impl Timeline {
     /// Adds a finished move.
     pub fn moved(&self, m: &MoveRecord) {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).moves += 1;
-        let (ok, error, distance, turned) = match &m.result {
-            Ok(r) => (true, Value::Null, json!(r.distance_m), json!(r.turned_deg)),
-            Err(e) => (false, json!(e.to_string()), Value::Null, Value::Null),
+        let (ok, error, distance, turned, tilted) = match &m.result {
+            Ok(r) => (true, Value::Null, json!(r.distance_m), json!(r.turned_deg), json!(r.tilted_deg)),
+            Err(e) => (false, json!(e.to_string()), Value::Null, Value::Null, Value::Null),
         };
         let ms = |a: Instant, b: Instant| u64::try_from(b.saturating_duration_since(a).as_millis()).unwrap_or(u64::MAX);
         self.row_at(
@@ -142,6 +142,7 @@ impl Timeline {
                 "error": error,
                 "distance_m": distance,
                 "turned_deg": turned,
+                "tilted_deg": tilted,
             }),
         );
     }
@@ -219,7 +220,7 @@ mod tests {
             pressed: at,
             sent: at + Duration::from_millis(2),
             done: at + Duration::from_millis(1002),
-            result: Ok(Moved { seq: 1, distance_m: 0.3, turned_deg: 0.0, pose: None }),
+            result: Ok(Moved { seq: 1, distance_m: 0.3, turned_deg: 0.0, tilted_deg: 0.0, pose: None }),
         };
         t.moved(&rec);
         t.moved(&MoveRecord { seq: 2, result: Err(RobotError::MoveInProgress), ..rec });
