@@ -132,6 +132,8 @@ pub struct ControlStatus {
     pub queued_ms: u32,
     /// Go home was pressed and the robot has not said it is docked (or been driven since).
     pub going_home: bool,
+    /// A stationary run (`--stationary`): the robot refuses every move and sound.
+    pub stationary: bool,
 }
 
 /// One move, for the latency timeline.
@@ -340,7 +342,7 @@ impl Controls {
         let now = clock.now();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                status: ControlStatus::default(),
+                status: ControlStatus { stationary: robot.stationary(), ..ControlStatus::default() },
                 pending: None,
                 next_seq: 1,
                 dropped_clicks: 0,

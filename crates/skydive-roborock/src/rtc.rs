@@ -291,6 +291,7 @@ pub struct SimRig {
     pub sim: Arc<LocalSim>,
     pub camera: Arc<RtcCamera>,
     streamer: Arc<Mutex<Option<SimStreamer>>>,
+    stationary: bool,
 }
 
 impl SimRig {
@@ -299,6 +300,20 @@ impl SimRig {
     /// # Errors
     /// The camera session could not be set up.
     pub fn start(world: crate::World, bounds: crate::Bounds) -> Result<SimRig, RobotError> {
+        SimRig::open(world, bounds, false)
+    }
+
+    /// Starts the simulator and connects its camera, as a stationary run: the panel's robot
+    /// refuses every move and its speaker every sound ([`RobotError::Stationary`]), as
+    /// [`PortOsRig::start_stationary`](crate::portos::PortOsRig::start_stationary) does.
+    ///
+    /// # Errors
+    /// The camera session could not be set up.
+    pub fn start_stationary(world: crate::World, bounds: crate::Bounds) -> Result<SimRig, RobotError> {
+        SimRig::open(world, bounds, true)
+    }
+
+    fn open(world: crate::World, bounds: crate::Bounds, stationary: bool) -> Result<SimRig, RobotError> {
         let sim = LocalSim::start(world, bounds);
         let streamer = Arc::new(Mutex::new(None));
         let camera = RtcCamera::open(IpAddr::V4(Ipv4Addr::LOCALHOST), |offer| {
@@ -306,12 +321,26 @@ impl SimRig {
             *streamer.lock().unwrap_or_else(PoisonError::into_inner) = Some(s);
             Ok(answer)
         })?;
-        Ok(SimRig { sim, camera: Arc::new(camera), streamer })
+        Ok(SimRig { sim, camera: Arc::new(camera), streamer, stationary })
     }
 
-    /// The robot, camera and speaker for the panel.
+    /// Whether this rig is a stationary run's ([`SimRig::start_stationary`]).
+    #[must_use]
+    pub fn stationary(&self) -> bool {
+        self.stationary
+    }
+
+    /// The robot, camera and speaker for the panel; in a stationary rig a
+    /// [`StationaryRobot`](crate::StationaryRobot) and a [`SilentSpeaker`](crate::SilentSpeaker).
     #[must_use]
     pub fn parts(&self) -> crate::app::Parts {
+        if self.stationary {
+            return crate::app::Parts {
+                robot: Arc::new(crate::StationaryRobot::new(crate::Robot::bounds(self.sim.as_ref()))),
+                camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
+                speaker: Arc::new(crate::SilentSpeaker),
+            };
+        }
         crate::app::Parts {
             robot: Arc::clone(&self.sim) as Arc<dyn crate::Robot>,
             camera: Arc::clone(&self.camera) as Arc<dyn Camera>,

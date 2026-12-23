@@ -382,14 +382,16 @@ impl PanelState {
 
 /// The status line: `move #N running · queued 2.0 s · last done #M`, with `idle` when no move
 /// runs, `none` when no move has finished yet, the queue only when something is queued, and
-/// `going home` while the robot drives to its dock.
+/// `going home` while the robot drives to its dock. A stationary run starts with
+/// `stationary (camera only)`.
 #[must_use]
 pub fn status_line(s: &ControlStatus) -> String {
+    let mode = if s.stationary { "stationary (camera only) · " } else { "" };
     let running = s.running.map_or_else(|| "idle".to_owned(), |n| format!("move #{n} running"));
     let queued = if s.queued_ms > 0 { format!(" · queued {:.1} s", f64::from(s.queued_ms) / 1000.0) } else { String::new() };
     let done = s.last_done.map_or_else(|| "none".to_owned(), |m| format!("#{m}"));
     let home = if s.going_home { " · going home" } else { "" };
-    format!("{running}{queued} · last done {done}{home}")
+    format!("{mode}{running}{queued} · last done {done}{home}")
 }
 
 /// The status lines along the bottom: the status line with the camera's age, the last error,
@@ -882,6 +884,8 @@ mod tests {
         assert_eq!(status_line(&queued), "move #14 running · queued 2.0 s · last done #13");
         let home = ControlStatus { going_home: true, ..ControlStatus::default() };
         assert_eq!(status_line(&home), "idle · last done none · going home");
+        let still = ControlStatus { stationary: true, ..ControlStatus::default() };
+        assert_eq!(status_line(&still), "stationary (camera only) · idle · last done none");
     }
 
     #[test]

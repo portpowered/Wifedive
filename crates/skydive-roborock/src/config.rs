@@ -16,6 +16,7 @@
 //! turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in, for `answer` and `join`
 //! log = "json"                                      # or "text"
 //! macros = "/data/macros.json"                      # the owner's macros, read only
+//! stationary = true                                 # camera only: the robot never moves
 //!
 //! [steps]
 //! drive_m = 0.3                                     # Forward and Back
@@ -79,6 +80,7 @@ pub struct RobotConfig {
     pub turn_credentials: Option<PathBuf>,
     pub log: Option<LogFormat>,
     pub macros: Option<PathBuf>,
+    pub stationary: Option<bool>,
     pub steps: Option<StepsConfig>,
 }
 
@@ -160,6 +162,8 @@ pub struct Flags {
     pub log: Option<LogFormat>,
     /// `--macros`.
     pub macros: Option<PathBuf>,
+    /// `--stationary` (`Some(true)` when given).
+    pub stationary: Option<bool>,
 }
 
 /// The run's settings: flags, then the file, then the defaults.
@@ -181,6 +185,8 @@ pub struct Settings {
     pub log: LogFormat,
     /// The owner's read-only macros file.
     pub macros: Option<PathBuf>,
+    /// A camera-only run: remote control is never started, every move and sound is refused.
+    pub stationary: bool,
     pub steps: Steps,
 }
 
@@ -214,6 +220,7 @@ impl Settings {
             turn_credentials: flags.turn_credentials.or(config.turn_credentials),
             log: flags.log.or(config.log).unwrap_or_default(),
             macros: flags.macros.or(config.macros),
+            stationary: flags.stationary.or(config.stationary).unwrap_or(false),
             steps,
         })
     }
@@ -234,6 +241,7 @@ stun = ["a:1", "b:2"]
 log = "json"
 macros = "shapes.json"
 turn_credentials = "turn.json"
+stationary = true
 
 [steps]
 drive_m = 0.5
@@ -255,6 +263,7 @@ turn_deg = 45
         assert_eq!(s.log, LogFormat::Json);
         assert_eq!(s.macros, Some(Path::new("cfg").join("shapes.json")));
         assert_eq!(s.turn_credentials, Some(Path::new("cfg").join("turn.json")));
+        assert!(s.stationary);
         assert_eq!(s.steps, Steps { drive_m: 0.5, turn_deg: 45.0 });
     }
 
@@ -279,7 +288,22 @@ turn_deg = 45
     fn nothing_given_is_the_defaults() {
         let s = Settings::merge(Flags::default(), RobotConfig::default()).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!((s.robot, s.log, s.steps), (RobotKind::Sim, LogFormat::Text, Steps::default()));
+        assert!(!s.stationary, "a run drives unless it is told not to");
         assert_eq!((s.instructions.as_str(), s.stun.as_slice()), (DEFAULT_INSTRUCTIONS, [DEFAULT_STUN.to_owned()].as_slice()));
+    }
+
+    #[test]
+    fn stationary_comes_from_the_flag_then_the_file() {
+        let merged = |flag: Option<bool>, file: &str| {
+            let flags = Flags { stationary: flag, ..Flags::default() };
+            Settings::merge(flags, RobotConfig::parse(file).unwrap_or_else(|e| unreachable!("{e}"))).map(|s| s.stationary)
+        };
+        assert_eq!(merged(None, "stationary = true").ok(), Some(true), "the file alone");
+        assert_eq!(merged(Some(true), "").ok(), Some(true), "the flag alone");
+        assert_eq!(merged(Some(true), "stationary = false").ok(), Some(true), "the flag wins over the file");
+        assert_eq!(merged(Some(false), "stationary = true").ok(), Some(false), "a flag's no wins too");
+        assert_eq!(merged(None, "").ok(), Some(false));
+        assert!(RobotConfig::parse("stationary = \"yes\"").is_err(), "a bool only");
     }
 
     #[test]

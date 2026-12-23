@@ -234,7 +234,7 @@ Each rung must pass before the next. Rungs 1 to 5 run on the desktop's Docker fi
 | 2 | `skydive-roborock check --config /config/robot.toml`: reads the token file, reads the endpoint's bounds, reaches chatgpt.com, gets a public address from STUN, reaches the TURN relay (when `turn` names one). Prints each round trip. | no | every check OK; the times are logged as a baseline |
 | 3 | Scripted simulator run (`--robot sim --no-agent`) | no | the script's moves are carried out |
 | 4 | Simulator with the real model, 60 s, the act-fast instructions | no | reaction within 20% of the desktop's (0.55 s) |
-| 5 | Robot camera only: start, first picture, end; no moves, no sounds | no | first picture under 20 s, about 10 pictures a second |
+| 5 | Robot camera only (`--stationary`, or `stationary = true` in `robot.toml`): start, first picture, end. Remote control is never started, and every move and sound is refused. | no | first picture under 20 s, about 10 pictures a second; the run's messages are the camera's only |
 | 6 | Supervised robot run: one move line, one macro, Stop mid-move, Go home. You watch. | yes | you confirm the motion; the robot docks; the session is saved |
 | 7 | Supervised agent run, 2 minutes, a named session; a second run continues it | yes | the run log shows both runs; the second run knows the first's tasks |
 
@@ -253,7 +253,7 @@ First run on a VM, 2026-12-22: Azure `Standard_D2as_v5` (2 AMD vCPUs, 8 GB, not 
 | 2 | Every check OK: robot endpoint 108–124 ms (147 ms from the owner's desktop), chatgpt.com 7–8 ms (14 ms), STUN 12–51 ms, and the TURN relay on the VM itself 0–1 ms ([below](#a-relay-on-the-vm)). |
 | 3 | The scripted simulator run carried out 6 of 6 moves with networking off and exited 0 in 8.3 s. |
 | 4 | Through `join` from the owner's desktop and the relay, 60 s, the default instructions: the model carried out 27 of 27 moves; reaction 410–620 ms (model 383–590 ms, network 25 ms, Skydive 0–2 ms), against 0.55 s on the desktop. 1,830 pictures reached the desktop; the run ended with `user_stop` and `join` exited 0. |
-| 5–7 | Not run yet. Rung 5 needs a camera-only start first: today the robot's start also enters remote control, which can undock it. |
+| 5–7 | Not run yet. Rung 5 is no longer blocked: `--stationary` opens the camera only, so the robot is never driven off its dock. |
 
 The installed `portos` must be one with `portos cloud token`; an older install says `unrecognized subcommand 'token'`.
 

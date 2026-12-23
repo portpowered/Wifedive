@@ -280,7 +280,17 @@ link (`portos cloud link`). The same panel, controls and timeline run; only the 
 ```sh
 skydive-roborock --robot portos --endpoint <endpoint-id>                 # Port OS picks the route
 skydive-roborock --robot portos --endpoint <endpoint-id> --route <route-id> --record ./run
+skydive-roborock --robot portos --endpoint <endpoint-id> --stationary    # the camera only: it never moves
 ```
+
+- **Stationary run** (`--stationary`, or `stationary = true` in `--config`): only the camera
+  session is opened. No `remote-control` message is ever sent (no `start-session`, so a docked
+  robot stays on its dock, and no keep-alive), and no sound (`play-audio` or over the session).
+  Every move, line, macro, sound and GO HOME is refused before anything is sent, and the panel
+  shows `stationary run: moves and sounds are off`. The status line starts with
+  `stationary (camera only)`, and the model is told first that the robot will not move. STOP does
+  nothing. Ending the run sends only `disconnect-session`. `--robot sim --stationary` behaves the
+  same way on the simulator. `measure` drives the robot, so a stationary run refuses it (`USAGE`).
 
 - **Start:** `remote-control/start-session` and the camera session
   (`rtc-session/initiate-session-with-offer`; the offer carries the public address STUN reports,
@@ -375,6 +385,7 @@ turn = "relay.example.net:3478"                   # for check, answer and join
 turn_credentials = "/run/secrets/turn/turn.json"  # the relay's sign-in (answer and join)
 log = "json"
 macros = "/data/macros.json"                      # the owner's macros, read only (--macros)
+stationary = false                                # true: the camera only, the robot never moves (--stationary)
 
 [steps]
 drive_m = 0.3                                     # Forward and Back, up to 2 m
@@ -415,7 +426,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `measure` in a stationary run, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |

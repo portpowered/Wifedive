@@ -240,6 +240,41 @@ fn config_values_apply_and_flags_override() {
     assert_eq!(code(&out), i32::from(exit::INVALID_CONFIG), "{}", text(&out));
 }
 
+/// `--stationary` on the simulator: the camera only. The run ends 0 and says it is stationary, and
+/// every scripted move and sound is refused; `stationary = true` in `--config` does the same, and
+/// `measure`, which drives, is refused before anything starts.
+#[test]
+fn a_stationary_run_opens_the_camera_only_and_refuses_scripted_moves() {
+    let s = Scratch::new();
+    let script = s.write("moves.txt", "click forward\nline F0.3 L90\nclick happy\nhome\n");
+    let record = s.path("record");
+    let args =
+        ["--robot", "sim", "--stationary", "--no-agent", "--seconds", "2", "--script", &script, "--record", record.to_str().unwrap()];
+    let out = s.run(&args);
+    let t = text(&out);
+    assert!(out.status.success(), "{t}");
+    assert!(t.contains("stationary run"), "the run says it is stationary: {t}");
+    assert!(t.contains("(0 carried out)"), "no move was carried out: {t}");
+    let rows: Vec<Value> =
+        std::fs::read_to_string(record.join("timeline.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let kind = |k: &str| rows.iter().filter(|r| r["kind"] == k).collect::<Vec<_>>();
+    let moves = kind("move");
+    assert!(!moves.is_empty(), "the scripted moves were tried: {rows:#?}");
+    for m in &moves {
+        assert!(m["ok"] == false && m["error"] == "stationary run: moves and sounds are off", "refused as stationary: {m}");
+    }
+    assert!(kind("sound").iter().all(|r| r["ok"] == false) && !kind("sound").is_empty(), "the sound was refused: {rows:#?}");
+    assert!(kind("session").iter().any(|r| r["what"].as_str().is_some_and(|w| w.contains("remote control not started"))), "{rows:#?}");
+
+    let config = write_config(&s, "robot = \"sim\"\nstationary = true\n");
+    let out = s.run(&["--config", &config, "--no-agent", "--seconds", "2", "--script", &script]);
+    assert!(out.status.success() && text(&out).contains("stationary run"), "the file's key: {}", text(&out));
+
+    let out = s.run(&["--config", &config, "measure", "start"]);
+    assert_eq!(code(&out), i32::from(exit::USAGE), "{}", text(&out));
+    assert!(text(&out).contains("stationary"), "{}", text(&out));
+}
+
 /// The PIN comes only from a file: the old variable holding it is refused, and a PIN file that
 /// cannot be read is a config error, before any sign-in or robot.
 #[test]

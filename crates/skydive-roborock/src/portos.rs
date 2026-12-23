@@ -1,7 +1,7 @@
 //! The owner's Roborock through Port OS Cloud: [`PortOsRobot`] (remote-control moves),
 //! [`PortOsCamera`] (the camera session over `rtc-session`), [`PortOsSpeaker`] (sounds over the
 //! session, `media-player/play-audio` when the session has no audio) and [`PortOsRig`], which
-//! starts and stops them in the right order.
+//! starts and stops them in the right order, or (a stationary run) opens the camera only.
 //!
 //! Everything goes through a [`Messenger`]: one capability message to the robot's endpoint and its
 //! reply. [`EndpointMessenger`] is the real one, over this computer's Port OS link; tests use a
@@ -25,7 +25,7 @@ use skydive_sim::{Bounds, Pose};
 
 use crate::app::Parts;
 use crate::mic::MicGate;
-use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
+use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
 use crate::rtc::RtcCamera;
 use crate::sounds::SAMPLE_RATE;
 
@@ -826,11 +826,15 @@ pub fn whole_seconds(b: Bounds) -> Bounds {
 }
 
 /// The real robot wired for the panel: remote control and the camera session started together;
-/// stopped remote control first.
+/// stopped remote control first. A stationary rig ([`PortOsRig::start_stationary`]) opens the
+/// camera only.
 pub struct PortOsRig {
+    /// Remote control. A stationary rig never starts it and never hands it to the panel.
     pub robot: Arc<PortOsRobot>,
     pub camera: Arc<PortOsCamera>,
+    /// The speaker. A stationary rig never hands it to the panel.
     pub speaker: Arc<PortOsSpeaker>,
+    stationary: bool,
 }
 
 impl PortOsRig {
@@ -864,7 +868,7 @@ impl PortOsRig {
             (Ok(()), Ok(camera)) => {
                 let camera = Arc::new(camera);
                 let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
-                Ok(PortOsRig { robot, camera, speaker })
+                Ok(PortOsRig { robot, camera, speaker, stationary: false })
             }
             (Err(e), camera) => {
                 if let Ok(camera) = camera {
@@ -881,9 +885,41 @@ impl PortOsRig {
         }
     }
 
-    /// The robot, camera and speaker for the panel.
+    /// Opens the camera session over `path` and nothing else: no `remote-control` message (the
+    /// robot is never driven off its dock) and no sound is ever sent. The panel's robot refuses
+    /// every move and its speaker every sound ([`RobotError::Stationary`]); stopping disconnects
+    /// the camera only.
+    ///
+    /// # Errors
+    /// The camera session could not be opened.
+    pub fn start_stationary(
+        messenger: Arc<dyn Messenger>,
+        path: Box<dyn PacketPath>,
+        opts: &CameraOptions,
+    ) -> Result<PortOsRig, RobotError> {
+        let camera = Arc::new(PortOsCamera::open(Arc::clone(&messenger), path, opts)?);
+        let robot = Arc::new(PortOsRobot::new(Arc::clone(&messenger), Bounds::default()));
+        let speaker = Arc::new(PortOsSpeaker::new(messenger, Some(Arc::clone(&camera))));
+        Ok(PortOsRig { robot, camera, speaker, stationary: true })
+    }
+
+    /// Whether this rig opened the camera only ([`PortOsRig::start_stationary`]).
+    #[must_use]
+    pub fn stationary(&self) -> bool {
+        self.stationary
+    }
+
+    /// The robot, camera and speaker for the panel; in a stationary rig a [`StationaryRobot`] and
+    /// a [`SilentSpeaker`], which send nothing.
     #[must_use]
     pub fn parts(&self) -> Parts {
+        if self.stationary {
+            return Parts {
+                robot: Arc::new(StationaryRobot::new(self.robot.bounds())),
+                camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
+                speaker: Arc::new(SilentSpeaker),
+            };
+        }
         Parts {
             robot: Arc::clone(&self.robot) as Arc<dyn Robot>,
             camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
@@ -900,8 +936,12 @@ impl PortOsRig {
 
     /// Halts the robot (`stop-session`, while remote control is on or go home's own stop failed)
     /// and ends remote control if the panel has not already, then closes the camera session
-    /// (`disconnect-session`). Twice is fine.
+    /// (`disconnect-session`). A stationary rig only closes the camera session. Twice is fine.
     pub fn stop(&self) {
+        if self.stationary {
+            self.camera.close();
+            return;
+        }
         if self.robot.halt_owed()
             && let Err(e) = self.robot.stop()
         {

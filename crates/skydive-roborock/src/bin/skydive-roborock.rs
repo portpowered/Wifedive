@@ -12,6 +12,7 @@
 //! skydive-roborock sessions                                           # list saved sessions
 //! skydive-roborock --robot portos --endpoint me/ep/<id> --hear robot   # the model hears the robot only
 //! skydive-roborock --robot sim --view                                 # watch what the model sees
+//! skydive-roborock --robot portos --endpoint me/ep/<id> --stationary   # the camera only: it never moves
 //! skydive-roborock join vm --container robot-kitchen -- --config /config/robot.toml
 //!                                                    # talk to a run on a VM, see its panel
 //! ```
@@ -21,7 +22,9 @@
 //! injected access token (`--portos-token-file`). The camera's PIN, when the robot asks for one,
 //! comes from the file `SKYDIVE_ROBOROCK_PIN_FILE` names. Secrets come only from files.
 //!
-//! Start: the sign-ins, remote control, the camera session, the first picture, then the call. Stop
+//! Start: the sign-ins, remote control, the camera session, the first picture, then the call
+//! (`--stationary`: the camera session only; remote control is never started, so the robot stays
+//! where it is, and every move and sound is refused). Stop
 //! with Ctrl-C, `SIGTERM` or `--seconds` (or the model hangs up): the queue is cleared and the
 //! robot halted (`stop-session`) at once, then the call ends, remote control ends and the camera
 //! disconnects. A second Ctrl-C halts the robot again (waiting at most 1 s) and exits. Nothing is
@@ -92,6 +95,11 @@ struct Args {
     /// Stop after this many seconds.
     #[arg(long)]
     seconds: Option<u64>,
+    /// The camera only: remote control is never started, so the robot never moves (a docked robot
+    /// stays docked) and plays no sound; every move and sound is refused. Also `stationary = true`
+    /// in `--config`.
+    #[arg(long)]
+    stationary: bool,
     /// Codex's auth.json, when not in the usual place.
     #[arg(long, global = true)]
     codex_auth: Option<PathBuf>,
@@ -583,6 +591,7 @@ fn settings(args: &Args) -> Result<Settings, Failure> {
         turn_credentials: args.turn_credentials.clone(),
         log: args.log,
         macros: args.macros.clone(),
+        stationary: args.stationary.then_some(true),
     };
     Settings::merge(flags, file)
 }
@@ -727,6 +736,9 @@ fn drive_run(
         let (rig, m) = start_portos(settings, log, signed_in, pin, stop)?;
         messenger = Some(m);
         Rig::PortOs(rig)
+    } else if settings.stationary {
+        log.say("state", "stationary run: starting the simulated robot's camera only; moves and sounds are off ...");
+        Rig::Sim(SimRig::start_stationary(World::demo(), Bounds::default())?)
     } else {
         log.say("state", "starting the simulated robot and its camera ...");
         Rig::Sim(SimRig::start(World::demo(), Bounds::default())?)
@@ -800,11 +812,11 @@ struct LastStop(Arc<Mutex<Option<Halt>>>);
 
 impl LastStop {
     /// The rig's robot: the simulated one, or the real one while a stop is owed (one sent home is
-    /// left to dock).
+    /// left to dock). A stationary rig's robot, which never moved, has nothing to halt.
     fn arm(&self, rig: &Rig) {
         match rig {
-            Rig::Sim(_) => self.arm_robot(rig.parts().robot),
-            Rig::PortOs(r) => self.arm_portos(&r.robot),
+            Rig::PortOs(r) if !r.stationary() => self.arm_portos(&r.robot),
+            Rig::Sim(_) | Rig::PortOs(_) => self.arm_robot(rig.parts().robot),
         }
     }
 
@@ -953,6 +965,9 @@ fn check_command(args: &Args, settings: &Settings, log: &Log) -> Result<(), Fail
     if result.is_ok() {
         log.say("check", "every check passed");
     }
+    if settings.stationary {
+        log.say("check", "stationary: a run opens the camera only; remote control stays off and the robot does not move");
+    }
     result
 }
 
@@ -1075,8 +1090,8 @@ fn test_server(url: &str) -> Result<&str, String> {
     if loopback { Ok(url) } else { Err(refused()) }
 }
 
-/// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud. A
-/// sign-in that goes away later stops the run (`stop`).
+/// Remote control and the camera of the robot behind `--endpoint`, through Port OS Cloud (the
+/// camera only when `settings.stationary`). A sign-in that goes away later stops the run (`stop`).
 fn start_portos(
     settings: &Settings,
     log: &Log,
@@ -1088,6 +1103,15 @@ fn start_portos(
     {
         let stop = stop.clone();
         messenger.on_signed_out(move || stop.stop());
+    }
+    let path = camera_path(settings, log)?;
+    let opts = CameraOptions { pin, ..CameraOptions::default() };
+    let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
+    if settings.stationary {
+        log.say("state", "stationary run: starting the robot's camera only; remote control stays off, so it does not move ...");
+        let rig = PortOsRig::start_stationary(dyn_messenger, Box::new(path), &opts)
+            .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
+        return Ok((rig, messenger));
     }
     let remote_control = match messenger.read_remote_control() {
         Ok(Some(rc)) => rc,
@@ -1101,7 +1125,14 @@ fn start_portos(
             Bounds::default().into()
         }
     };
+    log.say("state", "starting remote control and the robot's camera ...");
+    let rig = PortOsRig::start(dyn_messenger, remote_control, Box::new(path), &opts)
+        .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
+    Ok((rig, messenger))
+}
 
+/// The camera's socket, with its public address from STUN.
+fn camera_path(settings: &Settings, log: &Log) -> Result<UdpPath, Failure> {
     // No trickle ICE: the offer must already carry the public address the robot can reach.
     let host = skydive_rtc::stun::default_route_addr().ok_or_else(|| Failure::robot_unavailable("no network route for the camera"))?;
     let servers: Vec<SocketAddr> = settings
@@ -1116,12 +1147,7 @@ fn start_portos(
     if path.reflexive_addr().is_none() {
         log.warn("stun", "no STUN answer; the robot may not reach the camera");
     }
-    let opts = CameraOptions { pin, ..CameraOptions::default() };
-    log.say("state", "starting remote control and the robot's camera ...");
-    let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
-    let rig = PortOsRig::start(dyn_messenger, remote_control, Box::new(path), &opts)
-        .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
-    Ok((rig, messenger))
+    Ok(path)
 }
 
 /// `measure`: settles which robot (`--robot` after `measure`, else the run's: the flag before it,
@@ -1129,6 +1155,9 @@ fn start_portos(
 /// check.
 fn measure_main(args: &Args, settings: &Settings, log: &Log, m: &MeasureArgs<'_>) -> Result<(), Failure> {
     refuse_old_pin_env()?;
+    if settings.stationary {
+        return Err(Failure::usage("measure drives the robot, and this run is stationary: drop --stationary (or `stationary = true`)"));
+    }
     let robot = match (args.robot, m.robot) {
         (Some(a), Some(b)) if a != b => {
             return Err(Failure::usage(format!("--robot {a:?} before measure and --robot {b:?} after it disagree; give it once")));
