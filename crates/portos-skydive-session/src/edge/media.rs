@@ -317,7 +317,7 @@ impl MediaStart for MediaLane {
     }
 
     fn start(self: Box<Self>, ctx: MediaCtx) -> std::io::Result<JoinHandle<()>> {
-        let lane = Synthetic::new(Box::new(StillPicture::new(self.screen.width, self.screen.height)), ctx);
+        let lane = Synthetic::new(Box::new(StillPicture::new(self.screen.width, self.screen.height)), ctx, FRAME_RATE);
         thread::Builder::new().name(THREAD_NAME.into()).spawn(move || lane.run())
     }
 }
@@ -375,12 +375,21 @@ impl Pictures for StillPicture {
 pub struct PicturesLane {
     screen: Size,
     pictures: Box<dyn Pictures>,
+    rate: u32,
 }
 
 impl PicturesLane {
     #[must_use]
     pub fn new(screen: Size, pictures: Box<dyn Pictures>) -> Self {
-        Self { screen, pictures }
+        Self { screen, pictures, rate: FRAME_RATE }
+    }
+
+    /// Paces at `rate` frames a second (at least 1) in place of [`FRAME_RATE`]: the slots, their
+    /// RTP times and the early sending all follow it.
+    #[must_use]
+    pub fn with_frame_rate(mut self, rate: u32) -> Self {
+        self.rate = rate.max(1);
+        self
     }
 }
 
@@ -390,30 +399,30 @@ impl MediaStart for PicturesLane {
     }
 
     fn start(self: Box<Self>, ctx: MediaCtx) -> std::io::Result<JoinHandle<()>> {
-        let lane = Synthetic::new(self.pictures, ctx);
+        let lane = Synthetic::new(self.pictures, ctx, self.rate);
         thread::Builder::new().name(THREAD_NAME.into()).spawn(move || lane.run())
     }
 }
 
-/// The slot to capture after `slot`, given `elapsed` ns since slot 0, and how many slots are
-/// skipped: a lane that woke more than a frame late captures now, once, and never catches up in a
-/// burst (as the loop's ticks).
+/// The slot to capture after `slot` at `rate` frames a second, given `elapsed` ns since slot 0, and
+/// how many slots are skipped: a lane that woke more than a frame late captures now, once, and never
+/// catches up in a burst (as the loop's ticks).
 #[must_use]
-pub(crate) fn next_slot(slot: u64, elapsed: u64) -> (u64, u64) {
+pub(crate) fn next_slot(slot: u64, elapsed: u64, rate: u32) -> (u64, u64) {
     let next = slot.saturating_add(1);
-    let now_slot = elapsed.saturating_mul(u64::from(FRAME_RATE)) / NS_PER_S;
+    let now_slot = elapsed.saturating_mul(u64::from(rate)) / NS_PER_S;
     if now_slot > next { (now_slot, now_slot - next) } else { (next, 0) }
 }
 
-/// When slot `slot` is due, in ns after slot 0.
-fn slot_due(slot: u64) -> u64 {
-    slot.saturating_mul(NS_PER_S) / u64::from(FRAME_RATE)
+/// When slot `slot` is due at `rate` frames a second, in ns after slot 0.
+fn slot_due(slot: u64, rate: u32) -> u64 {
+    slot.saturating_mul(NS_PER_S) / u64::from(rate)
 }
 
-/// Slot `slot`'s RTP time: `seq * 3000` at 30 fps.
+/// Slot `slot`'s RTP time at `rate` frames a second: `seq * 3000` at 30 fps.
 #[must_use]
-pub(crate) fn rtp_time(slot: u64) -> u64 {
-    slot.saturating_mul(RTP_HZ) / u64::from(FRAME_RATE)
+pub(crate) fn rtp_time(slot: u64, rate: u32) -> u64 {
+    slot.saturating_mul(RTP_HZ) / u64::from(rate)
 }
 
 /// The RTP time `elapsed` ns after slot 0, to the nearest tick.
@@ -433,6 +442,8 @@ struct Synthetic {
     stop: Arc<AtomicBool>,
     inspect: Arc<InspectCell>,
     counts: Arc<MediaCounts>,
+    /// Frames a second: the slot grid.
+    rate: u32,
     /// An inspect taken from the cell whose frame has not left yet.
     pending: Option<(u64, MonoTime)>,
     start: MonoTime,
@@ -441,7 +452,7 @@ struct Synthetic {
 }
 
 impl Synthetic {
-    fn new(picture: Box<dyn Pictures>, ctx: MediaCtx) -> Self {
+    fn new(picture: Box<dyn Pictures>, ctx: MediaCtx, rate: u32) -> Self {
         Self {
             picture,
             clock: ctx.clock,
@@ -452,6 +463,7 @@ impl Synthetic {
             stop: ctx.stop,
             inspect: ctx.inspect,
             counts: ctx.counts,
+            rate,
             pending: None,
             start: MonoTime(0),
             change_seq: 0,
@@ -476,16 +488,17 @@ impl Synthetic {
             if !self.frame(slot, rtp) {
                 return; // the link or the loop is gone
             }
-            let (next, skipped) = next_slot(slot, self.time.now().saturating_since(self.start));
+            let (next, skipped) = next_slot(slot, self.time.now().saturating_since(self.start), self.rate);
             self.counts.late_frames.fetch_add(skipped, Ordering::Relaxed);
             self.counts.inspects_coalesced.store(self.inspect.coalesced(), Ordering::Relaxed);
             slot = next;
             rtp = if self.wait_for_slot(slot) {
                 // Stamped when it leaves, as a receiver's jitter buffer expects: a frame stamped
                 // with its slot's (later) time would be held until then.
-                rtp_at(self.time.now().saturating_since(self.start)).clamp(rtp_time(slot - 1) + 1, rtp_time(slot))
+                let (from, to) = (rtp_time(slot - 1, self.rate) + 1, rtp_time(slot, self.rate));
+                rtp_at(self.time.now().saturating_since(self.start)).clamp(from, to.max(from))
             } else {
-                rtp_time(slot)
+                rtp_time(slot, self.rate)
             };
         }
     }
@@ -493,10 +506,10 @@ impl Synthetic {
     /// Waits until slot `slot` is due, or less when the host has a picture showing a newer input:
     /// then the slot goes out at once, early (true). Early by less than a slot only.
     fn wait_for_slot(&mut self, slot: u64) -> bool {
-        let due = self.start.saturating_add_ns(slot_due(slot));
+        let (due, frame) = (self.start.saturating_add_ns(slot_due(slot, self.rate)), slot_due(1, self.rate));
         let mut wait = due.saturating_since(self.time.now());
-        if wait > slot_due(1) {
-            self.time.sleep_until(due.saturating_sub_ns(slot_due(1)));
+        if wait > frame {
+            self.time.sleep_until(due.saturating_sub_ns(frame));
             wait = due.saturating_since(self.time.now());
         }
         if wait > 0 && self.picture.wait_for_fresh(Duration::from_nanos(wait)) {
@@ -662,18 +675,26 @@ mod tests {
 
     #[test]
     fn a_late_lane_skips_to_the_current_slot_once() {
-        let frame = slot_due(1);
-        assert_eq!(next_slot(0, 0), (1, 0), "early: the next slot");
-        assert_eq!(next_slot(0, frame + 1), (1, 0), "inside the next slot: no skip");
-        assert_eq!(next_slot(0, slot_due(5) + 1), (5, 4), "four slots late: capture slot 5 now");
-        assert_eq!(next_slot(9, slot_due(5)), (10, 0), "a clock behind the slot never goes back");
+        let (r, frame) = (FRAME_RATE, slot_due(1, FRAME_RATE));
+        assert_eq!(next_slot(0, 0, r), (1, 0), "early: the next slot");
+        assert_eq!(next_slot(0, frame + 1, r), (1, 0), "inside the next slot: no skip");
+        assert_eq!(next_slot(0, slot_due(5, r) + 1, r), (5, 4), "four slots late: capture slot 5 now");
+        assert_eq!(next_slot(9, slot_due(5, r), r), (10, 0), "a clock behind the slot never goes back");
     }
 
     #[test]
     fn slots_are_on_the_30_fps_grid_without_drift() {
-        assert_eq!(slot_due(30), NS_PER_S);
-        assert_eq!(slot_due(3), 100_000_000);
-        assert_eq!((rtp_time(1), rtp_time(30)), (3_000, 90_000));
-        assert_eq!((rtp_at(0), rtp_at(slot_due(1)), rtp_at(NS_PER_S / 2)), (0, 3_000, 45_000));
+        let r = FRAME_RATE;
+        assert_eq!(slot_due(30, r), NS_PER_S);
+        assert_eq!(slot_due(3, r), 100_000_000);
+        assert_eq!((rtp_time(1, r), rtp_time(30, r)), (3_000, 90_000));
+        assert_eq!((rtp_at(0), rtp_at(slot_due(1, r)), rtp_at(NS_PER_S / 2)), (0, 3_000, 45_000));
+    }
+
+    #[test]
+    fn another_frame_rate_moves_the_grid_with_it() {
+        assert_eq!((slot_due(60, 60), slot_due(15, 15)), (NS_PER_S, NS_PER_S));
+        assert_eq!((rtp_time(1, 60), rtp_time(1, 15)), (1_500, 6_000));
+        assert_eq!(next_slot(0, slot_due(3, 60) + 1, 60), (3, 2));
     }
 }

@@ -565,6 +565,7 @@ struct Parts {
     /// The host's pushed samples: each attempt reads them through a source of its own.
     audio: Option<crate::audio::Samples>,
     effort: Option<crate::config::Effort>,
+    frame_rate: u32,
 }
 
 impl Parts {
@@ -580,6 +581,7 @@ impl Parts {
             store: config.store,
             audio: config.audio,
             effort: config.effort,
+            frame_rate: config.frame_rate,
         }
     }
 
@@ -613,7 +615,7 @@ impl Parts {
         }
         let input = (self.input)(self.surface.size())?;
         let credentials = self.credentials.source()?;
-        let mut pictures = SurfacePictures::new(self.surface.shared.clone());
+        let mut pictures = SurfacePictures::new(self.surface.shared.clone(), self.frame_rate);
         pictures.tap = self
             .sent
             .clone()
@@ -630,7 +632,7 @@ impl Parts {
             overlay: Some(Box::<portos_skydive_session::edge::overlay::FakeOverlay>::default()),
             init,
             store,
-            media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures))),
+            media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures)).with_frame_rate(self.frame_rate)),
             transport,
             profile,
             credentials,

@@ -37,8 +37,11 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 - Where a click's time goes, from the saved session's server timestamps: after the server sends
   a command it starts its next step a fixed ~140 ms later, wherever the client is, and takes
   another ~170 ms to the next command. Moving the client next to the media server (2 ms away)
-  did not shorten that, nor did a smaller picture (256×256 to 1024×576), zero playout delay or
-  redialling a slow call. A call's speed is set when it is dialled (275–390 ms medians).
+  did not shorten that, nor did a smaller picture (256×256 to 1024×576), zero playout delay,
+  redialling a slow call or more frames a second (15, 30 and 60 fps gave 176, 160 and 169 ms to
+  the next step: a fixed wait, not a frame count). A call's speed is set when it is dialled
+  (275–390 ms medians at night), and the server is slower in the day (about 200 ms to its next
+  step at 1 pm).
 - The model gets the surface fitted to a picture budget of about 768 blocks of 32×32 pixels,
   with the aspect kept: `skydive::fitted(size)` gives the size it is sent at, and
   `Surface::picture_size()` gives the same. A 1280×720 surface goes out as 1024×576, so draw
@@ -46,6 +49,8 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
   Input still arrives in surface pixels.
 - `ConfigBuilder::effort(Effort::Low)` asks for that reasoning effort in place of the recorded
   app's `Xhigh`. In single click-race runs, low reacted 50–60 ms faster than `Xhigh`, with no more misses.
+- `ConfigBuilder::frame_rate(60)` sends the pictures at that many frames a second, 5 to 120, in
+  place of 30. The encoder's bit rate scales with it, so each frame keeps the same bits.
 - `Status::stages` has every stage the engine timed (count, p50, p90, p99, maximum), for a
   latency report such as `skydive run --race --report`.
 - `ConfigBuilder::on_sent(|unit, keyframe| ..)` gets each H.264 access unit the model is sent,

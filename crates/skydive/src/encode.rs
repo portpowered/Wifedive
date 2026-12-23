@@ -21,10 +21,11 @@ use portos_skydive_transport::synthetic::{FRAME_RATE, STIME_CLOCK_GAP_US, StillP
 
 use crate::surface::{Shared, Size};
 
-/// Bits a second for the pictures: enough for a 1280x720 game view at 30 fps.
+/// Bits a second for the pictures at 30 fps: enough for a 1280x720 game view. Other frame rates
+/// scale it, so each frame keeps the same bits.
 const BITRATE: u32 = 2_500_000;
-/// A keyframe at least this often (frames), so a lost one heals.
-const KEYFRAME_EVERY: u32 = 2 * FRAME_RATE;
+/// A keyframe at least this often (seconds), so a lost one heals.
+const KEYFRAME_SECONDS: u32 = 2;
 
 pub(crate) struct SurfacePictures {
     shared: Arc<Shared>,
@@ -43,15 +44,18 @@ pub(crate) struct SurfacePictures {
 }
 
 impl SurfacePictures {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+    /// Pictures at `fps` frames a second (the call's [`crate::ConfigBuilder::frame_rate`]).
+    pub(crate) fn new(shared: Arc<Shared>, fps: u32) -> Self {
         let size = shared.picture;
+        let bitrate = u32::try_from(u64::from(BITRATE) * u64::from(fps) / u64::from(FRAME_RATE)).unwrap_or(u32::MAX);
+        #[allow(clippy::cast_precision_loss)] // 5 to 120
         let config = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(BITRATE))
-            .max_frame_rate(FrameRate::from_hz(30.0))
+            .bitrate(BitRate::from_bps(bitrate))
+            .max_frame_rate(FrameRate::from_hz(fps as f32))
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
             .skip_frames(false)
-            .intra_frame_period(IntraFramePeriod::from_num_frames(KEYFRAME_EVERY))
+            .intra_frame_period(IntraFramePeriod::from_num_frames(KEYFRAME_SECONDS * fps))
             .num_threads(1);
         let encoder = match Encoder::with_api_config(OpenH264API::from_source(), config) {
             Ok(e) => Some(e),
@@ -64,7 +68,7 @@ impl SurfacePictures {
         shared.wanted.store(true, Ordering::Release);
         Self {
             yuv: YUVBuffer::from_vec(grey, size.width as usize, size.height as usize),
-            level: level_for(portos_skydive_media::Size::new(size.width, size.height), FRAME_RATE),
+            level: level_for(portos_skydive_media::Size::new(size.width, size.height), fps),
             fallback: StillPicture::new(size.width, size.height),
             failed: encoder.is_none(),
             tap: None,
@@ -171,7 +175,7 @@ mod tests {
     #[test]
     fn a_pushed_picture_becomes_an_access_unit_with_stime_first() {
         let (surface, frames) = surface(Size::new(320, 240));
-        let mut pictures = SurfacePictures::new(surface.shared.clone());
+        let mut pictures = SurfacePictures::new(surface.shared.clone(), FRAME_RATE);
         assert!(frames.wanted(), "a running lane wants pictures");
         let px = vec![200; 320 * 240 * 4];
         frames.push(Frame::Rgba { width: 320, height: 240, stride: 320 * 4, pixels: &px });
@@ -194,7 +198,7 @@ mod tests {
     #[test]
     fn the_first_picture_showing_a_newer_input_is_a_marker() {
         let (surface, frames) = surface(Size::new(320, 240));
-        let mut pictures = SurfacePictures::new(surface.shared.clone());
+        let mut pictures = SurfacePictures::new(surface.shared.clone(), FRAME_RATE);
         let px = vec![90; 320 * 240 * 4];
         let picture = Frame::Rgba { width: 320, height: 240, stride: 320 * 4, pixels: &px };
         let mut next = |seen: Option<u64>| {

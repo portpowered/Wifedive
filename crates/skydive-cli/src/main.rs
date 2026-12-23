@@ -81,6 +81,10 @@ struct RunArgs {
     /// app's, and the default).
     #[arg(long, value_parser = parse_effort)]
     effort: Option<skydive::Effort>,
+    /// Frames a second sent to the model, 5 to 120 (default 30): for measuring how the frame rate
+    /// changes the model's reaction.
+    #[arg(long, value_name = "N")]
+    fps: Option<u32>,
     /// `--race`: write the run's measurements here as JSON (every reaction, and every engine stage).
     #[arg(long, value_name = "FILE", requires = "race")]
     report: Option<PathBuf>,
@@ -402,6 +406,7 @@ fn race_report(args: &RunArgs, r: &Race, picture: skydive::Size, end: &CallEnd) 
     serde_json::json!({
         "version": 1,
         "effort": args.effort.map_or("xhigh (recorded)", skydive::Effort::as_str),
+        "fps": args.fps.unwrap_or(30),
         "board": {"width": r.size().width, "height": r.size().height, "cells": race::BOARD},
         "picture": {"width": picture.width, "height": picture.height},
         "end_reason": end.reason,
@@ -560,6 +565,9 @@ fn call(
     }
     if let Some(effort) = args.effort {
         builder = builder.effort(effort);
+    }
+    if let Some(fps) = args.fps {
+        builder = builder.frame_rate(fps);
     }
     let config = builder.build()?;
     eprintln!("connecting to the model ...");

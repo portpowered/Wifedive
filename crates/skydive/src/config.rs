@@ -8,6 +8,7 @@ use portos_skydive_input::coords::{DisplayRect, Mapper};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
 use portos_skydive_session::edge::input::{InputStart, SinkLane};
+use portos_skydive_transport::synthetic::FRAME_RATE;
 
 use crate::audio::Samples;
 use crate::call::Stop;
@@ -20,6 +21,9 @@ use crate::surface::{Size, Surface};
 /// The smallest and largest surface side the encoder takes.
 const MIN_SIDE: u32 = 64;
 const MAX_SIDE: u32 = 4096;
+/// The frame rates a call may send at.
+const MIN_FPS: u32 = 5;
+const MAX_FPS: u32 = 120;
 
 /// Makes the call's input lane: again for each attempt, when a refused history starts the call
 /// again (every lane drives the same host sink).
@@ -41,6 +45,7 @@ pub struct Config {
     pub(crate) store: Option<Store>,
     pub(crate) audio: Option<Samples>,
     pub(crate) effort: Option<Effort>,
+    pub(crate) frame_rate: u32,
 }
 
 /// How hard the model thinks before it acts: the server's `reasoning_effort`. Less thinking
@@ -86,6 +91,7 @@ impl std::fmt::Debug for Config {
             .field("store", &self.store.is_some())
             .field("audio_in", &self.audio.is_some())
             .field("effort", &self.effort)
+            .field("frame_rate", &self.frame_rate)
             .finish_non_exhaustive()
     }
 }
@@ -112,9 +118,18 @@ pub struct ConfigBuilder {
     store: Option<Store>,
     audio: Option<Samples>,
     effort: Option<Effort>,
+    frame_rate: Option<u32>,
 }
 
 impl ConfigBuilder {
+    /// Sends the pictures at `fps` frames a second, 5 to 120, in place of 30: for measuring how
+    /// the frame rate changes the model's reaction. More frames cost more upload.
+    #[must_use]
+    pub fn frame_rate(mut self, fps: u32) -> Self {
+        self.frame_rate = Some(fps);
+        self
+    }
+
     /// How hard the model thinks before it acts (see [`Effort`]).
     #[must_use]
     pub fn effort(mut self, effort: Effort) -> Self {
@@ -233,6 +248,10 @@ impl ConfigBuilder {
                 return Err(Error::config(format!("a surface side must be even and {MIN_SIDE} to {MAX_SIDE} pixels, not {side}")));
             }
         }
+        let frame_rate = self.frame_rate.unwrap_or(FRAME_RATE);
+        if !(MIN_FPS..=MAX_FPS).contains(&frame_rate) {
+            return Err(Error::config(format!("a frame rate must be {MIN_FPS} to {MAX_FPS} frames a second, not {frame_rate}")));
+        }
         Ok(Config {
             surface,
             input,
@@ -246,6 +265,7 @@ impl ConfigBuilder {
             store: self.store,
             audio: self.audio,
             effort: self.effort,
+            frame_rate,
         })
     }
 }
