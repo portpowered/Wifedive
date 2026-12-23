@@ -91,10 +91,10 @@ pub struct SessionDeps {
     pub media: Box<dyn MediaStart>,
     /// The executor the model's commands run on (`edge::input::SinkLane`).
     pub input: Box<dyn InputStart>,
-    /// The source of the user's real input (`edge::hooks::WindowsHooks`); it bumps the executor's
+    /// The source of the user's real input (the desktop's `desktop_edges::WindowsHooks`); it bumps the executor's
     /// epoch.
     pub hooks: Box<dyn HookStart>,
-    /// The session watch (`edge::desktop::OsDesktop`: lock, logoff, secure desktop), or none
+    /// The session watch (the desktop's `desktop_edges::OsDesktop`: lock, logoff, secure desktop), or none
     /// (`NoDesktop`) for a call whose input goes to a fake desktop.
     pub desktop: Box<dyn DesktopStart>,
     /// The microphone and speaker (`edge::audio::SystemAudio`); `None`: a call without audio.

@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use portos_computer_use::grant::ScreenPoint;
-use portos_skydive::edge::grant::{OsProbe, WindowProbe};
+use portos_skydive::desktop_edges::OsProbe;
+use portos_skydive::edge::grant::WindowProbe;
 use portos_skydive::edge::overlay::{WindowsOverlay, open_window};
 use portos_skydive_media::DesktopPixelProbe;
 use portos_skydive_overlay::window::Rect;

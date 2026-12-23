@@ -233,8 +233,9 @@ fn real_input(
 
     use crate::edge::hint::HintSink;
 
-    use crate::edge::desktop::{CallFlags, OsDesktop};
-    use crate::edge::grant::{GrantedMaps, OsProbe};
+    use crate::desktop_edges::{OsDesktop, OsProbe};
+    use crate::edge::desktop::CallFlags;
+    use crate::edge::grant::GrantedMaps;
     use crate::ledger_file::LedgerSink;
 
     check_data_dir(config)?;
@@ -403,7 +404,7 @@ fn hooks(config: &SkydiveConfig) -> Box<dyn HookStart> {
         return Box::new(NoHooks);
     }
     #[cfg(windows)]
-    return Box::new(crate::edge::hooks::WindowsHooks {
+    return Box::new(crate::desktop_edges::WindowsHooks {
         hotkey: config.hotkey.as_deref().and_then(|text| portos_skydive_input::chord::shortcut(text).ok()),
         pointer_deadzone_px: config.pointer_deadzone_px,
         ..Default::default()

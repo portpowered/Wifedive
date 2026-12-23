@@ -77,7 +77,7 @@ pub const CALL_OVER: &str = "SKYDIVE_CALL_ENDED";
 /// What a call's status reads from the watch, and what a step paused by a secure desktop waits on.
 #[derive(Debug, Default)]
 pub struct CallFlags {
-    pub(super) recent: super::spotlight::Recent,
+    pub(crate) recent: super::spotlight::Recent,
     state: Mutex<FlagState>,
     changed: Condvar,
     pub(super) elevated_refusals: std::sync::atomic::AtomicU64,
@@ -398,6 +398,13 @@ impl DesktopLane {
         Self { flags: Arc::default(), _watch: None }
     }
 
+    /// A lane whose `watch` (a thread, ended and joined when dropped) feeds a [`DesktopGuard`] on
+    /// `flags`: what a [`DesktopStart`] returns.
+    #[must_use]
+    pub fn watching(flags: Arc<CallFlags>, watch: Box<dyn Send>) -> Self {
+        Self { flags, _watch: Some(watch) }
+    }
+
     /// The flags a call's status reads.
     #[must_use]
     pub fn flags(&self) -> Arc<CallFlags> {
@@ -420,47 +427,6 @@ pub struct NoDesktop;
 impl DesktopStart for NoDesktop {
     fn start(self: Box<Self>, _ctx: DesktopCtx) -> io::Result<DesktopLane> {
         Ok(DesktopLane::idle())
-    }
-}
-
-/// The real desktop's watch: session and sleep notifications and the secure-desktop poll, on
-/// [`THREAD_NAME`]. `flags` are the ones the call's [`super::grant::GrantedMaps`] read.
-#[cfg(windows)]
-pub struct OsDesktop {
-    pub flags: Arc<CallFlags>,
-    pub grant: SharedGrant,
-    /// `secure_desktop_wait_ms`.
-    pub secure_wait: Duration,
-}
-
-#[cfg(windows)]
-impl DesktopStart for OsDesktop {
-    fn start(self: Box<Self>, ctx: DesktopCtx) -> io::Result<DesktopLane> {
-        use crate::os::{NoticeThread, OsNotice};
-        let mut guard = DesktopGuard::new(ctx, Arc::clone(&self.flags), Some(self.grant)).with_secure_wait(self.secure_wait);
-        let flags = Arc::clone(&self.flags);
-        let on = move |n: OsNotice| match n {
-            OsNotice::Session(code) => {
-                if let Some(n) = wts_notice(code) {
-                    guard.on(n);
-                }
-            }
-            OsNotice::Power(code) => {
-                if let Some(n) = power_notice(code) {
-                    guard.on(n);
-                }
-            }
-            OsNotice::Tick { secure } => {
-                guard.on(DesktopNotice::Secure { secure, at: Instant::now() });
-                if !secure && let Some(id) = crate::os::foreground_id() {
-                    flags.recent.observe(id);
-                }
-                // Message-only windows get no WM_DISPLAYCHANGE: the displays are read each poll.
-                guard.on_displays(crate::os::displays());
-            }
-        };
-        let thread = NoticeThread::spawn(THREAD_NAME, DESKTOP_POLL, Box::new(on))?;
-        Ok(DesktopLane { flags: self.flags, _watch: Some(Box::new(thread)) })
     }
 }
 

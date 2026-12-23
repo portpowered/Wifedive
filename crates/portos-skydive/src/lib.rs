@@ -22,6 +22,8 @@ pub mod clock;
 pub mod config;
 mod delete;
 pub mod deps;
+#[cfg(windows)]
+pub mod desktop_edges;
 pub mod displays;
 pub mod edge;
 mod ends;

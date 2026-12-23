@@ -163,12 +163,7 @@ const DESKTOP_NAMES: [&str; 8] = [
 
 /// The engine's ties to them still to cut (step 3), as (file under `crates/portos-skydive/src`,
 /// name). Each entry must still exist: remove it when its tie goes.
-const ENGINE_TIES: [(&str, &str); 7] = [
-    // The low-level input hooks (`WindowsHooks`).
-    ("edge/hooks.rs", "portos_skydive_input::Monitor"),
-    // The session watch (`OsDesktop`) and the display grant's window probe (`OsProbe`).
-    ("edge/desktop.rs", "crate::os"),
-    ("edge/grant.rs", "crate::os"),
+const ENGINE_TIES: [(&str, &str); 4] = [
     // The loop's high-resolution timer, thread priority and the store's atomic replace.
     ("edge/clock.rs", "crate::os"),
     ("run_loop.rs", "crate::priority"),
