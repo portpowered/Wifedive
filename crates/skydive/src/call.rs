@@ -139,6 +139,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why one attempt did not become the call.
+enum Attempt {
+    /// The server refused the offered history: start again with this fallback.
+    Refused(Fallback),
+    Failed(Error),
+}
+
 /// The attempts of one call: what it is made of and how far it has fallen back.
 struct Attempts {
     parts: Parts,
@@ -160,22 +167,48 @@ impl Attempts {
             // The engine's own rule for a refused history (its worker retries by it too).
             self.refusal = RefusalWatch::new(self.step, self.parts.store.is_some(), offered);
             let handle = Session::start(deps)?;
-            if let Err(e) = open(&handle, self.open_timeout, self.stop.as_ref()) {
-                drop(handle.stop());
-                return Err(e);
+            match self.attempt(&handle) {
+                Ok(()) => return Ok(handle),
+                Err(Attempt::Refused(next)) => {
+                    drop(handle.stop());
+                    self.fall_back(next)?;
+                }
+                Err(Attempt::Failed(e)) => {
+                    drop(handle.stop());
+                    return Err(e);
+                }
             }
-            if self.refusal.next().is_some()
-                && let Some(next) = self.refusal.refused(&await_refusal(&handle, &self.refusal), true)
-            {
-                drop(handle.stop());
-                self.fall_back(next)?;
-                continue;
-            }
-            if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty()) {
-                handle.say(text.clone(), TextSource::Typed)?;
-            }
-            return Ok(handle);
         }
+    }
+
+    /// Opens one attempt and says the instructions to it. An attempt that ends while it connects
+    /// is checked for a refusal of its history: the server may refuse it before this thread has
+    /// seen the call open, or while the instructions go out.
+    fn attempt(&self, handle: &SessionHandle) -> Result<(), Attempt> {
+        if let Err(e) = open(handle, self.open_timeout, self.stop.as_ref()) {
+            return Err(self.refused_end(handle).map_or(Attempt::Failed(e), Attempt::Refused));
+        }
+        if self.refusal.next().is_some()
+            && let Some(next) = self.refusal.refused(&await_refusal(handle, &self.refusal), true)
+        {
+            return Err(Attempt::Refused(next));
+        }
+        if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty())
+            && let Err(e) = handle.say(text.clone(), TextSource::Typed)
+        {
+            return Err(self.refused_end(handle).map_or_else(|| Attempt::Failed(e.into()), Attempt::Refused));
+        }
+        Ok(())
+    }
+
+    /// The fallback, when the attempt has ended (or is ending) as the server refuses its history;
+    /// `None` for one that has not begun to end, or ended otherwise.
+    fn refused_end(&self, handle: &SessionHandle) -> Option<Fallback> {
+        let s = handle.status();
+        if s.reason.is_none() && !s.ended {
+            return None;
+        }
+        self.refusal.refused(&await_refusal(handle, &self.refusal), true)
     }
 
     /// Changes the store for the next attempt after a refusal.

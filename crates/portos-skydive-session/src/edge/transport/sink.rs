@@ -212,8 +212,14 @@ impl TransportSink {
                 portos_skydive_core::wire::history::HistoryPacket::Binary(bytes) => Outbound::Binary(bytes),
                 portos_skydive_core::wire::history::HistoryPacket::Json(text) => Outbound::HistoryText(text),
             };
-            self.send_link(outbound)?;
+            // Counted before it is handed over: once the link has it, the server may refuse the
+            // history and close the call before this thread runs again, and the refusal watch
+            // must then see the frame as sent.
             bump(&self.counts.frames_sent);
+            if let Err(refused) = self.send_link(outbound) {
+                self.counts.frames_sent.fetch_sub(1, Ordering::Relaxed);
+                return Err(refused);
+            }
         }
         // A busy pool frees them next tick.
         if self.released < self.next && self.pool.release_before(self.next).is_ok() {
