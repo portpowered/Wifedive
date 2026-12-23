@@ -134,29 +134,13 @@ impl AudioUp {
         Self::with_input(Input::Source(source), counters)
     }
 
-    /// An up lane on the microphone `config` names, captured in the
-    /// communications category with the OS echo cancellation. Waits up to
-    /// 5 s in all (device notifications, then the first open); a missing,
+    /// An up lane on a supervised capture device that fills `queue` (a sound
+    /// device package's, such as `skydive-sound`'s microphone, or the tests'
+    /// fake), waiting as `wait` allows at most for its first open. A missing,
     /// failing or slow microphone is not an error: the lane starts `Absent`,
     /// `Lost` or `Reopening` ([`device_status`](Self::device_status)) and
     /// opens one as soon as it can.
-    #[cfg(windows)]
-    pub fn microphone(config: crate::wasapi::MicConfig, counters: Arc<AudioCounters>) -> Result<Self, AudioError> {
-        Self::microphone_within(config, counters, &StartWait::new())
-    }
-
-    /// [`microphone`](Self::microphone), waiting only as `wait` allows
-    /// (shared with the speaker, it bounds the two together).
-    #[cfg(windows)]
-    pub fn microphone_within(config: crate::wasapi::MicConfig, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<Self, AudioError> {
-        let queue = CaptureQueue::new(counters.clone());
-        let device = crate::wasapi::microphone(config, queue.clone(), wait.deadline);
-        Self::with_microphone(device, queue, counters, wait)
-    }
-
-    /// An up lane on a supervised capture device (WASAPI, or the tests'
-    /// fake), waiting as `wait` allows at most for its first open.
-    pub(crate) fn with_microphone(
+    pub fn with_microphone(
         mut device: Supervisor<MicReport>,
         queue: Arc<CaptureQueue>,
         counters: Arc<AudioCounters>,

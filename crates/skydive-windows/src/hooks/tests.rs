@@ -82,7 +82,7 @@ fn pointer_jitter_inside_the_dead_zone_is_not_input() {
     let epoch = InputEpoch::new();
     let (tx, physical) = sync_channel(64);
     let counters: Arc<Counters> = Arc::default();
-    let mut deadzone = DeadZone::new(crate::deadzone::DEFAULT_DEADZONE_PX, 144);
+    let mut deadzone = DeadZone::new(portos_skydive_input::deadzone::DEFAULT_DEADZONE_PX, 144);
     deadzone.seed(Point::new(500, 500));
     let ctx = Ctx {
         epoch: epoch.clone(),

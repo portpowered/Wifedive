@@ -1,0 +1,75 @@
+[package]
+name = "skydive-sound"
+description = "Skydive's sound devices: the system's microphone and speaker as the audio lanes' devices (WASAPI communications streams with the OS echo cancellation on Windows)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+# The lanes and the device supervisor these devices plug into (`backend`). A workspace crate;
+# nothing is downloaded. Windows only: elsewhere this package has no devices yet.
+portos-skydive-audio = { path = "../portos-skydive-audio" }
+# Moved here from portos-skydive-audio with the WASAPI code (platform plan P1 step 5). Already in
+# Cargo.lock (same version) through portos-rtc-receiver and portos-skydive-media; no download. WASAPI is COM, so `windows`, not
+# `windows-sys`: the endpoint enumerator, IAudioClient2 (the communications
+# category, which brings the OS echo cancellation), IAudioEffectsManager and
+# IAcousticEchoCancellationControl (Windows 11), the endpoint's mute
+# switch (IAudioEndpointVolume), device-change notifications
+# (IMMNotificationClient, through the default `implement` macro) and the
+# endpoint's friendly name (IPropertyStore, PKEY_Device_FriendlyName).
+windows = { version = "0.101.0", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+# `#[implement]` (the notification client) names `windows_core`; already in
+# Cargo.lock at this version as `windows`' own dependency, so this adds an
+# edge, not a crate. Bump it together with `windows`, always to the
+# `windows-core` that `windows` itself depends on: two versions would build
+# two copies of the COM types, and `#[implement]` would not match them.
+windows-core = "0.101.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The owner-run echo test decodes its reference clip as the server would. The audio crate's own
+# Opus (same version, already in Cargo.lock); nothing is downloaded.
+opus = "0.4"
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
+# be relaxed for one module. Everything else mirrors the workspace's lints.
+# `unsafe` is denied here too, except in the `wasapi` module (Windows only),
+# which allows it explicitly; every `unsafe` block there makes one call or
+# pointer access and says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -65,7 +65,7 @@ const fn seeds_key(vk: u8) -> bool {
 }
 
 /// Generic Shift/Ctrl/Alt and both sides of each modifier, including Windows.
-pub(crate) fn modifier_down(down: impl Fn(u8) -> bool) -> bool {
+pub fn modifier_down(down: impl Fn(u8) -> bool) -> bool {
     (0x10..=0x12).any(&down) || crate::chord::SHORTCUT_MODIFIERS.into_iter().any(|(_, sides)| sides.into_iter().any(&down))
 }
 

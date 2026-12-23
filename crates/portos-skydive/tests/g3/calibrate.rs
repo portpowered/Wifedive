@@ -17,7 +17,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use portos_skydive::ledger_file::HeldFile;
 use portos_skydive::{DisplayChoice, SkydiveConfig, deps};
 use portos_skydive_core::wire::types::TextSource;
-use portos_skydive_input::SendInputSink;
 use portos_skydive_input::command::{Command, Coord};
 use portos_skydive_input::coords::{DisplayRect, Mapper, Picture, ScreenPx};
 use portos_skydive_input::edge::{CoordEpoch, Execute, InputEpoch, Outcome};
@@ -29,6 +28,7 @@ use portos_skydive_transport::{AuthFile, CredentialSource};
 use portos_testkit::app_log::AppLogServer;
 use portos_windows_desktop::WindowHandle;
 use serde_json::Value;
+use skydive_windows::SendInputSink;
 
 use super::desk::{POLL, SETUP, assert_on_primary, focus, keys_down, logs, session_open, wait_until};
 use super::golden_live::{IMAGE_INSPECTION, failed};
@@ -96,7 +96,7 @@ impl Page {
 /// The primary display (physical pixels, its DPI).
 pub fn primary() -> DisplayRect {
     portos_windows_desktop::make_dpi_aware();
-    *portos_skydive_input::displays().first().expect("a primary display")
+    *skydive_windows::displays().first().expect("a primary display")
 }
 
 /// What a model run gives back.

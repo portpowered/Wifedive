@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use portos_skydive_audio::{AudioCounters, AudioDown, AudioError, AudioUp, PcmSource, RATE, SpeakerConfig, StartWait, wav};
+use portos_skydive_audio::{AudioCounters, AudioError, AudioUp, PcmSource, RATE, StartWait, wav};
 use portos_skydive_session::edge::audio::{AudioLanes, AudioStart};
 
 /// A poll interval inside the deadline loops.
@@ -53,7 +53,7 @@ pub struct Live(pub Voice);
 
 impl AudioStart for Live {
     fn open(self: Box<Self>, counters: Arc<AudioCounters>, wait: &StartWait) -> Result<AudioLanes, AudioError> {
-        let down = AudioDown::speaker_within(SpeakerConfig::default(), counters.clone(), wait)?;
+        let down = skydive_sound::speaker_within(skydive_sound::SpeakerConfig::default(), counters.clone(), wait)?;
         Ok(AudioLanes { up: AudioUp::new(Box::new(self.0), counters)?, down: Some(down) })
     }
 }

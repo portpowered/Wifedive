@@ -12,7 +12,7 @@ use windows::Win32::Media::KernelStreaming::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, HSTRING};
 
-use crate::{AecEffect, EchoCancellation};
+use portos_skydive_audio::{AecEffect, EchoCancellation};
 
 fn name(id: &GUID) -> String {
     let known = [

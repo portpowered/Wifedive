@@ -1,6 +1,6 @@
 //! The overlay's native window on Windows: a layered, click-through ink window and its close
-//! button, which the engine's overlay thread ([`OverlayThread`]) paints on. Bound to the display
-//! grant's monitor, as Windows numbers its displays now.
+//! button, which the session engine's overlay thread ([`OverlayThread`]) paints on. Bound to the
+//! display grant's monitor, as Windows numbers its displays now.
 
 use std::io;
 use std::sync::{Arc, PoisonError};
@@ -15,6 +15,10 @@ use portos_windows_desktop::{LayeredButton, LayeredWindow, cursor_position};
 
 pub type WindowsOverlay = Overlay<Window, Manrope>;
 
+/// The overlay on a native window over `rect`, without its thread (the live window test's).
+///
+/// # Errors
+/// Windows refused a window.
 pub fn open_window(rect: Rect) -> io::Result<WindowsOverlay> {
     let spec = WindowSpec::new(rect);
     let window = Window {
@@ -26,7 +30,10 @@ pub fn open_window(rect: Rect) -> io::Result<WindowsOverlay> {
 
 /// The overlay's thread on a native window over `bounds`, painting while the window is still on the
 /// monitor `grant` is bound to.
-pub(crate) fn start(bounds: ScreenRect, maps: Arc<EpochMaps>, grant: SharedGrant) -> io::Result<OverlayThread> {
+///
+/// # Errors
+/// The window or the thread could not be made.
+pub fn start(bounds: ScreenRect, maps: Arc<EpochMaps>, grant: SharedGrant) -> io::Result<OverlayThread> {
     let rect = Rect { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height };
     let allows = move |rect: Rect| {
         // Capture can rebuild on today's primary while the grant still belongs to the

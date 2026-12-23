@@ -5,7 +5,8 @@
 //! A thread of its own looks [`POLL`] apart (the window moves, resizes, hides, or the droid's
 //! process changes) and leaves a plain value in an [`AvatarCell`]; the capture thread reads a copy
 //! once a step. No system call is made on the call's loop or per frame. With no process, or no
-//! visible window of it, the avatar is unknown and nothing is masked.
+//! visible window of it, the avatar is unknown and nothing is masked. The look itself is the
+//! desktop's: on Windows, `skydive-windows`' `capture::avatar_windows`.
 
 use std::io;
 use std::sync::Arc;
@@ -71,21 +72,6 @@ impl Drop for AvatarWatch {
             let _ = thread.join();
         }
     }
-}
-
-/// The visible, not minimized or cloaked, top-level windows of `pids`, in physical pixels (the
-/// worker is per-monitor DPI aware).
-#[cfg(windows)]
-#[must_use]
-pub fn look(pids: &[u32]) -> Avatar {
-    use portos_skydive_media::change::WindowRect;
-    use portos_windows_desktop::{visible_frame, windows_of_process};
-    Avatar::new(pids.iter().flat_map(|&pid| windows_of_process(pid)).filter_map(visible_frame).map(|r| WindowRect {
-        left: r.left,
-        top: r.top,
-        right: r.left.saturating_add_unsigned(r.width),
-        bottom: r.top.saturating_add_unsigned(r.height),
-    }))
 }
 
 #[cfg(test)]

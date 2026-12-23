@@ -5,7 +5,7 @@
 //!   microphone; plays nothing.
 //!
 //!   ```text
-//!   PORTOS_SKYDIVE_AUDIO_DEVICES=1 cargo test -p portos-skydive-audio --test devices -- --ignored --nocapture --test-threads=1
+//!   PORTOS_SKYDIVE_AUDIO_DEVICES=1 cargo test -p skydive-sound --test devices -- --ignored --nocapture --test-threads=1
 //!   ```
 //!
 //! - The echo left after cancellation: a known WAV file (noise bursts) plays
@@ -18,7 +18,7 @@
 //!   loudly, and the cancelled echo must come back near the floor).
 //!
 //!   ```text
-//!   PORTOS_SKYDIVE_AUDIO_ECHO=speakers cargo test -p portos-skydive-audio --test devices -- --ignored --nocapture --test-threads=1
+//!   PORTOS_SKYDIVE_AUDIO_ECHO=speakers cargo test -p skydive-sound --test devices -- --ignored --nocapture --test-threads=1
 //!   ```
 //!
 //! - Hot-plug, by hand: 30 s with both lanes on the default communications
@@ -27,7 +27,7 @@
 //!   lanes must end live.
 //!
 //!   ```text
-//!   PORTOS_SKYDIVE_AUDIO_HOTPLUG=1 cargo test -p portos-skydive-audio --test devices hot -- --ignored --nocapture
+//!   PORTOS_SKYDIVE_AUDIO_HOTPLUG=1 cargo test -p skydive-sound --test devices hot -- --ignored --nocapture
 //!   ```
 //!
 //! All print levels, counts, states and timings only, never audio.
@@ -45,7 +45,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use portos_skydive_audio::source::noise_bursts;
-use portos_skydive_audio::{AudioCounters, AudioDown, AudioUp, DeviceState, FRAME, MicConfig, RATE, SpeakerConfig, WavEnd, WavSource, wav};
+use portos_skydive_audio::{AudioCounters, AudioUp, DeviceState, FRAME, RATE, WavEnd, WavSource, wav};
+use skydive_sound::{MicConfig, SpeakerConfig};
 
 /// The worker's loop tick: how often the test polls the lanes.
 const TICK: Duration = Duration::from_millis(5);
@@ -105,7 +106,7 @@ fn the_microphone_sends_fifty_packets_a_second_numbered_and_960_apart() {
         return;
     }
     let counters = Arc::new(AudioCounters::default());
-    let mut up = AudioUp::microphone(MicConfig::default(), counters.clone()).unwrap();
+    let mut up = skydive_sound::microphone(MicConfig::default(), counters.clone()).unwrap();
     println!("{:?}", up.device_status().unwrap());
     println!("{:?}", up.microphone_report().expect("a live microphone"));
     let level = up.level();
@@ -150,9 +151,9 @@ struct Run {
 /// captures, and returns what was captured.
 fn play_and_capture(signal: &[f32], cancel: bool) -> Run {
     let counters = Arc::new(AudioCounters::default());
-    let mut down = AudioDown::speaker(SpeakerConfig::default(), counters.clone()).unwrap();
+    let mut down = skydive_sound::speaker(SpeakerConfig::default(), counters.clone()).unwrap();
     let config = MicConfig { echo_cancellation: cancel, echo_reference: down.endpoint_id().map(str::to_owned), ..MicConfig::default() };
-    let mut up = AudioUp::microphone(config, counters.clone()).unwrap();
+    let mut up = skydive_sound::microphone(config, counters.clone()).unwrap();
     let echo =
         format!("speaker {:?} {:?}, {:?}", down.endpoint_id(), down.device_status(), up.microphone_report().expect("a live microphone"));
     // The "server": the known file, decoded, as Opus packets.
@@ -250,8 +251,8 @@ fn hot_plugging_a_headset_during_a_call() {
         return;
     }
     let counters = Arc::new(AudioCounters::default());
-    let mut down = AudioDown::speaker(SpeakerConfig::default(), counters.clone()).unwrap();
-    let mut up = AudioUp::microphone(MicConfig::default(), counters.clone()).unwrap();
+    let mut down = skydive_sound::speaker(SpeakerConfig::default(), counters.clone()).unwrap();
+    let mut up = skydive_sound::microphone(MicConfig::default(), counters.clone()).unwrap();
     // The "server": noise bursts, looped, 50 packets a second.
     let file = wav::write_mono16(RATE, &noise_bursts(2.0, 0.4, 0.6, 0.05));
     let mut server = AudioUp::new(Box::new(WavSource::from_wav(&file, WavEnd::Loop, true).unwrap()), Arc::default()).unwrap();

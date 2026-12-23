@@ -34,8 +34,6 @@ use crate::clock::SessionClock;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use lanes::AudioLanes;
-#[cfg(windows)]
-pub use lanes::SystemAudio;
 
 /// The audio thread's name.
 pub const THREAD_NAME: &str = "skydive-audio";
@@ -47,7 +45,7 @@ pub const INBOX_CAPACITY: usize = 64;
 const RATE: u64 = 48_000;
 
 /// The audio devices a session's audio edge runs on (`SessionDeps::audio`): the system's
-/// microphone and speaker ([`SystemAudio`], Windows), samples the host pushes with no down lane
+/// microphone and speaker (`skydive-windows`' `audio::SystemAudio`), samples the host pushes with no down lane
 /// ([`SourceAudio`], Windows, macOS and Linux), or a test's (a WAV replay, fake devices).
 pub trait AudioStart: Send {
     /// Opens both lanes, counting into `counters`. Runs on the audio thread, so it may wait for the

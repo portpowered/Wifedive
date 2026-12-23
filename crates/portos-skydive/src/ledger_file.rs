@@ -295,8 +295,8 @@ impl<S> Drop for LedgerSink<S> {
 }
 
 impl<S: InputSink> InputSink for LedgerSink<S> {
-    fn native_timing(&self) -> bool {
-        self.inner.native_timing()
+    fn step_timer(&self) -> Option<portos_skydive_input::sink::StepTimer> {
+        self.inner.step_timer()
     }
 
     fn take_ledger_time(&mut self) -> Duration {

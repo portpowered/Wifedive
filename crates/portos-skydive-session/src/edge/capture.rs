@@ -34,13 +34,9 @@ pub mod avatar;
 pub(crate) mod change;
 mod delivery;
 mod epochs;
-#[cfg(windows)]
-mod pipeline;
 mod progress;
 mod recovery;
 pub(crate) use epochs::{Epochs, Place, Shape};
-#[cfg(windows)]
-pub use pipeline::VideoRates;
 use progress::CaptureProgress;
 use recovery::Recovery;
 
@@ -106,7 +102,8 @@ pub struct Frame<'a> {
     pub annex_b: &'a [u8],
 }
 
-/// What the real lane needs of a capture pipeline: `MediaPipeline` on Windows, a fake in tests.
+/// What the real lane needs of a capture pipeline: `MediaPipeline` on Windows (`skydive-windows`'
+/// `capture`), a fake in tests.
 /// It lives on the lane's thread only.
 pub trait FrameSource {
     fn take_change(&mut self) -> Option<portos_skydive_media::change::Change> {

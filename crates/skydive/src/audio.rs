@@ -120,7 +120,7 @@ pub fn microphone(
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use portos_skydive_audio::{AudioCounters, AudioUp, MicConfig};
+    use portos_skydive_audio::AudioCounters;
 
     let unavailable = |m: String| crate::Error::new(crate::ErrorKind::Unavailable, m);
     let stop = Arc::new(AtomicBool::new(false));
@@ -131,7 +131,7 @@ pub fn microphone(
             let stop = Arc::clone(&stop);
             move || {
                 // The lane's own capture and resampling; its Opus packets are not used.
-                let mut lane = match AudioUp::microphone(MicConfig::default(), Arc::new(AudioCounters::default())) {
+                let mut lane = match skydive_sound::microphone(skydive_sound::MicConfig::default(), Arc::new(AudioCounters::default())) {
                     Ok(lane) => {
                         let _ = started.send(Ok(()));
                         lane

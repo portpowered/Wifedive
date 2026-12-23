@@ -20,8 +20,10 @@ owns the call.
 
 Direction of dependency (target state, plan P1): the library takes frames, input and audio from the host
 and depends on no desktop package. A host that wants a screen adds a desktop package for its own OS
-(today `skydive-windows`); a host that wants a microphone adds a device package. `skydive::microphone`
-is Windows-only today and is to move to an optional device package at a version boundary (plan section 3).
+(today `skydive-windows`); a host that wants a microphone adds a device package (today `skydive-sound`,
+WASAPI on Windows). `skydive::microphone` is Windows-only today: it opens `skydive-sound`'s microphone,
+which the facade pulls in on Windows only, and is to move out of the facade at a version boundary (plan
+section 3).
 The dependency guard is [`dependency_rule.rs`](../crates/skydive/tests/dependency_rule.rs).
 
 ## 2. The robot CLI: config, token files, exit codes

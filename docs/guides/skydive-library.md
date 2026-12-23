@@ -154,7 +154,8 @@ mic.push(&block);                                   // &[i16], about 20 ms at a 
 - On Windows, `skydive::microphone(|block| ...)` opens the default microphone (the communications
   category, with Windows' echo cancellation) and hands you 48 kHz mono blocks of 20 ms from a
   thread of its own, to mix with your other sources before `push`. Dropping it closes the
-  microphone.
+  microphone. The device is the `skydive-sound` package's, which the facade pulls in on Windows
+  only.
 
 ## Calls
 

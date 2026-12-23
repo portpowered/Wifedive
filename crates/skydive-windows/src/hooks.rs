@@ -1,11 +1,12 @@
 //! W12, the physical input monitor: low-level mouse and keyboard hooks on a thread of their own
-//! with a message loop (windows plan §5.2, §5.3).
+//! with a message loop (windows plan §5.2, §5.3). The input crate (`portos-skydive-input`) holds
+//! what it decides with: the classifier, the chord, the dead zone and the epoch.
 //!
 //! The hooks skip injected events, including lower-integrity injections. Physical key-downs
 //! can be session controls, which bypass the guard and the executor's [`InputEpoch`]. When
 //! the droid owns a shortcut, the executor pauses on a potential modifier (see [`Chord`]).
 //! Other physical events bump the epoch immediately and the monitor tries to queue a
-//! [`PhysicalInput`] according to [`crate::classify`]. A full queue cannot delay the reflex.
+//! [`PhysicalInput`] according to [`portos_skydive_input::classify`]. A full queue cannot delay the reflex.
 //! The callbacks never block and always pass the event to the next hook.
 //!
 //! Pointer motion passes the [`DeadZone`] first: a motion that does not leave it bumps nothing and
@@ -45,11 +46,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use crate::chord::{Chord, shortcut_keys};
-use crate::classify::{Button, Classifier, HookEvent, KeyState};
-use crate::deadzone::{DEFAULT_DEADZONE_PX, DeadZone, Point};
-use crate::edge::{InputEpoch, Kind, PhysicalInput, Scope};
-use crate::timing::{AtomicSpread, Spread};
+use portos_skydive_input::chord::{Chord, shortcut_keys};
+use portos_skydive_input::classify::{Button, Classifier, HookEvent, KeyState};
+use portos_skydive_input::deadzone::{DEFAULT_DEADZONE_PX, DeadZone, Point};
+use portos_skydive_input::edge::{InputEpoch, Kind, PhysicalInput, Scope};
+use portos_skydive_input::timing::{AtomicSpread, Spread};
 
 /// How often the hook thread reconciles what the classifier holds with the OS.
 pub const RECONCILE_MS: u32 = 250;
@@ -295,7 +296,10 @@ fn report(event: HookEvent, at: Option<Point>, injected: bool, down: impl Fn(u8)
         }
         // A pending shortcut and injected holds are absent from the guard's key set.
         // Windows has applied the earlier modifiers when the Tab callback runs.
-        if ctx.classifier.session_control(event, |vk| ctx.chord.empty() && !crate::classify::modifier_down(down) && (ctx.plain_key)(vk)) {
+        if ctx
+            .classifier
+            .session_control(event, |vk| ctx.chord.empty() && !portos_skydive_input::classify::modifier_down(down) && (ctx.plain_key)(vk))
+        {
             ctx.last_edge = Instant::now();
             return;
         }
@@ -372,11 +376,11 @@ fn message(wparam: WPARAM) -> u32 {
 }
 
 /// The hook edge of an injected event, for the executor's step stamps.
-fn edge(event: HookEvent) -> crate::timing::HookEdge {
+fn edge(event: HookEvent) -> portos_skydive_input::timing::HookEdge {
     match event {
-        HookEvent::ButtonDown(_) | HookEvent::KeyDown(_) => crate::timing::HookEdge::Down,
-        HookEvent::ButtonUp(_) | HookEvent::KeyUp(_) => crate::timing::HookEdge::Up,
-        HookEvent::MouseMove | HookEvent::Wheel => crate::timing::HookEdge::Other,
+        HookEvent::ButtonDown(_) | HookEvent::KeyDown(_) => portos_skydive_input::timing::HookEdge::Down,
+        HookEvent::ButtonUp(_) | HookEvent::KeyUp(_) => portos_skydive_input::timing::HookEdge::Up,
+        HookEvent::MouseMove | HookEvent::Wheel => portos_skydive_input::timing::HookEdge::Other,
     }
 }
 
@@ -390,7 +394,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         let event = mouse_event(message(wparam), info);
         timed(info.time, || report(event, Some(Point::new(info.pt.x, info.pt.y)), injected, async_key_down));
         if injected {
-            crate::timing::hook_saw(edge(event), entered, Instant::now());
+            portos_skydive_input::timing::hook_saw(edge(event), entered, Instant::now());
         }
     }
     // SAFETY: passes the hook arguments on unchanged; the hook handle may be null.
@@ -411,7 +415,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             }
         });
         if let Some(event) = event.filter(|_| injected) {
-            crate::timing::hook_saw(edge(event), entered, Instant::now());
+            portos_skydive_input::timing::hook_saw(edge(event), entered, Instant::now());
         }
     }
     // SAFETY: passes the hook arguments on unchanged; the hook handle may be null.

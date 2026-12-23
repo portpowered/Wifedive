@@ -79,7 +79,9 @@ impl Chord {
         classifier.seed(&Unmasked { os, chord: self }, send);
     }
 
-    pub(crate) fn empty(&self) -> bool {
+    /// Whether the chord is following no key: none is a candidate and none waits for its release.
+    #[must_use]
+    pub fn empty(&self) -> bool {
         self.candidate.iter().chain(&self.releases).all(|&k| k == 0)
     }
 

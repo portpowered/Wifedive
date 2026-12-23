@@ -14,8 +14,8 @@
 //! answers `IAudioEffectsManager` (is the AEC effect present, is it on; on
 //! if it can be switched) and `IAcousticEchoCancellationControl`, which
 //! points the canceller's reference at the speaker's render endpoint, so the
-//! down lane's stream is the echo reference. [`crate::EchoCancellation`] reports
-//! what was found; older systems report [`crate::AecEffect::Unknown`] and use the
+//! down lane's stream is the echo reference. [`portos_skydive_audio::EchoCancellation`] reports
+//! what was found; older systems report [`portos_skydive_audio::AecEffect::Unknown`] and use the
 //! default communications render endpoint as the reference. A microphone
 //! that follows the default speaker points its reference again whenever
 //! Windows switches that speaker, and every reopen sets it all up again.
@@ -51,7 +51,7 @@ pub(crate) use capture::microphone;
 pub use render::SpeakerConfig;
 pub(crate) use render::speaker;
 
-use crate::AudioError;
+use portos_skydive_audio::AudioError;
 
 /// The facility of an HRESULT made from a Win32 error code.
 const FACILITY_WIN32: u32 = 7;

@@ -71,30 +71,13 @@ impl AudioDown {
         Ok((down, tap))
     }
 
-    /// A down lane playing on the speaker `config` names. Waits up to 5 s in
-    /// all (device notifications, then the first open); a missing, failing
-    /// or slow speaker is not an error: the lane starts `Absent`, `Lost` or
-    /// `Reopening` and opens one as soon as it can.
-    #[cfg(windows)]
-    pub fn speaker(config: crate::wasapi::SpeakerConfig, counters: Arc<AudioCounters>) -> Result<Self, AudioError> {
-        Self::speaker_within(config, counters, &StartWait::new())
-    }
-
-    /// [`speaker`](Self::speaker), waiting only as `wait` allows (shared
-    /// with the microphone, it bounds the two together).
-    #[cfg(windows)]
-    pub fn speaker_within(
-        config: crate::wasapi::SpeakerConfig,
-        counters: Arc<AudioCounters>,
-        wait: &StartWait,
-    ) -> Result<Self, AudioError> {
-        Self::with_speaker(counters, wait, |queue| crate::wasapi::speaker(config, queue, wait.deadline))
-    }
-
-    /// A down lane on a supervised render device (WASAPI, or the tests'
-    /// fake) that plays from the queue it is given, waiting as `wait`
-    /// allows at most for its first open.
-    pub(crate) fn with_speaker(
+    /// A down lane on a supervised render device that plays from the queue
+    /// it is given (a sound device package's, such as `skydive-sound`'s
+    /// speaker, or the tests' fake), waiting as `wait` allows at most for its
+    /// first open. A missing, failing or slow speaker is not an error: the
+    /// lane starts `Absent`, `Lost` or `Reopening` and opens one as soon as
+    /// it can.
+    pub fn with_speaker(
         counters: Arc<AudioCounters>,
         wait: &StartWait,
         device: impl FnOnce(Arc<PlayQueue>) -> Supervisor<()>,

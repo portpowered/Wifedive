@@ -7,8 +7,6 @@
 //! message maps to the call library ([`worker::Session`]) and answers with the
 //! call's status; the route's attributes are published as the call changes.
 
-// Denied everywhere but `os`, the one module that calls Win32 (wire Task 19).
-#![deny(unsafe_code)]
 // The worker runs on Windows. Elsewhere the crate builds for its portable parts and tests, and the
 // Windows-only wiring leaves some helpers unused.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports, clippy::unused_self))]
@@ -21,17 +19,9 @@ pub mod build_info {
 pub mod config;
 mod delete;
 pub mod deps;
-#[cfg(windows)]
-pub mod desktop_edges;
 pub mod displays;
 mod ends;
 pub mod ledger_file;
-#[cfg(windows)]
-#[allow(unsafe_code)]
-mod os;
-/// The overlay's native window, which the engine's overlay thread paints on.
-#[cfg(windows)]
-pub mod overlay_window;
 pub mod own_file;
 mod perf_publish;
 
@@ -41,7 +31,7 @@ pub mod key_state {
     /// Whether the OS holds virtual key `vk` down now.
     #[must_use]
     pub fn down(vk: u8) -> bool {
-        crate::os::key_down(vk)
+        skydive_windows::os::key_down(vk)
     }
 }
 pub mod worker;

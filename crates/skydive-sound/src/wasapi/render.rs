@@ -11,11 +11,11 @@ use windows::Win32::Media::Audio::{IAudioRenderClient, eRender};
 
 use super::watch::watch;
 use super::{Com, Stream, WAIT_MS, endpoint, os};
-use crate::device::{Ready, failed};
-use crate::lane::{Attempt, DeviceEvents, Flow, Open, Opened, Supervisor};
-use crate::play::PlayQueue;
-use crate::resample::Linear;
-use crate::{AudioError, RATE};
+use portos_skydive_audio::backend::PlayQueue;
+use portos_skydive_audio::backend::{Attempt, DeviceEvents, Flow, Open, Opened, Supervisor};
+use portos_skydive_audio::backend::{Ready, failed};
+use portos_skydive_audio::resample::Linear;
+use portos_skydive_audio::{AudioError, RATE};
 
 /// Which speaker, and how.
 #[derive(Debug, Clone, PartialEq, Eq)]

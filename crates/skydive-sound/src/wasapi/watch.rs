@@ -17,9 +17,9 @@ use windows::Win32::Media::Audio::{
 use windows::core::{PCWSTR, implement};
 
 use super::{Com, enumerator, os};
-use crate::AudioError;
-use crate::device::{DeviceThread, Ready, failed};
-use crate::lane::{DeviceEvents, Flow};
+use portos_skydive_audio::AudioError;
+use portos_skydive_audio::backend::{DeviceEvents, Flow};
+use portos_skydive_audio::backend::{DeviceThread, Ready, failed};
 
 #[implement(IMMNotificationClient)]
 struct Notifier {

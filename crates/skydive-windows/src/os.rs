@@ -1,12 +1,12 @@
 //! The Win32 calls of the display grant and of the session watch (wire Task 19); every `unsafe`
-//! block says why it is sound. The engine's own Win32 calls (the loop's timer, thread priority, the
-//! store's atomic replace) are in `edge::platform`.
+//! block says why it is sound. The session engine's own Win32 calls (the loop's timer, thread
+//! priority, the store's atomic replace) are in its `edge::platform`.
 //!
 //! - [`window_at`] and [`foreground`]: the window a pointer step or a key step would reach, as the
 //!   computer-use engine's grant wants it (root owner, process, elevation, monitor).
 //! - [`displays`]: the monitors by device name (`\\.\DISPLAY1`), the ids the grant binds to.
-//! - [`parent_process`]: the process that started this worker (the daemon), whose windows the
-//!   grant keeps off limits with the worker's own.
+//! - [`parent_process`]: the process that started this one (the Wifedive worker's daemon), whose
+//!   windows the grant keeps off limits with the worker's own.
 //! - [`client_area_animation`]: whether the desktop animates, which a label's writing-in follows.
 //! - [`NoticeThread`]: a message-only window registered for session notifications
 //!   (`WTSRegisterSessionNotification`: lock, logoff, disconnect) and for sleep and resume
@@ -95,17 +95,20 @@ fn info(hwnd: HWND) -> Option<WindowInfo> {
 }
 
 /// A cheap foreground sample for the session watch.
+#[must_use]
 pub fn foreground_id() -> Option<WindowId> {
     // SAFETY: no arguments. A null result means there is no foreground window.
     let hwnd = unsafe { GetForegroundWindow() };
     (!hwnd.is_null()).then(|| WindowId(u64::try_from(hwnd.addr()).unwrap_or_default()))
 }
 
+#[must_use]
 pub fn window_info(id: WindowId) -> Option<WindowInfo> {
     info(usize::try_from(id.0).ok()? as HWND)
 }
 
 /// The desktop crate already enumerates visible, uncloaked windows via `EnumWindows`.
+#[must_use]
 pub fn windows() -> Option<Vec<portos_skydive_session::edge::spotlight::Candidate>> {
     let windows = portos_windows_desktop::top_level_windows().ok()?;
     Some(
@@ -120,6 +123,7 @@ pub fn windows() -> Option<Vec<portos_skydive_session::edge::spotlight::Candidat
 }
 
 /// Windows' "Show animations in Windows" (`SPI_GETCLIENTAREAANIMATION`); on when it cannot be read.
+#[must_use]
 pub fn client_area_animation() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
     let mut on: i32 = 1;
@@ -128,17 +132,20 @@ pub fn client_area_animation() -> bool {
     ok == 0 || on != 0
 }
 
+#[must_use]
 pub fn allow_foreground(activator: u32) -> bool {
     // SAFETY: user32 validates the PID and the caller's existing foreground rights.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(activator) != 0 }
 }
 
+#[must_use]
 pub fn minimized(window: &WindowInfo) -> bool {
     let Ok(address) = usize::try_from(window.window_id.0) else { return false };
     // SAFETY: user32 checks the handle, including if the window just closed.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(address as HWND) != 0 }
 }
 
+#[must_use]
 pub fn restore(window: &WindowInfo) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
     let Ok(address) = usize::try_from(window.window_id.0) else { return false };
@@ -147,6 +154,7 @@ pub fn restore(window: &WindowInfo) -> bool {
 }
 
 /// Request foreground activation without the desktop helper's synthetic mouse nudge.
+#[must_use]
 pub fn focus(window: &WindowInfo) -> bool {
     let Ok(address) = usize::try_from(window.window_id.0) else { return false };
     // SAFETY: user32 validates the handle. Windows may deny foreground activation.
@@ -154,6 +162,7 @@ pub fn focus(window: &WindowInfo) -> bool {
 }
 
 /// Check the actual foreground handle, not the root owner of a different popup.
+#[must_use]
 pub fn in_front(window: &WindowInfo) -> bool {
     // SAFETY: no arguments. Null indicates a foreground transition.
     let hwnd = unsafe { GetForegroundWindow() };
@@ -268,9 +277,9 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _dc: HDC, _rect: *mut RECT,
     1
 }
 
-/// Whether the OS holds virtual key `vk` down now (`GetAsyncKeyState`): the live release test
-/// reads shift with it.
-#[cfg(feature = "test-util")]
+/// Whether the OS holds virtual key `vk` down now (`GetAsyncKeyState`): the worker's live release
+/// test reads shift with it.
+#[must_use]
 pub fn key_down(vk: u8) -> bool {
     // SAFETY: takes a virtual-key code by value; the high bit is "down now".
     let state = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(i32::from(vk)) };
@@ -413,13 +422,12 @@ fn run(on: Callback, poll: Duration, ready: &SyncSender<io::Result<u32>>) {
     let _ = ready.send(Ok(thread_id));
     pump(&mut msg);
     CALLBACK.set(None);
-    // SAFETY: the timer and the sleep registration are this thread's, each undone once.
-    unsafe {
-        if power != 0 {
-            UnregisterSuspendResumeNotification(power);
-        }
-        KillTimer(ptr::null_mut(), timer);
+    if power != 0 {
+        // SAFETY: the sleep registration is this thread's, undone once.
+        unsafe { UnregisterSuspendResumeNotification(power) };
     }
+    // SAFETY: the timer is this thread's, killed once.
+    unsafe { KillTimer(ptr::null_mut(), timer) };
     close_window(hwnd);
 }
 
@@ -451,11 +459,10 @@ fn session_window() -> io::Result<HWND> {
 
 /// Undoes [`session_window`]: the registration, then the window.
 fn close_window(hwnd: HWND) {
-    // SAFETY: the registration and the window are this thread's, each undone once.
-    unsafe {
-        WTSUnRegisterSessionNotification(hwnd);
-        DestroyWindow(hwnd);
-    }
+    // SAFETY: the registration is this thread's window's, undone once.
+    unsafe { WTSUnRegisterSessionNotification(hwnd) };
+    // SAFETY: the window is this thread's, destroyed once.
+    unsafe { DestroyWindow(hwnd) };
 }
 
 /// Registers `hwnd` for sleep and resume; 0 if Windows refused, which is not fatal: the lock watch

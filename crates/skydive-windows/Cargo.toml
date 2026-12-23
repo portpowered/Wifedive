@@ -17,6 +17,72 @@ skydive = { path = "../skydive" }
 portos-windows-desktop.workspace = true
 # A warning when the screen cannot be captured; already in Cargo.lock.
 tracing.workspace = true
+# The session engine's Windows edges (platform plan P1 step 5): the capture lane on the media
+# crate's pipeline, behind the engine's own traits. Workspace crates the facade already pulls in;
+# nothing is downloaded.
+portos-skydive-session.workspace = true
+portos-skydive-media = { path = "../portos-skydive-media" }
+portos-skydive-input = { path = "../portos-skydive-input" }
+# The system's microphone and speaker as the session's audio edge (`audio`): the lanes, and the
+# sound devices in their own package. Workspace crates; nothing is downloaded.
+portos-skydive-audio = { path = "../portos-skydive-audio" }
+skydive-sound = { path = "../skydive-sound" }
+# The overlay's scene and raster, which `overlay` gives a native window.
+portos-skydive-overlay = { path = "../portos-skydive-overlay" }
+# The display grant's types (`DisplayInfo`, `WindowInfo`) the window probe reports in, and the
+# computer-use engine's native backend that opens an application; policy stays in that crate.
+portos-computer-use.workspace = true
+# The window probe's `open` answers in the engine's typed refusals.
+portos-jsonrpc.workspace = true
+# Opening an application runs the computer-use backend on a current-thread runtime.
+tokio.workspace = true
+# `src/os.rs`: the window under a point and its process's elevation, the foreground window's
+# monitor, the displays by device name, the parent process, and session notifications (lock,
+# logoff) and sleep on a message-only window. Already in Cargo.lock (0.61.2); the features are the
+# ones the Wifedive worker enabled for the same file.
+# `src/hooks.rs`, `src/send_input.rs` and `src/displays.rs` (from `portos-skydive-input`): the
+# low-level hooks, the cursor and key state, and the monitors with their DPI.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# The key type the `SendInput` sink presses. A workspace crate with no dependencies.
+portos-desktop-contract.workspace = true
 
-[lints]
-workspace = true
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one
+# module. `os`, `hooks`, `send_input` and `displays` make the desktop's Win32 calls, each `unsafe`
+# block saying why it is sound; `unsafe` is denied everywhere else. Everything
+# else mirrors the workspace's lints: KEEP THE LISTS BELOW IN SYNC with `[workspace.lints]` in the
+# root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

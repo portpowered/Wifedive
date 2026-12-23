@@ -45,7 +45,7 @@ pub fn setting(choice: &DisplaySelection) -> String {
 
 #[cfg(windows)]
 fn all() -> Vec<DisplayInfo> {
-    crate::os::displays()
+    skydive_windows::os::displays()
 }
 
 /// No displays to offer off Windows: a call runs on Windows only.

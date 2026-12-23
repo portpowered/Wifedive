@@ -113,17 +113,18 @@ impl Drop for ExitGuard {
 }
 
 /// Where a device thread sends its one start report.
-pub(crate) type Ready<T> = SyncSender<Result<T, AudioError>>;
+pub type Ready<T> = SyncSender<Result<T, AudioError>>;
 
 /// Sends `e` as the start report and gives it back, for `?`.
-pub(crate) fn failed<T>(ready: &Ready<T>, e: AudioError) -> AudioError {
+#[must_use]
+pub fn failed<T>(ready: &Ready<T>, e: AudioError) -> AudioError {
     let _ = ready.send(Err(e.clone()));
     e
 }
 
 /// A device thread. Dropping it stops and joins it.
 #[derive(Debug)]
-pub(crate) struct DeviceThread {
+pub struct DeviceThread {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -159,7 +160,7 @@ impl DeviceThread {
     /// may be stuck in a driver call): the caller gets [`AudioError::Timeout`]
     /// at once.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn spawn<T, F>(name: &'static str, timeout: Duration, body: F) -> Result<(Self, T), AudioError>
+    pub fn spawn<T, F>(name: &'static str, timeout: Duration, body: F) -> Result<(Self, T), AudioError>
     where
         T: Send + 'static,
         F: FnOnce(&AtomicBool, &Ready<T>) -> Result<(), AudioError> + Send + 'static,
@@ -220,7 +221,7 @@ struct Captured {
 /// Also carries whether the echo canceller's reference is pointed at a
 /// speaker now, as the capture thread last set it (it can change while the
 /// device runs: the reference follows the default speaker).
-pub(crate) struct CaptureQueue {
+pub struct CaptureQueue {
     captured: Mutex<Captured>,
     counters: Arc<AudioCounters>,
     /// [`REFERENCE_UNTRACKED`], [`REFERENCE_SET`] or [`REFERENCE_UNSET`].
@@ -232,19 +233,19 @@ const REFERENCE_SET: u8 = 1;
 const REFERENCE_UNSET: u8 = 2;
 
 impl CaptureQueue {
-    pub(crate) fn new(counters: Arc<AudioCounters>) -> Arc<Self> {
+    pub fn new(counters: Arc<AudioCounters>) -> Arc<Self> {
         Arc::new(Self { captured: Mutex::default(), counters, reference: AtomicU8::new(REFERENCE_UNTRACKED) })
     }
 
     /// The capture thread pointed the echo reference at a speaker (`true`) or failed to.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn set_reference(&self, set: bool) {
+    pub fn set_reference(&self, set: bool) {
         self.reference.store(if set { REFERENCE_SET } else { REFERENCE_UNSET }, Ordering::Relaxed);
     }
 
     /// Whether the echo reference is pointed now; `None` if the capture
     /// thread does not say (the device's open report stands).
-    pub(crate) fn reference_set(&self) -> Option<bool> {
+    pub fn reference_set(&self) -> Option<bool> {
         match self.reference.load(Ordering::Relaxed) {
             REFERENCE_SET => Some(true),
             REFERENCE_UNSET => Some(false),
@@ -258,7 +259,7 @@ impl CaptureQueue {
         self.push_at(mono, crate::SampleAnchor::default());
     }
 
-    pub(crate) fn push_at(&self, mono: &[f32], anchor: crate::SampleAnchor) {
+    pub fn push_at(&self, mono: &[f32], anchor: crate::SampleAnchor) {
         if mono.is_empty() {
             return;
         }
@@ -288,7 +289,7 @@ impl CaptureQueue {
 
     /// The device reported a gap in what it captured.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn glitch(&self) {
+    pub fn glitch(&self) {
         self.counters.bump(Stage::Glitches);
     }
 

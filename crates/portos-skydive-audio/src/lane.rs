@@ -53,49 +53,49 @@ pub enum Flow {
 /// system thread, or the fake in tests): counted, and the latest default
 /// communications endpoint of each direction.
 #[derive(Debug, Default)]
-pub(crate) struct DeviceEvents {
+pub struct DeviceEvents {
     changes: AtomicU64,
     defaults: Mutex<[Option<String>; 2]>,
 }
 
 impl DeviceEvents {
     /// A device was added or removed, or changed state.
-    pub(crate) fn device_changed(&self) {
+    pub fn device_changed(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The default communications endpoint of `flow` is now `id` (`None`: there is none).
-    pub(crate) fn default_changed(&self, flow: Flow, id: Option<String>) {
+    pub fn default_changed(&self, flow: Flow, id: Option<String>) {
         lock(&self.defaults)[flow as usize] = id;
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many changes so far.
-    pub(crate) fn changes(&self) -> u64 {
+    pub fn changes(&self) -> u64 {
         self.changes.load(Ordering::Relaxed)
     }
 
     /// The default endpoint of `flow` as last notified; `None` if no
     /// notification said.
-    pub(crate) fn default_id(&self, flow: Flow) -> Option<String> {
+    pub fn default_id(&self, flow: Flow) -> Option<String> {
         lock(&self.defaults)[flow as usize].clone()
     }
 }
 
 /// What a device thread opened.
 #[derive(Debug, Clone)]
-pub(crate) struct Opened<R> {
+pub struct Opened<R> {
     /// The endpoint id.
-    pub(crate) id: String,
-    pub(crate) name: Option<String>,
-    pub(crate) aec: Option<AecEffect>,
+    pub id: String,
+    pub name: Option<String>,
+    pub aec: Option<AecEffect>,
     /// What else the lane reports about it.
-    pub(crate) report: R,
+    pub report: R,
 }
 
 /// One attempt to open a device: its thread and the report to come.
 #[derive(Debug)]
-pub(crate) struct Attempt<R> {
+pub struct Attempt<R> {
     thread: DeviceThread,
     status: Arc<ExitStatus>,
     started: Receiver<Result<Opened<R>, AudioError>>,
@@ -103,7 +103,7 @@ pub(crate) struct Attempt<R> {
 
 impl<R: Send + 'static> Attempt<R> {
     /// Starts `body` on a device thread named `name` (see [`DeviceThread::start`]).
-    pub(crate) fn start<F>(name: &'static str, body: F) -> Result<Self, AudioError>
+    pub fn start<F>(name: &'static str, body: F) -> Result<Self, AudioError>
     where
         F: FnOnce(&AtomicBool, &Ready<Opened<R>>) -> Result<(), AudioError> + Send + 'static,
     {
@@ -114,7 +114,7 @@ impl<R: Send + 'static> Attempt<R> {
 }
 
 /// Starts an attempt on the device as it is now.
-pub(crate) type Open<R> = Box<dyn FnMut() -> Result<Attempt<R>, AudioError> + Send>;
+pub type Open<R> = Box<dyn FnMut() -> Result<Attempt<R>, AudioError> + Send>;
 
 #[derive(Debug)]
 enum Phase<R> {
@@ -125,7 +125,7 @@ enum Phase<R> {
 }
 
 /// Keeps one lane on a device, reopening it as devices come and go.
-pub(crate) struct Supervisor<R> {
+pub struct Supervisor<R> {
     flow: Flow,
     /// Reopen when the default communications endpoint changes.
     follow_default: bool,
@@ -149,7 +149,7 @@ pub(crate) struct Supervisor<R> {
 
 impl<R: Send + 'static> Supervisor<R> {
     /// Starts the first attempt at once (see [`settle`](Self::settle)).
-    pub(crate) fn new(flow: Flow, follow_default: bool, events: Arc<DeviceEvents>, watch: Option<DeviceThread>, open: Open<R>) -> Self {
+    pub fn new(flow: Flow, follow_default: bool, events: Arc<DeviceEvents>, watch: Option<DeviceThread>, open: Open<R>) -> Self {
         let now = Instant::now();
         let mut lane = Self {
             flow,

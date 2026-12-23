@@ -58,7 +58,9 @@ pub(super) fn failure(error: RpcError) -> SpotlightError {
     SpotlightError { kind, reason }
 }
 
-fn unavailable() -> RpcError {
+/// The refusal when the desktop cannot be reached to find or open a window.
+#[must_use]
+pub fn unavailable() -> RpcError {
     RpcError::new(error_codes::UNAVAILABLE, "Spotlight cannot access the desktop").with_data("reason", "SESSION_UNAVAILABLE".into())
 }
 
@@ -155,18 +157,6 @@ fn activate(
         }
     }
     wait_until(deadline, permitted, || !probe.minimized(target) && probe.in_front(target))
-}
-
-#[cfg(windows)]
-pub fn open(grant: &SharedGrant, query: &str, permitted: &dyn Fn() -> bool) -> Result<bool, RpcError> {
-    use portos_computer_use::{DisplayGrant, LocalBackend};
-    let backend = LocalBackend::named("native").ok_or_else(unavailable)?;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|_| unavailable())?;
-    let result = runtime.block_on(DisplayGrant::open_application(grant, &backend, query, permitted));
-    // A blocked shell operation already has the backend's timeout. Do not wait
-    // indefinitely for a timed-out blocking task during executor shutdown.
-    runtime.shutdown_background();
-    result
 }
 
 #[cfg(test)]

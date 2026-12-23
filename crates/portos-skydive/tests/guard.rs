@@ -533,11 +533,11 @@ fn a_session_runs_its_hooks_on_the_executors_epoch_and_joins_them() {
 #[test]
 #[ignore = "installs global hooks: needs an interactive desktop and a person at it"]
 fn live_the_hooks_class_real_input() {
-    use portos_skydive::desktop_edges::WindowsHooks;
     use portos_skydive_core::input::{InputKind, PhysicalKind, Scope as CoreScope};
     use portos_skydive_session::clock::SessionClock;
     use portos_skydive_session::edge::OsClock;
     use portos_skydive_session::rings::Rings;
+    use skydive_windows::edges::WindowsHooks;
 
     if std::env::var("PORTOS_SKYDIVE_LIVE").as_deref() != Ok("1") || std::env::var("PORTOS_SKYDIVE_DESKTOP").as_deref() != Ok("1") {
         eprintln!("skipped: set PORTOS_SKYDIVE_LIVE=1 and PORTOS_SKYDIVE_DESKTOP=1 to install the hooks");

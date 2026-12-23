@@ -20,7 +20,6 @@ use portos_skydive_input::executor::{FixedMap, MapSource};
 use portos_skydive_input::fake::FakeSink;
 use portos_skydive_session::edge::audio::AudioStart;
 #[cfg(windows)]
-use portos_skydive_session::edge::audio::SystemAudio;
 use portos_skydive_session::edge::capture::avatar::Pids as AvatarPids;
 use portos_skydive_session::edge::desktop::{DesktopStart, NoDesktop};
 use portos_skydive_session::edge::hooks::{HookStart, NoHooks};
@@ -228,20 +227,20 @@ fn real_input(
     maps: Arc<EpochMaps>,
     hint: Arc<portos_skydive_media::pace::InputHint>,
 ) -> Result<(Input, OverlayThread), RpcError> {
-    use portos_skydive_input::SendInputSink;
+    use skydive_windows::SendInputSink;
 
     use portos_skydive_session::edge::desktop::CallFlags;
     use portos_skydive_session::edge::grant::GrantedMaps;
     use portos_skydive_session::edge::hint::HintSink;
 
-    use crate::desktop_edges::{OsDesktop, OsProbe};
     use crate::ledger_file::LedgerSink;
+    use skydive_windows::edges::{OsDesktop, OsProbe};
 
     check_data_dir(config)?;
-    let grant = call_grant(config, &crate::os::displays())?;
+    let grant = call_grant(config, &skydive_windows::os::displays())?;
     let bounds = grant.display().ok_or_else(|| DISPLAY_OFF.to_rpc_error())?.bounds;
     let grant = Arc::new(Mutex::new(grant));
-    let overlay = crate::overlay_window::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
+    let overlay = skydive_windows::overlay::start(bounds, maps.clone(), grant.clone()).map_err(|_| OVERLAY_UNAVAILABLE.to_rpc_error())?;
     grant.lock().unwrap_or_else(PoisonError::into_inner).add_own_window(overlay.hwnd);
     let flags = Arc::new(CallFlags::default());
     let maps = Arc::new(GrantedMaps::new(maps, Arc::clone(&grant), Box::new(OsProbe), Arc::clone(&flags)));
@@ -291,7 +290,7 @@ pub(crate) fn call_grant(
 fn worker_processes() -> Vec<u32> {
     let me = std::process::id();
     #[cfg(windows)]
-    let parent = crate::os::parent_process();
+    let parent = skydive_windows::os::parent_process();
     #[cfg(not(windows))]
     let parent: Option<u32> = None;
     std::iter::once(me).chain(parent).collect()
@@ -320,7 +319,7 @@ pub fn release_left_held(config: &SkydiveConfig) -> usize {
 
 #[cfg(windows)]
 fn release_on_desktop(file: &HeldFile) -> usize {
-    crate::ledger_file::release_stale(file, &mut portos_skydive_input::SendInputSink::new())
+    crate::ledger_file::release_stale(file, &mut skydive_windows::SendInputSink::new())
 }
 
 #[cfg(not(windows))]
@@ -349,8 +348,8 @@ fn real_media(
 ) -> Result<Box<dyn MediaStart>, RpcError> {
     use portos_skydive_media::MonitorChoice;
 
-    use portos_skydive_session::edge::capture::VideoRates;
-    use portos_skydive_session::edge::capture::avatar::{AvatarWatch, POLL, look};
+    use portos_skydive_session::edge::capture::avatar::{AvatarWatch, POLL};
+    use skydive_windows::capture::{VideoRates, avatar_windows};
     let DisplayChoice::Primary = config.display else { return Err(named_display()) };
     let started = std::time::Instant::now();
     let rates = VideoRates {
@@ -362,12 +361,12 @@ fn real_media(
         capture: config.video_capture,
     };
     // Without the watch nothing is masked: the call goes on as before.
-    let watch = AvatarWatch::start(avatar, look, POLL)
+    let watch = AvatarWatch::start(avatar, avatar_windows, POLL)
         .inspect_err(|e| {
             tracing::warn!("skydive media: the avatar window cannot be followed ({:?}); its redraws count as changes", e.kind());
         })
         .ok();
-    let lane = MediaLane::real(MonitorChoice::Primary, rates, maps, hint, watch).map_err(|e| capture_unavailable(&e))?;
+    let lane = skydive_windows::capture::lane(MonitorChoice::Primary, rates, maps, hint, watch).map_err(|e| capture_unavailable(&e))?;
     // Before the call's clock starts: the connect timings do not include it.
     tracing::info!("skydive media: screen capture ready in {} ms", started.elapsed().as_millis());
     Ok(Box::new(lane))
@@ -403,7 +402,7 @@ fn hooks(config: &SkydiveConfig) -> Box<dyn HookStart> {
         return Box::new(NoHooks);
     }
     #[cfg(windows)]
-    return Box::new(crate::desktop_edges::WindowsHooks {
+    return Box::new(skydive_windows::edges::WindowsHooks {
         hotkey: config.hotkey.as_deref().and_then(|text| portos_skydive_input::chord::shortcut(text).ok()),
         pointer_deadzone_px: config.pointer_deadzone_px,
         ..Default::default()
@@ -429,10 +428,10 @@ fn audio(config: &SkydiveConfig) -> Option<Box<dyn AudioStart>> {
 /// in; else (or with none named) the default communications microphone. The name is not logged:
 /// it can carry a person's name.
 #[cfg(windows)]
-fn system_audio(microphone: Option<&str>) -> SystemAudio {
-    let mut audio = SystemAudio::default();
+fn system_audio(microphone: Option<&str>) -> skydive_windows::audio::SystemAudio {
+    let mut audio = skydive_windows::audio::SystemAudio::default();
     if let Some(name) = microphone {
-        audio.microphone.endpoint = portos_skydive_audio::microphone_named(name);
+        audio.microphone.endpoint = skydive_windows::audio::microphone_named(name);
         if audio.microphone.endpoint.is_none() {
             tracing::info!("skydive: the chosen microphone is not plugged in; the call uses the default one");
         }
