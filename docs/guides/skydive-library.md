@@ -33,6 +33,12 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
   A picture whose `seen` is newer than any the model has been sent does not wait for its slot:
   the next frame goes out as soon as it is pushed (at most one slot early), which takes about
   17 ms off the model's reaction. Push the first picture after each input with its `seen`.
+  An early frame carries the RTP time it leaves at, not its slot's later one.
+- Where a click's time goes, from the saved session's server timestamps: after the server sends
+  a command it starts its next step a fixed ~140 ms later, wherever the client is, and takes
+  another ~170 ms to the next command. Moving the client next to the media server (2 ms away)
+  did not shorten that, nor did a smaller picture (256×256 to 1024×576), zero playout delay or
+  redialling a slow call. A call's speed is set when it is dialled (275–390 ms medians).
 - The model gets the surface fitted to a picture budget of about 768 blocks of 32×32 pixels,
   with the aspect kept: `skydive::fitted(size)` gives the size it is sent at, and
   `Surface::picture_size()` gives the same. A 1280×720 surface goes out as 1024×576, so draw

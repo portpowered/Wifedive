@@ -183,6 +183,8 @@ impl Transport for Str0mTransport {
     fn start(mut self: Box<Self>, answer_sdp: &str) -> Result<Link, SkydiveError> {
         let pending = self.pending.take().ok_or_else(|| SkydiveError::Transport("start before offer".into()))?;
         let answer = SdpAnswer::from_sdp_string(answer_sdp).map_err(|e| SkydiveError::Transport(format!("the answer is not SDP: {e}")))?;
+        let extensions: Vec<&str> = answer_sdp.lines().filter_map(|l| l.strip_prefix("a=extmap:")).collect();
+        tracing::debug!(?extensions, "skydive transport: the RTP header extensions the answer accepts");
         self.rtc.sdp_api().accept_answer(pending, answer).map_err(|e| SkydiveError::Transport(format!("cannot apply the answer: {e}")))?;
 
         let (out_tx, out_rx) = mpsc::sync_channel::<Outbound>(LINK_CAPACITY);

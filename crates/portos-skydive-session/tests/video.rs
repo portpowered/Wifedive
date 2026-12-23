@@ -350,12 +350,17 @@ fn a_fresh_picture_sends_the_next_slot_at_once() {
     seen.take(lane.drain());
 
     assert_eq!(lane.counts.snapshot().early_frames, 1, "{:?}", lane.counts.snapshot());
-    // The early frame is still its slot's: on the RTP grid, its STIME its mark's.
-    for frame in &fake.video_frames() {
-        assert_eq!(frame.rtp_time % 3000, 0, "{frame:?}");
-        let mark = seen.marks.get(&(frame.rtp_time / 3000)).unwrap_or_else(|| panic!("no mark for {frame:?}")).item;
+    // The early frame is its slot's, stamped when it left: after the slot before's RTP time and
+    // no later than its own; every other frame is on the grid. Each STIME is its mark's.
+    let frames = fake.video_frames();
+    for frame in &frames {
+        let slot = frame.rtp_time.div_ceil(3000);
+        assert!(frame.rtp_time % 3000 == 0 || slot == AFTER, "{frame:?}");
+        let mark = seen.marks.get(&slot).unwrap_or_else(|| panic!("no mark for {frame:?}")).item;
         assert_eq!(frame.stime, Some(mark.ntp.0), "{frame:?} {mark:?}");
     }
+    let early = frames.iter().find(|f| f.rtp_time.div_ceil(3000) == AFTER).expect("the early frame arrived");
+    assert_eq!(early.rtp_time, (AFTER - 1) * 3000 + 1, "sent with slot AFTER - 1 on the test's clock: {early:?}");
     // On the test's clock a slot leaves exactly when due, and the early one with the frame before
     // it: slot AFTER (the frame after the AFTERth) did not wait for its time.
     let mono = |slot: u64| seen.marks[&slot].item.mono;

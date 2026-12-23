@@ -416,6 +416,12 @@ pub(crate) fn rtp_time(slot: u64) -> u64 {
     slot.saturating_mul(RTP_HZ) / u64::from(FRAME_RATE)
 }
 
+/// The RTP time `elapsed` ns after slot 0, to the nearest tick.
+fn rtp_at(elapsed: u64) -> u64 {
+    let ns = u128::from(NS_PER_S);
+    u64::try_from((u128::from(elapsed) * u128::from(RTP_HZ) + ns / 2) / ns).unwrap_or(u64::MAX)
+}
+
 /// The synthetic lane's thread state.
 struct Synthetic {
     picture: Box<dyn Pictures>,
@@ -465,23 +471,28 @@ impl Synthetic {
             thread::sleep(IDLE); // pacing while the transport comes up, not a wait in a test
         }
         self.start = self.time.now();
-        let mut slot = 0;
+        let (mut slot, mut rtp) = (0, 0);
         while !self.stopped() {
-            if !self.frame(slot) {
+            if !self.frame(slot, rtp) {
                 return; // the link or the loop is gone
             }
             let (next, skipped) = next_slot(slot, self.time.now().saturating_since(self.start));
             self.counts.late_frames.fetch_add(skipped, Ordering::Relaxed);
             self.counts.inspects_coalesced.store(self.inspect.coalesced(), Ordering::Relaxed);
             slot = next;
-            self.wait_for_slot(slot);
+            rtp = if self.wait_for_slot(slot) {
+                // Stamped when it leaves, as a receiver's jitter buffer expects: a frame stamped
+                // with its slot's (later) time would be held until then.
+                rtp_at(self.time.now().saturating_since(self.start)).clamp(rtp_time(slot - 1) + 1, rtp_time(slot))
+            } else {
+                rtp_time(slot)
+            };
         }
     }
 
     /// Waits until slot `slot` is due, or less when the host has a picture showing a newer input:
-    /// then the slot goes out at once, early. Early by less than a slot only, so a frame's RTP time
-    /// is never more than one slot ahead of when it leaves.
-    fn wait_for_slot(&mut self, slot: u64) {
+    /// then the slot goes out at once, early (true). Early by less than a slot only.
+    fn wait_for_slot(&mut self, slot: u64) -> bool {
         let due = self.start.saturating_add_ns(slot_due(slot));
         let mut wait = due.saturating_since(self.time.now());
         if wait > slot_due(1) {
@@ -490,14 +501,16 @@ impl Synthetic {
         }
         if wait > 0 && self.picture.wait_for_fresh(Duration::from_nanos(wait)) {
             bump(&self.counts.early_frames);
-            return;
+            return true;
         }
         self.time.sleep_until(due);
+        false
     }
 
-    /// Captures, encodes and sends slot `slot`'s frame, then marks it. False when the link or the
-    /// loop has gone.
-    fn frame(&mut self, slot: u64) -> bool {
+    /// Captures, encodes and sends slot `slot`'s frame at RTP time `rtp_time` (the slot's own, or
+    /// between the last slot's and its own for a frame sent early), then marks it. False when the
+    /// link or the loop has gone.
+    fn frame(&mut self, slot: u64, rtp_time: u64) -> bool {
         if self.signals.keyframe.swap(false, Ordering::AcqRel) {
             self.picture.request_keyframe();
         }
@@ -525,7 +538,6 @@ impl Synthetic {
             reason: None,
             postponed: false,
         };
-        let rtp_time = rtp_time(slot);
         #[cfg(any(test, feature = "test-util"))]
         if let Some((t, _)) = self.pending {
             super::transport::tap::inspect_frame(t, rtp_time, &annex_b);
@@ -662,5 +674,6 @@ mod tests {
         assert_eq!(slot_due(30), NS_PER_S);
         assert_eq!(slot_due(3), 100_000_000);
         assert_eq!((rtp_time(1), rtp_time(30)), (3_000, 90_000));
+        assert_eq!((rtp_at(0), rtp_at(slot_due(1)), rtp_at(NS_PER_S / 2)), (0, 3_000, 45_000));
     }
 }
