@@ -99,6 +99,15 @@ jobs:
       # capture test skips with a printed reason when the runner has no Screen Recording grant.
       - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
         timeout-minutes: 12
+      # The X11 desktop add-on against a real X server (Xvfb): capture, MIT-SHM and XTEST. Without
+      # a display the nextest run above skips these tests.
+      - name: skydive-linux under Xvfb
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
+          xvfb-run -a -s "-screen 0 1280x1024x24" cargo test -p skydive-linux --locked
+        timeout-minutes: 5
       # nextest does not run doctests.
       - run: cargo test --workspace --locked --doc
         timeout-minutes: 3

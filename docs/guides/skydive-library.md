@@ -93,6 +93,44 @@ let config = Config::builder().surface(desktop.surface).input(my_input).build()?
 - The display is captured at most 10 times a second, and not at all while nothing changes.
   `Capture::stopped()` says why the system ended the stream, for example a revoked grant.
 
+## The desktop (Linux, X11)
+
+`skydive-linux` is the Linux twin of `skydive-windows`: a surface showing the X11 screen (the
+root window, every monitor, scaled to fit the size you ask for), and, if you opt in, an input sink
+that drives the real mouse and keyboard through XTEST. It works with an Xorg desktop, with Xwayland
+in a Wayland session that sets `DISPLAY`, and with Xvfb. **Wayland is not supported yet**: in a pure
+Wayland session `desktop` fails with `io::ErrorKind::Unsupported` ("desktop capture on Wayland is
+not supported yet; run under Xorg/Xwayland or set DISPLAY"). Capture through the desktop portal and
+PipeWire comes next.
+
+```text
+[target.'cfg(target_os = "linux")'.dependencies]
+skydive-linux = { path = "../skydive-linux" }                         # capture only
+skydive-linux = { path = "../skydive-linux", features = ["input"] }   # and live input
+```
+
+```rust
+let stop = Stop::new();
+let desktop = skydive_linux::desktop(Size::new(1920, 1080))?;     // fails without an X11 display
+let input = desktop.input(stop.clone())?;                          // feature `input` only
+let config = Config::builder().surface(desktop.surface).input(input).build()?;
+let report = skydive::run(&stop, config)?;
+drop(desktop.capture);                                             // stops capturing
+```
+
+- The screen is captured about 10 times a second while a call takes pictures. With MIT-SHM (a
+  local X server) each picture lands in one shared buffer, reused for every picture; otherwise it
+  is a plain `GetImage` reply. `skydive_linux::Screen` captures one picture on demand, if you want
+  your own pace.
+- Live input is opt-in twice: the `input` feature at build time and `Desktop::input` at run time,
+  which takes a stop control. Once it is stopped every input is refused and what the model still
+  holds is let go (also when the sink is dropped). There is no policy layer here either.
+- Keys map from the portable `Key` (virtual-key codes) to X keysyms and then to this keyboard's
+  keycodes. Text types each character on its key (with Shift where needed); a character no key
+  gives is typed on a spare keycode, borrowed for the moment.
+- The `skydive` command line builds this add-on without `input`: `run --desktop --no-agent` only
+  captures.
+
 ## What the model hears
 
 The model can hear samples you push; it has no voice, so nothing comes back down.

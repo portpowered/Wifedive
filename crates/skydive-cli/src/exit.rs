@@ -14,14 +14,15 @@ pub const FAILURE: u8 = 1;
 pub const USAGE: u8 = 2;
 /// No usable model sign-in, or the server refused it.
 pub const NOT_SIGNED_IN: u8 = 3;
-/// What was asked is not built for this OS (`--desktop` off Windows).
+/// What was asked is not built for this OS or session (`--desktop` on macOS, or on Linux under
+/// pure Wayland).
 pub const PLATFORM_UNSUPPORTED: u8 = 4;
 /// Another run holds the session.
 pub const SESSION_IN_USE: u8 = 5;
 /// A request may have reached the server and no usable answer came.
 pub const OUTCOME_UNKNOWN: u8 = 6;
 
-/// `run --desktop` where this OS has no desktop add-on.
+/// `run --desktop` where this OS has no desktop add-on, or this session's display is not supported.
 pub const REASON_PLATFORM_UNSUPPORTED: &str = "PLATFORM_UNSUPPORTED";
 /// `run --desktop` with the model: refused until the desktop has Permission and Activity in front
 /// of it (the policy `portos-computer-use` gives Wifedive).
@@ -97,6 +98,13 @@ impl Failure {
             format!("desktop control is not available on {os} yet (try `skydive run --grid`)"),
             Some(REASON_PLATFORM_UNSUPPORTED),
         )
+    }
+
+    /// `--desktop` where this OS has an add-on but this session's display is not supported (Linux
+    /// under pure Wayland): `message` says what would work.
+    #[must_use]
+    pub fn display_unsupported(message: impl Into<String>) -> Failure {
+        Failure::typed(error_codes::UNSUPPORTED, message, Some(REASON_PLATFORM_UNSUPPORTED))
     }
 
     /// `run --desktop` with the model: no policy layer in front of the real mouse and keyboard yet.
@@ -189,6 +197,8 @@ mod tests {
         assert_eq!((f.code(), f.reason()), (PLATFORM_UNSUPPORTED, Some("PLATFORM_UNSUPPORTED")));
         assert_eq!(f.message(), "desktop control is not available on Linux yet (try `skydive run --grid`)");
         assert_eq!(f.0.data.as_ref().and_then(|d| d["type"].as_str()), Some("UNSUPPORTED"));
+        let f = Failure::display_unsupported("desktop capture on Wayland is not supported yet");
+        assert_eq!((f.code(), f.reason(), f.0.kind()), (PLATFORM_UNSUPPORTED, Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED")));
         let f = Failure::desktop_policy_missing();
         assert_eq!((f.code(), f.reason(), f.0.kind()), (USAGE, Some("DESKTOP_POLICY_MISSING"), Some("UNSUPPORTED")));
         assert!(f.message().contains("portos wifedive"), "{}", f.message());

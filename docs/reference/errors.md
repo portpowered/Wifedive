@@ -1046,7 +1046,7 @@ started. The call continues and the files may be incomplete.
 
 Type `UNAVAILABLE`, exit code 1. A Wifedive call could not capture the screen: this computer has no display capture or H.264 encoder that works (a remote desktop session or a missing graphics driver can cause it), or the instance's `display` names a display by `monitor:<name>`, which this version cannot capture yet (that instance does not start). Nothing was sent. The daemon's log says which. Use `display = "primary"`, or update the graphics driver.
 
-The [`skydive` command line](#the-skydive-command-line) uses it too, exit code 1: `skydive run --desktop --no-agent` could not capture the screen. The message has the system's error. Nothing was sent.
+The [`skydive` command line](#the-skydive-command-line) uses it too, exit code 1: `skydive run --desktop --no-agent` could not capture the screen. The message has the system's error. Nothing was sent. On Linux it also means there is no display at all (`DISPLAY` is not set and this is not a Wayland session) or the X server refused the connection: run it in an X11 session, or under `xvfb-run`.
 
 #### `OVERLAY_UNAVAILABLE`
 
@@ -1141,7 +1141,7 @@ These come from `skydive`, the generic Skydive command line ([its guide](../guid
 
 #### `PLATFORM_UNSUPPORTED`
 
-Type `UNSUPPORTED`, exit code 4. `skydive run --desktop` on an OS with no desktop add-on yet (Linux and macOS today). It is refused before anything is opened or written. Use `skydive run --grid`, or run it on Windows.
+Type `UNSUPPORTED`, exit code 4. `skydive run --desktop` on an OS with no desktop add-on yet (macOS today), or on Linux in a session the add-on cannot capture: pure Wayland with no `DISPLAY` (Wayland capture is not built yet), or an X11 screen that is not 24-bit colour. It is refused before anything is opened or written. Use `skydive run --grid`, run it on Windows, or on Linux run it under Xorg or Xwayland (set `DISPLAY`).
 
 #### `DESKTOP_POLICY_MISSING`
 

@@ -30,7 +30,7 @@ Mac viewer next, and the first real camera session locally once the stationary s
 | Headless robot image | Built: [Dockerfile](../docker/skydive-roborock/Dockerfile), [image README](../docker/skydive-roborock/README.md), the validation ladder in the guide. Run locally on Linux ARM64 (section 1), and built and run on `linux/amd64` on the Azure VM. |
 | P0 baseline | The Clippy, letters and idle-drop failures named below are fixed on `claude/fix-main-checks` (PR 101, open). The continuation-test timeout is still open. |
 | P1 session split | Started: `portos-desktop-contract` with the portable key and screen geometry, and Win32 code built only on Windows, on `claude/project-thread-cw690z` (PR 99, open). That is step 2 of the seven-step split under P1 below. |
-| Linux computer use | Not started. `skydive run --desktop` on Linux exits with "desktop control is not available on Linux yet"; only `--grid` runs. There is no Linux capture or input backend. |
+| Linux computer use | Capture first (P4, step 7): `skydive-linux` captures the X11 screen (MIT-SHM, `GetImage` fallback) and has an opt-in XTEST input sink behind the `input` feature and a stop control. `skydive run --desktop --no-agent` captures under Xorg, Xwayland or Xvfb and sends no input. Wayland (portal and PipeWire) is next; pure Wayland is refused with `PLATFORM_UNSUPPORTED`. |
 | macOS computer use | Not started. macOS CI excludes four Wifedive crates. |
 | Robot latency | Port OS move-batch is live, and Skydive starts the camera with remote control, keeps remote control alive and stops on hold release (`981fb873`, `d2b5f79d`). |
 
