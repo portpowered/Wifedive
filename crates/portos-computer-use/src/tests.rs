@@ -293,3 +293,144 @@ mod broker {
         assert_eq!(broker.sessions(), []);
     }
 }
+
+/// The production engine with the native Linux backend on a private Xvfb (D1): sessions, the
+/// window list, observations and input against the test's own disposable windows. Skipped, saying
+/// why, without Xvfb.
+#[cfg(target_os = "linux")]
+mod native_linux {
+    use std::time::{Duration, Instant};
+
+    use portos_linux_desktop::fixture::Xvfb;
+    use serde_json::{Value, json};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass};
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    use crate::native_linux::LinuxBackend;
+    use crate::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    fn reason(e: &RpcError) -> &str {
+        e.data.as_ref().and_then(|d| d["reason"].as_str()).unwrap_or("")
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + LIMIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+        }
+    }
+
+    /// A disposable application window, `WM_CLASS` `class`, at `(x, y)`.
+    fn app_window(conn: &RustConnection, class: &str, (x, y, w, h): (i16, i16, u16, u16), colour: u32) -> u32 {
+        let root = conn.setup().roots[0].root;
+        let id = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(colour).event_mask(EventMask::KEY_PRESS | EventMask::BUTTON_PRESS);
+        conn.create_window(0, id, root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        let wm_class = format!("{}\0{class}\0", class.to_lowercase());
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, wm_class.as_bytes()).unwrap();
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Disposable").unwrap();
+        conn.map_window(id).unwrap();
+        conn.flush().unwrap();
+        until("the window is mapped", || conn.get_window_attributes(id).unwrap().reply().unwrap().map_state == xproto::MapState::VIEWABLE);
+        id
+    }
+
+    /// Events for `win` until `want` match: (button presses at, key keysyms).
+    fn events(conn: &RustConnection, win: u32, mut want: impl FnMut(&[(i16, i16)], &[u32]) -> bool) -> (Vec<(i16, i16)>, Vec<u32>) {
+        let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let reply = conn.get_keyboard_mapping(min, max - min + 1).unwrap().reply().unwrap();
+        let per = usize::from(reply.keysyms_per_keycode);
+        let (mut clicks, mut keys) = (Vec::new(), Vec::new());
+        until("the input arrives", || {
+            while let Some(e) = conn.poll_for_event().unwrap() {
+                match e {
+                    Event::ButtonPress(b) if b.event == win => clicks.push((b.event_x, b.event_y)),
+                    Event::KeyPress(k) if k.event == win => {
+                        let sym = reply.keysyms.get(usize::from(k.detail - min) * per).copied().unwrap_or(0);
+                        if !(0xffe1..=0xffee).contains(&sym) {
+                            keys.push(sym);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            want(&clicks, &keys)
+        });
+        (clicks, keys)
+    }
+
+    #[tokio::test]
+    async fn sessions_observe_and_drive_a_disposable_window() {
+        let Some(xvfb) = Xvfb::start(1024, 768) else { return };
+        let (conn, _) = x11rb::connect(Some(&xvfb.session().display)).unwrap();
+        let win = app_window(&conn, "Disposable", (100, 80, 400, 300), 0x20_80_20);
+        app_window(&conn, "Elsewhere", (600, 400, 200, 200), 0x80_20_20);
+        let backend = LinuxBackend::on(Ok(xvfb.session().clone()));
+        assert_eq!(backend.capabilities().kind, "native");
+        assert!(backend.interactive_session_available());
+        let settings = Settings::from_config(&json!({"backend": "native", "allowed_apps": ["Disposable"]})).unwrap();
+        let e = Engine::new(backend, settings);
+
+        let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].as_str().unwrap().to_owned();
+        let apps = e.computer_use("list-applications", &json!({"sessionId": sid})).await.unwrap();
+        assert_eq!(apps["applications"].as_array().unwrap().len(), 1, "only the allowed app: {apps}");
+        let listed = e.computer_use("list-windows", &json!({"sessionId": sid})).await.unwrap();
+        let windows = listed["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1, "{listed}");
+        let target = json!({"appId": "Disposable", "windowId": windows[0]["windowId"]});
+
+        let started = Instant::now();
+        let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
+        eprintln!("observe: {} ms", started.elapsed().as_millis());
+        assert_eq!((o["geometry"]["pixelWidth"].as_u64(), o["geometry"]["pixelHeight"].as_u64()), (Some(400), Some(300)), "{o}");
+        assert_eq!(o["image"]["mimeType"], "image/jpeg");
+        let input = |extra: Value| {
+            let mut body = json!({"sessionId": sid, "observationId": o["observationId"], "target": target});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            body
+        };
+        let r = e.computer_use("click", &input(json!({"position": {"x": 50, "y": 40}}))).await.unwrap();
+        assert_eq!(r["status"], "executed");
+        e.computer_use("type-text", &input(json!({"text": "ok"}))).await.unwrap();
+        e.computer_use("press-key", &input(json!({"keys": ["Enter"]}))).await.unwrap();
+        let (clicks, keys) = events(&conn, win, |c, k| !c.is_empty() && k.len() >= 3);
+        assert_eq!(clicks, [(50, 40)], "the click lands on the capture pixel");
+        assert_eq!(keys, [u32::from(b'o'), u32::from(b'k'), 0xff0d]);
+
+        // The window moves: the old observation is stale and nothing is sent.
+        conn.configure_window(win, &xproto::ConfigureWindowAux::new().x(150)).unwrap();
+        conn.flush().unwrap();
+        until("the window moved", || conn.get_geometry(win).unwrap().reply().unwrap().x == 150);
+        let err = e.computer_use("click", &input(json!({"position": {"x": 50, "y": 40}}))).await.unwrap_err();
+        assert_eq!(reason(&err), "STALE_OBSERVATION", "{err:?}");
+        // A window of an app the session does not allow cannot be targeted.
+        let err =
+            e.computer_use("observe", &json!({"sessionId": sid, "target": {"appId": "Elsewhere", "windowId": "w2"}})).await.unwrap_err();
+        assert_ne!(err.code, 0);
+        // A fresh observation works again; the session ends.
+        let o2 = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
+        let body = json!({"sessionId": sid, "observationId": o2["observationId"], "target": target, "position": {"x": 10, "y": 10}});
+        assert_eq!(e.computer_use("click", &body).await.unwrap()["status"], "executed");
+        e.computer_use("end-session", &json!({"sessionId": sid})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_service_with_no_display_is_refused_with_its_reason() {
+        let none = portos_linux_desktop::SessionError {
+            kind: portos_linux_desktop::SessionErrorKind::NoInteractiveSession,
+            message: portos_linux_desktop::session::NO_INTERACTIVE_SESSION.into(),
+        };
+        let backend = LinuxBackend::on(Err(none));
+        assert!(!backend.interactive_session_available());
+        let settings = Settings::from_config(&json!({"backend": "native", "allowed_apps": ["*"]})).unwrap();
+        let e = Engine::new(backend, settings);
+        let err = e.computer_use("start-session", &json!({})).await.unwrap_err();
+        assert_eq!(reason(&err), "SESSION_UNAVAILABLE", "{err:?}");
+    }
+}

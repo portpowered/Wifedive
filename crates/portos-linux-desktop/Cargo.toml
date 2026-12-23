@@ -1,0 +1,50 @@
+[package]
+name = "portos-linux-desktop"
+description = "The Linux desktop for Port OS and Skydive: which X11 display the interactive login has, its screen, windows, monitors and XTEST input, and the physical input monitor. No policy."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# `fixture::Xvfb`: a private Xvfb server a test starts itself, so tests never touch a real desktop.
+test-util = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# A pure-Rust X11 protocol client (no libX11/libxcb, no C toolchain). `shm` and `xtest` as before
+# (moved from skydive-linux); `randr` for the monitors the display grant names, and `xinput` for
+# XInput2 raw events, which tell the user's own keyboard and mouse from XTEST input. Features of a
+# crate already in Cargo.lock: nothing new is downloaded.
+x11rb = { version = "0.13", features = ["shm", "xtest", "randr", "xinput"] }
+# The MIT-SHM capture buffer (`memfd_create`, `mmap`) and this process's user ID for the session
+# resolver. Already in Cargo.lock (through tempfile and x11rb).
+rustix = { version = "1", features = ["fs", "mm", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests start their own Xvfb.
+portos-linux-desktop = { path = ".", features = ["test-util"] }
+
+# As skydive-linux: the workspace forbids `unsafe`, and `forbid` cannot be relaxed for one module.
+# `unsafe` is denied here too, except in `shm` (the capture mapping), which allows it explicitly.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

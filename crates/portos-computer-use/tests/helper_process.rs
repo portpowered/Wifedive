@@ -117,8 +117,11 @@ async fn the_helper_exits_cleanly_when_the_worker_disconnects() {
 
 #[tokio::test]
 async fn the_backend_must_be_named() {
-    let refused: &[&[&str]] =
-        if cfg!(windows) { &[&[], &["--backend", "quartz"], &["--bogus"]] } else { &[&[], &["--backend", "native"], &["--bogus"]] };
+    let refused: &[&[&str]] = if cfg!(any(windows, target_os = "linux")) {
+        &[&[], &["--backend", "quartz"], &["--bogus"]]
+    } else {
+        &[&[], &["--backend", "native"], &["--bogus"]]
+    };
     for args in refused {
         let out = tokio::time::timeout(DEADLINE, spawn(args).wait_with_output()).await.unwrap().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -126,10 +129,10 @@ async fn the_backend_must_be_named() {
     }
 }
 
-/// On Windows the helper serves the native backend, and says so.
-#[cfg(windows)]
+/// On Windows and Linux the helper serves the native backend, and says so.
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
-async fn the_helper_serves_the_native_backend_on_windows() {
+async fn the_helper_serves_the_native_backend() {
     use portos_computer_use::ComputerBackend;
     let mut child = spawn(&["--backend", "native"]);
     let (r, w) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
