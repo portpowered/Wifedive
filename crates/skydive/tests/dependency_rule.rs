@@ -5,8 +5,9 @@
 //! (`skydive-windows`), which the CLI pulls in per OS, and the Wifedive worker (`portos-skydive`)
 //! is a consumer of the session engine, never a dependency of the facade.
 //!
-//! The session engine's source names none of the worker's or the desktop's modules, but the listed
-//! Windows file (step 5 of the platform plan moves it).
+//! The session engine's source names none of the worker's or the desktop's modules, and it has no
+//! Windows desktop edge: its Windows adapters live in the Windows desktop package,
+//! `skydive-windows`, behind the engine's own traits (platform plan, P1 step 5).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -32,9 +33,10 @@ const ENGINE: [&str; 9] = [
 /// Edges that break the rule today and are still to go: the allowlist reaches empty with the engine
 /// carve (library design section 12, steps 1, 3 and 4), a separate track. Each entry must still
 /// exist: remove it when its edge goes. The direct `skydive → portos-windows-desktop` edge went
-/// with `skydive-windows` (part 2, E1), and `skydive → portos-skydive` with the session engine's
-/// own package (platform plan, P1 step 4).
-const ALLOWED: [(&str, &str); 6] = [
+/// with `skydive-windows` (part 2, E1), `skydive → portos-skydive` with the session engine's own
+/// package (platform plan, P1 step 4), and `portos-skydive-session → portos-windows-desktop` with
+/// the Windows desktop package (P1 step 5).
+const ALLOWED: [(&str, &str); 5] = [
     // Step 1 removes it: the transport's typed errors become `skydive::Error` (same reasons).
     ("portos-skydive-transport", "portos-jsonrpc"),
     // Step 1 removes it: the facade's errors stop wrapping `RpcError`.
@@ -46,9 +48,6 @@ const ALLOWED: [(&str, &str); 6] = [
     // Step 1 removes it: the display grant, window info and spotlight go behind a `Permission` the
     // desktop supplies (platform plan step 5 gathers them in the Windows desktop package).
     ("portos-skydive-session", "portos-computer-use"),
-    // Platform plan step 5 removes it: the capture lane's avatar window watch (Windows only,
-    // checked below) moves to the Windows desktop package.
-    ("portos-skydive-session", "portos-windows-desktop"),
 ];
 
 /// One edge of the workspace graph: from, to, and the `cfg(...)` it is limited to.
@@ -116,9 +115,14 @@ fn the_facade_has_no_direct_windows_desktop_edge_and_the_add_on_has_it_on_window
     let desktop = to("skydive-windows", "portos-windows-desktop");
     assert!(!desktop.is_empty(), "skydive-windows drives the desktop through portos-windows-desktop");
     assert!(desktop.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{desktop:?}");
-    // The session engine's avatar window watch is the Windows desktop's, on Windows only.
-    let avatar = to("portos-skydive-session", "portos-windows-desktop");
-    assert!(!avatar.is_empty() && avatar.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{avatar:?}");
+    // The session engine has no Windows desktop edge, direct or through the add-on.
+    for desktop in ["portos-windows-desktop", "skydive-windows"] {
+        assert!(to("portos-skydive-session", desktop).is_empty(), "the session engine must not depend on {desktop}");
+    }
+    // The Wifedive worker wires the engine's Windows edges from the Windows desktop package, on
+    // Windows only.
+    let worker = to("portos-skydive", "skydive-windows");
+    assert!(!worker.is_empty() && worker.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{worker:?}");
     // The CLI pulls the add-on in on Windows only, so it builds on every OS.
     let addon = to("skydive-cli", "skydive-windows");
     assert!(!addon.is_empty() && addon.iter().all(|e| e.target.as_deref() == Some("cfg(windows)")), "{addon:?}");
@@ -164,7 +168,7 @@ const SESSION_SRC: &str = "../portos-skydive-session/src";
 
 /// What the session engine must not name: the Wifedive worker's modules (should one of them move
 /// in), the worker itself, and Windows desktop code.
-const DESKTOP_NAMES: [&str; 8] = [
+const DESKTOP_NAMES: [&str; 9] = [
     "crate::os",
     "crate::deps",
     "crate::analytics",
@@ -172,13 +176,9 @@ const DESKTOP_NAMES: [&str; 8] = [
     "crate::build_info",
     "portos_skydive::",
     "portos_windows_desktop",
+    "skydive_windows",
     "portos_skydive_input::Monitor",
 ];
-
-/// The Windows edge still inside the session engine, which step 5 gathers in the Windows desktop
-/// package: the avatar window watch of the capture lane. (The overlay window moved to the worker
-/// with step 4.)
-const WINDOWS_FILES: [&str; 1] = ["edge/capture/avatar.rs"];
 
 /// Every `.rs` file under `path`.
 fn rust_files(path: &Path, out: &mut Vec<PathBuf>) {
@@ -192,7 +192,7 @@ fn rust_files(path: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_session_engine_names_no_desktop_module_but_the_listed_windows_file() {
+fn the_session_engine_names_no_desktop_module() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(SESSION_SRC);
     let mut files = Vec::new();
     rust_files(&src, &mut files);
@@ -200,9 +200,6 @@ fn the_session_engine_names_no_desktop_module_but_the_listed_windows_file() {
     let mut found = BTreeSet::new();
     for file in &files {
         let name = file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-        if WINDOWS_FILES.contains(&name.as_str()) {
-            continue;
-        }
         let text = std::fs::read_to_string(file).unwrap();
         // Code only: a doc comment may still say where a thing came from.
         let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
@@ -213,7 +210,4 @@ fn the_session_engine_names_no_desktop_module_but_the_listed_windows_file() {
         }
     }
     assert!(found.is_empty(), "the engine names desktop modules: {found:?}");
-    for file in WINDOWS_FILES {
-        assert!(src.join(file).is_file(), "{file} moved: update WINDOWS_FILES");
-    }
 }

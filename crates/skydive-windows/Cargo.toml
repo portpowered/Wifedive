@@ -17,6 +17,12 @@ skydive = { path = "../skydive" }
 portos-windows-desktop.workspace = true
 # A warning when the screen cannot be captured; already in Cargo.lock.
 tracing.workspace = true
+# The session engine's Windows edges (platform plan P1 step 5): the capture lane on the media
+# crate's pipeline, behind the engine's own traits. Workspace crates the facade already pulls in;
+# nothing is downloaded.
+portos-skydive-session.workspace = true
+portos-skydive-media = { path = "../portos-skydive-media" }
+portos-skydive-input = { path = "../portos-skydive-input" }
 
 [lints]
 workspace = true

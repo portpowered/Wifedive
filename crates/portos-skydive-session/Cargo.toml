@@ -41,9 +41,6 @@ tracing.workspace = true
 portos-desktop-contract.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The avatar window watch of the capture lane (`edge/capture/avatar.rs`): the avatar's visible
-# frame and windows. Step 5 of the platform plan moves it to the Windows desktop package.
-portos-windows-desktop.workspace = true
 # `edge/platform/windows.rs`: the loop's high-resolution waitable timer, MMCSS and power throttling
 # for deadline threads, and the store's write-through atomic replace (`MoveFileExW`). Already in
 # Cargo.lock (0.61.2); every feature here is one other workspace crates already enable.

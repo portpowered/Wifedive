@@ -61,6 +61,9 @@ tracing.workspace = true
 portos-desktop-contract.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# The Windows desktop package: the session engine's Windows edges (the capture lane on this
+# screen, the avatar's windows). A workspace crate; nothing is downloaded.
+skydive-windows = { path = "../skydive-windows" }
 # Whether the user's input desktop is up (`worker::ThisDesktop`), the check computer use makes, and
 # the worker's per-monitor DPI awareness before a capture pipeline is built; its `unsafe` stays in
 # that crate. A workspace crate already in Cargo.lock; nothing is downloaded.

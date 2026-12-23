@@ -3459,6 +3459,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "skydive-windows",
  "tempfile",
  "tokio",
  "tracing",
@@ -3534,7 +3535,6 @@ dependencies = [
  "portos-skydive-session",
  "portos-skydive-transport",
  "portos-testkit",
- "portos-windows-desktop",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4620,6 +4620,9 @@ dependencies = [
 name = "skydive-windows"
 version = "0.8.3"
 dependencies = [
+ "portos-skydive-input",
+ "portos-skydive-media",
+ "portos-skydive-session",
  "portos-windows-desktop",
  "skydive",
  "tracing",

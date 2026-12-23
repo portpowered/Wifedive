@@ -349,8 +349,8 @@ fn real_media(
 ) -> Result<Box<dyn MediaStart>, RpcError> {
     use portos_skydive_media::MonitorChoice;
 
-    use portos_skydive_session::edge::capture::VideoRates;
-    use portos_skydive_session::edge::capture::avatar::{AvatarWatch, POLL, look};
+    use portos_skydive_session::edge::capture::avatar::{AvatarWatch, POLL};
+    use skydive_windows::capture::{VideoRates, avatar_windows};
     let DisplayChoice::Primary = config.display else { return Err(named_display()) };
     let started = std::time::Instant::now();
     let rates = VideoRates {
@@ -362,12 +362,12 @@ fn real_media(
         capture: config.video_capture,
     };
     // Without the watch nothing is masked: the call goes on as before.
-    let watch = AvatarWatch::start(avatar, look, POLL)
+    let watch = AvatarWatch::start(avatar, avatar_windows, POLL)
         .inspect_err(|e| {
             tracing::warn!("skydive media: the avatar window cannot be followed ({:?}); its redraws count as changes", e.kind());
         })
         .ok();
-    let lane = MediaLane::real(MonitorChoice::Primary, rates, maps, hint, watch).map_err(|e| capture_unavailable(&e))?;
+    let lane = skydive_windows::capture::lane(MonitorChoice::Primary, rates, maps, hint, watch).map_err(|e| capture_unavailable(&e))?;
     // Before the call's clock starts: the connect timings do not include it.
     tracing::info!("skydive media: screen capture ready in {} ms", started.elapsed().as_millis());
     Ok(Box::new(lane))

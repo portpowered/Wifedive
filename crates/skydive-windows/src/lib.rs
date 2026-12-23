@@ -18,10 +18,19 @@
 //! # #[cfg(not(windows))] fn main() {}
 //! ```
 //!
+//! It is also the Windows desktop package of the session engine (`portos-skydive-session`): the
+//! engine defines its edges as traits and this crate implements them on this computer, for the
+//! Wifedive worker (`portos-skydive`) to wire into a call:
+//!
+//! - [`capture`]: the capture lane on the screen (the media crate's `MediaPipeline` as the lane's
+//!   `FrameSource`) and where the droid's avatar windows are, for the engine's `AvatarWatch`.
+//!
 //! Off Windows only the plain arithmetic ([`place`]) is built.
 
 pub mod place;
 
+#[cfg(windows)]
+pub mod capture;
 #[cfg(windows)]
 mod desktop;
 
