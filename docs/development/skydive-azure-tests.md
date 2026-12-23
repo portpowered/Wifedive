@@ -90,7 +90,7 @@ gives the times only.
 
 | Trial | What it shows | Status |
 | --- | --- | --- |
-| D1 | Generic `computer-use` sessions and observations on a graphical VM | Partial pass on Xvfb (see below); a real login with Xorg is not run yet |
+| D1 | Generic `computer-use` sessions and observations on a graphical VM | Passed on Xvfb and on a real Xorg login with Xfce ([below](#d1-on-a-real-login-2026-12-23)) |
 | D2 | Wifedive capture, RTC and guarded input | Partial pass on Xvfb, scripted with no model (see below). On a real Xorg login (Xfce, logind seat), capture, guarded input and takeover passed through `skydive test` ([below](#desktop-self-test-skydive-test)). A hardware keyboard and mouse and a live model are not run yet |
 
 ### D1 and D2 on Xvfb (2026-12-23)
@@ -113,6 +113,20 @@ Cost: nothing extra; the VM was already running for the robot trials.
 
 Use separate prebuilt native artifacts, a real user login and the display stack under test. Keep x86-64,
 ARM64, Xorg and Wayland results separate. Try a local ARM VM first.
+
+### D1 on a real login (2026-12-23)
+
+The same D1 run as on Xvfb, on a short-lived `Standard_D2as_v5` (Ubuntu 24.04: Xorg with the dummy video
+driver at 1920x1080, lightdm auto-logon into Xfce with xfwm4's compositor on). The release test binary ran
+from SSH with no `DISPLAY`. The engine bound to the active local login (`:0`, logind session `c1`) through
+the session resolver and drove one disposable `xterm` among Xfce's own windows (xfwm4, three panels,
+xfdesktop).
+
+| Run | Result |
+| --- | --- |
+| D1: `computer-use` engine, native Linux backend, `allowed_apps = ["xterm"]` | `list-windows` showed only the xterm (median 8.1 ms over 20 calls). `observe` of the xterm gave a 484x316 JPEG in 9.8 ms median, 13.2 ms p95 (30 calls; a debug build took 106 ms, mostly JPEG encoding). Observing xfwm4 was refused with `TARGET_NOT_ALLOWED`. `click` took 14 ms, `type-text` (5 characters) 36 ms and `press-key` 14 ms, and the xterm received the line. Once it closed, `click` on the old observation was refused with `STALE_OBSERVATION`. RSS was 5.8 MB. |
+
+Cost: about $0.05 (the VM ran about 20 minutes and was deleted).
 
 ## Desktop self-test (`skydive test`)
 
