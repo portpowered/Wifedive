@@ -3,8 +3,9 @@
 //! the run.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use droid_devices::{DeviceDriver, OpenDevice, OpenError};
 use droid_model::{CallSetup, CallState, Model, ModelCall, ModelError, Stop};
@@ -173,8 +174,6 @@ impl CameraWatch {
     }
 }
 
-type Calling = Receiver<Result<Box<dyn ModelCall>, ModelError>>;
-
 /// What changed about the call.
 pub enum CallNews {
     Open,
@@ -182,11 +181,154 @@ pub enum CallNews {
     Dropped(String),
 }
 
+/// How long the run waits for the call's thread: it answers in much less unless the call is stuck.
+const GRACE: Duration = Duration::from_millis(200);
+/// How long without an answer from it is a call nobody can rely on: it is being connected anew, say.
+const STALLED: Duration = Duration::from_secs(2);
+/// How often, and with what pause, something is said again to a call that is too busy to hear it.
+const SAY_TRIES: u32 = 20;
+const SAY_PAUSE: Duration = Duration::from_millis(50);
+
+enum Ask {
+    Look,
+    Say(String),
+}
+
+enum Reply {
+    State(CallState),
+    Said(bool),
+}
+
+/// The run's end of one call. The call itself lives on a thread of its own, where asking how it is
+/// or saying something may block, as when the service makes it connect again. Dropping this ends it.
+struct Line {
+    asks: Sender<Ask>,
+    replies: Receiver<Reply>,
+    thread: JoinHandle<()>,
+    stop: Stop,
+    /// Asked how the call is, and not answered yet, since then.
+    asked: Option<Instant>,
+    /// Things said whose answer was not waited for.
+    late: usize,
+    state: CallState,
+}
+
+impl Line {
+    fn take(&mut self, reply: Reply) {
+        match reply {
+            Reply::State(state) => {
+                self.state = state;
+                self.asked = None;
+            }
+            Reply::Said(ok) => {
+                self.late = self.late.saturating_sub(1);
+                if !ok {
+                    tracing::warn!("the model could not be told something");
+                }
+            }
+        }
+    }
+
+    fn gone(&mut self) {
+        self.state.ended.get_or_insert_with(|| "its thread ended".into());
+    }
+
+    fn look(&mut self) {
+        let asked = if let Some(asked) = self.asked {
+            asked
+        } else {
+            if self.asks.send(Ask::Look).is_err() {
+                return self.gone();
+            }
+            *self.asked.insert(Instant::now())
+        };
+        while self.asked.is_some() {
+            match self.replies.recv_timeout(GRACE.saturating_sub(asked.elapsed())) {
+                Ok(reply) => self.take(reply),
+                Err(RecvTimeoutError::Timeout) => return,
+                Err(RecvTimeoutError::Disconnected) => return self.gone(),
+            }
+        }
+    }
+
+    fn say(&mut self, text: &str) -> bool {
+        if self.state.ended.is_some() || self.asks.send(Ask::Say(text.to_owned())).is_err() {
+            return false;
+        }
+        if self.asked.is_some() || self.late > 0 {
+            self.late += 1;
+            return true;
+        }
+        match self.replies.recv_timeout(GRACE) {
+            Ok(Reply::Said(ok)) => ok,
+            Ok(state @ Reply::State(_)) => {
+                self.take(state);
+                self.late += 1;
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.late += 1;
+                true
+            }
+            Err(RecvTimeoutError::Disconnected) => false,
+        }
+    }
+
+    fn stalled(&self) -> bool {
+        self.asked.is_some_and(|since| since.elapsed() >= STALLED)
+    }
+
+    /// Ends the call; the thread that does.
+    fn end(self) -> JoinHandle<()> {
+        self.stop.stop();
+        self.thread
+    }
+}
+
+/// Makes the call, tells `opened` how that went, and serves it until the other end is dropped.
+fn hold_line(model: &dyn Model, setup: CallSetup, opened: &Sender<Result<(), ModelError>>, asks: &Receiver<Ask>, replies: &Sender<Reply>) {
+    let call = match model.start(setup) {
+        Ok(call) => call,
+        Err(e) => {
+            let _ = opened.send(Err(e));
+            return;
+        }
+    };
+    if opened.send(Ok(())).is_ok() {
+        while let Ok(ask) = asks.recv() {
+            let reply = match ask {
+                Ask::Look => Reply::State(call.state()),
+                Ask::Say(text) => Reply::Said(say(call.as_ref(), &text)),
+            };
+            if replies.send(reply).is_err() {
+                break;
+            }
+        }
+    }
+    call.end();
+}
+
+fn say(call: &dyn ModelCall, text: &str) -> bool {
+    for _ in 0..SAY_TRIES {
+        match call.say(text) {
+            Ok(()) => return true,
+            Err(ModelError::Unavailable(_)) => std::thread::sleep(SAY_PAUSE),
+            Err(e) => {
+                tracing::debug!(error = %e, "the model could not be told something");
+                return false;
+            }
+        }
+    }
+    false
+}
+
 /// The call to the model.
 pub struct CallWatch {
     model: Arc<dyn Model>,
-    call: Option<Box<dyn ModelCall>>,
-    calling: Option<(Calling, Stop)>,
+    call: Option<Line>,
+    calling: Option<(Receiver<Result<(), ModelError>>, Line)>,
+    /// The thread ending the last call: its memory folder is free once that has finished.
+    ending: Option<JoinHandle<()>>,
     retry_at: Duration,
     opened_at: Duration,
     lost_since: Option<Duration>,
@@ -200,6 +342,7 @@ impl CallWatch {
             model,
             call: None,
             calling: None,
+            ending: None,
             retry_at: Duration::ZERO,
             opened_at: Duration::ZERO,
             lost_since: None,
@@ -207,27 +350,46 @@ impl CallWatch {
         }
     }
 
+    /// Whether a call is open.
     #[must_use]
-    pub fn open(&self) -> Option<&dyn ModelCall> {
-        self.call.as_deref()
+    pub fn open(&self) -> bool {
+        self.call.is_some()
     }
 
-    /// How the open call is doing.
+    /// Whether a call is being made.
     #[must_use]
-    pub fn state(&self) -> Option<CallState> {
-        self.call.as_ref().map(|c| c.state())
+    pub fn calling(&self) -> bool {
+        self.calling.is_some()
     }
 
-    /// Whether there is no call, nor one being made.
+    /// Says something to the model; false when there is nobody to hear it. One that the call is too
+    /// slow to take now is said as soon as it can be.
+    pub fn say(&mut self, text: &str) -> bool {
+        self.call.as_mut().is_some_and(|c| c.say(text))
+    }
+
+    /// How the open call was when it last answered.
+    #[must_use]
+    pub fn state(&self) -> Option<&CallState> {
+        self.call.as_ref().map(|c| &c.state)
+    }
+
+    /// Whether there is no call that works, nor one being made.
     #[must_use]
     pub fn idle(&self) -> bool {
-        self.call.is_none() && self.calling.is_none()
+        self.calling.is_none() && self.call.as_ref().is_none_or(Line::stalled)
     }
 
     /// Whether a call should be started now.
     #[must_use]
     pub fn wants_call(&self, now: Duration) -> bool {
-        self.idle() && now >= self.retry_at
+        self.call.is_none() && self.calling.is_none() && self.ended() && now >= self.retry_at
+    }
+
+    /// Whether the last call has ended for good.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.ending.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Starts a call.
@@ -235,28 +397,26 @@ impl CallWatch {
         self.lost_since.get_or_insert(now);
         self.retry_at = now + RETRY;
         let (model, stop) = (Arc::clone(&self.model), setup.stop.clone());
-        let calling = on_thread(
-            "droid-model-call",
-            move || model.start(setup),
-            |late| {
-                if let Ok(call) = late {
-                    call.end();
-                }
-            },
-        );
-        self.calling = calling.map(|c| (c, stop));
+        let ((opened, opening), (asks, asked), (answer, replies)) = (channel(), channel(), channel());
+        let run = move || hold_line(model.as_ref(), setup, &opened, &asked, &answer);
+        match std::thread::Builder::new().name("droid-model-call".into()).spawn(run) {
+            Ok(thread) => {
+                let line = Line { asks, replies, thread, stop, asked: None, late: 0, state: CallState::default() };
+                self.calling = Some((opening, line));
+            }
+            Err(e) => tracing::error!(error = %e, "a thread could not be started"),
+        }
     }
 
-    /// Looks at the call.
+    /// Looks at the call. Never waits for it long.
     ///
     /// # Errors
     /// The model is lost for good.
     pub fn look(&mut self, now: Duration) -> Result<Option<CallNews>, Fatal> {
-        if let Some((calling, _)) = &self.calling {
-            match calling.try_recv() {
-                Ok(Ok(call)) => {
-                    self.calling = None;
-                    self.call = Some(call);
+        if let Some((opening, _)) = &self.calling {
+            match opening.try_recv() {
+                Ok(Ok(())) => {
+                    self.call = self.calling.take().map(|(_, line)| line);
                     self.opened_at = now;
                     return Ok(Some(CallNews::Open));
                 }
@@ -264,38 +424,29 @@ impl CallWatch {
                     tracing::warn!(error = %e, "the call to the model failed");
                     self.calling = None;
                     self.retry_at = now + RETRY;
-                    match &e {
-                        ModelError::SignInRefused(_) => {
-                            return Err(fatal(ExitReason::ModelTokenRefused, "ChatGPT refused the sign-in"));
-                        }
-                        ModelError::UsageLimit(_) => return Err(fatal(ExitReason::UsageLimit, "The ChatGPT plan's allowance is used up")),
-                        ModelError::Refused(why) => {
-                            return Err(fatal(ExitReason::ModelRefused, format!("The model refused the call: {why}")));
-                        }
-                        ModelError::Setup(why) => {
-                            return Err(fatal(ExitReason::InternalError, format!("The call could not be set up: {why}")));
-                        }
-                        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended => {}
+                    if let Some(fatal) = no_use(&e) {
+                        return Err(fatal);
                     }
                     self.last_error = Some(e);
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.calling = None,
             }
-        } else if let Some(call) = &self.call {
-            if let Some(reason) = call.state().ended {
+        } else if let Some(call) = &mut self.call {
+            call.look();
+            if let Some(reason) = call.state.ended.clone() {
                 self.lost_since.get_or_insert(now);
                 self.retry_at = now + RETRY;
-                if let Some(call) = self.call.take() {
-                    call.end();
-                }
+                self.ending = self.call.take().map(Line::end);
                 return Ok(Some(CallNews::Dropped(reason)));
             }
-            if now.saturating_sub(self.opened_at) >= STEADY {
+            if call.stalled() {
+                self.lost_since.get_or_insert(now);
+                self.opened_at = now;
+            } else if now.saturating_sub(self.opened_at) >= STEADY {
                 self.lost_since = None;
                 self.last_error = None;
             }
-            return Ok(None);
         }
         if self.lost_since.is_some_and(|since| now.saturating_sub(since) >= LOST_LIMIT) {
             let why = self.last_error.take().map_or_else(String::new, |e| format!(": {e}"));
@@ -304,13 +455,21 @@ impl CallWatch {
         Ok(None)
     }
 
-    /// Ends the call, or gives up connecting.
+    /// Ends the call, or gives up connecting. [`CallWatch::ended`] says when that is done.
     pub fn end(&mut self) {
-        if let Some((_, stop)) = self.calling.take() {
-            stop.stop();
+        if let Some(line) = self.calling.take().map(|(_, line)| line).or_else(|| self.call.take()) {
+            self.ending = Some(line.end());
         }
-        if let Some(call) = self.call.take() {
-            call.end();
-        }
+    }
+}
+
+/// Why calling again is no use, if it is not.
+fn no_use(e: &ModelError) -> Option<Fatal> {
+    match e {
+        ModelError::SignInRefused(_) => Some(fatal(ExitReason::ModelTokenRefused, "ChatGPT refused the sign-in")),
+        ModelError::UsageLimit(_) => Some(fatal(ExitReason::UsageLimit, "The ChatGPT plan's allowance is used up")),
+        ModelError::Refused(why) => Some(fatal(ExitReason::ModelRefused, format!("The model refused the call: {why}"))),
+        ModelError::Setup(why) => Some(fatal(ExitReason::InternalError, format!("The call could not be set up: {why}"))),
+        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended => None,
     }
 }

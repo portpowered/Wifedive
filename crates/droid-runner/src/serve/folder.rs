@@ -149,6 +149,7 @@ pub struct Found {
 }
 
 /// One agent's folder, as one run writes it.
+#[derive(Clone)]
 pub struct Folder {
     root: PathBuf,
     model: String,
@@ -200,17 +201,31 @@ impl Folder {
     #[must_use]
     pub fn events_after(&self, save: Option<&Save>) -> Vec<Event> {
         let after = save.map_or((0, 0), |s| (s.run, s.state.last_event));
+        // Its run and last event are in a file's name.
+        let place = |name: &str| {
+            let mut parts = name.strip_suffix(".jsonl")?.split('-').map(str::parse::<u64>);
+            let (run, _, last) = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+            Some((run, last))
+        };
+        let mut files: Vec<((u64, u64), PathBuf)> = entries(&self.root.join("events"))
+            .flat_map(|(_, session)| entries(&session).collect::<Vec<_>>())
+            .filter_map(|(name, file)| Some((place(&name)?, file)))
+            .filter(|(place, _)| *place > after && place.0 != self.run)
+            .collect();
+        files.sort_unstable();
+        // From the newest back, and no further than it takes: a day leaves thousands.
         let mut events: Vec<Event> = Vec::new();
-        for (_, session) in entries(&self.root.join("events")) {
-            for (name, file) in entries(&session) {
-                let run = name.split('-').next().and_then(|r| r.parse::<u64>().ok());
-                if run.is_some_and(|r| r >= after.0 && r != self.run) {
-                    let text = fs::read_to_string(file).unwrap_or_default();
-                    events.extend(text.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()));
-                }
+        for (_, file) in files.into_iter().rev() {
+            if events.len() >= RECENT_EVENTS {
+                break;
             }
+            let text = fs::read_to_string(file).unwrap_or_default();
+            events.extend(
+                text.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| {
+                    (e.run_number, e.sequence) > after && !matches!(e.kind, EventKind::DeviceCommand | EventKind::HistorySaved)
+                }),
+            );
         }
-        events.retain(|e| (e.run_number, e.sequence) > after && !matches!(e.kind, EventKind::DeviceCommand | EventKind::HistorySaved));
         events.sort_by_key(|e| (e.run_number, e.sequence));
         events.split_off(events.len().saturating_sub(RECENT_EVENTS))
     }

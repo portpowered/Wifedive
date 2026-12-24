@@ -2,9 +2,12 @@
 //! the gate that decides whether it may move.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
+
+/// How long going home waits for a start of remote control to be answered: it may take 20 s.
+const SETTLE: Duration = Duration::from_secs(25);
 
 /// Why the device may not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,6 +50,7 @@ enum Driving {
     On,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent facts about one device, not one state")]
 struct State {
     parts: Option<Parts>,
     /// The robot last in the slot: it can be sent home when its camera is gone.
@@ -60,6 +64,19 @@ struct State {
     unsure: bool,
     /// The device was driven and not sent home since.
     away: bool,
+    /// Something was sent that may still be moving the device, and no stop got through since.
+    may_move: bool,
+    /// How often something was sent, or answered, that moves it: a stop covers only what came before.
+    motions: u64,
+    /// It was sent home and has not said that it is there.
+    homeward: bool,
+}
+
+impl State {
+    fn moving(&mut self) {
+        self.may_move = true;
+        self.motions += 1;
+    }
 }
 
 /// The device behind the panel: a robot, a camera and a speaker that stay the same for the panel
@@ -99,8 +116,17 @@ impl DeviceSlot {
                 stops: 0,
                 unsure: false,
                 away,
+                may_move: false,
+                motions: 0,
+                homeward: false,
             }),
         })
+    }
+
+    /// Whether the device may still be moving because of something this run sent.
+    #[must_use]
+    pub fn may_move(&self) -> bool {
+        self.state().may_move
     }
 
     /// The device as the panel's parts.
@@ -167,21 +193,43 @@ impl DeviceSlot {
         }
     }
 
-    /// Sends the device to its dock at the end of a run, past every hold.
+    /// Sends the device to its dock at the end of a run, past every hold. Waits first for a start
+    /// of remote control that is still on its way: it would take the device off its dock again.
     ///
     /// # Errors
     /// As [`Robot::go_home`].
     pub fn dock(&self) -> Result<(), RobotError> {
+        let deadline = Instant::now() + SETTLE;
+        while self.state().driving == Driving::Entering && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
+        }
         let robot = Arc::clone(&self.state().last_robot);
-        robot.go_home()?;
-        self.went_home();
+        self.send_home(&robot)
+    }
+
+    fn send_home(&self, robot: &Arc<dyn Robot>) -> Result<(), RobotError> {
+        self.state().moving();
+        let sent = robot.go_home();
+        let mut state = self.state();
+        state.moving();
+        sent?;
+        state.driving = Driving::Off;
+        state.away = false;
+        state.homeward = true;
         Ok(())
     }
 
-    fn went_home(&self) {
+    /// Sends something that moves the device.
+    fn sending<T>(&self, send: impl FnOnce() -> Result<T, RobotError>) -> Result<T, RobotError> {
+        self.state().moving();
+        let sent = send();
         let mut state = self.state();
-        state.driving = Driving::Off;
-        state.away = false;
+        // Its reply may come after a stop that it overtook on the way.
+        state.moving();
+        if matches!(sent, Err(RobotError::NotActive)) {
+            state.driving = Driving::Off;
+        }
+        sent
     }
 
     fn robot(&self) -> Result<Arc<dyn Robot>, RobotError> {
@@ -208,33 +256,40 @@ impl DeviceSlot {
             (entered, state.unsure, state.stops)
         };
         if !entered {
+            let mut before = None;
             let stopped = if unsure { robot.stop() } else { Ok(()) };
             let started = stopped.and_then(|()| {
-                self.state().unsure = false;
+                let mut state = self.state();
+                state.unsure = false;
+                before = Some((state.away, state.may_move));
+                // It leaves its dock before the answer comes.
+                state.away |= !self.stationary;
+                state.moving();
+                drop(state);
                 robot.start_session()
             });
             let mut state = self.state();
             state.driving = if started.is_ok() { Driving::On } else { Driving::Off };
-            if matches!(started, Err(RobotError::OutcomeUnknown(_))) {
-                // It may be off its dock.
-                state.unsure = true;
-                state.away |= !self.stationary;
+            match &started {
+                Ok(()) => state.moving(),
+                Err(RobotError::OutcomeUnknown(_)) => {
+                    state.moving();
+                    state.unsure = true;
+                }
+                // It was refused: the device is where it was.
+                Err(_) => {
+                    if let Some((away, may_move)) = before {
+                        (state.away, state.may_move) = (away, may_move);
+                    }
+                }
             }
             started?;
-            state.away |= !self.stationary;
             if state.stops != stops {
                 return Err(RobotError::NotCarriedOut("stopped before it began".into()));
             }
         }
         // Entering takes a vacuum up to 20 s, and much can happen in that time.
         self.free()
-    }
-
-    fn noting<T>(&self, result: Result<T, RobotError>) -> Result<T, RobotError> {
-        if matches!(result, Err(RobotError::NotActive)) {
-            self.state().driving = Driving::Off;
-        }
-        result
     }
 }
 
@@ -272,7 +327,7 @@ impl Robot for DeviceSlot {
 
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
         let robot = self.driving()?;
-        self.noting(robot.move_and_wait(seq, m))
+        self.sending(|| robot.move_and_wait(seq, m))
     }
 
     fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
@@ -282,42 +337,59 @@ impl Robot for DeviceSlot {
             return Ok(());
         }
         let robot = self.driving()?;
-        self.noting(robot.send_move(seq, m))
+        if keep_alive {
+            return robot.send_move(seq, m);
+        }
+        self.sending(|| robot.send_move(seq, m))
     }
 
     fn send_batch(&self, seq: u64, moves: &[MoveCmd]) -> Result<(), RobotError> {
         let robot = self.driving()?;
-        self.noting(robot.send_batch(seq, moves))
+        self.sending(|| robot.send_batch(seq, moves))
     }
 
     fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
         let robot = self.driving()?;
-        self.noting(robot.tilt(seq, degrees))
+        self.sending(|| robot.tilt(seq, degrees))
     }
 
-    /// Sent whatever is held. A device that was never driven has nothing to stop, and telling a
-    /// docked vacuum to would be the first thing anybody did to it.
+    /// Sent whatever is held, also while the camera is being opened again and to a device on its
+    /// way home. One that nothing of ours can be moving gets none: a docked vacuum is left alone, and
+    /// so is a person who drives.
     fn stop(&self) -> Result<(), RobotError> {
-        let robot = {
+        let (robot, motions) = {
             let mut state = self.state();
             state.stops += 1;
-            if state.driving == Driving::Off && !state.unsure {
+            if !state.may_move {
                 return Ok(());
             }
-            state.parts.as_ref().map(|p| Arc::clone(&p.robot))
+            if std::mem::take(&mut state.homeward) {
+                // It stands somewhere on the way.
+                state.away |= !self.stationary;
+            }
+            (Arc::clone(&state.last_robot), state.motions)
         };
-        robot.map_or(Ok(()), |r| r.stop())
+        robot.stop()?;
+        let mut state = self.state();
+        if state.motions == motions {
+            state.may_move = false;
+        }
+        Ok(())
     }
 
     fn go_home(&self) -> Result<(), RobotError> {
         let robot = self.free()?;
-        robot.go_home()?;
-        self.went_home();
-        Ok(())
+        self.send_home(&robot)
     }
 
     fn docked(&self) -> Result<Option<bool>, RobotError> {
-        self.robot()?.docked()
+        let docked = self.robot()?.docked()?;
+        let mut state = self.state();
+        if docked == Some(true) && state.homeward {
+            state.homeward = false;
+            state.may_move = false;
+        }
+        Ok(docked)
     }
 
     fn end_session(&self) -> Result<(), RobotError> {

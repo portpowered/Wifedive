@@ -12,7 +12,7 @@ use super::time::RunTime;
 /// How often the run reports when nothing changes.
 const EVERY: Duration = Duration::from_secs(2);
 /// How long the last report waits for the one before it.
-const LAST_WAIT: Duration = Duration::from_secs(3);
+const LAST_WAIT: Duration = Duration::from_secs(1);
 /// How often the last report is tried.
 const LAST_TRIES: u32 = 3;
 

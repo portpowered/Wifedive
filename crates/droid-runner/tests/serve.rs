@@ -6,14 +6,14 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use droid_devices::{OpenError, Robot, RobotError};
 use droid_model::ModelError;
 use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
-use portos_testkit::droid::Fault;
+use portos_testkit::droid::{Fault, Stuck};
 use support::{MINUTE, Plan, Rig, SECOND, middle, until};
 
 #[test]
@@ -158,6 +158,122 @@ fn a_person_takes_over_and_hands_back() {
 }
 
 #[test]
+fn a_robot_on_its_way_home_is_stopped_for_a_person_and_counts_as_away() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("the robot to be stopped", || rig.device.count("stop") > stops);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_robot_that_did_not_take_the_stop_is_stopped_again() {
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.fault(Some(Fault::Refuse(RobotError::Unavailable("scripted".into()))));
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the first stop", || rig.device.count("stop") > 0);
+    rig.device.fault(None);
+    let stops = rig.device.count("stop");
+    rig.pass_until("another stop", || rig.device.count("stop") > stops);
+    until("the robot to stand", || !rig.device.sim().moving());
+    // Now the person drives, and nothing of ours gets in the way.
+    rig.pass(SECOND * 10);
+    let stops = rig.device.count("stop");
+    rig.port_os.call_off("t1");
+    rig.pass(MINUTE);
+    assert_eq!(rig.device.count("stop"), stops);
+}
+
+#[test]
+fn a_save_that_hangs_does_not_keep_the_robot_from_being_stopped() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.stick(Some(Stuck::Export));
+    rig.types("name Rover");
+    rig.pass(SECOND * 5);
+    rig.drives();
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    assert!(rig.saved().is_none(), "the save hangs");
+    rig.model.stick(None);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert_eq!(rig.saved().unwrap().state.proposed_name.as_deref(), Some("Rover"));
+}
+
+#[test]
+fn a_call_that_does_not_answer_stops_the_robot_until_it_does() {
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.model.stick(Some(Stuck::State));
+    let deadline = Instant::now() + support::DEADLINE;
+    while rig.device.count("stop") == 0 {
+        assert!(Instant::now() < deadline, "the robot was not stopped");
+        rig.step(Duration::from_millis(1));
+    }
+    rig.cannot_drive();
+    rig.model.stick(None);
+    let moves = rig.moves();
+    rig.pass_until("the robot to drive again", || {
+        rig.types("F0.3");
+        rig.moves() > moves
+    });
+    assert_eq!(rig.model.calls(), 1);
+}
+
+#[test]
+fn a_task_called_off_while_the_call_is_made_is_not_done() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.model.stick(Some(Stuck::Start));
+        rig.port_os.ask("t1", "find the ball");
+    });
+    rig.pass(SECOND * 10);
+    rig.port_os.call_off("t1");
+    rig.pass(SECOND * 5);
+    rig.model.stick(None);
+    rig.pass_until("the agent to hear", || rig.told("Task 1 was called off"));
+    assert!(rig.told("Task 1: find the ball"), "it had been told already");
+}
+
+#[test]
+fn a_robot_that_was_only_starting_when_the_session_ended_is_sent_home() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::Delay(SECOND)));
+    rig.types("F0.6");
+    until("remote control to be started", || rig.device.count("start") == 1);
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.device.sent().last(), Some(&"home"), "{:?}", rig.device.sent());
+    assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+/// A container that is told to stop has ten seconds.
+#[test]
+fn a_run_told_to_stop_says_so_in_time_however_slow_the_robot_and_the_folder_are() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::Delay(SECOND * 16)));
+    rig.model.stick(Some(Stuck::Export));
+    rig.types("F0.6");
+    until("remote control to be started", || rig.device.count("start") == 1);
+    let told = Instant::now();
+    rig.stop.stop();
+    until("the last report", || rig.port_os.exit().is_some());
+    assert!(told.elapsed() < SECOND * 9, "{:?}", told.elapsed());
+    until("the run to be over", || rig.over());
+    assert!(told.elapsed() < SECOND * 10, "{:?}", told.elapsed());
+    assert_eq!(rig.port_os.exit().unwrap().reason, ExitReason::Renew);
+    rig.model.stick(None);
+}
+
+#[test]
 fn a_run_left_paused_ends_quietly_and_leaves_the_robot_where_the_person_put_it() {
     let mut rig = Rig::working(&Plan::default());
     rig.drives();
@@ -218,7 +334,7 @@ fn a_frozen_camera_stops_the_robot_and_is_opened_again() {
     rig.device.offline(Some(OpenError::Unavailable("scripted".into())));
     rig.device.freeze();
     rig.pass(SECOND * 8);
-    until("the robot to stop", || !rig.device.sim().moving());
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
     rig.cannot_drive();
     rig.device.offline(None);
     rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
@@ -253,7 +369,7 @@ fn a_dropped_call_is_made_again_with_its_memory_and_tasks() {
     rig.model.fail_call(ModelError::Unavailable("scripted".into()));
     rig.model.drop_call("closed");
     rig.pass_until("the second call", || rig.model.calls() == 2);
-    until("the robot to stop", || !rig.device.sim().moving());
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
     assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
     assert!(rig.model.told()[0].contains("Task 1: find the ball"));
     rig.pass(SECOND);

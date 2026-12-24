@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use droid_model::{Button, CallSetup, CallState, Key, Model, ModelCall, ModelError};
 
@@ -11,6 +12,17 @@ use super::lock;
 
 /// The file its memory is, in the folder it is given.
 const MEMORY: &str = "memory.txt";
+
+/// Something that does not come back until the test lets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stuck {
+    /// Making a call.
+    Start,
+    /// Asking an open call how it is.
+    State,
+    /// Reading its memory.
+    Export,
+}
 
 #[derive(Default)]
 struct Script {
@@ -23,6 +35,8 @@ struct Script {
     /// The open call.
     open: Option<Call>,
     unreadable: bool,
+    /// What is stuck until it is let go again.
+    stuck: Option<Stuck>,
     /// What the next call types as it opens, and in which field.
     at_once: Option<((u32, u32), String)>,
 }
@@ -50,6 +64,17 @@ impl ScriptedModel {
     /// Whether every call fails, after those queued.
     pub fn unavailable(&self, on: bool) {
         lock(&self.0).unavailable = on;
+    }
+
+    /// Makes `what` hang, or lets it go.
+    pub fn stick(&self, what: Option<Stuck>) {
+        lock(&self.0).stuck = what;
+    }
+
+    fn wait_while_stuck(&self, on: Stuck) {
+        while lock(&self.0).stuck == Some(on) {
+            std::thread::sleep(Duration::from_millis(2)); // what is being simulated
+        }
     }
 
     /// Saved memory is refused, as by a newer version of the model.
@@ -153,6 +178,7 @@ impl Model for ScriptedModel {
     }
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
+        self.wait_while_stuck(Stuck::Start);
         let mut script = lock(&self.0);
         if let Some(e) = script.errors.pop_front() {
             return Err(e);
@@ -173,6 +199,7 @@ impl Model for ScriptedModel {
     }
 
     fn export(&self, memory: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.wait_while_stuck(Stuck::Export);
         match std::fs::read(memory.join(MEMORY)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             read => read.map(Some),
@@ -202,6 +229,7 @@ impl ModelCall for ScriptedCall {
     }
 
     fn state(&self) -> CallState {
+        self.0.wait_while_stuck(Stuck::State);
         lock(&self.0.0).open.as_ref().map_or_default(|c| c.state.clone())
     }
 

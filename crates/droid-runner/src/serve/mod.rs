@@ -9,13 +9,18 @@
 //! when the camera shows nothing new, when the model is gone and when a person takes over. Then the
 //! run tries to mend it for two minutes, and ends with a reason if it cannot.
 //!
+//! One loop ([`Run::look`]) sees to that, ten times a second. So nothing it does may take long: the
+//! reports, the call to the model, the camera and the agent's folder each have a thread of their own.
+//!
 //! Everything a run touches is passed in ([`Deps`]), so a test runs it against mocks, on a clock it
 //! moves itself.
 
 pub mod device;
+mod ending;
 pub mod env;
 pub mod folder;
 pub mod journal;
+mod keeper;
 pub mod real;
 pub mod reporter;
 pub mod tasks;
@@ -28,9 +33,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use droid_devices::DeviceDriver;
+use droid_devices::{DeviceDriver, Robot as _};
 use droid_model::{CallSetup, Frames, Model, Size, Stop};
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Directions, Exit, ExitReason, RunCallError, RunStatus, TaskStatus, ViewerOffer,
@@ -40,6 +46,7 @@ use self::device::{DeviceSlot, Hold};
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
 use self::journal::Journal;
+use self::keeper::Keeper;
 use self::reporter::Reporter;
 use self::tasks::{Said, Tasks, guide, read_line};
 use self::time::RunTime;
@@ -61,6 +68,13 @@ const REMIND_AFTER: Duration = Duration::from_mins(5);
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 /// How long without one ends the run.
 const OFFLINE_LIMIT: Duration = Duration::from_secs(120);
+/// How often a held device that may be moving is stopped again.
+const STOP_EVERY: Duration = Duration::from_secs(3);
+/// How long a model may move the device over a call that is not open yet: opening one takes moments
+/// after its first action, unless the call has been refused and is being made again.
+const EARLY_LIMIT: Duration = Duration::from_secs(2);
+/// How long the run waits for remote control to be left before it looks at other things again.
+const LEAVE_GRACE: Duration = Duration::from_millis(100);
 const EVENTS_EVERY: Duration = Duration::from_secs(10);
 const SAVE_EVERY: Duration = Duration::from_mins(5);
 /// How long a save waits for a quiet moment.
@@ -75,6 +89,8 @@ const RENEW_BEFORE: Duration = Duration::from_mins(10);
 const RENEW_LATEST: Duration = Duration::from_mins(2);
 /// What counts as a quiet moment.
 const LULL: Duration = Duration::from_secs(10);
+
+const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
 
 /// What a run touches.
 pub struct Deps {
@@ -99,13 +115,23 @@ pub fn serve(env: &RunEnv, deps: Deps) -> Exit {
         Err(e) => return Exit { reason: ExitReason::InternalError, message: format!("The reports could not be started: {e}") },
     };
     journal.note(EventKind::StatusChanged, "The run is starting", None);
-    let mut run = Run::new(env, deps, reporter);
+    let folder = Folder::new(&env.folder, &env.model_runtime, &env.session, env.run_number);
+    let keeper = match Keeper::start(folder.clone()) {
+        Ok(keeper) => keeper,
+        Err(e) => {
+            let exit = Exit { reason: ExitReason::InternalError, message: format!("The run could not be started: {e}") };
+            reporter.exited(exit.clone());
+            return exit;
+        }
+    };
+    let mut run = Run::new(env, deps, reporter, folder, keeper);
     let ended = catch_unwind(AssertUnwindSafe(|| run.go())).unwrap_or_else(|_| {
         tracing::error!("the run panicked");
         End::now(ExitReason::InternalError, "The runner hit a bug")
     });
     let exit = catch_unwind(AssertUnwindSafe(|| run.finish(&ended)))
         .unwrap_or_else(|_| Exit { reason: ExitReason::InternalError, message: "The runner hit a bug while ending".into() });
+    // Reported already, unless something went wrong on the way.
     if let Some(reporter) = run.reporter.take() {
         reporter.exited(exit.clone());
     }
@@ -143,7 +169,7 @@ impl From<Fatal> for End {
 
 /// The panel and the device behind it, from the first time the device opens.
 struct Live {
-    app: App,
+    app: Arc<App>,
     slot: Arc<DeviceSlot>,
 }
 
@@ -153,6 +179,8 @@ struct Due {
     save: Duration,
     /// A save is wanted as soon as there is a quiet moment, since then.
     save_wanted: Option<Duration>,
+    /// The next stop, when the device is held and may be moving all the same.
+    stop: Duration,
     session_ends: Duration,
     keys_end: Duration,
 }
@@ -168,6 +196,7 @@ struct Run<'a> {
     /// `None` once the last report is being sent.
     reporter: Option<Reporter>,
     folder: Folder,
+    keeper: Keeper,
     memory: PathBuf,
     camera: CameraWatch,
     call: CallWatch,
@@ -183,8 +212,16 @@ struct Run<'a> {
     /// What the call is told about the runs before this one, and the tasks its first message has.
     background: String,
     told: Vec<usize>,
+    /// Tasks among those that were called off before the call opened.
+    called_off: Vec<usize>,
+    /// The device moves for a call that is still being made, since then.
+    early: Option<Instant>,
+    /// Remote control is being left, for the device to be handed back.
+    returning: Option<JoinHandle<()>>,
     status: RunStatus,
     paused: bool,
+    /// The container was told to stop, at this moment.
+    told_to_stop: Option<Instant>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -201,10 +238,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<'a> Run<'a> {
-    fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter) -> Run<'a> {
+    fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
         let Deps { control, model, driver, journal, time, stop, work } = deps;
         let now = time.now();
-        let folder = Folder::new(&env.folder, &env.model_runtime, &env.session, env.run_number);
         let (_, frames) = droid_model::surface(PANEL);
         Run {
             env,
@@ -216,6 +252,7 @@ impl<'a> Run<'a> {
             stop,
             reporter: Some(reporter),
             folder,
+            keeper,
             memory: work,
             frames,
             live: None,
@@ -227,8 +264,12 @@ impl<'a> Run<'a> {
             away: false,
             background: String::new(),
             told: Vec::new(),
+            called_off: Vec::new(),
+            early: None,
+            returning: None,
             status: RunStatus::Starting,
             paused: false,
+            told_to_stop: None,
             closing: false,
             forgot: false,
             answered_at: now,
@@ -240,6 +281,7 @@ impl<'a> Run<'a> {
                 events: now + EVENTS_EVERY,
                 save: now + SAVE_EVERY,
                 save_wanted: None,
+                stop: now,
                 session_ends: time.at(env.session_expires_at),
                 keys_end: time.at(env.run_expires_at),
             },
@@ -305,8 +347,8 @@ impl<'a> Run<'a> {
         self.hand_out_tasks(now);
         self.show_note();
         self.check_time(now)?;
+        self.stop_again(now);
         self.write_down(now);
-        self.viewers.tidy();
         Ok(())
     }
 
@@ -328,12 +370,26 @@ impl<'a> Run<'a> {
     }
 
     /// Turns a hold on or off; one that comes on stops the device.
-    fn hold(&self, hold: Hold, on: bool) {
+    fn hold(&mut self, hold: Hold, on: bool) {
         if let Some(live) = &self.live
             && live.slot.hold(hold, on)
             && on
         {
             live.app.controls().stop();
+            self.due.stop = self.time.now() + STOP_EVERY;
+        }
+    }
+
+    /// Stops a held device again while it may be moving: a stop can get lost, and a move that was on
+    /// its way when the hold came on can arrive after it.
+    fn stop_again(&mut self, now: Duration) {
+        if let Some(live) = &self.live
+            && now >= self.due.stop
+            && live.slot.held().is_some()
+            && live.slot.may_move()
+        {
+            live.app.controls().stop();
+            self.due.stop = now + STOP_EVERY;
         }
     }
 
@@ -371,7 +427,10 @@ impl<'a> Run<'a> {
         let called_off = lock(&self.tasks).listed(&tasks);
         for task in called_off {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
-            self.tell(&format!("Task {} was called off. Stop working on it.", task.number));
+            if self.call.calling() && self.told.contains(&task.number) {
+                self.called_off.push(task.number);
+            }
+            self.tell_called_off(task.number);
             if let Some(live) = &self.live {
                 live.app.controls().stop();
             }
@@ -386,18 +445,14 @@ impl<'a> Run<'a> {
                     live.slot.moved_by_someone();
                 }
                 self.journal.note(EventKind::PersonTookOver, "A person took over", None);
-                self.tell("A person has taken over the device. Wait until they hand it back.");
+                self.tell(TAKEN_OVER);
                 if self.status == RunStatus::Running {
                     self.say_status(RunStatus::Paused);
                 }
             }
-            DesiredState::Running if self.paused => {
+            DesiredState::Running if self.paused && self.left_remote_control() => {
                 self.paused = false;
                 self.active_at = now;
-                if let Some(live) = &self.live {
-                    // The person's remote control took over from ours: the next move enters it anew.
-                    live.slot.leave();
-                }
                 self.hold(Hold::TakenOver, false);
                 self.tell("The person has handed the device back. It may be somewhere else now: look around, then carry on.");
                 if self.status == RunStatus::Paused {
@@ -407,6 +462,35 @@ impl<'a> Run<'a> {
             DesiredState::Paused | DesiredState::Running => {}
         }
         Ok(())
+    }
+
+    fn tell_called_off(&mut self, number: usize) {
+        self.tell(&format!("Task {number} was called off. Stop working on it."));
+    }
+
+    /// Leaves remote control: the person's took over from ours, and the next move enters it anew.
+    /// Whether that is done; if not, the device stays held and the next answer asks again.
+    fn left_remote_control(&mut self) -> bool {
+        let Some(live) = &self.live else { return true };
+        if self.returning.is_none() {
+            let slot = Arc::clone(&live.slot);
+            match std::thread::Builder::new().name("droid-hand-back".into()).spawn(move || slot.leave()) {
+                Ok(thread) => self.returning = Some(thread),
+                Err(e) => {
+                    tracing::error!(error = %e, "a thread could not be started");
+                    return false;
+                }
+            }
+        }
+        let deadline = Instant::now() + LEAVE_GRACE;
+        while !self.returning.as_ref().is_none_or(JoinHandle::is_finished) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1)); // a poll interval inside a deadline loop
+        }
+        self.returning = None;
+        true
     }
 
     /// Answers somebody who wants to watch, on a thread: the relay may take its time.
@@ -452,11 +536,18 @@ impl<'a> Run<'a> {
             Some(CameraNews::Stopped(device)) => {
                 self.hold(Hold::Blind, true);
                 self.journal.note(EventKind::Error, "The camera stopped; opening it again", None);
-                if let Some(live) = &self.live {
-                    live.slot.replace(None);
+                let slot = self.live.as_ref().map(|live| Arc::clone(&live.slot));
+                if let Some(slot) = &slot {
+                    slot.replace(None);
                 }
-                // Closing says goodbye to the device, which may not answer.
-                if let Err(e) = std::thread::Builder::new().name("droid-device-close".into()).spawn(move || device.close()) {
+                // The stop goes before the goodbye, and the device may answer neither.
+                let close = move || {
+                    if let Some(Err(e)) = slot.map(|slot| slot.stop()) {
+                        tracing::warn!(error = %e, "the device did not take the stop");
+                    }
+                    device.close();
+                };
+                if let Err(e) = std::thread::Builder::new().name("droid-device-close".into()).spawn(close) {
                     tracing::error!(error = %e, "the old camera session could not be closed");
                 }
             }
@@ -490,7 +581,7 @@ impl<'a> Run<'a> {
                 told
             }))
         });
-        self.live = Some(Live { app, slot: Arc::clone(slot) });
+        self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot) });
         Ok(())
     }
 
@@ -503,6 +594,14 @@ impl<'a> Run<'a> {
                     self.started(number, now);
                 }
                 self.active_at = now;
+                self.early = None;
+                // What happened while the call was being made.
+                for number in std::mem::take(&mut self.called_off) {
+                    self.tell_called_off(number);
+                }
+                if self.paused {
+                    self.tell(TAKEN_OVER);
+                }
                 self.say_status(if self.paused { RunStatus::Paused } else { RunStatus::Running });
             }
             Some(CallNews::Dropped(reason)) => {
@@ -512,7 +611,13 @@ impl<'a> Run<'a> {
         }
         // Off from the moment a call is being made: the model may act before this side has seen that
         // the call is open. The device obeys nobody else, and the calls before this one are over.
-        self.hold(Hold::NoModel, self.call.idle());
+        if !self.call.calling() {
+            self.early = None;
+        } else if self.early.is_none() && self.driving() {
+            self.early = Some(Instant::now());
+        }
+        let early = self.early.is_some_and(|since| since.elapsed() >= EARLY_LIMIT);
+        self.hold(Hold::NoModel, self.call.idle() || early);
         if self.call.wants_call(now)
             && self.camera.seeing()
             && let Some(live) = &self.live
@@ -536,6 +641,7 @@ impl<'a> Run<'a> {
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
             };
+            self.called_off.clear();
             if !self.told.is_empty() {
                 self.hold(Hold::NoTask, false);
             }
@@ -543,11 +649,12 @@ impl<'a> Run<'a> {
             self.call.start(setup, now);
         }
         if let Some(state) = self.call.state() {
+            let forgot = state.forgot;
             if state.thinking || state.actions != self.actions {
                 self.actions = state.actions;
                 self.active_at = now;
             }
-            if state.forgot && !self.forgot {
+            if forgot && !self.forgot {
                 self.forgot = true;
                 self.journal.note(EventKind::HistoryLost, "The model did not take its saved memory and started without it", None);
             }
@@ -569,14 +676,8 @@ impl<'a> Run<'a> {
     }
 
     /// Says something to the model, if it is there.
-    fn tell(&self, text: &str) -> bool {
-        self.call.open().is_some_and(|call| match call.say(text) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::debug!(error = %e, "the model could not be told something");
-                false
-            }
-        })
+    fn tell(&mut self, text: &str) -> bool {
+        self.call.say(text)
     }
 
     fn started(&mut self, number: usize, now: Duration) {
@@ -593,7 +694,7 @@ impl<'a> Run<'a> {
     fn hand_out_tasks(&mut self, now: Duration) {
         while !self.paused
             && !self.closing
-            && self.call.open().is_some()
+            && self.call.open()
             && let Some(task) = { lock(&self.tasks).next() }
         {
             // Before it hears of the task: it may act on it at once.
@@ -667,14 +768,20 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Writes events and saves when they are due.
+    /// Writes events and saves when they are due and the writes before them are done.
     fn write_down(&mut self, now: Duration) {
-        if now >= self.due.events {
-            self.due.events = now + EVENTS_EVERY;
-            self.journal.write(&self.folder);
-        }
         if now >= self.due.save {
             self.due.save_wanted.get_or_insert(now);
+        }
+        if !self.keeper.idle() {
+            return;
+        }
+        if now >= self.due.events {
+            self.due.events = now + EVENTS_EVERY;
+            self.keeper.events(&self.journal);
+            // Closing a viewer's connection may take a moment too.
+            let viewers = Arc::clone(&self.viewers);
+            self.keeper.run(move |_| viewers.tidy());
         }
         if let Some(since) = self.due.save_wanted {
             let busy = self.driving() || self.call.state().is_some_and(|s| s.thinking);
@@ -686,12 +793,8 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Writes a save. One that fails is tried again when the next is due; the one before it stands.
+    /// Writes a save. One that fails is tried again when the next is due.
     fn save(&mut self) {
-        let conversation = self.model.export(&self.memory).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "the model's memory could not be read; the tasks are saved without it");
-            None
-        });
         let state = SavedState {
             last_event: self.journal.last(),
             tasks: lock(&self.tasks).saved(),
@@ -699,50 +802,6 @@ impl<'a> Run<'a> {
             away_from_dock: self.live.as_ref().map_or(self.away, |l| l.slot.away()),
             ..SavedState::default()
         };
-        match self.folder.save(state, conversation.as_deref(), &self.time.stamp()) {
-            Ok(()) => self.journal.note(EventKind::HistorySaved, "Memory saved", None),
-            Err(e) => {
-                tracing::warn!(error = %e, "a save could not be written");
-                self.journal.note(EventKind::Error, "Memory could not be saved", None);
-            }
-        }
-    }
-
-    /// Ends the run: the device first, then what must be kept, then everything else.
-    fn finish(&mut self, end: &End) -> Exit {
-        self.say_status(RunStatus::Stopping);
-        let mut exit = end.exit.clone();
-        if let Some(live) = &self.live {
-            live.slot.hold(Hold::Ending, true);
-            live.app.halt();
-            // A person who has taken over keeps the device where they put it.
-            if end.dock && !self.paused && live.slot.away() {
-                match live.slot.dock() {
-                    Ok(()) => exit.message.push_str(". It is on its way back to its dock"),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "the device could not be sent to its dock");
-                        exit.message.push_str(". It could not be sent back to its dock");
-                        self.journal.note(EventKind::Error, "The device could not be sent back to its dock", None);
-                    }
-                }
-            }
-        }
-        if !end.hurry {
-            // An ended call has written down all it remembers.
-            self.call.end();
-        }
-        self.save();
-        self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
-        self.journal.write(&self.folder);
-        if end.hurry {
-            self.call.end();
-        }
-        if let Some(live) = self.live.take() {
-            live.app.stop();
-        }
-        if let Some(device) = self.camera.take() {
-            device.close();
-        }
-        exit
+        self.keeper.save(&self.model, self.memory.clone(), state, self.time.stamp(), &self.journal);
     }
 }

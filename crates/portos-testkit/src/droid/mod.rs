@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use device::{Fault, ScriptedDevice};
 pub use fake_port_os::{FakePortOs, Keys};
-pub use model::ScriptedModel;
+pub use model::{ScriptedModel, Stuck};
 pub use port_os::ScriptedPortOs;
 pub use scenario::Scenario;
 

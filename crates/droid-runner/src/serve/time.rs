@@ -20,8 +20,7 @@ pub struct RunTime {
 impl RunTime {
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>) -> RunTime {
-        let zero = OffsetDateTime::now_utc() - clock.now();
-        RunTime { clock, zero }
+        RunTime { zero: day_at_zero(clock.as_ref()), clock }
     }
 
     #[must_use]
@@ -51,6 +50,12 @@ impl RunTime {
     pub fn at(&self, day: OffsetDateTime) -> Duration {
         (day - self.zero).try_into().unwrap_or(Duration::ZERO)
     }
+}
+
+/// The time of day when `clock` read zero. The one look at the wall clock: what Port OS gives as a
+/// time of day (when a key runs out) is put on `clock` with it, and waited for there.
+fn day_at_zero(clock: &dyn Clock) -> OffsetDateTime {
+    OffsetDateTime::now_utc() - clock.now()
 }
 
 /// A time of day as Port OS writes it.

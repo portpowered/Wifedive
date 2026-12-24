@@ -6,6 +6,8 @@ use portos_cloud::agent_runs::{AgentTask, TaskStatus};
 
 use super::folder::SavedTask;
 
+/// The most tasks of earlier runs a save goes on carrying, the newest ones.
+const SETTLED_MAX: usize = 100;
 /// The longest note or message kept.
 const TEXT_MAX: usize = 500;
 /// The longest name an agent may give itself.
@@ -46,10 +48,10 @@ pub struct Tasks {
 impl Tasks {
     #[must_use]
     pub fn after(saved: Vec<SavedTask>) -> Tasks {
-        Tasks {
-            all: Vec::new(),
-            settled: saved.into_iter().filter(|t| matches!(t.status, TaskStatus::Done | TaskStatus::Dropped)).collect(),
-        }
+        let mut settled: Vec<SavedTask> =
+            saved.into_iter().filter(|t| matches!(t.status, TaskStatus::Done | TaskStatus::Dropped)).collect();
+        settled.drain(..settled.len().saturating_sub(SETTLED_MAX));
+        Tasks { all: Vec::new(), settled }
     }
 
     /// Takes the open tasks Port OS lists. Returns the tasks it no longer does, which somebody
