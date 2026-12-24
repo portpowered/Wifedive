@@ -516,6 +516,13 @@ impl PortOsRobot {
         self.state().started
     }
 
+    /// Forgets remote control without ending it: somebody else has taken it over.
+    pub(crate) fn disown(&self) {
+        let mut state = self.state();
+        state.started = false;
+        state.stop_owed = false;
+    }
+
     /// Whether a `stop-session` is owed at the end of a run: remote control is on, or go home's
     /// own stop failed.
     #[must_use]

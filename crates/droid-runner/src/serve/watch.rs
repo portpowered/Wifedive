@@ -2,6 +2,7 @@
 //! opened on a thread of its own, watched, and opened again when it stops; two minutes without it end
 //! the run.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
@@ -185,9 +186,6 @@ pub enum CallNews {
 const GRACE: Duration = Duration::from_millis(200);
 /// How long without an answer from it is a call nobody can rely on: it is being connected anew, say.
 const STALLED: Duration = Duration::from_secs(2);
-/// How often, and with what pause, something is said again to a call that is too busy to hear it.
-const SAY_TRIES: u32 = 20;
-const SAY_PAUSE: Duration = Duration::from_millis(50);
 
 enum Ask {
     Look,
@@ -295,10 +293,18 @@ fn hold_line(model: &dyn Model, setup: CallSetup, opened: &Sender<Result<(), Mod
         }
     };
     if opened.send(Ok(())).is_ok() {
+        let mut waiting = VecDeque::new();
         while let Ok(ask) = asks.recv() {
             let reply = match ask {
-                Ask::Look => Reply::State(call.state()),
-                Ask::Say(text) => Reply::Said(say(call.as_ref(), &text)),
+                // Asked ten times a second: often enough to try again what could not be said.
+                Ask::Look => {
+                    say(call.as_ref(), &mut waiting);
+                    Reply::State(call.state())
+                }
+                Ask::Say(text) => {
+                    waiting.push_back(text);
+                    Reply::Said(say(call.as_ref(), &mut waiting))
+                }
             };
             if replies.send(reply).is_err() {
                 break;
@@ -308,18 +314,20 @@ fn hold_line(model: &dyn Model, setup: CallSetup, opened: &Sender<Result<(), Mod
     call.end();
 }
 
-fn say(call: &dyn ModelCall, text: &str) -> bool {
-    for _ in 0..SAY_TRIES {
+/// Says what is waiting to be said, in order, until the call is too busy or over; false when it is
+/// over.
+fn say(call: &dyn ModelCall, waiting: &mut VecDeque<String>) -> bool {
+    while let Some(text) = waiting.front() {
         match call.say(text) {
-            Ok(()) => return true,
-            Err(ModelError::Unavailable(_)) => std::thread::sleep(SAY_PAUSE),
+            Ok(()) => waiting.pop_front(),
+            Err(ModelError::Unavailable(_)) => return true,
             Err(e) => {
                 tracing::debug!(error = %e, "the model could not be told something");
                 return false;
             }
-        }
+        };
     }
-    false
+    true
 }
 
 /// The call to the model.

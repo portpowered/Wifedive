@@ -91,6 +91,7 @@ const RENEW_LATEST: Duration = Duration::from_mins(2);
 const LULL: Duration = Duration::from_secs(10);
 
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
+const CLOSING: &str = "The session ends in five minutes. Finish what you are doing and settle your tasks; no new ones come.";
 
 /// What a run touches.
 pub struct Deps {
@@ -540,12 +541,13 @@ impl<'a> Run<'a> {
                 if let Some(slot) = &slot {
                     slot.replace(None);
                 }
+                let theirs = self.paused;
                 // The stop goes before the goodbye, and the device may answer neither.
                 let close = move || {
                     if let Some(Err(e)) = slot.map(|slot| slot.stop()) {
                         tracing::warn!(error = %e, "the device did not take the stop");
                     }
-                    device.close();
+                    if theirs { device.let_go() } else { device.close() }
                 };
                 if let Err(e) = std::thread::Builder::new().name("droid-device-close".into()).spawn(close) {
                     tracing::error!(error = %e, "the old camera session could not be closed");
@@ -595,12 +597,16 @@ impl<'a> Run<'a> {
                 }
                 self.active_at = now;
                 self.early = None;
+                self.hold(Hold::NoModel, false);
                 // What happened while the call was being made.
                 for number in std::mem::take(&mut self.called_off) {
                     self.tell_called_off(number);
                 }
                 if self.paused {
                     self.tell(TAKEN_OVER);
+                }
+                if self.closing {
+                    self.tell(CLOSING);
                 }
                 self.say_status(if self.paused { RunStatus::Paused } else { RunStatus::Running });
             }
@@ -745,7 +751,7 @@ impl<'a> Run<'a> {
         }
         if now + WARN_BEFORE >= self.due.session_ends && !self.closing {
             self.closing = true;
-            self.tell("The session ends in five minutes. Finish what you are doing and settle your tasks; no new ones come.");
+            self.tell(CLOSING);
         }
         let keys_left = self.due.keys_end.saturating_sub(now);
         if self.due.keys_end < self.due.session_ends && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL) {

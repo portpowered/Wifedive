@@ -19,6 +19,10 @@ pub enum Fault {
     Refuse(RobotError),
     /// Moves are carried out, and their replies are lost.
     LoseReplies,
+    /// Starting remote control moves the robot off its dock and then says it failed.
+    StartFailsLate,
+    /// Moves are answered this much later than they end.
+    SlowMoves(Duration),
     /// Every command takes this much longer.
     Delay(Duration),
 }
@@ -89,7 +93,8 @@ impl ScriptedDevice {
         lock(&self.0.script).fault = fault;
     }
 
-    /// The commands sent to the robot, in order: `start`, `move`, `stop`, `home`, `end`.
+    /// The commands sent to the robot, in order: `start`, `move`, `stop`, `home`, `end`; and `close`, which stops the
+    /// robot and ends remote control.
     #[must_use]
     pub fn sent(&self) -> Vec<&'static str> {
         lock(&self.0.script).sent.clone()
@@ -143,6 +148,15 @@ impl OpenDevice for Session {
 
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            let mut script = lock(&self.shared.script);
+            script.closed += 1;
+            // As a Port OS device does.
+            script.sent.push("close");
+        }
+    }
+
+    fn let_go(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
             lock(&self.shared.script).closed += 1;
         }
     }
@@ -161,6 +175,12 @@ impl Controls {
             Some(Fault::Refuse(e)) => Err(e),
             Some(Fault::LoseReplies) if name == "move" || name == "start" => {
                 run(&self.0.sim).and_then(|_| Err(RobotError::OutcomeUnknown("the reply was lost".into())))
+            }
+            Some(Fault::StartFailsLate) if name == "start" => run(&self.0.sim).and_then(|_| Err(RobotError::NotActive)),
+            Some(Fault::SlowMoves(by)) if name == "move" => {
+                let result = run(&self.0.sim);
+                std::thread::sleep(by); // what is being simulated, not a wait for state
+                result
             }
             Some(Fault::Delay(by)) => {
                 std::thread::sleep(by); // what is being simulated, not a wait for state

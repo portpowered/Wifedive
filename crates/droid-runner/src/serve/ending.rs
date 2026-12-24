@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use portos_cloud::agent_runs::{Exit, RunStatus};
 
+use droid_devices::Robot as _;
+
 use super::device::Hold;
 use super::folder::EventKind;
 use super::{End, Run};
@@ -20,7 +22,10 @@ use super::{End, Run};
 type Patience = (Duration, Duration);
 
 const HALT: Patience = (Duration::from_secs(12), Duration::from_millis(1500));
-const DOCK: Patience = (Duration::from_mins(1), Duration::from_millis(500));
+/// How often a stop the device did not take is sent again at the end, and after what pause.
+const HALT_AGAIN: u32 = 3;
+const HALT_PAUSE: Duration = Duration::from_millis(300);
+const DOCK: Patience = (Duration::from_secs(90), Duration::from_millis(500));
 const HANG_UP: Patience = (Duration::from_secs(10), Duration::from_millis(500));
 const SAVE: Patience = (Duration::from_mins(1), Duration::from_millis(2500));
 const EVENTS: Patience = (Duration::from_secs(20), Duration::from_millis(500));
@@ -72,8 +77,19 @@ impl Run<'_> {
         let mut exit = end.exit.clone();
         let halt = self.live.as_ref().and_then(|live| {
             live.slot.hold(Hold::Ending, true);
-            let app = Arc::clone(&live.app);
-            start("droid-halt", move || app.halt())
+            let (app, slot) = (Arc::clone(&live.app), Arc::clone(&live.slot));
+            start("droid-halt", move || {
+                app.halt();
+                for _ in 0..HALT_AGAIN {
+                    if !slot.may_move() {
+                        return;
+                    }
+                    std::thread::sleep(HALT_PAUSE);
+                    if let Err(e) = slot.stop() {
+                        tracing::warn!(error = %e, "the device did not take another stop");
+                    }
+                }
+            })
         });
         if end.hurry {
             // At the same time: there is none to lose.
@@ -134,12 +150,19 @@ impl Run<'_> {
     fn clean_up(&mut self, patience: Patience) {
         self.call.end();
         let (live, device) = (self.live.take(), self.camera.take());
+        // A person who has taken over goes on driving.
+        let theirs = self.paused && live.as_ref().is_none_or(|live| !live.slot.may_move());
         let thread = start("droid-clean-up", move || {
             if let Some(live) = live {
+                if theirs {
+                    live.slot.disown();
+                }
                 live.app.stop();
             }
-            if let Some(device) = device {
-                device.close();
+            match device {
+                Some(device) if theirs => device.let_go(),
+                Some(device) => device.close(),
+                None => {}
             }
         });
         self.wait_for(patience, thread.as_ref());

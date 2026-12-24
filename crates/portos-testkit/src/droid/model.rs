@@ -18,6 +18,8 @@ const MEMORY: &str = "memory.txt";
 pub enum Stuck {
     /// Making a call.
     Start,
+    /// Making a call, after the model has done what it does at once.
+    Opening,
     /// Asking an open call how it is.
     State,
     /// Reading its memory.
@@ -37,6 +39,7 @@ struct Script {
     unreadable: bool,
     /// What is stuck until it is let go again.
     stuck: Option<Stuck>,
+    hangs: bool,
     /// What the next call types as it opens, and in which field.
     at_once: Option<((u32, u32), String)>,
 }
@@ -71,8 +74,20 @@ impl ScriptedModel {
         lock(&self.0).stuck = what;
     }
 
+    /// Whether something hangs now.
+    #[must_use]
+    pub fn hangs(&self) -> bool {
+        lock(&self.0).hangs
+    }
+
     fn wait_while_stuck(&self, on: Stuck) {
-        while lock(&self.0).stuck == Some(on) {
+        loop {
+            let mut script = lock(&self.0);
+            script.hangs = script.stuck == Some(on);
+            if !script.hangs {
+                return;
+            }
+            drop(script);
             std::thread::sleep(Duration::from_millis(2)); // what is being simulated
         }
     }
@@ -195,6 +210,7 @@ impl Model for ScriptedModel {
         if let Some((field, line)) = at_once {
             let _ = self.enter(field, &line);
         }
+        self.wait_while_stuck(Stuck::Opening);
         Ok(Box::new(ScriptedCall(self.clone())))
     }
 

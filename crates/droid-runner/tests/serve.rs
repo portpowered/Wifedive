@@ -235,7 +235,7 @@ fn a_task_called_off_while_the_call_is_made_is_not_done() {
         rig.model.stick(Some(Stuck::Start));
         rig.port_os.ask("t1", "find the ball");
     });
-    rig.pass(SECOND * 10);
+    rig.pass_until("the call to be made", || rig.model.hangs());
     rig.port_os.call_off("t1");
     rig.pass(SECOND * 5);
     rig.model.stick(None);
@@ -251,8 +251,63 @@ fn a_robot_that_was_only_starting_when_the_session_ended_is_sent_home() {
     until("remote control to be started", || rig.device.count("start") == 1);
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
-    assert_eq!(rig.device.sent().last(), Some(&"home"), "{:?}", rig.device.sent());
+    let sent = rig.device.sent();
+    assert!(sent.ends_with(&["home", "close"]), "{sent:?}");
     assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_start_that_fails_after_the_robot_left_its_dock_is_stopped_and_sent_home() {
+    for person in [false, true] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.device.fault(Some(Fault::StartFailsLate));
+        rig.types("F0.6");
+        until("remote control to be tried", || rig.device.count("start") > 0);
+        rig.device.fault(None);
+        if person {
+            rig.port_os.want(DesiredState::Paused);
+            rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+            rig.pass_until("the robot to be stopped", || rig.device.count("stop") > 0);
+            rig.stop.stop();
+            rig.ends(ExitReason::Renew);
+            assert!(rig.saved().unwrap().state.away_from_dock);
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+            rig.ends(ExitReason::UserStopped);
+            assert_eq!(rig.device.count("home"), 1);
+        }
+    }
+}
+
+#[test]
+fn a_move_answered_late_does_not_stop_the_robot_on_its_last_way_home() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::SlowMoves(SECOND)));
+    rig.drives();
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(exit.message.contains("on its way back"), "{exit:?}");
+    until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+    let sent = rig.device.sent();
+    assert!(!sent[sent.iter().position(|c| *c == "home").unwrap()..].contains(&"stop"), "{sent:?}");
+}
+
+#[test]
+fn a_model_that_drives_over_a_call_that_does_not_open_is_stopped() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.model.stick(Some(Stuck::Opening));
+        rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), "F0.6");
+    });
+    until("the robot to be told to move", || rig.moves() > 0);
+    let deadline = Instant::now() + support::DEADLINE;
+    while rig.device.count("stop") == 0 {
+        assert!(Instant::now() < deadline, "the robot was not stopped");
+        rig.step(Duration::from_millis(1));
+    }
+    rig.model.stick(None);
+    rig.ready();
+    rig.drives();
 }
 
 /// A container that is told to stop has ten seconds.
@@ -280,7 +335,9 @@ fn a_run_left_paused_ends_quietly_and_leaves_the_robot_where_the_person_put_it()
     rig.port_os.want(DesiredState::Paused);
     rig.pass(MINUTE * 11);
     rig.ends(ExitReason::Standby);
-    assert_eq!(rig.device.count("home"), 0);
+    for command in ["home", "end", "close"] {
+        assert_eq!(rig.device.count(command), 0, "nothing gets in the way of the person who drives: {command}");
+    }
     assert!(rig.saved().unwrap().state.away_from_dock, "the next run knows");
 }
 

@@ -30,6 +30,8 @@ pub trait OpenDevice: Send + Sync {
     fn pictures(&self) -> u64;
     /// Halts the device if it was driven, leaves remote control and closes the camera. Twice is fine.
     fn close(&self);
+    /// Closes the camera and sends nothing else: somebody else has the controls now. Twice is fine.
+    fn let_go(&self);
 }
 
 /// Why a device did not open.
@@ -211,5 +213,10 @@ impl OpenDevice for PortOsRig {
 
     fn close(&self) {
         self.stop();
+    }
+
+    fn let_go(&self) {
+        self.robot.disown();
+        self.camera.close();
     }
 }

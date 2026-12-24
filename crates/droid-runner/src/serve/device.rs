@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
 
-/// How long going home waits for a start of remote control to be answered: it may take 20 s.
-const SETTLE: Duration = Duration::from_secs(25);
+/// How long going home waits for a start of remote control to be answered: it may take 45 s.
+const SETTLE: Duration = Duration::from_secs(45);
+/// How long after it was sent home a device is taken to be there: not every one says so.
+const HOME_WITHIN: Duration = Duration::from_mins(10);
 
 /// Why the device may not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,8 +70,10 @@ struct State {
     may_move: bool,
     /// How often something was sent, or answered, that moves it: a stop covers only what came before.
     motions: u64,
-    /// It was sent home and has not said that it is there.
-    homeward: bool,
+    /// It was sent home then, and has not said that it is there.
+    homeward: Option<Instant>,
+    /// It was sent home for good: a stop now would leave it standing on the way.
+    leaving: bool,
 }
 
 impl State {
@@ -118,7 +122,8 @@ impl DeviceSlot {
                 away,
                 may_move: false,
                 motions: 0,
-                homeward: false,
+                homeward: None,
+                leaving: false,
             }),
         })
     }
@@ -203,8 +208,18 @@ impl DeviceSlot {
         while self.state().driving == Driving::Entering && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
         }
-        let robot = Arc::clone(&self.state().last_robot);
-        self.send_home(&robot)
+        let robot = {
+            let mut state = self.state();
+            // The panel's controls stop a device again when a move from before is answered late.
+            state.leaving = true;
+            Arc::clone(&state.last_robot)
+        };
+        self.send_home(&robot).inspect_err(|_| self.state().leaving = false)
+    }
+
+    /// Forgets remote control without ending it: a person has it now.
+    pub fn disown(&self) {
+        self.state().driving = Driving::Off;
     }
 
     fn send_home(&self, robot: &Arc<dyn Robot>) -> Result<(), RobotError> {
@@ -215,7 +230,7 @@ impl DeviceSlot {
         sent?;
         state.driving = Driving::Off;
         state.away = false;
-        state.homeward = true;
+        state.homeward = Some(Instant::now());
         Ok(())
     }
 
@@ -261,6 +276,7 @@ impl DeviceSlot {
             let started = stopped.and_then(|()| {
                 let mut state = self.state();
                 state.unsure = false;
+                state.homeward = None;
                 before = Some((state.away, state.may_move));
                 // It leaves its dock before the answer comes.
                 state.away |= !self.stationary;
@@ -272,15 +288,17 @@ impl DeviceSlot {
             state.driving = if started.is_ok() { Driving::On } else { Driving::Off };
             match &started {
                 Ok(()) => state.moving(),
-                Err(RobotError::OutcomeUnknown(_)) => {
+                // Nothing was sent: the device is where it was, unless a person has moved it since.
+                Err(RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutOfTime(_) | RobotError::Stationary) => {
+                    if let Some((away, may_move)) = before {
+                        state.away = away || state.holds.contains(&Hold::TakenOver);
+                        state.may_move = may_move;
+                    }
+                }
+                // Any other answer can come after it has left its dock.
+                Err(_) => {
                     state.moving();
                     state.unsure = true;
-                }
-                // It was refused: the device is where it was.
-                Err(_) => {
-                    if let Some((away, may_move)) = before {
-                        (state.away, state.may_move) = (away, may_move);
-                    }
                 }
             }
             started?;
@@ -360,10 +378,14 @@ impl Robot for DeviceSlot {
         let (robot, motions) = {
             let mut state = self.state();
             state.stops += 1;
-            if !state.may_move {
+            if state.homeward.is_some_and(|since| since.elapsed() >= HOME_WITHIN) {
+                state.homeward = None;
+                state.may_move = false;
+            }
+            if !state.may_move || state.leaving {
                 return Ok(());
             }
-            if std::mem::take(&mut state.homeward) {
+            if state.homeward.take().is_some() {
                 // It stands somewhere on the way.
                 state.away |= !self.stationary;
             }
@@ -385,8 +407,8 @@ impl Robot for DeviceSlot {
     fn docked(&self) -> Result<Option<bool>, RobotError> {
         let docked = self.robot()?.docked()?;
         let mut state = self.state();
-        if docked == Some(true) && state.homeward {
-            state.homeward = false;
+        if docked == Some(true) && state.homeward.is_some() {
+            state.homeward = None;
             state.may_move = false;
         }
         Ok(docked)

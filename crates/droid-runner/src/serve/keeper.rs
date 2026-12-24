@@ -1,6 +1,7 @@
 //! Writing to the agent's folder, on a thread of its own: the folder is a bucket behind a network, and
 //! the run must be able to stop the device while a write takes its time.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,7 +34,9 @@ impl Keeper {
         let (tell, done) = channel();
         std::thread::Builder::new().name("droid-keeper".into()).spawn(move || {
             while let Ok(job) = todo.recv() {
-                job(&mut folder);
+                if catch_unwind(AssertUnwindSafe(|| job(&mut folder))).is_err() {
+                    tracing::error!("a write to the agent's folder hit a bug");
+                }
                 if tell.send(()).is_err() {
                     return;
                 }
