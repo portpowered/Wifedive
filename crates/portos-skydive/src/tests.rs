@@ -345,6 +345,13 @@ fn record_and_a_refused_start_send_usage_statistics() {
     assert_eq!(ok.response.unwrap().body, json!({"recorded": true}));
     let bad = record(json!({"event": "wd_setup_step", "step": 5, "outcome": "done", "title": "x"})).unwrap_err();
     assert_eq!((bad.code, reason(&bad)), (error_codes::INVALID_PARAMS, json!("ANALYTICS_EVENT_INVALID")));
+    // A call asked for gives up a request under way, which then goes twice: wait until this one is done.
+    let files = analytics::files::Files::in_dir(dir.path());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while files.sent().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the first event was not sent");
+        std::thread::yield_now();
+    }
     let start = with_body(dispatch_params(ROUTE_ID, &namespace(), "start-call"), json!({"trigger": "click"}));
     assert_eq!(reason(&run(p.dispatch(start)).unwrap_err()), json!("SCREEN_CAPTURE_UNAVAILABLE"));
     let quiet = with_body(dispatch_params(ROUTE_ID, &namespace(), "start-call"), json!({"analytics": false}));
