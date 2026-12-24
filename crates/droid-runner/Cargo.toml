@@ -1,0 +1,34 @@
+[package]
+name = "droid-runner"
+description = "The droid runner: the button panel the model sees, its controls, keys and sounds, and the plumbing of a run."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+droid-devices = { path = "../droid-devices" }
+skydive = { path = "../skydive" }
+skydive-rtc = { path = "../skydive-rtc" }
+skydive-sim = { path = "../skydive-sim" }
+# The WebRTC session through a TURN relay; str0m for the relayed ICE candidate.
+skydive-turn = { path = "../skydive-turn" }
+str0m.workspace = true
+portos-cloud.workspace = true
+# Typed errors (`data.type`, `data.reason`) for the exit codes.
+portos-jsonrpc.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+skydive-turn = { path = "../skydive-turn", features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -8,13 +8,15 @@
 //! The owner's microphone (`--owner-mic`) goes through an [`OwnerFeed`]: everything (`on`), only
 //! while the talk key is held (`hold`, [`TalkKey`]) or nothing (`off`).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use skydive_rtc::AudioChunk;
+
+pub use droid_devices::MicGate;
 
 use crate::mixer::SourceHandle;
 
@@ -23,31 +25,6 @@ use crate::mixer::SourceHandle;
 pub const DEFAULT_TAIL: Duration = Duration::from_millis(300);
 /// How long the pump waits before it looks at its stop flag again.
 const POLL: Duration = Duration::from_millis(100);
-
-/// Whether the robot's microphone may reach the agent now.
-pub struct MicGate {
-    playing: Box<dyn Fn() -> bool + Send + Sync>,
-    tail: Duration,
-    /// The last time the robot was seen playing.
-    last_playing: Mutex<Option<Instant>>,
-}
-
-impl MicGate {
-    /// A gate shut while `playing()` holds and for `tail` after.
-    pub fn new(playing: impl Fn() -> bool + Send + Sync + 'static, tail: Duration) -> MicGate {
-        MicGate { playing: Box::new(playing), tail, last_playing: Mutex::new(None) }
-    }
-
-    /// Whether audio arriving at `now` passes.
-    pub fn admit(&self, now: Instant) -> bool {
-        let mut last = self.last_playing.lock().unwrap_or_else(PoisonError::into_inner);
-        if (self.playing)() {
-            *last = Some(now);
-            return false;
-        }
-        last.is_none_or(|at| now.saturating_duration_since(at) >= self.tail)
-    }
-}
 
 /// Counters of a [`MicPump`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +165,7 @@ impl OwnerFeed {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::sync_channel;
+    use std::sync::{Mutex, PoisonError};
 
     use super::*;
 

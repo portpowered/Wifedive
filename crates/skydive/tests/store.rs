@@ -68,6 +68,36 @@ fn an_unwritable_dir_is_a_typed_error() {
 }
 
 #[test]
+fn an_import_cut_short_leaves_the_store_empty_and_can_be_done_again() {
+    let from = tempfile::tempdir().unwrap();
+    seed(from.path());
+    let saved = store::export(from.path()).unwrap().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    let partial = to.path().join("store").join("state.json.import");
+
+    // It fails while writing: what a call would open is still empty.
+    fs::create_dir_all(&partial).unwrap();
+    store::import(to.path(), &saved).unwrap_err();
+    assert_eq!(store::export(to.path()).unwrap(), None);
+    fs::remove_dir(&partial).unwrap();
+
+    // The program died half way: the piece it left behind does not matter.
+    fs::write(&partial, &saved[..saved.len() / 2]).unwrap();
+    assert_eq!(store::export(to.path()).unwrap(), None);
+    store::import(to.path(), &saved).unwrap();
+    assert_eq!(store::export(to.path()).unwrap().unwrap(), saved);
+    assert!(!partial.exists(), "nothing is left beside the state");
+}
+
+#[test]
+fn an_import_larger_than_a_store_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let saved = vec![b' '; 64 * 1024 * 1024 + 1];
+    assert_eq!(store::import(tmp.path(), &saved).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(store::export(tmp.path()).unwrap(), None);
+}
+
+#[test]
 fn summary_of_a_fresh_store_is_empty() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::on(tmp.path()).unwrap();

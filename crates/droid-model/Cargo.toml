@@ -1,0 +1,22 @@
+[package]
+name = "droid-model"
+description = "The interface a droid runner drives a model through: a picture in, an instruction in, pointer and key actions out. Skydive is the first model behind it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+skydive = { path = "../skydive" }
+thiserror.workspace = true
+
+[dev-dependencies]
+portos-testkit = { workspace = true, features = ["skydive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

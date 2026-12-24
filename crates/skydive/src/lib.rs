@@ -46,7 +46,7 @@ pub use audio::{AudioIn, MicState, Samples, audio_in};
 pub use audio::{Microphone, microphone};
 pub use call::{Call, Event, Report, StageTime, Status, Stop, Timing, run, start};
 pub use config::{Config, ConfigBuilder, Effort};
-pub use credentials::Credentials;
+pub use credentials::{Credentials, Tokens};
 pub use error::{Error, ErrorKind};
 pub use input::{Button, InputError, InputSink, Key};
 pub use store::{Store, StoreNotice, Summary};

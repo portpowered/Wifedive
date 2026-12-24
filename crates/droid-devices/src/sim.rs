@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use skydive_sim::{Bounds, MoveOutcome, Pose, SimError, SimOptions, SimRobot, World};
 
+use crate::SAMPLE_RATE;
 use crate::robot::{Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, Speaker};
-use crate::sounds::SAMPLE_RATE;
 
 /// How often the simulation advances.
 const TICK: Duration = Duration::from_millis(10);

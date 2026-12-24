@@ -99,7 +99,12 @@ fn reasons_in(args: &str, out: &mut BTreeSet<String>) {
 /// Every reason the shipped code (not its unit tests) can put in a failure.
 fn emitted_reasons() -> BTreeSet<String> {
     let mut files = Vec::new();
-    rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    rust_files(&here.join("src"), &mut files);
+    // The run's shared plumbing, whose failures this binary reports too.
+    for shared in ["exit.rs", "log.rs", "relay.rs"] {
+        files.push(here.join("../droid-runner/src").join(shared));
+    }
     let mut reasons = BTreeSet::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use skydive_rtc::{MediaPacket, PacketPath, RtcError, RtcStats, Streamer, StreamerSession, UdpPath, Viewer, ViewerOptions, ViewerSession};
 
+use crate::SAMPLE_RATE;
 use crate::robot::{Camera, CameraFrame, RobotError, Speaker};
 use crate::sim::LocalSim;
-use crate::sounds::SAMPLE_RATE;
 
 /// One Opus frame: 20 ms at 48 kHz.
 const AUDIO_FRAME: usize = SAMPLE_RATE as usize / 50;
@@ -352,15 +352,15 @@ impl SimRig {
     /// The robot, camera and speaker for the panel; in a stationary rig a
     /// [`StationaryRobot`](crate::StationaryRobot) and a [`SilentSpeaker`](crate::SilentSpeaker).
     #[must_use]
-    pub fn parts(&self) -> crate::app::Parts {
+    pub fn parts(&self) -> crate::Parts {
         if self.stationary {
-            return crate::app::Parts {
+            return crate::Parts {
                 robot: Arc::new(crate::StationaryRobot::new(crate::Robot::bounds(self.sim.as_ref()))),
                 camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
                 speaker: Arc::new(crate::SilentSpeaker),
             };
         }
-        crate::app::Parts {
+        crate::Parts {
             robot: Arc::clone(&self.sim) as Arc<dyn crate::Robot>,
             camera: Arc::clone(&self.camera) as Arc<dyn Camera>,
             speaker: Arc::new(SimSpeaker { sim: Arc::clone(&self.sim), camera: Arc::clone(&self.camera) }),

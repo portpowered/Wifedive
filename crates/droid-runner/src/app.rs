@@ -20,12 +20,11 @@ use crate::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroErro
 use crate::moves::{Motion, Steps};
 use crate::panel::writer::{TEXT_MAX, Writer};
 use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
-use crate::robot::{Camera, Robot, RobotError, Speaker};
+use crate::robot::RobotError;
+pub use crate::robot::{Parts, STATIONARY_GUIDE};
 use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
 use crate::timeline::Timeline;
 
-/// What the model is told first in a stationary run.
-pub const STATIONARY_GUIDE: &str = "This run is stationary: the robot stays where it is, and every move and sound is refused. Look through the camera and say what you see. ";
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
 const VK_BACKSPACE: u16 = 0x08;
@@ -99,14 +98,6 @@ fn step_token(m: Motion, steps: Steps) -> String {
         Motion::TurnRight => format!("R{turn}"),
         Motion::TurnAround => "L180".to_owned(),
     }
-}
-
-/// The robot the panel drives: its moves, camera and speaker.
-#[derive(Clone)]
-pub struct Parts {
-    pub robot: Arc<dyn Robot>,
-    pub camera: Arc<dyn Camera>,
-    pub speaker: Arc<dyn Speaker>,
 }
 
 /// What Rec has recorded so far, while it is on.
@@ -1107,7 +1098,7 @@ mod tests {
     /// parse, and GO HOME and the time left are where it says they are.
     #[test]
     fn the_explore_brief_matches_the_panel() {
-        let brief = include_str!("../briefs/explore.txt");
+        let brief = include_str!("../../skydive-roborock/briefs/explore.txt");
         for line in ["F1.0", "F1.5", "L90", "R90", "B0.3"] {
             let limits = Limits { max_velocity: 0.3, max_omega: 0.8, min_ms: 500, max_ms: 5000, step_ms: 500 };
             assert!(crate::line::parse_line(line, &limits).is_ok(), "{line} does not parse");

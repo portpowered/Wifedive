@@ -22,7 +22,6 @@ use serde_json::{Map, Value, json};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::Context;
 
-pub use crate::config::LogFormat;
 use crate::exit::Failure;
 
 /// What a redacted secret becomes.
@@ -31,6 +30,17 @@ pub const REDACTED: &str = "[redacted]";
 const MIN_SECRET: usize = 6;
 /// Parts of a Port OS ID that are not secret.
 const ID_WORDS: [&str; 6] = ["port1", "principals", "endpoints", "routes", "systems", "me"];
+
+/// How the run reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// Lines for people on stderr.
+    #[default]
+    Text,
+    /// One JSON object a line on stdout: timings, states and errors; never a token, an ID or audio.
+    Json,
+}
 
 /// The secrets and IDs to keep out of the log.
 #[derive(Debug, Default, Clone)]
