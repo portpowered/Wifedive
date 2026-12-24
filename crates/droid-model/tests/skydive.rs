@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use droid_model::{Button, CallSetup, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop};
-use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script};
+use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 use serde_json::json;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -83,6 +83,24 @@ fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
     model.import(other.path(), &saved).unwrap();
     assert_eq!(model.export(other.path()).unwrap().unwrap(), saved);
     assert_eq!(model.import(other.path(), &saved).unwrap_err().kind(), ErrorKind::AlreadyExists, "a save is never written over another");
+}
+
+#[test]
+fn saying_something_to_a_call_the_service_ended_says_the_call_has_ended() {
+    let first_text = Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT };
+    let fake = FakeSkydive::start(Script { steps: vec![Step::SessionCreated, first_text, Step::Close], accept_text: true });
+    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let (setup, _presses, drawing) = setup(None);
+    let call = model.start(setup).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    while call.state().ended.is_none() {
+        assert!(Instant::now() < deadline, "the end was never seen");
+        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    }
+    let error = call.say("go on").unwrap_err();
+    assert!(matches!(error, ModelError::Ended) && !error.worth_retrying(), "{error:?}");
+    call.end();
+    drawing.stop();
 }
 
 #[test]

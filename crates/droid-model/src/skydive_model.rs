@@ -110,7 +110,7 @@ fn model_error(e: &Error) -> ModelError {
         (_, "SKYDIVE_NO_ACCESS" | "SKYDIVE_CLIENT_OUTDATED" | "OFFER_REJECTED" | "ENDPOINT_REFUSED") => ModelError::Refused(message),
         (ErrorKind::NotSignedIn, _) => ModelError::SignInRefused(message),
         (ErrorKind::OutcomeUnknown, _) => ModelError::OutcomeUnknown(message),
-        (ErrorKind::Ended, _) => ModelError::Ended,
+        (ErrorKind::Ended, _) | (_, "SKYDIVE_CALL_ENDED") => ModelError::Ended,
         (ErrorKind::InvalidConfig | ErrorKind::StoreInUse | ErrorKind::StoreUnwritable, _) => ModelError::Setup(message),
         (ErrorKind::Unavailable | ErrorKind::Transport | ErrorKind::Internal, _) => ModelError::Unavailable(message),
     }

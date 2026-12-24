@@ -13,18 +13,21 @@
 //! starts fresh and keeps the old file aside ([`StoreNotice::StartedFresh`]).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use portos_skydive_session::edge::StoreStart;
 use portos_skydive_session::edge::store::disk::{self, DiskStore, Opened, OsDisk, STATE_FILE, STORE_DIR};
 use portos_skydive_session::edge::store::format::StoreState;
-use portos_skydive_session::edge::store::{fallback, history};
+use portos_skydive_session::edge::store::{STORE_BYTES, fallback, history};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::profile::SessionInit;
 
 use crate::error::{Error, ErrorKind};
+
+/// Where an import is written until all of it is on disk.
+const IMPORT_FILE: &str = "state.json.import";
 
 /// The history number a store's first call starts at.
 const FIRST_HISTORY: u64 = 1;
@@ -188,7 +191,8 @@ pub fn contents(dir: &Path) -> Contents {
 
 /// The store on `dir` as one block of bytes, for a host that keeps copies of it elsewhere; `None`
 /// when nothing has been saved. Takes no lock, so a call may be using the store: the copy is what
-/// the next call would have read at that moment. The bytes are opaque; [`import`] reads them.
+/// the next call would have read then, which may miss a change the running call is saving at that
+/// moment. The bytes are opaque; [`import`] reads them.
 ///
 /// # Errors
 /// The store cannot be read.
@@ -196,19 +200,28 @@ pub fn export(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     disk::saved_state(dir)
 }
 
-/// Puts what [`export`] returned into the empty store on `dir`, before a call opens it.
+/// Puts what [`export`] returned into the empty store on `dir`, before a call opens it. The store
+/// gets all of it or nothing: an import cut short can be done again.
 ///
 /// # Errors
-/// `InvalidData` for bytes this version cannot read, `AlreadyExists` when the store holds something,
-/// or the folder cannot be written.
+/// `InvalidData` for bytes this version cannot read or more than a store holds, `AlreadyExists` when
+/// the store holds something, or the folder cannot be written.
 pub fn import(dir: &Path, saved: &[u8]) -> io::Result<()> {
+    if saved.len() > STORE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the saved conversation is larger than a store holds"));
+    }
     StoreState::decode(saved).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the saved conversation is not readable"))?;
     let store = dir.join(STORE_DIR);
     if store.join(STATE_FILE).try_exists()? || store.join(LOG_FILE).try_exists()? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "the store already holds a conversation"));
     }
     fs::create_dir_all(&store)?;
-    fs::write(store.join(STATE_FILE), saved)
+    let partial = store.join(IMPORT_FILE);
+    let mut file = fs::File::create(&partial)?;
+    file.write_all(saved)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial, store.join(STATE_FILE))
 }
 
 fn read(dir: &Path) -> Contents {

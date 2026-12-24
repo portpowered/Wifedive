@@ -97,7 +97,7 @@ pub enum ModelError {
     /// The service will not take this account or this program, and asking again does not help.
     #[error("the model refused the call: {0}")]
     Refused(String),
-    /// Nothing was started: safe to try again.
+    /// The service or the network did not do its part this time: safe to try again.
     #[error("the model is unavailable: {0}")]
     Unavailable(String),
     /// A call may have been started on the service although this side has none.
