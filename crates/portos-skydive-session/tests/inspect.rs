@@ -36,7 +36,7 @@ fn start(peer: &FakeSkydive, script: fake::Shared, record: Option<&Path>) -> (Se
     let session = Session::start(deps).unwrap();
     until(|| session.status().opened.then_some(()));
     // A frame from after the opening, whose mark the loop has (see `call::marked_stime`).
-    let opened = peer.seen().newest_stime;
+    let opened = Some(call::stime_now());
     let context = until(|| call::marked_stime(peer, true, opened));
     request(peer, context);
     (session, context)

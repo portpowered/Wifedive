@@ -46,7 +46,9 @@ impl Drain {
         }
     }
 
-    /// Fills `inputs`: what the last tick owes first, then local rings before transport.
+    /// Fills `inputs`: what the last tick owes first, then local rings before transport, then the
+    /// capture ring again. A command read just now can name a frame whose mark came after the first
+    /// look at that ring (if this thread was held up in between); without the mark it would be stale.
     pub fn drain(&mut self, s: &mut Schedule, rings: &mut Rings, owed: &mut Owed, now: MonoTime) {
         self.text_bytes = 0;
         if self.room(s) {
@@ -62,6 +64,7 @@ impl Drain {
         self.kinds(s, &mut rings.job, Source::Job, cap::JOB);
         self.kinds(s, &mut rings.store, Source::Store, cap::STORE);
         self.transport(s, rings, owed, now);
+        self.kinds(s, &mut rings.capture, Source::Capture, cap::CAPTURE + 1);
     }
 
     /// Inputs the schedule can still take this tick.
@@ -269,5 +272,33 @@ mod tests {
         drain.drain(&mut s, &mut rings, &mut Owed::new(), at);
         assert_eq!(drain.inputs, [Input::new(captured, 0, mark), Input::new(left, 0, sent)]);
         assert_eq!(drain.inputs.last().map(|i| i.source), Some(Source::Transport));
+    }
+
+    /// The loop is held up after it read the capture ring; meanwhile a frame is marked and the
+    /// server answers it. The answer never reaches the core without the mark.
+    #[test]
+    fn a_mark_that_came_before_a_server_message_is_taken_with_it() {
+        let at = MonoTime(1_000_000_000);
+        let map = ClockMap { mono0: at, ntp0: NtpMs(4_006_385_000_000) };
+        let clock: Arc<dyn LoopClock> = Arc::new(ManualClock::new(at, map));
+        let (tx, mut rings) = Rings::new(&clock);
+        let mark = InputKind::CaptureMark(CaptureMark { seq: FrameSeq(1), ntp: map.ntp_at(at), mono: at, epoch: Epoch(0), inspect: false });
+        let answered = MonoTime(1_200_000_000);
+        let (capture, transport) = (tx.capture.clone(), tx.transport.clone());
+        rings.before_transport = Some(Box::new(move |_| {
+            capture.send_at(at, mark).unwrap();
+            let answer = portos_skydive_transport::Inbound::InspectWritten { request: 7, capture: 1, at: std::time::Instant::now() };
+            transport.send_at(answered, answer).unwrap();
+        }));
+        let lifecycle = LifecycleConfig {
+            t_offer: at,
+            t_answer: at,
+            expect: SessionExpect { ids: None, window_index: 0, revision: Some(Revision(1)), history_number: Some(1), history: None },
+        };
+        let mut s = Schedule::new(SessionConfig { seed: 1, epoch: Epoch(0), lifecycle, quiet: QuietPeriods::default() });
+        let mut drain = Drain::new();
+        drain.drain(&mut s, &mut rings, &mut Owed::new(), answered);
+        drain.inputs.sort_unstable_by_key(Input::key);
+        assert_eq!(drain.inputs.iter().map(|i| i.source).collect::<Vec<_>>(), [Source::Capture, Source::Transport]);
     }
 }

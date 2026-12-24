@@ -64,6 +64,13 @@ pub fn deps(endpoint: &str) -> (SessionDeps, SinkLog) {
     (deps, log)
 }
 
+/// Now, as a frame's STIME: taken once the session is open, every later frame's mark counts. The
+/// newest frame the server has by then is not enough: one captured before the opening, whose mark
+/// the client dropped, can still be on its way to it.
+pub fn stime_now() -> u64 {
+    portos_skydive_transport::events::ntp_now_ms()
+}
+
 /// The STIME to stamp a command with, as the real server would: of the newest frame the server
 /// has that a later frame has followed (and, for a `context` stamp such as an inspect's, that is
 /// not a keyframe), if it is newer than `after`.

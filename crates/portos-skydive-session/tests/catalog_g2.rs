@@ -204,7 +204,7 @@ fn run(c: &mut Value) {
     }
     let session = Session::start(deps).unwrap();
     until(|| session.status().opened.then_some(()));
-    let opened = peer.seen().newest_stime;
+    let opened = Some(call::stime_now());
     until(|| (peer.seen().newest_stime > opened).then_some(()));
     if let Some(scope) = c["desktop"]["physical"].as_str() {
         physical(&peer, &hooks, scope);
