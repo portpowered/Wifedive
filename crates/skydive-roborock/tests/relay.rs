@@ -329,7 +329,11 @@ fn end_reason(dir: &Path) -> String {
 }
 
 fn relay_config(turn: &FakeTurnServer) -> RelayConfig {
-    RelayConfig { server: turn.addr(), credentials: TurnCredentials { username: USER.into(), password: PASS.into() } }
+    RelayConfig {
+        server: turn.addr(),
+        transport: relay::RelayTransport::Udp,
+        credentials: TurnCredentials { username: USER.into(), password: PASS.into() },
+    }
 }
 
 #[test]

@@ -16,7 +16,7 @@
 //! and its typed error decides the exit code: an expired token is not signed in, never a loop.
 
 use std::fmt::Write as _;
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 use crate::exit::{self, Failure};
 use crate::portos::RemoteControl;
+use crate::relay::RelayTransport;
 
 /// How long one network rung may take.
 pub const RUNG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -412,10 +413,10 @@ fn describe_answer(answer: AllocateAnswer) -> String {
 
 fn turn_rung(relay: &str) -> Outcome {
     let failed = |why: String| Outcome::Failed(Failure::other("TURN_NO_ANSWER", format!("the TURN relay {relay}: {why}")));
-    let addrs = match resolve(relay) {
-        Ok(a) if !a.is_empty() => a,
-        Ok(_) => return failed("no IPv4 address".into()),
-        Err(e) => return failed(e.to_string()),
+    let server = match crate::relay::resolve(relay) {
+        Ok((server, RelayTransport::Udp)) => server,
+        Ok((server, RelayTransport::Tcp)) => return turn_over_tcp(server).unwrap_or_else(|e| failed(e.to_string())),
+        Err(e) => return Outcome::Failed(e),
     };
     let socket = match UdpSocket::bind(("0.0.0.0", 0)) {
         Ok(s) => s,
@@ -426,16 +427,14 @@ fn turn_rung(relay: &str) -> Outcome {
     let deadline = Instant::now() + RUNG_TIMEOUT;
     let mut buf = [0u8; 1500];
     while Instant::now() < deadline {
-        for a in &addrs {
-            let _ = socket.send_to(&request, a);
-        }
+        let _ = socket.send_to(&request, server);
         let resend = (Instant::now() + Duration::from_millis(250)).min(deadline);
         while let Some(wait) = Some(resend.saturating_duration_since(Instant::now())).filter(|w| !w.is_zero()) {
             if socket.set_read_timeout(Some(wait)).is_err() {
                 break;
             }
             if let Ok((n, from)) = socket.recv_from(&mut buf)
-                && addrs.contains(&from)
+                && from == server
                 && let Some(answer) = buf.get(..n).and_then(|d| allocate_answer(d, &id))
             {
                 return Outcome::Ok(describe_answer(answer));
@@ -443,6 +442,23 @@ fn turn_rung(relay: &str) -> Outcome {
         }
     }
     failed("no answer".into())
+}
+
+/// [`turn_rung`] for a relay reached over TCP.
+fn turn_over_tcp(server: SocketAddr) -> io::Result<Outcome> {
+    let mut stream = TcpStream::connect_timeout(&server, RUNG_TIMEOUT)?;
+    stream.set_read_timeout(Some(RUNG_TIMEOUT))?;
+    let id = skydive_rtc::stun::transaction_id();
+    stream.write_all(&allocate_request(&id))?;
+    let mut answer = vec![0u8; 20];
+    stream.read_exact(&mut answer)?;
+    let more = usize::from(u16::from_be_bytes([answer[2], answer[3]]));
+    answer.resize(20 + more, 0);
+    stream.read_exact(&mut answer[20..])?;
+    match allocate_answer(&answer, &id) {
+        Some(answer) => Ok(Outcome::Ok(describe_answer(answer))),
+        None => Err(io::Error::new(io::ErrorKind::InvalidData, "what answered is not a TURN relay")),
+    }
 }
 
 #[cfg(test)]
@@ -485,6 +501,24 @@ mod tests {
         let sign_in = |exp| ChatGptSignIn { access_token: "t".into(), account_id: None, exp: Some(exp) };
         assert!(sign_in(1000 + portos_cloud::EXPIRY_MARGIN_SECS).valid_at(1000).is_err());
         assert!(sign_in(1001 + portos_cloud::EXPIRY_MARGIN_SECS).valid_at(1000).is_ok());
+    }
+
+    #[test]
+    fn the_turn_rung_reaches_a_relay_over_udp_and_over_tcp() {
+        use skydive_turn::fake::FakeTurnServer;
+        let say = |relay: &str| match turn_rung(relay) {
+            Outcome::Ok(what) => what,
+            Outcome::Failed(f) => format!("failed: {}", f.reason().unwrap_or_default()),
+            Outcome::Skipped(_) => "skipped".into(),
+        };
+        let (udp, tcp) = (FakeTurnServer::spawn("u", "p"), FakeTurnServer::spawn_tcp("u", "p"));
+        assert_eq!(say(&udp.addr().to_string()), "relay answered (asks for credentials)");
+        assert_eq!(say(&format!("turn:{}?transport=tcp", tcp.addr())), "relay answered (asks for credentials)");
+        let closed = tcp.addr();
+        drop(tcp);
+        assert_eq!(say(&format!("turn:{closed}?transport=tcp")), "failed: TURN_NO_ANSWER");
+        assert_eq!(say("[::1]:3478"), "failed: RELAY_UNREACHABLE", "no IPv4 address");
+        assert_eq!(say("relay"), "failed: USAGE");
     }
 
     #[test]

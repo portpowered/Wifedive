@@ -544,7 +544,7 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 
 | Reason | Exit | Means | What to do |
 |---|---|---|---|
-| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `measure` in a stationary run, `answer` with `--view`, a `--turn` that is not `host:port`, a `--container` that is not a container name | Fix the command; the message names the flag |
+| `USAGE` | 2 | The command line is wrong: a bad endpoint or route ID, `--robot portos` without `--endpoint`, `SKYDIVE_ROBOROCK_PIN` set, an unreadable `--script`, `--owner-mic` refused here, `measure` in a stationary run, `answer` with `--view`, a `--turn` that is neither `host:port` nor `turn:host:port?transport=tcp`, a `--container` that is not a container name | Fix the command; the message names the flag |
 | `SESSION_INVALID` | 2 | A bad session name, `--new` on a name that exists, `--fresh` without `--session` | Pick another name, or drop the flag |
 | `SESSION_NOT_FOUND` | 2 | `sessions show` or `rm` names no saved session | `skydive-roborock sessions` lists them |
 | `CONFIG_UNREADABLE` | 3 | `--config` cannot be read | Check the path and that the file is readable |
@@ -569,8 +569,8 @@ The `exit` line's `error.reason`, its exit code, what it means and what to do.
 | `SESSION_NEWER` | 15 | The session was saved by a newer version | Use that version, or another session |
 | `CHATGPT_UNREACHABLE` | 1 | `check`: no TCP connection to chatgpt.com:443 | Check the network and any firewall |
 | `STUN_NO_ANSWER` | 1 | `check`: no STUN server gave a public address | Check outbound UDP, or name another `--stun` |
-| `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address and outbound UDP |
-| `RELAY_UNREACHABLE` | 1 | `answer` or `join`: the `--turn` name does not resolve or has no IPv4 address, or the TURN relay gave no allocation (no answer, or an error) | Check the `--turn` address and outbound UDP (`check` tries it) |
+| `TURN_NO_ANSWER` | 1 | `check`: the TURN relay did not answer | Check the `--turn` address, and that this network lets UDP out to it (or TCP, with `transport=tcp`) |
+| `RELAY_UNREACHABLE` | 1 | `answer`, `join` or `check`: the `--turn` name does not resolve or has no IPv4 address; or, for `answer` and `join`, the TURN relay gave no allocation (no answer, or an error) | Check the `--turn` address, and that this network lets UDP out to it (or TCP, with `transport=tcp`); `check` tries it |
 | `RELAY_SSH_FAILED` | 1 | `join`: the SSH program could not be started | Check `--ssh` and that `ssh` is installed |
 | `RELAY_NO_OFFER` | 1 | `answer`: no offer line on standard input within 30 s, or it ended first | Start it through `join`, not on its own |
 | `RELAY_NO_ANSWER` | 1 | `join`: the far side ended before it answered (its exit code is in the message, its lines are above; with OpenSSH, 255 is often a prompt `BatchMode` refused), or did not answer within 30 s | Read the far side's lines; check the container name and the far flags after `--` |
@@ -737,6 +737,9 @@ skydive-roborock --turn relay.example.net:3478 --turn-credentials turn.json \
   Its last line counts the pictures received and the seconds of voice sent.
 - Both sides need the relay: `--turn host:port` and `--turn-credentials FILE` (or `turn` and
   `turn_credentials` in `--config`).
+  - `--turn "turn:host:port?transport=tcp"` reaches the relay over TCP, for a relay or a network
+    that takes no UDP. When the connection falls behind, the oldest pictures and sound still waiting
+    here are dropped. TLS (`turns:`) is not supported.
   - The relay is reached over IPv4 only for now. A name that does not resolve, or has no IPv4
     address, is `RELAY_UNREACHABLE`.
   - The file holds `{"username": "...", "password": "..."}`. These are long-term static

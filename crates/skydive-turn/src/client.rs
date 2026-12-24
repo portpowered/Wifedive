@@ -13,6 +13,8 @@ const RTO: Duration = Duration::from_millis(500);
 const MAX_TRANSMITS: u32 = 7;
 /// RFC 5389 Rm: the wait after the last transmission, in units of the initial RTO.
 const LAST_WAIT: u32 = 16;
+/// RFC 5389 Ti: how long a request over a reliable transport waits for its one answer.
+const RELIABLE_WAIT: Duration = Duration::from_millis(39_500);
 /// The allocation lifetime asked for, in seconds (RFC 8656 default).
 const DEFAULT_LIFETIME: u32 = 600;
 /// Permissions last 300 s and channels 600 s; both are refreshed after 240 s.
@@ -92,7 +94,8 @@ struct Channel {
     refresh_at: Option<Instant>,
 }
 
-/// A sans-IO TURN client (RFC 8656 subset over UDP) for one allocation on one server.
+/// A sans-IO TURN client (RFC 8656 subset) for one allocation on one server, over UDP or (with
+/// [`new_reliable`](TurnClient::new_reliable)) over a TCP stream its owner frames.
 ///
 /// Feed it datagrams from the server with [`handle_input`](TurnClient::handle_input), send what
 /// [`poll_transmit`](TurnClient::poll_transmit) returns to the server, and call
@@ -117,6 +120,8 @@ pub struct TurnClient {
     transmits: VecDeque<Vec<u8>>,
     events: VecDeque<TurnEvent>,
     now: Option<Instant>,
+    /// The transport loses nothing (TCP): requests are sent once.
+    reliable: bool,
 }
 
 impl std::fmt::Debug for TurnClient {
@@ -158,7 +163,15 @@ impl TurnClient {
             transmits: VecDeque::new(),
             events: VecDeque::new(),
             now: None,
+            reliable: false,
         }
+    }
+
+    /// A client over a reliable transport (TCP): every request is sent once and fails after 39.5 s
+    /// without an answer (RFC 5389 7.2.2). The relayed traffic is UDP either way.
+    #[must_use]
+    pub fn new_reliable(server: SocketAddr, username: String, password: String) -> TurnClient {
+        TurnClient { reliable: true, ..TurnClient::new(server, username, password) }
     }
 
     /// The TURN server this client talks to.
@@ -553,9 +566,9 @@ impl TurnClient {
             txid,
             request,
             bytes,
-            transmits: 1,
+            transmits: if self.reliable { MAX_TRANSMITS } else { 1 },
             rto: RTO,
-            deadline: now + RTO,
+            deadline: now + if self.reliable { RELIABLE_WAIT } else { RTO },
             authenticated,
             nonce_retries,
         });
