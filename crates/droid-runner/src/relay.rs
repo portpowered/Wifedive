@@ -159,6 +159,10 @@ fn link(connected: bool, seen: &AtomicBool, heard: &Heard, lost_after: Duration)
     }
 }
 
+/// The most addresses of one SDP that are asked for ahead: each can take the relay's whole time
+/// limit, and an SDP may name any number.
+const PERMITTED: usize = 8;
+
 impl TurnPath {
     /// Allocates a relayed address on `relay`. A local UDP socket is on the default route (on
     /// 127.0.0.1 for a relay on this computer, as in tests).
@@ -187,10 +191,11 @@ impl TurnPath {
         self.socket.relayed_addr()
     }
 
-    /// Installs a permission for every address the far side's SDP offers, so its first checks are
-    /// not dropped by the relay. Best effort: a refused one is left to the first send.
+    /// Installs a permission for the addresses the far side's SDP offers, so its first checks are
+    /// not dropped by the relay. Best effort: a refused one, or one past [`PERMITTED`], is left to
+    /// the first send.
     pub fn permit(&self, remote_sdp: &str) {
-        for ip in candidate_ips(remote_sdp) {
+        for ip in candidate_ips(remote_sdp).into_iter().take(PERMITTED) {
             if let Err(e) = self.socket.add_peer(ip) {
                 tracing::debug!("relay: no permission for a far candidate yet: {e}");
             }
@@ -554,12 +559,21 @@ impl Answerer {
     /// # Errors
     /// The relay refused or did not answer, or the offer cannot be answered.
     pub fn answer(relay: &RelayConfig, offer_sdp: &str, hears_owner: bool) -> Result<(AnswerSession, String), RelayError> {
+        let (session, sdp) = Answerer::answer_sdp(relay, offer_sdp)?;
+        Ok((session, answer_line(&sdp, hears_owner)))
+    }
+
+    /// [`Answerer::answer`], giving the answer's SDP itself.
+    ///
+    /// # Errors
+    /// The same.
+    pub fn answer_sdp(relay: &RelayConfig, offer_sdp: &str) -> Result<(AnswerSession, String), RelayError> {
         let path = TurnPath::allocate(relay)?;
         path.permit(offer_sdp);
         let handle = path.handle();
         let (session, sdp) = Streamer::answer(Box::new(path), offer_sdp)?;
         let session = AnswerSession { session: Arc::new(session), voice: Mutex::new(None), seen: AtomicBool::new(false), path: handle };
-        Ok((session, answer_line(&sdp, hears_owner)))
+        Ok((session, sdp))
     }
 }
 

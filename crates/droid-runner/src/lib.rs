@@ -20,6 +20,7 @@ pub mod panel;
 pub mod relay;
 pub mod sounds;
 pub mod timeline;
+pub mod viewers;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
 pub use droid_devices::{Bounds, LocalSim, MoveCmd, Parts, Robot, Steps, World, moves, robot};
