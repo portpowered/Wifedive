@@ -26,14 +26,15 @@ OpenAI's server works in a loop of two steps, and both happen inside OpenAI:
 
 Our part (capturing and encoding the picture, sending it, and the click coming back) happens inside
 that wait. So once the new picture reaches the server within the wait, a faster client or a closer
-server does not shorten a hit: the saved time becomes more waiting. What is left to cut is on
+server mostly does not shorten a hit: the saved time becomes more waiting. The exception is right
+beside the server, where about one hit in five skips part of it. What is left to cut is on
 OpenAI's side, or in choosing when and how to call. The best runs come in near 275–310 ms (OpenAI
 says 270 ms); the release-build median is 314–334 ms at night and 366–465 ms in the afternoon.
 
 | Variable | Effect size | What we saw | Tried | Verdict |
 | --- | --- | --- | --- | --- |
 | Time of day | +60 to +150 ms in the afternoon | 3 am: 309 ms median, ~140 ms wait. 1–3 pm: 366–465 ms, 159–212 ms wait, and thinking 198–246 ms | The same setup twice every 2 hours for a day (still running) | Biggest lever we do not control: OpenAI's load |
-| Distance to server | ~0 ms | Network 33–41 ms from home, 2 ms on an Azure VM beside the media server: home 314–334 ms, West US 2 318–349, West US 275–346 | Home, Azure West US 2 (Quincy) and West US | Not the bottleneck: the time saved becomes waiting |
+| Distance to server | Median ~0 ms, mean about 15 ms faster beside the server | Network 33–41 ms from home, 2 ms on an Azure VM beside the media server. Medians are close (319 ms at home, 312 beside the server), but 19% of hits beside the server finish in under 250 ms against 3% at home | Home, Azure West US 2 (Quincy) and West US | Helps some hits: on most, the time saved becomes waiting |
 | Effort | 50–60 ms | Debug build: low 340 ms against high 356–384 and xhigh 389–436, with no more misses. `minimal` is refused | low, medium, high, xhigh | Use `low` |
 | Picture size | ~0 ms (within ±20 ms noise) | 384×384 and 512×512 both 316 ms; 1024×576 296–307; 256×256 is too small to read the target (14–17 misses a run) | 256×256 to 1920×1080 | Keep 512×512 |
 | Frame rate | ~0 ms | 15, 30 and 60 fps waited 176, 160 and 169 ms: a fixed wait, not a frame count | 15, 30, 60 fps | Keep 30 (`--fps` stays, for tests) |
