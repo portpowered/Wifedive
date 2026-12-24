@@ -5,7 +5,7 @@ use skydive::Key;
 use std::fs::File;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[derive(Clone, Default)]
 pub(super) struct Timings(Option<Arc<Log>>);
@@ -20,8 +20,9 @@ impl Timings {
         }
         let file = File::options().append(true).create(true).open(memory.dir.join("timings.jsonl")).map_err(io_failure)?;
         let log = Self(Some(Arc::new(Log { file: Mutex::new(file), start: Instant::now() })));
-        let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-        log.write(json!({"run_start":sessions::rfc3339(sessions::wall_now()),"unix_ms":wall,"trace_version":2}))?;
+        let now = sessions::wall_now();
+        let wall = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        log.write(json!({"run_start":sessions::rfc3339(now),"unix_ms":wall,"trace_version":2}))?;
         Ok(log)
     }
     pub fn at(&self, t: Instant) -> Option<u128> {
