@@ -1,5 +1,5 @@
-//! A blocking TURN socket: [`TurnClient`] around a `std::net::UdpSocket`, with a background thread
-//! that reads the socket and keeps the allocation, permissions and channels refreshed.
+//! A blocking TURN socket: [`TurnClient`] around a UDP socket or a TCP connection to the server, with
+//! a background thread that reads it and keeps the allocation, permissions and channels refreshed.
 
 use std::collections::VecDeque;
 use std::io;
@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::wire::{TcpWire, Wire};
 use crate::{TurnClient, TurnError, TurnEvent};
 
 /// The longest the background thread blocks in one read, so it notices a stop promptly.
@@ -29,7 +30,7 @@ struct Inbox {
 }
 
 struct Shared {
-    socket: UdpSocket,
+    wire: Wire,
     client: Mutex<TurnClient>,
     inbox: Mutex<Inbox>,
     changed: Condvar,
@@ -67,16 +68,11 @@ impl Shared {
 }
 
 /// Sends every datagram the client has queued.
-fn flush(socket: &UdpSocket, client: &mut TurnClient) -> io::Result<()> {
+fn flush(wire: &Wire, client: &mut TurnClient) -> io::Result<()> {
     while let Some((to, bytes)) = client.poll_transmit() {
-        socket.send_to(&bytes, to)?;
+        wire.send(to, bytes)?;
     }
     Ok(())
-}
-
-fn transient(e: &io::Error) -> bool {
-    // A Windows UDP socket reports an ICMP port unreachable from an earlier send as ConnectionReset.
-    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted)
 }
 
 fn read_wait(now: Instant, wake: Option<Instant>) -> Duration {
@@ -94,7 +90,7 @@ fn to_io(error: TurnError) -> io::Error {
     io::Error::new(kind, error)
 }
 
-/// A UDP socket whose traffic goes through a TURN relay. Send + Sync: share it by reference or `Arc`.
+/// A datagram socket whose traffic goes through a TURN relay. Send + Sync: share it by reference or `Arc`.
 ///
 /// A background thread named `skydive-turn` reads the socket (STUN traffic is consumed there; relayed
 /// peer data is queued for [`recv_from`](TurnSocket::recv_from)) and refreshes the allocation,
@@ -115,7 +111,7 @@ impl std::fmt::Debug for TurnSocket {
 }
 
 impl TurnSocket {
-    /// Allocates a relay on `server` through `local`, waiting up to `timeout`. `timeout` also bounds
+    /// Allocates a relay on `server` over UDP through `local`, waiting up to `timeout`. `timeout` also bounds
     /// [`add_peer`](TurnSocket::add_peer).
     pub fn allocate(
         local: UdpSocket,
@@ -125,10 +121,35 @@ impl TurnSocket {
         timeout: Duration,
     ) -> Result<TurnSocket, TurnError> {
         let local_addr = local.local_addr()?;
-        let mut client = TurnClient::new(server, username, password);
+        let client = TurnClient::new(server, username, password);
+        TurnSocket::start(Wire::Udp(local), local_addr, client, Instant::now() + timeout, timeout)
+    }
+
+    /// [`allocate`](TurnSocket::allocate) over a TCP connection to `server`
+    /// (`turn:...?transport=tcp`), for a relay or a network that lets no UDP through. `timeout`
+    /// covers the connection too.
+    ///
+    /// The stream delivers late rather than never, which live media has no use for: when the
+    /// connection falls behind, the oldest relayed datagrams still waiting are dropped, as UDP would.
+    /// A lost connection ends the socket: [`send_to`](TurnSocket::send_to) and
+    /// [`recv_from`](TurnSocket::recv_from) then fail, and a new one has to be allocated.
+    pub fn allocate_tcp(server: SocketAddr, username: String, password: String, timeout: Duration) -> Result<TurnSocket, TurnError> {
         let deadline = Instant::now() + timeout;
+        let wire = TcpWire::connect(server, timeout)?;
+        let local = wire.local_addr()?;
+        let client = TurnClient::new_reliable(server, username, password);
+        TurnSocket::start(Wire::Tcp(wire), local, client, deadline, timeout)
+    }
+
+    fn start(
+        wire: Wire,
+        local_addr: SocketAddr,
+        mut client: TurnClient,
+        deadline: Instant,
+        timeout: Duration,
+    ) -> Result<TurnSocket, TurnError> {
         client.allocate(Instant::now());
-        flush(&local, &mut client)?;
+        flush(&wire, &mut client)?;
         let mut buf = vec![0u8; RECV_BUF];
         let relayed = loop {
             if let Some(TurnEvent::Failed(error)) = client.poll_event() {
@@ -139,25 +160,24 @@ impl TurnSocket {
                 return Err(TurnError::Timeout);
             }
             let wake = client.poll_timeout().map_or(deadline, |at| at.min(deadline));
-            local.set_read_timeout(Some(wake.saturating_duration_since(now).max(MIN_READ_WAIT)))?;
-            match local.recv_from(&mut buf) {
-                Ok((n, from)) => match client.handle_input(from, &buf[..n], Instant::now()) {
+            match wire.recv(&mut buf, wake.saturating_duration_since(now).max(MIN_READ_WAIT)) {
+                Ok(Some((n, from))) => match client.handle_input(from, &buf[..n], Instant::now()) {
                     Some(TurnEvent::Allocated(relayed)) => break relayed,
                     Some(TurnEvent::Failed(error)) => return Err(error),
                     _ => {}
                 },
-                Err(e) if transient(&e) => {}
+                Ok(None) => {}
                 Err(e) => return Err(e.into()),
             }
             let now = Instant::now();
             if client.poll_timeout().is_some_and(|at| at <= now) {
                 client.handle_timeout(now);
             }
-            flush(&local, &mut client)?;
+            flush(&wire, &mut client)?;
         };
-        flush(&local, &mut client)?;
+        flush(&wire, &mut client)?;
         let shared = Arc::new(Shared {
-            socket: local,
+            wire,
             client: Mutex::new(client),
             inbox: Mutex::new(Inbox::default()),
             changed: Condvar::new(),
@@ -177,7 +197,7 @@ impl TurnSocket {
         self.relayed
     }
 
-    /// The local address of the underlying UDP socket.
+    /// The local address of the underlying socket.
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.local
@@ -198,7 +218,7 @@ impl TurnSocket {
                 return Err(TurnError::NoAllocation);
             }
             client.create_permission(peer, Instant::now());
-            flush(&self.shared.socket, &mut client)?;
+            flush(&self.shared.wire, &mut client)?;
         }
         loop {
             {
@@ -227,7 +247,7 @@ impl TurnSocket {
     pub fn send_to(&self, data: &[u8], peer: SocketAddr) -> io::Result<()> {
         let mut client = self.shared.client();
         client.send_to(peer, data).map_err(to_io)?;
-        flush(&self.shared.socket, &mut client)
+        flush(&self.shared.wire, &mut client)
     }
 
     /// Waits up to `timeout` for a datagram from a peer. Returns its length (truncated to `buf`) and
@@ -265,7 +285,7 @@ impl Drop for TurnSocket {
         }
         let mut client = self.shared.client();
         client.deallocate(Instant::now());
-        if let Err(e) = flush(&self.shared.socket, &mut client) {
+        if let Err(e) = flush(&self.shared.wire, &mut client) {
             tracing::debug!("TURN socket: could not release the allocation: {e}");
         }
     }
@@ -276,15 +296,14 @@ fn run(shared: &Shared) {
     let mut buf = vec![0u8; RECV_BUF];
     while !shared.stop.load(Ordering::Relaxed) {
         let wake = shared.client().poll_timeout();
-        let received =
-            shared.socket.set_read_timeout(Some(read_wait(Instant::now(), wake))).and_then(|()| shared.socket.recv_from(&mut buf));
+        let received = shared.wire.recv(&mut buf, read_wait(Instant::now(), wake));
         let mut events = Vec::new();
         let mut sent = Ok(());
         {
             let mut client = shared.client();
             match received {
-                Ok((n, from)) => events.extend(client.handle_input(from, &buf[..n], Instant::now())),
-                Err(e) if transient(&e) => {}
+                Ok(Some((n, from))) => events.extend(client.handle_input(from, &buf[..n], Instant::now())),
+                Ok(None) => {}
                 Err(e) => {
                     drop(client);
                     tracing::warn!("TURN socket: read failed, stopping: {e}");
@@ -301,7 +320,7 @@ fn run(shared: &Shared) {
             while let Some(event) = client.poll_event() {
                 events.push(event);
             }
-            if let Err(e) = flush(&shared.socket, &mut client) {
+            if let Err(e) = flush(&shared.wire, &mut client) {
                 sent = Err(e);
             }
         }

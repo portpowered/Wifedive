@@ -350,6 +350,11 @@ pub(crate) fn is_channel_data(data: &[u8]) -> bool {
     data.len() >= 4 && data[0] & 0xC0 == 0x40
 }
 
+/// Whether `data` is a STUN indication (relayed data without a channel).
+pub(crate) fn is_indication(data: &[u8]) -> bool {
+    be16(data, 0).is_some_and(|t| t >> 14 == 0 && split_type(t).0 == Class::Indication)
+}
+
 /// Frames `data` as `ChannelData`, padded to a multiple of four (required over UDP by RFC 8656 12.5).
 pub(crate) fn channel_data(channel: u16, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + data.len() + 3);
@@ -368,6 +373,23 @@ pub(crate) fn parse_channel_data(data: &[u8]) -> Result<(u16, &[u8]), TurnError>
         return Err(TurnError::Malformed("short ChannelData".into()));
     };
     data.get(4..4 + usize::from(len)).map(|d| (channel, d)).ok_or_else(|| TurnError::Malformed("ChannelData overruns the datagram".into()))
+}
+
+/// The length of the first message of a TCP stream, padding included (RFC 8656 12.5: over TCP
+/// `ChannelData` is padded to a multiple of four, which its length does not count). `Ok(None)` when
+/// the header has not all arrived.
+pub(crate) fn frame_len(stream: &[u8]) -> Result<Option<usize>, TurnError> {
+    let (Some(&first), Some(len)) = (stream.first(), be16(stream, 2)) else {
+        return Ok(None);
+    };
+    match first >> 6 {
+        0 if stream.get(4..8).is_some_and(|c| c != MAGIC.to_be_bytes()) => {
+            Err(TurnError::Malformed("no STUN magic cookie on the TCP stream".into()))
+        }
+        0 => Ok(Some(20 + usize::from(len))),
+        1 => Ok(Some((4 + usize::from(len)).next_multiple_of(4))),
+        _ => Err(TurnError::Malformed("neither STUN nor ChannelData on the TCP stream".into())),
+    }
 }
 
 /// A fresh random transaction id.
@@ -627,6 +649,19 @@ mod tests {
         assert_eq!(parse_channel_data(&framed).unwrap(), (0x4001, &b"abcde"[..]));
         assert!(parse_channel_data(&framed[..6]).is_err());
         assert_eq!(channel_data(0x4000, b""), vec![0x40, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_stream_is_cut_into_its_messages() {
+        let data = channel_data(0x4001, b"abcde");
+        assert_eq!(frame_len(&data).unwrap(), Some(12), "the padding belongs to the message");
+        assert_eq!(frame_len(&data[..3]).unwrap(), None, "half a header");
+        let mut b = Builder::new(Class::Request, ALLOCATE, new_txid());
+        b.u32_attr(LIFETIME, 600);
+        let request = b.finish();
+        assert_eq!(frame_len(&request).unwrap(), Some(request.len()));
+        assert!(frame_len(&[0x15, 3, 3, 0, 2, 2, 70, 0]).is_err(), "a TLS alert");
+        assert!(frame_len(&[0xFF; 4]).is_err());
     }
 
     #[test]

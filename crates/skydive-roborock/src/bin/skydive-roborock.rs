@@ -129,7 +129,7 @@ struct Args {
     /// [default: stun.l.google.com:19302].
     #[arg(long, global = true)]
     stun: Vec<String>,
-    /// The TURN relay (`host:port`): reached by `check`, and the media path of `answer` and `join`.
+    /// The TURN relay (`host:port`, or `turn:host:port?transport=tcp` to reach it over TCP): reached by `check`, and the media path of `answer` and `join`.
     #[arg(long, global = true)]
     turn: Option<String>,
     /// `answer` and `join`: a file holding the relay's `{"username": ..., "password": ...}`.
@@ -1636,7 +1636,8 @@ fn relay_config(settings: &Settings, log: &Log, command: &str) -> Result<RelayCo
     let credentials = TurnCredentials::load(file)?;
     log.redact(&credentials.password);
     log.redact(&credentials.username);
-    Ok(RelayConfig { server: relay::resolve(turn)?, credentials })
+    let (server, transport) = relay::resolve(turn)?;
+    Ok(RelayConfig { server, transport, credentials })
 }
 
 /// What `answer` read as the offer.

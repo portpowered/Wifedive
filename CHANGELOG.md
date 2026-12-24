@@ -6,6 +6,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- `skydive-roborock` reaches a TURN relay over TCP: `--turn "turn:host:port?transport=tcp"` for
+  `join`, `answer` and `check`.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

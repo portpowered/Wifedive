@@ -5,18 +5,19 @@
 //! REALM and NONCE, 438 Stale Nonce on demand), Allocate, Refresh, `CreatePermission`, `ChannelBind`, Send
 //! and Data indications and `ChannelData`. It does not expire anything on its own (it has no clock).
 //!
-//! [`FakeTurnServer`] runs a `FakeTurn` on a real UDP socket on 127.0.0.1 in a thread, with one relay
-//! socket per allocation.
+//! [`FakeTurnServer`] runs a `FakeTurn` on a real UDP socket (or a TCP listener) on 127.0.0.1 in a
+//! thread, with one UDP relay socket per allocation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::{self, Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::stun::{self, Builder, Class, Message};
+use crate::wire::{quiet, take_message};
 
 /// How many requests of each kind the fake has seen (after authentication passed or not).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -311,12 +312,13 @@ impl FakeTurn {
     }
 }
 
-/// A [`FakeTurn`] on a real UDP socket on 127.0.0.1, served by a thread that stops and is joined on
+/// A [`FakeTurn`] on a real socket on 127.0.0.1, served by a thread that stops and is joined on
 /// drop.
 pub struct FakeTurnServer {
     addr: SocketAddr,
     core: Arc<Mutex<FakeTurn>>,
     stop: Arc<AtomicBool>,
+    hang_up: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -340,19 +342,44 @@ impl FakeTurnServer {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_read_timeout(Some(Duration::from_millis(2)))?;
         let addr = socket.local_addr()?;
-        let core = Arc::new(Mutex::new(FakeTurn::new(username, password)));
+        FakeTurnServer::run(addr, Front::Udp(socket), FakeTurn::new(username, password))
+    }
+
+    /// [`FakeTurnServer::spawn`] for clients that connect over TCP, and only over TCP.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn spawn_tcp(username: impl Into<String>, password: impl Into<String>) -> FakeTurnServer {
+        FakeTurnServer::try_spawn_tcp(username, password).expect("listen for the fake TURN server on 127.0.0.1")
+    }
+
+    /// Like [`FakeTurnServer::spawn_tcp`], returning the bind error.
+    pub fn try_spawn_tcp(username: impl Into<String>, password: impl Into<String>) -> io::Result<FakeTurnServer> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        FakeTurnServer::run(addr, Front::Tcp { listener, clients: HashMap::new() }, FakeTurn::new(username, password))
+    }
+
+    fn run(addr: SocketAddr, front: Front, core: FakeTurn) -> io::Result<FakeTurnServer> {
+        let core = Arc::new(Mutex::new(core));
         let stop = Arc::new(AtomicBool::new(false));
+        let hang_up = Arc::new(AtomicBool::new(false));
         let thread = std::thread::Builder::new().name("fake-turn".into()).spawn({
-            let (core, stop) = (Arc::clone(&core), Arc::clone(&stop));
-            move || serve(&socket, &core, &stop)
+            let (core, stop, hang_up) = (Arc::clone(&core), Arc::clone(&stop), Arc::clone(&hang_up));
+            move || serve(front, &core, &stop, &hang_up)
         })?;
-        Ok(FakeTurnServer { addr, core, stop, thread: Some(thread) })
+        Ok(FakeTurnServer { addr, core, stop, hang_up, thread: Some(thread) })
     }
 
     /// The server address clients send to.
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Closes every TCP connection, as a relay that restarts does (nothing over UDP).
+    pub fn hang_up(&self) {
+        self.hang_up.store(true, Ordering::Relaxed);
     }
 
     /// The core, to read stats or set knobs (`stale_nonce_next`, `lifetime`).
@@ -375,7 +402,68 @@ fn transient(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted)
 }
 
-fn serve(socket: &UdpSocket, core: &Mutex<FakeTurn>, stop: &AtomicBool) {
+/// Where clients reach the fake.
+enum Front {
+    Udp(UdpSocket),
+    /// The connections by client address, each with its bytes not yet a whole message.
+    Tcp {
+        listener: TcpListener,
+        clients: HashMap<SocketAddr, (TcpStream, Vec<u8>)>,
+    },
+}
+
+impl Front {
+    /// What clients sent since the last call; waits 2 ms for something.
+    fn recv(&mut self, buf: &mut [u8]) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
+        match self {
+            Front::Udp(socket) => match socket.recv_from(buf) {
+                Ok((n, from)) => Ok(vec![(from, buf[..n].to_vec())]),
+                Err(e) if transient(&e) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            },
+            Front::Tcp { listener, clients } => {
+                while let Ok((stream, from)) = listener.accept() {
+                    stream.set_nonblocking(false)?;
+                    stream.set_nodelay(true)?;
+                    stream.set_read_timeout(Some(Duration::from_millis(1)))?;
+                    clients.insert(from, (stream, Vec::new()));
+                }
+                if clients.is_empty() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let mut got = Vec::new();
+                clients.retain(|from, (stream, partial)| {
+                    match stream.read(buf) {
+                        Ok(0) => return false,
+                        Ok(n) => partial.extend_from_slice(&buf[..n]),
+                        Err(e) if quiet(&e) => {}
+                        Err(_) => return false,
+                    }
+                    loop {
+                        match take_message(partial, buf) {
+                            Ok(Some(n)) => got.push((*from, buf[..n].to_vec())),
+                            Ok(None) => return true,
+                            Err(_) => return false,
+                        }
+                    }
+                });
+                Ok(got)
+            }
+        }
+    }
+
+    fn send(&mut self, client: SocketAddr, data: &[u8]) -> io::Result<usize> {
+        match self {
+            Front::Udp(socket) => socket.send_to(data, client),
+            Front::Tcp { clients, .. } => match clients.get_mut(&client) {
+                Some((stream, _)) => stream.write_all(data).map(|()| data.len()),
+                None => Ok(0),
+            },
+        }
+    }
+}
+
+fn serve(mut front: Front, core: &Mutex<FakeTurn>, stop: &AtomicBool, hang_up: &AtomicBool) {
     let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
     let mut relays: HashMap<SocketAddr, UdpSocket> = HashMap::new();
     let mut buf = vec![0u8; 65536];
@@ -391,10 +479,14 @@ fn serve(socket: &UdpSocket, core: &Mutex<FakeTurn>, stop: &AtomicBool) {
                 Err(e) => tracing::warn!("fake TURN: cannot bind a relay socket: {e}"),
             }
         }
+        if hang_up.swap(false, Ordering::Relaxed)
+            && let Front::Tcp { clients, .. } = &mut front
+        {
+            clients.clear();
+        }
         let mut outputs = Vec::new();
-        match socket.recv_from(&mut buf) {
-            Ok((n, from)) => outputs.extend(lock().handle_client(from, &buf[..n])),
-            Err(e) if transient(&e) => {}
+        match front.recv(&mut buf) {
+            Ok(got) => outputs.extend(got.iter().filter_map(|(from, data)| lock().handle_client(*from, data))),
             Err(e) => {
                 tracing::warn!("fake TURN: server socket failed: {e}");
                 return;
@@ -411,7 +503,7 @@ fn serve(socket: &UdpSocket, core: &Mutex<FakeTurn>, stop: &AtomicBool) {
         }
         for output in outputs {
             let sent = match output {
-                FakeOutput::ToClient { client, data } => socket.send_to(&data, client),
+                FakeOutput::ToClient { client, data } => front.send(client, &data),
                 FakeOutput::ToPeer { relay, peer, data } => match relays.get(&relay) {
                     Some(r) => r.send_to(&data, peer),
                     None => Ok(0),

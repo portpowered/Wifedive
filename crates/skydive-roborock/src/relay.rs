@@ -87,10 +87,21 @@ impl TurnCredentials {
     }
 }
 
+/// What carries a peer's side of the session to the relay. Between the relay and the other peer it
+/// is UDP either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RelayTransport {
+    #[default]
+    Udp,
+    /// For a relay, or a network on the way to it, that takes no UDP.
+    Tcp,
+}
+
 /// Where the relay is and how to sign in to it.
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub server: SocketAddr,
+    pub transport: RelayTransport,
     pub credentials: TurnCredentials,
 }
 
@@ -149,19 +160,23 @@ fn link(connected: bool, seen: &AtomicBool, heard: &Heard, lost_after: Duration)
 }
 
 impl TurnPath {
-    /// Allocates a relayed address on `relay`. The local socket is on the default route (on
+    /// Allocates a relayed address on `relay`. A local UDP socket is on the default route (on
     /// 127.0.0.1 for a relay on this computer, as in tests).
     ///
     /// # Errors
     /// No socket, or the relay refused or did not answer.
     pub fn allocate(relay: &RelayConfig) -> Result<TurnPath, TurnError> {
+        let c = &relay.credentials;
+        if relay.transport == RelayTransport::Tcp {
+            let socket = TurnSocket::allocate_tcp(relay.server, c.username.clone(), c.password.clone(), RELAY_TIMEOUT)?;
+            return Ok(TurnPath { socket: Arc::new(socket), heard: Heard::new() });
+        }
         let host = if relay.server.ip().is_loopback() {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         } else {
             skydive_rtc::stun::default_route_addr().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         };
         let local = UdpSocket::bind(SocketAddr::new(host, 0))?;
-        let c = &relay.credentials;
         let socket = TurnSocket::allocate(local, relay.server, c.username.clone(), c.password.clone(), RELAY_TIMEOUT)?;
         Ok(TurnPath { socket: Arc::new(socket), heard: Heard::new() })
     }
@@ -400,25 +415,36 @@ pub fn remote_failed(code: Option<i32>) -> Failure {
 #[must_use]
 pub fn needs_relay(command: &str) -> Failure {
     Failure::usage(format!(
-        "{command} needs a TURN relay: --turn <host:port> and --turn-credentials <file> (or turn and turn_credentials in --config)"
+        "{command} needs a TURN relay: --turn <host:port, or turn:host:port?transport=tcp> and --turn-credentials <file> (or turn and turn_credentials in --config)"
     ))
 }
 
-/// The relay `--turn` names (`host:port`), resolved to an IPv4 address: the relayed session is
-/// IPv4 only for now.
+/// The relay `--turn` names, and how to reach it: `host:port`, or a TURN address as a WebRTC server
+/// list writes it (`turn:host:port?transport=tcp`; UDP without the `transport`). Resolved to an IPv4
+/// address: the relayed session is IPv4 only for now.
 ///
 /// # Errors
-/// Not `host:port` (a usage error: the flag is wrong); the name does not resolve, or has no IPv4
-/// address (`RELAY_UNREACHABLE`).
-pub fn resolve(relay: &str) -> Result<SocketAddr, Failure> {
+/// Neither form, or TLS (`turns:`), which is not spoken (a usage error: the flag is wrong); the name
+/// does not resolve, or has no IPv4 address (`RELAY_UNREACHABLE`).
+pub fn resolve(relay: &str) -> Result<(SocketAddr, RelayTransport), Failure> {
     use std::net::ToSocketAddrs as _;
-    let port = relay.rsplit_once(':').and_then(|(host, port)| (!host.is_empty()).then_some(port)?.parse::<u16>().ok());
-    if port.is_none() {
-        return Err(Failure::usage(format!("--turn {relay}: not host:port")));
+    let wrong = || Failure::usage(format!("--turn {relay}: not host:port or turn:host:port?transport=tcp"));
+    let (address, transport) = match relay.strip_prefix("turn:").map(|r| r.split_once('?').unwrap_or((r, "transport=udp"))) {
+        None => (relay, RelayTransport::Udp),
+        Some((address, "transport=udp")) => (address, RelayTransport::Udp),
+        Some((address, "transport=tcp")) => (address, RelayTransport::Tcp),
+        Some(_) => return Err(wrong()),
+    };
+    let port = address.rsplit_once(':').and_then(|(host, port)| (!host.is_empty()).then_some(port)?.parse::<u16>().ok());
+    if port.is_none() || address.starts_with("turns:") {
+        return Err(wrong());
     }
     let unreachable = |why: String| Failure::other("RELAY_UNREACHABLE", format!("--turn {relay}: {why}"));
-    let mut addrs = relay.to_socket_addrs().map_err(|e| unreachable(format!("cannot resolve it: {e}")))?;
-    addrs.find(SocketAddr::is_ipv4).ok_or_else(|| unreachable("no IPv4 address (the relay is reached over IPv4 only for now)".into()))
+    let mut addrs = address.to_socket_addrs().map_err(|e| unreachable(format!("cannot resolve it: {e}")))?;
+    let server = addrs
+        .find(SocketAddr::is_ipv4)
+        .ok_or_else(|| unreachable("no IPv4 address (the relay is reached over IPv4 only for now)".into()))?;
+    Ok((server, transport))
 }
 
 /// Whether `name` is a Docker container name (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`).
@@ -685,7 +711,11 @@ mod tests {
     }
 
     fn relay(fake: &FakeTurnServer) -> RelayConfig {
-        RelayConfig { server: fake.addr(), credentials: TurnCredentials { username: USER.into(), password: PASS.into() } }
+        RelayConfig {
+            server: fake.addr(),
+            transport: RelayTransport::Udp,
+            credentials: TurnCredentials { username: USER.into(), password: PASS.into() },
+        }
     }
 
     fn tone(start: usize) -> Vec<i16> {
@@ -701,7 +731,16 @@ mod tests {
     #[test]
     fn the_joiner_sees_the_panel_and_the_owner_source_hears_the_joiner_through_the_relay() {
         let fake = FakeTurnServer::spawn(USER, PASS);
-        let relay = relay(&fake);
+        sees_and_hears(relay(&fake), fake);
+    }
+
+    #[test]
+    fn a_session_runs_through_a_relay_that_only_takes_tcp() {
+        let fake = FakeTurnServer::spawn_tcp(USER, PASS);
+        sees_and_hears(RelayConfig { transport: RelayTransport::Tcp, ..relay(&fake) }, fake);
+    }
+
+    fn sees_and_hears(relay: RelayConfig, fake: FakeTurnServer) {
         let (joiner, offer) = Joiner::offer(&relay).unwrap_or_else(|e| unreachable!("offer: {e}"));
         assert!(!offer.contains('\n') && !offer.contains(PASS) && !offer.contains(USER), "one line, no credentials: {offer}");
         let offer_sdp = parse_offer(&offer).unwrap_or_else(|e| unreachable!("{e}"));
@@ -837,11 +876,19 @@ mod tests {
             assert_eq!(ssh_options(ssh), keepalive, "{ssh}");
         }
         assert!(ssh_options("plink").is_empty() && ssh_options("my-tunnel").is_empty());
-        assert_eq!(
-            resolve("127.0.0.1:3478").map_err(|f| f.to_string()),
-            Ok("127.0.0.1:3478".parse().unwrap_or_else(|e| unreachable!("{e}")))
-        );
-        for bad in ["relay.example.net", ":3478", "relay:port", "relay:70000"] {
+        let local: SocketAddr = "127.0.0.1:3478".parse().unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(resolve("127.0.0.1:3478").map_err(|f| f.to_string()), Ok((local, RelayTransport::Udp)));
+        for (address, transport) in [
+            ("turn:127.0.0.1:3478", RelayTransport::Udp),
+            ("turn:127.0.0.1:3478?transport=udp", RelayTransport::Udp),
+            ("turn:127.0.0.1:3478?transport=tcp", RelayTransport::Tcp),
+        ] {
+            assert_eq!(resolve(address).map_err(|f| f.to_string()), Ok((local, transport)), "{address}");
+        }
+        let not_tls = "turns:127.0.0.1:443?transport=tcp";
+        for bad in
+            ["relay.example.net", ":3478", "relay:port", "relay:70000", "turn:127.0.0.1:1?transport=sctp", not_tls, "turns:relay:443"]
+        {
             let f = resolve(bad).unwrap_err();
             assert_eq!(f.exit, exit::USAGE, "{bad}: {f}");
         }

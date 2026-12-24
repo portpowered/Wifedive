@@ -1,8 +1,8 @@
-//! D3: `TurnSocket` over UDP loopback, through the fake TURN server on a real socket.
+//! D3: `TurnSocket` over loopback, UDP and TCP, through the fake TURN server on a real socket.
 #![allow(clippy::unwrap_used)]
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::time::{Duration, Instant};
 
 use skydive_turn::fake::FakeTurnServer;
@@ -18,6 +18,10 @@ fn loopback() -> UdpSocket {
 
 fn allocate(fake: &FakeTurnServer) -> TurnSocket {
     TurnSocket::allocate(loopback(), fake.addr(), USER.into(), PASS.into(), WAIT).unwrap()
+}
+
+fn allocate_tcp(fake: &FakeTurnServer) -> TurnSocket {
+    TurnSocket::allocate_tcp(fake.addr(), USER.into(), PASS.into(), WAIT).unwrap()
 }
 
 /// Waits until `done` holds, polling; fails the test at the deadline.
@@ -38,7 +42,16 @@ fn turn_socket_is_send_and_sync() {
 #[test]
 fn data_is_relayed_both_ways_through_the_fake_server() {
     let fake = FakeTurnServer::spawn(USER, PASS);
-    let sock = allocate(&fake);
+    relays_both_ways(&fake, &allocate(&fake));
+}
+
+#[test]
+fn data_is_relayed_both_ways_over_tcp() {
+    let fake = FakeTurnServer::spawn_tcp(USER, PASS);
+    relays_both_ways(&fake, &allocate_tcp(&fake));
+}
+
+fn relays_both_ways(fake: &FakeTurnServer, sock: &TurnSocket) {
     let relayed = sock.relayed_addr();
     assert_eq!(relayed.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(relayed, fake.addr());
@@ -54,7 +67,9 @@ fn data_is_relayed_both_ways_through_the_fake_server() {
     for round in 0..10u8 {
         // Peer to client.
         peer.send_to(&[b'p', round], relayed).unwrap();
-        let got = sock.recv_from(&mut buf, WAIT).unwrap().expect("peer data within the deadline");
+        let Some(got) = sock.recv_from(&mut buf, WAIT).unwrap() else {
+            unreachable!("no peer data within the deadline");
+        };
         assert_eq!((&buf[..got.0], got.1), (&[b'p', round][..], peer_addr));
 
         // Client to peer.
@@ -174,4 +189,63 @@ fn a_permission_covers_every_port_of_the_peer_ip_and_no_other_ip() {
     stranger.send_to(b"same ip", sock.relayed_addr()).unwrap();
     let mut buf = [0u8; 16];
     assert!(sock.recv_from(&mut buf, WAIT).unwrap().is_some(), "a permission is per IP address");
+}
+
+#[test]
+fn over_tcp_a_burst_of_every_size_arrives_whole_and_in_order() {
+    let fake = FakeTurnServer::spawn_tcp(USER, PASS);
+    let sock = allocate_tcp(&fake);
+    let peer = loopback();
+    peer.set_read_timeout(Some(WAIT)).unwrap();
+    let peer_addr = peer.local_addr().unwrap();
+    sock.add_peer(peer_addr.ip()).unwrap();
+    // Sizes that need every padding, and more than one read.
+    let datagram = |n: usize| vec![u8::try_from(n % 251).unwrap(); 1 + n * 37 % 1400];
+    let mut buf = [0u8; 2048];
+    for n in 0..60 {
+        sock.send_to(&datagram(n), peer_addr).unwrap();
+        let (len, _) = peer.recv_from(&mut buf).unwrap();
+        assert_eq!(buf[..len], datagram(n), "datagram {n} to the peer");
+    }
+    for n in 0..60 {
+        peer.send_to(&datagram(n), sock.relayed_addr()).unwrap();
+    }
+    for n in 0..60 {
+        let (len, _) = sock.recv_from(&mut buf, WAIT).unwrap().unwrap();
+        assert_eq!(buf[..len], datagram(n), "datagram {n} from the peer");
+    }
+}
+
+#[test]
+fn over_tcp_the_password_is_checked_and_dropping_releases_the_allocation() {
+    let fake = FakeTurnServer::spawn_tcp(USER, PASS);
+    let err = TurnSocket::allocate_tcp(fake.addr(), USER.into(), "wrong".into(), WAIT).unwrap_err();
+    assert_eq!(err, TurnError::Unauthorized);
+    drop(allocate_tcp(&fake));
+    eventually("the zero-lifetime refresh", || fake.core().stats.refreshes >= 1);
+}
+
+#[test]
+fn over_tcp_a_silent_server_times_out_and_a_closed_port_is_refused() {
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = silent.local_addr().unwrap();
+    let start = Instant::now();
+    let err = TurnSocket::allocate_tcp(addr, USER.into(), PASS.into(), Duration::from_millis(300)).unwrap_err();
+    assert_eq!(err, TurnError::Timeout);
+    assert!(start.elapsed() < WAIT);
+    drop(silent);
+    let err = TurnSocket::allocate_tcp(addr, USER.into(), PASS.into(), WAIT).unwrap_err();
+    assert!(matches!(err, TurnError::Io(_) | TurnError::Timeout), "{err:?}");
+}
+
+#[test]
+fn over_tcp_a_lost_connection_ends_the_socket() {
+    let fake = FakeTurnServer::spawn_tcp(USER, PASS);
+    let sock = allocate_tcp(&fake);
+    fake.hang_up();
+    let mut buf = [0u8; 16];
+    let err = sock.recv_from(&mut buf, WAIT).unwrap_err();
+    assert!(err.to_string().contains("closed the connection"), "{err}");
+    // A new one works: nothing of the old one is in the way.
+    allocate_tcp(&fake);
 }
