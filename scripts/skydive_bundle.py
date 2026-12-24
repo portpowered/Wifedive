@@ -68,7 +68,8 @@ def main() -> int:
                 with open(src, "rb") as f:
                     t.addfile(info, f)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (out / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n")
+    # As bytes: text mode ends the line with CRLF on Windows, and `sha256sum -c` then looks for "<name>\r".
+    (out / (archive.name + ".sha256")).write_bytes(f"{digest}  {archive.name}\n".encode())
     print(f"{archive} {digest}")
     return 0
 

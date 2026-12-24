@@ -6,6 +6,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Windows Skydive bundle's `.sha256` file** has plain line endings, so `sha256sum -c` accepts it. In
+  0.8.5 the check fails, though the checksum in the file is right.
+
 ## [0.8.5] - 2026-12-23
 
 The first release since 0.8.3: 0.8.4 was tagged but never published, because its macOS Skydive
