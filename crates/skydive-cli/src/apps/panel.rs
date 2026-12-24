@@ -51,6 +51,8 @@ pub struct Panel {
     pointer: Point,
     cursors: [Point; 2],
     owner: Option<bool>,
+    arrow: Option<(Key, bool)>,
+    pub agent_status: &'static str,
     drag: Option<Drag>,
     editor: Editor,
     voices: Voices,
@@ -81,6 +83,8 @@ impl Panel {
             pointer: (0, 0),
             cursors: [(0, 0); 2],
             owner: None,
+            arrow: None,
+            agent_status: "",
             drag: None,
             editor: Editor::default(),
             voices: Voices::default(),
@@ -126,7 +130,7 @@ impl Panel {
         {
             self.text(410, 28, 2, RED, "SIMULATION");
         } else if matches!(self.device, Device::Ring(_) | Device::Robot(_)) {
-            self.text(410, 28, 2, RED, "CAM + AUDIO");
+            self.text(410, 28, 2, RED, if self.memory.voice.is_some() { "CAM + VOICE REC" } else { "CAM + AUDIO" });
         }
         let recording = self.memory.clip.is_some();
         self.button((620, 14, 144, 44), "Save image", Command::Snap, false);
@@ -153,8 +157,11 @@ impl Panel {
                 self.button((625, 310, 155, 88), "Reset", Command::Count(0), false);
             }
         }
+        if self.tab == Tab::RingCamera && !self.agent_status.is_empty() {
+            self.text(410, 48, 1, MINT, self.agent_status);
+        }
         let hint = if self.tab == Tab::RingCamera && self.message.is_empty() {
-            "Tap for one step. Hold to sweep. Release to stop. New opens the writer."
+            "Tap to step. Hold a direction or arrow key to pan. Release to stop."
         } else {
             &self.message
         };
@@ -260,12 +267,52 @@ impl Panel {
             }
         }
     }
+    pub fn recover_controller(&mut self, err: &Failure) {
+        self.owner = None;
+        self.release(true);
+        self.head.emergency();
+        if err.0.code == portos_jsonrpc::error_codes::OUTCOME_UNKNOWN {
+            self.head.uncertain = true;
+            self.head.blocked = true;
+            self.message = "Move unconfirmed. Check view, then Set origin. No retry.".into();
+        } else {
+            self.message = format!("Stopped: {}", err.message().chars().take(64).collect::<String>());
+        }
+        eprintln!("Controller: {}", self.message);
+    }
+    pub fn frame_age_ms(&self) -> Option<u128> {
+        self.last_frame.map(|t| t.elapsed().as_millis())
+    }
+
+    fn arrow_action(&mut self, action: &Action, local: bool) -> bool {
+        let (Action::Key(k) | Action::Release(k)) = *action else { return false };
+        let Some(i) = [Key::ARROW_UP, Key::ARROW_DOWN, Key::ARROW_LEFT, Key::ARROW_RIGHT].iter().position(|key| *key == k) else {
+            return false;
+        };
+        if matches!(action, Action::Release(_)) {
+            if self.arrow == Some((k, local)) {
+                self.release(false);
+            }
+        } else if self.arrow.is_none() && self.owner.is_none() {
+            self.moves += 1;
+            self.press(i);
+            if self.pressed_direction().is_some() {
+                self.arrow = Some((k, local));
+                self.gesture_tick();
+            }
+        }
+        true
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn action(&mut self, action: Action) -> Result<(), Failure> {
         #[cfg(feature = "viewer")]
         let (local, action) = if let Action::Local(a) = action { (true, *a) } else { (false, action) };
         #[cfg(not(feature = "viewer"))]
         let local = false;
+        if self.tab == Tab::RingCamera && self.arrow_action(&action, local) {
+            return Ok(());
+        }
         if self.tab == Tab::Piano {
             if local && matches!(action, Action::Text(_)) {
                 return Ok(());
@@ -294,6 +341,9 @@ impl Panel {
             self.drag = None;
             self.command(Command::Ring(Control::Stop))?;
             self.draw();
+            return Ok(());
+        }
+        if self.arrow.is_some() && matches!(action, Action::Pointer(_) | Action::Button(_)) {
             return Ok(());
         }
         if matches!(action, Action::Pointer(_) | Action::Button(_)) && self.owner.is_some_and(|owner| owner != local) {

@@ -69,6 +69,17 @@ impl View {
                 }
             }
             fn set_key_state(&mut self, k: minifb::Key, down: bool) {
+                let arrow = match k {
+                    minifb::Key::Left => Some(Key::ARROW_LEFT),
+                    minifb::Key::Right => Some(Key::ARROW_RIGHT),
+                    minifb::Key::Up => Some(Key::ARROW_UP),
+                    minifb::Key::Down => Some(Key::ARROW_DOWN),
+                    _ => None,
+                };
+                if let Some(key) = arrow {
+                    let _ = self.0.send(Action::Local(Box::new(if down { Action::Key(key) } else { Action::Release(key) })));
+                    return;
+                }
                 let name = format!("{k:?}");
                 if name.len() == 1
                     && let Some(key) = name.chars().next().and_then(Key::letter)

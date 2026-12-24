@@ -108,6 +108,12 @@ struct RunArgs {
     /// Capture the panel and incoming audio immediately.
     #[arg(long, requires = "application")]
     record: bool,
+    /// Save incoming Ring or Roborock audio to a local WAV and enable timings for this run.
+    #[arg(long, requires = "application", conflicts_with = "no_record_voice")]
+    record_voice: bool,
+    /// Skip a scheduled voice recording on this run.
+    #[arg(long, requires = "application")]
+    no_record_voice: bool,
     /// Save an initial picture in session memories.
     #[arg(long, requires = "application")]
     snapshot: bool,
@@ -310,8 +316,9 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             stop.stop();
         });
     }
+    let mut progress = apps::Progress::default();
     let result = if let Some(tab) = args.application {
-        apps::run(tab, args, &stop, session.as_mut())
+        apps::run(tab, args, &stop, session.as_mut(), &mut progress)
     } else if args.grid {
         run_grid(args, &stop, session.as_mut())
     } else if args.race {
@@ -327,9 +334,9 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             start: started.0,
             seconds: started.1.elapsed().as_secs_f64(),
             end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
-            moves: ended.map_or(0, |e| e.moves),
+            moves: ended.map_or(progress.moves, |e| e.moves),
             reaction_ms: ended.and_then(|e| e.reaction_ms),
-            recording: ended.and_then(|e| e.recording.clone()),
+            recording: ended.and_then(|e| e.recording.clone()).or(progress.recording),
         };
         match (s.finish(&line), &result) {
             (Err(e), Ok(_)) => return Err(e.into()),
@@ -615,13 +622,16 @@ fn connect(
     default_instructions: &str,
     session: Option<&mut Session>,
 ) -> Result<skydive::Call, Failure> {
-    let instructions = match args.instructions.as_deref() {
+    let mut instructions = match args.instructions.as_deref() {
         Some(text) => match text.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
             None => text.to_owned(),
         },
         None => default_instructions.to_owned(),
     };
+    if args.application == Some(apps::Tab::RingCamera) && args.instructions.is_some() {
+        instructions.push_str("\nRing controls when asked to move: tap to step, click Sweep L 2s or Sweep R 2s once to pan, or hold an arrow key and release to stop. Wait for completion. Never repeat an uncertain turn.");
+    }
     builder = builder.instructions(instructions);
     if let Some(path) = &args.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));

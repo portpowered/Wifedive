@@ -25,6 +25,8 @@ pub fn define(m: &mut Memory, line: &str) -> Result<(), Failure> {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent RTC, motion and homing states.
 pub struct Head {
+    pub trace: super::Timings,
+    pub blocked: bool,
     queue: Program,
     hold: Option<(usize, u32)>,
     pending: Option<Motor>,
@@ -68,6 +70,9 @@ impl Head {
         }
         Ok(head)
     }
+    pub fn stopping(&self) -> bool {
+        self.pending.as_ref().is_some_and(Motor::cancelled)
+    }
     pub fn active(&self) -> bool {
         self.hold.is_some()
             || self.pending.is_some()
@@ -97,6 +102,9 @@ impl Head {
         }
     }
     pub fn check_controls(&self) -> Result<(), Failure> {
+        if self.blocked && self.queue.iter().any(|s| matches!(s, Step::Turn(..) | Step::Home)) {
+            return Err(Failure::usage("Check camera and Set origin before moving"));
+        }
         if self.queue.iter().any(|step| match step {
             Step::Turn(i, ms) => !self.controls[usize::from(ms.is_some())][*i],
             Step::Home => !self.controls[0].iter().all(|v| *v),
@@ -142,6 +150,7 @@ impl Head {
     fn accept(&mut self, i: usize, moved: f64) -> Result<(), Failure> {
         let axis = i / 2;
         self.offset[axis] += if i.is_multiple_of(2) { moved } else { -moved };
+        self.trace.event(||serde_json::json!({"ptz":"position","direction":DIRECTIONS[i],"moved_deg":moved,"tilt_deg":self.offset[0],"pan_deg":-self.offset[1],"uncertain":self.uncertain}));
         eprintln!("Ring step {} moved={moved:.2} tilt={} left={}", DIRECTIONS[i], self.offset[0], self.offset[1]);
         if moved <= 0. {
             self.hold = None;
@@ -169,7 +178,13 @@ impl Head {
             let i = job.direction;
             let timed = job.ms.is_some();
             eprintln!("Ring receipt after {}ms", job.started.elapsed().as_millis());
-            let Some(p) = job.join().map_err(failure)? else { return Ok(()) };
+            let started = job.started;
+            let receipt = job.join().map_err(failure);
+            self.trace.event(|| {
+                serde_json::json!({"ptz":"receipt","direction":DIRECTIONS[i],"wait_ms":started.elapsed().as_millis(),
+                "ok":receipt.is_ok(),"cancelled_before_send":matches!(receipt,Ok(None))})
+            });
+            let Some(p) = receipt? else { return Ok(()) };
             if self.returning && self.home_turns > 0 && p.moved > self.offset[i / 2].abs() + 6.0 {
                 self.uncertain = true;
             }
@@ -193,6 +208,9 @@ impl Head {
         Ok(())
     }
     fn turn(&mut self, device: &mut Device, i: usize, ms: Option<u32>) -> Result<(), Failure> {
+        if self.blocked {
+            return Err(Failure::usage("Check camera and Set origin before moving"));
+        }
         match device {
             Device::Ring(c) => {
                 if !c.rtc().connected()
@@ -200,9 +218,10 @@ impl Head {
                 {
                     return Err(Failure::failed("Ring video stale. Motion cancelled"));
                 }
-                self.pending = Some(Motor::start(Arc::clone(c), i, ms));
+                self.pending = Some(Motor::start(Arc::clone(c), i, ms, self.trace.clone()));
             }
             Device::TestHead(scene) => {
+                self.trace.event(|| serde_json::json!({"ptz":"request","direction":DIRECTIONS[i],"duration_ms":ms,"simulated":true}));
                 let distance = scene.turn(i, ms);
                 self.accept(i, distance)?;
                 self.due = Some(Instant::now() + Duration::from_millis(u64::from(ms.unwrap_or(85))));
@@ -347,6 +366,8 @@ impl Head {
         if self.active() {
             return Err(Failure::failed("stop before setting origin"));
         }
+        self.blocked = false;
+        self.trace.event(|| serde_json::json!({"ptz":"origin"}));
         self.offset = [0.; 2];
         self.previous = None;
         self.uncertain = false;

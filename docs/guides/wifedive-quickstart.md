@@ -48,7 +48,9 @@ wifedive run --application ring --endpoint-id "$RING_ID" --session-id room --vie
 **Live runs can move the camera and make sounds in the room.** Ring plays
 a short start and end cue by default when it has speaker access. Toggle
 each cue beside **Init** and **End**. Tap a direction for a step or hold
-to pan. Release to stop. **STOP** also clears queued movement and sound.
+to pan. Release to stop. Arrow keys work too. Click **Sweep L 2s** or
+**Sweep R 2s** for one smooth turn. **STOP** clears movement and sound.
+After a missing receipt, check the picture before using **Set origin**.
 
 ## Ask the agent to operate it
 
@@ -67,6 +69,22 @@ Add `--snapshot` to save the first picture or `--record` for a clip.
 **Save image**, **Record** and **Stop rec** work in the panel too.
 `--timings` writes local, action, network and estimated model timings to
 `memories/timings.jsonl`. The server does not report exact inference time.
+
+## Compare voice requests and camera actions
+
+With permission from everyone in earshot, add `--record-voice` to a camera run.
+
+```sh
+wifedive run --application ring --endpoint-id "$RING_ID" --session-id room --view --record-voice
+wifedive sessions show room
+```
+
+While **CAM + VOICE REC** is visible, incoming audio from the camera,
+including background conversations, goes to a local `memories/voice-*.wav`.
+End the run to stop. The file stays in the session until deleted.
+Timings turn on automatically. Use the WAV sample offsets in
+`memories/timings.jsonl` to line up speech with button presses, pan
+receipts and errors. See [recording details](cli.md).
 
 ## Macros and piano
 

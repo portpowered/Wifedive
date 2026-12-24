@@ -1009,9 +1009,12 @@ speaker. A forced exit or broken stream can prevent the farewell.
 On an explicit shared-speaker conflict the client requests a receive-only
 session. Check speaker status under the macro library before sending sound.
 
-**Drive.** In Auto, tap a blue direction for one step. Hold for 320 ms to
-start a smooth fixed-speed turn, then release to stop. The Auto button cycles
-through Step, Hold and Auto. Hold starts immediately. As long as the button stays down, the client
+**Drive.** Tap an arrow key or a blue direction in Auto for one step.
+A sustained press starts a fixed-speed pan after 320 ms locally or 150 ms
+for agent input. Release to stop. **Sweep L 2s** and **Sweep R 2s** each send
+one bounded pan. The Auto button cycles the pointer through Step, Hold and
+Auto. Hold starts immediately. Arrow keys always use tap or hold.
+As long as the direction stays down, the client
 requests another two-second move after each successful receipt. There may
 be a short pause between moves. The hold ends on release, zero travel,
 stale video, loss of control or after eight moves. Release and press again
@@ -1019,7 +1022,10 @@ to start another sweep.
 Leaving the button, losing focus or changing tabs cancels a hold. **STOP**
 clears the queue and cancels audio. A discrete step already sent can finish.
 A timed turn has its own limit at the provider even if Stop cannot get through.
-A lost receipt is an unknown outcome. Check the view before moving again.
+In an interactive session, a motion or speaker error stops the current
+sequence. A lost receipt blocks further turns. Check the view and use
+**Set origin** before moving again. There is no automatic retry. Scripted
+macros and tracking report the failure and stop.
 
 **Home** estimates the initial position from acknowledged displacements.
 **Set origin** makes the current view Home. Reopening establishes a new origin.
@@ -1145,9 +1151,27 @@ root with `--store PATH`. Local files are unencrypted.
   with the clip folder shown by `wifedive sessions show NAME`. The exporter
   reads local PNGs and PCM, accounts for the initial audio delay, and
   refuses to overwrite the destination.
+- **`--record-voice`** saves incoming Ring or Roborock camera audio, including
+  background sound and other voices, as `memories/voice-<id>.wav` and enables
+  timings. This records the 48 kHz mono input before network transmission,
+  including while you use another tab. It does not open the Mac microphone
+  or confirm which packets reached the service. **CAM + VOICE REC** stays
+  visible until the run ends. **Stop rec** controls the separate panel clip.
+  Allow about 346 MB per hour. The WAV is unencrypted. It stays local until
+  you remove it or delete the session. Only record with permission.
+  To arm just the next live camera run with an agent, create an empty
+  `memories/record-voice-next` in that session. The first audio packet
+  consumes this file. Delete it to cancel or use `--no-record-voice` to skip
+  one run. Other sessions and simulated runs stay unchanged.
 - **`--timings`** appends elapsed times, local render and action durations,
   network round-trip time, reaction and model estimates and final transport
-  statistics to `memories/timings.jsonl`. The model estimate subtracts
+  statistics to `memories/timings.jsonl`. Each run starts with a wall-clock
+  anchor. Version 2 records agent and local pointer coordinates, direction
+  keys, press and release durations, pan requests and receipts, camera
+  freshness, microphone levels, outgoing packet counts and errors. Treat
+  coordinates as sensitive. For a voice recording, match WAV
+  `sample_offset / 48000` seconds with `received_ms` in the same run.
+  Use these anchors across gaps in incoming audio. The model estimate subtracts
   network time from the observed agent response. It includes other remote
   delays. The server supplies no exact inference clock. Unavailable samples
   are null. The log excludes pictures, audio, typed content and tokens.

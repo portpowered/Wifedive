@@ -93,15 +93,25 @@ impl Panel {
                 self.field(i, r);
                 self.cell(rect([B::Go, B::Play][i]), ["Go", "Play"][i], C::Run(i), [MOVE_FILL, SOUND_FILL][i], false);
             }
-            let hint = if self.studio.draft.focus == 0 {
-                "UP  L0.3  W0.5  HOME  @nod   or   name=steps"
-            } else {
-                "C4  C5~G6  -  /fast  or  droid happy 1 #1"
-            };
-            self.text(7, 481, 2, MUTED, hint);
+            for (i, x, label) in [(2, 6, "Sweep L 2s"), (3, 170, "Sweep R 2s")] {
+                self.cell(
+                    (x, 475, 156, 32),
+                    label,
+                    C::Sweep(i),
+                    if self.head.controls[1][i] { MOVE_FILL } else { GREYED_FILL },
+                    self.head.active() && self.head.label == crate::apps::ring::DIRECTIONS[i],
+                );
+            }
+            self.text(338, 485, 2, MUTED, if self.studio.draft.focus == 0 { "L0.3 R1 W0.5 HOME" } else { "happy sad curious" });
             let [tilt, left] = self.head.offset;
             let status = if self.head.uncertain { "Set origin".into() } else { format!("Pan {:+.1}  Tilt {tilt:+.1} est", -left) };
-            let state = if self.head.active() { format!("Run {}", self.head.label) } else { "Idle".to_owned() };
+            let state = if self.head.stopping() {
+                "Stopping".into()
+            } else if self.head.active() {
+                format!("Run {}", self.head.label)
+            } else {
+                "Idle".to_owned()
+            };
             self.text(7, 513, 2, MINT, &format!("{status}  {}", state.chars().take(20).collect::<String>()));
         } else {
             self.editor();

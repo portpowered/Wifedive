@@ -20,6 +20,9 @@ Each release also calls out every change to permissions, data retention, network
   macros, bounded hold-to-pan and estimated return to origin. Piano uses the
   connected speaker when available. Camera output uses a 64 kbps Opus audio
   profile with mixing headroom and a short drain after each cue.
+- Ring accepts arrow-key holds and one-click two-second sweeps. Interactive
+  sessions stop motion and stay open after a recoverable error. Happy, Sad
+  and Curious use distinct recorded effects.
 
 ### Security and privacy
 
@@ -29,6 +32,9 @@ Each release also calls out every change to permissions, data retention, network
   incoming camera audio to Skydive, including while another tab is selected.
   The separate Mac computer-use command needs Accessibility and Screen
   Recording for the applications you allow.
+- Optional `--record-voice` saves incoming camera sound to a local WAV and
+  enables diagnostic timings. Timings include panel coordinates, gesture
+  durations, camera receipts and audio health. They exclude raw media.
 - Local media, boards and optional timings are unencrypted in the named
   session. Shared camera macros and cue settings persist across session
   deletion. Small histories travel in the opening snapshot. If the server

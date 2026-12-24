@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Control {
     Mode,
+    Sweep(usize),
     Origin,
     Stop,
     Home,
@@ -196,6 +197,9 @@ impl Studio {
     }
 }
 impl Panel {
+    pub(in crate::apps) fn pressed_direction(&self) -> Option<usize> {
+        self.studio.press.as_ref().map(|p| p.direction)
+    }
     pub(in crate::apps) fn gesture_tick(&mut self) {
         let Some(p) = &mut self.studio.press else { return };
         if p.moving.is_some() && !self.head.holding() {
@@ -203,26 +207,41 @@ impl Panel {
             self.message = "Hold ended. Release before moving again".into();
             return;
         }
-        if p.moving.is_some() || self.studio.mode == 1 {
+        if p.moving.is_some() || self.studio.mode == 1 && self.arrow.is_none() {
             return;
         }
-        if self.studio.mode == 0 && p.at.elapsed() < Duration::from_millis(320) {
+        // Local clicks get a longer tap window. Short model holds need most of
+        // their requested duration for travel. Arrow taps also step on release.
+        let threshold = if self.owner == Some(true) || self.arrow.is_some_and(|(_, local)| local) { 320 } else { 150 };
+        if (self.studio.mode != 2 || self.arrow.is_some()) && p.at.elapsed() < Duration::from_millis(threshold) {
             return;
         }
         if !self.head.controls[1][p.direction] {
             self.message = "Hold unavailable. Use Step".into();
             self.studio.press = None;
+            self.arrow = None;
+            return;
+        }
+        // Keep polling only while this physical gesture remains down. A prior
+        // interrupted move must report its outcome before another may begin.
+        if self.head.stopping() {
+            self.message = "Finishing prior turn. Keep holding to pan".into();
             return;
         }
         let i = p.direction;
         match self.head.hold(i) {
             Ok(()) => {
+                self.head
+                    .trace
+                    .event(|| serde_json::json!({"gesture":"hold","direction":ring::DIRECTIONS[i],"threshold_ms":ms(p.at.elapsed())}));
                 p.moving = Some(Instant::now());
                 self.message = "Holding. Release to stop".into();
             }
             Err(e) => {
+                self.head.trace.error("hold", &e);
                 self.message = e.0.message;
                 self.studio.press = None;
+                self.arrow = None;
             }
         }
     }
@@ -244,11 +263,16 @@ impl Panel {
         }
     }
     pub(super) fn release(&mut self, cancel: bool) {
+        self.arrow = None;
         if cancel && self.tab == Tab::Piano && !self.head.announcing {
             self.head.speaker.stop();
         }
         let Some(p) = self.studio.press.take() else { return };
         let name = ring::DIRECTIONS[p.direction];
+        self.head.trace.event(|| {
+            serde_json::json!({"gesture":"release","direction":name,"cancelled":cancel,
+             "held_ms":ms(p.at.elapsed()),"motion_ms":p.moving.map(|t|ms(t.elapsed()))})
+        });
         if let Some(start) = p.moving {
             self.head.stop();
             self.message = "Turn stopped".into();
@@ -263,7 +287,10 @@ impl Panel {
         } else if !cancel {
             match self.head.start(&self.memory, name) {
                 Ok(()) => self.studio.record(name, false, p.at),
-                Err(e) => self.message = e.0.message,
+                Err(e) => {
+                    self.head.trace.error("step", &e);
+                    self.message = e.0.message;
+                }
             }
         }
     }
@@ -297,6 +324,7 @@ impl Panel {
             self.studio.draft.confirm = None;
         }
         if let Err(e) = self.dispatch(c) {
+            self.head.trace.error("control", &e);
             self.message = e.0.message;
         }
     }
@@ -317,6 +345,18 @@ impl Panel {
             C::Origin => {
                 self.head.origin()?;
                 self.message = "Current position is Home".into();
+            }
+            C::Sweep(i) => {
+                if self.frame_age_ms().is_none_or(|age| age > 2000) {
+                    return Err(Failure::usage("Wait for fresh video"));
+                }
+                if !self.head.controls[1][i] {
+                    return Err(Failure::usage("Sweep unavailable. Use Step"));
+                }
+                self.head.trace.event(|| serde_json::json!({"gesture":"sweep","direction":ring::DIRECTIONS[i]}));
+                self.head.play([Step::Turn(i, Some(ring::HOLD_MS))].into(), ring::DIRECTIONS[i])?;
+                self.studio.record(if i == 2 { "L2" } else { "R2" }, false, Instant::now());
+                self.message = format!("Sweeping {} for 2s. STOP cancels.", ring::DIRECTIONS[i]);
             }
             C::Mode => self.studio.mode = (self.studio.mode + 1) % 3,
             C::Filter(i) => {
@@ -685,5 +725,14 @@ impl Panel {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Panel {
+    pub(in crate::apps) fn elapse_press(&mut self, duration: Duration) {
+        if let Some(p) = &mut self.studio.press {
+            p.at -= duration;
+        }
     }
 }

@@ -102,7 +102,9 @@ fn device_pcm_reaches_the_skydive_audio_track() {
         frames.push_at(Frame::Rgba { width: W, height: H, stride: W as usize * 4, pixels: &pixels }, now);
         let pcm = (0..960).map(|i| if i % 120 < 60 { 12000 } else { -12000 }).collect();
         tx.send(skydive_rtc::AudioChunk { pcm, received: now }).unwrap();
-        assert_eq!(drain_audio(&rx, Some(&mic), &mut memory).unwrap(), 960);
+        let mut stats = AudioStats::default();
+        drain_audio(&rx, Some(&mic), &mut memory, &mut stats).unwrap();
+        assert_eq!(stats.samples, 960);
         std::thread::sleep(Duration::from_millis(20).saturating_sub(now.elapsed()));
     }
     assert!(call.audio_packets_sent() >= 5);
@@ -357,8 +359,8 @@ fn mute_and_assignment_are_per_device_and_broken_cues_do_not_run() {
     assert_eq!(other.muted, [false, false]);
     assert_eq!(other.cue(1), "die");
     p.memory.library.cues[1] = Some("nod".into());
-    let mut timing = Timings::open(&p.memory, true).unwrap();
-    assert!(!cue(&mut p, &mut timing, 1).unwrap());
+    let timing = Timings::open(&p.memory, true).unwrap();
+    assert!(!cue(&mut p, &timing, 1).unwrap());
     assert!(!p.head.active());
 }
 
@@ -580,4 +582,102 @@ fn check_piano_output(p: &mut Panel) {
     assert!(written >= 12);
     tap(p, 200, 94);
     assert_eq!(p.piano_route(), 0);
+}
+
+#[test]
+fn ring_arrow_taps_step_and_sustained_keys_wait_for_matching_release() {
+    use skydive::Key;
+    let root = tempfile::tempdir().unwrap();
+    let mut p = simulated_panel(&root.path().join("a"));
+    p.action(Action::Key(Key::ARROW_LEFT)).unwrap();
+    p.action(Action::Release(Key::ARROW_LEFT)).unwrap();
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    assert_eq!(p.head.offset, [0., 15.]);
+    p.action(Action::Key(Key::ARROW_RIGHT)).unwrap();
+    p.elapse_press(Duration::from_millis(180));
+    p.gesture_tick();
+    assert!(p.head.holding());
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    assert_eq!(p.head.offset, [0., -53.]);
+    for input in [Action::Button(false), Action::Key(Key::ARROW_RIGHT), Action::Release(Key::ARROW_LEFT)] {
+        p.action(input).unwrap();
+        assert!(p.head.holding());
+    }
+    p.action(Action::Release(Key::ARROW_RIGHT)).unwrap();
+    assert!(!p.head.active());
+}
+
+#[test]
+fn ring_sweep_stop_and_recovery_never_repeat_an_unconfirmed_move() {
+    let root = tempfile::tempdir().unwrap();
+    let mut p = simulated_panel(&root.path().join("a"));
+    tap(&mut p, 65, 491);
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    assert_eq!(p.head.offset, [0., 68.]);
+    tap(&mut p, 690, 181);
+    assert!(!p.head.active());
+    p.recover_controller(&device::failure(skydive_roborock::RobotError::OutcomeUnknown("unconfirmed".into())));
+    assert!(p.head.blocked);
+    tap(&mut p, 243, 490);
+    assert!(!p.head.active());
+    tap(&mut p, 856, 152);
+    assert!(!p.head.blocked);
+    tap(&mut p, 243, 490);
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    assert_eq!(p.head.offset, [0., -68.]);
+    p.recover_controller(&Failure::failed("Camera speaker interrupted"));
+    assert!(!p.head.active() && !p.head.blocked);
+}
+
+#[test]
+fn one_shot_voice_and_trace_preserve_pcm_and_motion_without_typed_text() {
+    let root = tempfile::tempdir().unwrap();
+    let mut p = simulated_panel(&root.path().join("a"));
+    let dir = p.memory.dir.clone();
+    let marker = dir.join(voice::NEXT);
+    std::fs::write(&marker, []).unwrap();
+    let t = Timings::open(&p.memory, true).unwrap();
+    p.head.trace = t.clone();
+    let (audio, path) = voice::Voice::open(&dir, &t, true).unwrap();
+    p.memory.voice = Some(audio);
+    assert!(marker.exists());
+    let now = Instant::now();
+    let pcm = vec![-431_i16; 48_000];
+    let (tx, rx) = mpsc::channel();
+    tx.send(skydive_rtc::AudioChunk { pcm: pcm.clone(), received: now }).unwrap();
+    let mut stats = AudioStats::default();
+    drain_audio(&rx, None, &mut p.memory, &mut stats).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), skydive_roborock::portos::wav(&pcm));
+    assert_eq!(stats.peak, 431);
+    assert!(!marker.exists());
+    let (tx, rx) = mpsc::channel();
+    tx.send(Action::Text("secret-text".into())).unwrap();
+    apply_actions(&mut p, &rx, &t).unwrap();
+    tap(&mut p, 65, 491);
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    t.error("controller", &Failure::failed("Ring video stale. Motion cancelled"));
+    p.memory.voice = None;
+    let events = std::fs::read_to_string(dir.join("timings.jsonl")).unwrap();
+    assert!(!events.contains("secret-text"));
+    let events: Vec<Value> = events.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert!(events.iter().any(|v| v["sample_offset"] == 0 && v["received_ms"].is_number()));
+    assert!(events.iter().any(|v| v["input"] == "text" && v["source"] == "agent"));
+    assert!(events.iter().any(|v| v["ptz"] == "request" && v["duration_ms"] == 2000));
+    assert!(events.iter().any(|v| v["category"] == "stale_video"));
+    assert!(events.iter().any(|v| v["voice"] == "end" && v["samples"] == 48000));
+}
+
+#[test]
+fn expressive_presets_resolve_to_distinct_samples_and_keep_the_alarm_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let p = simulated_panel(&root.path().join("a"));
+    let saved = |name| ring::book::sound(&p.memory, name, false).unwrap().samples;
+    for name in ["happy", "sad", "curious"] {
+        let samples = saved(name);
+        assert_eq!(samples, ring::book::pcm(&format!("pet {name}")).unwrap());
+        assert_ne!(samples, saved("alarm"));
+        assert!(samples.iter().any(|s| s.unsigned_abs() > 1024));
+    }
+    assert_ne!(saved("happy"), saved("sad"));
+    assert!(ring::book::validate_cue(&p.memory, "happy").is_ok());
 }

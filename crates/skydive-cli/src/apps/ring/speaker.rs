@@ -76,6 +76,8 @@ impl Mix {
             }
         }
         if self.failed {
+            // A dropped frame must not poison every later cue's drain target.
+            self.expected = rtc.outgoing_audio();
             self.voices.clear();
             self.flush = 0;
             self.tail = None;
@@ -99,6 +101,7 @@ fn limit(sum: &[i32; 960], level: &mut i32) -> [i16; 960] {
 }
 #[derive(Default)]
 pub struct Lane {
+    pub trace: super::super::Timings,
     inner: Arc<Mutex<Mix>>,
     worker: Option<JoinHandle<()>>,
     simulated: Option<Instant>,
@@ -137,6 +140,17 @@ impl Lane {
         }
     }
     pub fn submit(&mut self, device: &Device, m: &Memory, a: Audio, key: Option<usize>) -> Result<(), Failure> {
+        self.trace.event(|| {
+            let name = match a.name.trim_start_matches('@') {
+                "happy" | "pet happy" => "happy",
+                "sad" | "pet sad" => "sad",
+                "curious" | "pet curious" => "curious",
+                "pop" | "chirp" | "initiate" | "die" => a.name.trim_start_matches('@'),
+                _ if key.is_some() => "piano",
+                _ => "custom",
+            };
+            serde_json::json!({"speaker":name,"duration_ms":a.ms(),"available":Self::ready(device)})
+        });
         if !Self::ready(device) {
             return Err(Failure::failed("Camera speaker unavailable"));
         }

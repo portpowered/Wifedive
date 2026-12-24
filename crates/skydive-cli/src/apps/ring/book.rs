@@ -14,14 +14,14 @@ use std::{
 const BUILTIN: &[(&str, &str)] = &[
     ("nod", "up,pause,down"),
     ("shake", "left,right,right,left"),
-    ("happy", "|droid happy 1 #1"),
-    ("sad", "|droid sad 1.2 #1"),
+    ("happy", "|pet happy"),
+    ("sad", "|pet sad"),
     ("hello", "chirp,up,down"),
     ("chirp", "|chirp"),
     ("pop", "|pop"),
     ("yes", "U0.2 D0.2|pop"),
     ("no-shake", "L0.3 R0.6 L0.3|sad"),
-    ("curious", "|droid curious 0.9 #1"),
+    ("curious", "|pet curious"),
     ("alarm", "|droid alarm 1 #1"),
     ("excited", "U0.2 D0.2 U0.2 D0.2|happy"),
     ("thinking", "U0.2 W0.5 D0.2"),
@@ -194,6 +194,9 @@ pub fn pinned(m: &Memory, name: &str) -> bool {
 
 pub fn pcm(text: &str) -> Result<Vec<i16>, Failure> {
     let bytes: &[u8] = match text {
+        "pet happy" => include_bytes!("../../../assets/happy.s16le"),
+        "pet sad" => include_bytes!("../../../assets/sad.s16le"),
+        "pet curious" => include_bytes!("../../../assets/curious.s16le"),
         "pop" => include_bytes!("../../../assets/pop.s16le"),
         "chirp" => include_bytes!("../../../assets/chirp.s16le"),
         _ if text.starts_with("keys ") => return performance(&text[5..]),

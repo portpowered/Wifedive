@@ -19,16 +19,36 @@ pub struct Motor {
     task: JoinHandle<Result<Option<Position>, RobotError>>,
 }
 impl Motor {
-    pub fn start(cam: Arc<PortOsCamera>, direction: usize, ms: Option<u32>) -> Self {
+    pub fn start(cam: Arc<PortOsCamera>, direction: usize, ms: Option<u32>, trace: super::super::Timings) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&cancel);
         let started = Instant::now();
         let task = thread::spawn(move || {
-            let result = execute(direction, ms, &cancelled, || cam.turn(DIRECTIONS[direction], ms), || cam.stop_axis(direction >= 2));
+            let result = execute(
+                direction,
+                ms,
+                &cancelled,
+                || {
+                    trace.event(|| serde_json::json!({"ptz":"request","direction":DIRECTIONS[direction],"duration_ms":ms}));
+                    cam.turn(DIRECTIONS[direction], ms)
+                },
+                || {
+                    let t = Instant::now();
+                    let response = cam.stop_axis(direction >= 2);
+                    trace.event(|| {
+                        serde_json::json!({"ptz":"stop","direction":DIRECTIONS[direction],"wait_ms":t.elapsed().as_millis(),
+                    "ok":response.is_ok(),"moved_deg":response.as_ref().ok().map(|p|p.moved)})
+                    });
+                    response
+                },
+            );
             eprintln!("Ring motor {} elapsed={}ms", DIRECTIONS[direction], started.elapsed().as_millis());
             result
         });
         Self { direction, ms, started, cancel, task }
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
     }
     pub fn interrupt(&self) {
         if !self.cancel.swap(true, Ordering::AcqRel) {
