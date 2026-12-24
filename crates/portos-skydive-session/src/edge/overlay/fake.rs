@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use portos_skydive_input::coords::{DisplayRect, Mapper};
 use portos_skydive_input::executor::EpochMaps;
 use portos_skydive_overlay::window::{Rect, WindowSurface, WindowTeardown};
-use portos_skydive_overlay::{Command, Point, Pt, Rgba};
+use portos_skydive_overlay::{Command, Point, Pt, Rgba, Tool};
 use portos_skydive_transport::profile::Size;
 
 use super::{OverlayStart, OverlayThread};
@@ -21,8 +21,11 @@ pub enum Recorded {
     Review(bool),
 }
 
+/// Told of each label (`text1`) the model draws.
+pub type LabelTap = Box<dyn FnMut(&str) + Send>;
+
 #[derive(Clone, Default)]
-pub struct FakeOverlay(Arc<Mutex<Surface>>);
+pub struct FakeOverlay(Arc<Mutex<Surface>>, Option<Arc<Mutex<LabelTap>>>);
 
 #[derive(Default)]
 struct Surface {
@@ -37,6 +40,13 @@ struct Surface {
 }
 
 impl FakeOverlay {
+    /// A surface that tells `labels` the text of each `text1` label once it is drawn: not its
+    /// previews, and not one with no text. Runs on the overlay's thread: return quickly.
+    #[must_use]
+    pub fn with_labels(labels: Arc<Mutex<LabelTap>>) -> FakeOverlay {
+        FakeOverlay(Arc::default(), Some(labels))
+    }
+
     #[must_use]
     pub fn messages(&self) -> Vec<Recorded> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).messages.iter().cloned().collect()
@@ -145,6 +155,13 @@ impl WindowSurface for FakeOverlay {
     }
 
     fn presented(&mut self, cmd: &Command<'_>, empty: bool) {
+        if let Command::Ink(ink) = cmd
+            && Tool::parse(ink.tool) == Some(Tool::Text1)
+            && let Some(text) = ink.text.filter(|t| !t.is_empty())
+            && let Some(labels) = &self.1
+        {
+            (labels.lock().unwrap_or_else(PoisonError::into_inner))(text);
+        }
         self.record(match cmd {
             Command::Ink(ink) => Recorded::Draw {
                 tool: ink.tool.into(),

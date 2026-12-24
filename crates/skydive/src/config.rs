@@ -8,6 +8,7 @@ use portos_skydive_input::coords::{DisplayRect, Mapper};
 use portos_skydive_input::edge::InputEpoch;
 use portos_skydive_input::executor::{Config as ExecutorConfig, FixedMap};
 use portos_skydive_session::edge::input::{InputStart, SinkLane};
+use portos_skydive_session::edge::overlay::LabelTap;
 use portos_skydive_transport::synthetic::FRAME_RATE;
 
 use crate::audio::Samples;
@@ -42,6 +43,7 @@ pub struct Config {
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) stop: Option<Stop>,
     pub(crate) sent: Option<SentTap>,
+    pub(crate) labels: Option<LabelTap>,
     pub(crate) store: Option<Store>,
     pub(crate) audio: Option<Samples>,
     pub(crate) effort: Option<Effort>,
@@ -115,6 +117,7 @@ pub struct ConfigBuilder {
     connect_timeout: Option<Duration>,
     stop: Option<Stop>,
     sent: Option<SentTap>,
+    labels: Option<LabelTap>,
     store: Option<Store>,
     audio: Option<Samples>,
     effort: Option<Effort>,
@@ -142,6 +145,15 @@ impl ConfigBuilder {
     #[must_use]
     pub fn on_sent(mut self, tap: impl FnMut(&[u8], bool) + Send + 'static) -> Self {
         self.sent = Some(Box::new(tap));
+        self
+    }
+
+    /// Is told the text of each label the model draws on the picture (its `text1` ink), once per
+    /// label and not while it is still being written. Nothing else shows a label: a host can read
+    /// it out. Runs on a drawing thread: return quickly.
+    #[must_use]
+    pub fn on_label(mut self, tap: impl FnMut(&str) + Send + 'static) -> Self {
+        self.labels = Some(Box::new(tap));
         self
     }
 
@@ -262,6 +274,7 @@ impl ConfigBuilder {
             connect_timeout: self.connect_timeout,
             stop: self.stop,
             sent: self.sent,
+            labels: self.labels,
             store: self.store,
             audio: self.audio,
             effort: self.effort,

@@ -13,10 +13,11 @@ use droid_runner::panel::{Field, Panel, PanelButton};
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
 use droid_runner::serve::journal::Journal;
+use droid_runner::serve::speech::Voice;
 use droid_runner::serve::time::RunTime;
 use droid_runner::serve::{Deps, serve};
 use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
-use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs};
+use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs, ToneVoice};
 
 pub const DEADLINE: Duration = Duration::from_secs(30);
 pub const SECOND: Duration = Duration::from_secs(1);
@@ -103,6 +104,7 @@ pub struct Rig {
     pub port_os: ScriptedPortOs,
     pub model: ScriptedModel,
     pub device: ScriptedDevice,
+    pub voice: ToneVoice,
     pub stop: Stop,
     pub env: RunEnv,
     folder: Arc<tempfile::TempDir>,
@@ -116,11 +118,13 @@ pub struct Plan {
     pub keys: Duration,
     /// The session ends this long from now.
     pub session: Duration,
+    /// The droid has a voice.
+    pub speaks: bool,
 }
 
 impl Default for Plan {
     fn default() -> Plan {
-        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24) }
+        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true }
     }
 }
 
@@ -159,6 +163,7 @@ impl Rig {
             port_os: ScriptedPortOs::new(),
             model: ScriptedModel::new(),
             device: ScriptedDevice::new(),
+            voice: ToneVoice::new(),
             stop: Stop::new(),
             env,
             folder,
@@ -173,6 +178,7 @@ impl Rig {
             control: Arc::new(rig.port_os.clone()),
             model: Arc::new(rig.model.clone()),
             driver: Arc::new(rig.device.clone()),
+            voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),
             journal,
             time,
             stop: rig.stop.clone(),
@@ -298,6 +304,16 @@ impl Rig {
     /// The model fills in a field of the macro writer.
     pub fn types_in(&self, field: Field, text: &str) {
         assert!(self.model.type_in(middle(PanelButton::Field(field)), text), "no call to type in");
+    }
+
+    /// The model writes `text` on the picture.
+    pub fn writes(&self, text: &str) {
+        assert!(self.model.write(text), "no call to write in");
+    }
+
+    /// The robot's speaker has played `sentences` and nothing else, in order.
+    pub fn said(&self, sentences: &[&str]) -> bool {
+        self.device.played() == sentences.iter().map(|s| ToneVoice::tone(s)).collect::<Vec<_>>()
     }
 
     /// How often the robot was told to move.

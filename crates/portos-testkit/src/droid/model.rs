@@ -180,6 +180,20 @@ impl ScriptedModel {
             })
     }
 
+    /// Writes `text` on the picture with its text tool; whether there was a call to do it.
+    #[must_use]
+    pub fn write(&self, text: &str) -> bool {
+        // Not with the script locked: whoever is told may ask the model something.
+        let Some(mut writes) = lock(&self.0).open.as_mut().filter(|c| c.state.ended.is_none()).and_then(|c| c.setup.writes.take()) else {
+            return false;
+        };
+        writes(text);
+        if let Some(call) = &mut lock(&self.0).open {
+            call.setup.writes = Some(writes);
+        }
+        true
+    }
+
     fn act(&self, act: impl FnOnce(&mut Call)) -> bool {
         let mut script = lock(&self.0);
         let Some(call) = script.open.as_mut().filter(|c| c.state.ended.is_none()) else { return false };

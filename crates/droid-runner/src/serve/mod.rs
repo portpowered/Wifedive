@@ -23,6 +23,7 @@ pub mod journal;
 mod keeper;
 pub mod real;
 pub mod reporter;
+pub mod speech;
 pub mod tasks;
 pub mod time;
 pub mod watch;
@@ -48,6 +49,7 @@ use self::folder::{EventKind, Folder, Save, SavedState};
 use self::journal::Journal;
 use self::keeper::Keeper;
 use self::reporter::Reporter;
+use self::speech::{Speech, Voice};
 use self::tasks::{Said, Tasks, guide, read_line};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
@@ -99,6 +101,8 @@ pub struct Deps {
     pub model: Arc<dyn Model>,
     /// Its command log should be the journal's ([`Journal::commands`]).
     pub driver: Arc<dyn DeviceDriver>,
+    /// Says aloud what the model writes; without one the droid is silent, and is told so.
+    pub voice: Option<Arc<dyn Voice>>,
     pub journal: Journal,
     pub time: RunTime,
     /// Set when the container is told to stop.
@@ -172,6 +176,7 @@ impl From<Fatal> for End {
 struct Live {
     app: Arc<App>,
     slot: Arc<DeviceSlot>,
+    speech: Option<Speech>,
 }
 
 /// When things are due, on the run's clock.
@@ -201,6 +206,7 @@ struct Run<'a> {
     memory: PathBuf,
     camera: CameraWatch,
     call: CallWatch,
+    voice: Option<Arc<dyn Voice>>,
     frames: Frames,
     live: Option<Live>,
     viewers: Arc<Viewers>,
@@ -243,13 +249,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<'a> Run<'a> {
     fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
-        let Deps { control, model, driver, journal, time, stop, work } = deps;
+        let Deps { control, model, driver, voice, journal, time, stop, work } = deps;
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
         Run {
             env,
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
+            voice,
             model,
             control,
             journal,
@@ -383,6 +390,9 @@ impl<'a> Run<'a> {
             && on
         {
             live.app.controls().stop();
+            if let Some(speech) = &live.speech {
+                speech.hush();
+            }
             self.due.stop = self.time.now() + STOP_EVERY;
         }
     }
@@ -596,7 +606,12 @@ impl<'a> Run<'a> {
                 told
             }))
         });
-        self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot) });
+        let speech = self.voice.clone().and_then(|voice| {
+            Speech::start(voice, Arc::clone(slot), self.journal.clone(), self.time.clone())
+                .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
+                .ok()
+        });
+        self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot), speech });
         Ok(())
     }
 
@@ -642,7 +657,8 @@ impl<'a> Run<'a> {
             && let Some(live) = &self.live
         {
             let open: Vec<_> = lock(&self.tasks).open().cloned().collect();
-            let mut instructions = format!("{}\n\n{}", live.app.guide(), guide(self.env.ask_for_name && self.name.is_none()));
+            let mut instructions =
+                format!("{}\n\n{}", live.app.guide(), guide(self.env.ask_for_name && self.name.is_none(), live.speech.is_some()));
             if !self.env.standing_instructions.trim().is_empty() {
                 instructions.push_str("\n\nThe owner's standing instructions:\n");
                 instructions.push_str(self.env.standing_instructions.trim());
@@ -656,6 +672,7 @@ impl<'a> Run<'a> {
             let setup = CallSetup {
                 surface: self.frames.surface(),
                 input: Box::new(live.app.input()),
+                writes: live.speech.as_ref().map(Speech::writer),
                 instructions,
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),

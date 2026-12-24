@@ -43,6 +43,8 @@ struct Script {
     opened: usize,
     closed: usize,
     sent: Vec<&'static str>,
+    played: Vec<Vec<i16>>,
+    no_speaker: Option<RobotError>,
     log: Option<CommandLog>,
 }
 
@@ -109,6 +111,17 @@ impl ScriptedDevice {
     #[must_use]
     pub fn count(&self, command: &str) -> usize {
         lock(&self.0.script).sent.iter().filter(|c| **c == command).count()
+    }
+
+    /// The sounds that started playing, in order.
+    #[must_use]
+    pub fn played(&self) -> Vec<Vec<i16>> {
+        lock(&self.0.script).played.clone()
+    }
+
+    /// Every sound fails with this, until `None`.
+    pub fn no_speaker(&self, e: Option<RobotError>) {
+        lock(&self.0.script).no_speaker = e;
     }
 
     /// How often it was opened, and closed.
@@ -250,6 +263,11 @@ impl Camera for Controls {
 
 impl Speaker for Controls {
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
-        self.0.sim.play(pcm)
+        if let Some(e) = lock(&self.0.script).no_speaker.clone() {
+            return Err(e);
+        }
+        self.0.sim.play(pcm)?;
+        lock(&self.0.script).played.push(pcm.to_vec());
+        Ok(())
     }
 }

@@ -62,7 +62,7 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
         .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))?;
     let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
     let driver = PortOsDriver::new(messenger, journal.commands(), camera_path(options.stun, env.loopback));
-    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), journal, time, stop, work: options.work })
+    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), voice: None, journal, time, stop, work: options.work })
 }
 
 fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {

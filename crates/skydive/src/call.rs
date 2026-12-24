@@ -11,6 +11,7 @@ use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_session::edge::PicturesLane;
 use portos_skydive_session::edge::audio::{AudioStart, SourceAudio};
+use portos_skydive_session::edge::overlay::FakeOverlay;
 use portos_skydive_session::edge::store::fallback::{self, Fallback};
 use portos_skydive_session::session::{OutputOptions, RefusalWatch, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_transport::Profile;
@@ -573,6 +574,8 @@ struct Parts {
     loopback: bool,
     connect_timeout: Option<Duration>,
     sent: Option<Arc<Mutex<SentTap>>>,
+    /// The offscreen surface the model's ink goes to; every attempt draws on the same one.
+    overlay: FakeOverlay,
     store: Option<Store>,
     /// The host's pushed samples: each attempt reads them through a source of its own.
     audio: Option<crate::audio::Samples>,
@@ -590,6 +593,7 @@ impl Parts {
             loopback: config.loopback,
             connect_timeout: config.connect_timeout,
             sent: config.sent.map(|tap| Arc::new(Mutex::new(tap))),
+            overlay: config.labels.map_or_else(FakeOverlay::default, |tap| FakeOverlay::with_labels(Arc::new(Mutex::new(tap)))),
             store: config.store,
             audio: config.audio,
             effort: config.effort,
@@ -641,7 +645,7 @@ impl Parts {
         }
         let offered = init.history.remaining_items;
         let deps = SessionDeps {
-            overlay: Some(Box::<portos_skydive_session::edge::overlay::FakeOverlay>::default()),
+            overlay: Some(Box::new(self.overlay.clone())),
             init,
             store,
             media: Box::new(PicturesLane::new(profile.screen, Box::new(pictures)).with_frame_rate(self.frame_rate)),

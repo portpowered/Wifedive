@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use droid_model::{Button, CallSetup, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop};
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -53,6 +53,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
     let setup = CallSetup {
         surface,
         input: Box::new(Presses(tx)),
+        writes: None,
         instructions: "press a".into(),
         memory: memory.map(Into::into),
         stop: Stop::new(),
@@ -83,6 +84,41 @@ fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
     model.import(other.path(), &saved).unwrap();
     assert_eq!(model.export(other.path()).unwrap().unwrap(), saved);
     assert_eq!(model.import(other.path(), &saved).unwrap_err().kind(), ErrorKind::AlreadyExists, "a save is never written over another");
+}
+
+#[test]
+fn what_the_model_writes_is_told_once_and_not_while_it_is_being_written() {
+    let write = |text: &str| json!({"type": "computer.ink", "tool": "text1", "points": ["40,50"], "text": text});
+    let ready = |id: &str, command: Value| json!({"op": "ready", "command_id": id, "command": command});
+    let commands = json!({"type": "computer.commands", "event_id": "event_commands", "batch_seq": 1, "updates": [
+        {"op": "begin", "command_id": "hi", "command_type": "computer.ink", "preview": write("Hi")},
+        {"op": "delta", "command_id": "hi", "field": "text", "append": " the"},
+        ready("hi", write("Hi there")),
+        ready("nothing", write("")),
+        ready("line", json!({"type": "computer.ink", "tool": "pen", "points": ["1,1", "9,9"], "text": "not a label"})),
+        // The same words again are said again.
+        ready("again", write("Hi there")),
+        ready("last", write("Bye 👋")),
+        ready("key", json!({"type": "computer.press", "character": "a"})),
+    ]});
+    let first_text = Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT };
+    let results = Step::AwaitClient { type_: "computer.command.results".into(), timeout: LIMIT };
+    let steps = vec![Step::SessionCreated, first_text, Step::SendFresh(commands), results];
+    let fake = FakeSkydive::start(Script { steps, accept_text: false });
+    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let (mut setup, presses, drawing) = setup(None);
+    let (tx, written) = channel();
+    setup.writes = Some(Box::new(move |text| drop(tx.send(text.to_owned()))));
+    let call = model.start(setup).unwrap();
+    let mut told = Vec::new();
+    while told.last().is_none_or(|t| t != "Bye 👋") {
+        told.push(written.recv_timeout(LIMIT).unwrap());
+    }
+    assert_eq!(told, ["Hi there", "Hi there", "Bye 👋"]);
+    assert_eq!(presses.recv_timeout(LIMIT).unwrap(), Key::letter('a').unwrap(), "writing holds nothing up");
+    call.end();
+    drawing.stop();
+    assert!(written.try_recv().is_err(), "nothing is told after the call");
 }
 
 #[test]
