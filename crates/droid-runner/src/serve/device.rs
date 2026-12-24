@@ -134,6 +134,14 @@ impl DeviceSlot {
         self.state().may_move
     }
 
+    /// Whether the device may be moving other than on its way home, where a stop would leave it
+    /// standing.
+    #[must_use]
+    pub fn needs_stop(&self) -> bool {
+        let state = self.state();
+        state.may_move && state.homeward.is_none()
+    }
+
     /// The device as the panel's parts.
     #[must_use]
     pub fn parts(self: &Arc<Self>) -> Parts {
@@ -272,12 +280,16 @@ impl DeviceSlot {
         };
         if !entered {
             let mut before = None;
-            let stopped = if unsure { robot.stop() } else { Ok(()) };
+            let stopped = match if unsure { robot.stop() } else { Ok(()) } {
+                // It is not in remote control: that is as good.
+                Err(RobotError::NotActive) => Ok(()),
+                other => other,
+            };
             let started = stopped.and_then(|()| {
                 let mut state = self.state();
                 state.unsure = false;
                 state.homeward = None;
-                before = Some((state.away, state.may_move));
+                before = Some((state.away, state.may_move, state.homeward));
                 // It leaves its dock before the answer comes.
                 state.away |= !self.stationary;
                 state.moving();
@@ -290,9 +302,10 @@ impl DeviceSlot {
                 Ok(()) => state.moving(),
                 // Nothing was sent: the device is where it was, unless a person has moved it since.
                 Err(RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutOfTime(_) | RobotError::Stationary) => {
-                    if let Some((away, may_move)) = before {
+                    if let Some((away, may_move, homeward)) = before {
                         state.away = away || state.holds.contains(&Hold::TakenOver);
                         state.may_move = may_move;
+                        state.homeward = homeward;
                     }
                 }
                 // Any other answer can come after it has left its dock.

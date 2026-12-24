@@ -81,7 +81,7 @@ impl Run<'_> {
             start("droid-halt", move || {
                 app.halt();
                 for _ in 0..HALT_AGAIN {
-                    if !slot.may_move() {
+                    if !slot.needs_stop() {
                         return;
                     }
                     std::thread::sleep(HALT_PAUSE);

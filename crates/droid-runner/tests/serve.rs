@@ -93,20 +93,14 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
 
 #[test]
 fn a_model_that_acts_as_its_call_opens_drives() {
-    let rig = Rig::start(&Plan::default(), |rig| {
-        rig.port_os.ask("t1", "find the ball");
-        rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), "F0.6");
-    });
-    until("the robot to be told to move", || rig.moves() > 0);
+    let rig = Rig::at_once("find the ball", "F0.6", |_| {});
+    rig.pass_until("the robot to be told to move", || rig.moves() > 0);
 }
 
 #[test]
 fn a_task_settled_as_the_call_opens_stays_settled() {
-    let rig = Rig::start(&Plan::default(), |rig| {
-        rig.port_os.ask("t1", "say hello");
-        rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), "done 1 said it");
-    });
-    rig.ready();
+    let rig = Rig::at_once("say hello", "done 1 said it", |_| {});
+    rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
     let tasks = rig.saved().unwrap().state.tasks;
     assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
@@ -171,6 +165,28 @@ fn a_robot_on_its_way_home_is_stopped_for_a_person_and_counts_as_away() {
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
     assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_robot_on_its_way_home_gets_there_when_the_run_ends() {
+    for told_to_stop in [true, false] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.drives();
+        until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+        rig.clicks(PanelButton::GoHome);
+        until("the robot to be sent home", || rig.device.count("home") == 1);
+        if told_to_stop {
+            rig.stop.stop();
+            rig.ends(ExitReason::Renew);
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+            rig.ends(ExitReason::UserStopped);
+        }
+        until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+        assert!(!rig.saved().unwrap().state.away_from_dock);
+        let sent = rig.device.sent();
+        assert!(sent.ends_with(&["home", "close"]), "no stop on the way: {sent:?}");
+    }
 }
 
 #[test]
@@ -294,12 +310,8 @@ fn a_move_answered_late_does_not_stop_the_robot_on_its_last_way_home() {
 
 #[test]
 fn a_model_that_drives_over_a_call_that_does_not_open_is_stopped() {
-    let rig = Rig::start(&Plan::default(), |rig| {
-        rig.port_os.ask("t1", "find the ball");
-        rig.model.stick(Some(Stuck::Opening));
-        rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), "F0.6");
-    });
-    until("the robot to be told to move", || rig.moves() > 0);
+    let rig = Rig::at_once("find the ball", "F0.6", |rig| rig.model.stick(Some(Stuck::Opening)));
+    rig.pass_until("the robot to be told to move", || rig.moves() > 0);
     let deadline = Instant::now() + support::DEADLINE;
     while rig.device.count("stop") == 0 {
         assert!(Instant::now() < deadline, "the robot was not stopped");

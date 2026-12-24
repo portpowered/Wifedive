@@ -153,6 +153,20 @@ impl Rig {
         Rig::in_folder(folder, &Plan { number: self.env.run_number, ..Plan::default() }, before)
     }
 
+    /// A run that knows its first task before it can call the model, which then types `line` as the
+    /// call opens.
+    pub fn at_once(task: &str, line: &str, before: impl FnOnce(&Rig)) -> Rig {
+        let rig = Rig::start(&Plan::default(), |rig| {
+            rig.device.offline(Some(droid_devices::OpenError::Unavailable("not yet".into())));
+            rig.port_os.ask("t1", task);
+            rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), line);
+            before(rig);
+        });
+        rig.pass_until("the task to be known", || rig.port_os.reported() > 2);
+        rig.device.offline(None);
+        rig
+    }
+
     /// A run that has its first task and is working on it.
     pub fn working(plan: &Plan) -> Rig {
         let rig = Rig::start(plan, |rig| rig.port_os.ask("t1", "find the ball"));
