@@ -5,7 +5,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use portos_testkit::droid::Scenario;
+use portos_testkit::droid::{Scenario, fake_voice_folder};
 
 /// Kills the program if a test fails half way.
 struct Running(Child);
@@ -36,6 +36,8 @@ fn a_run_drives_is_watched_and_ends_and_its_log_holds_no_secret() {
     let env = scenario.env(folder.path().to_str().unwrap());
     let mut command = runner();
     command.args(["serve", "--loopback"]).envs(env.clone()).env("RUST_LOG", "debug");
+    let home = tempfile::tempdir().unwrap();
+    command.env("VOICE_FOLDER", fake_voice_folder(home.path()).unwrap());
     let mut running = Running(command.spawn().unwrap());
     // Read while it runs, or a full pipe would stop it.
     let (stdout, stderr) = (running.0.stdout.take().unwrap(), running.0.stderr.take().unwrap());

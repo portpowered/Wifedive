@@ -31,6 +31,10 @@ path = "src/bin/fake_portos.rs"
 name = "portos-fake-ssh"
 path = "src/bin/fake_ssh.rs"
 
+[[bin]]
+name = "portos-fake-voice"
+path = "src/bin/fake_voice.rs"
+
 # The other side of a droid's container test (docker/droid-runner/README.md).
 [[bin]]
 name = "droid-mock"

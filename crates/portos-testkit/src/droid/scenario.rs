@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use droid_devices::{Motion, Robot};
 use droid_runner::panel::{Field, Panel, PanelButton};
 use droid_runner::relay::{RelayConfig, RelayTransport, TurnCredentials, TurnPath};
+use droid_runner::serve::speech::SAID;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
 use serde_json::{Value, json};
 use skydive_rtc::{Viewer, ViewerOptions};
@@ -19,6 +20,8 @@ use crate::skydive::{FakeSkydive, Script, Step};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 const TASK: &str = "task-1";
+/// What the model writes on the picture.
+const GREETING: &str = "Hello, I am driving now.";
 /// The keys the runner gets, all made up. None may show up in its log.
 pub const DEVICE_KEY: &str = "FAKEdevicekey000001";
 pub const REPORT_KEY: &str = "FAKEreportkey000002";
@@ -74,7 +77,8 @@ impl Scenario {
         ]
     }
 
-    /// Follows the run to its end: the model drives the robot and settles the task, somebody
+    /// Follows the run to its end: the model drives the robot, speaks (so the runner must have a
+    /// voice, of any kind) and settles the task, somebody
     /// watches through the relay, the session is stopped, the robot goes home, and what the run
     /// leaves in `folder` (the agent's, as it is seen from here) is there.
     ///
@@ -90,6 +94,7 @@ impl Scenario {
                 && std::fs::read_to_string(save.join("runner.json")).is_ok_and(|s| s.contains(TASK) && s.contains("DONE"))
         };
         self.wait("the task to be saved as done", done)?;
+        self.wait("the droid to have spoken", || events(folder).contains(&format!("{SAID}{GREETING}")))?;
         self.port_os.want(DesiredState::Ended);
         self.wait("the last report", || self.port_os.exit().is_some())?;
         let exit = self.port_os.exit().ok_or("no exit")?;
@@ -97,10 +102,6 @@ impl Scenario {
             return Err(format!("the run ended with {exit:?}"));
         }
         self.wait("the robot to dock", || self.server.sim().docked() == Ok(Some(true)))?;
-        let events = std::fs::read_dir(folder.join("events/session-1")).map_err(|e| format!("no events: {e}"))?;
-        if events.count() == 0 {
-            return Err("no events".into());
-        }
         Ok(())
     }
 
@@ -138,7 +139,13 @@ impl Scenario {
     }
 }
 
-/// A model that clicks Forward once and then settles its task.
+/// The run's log of events, as far as it is written.
+fn events(folder: &Path) -> String {
+    let files = std::fs::read_dir(folder.join("events/session-1")).into_iter().flatten().flatten();
+    files.filter_map(|f| std::fs::read_to_string(f.path()).ok()).collect()
+}
+
+/// A model that clicks Forward once, says hello and then settles its task.
 fn drives() -> Script {
     let panel = Panel::new(1024, 576);
     let click = |button: PanelButton| {
@@ -156,7 +163,8 @@ fn drives() -> Script {
         json!({"type": "computer.commands", "event_id": format!("event_{number}"), "batch_seq": number, "updates": updates})
     };
     let results = || Step::AwaitClient { type_: "computer.command.results".into(), timeout: DEADLINE };
-    let mut settle = click(PanelButton::Field(Field::Move)).to_vec();
+    let mut settle = vec![json!({"type": "computer.ink", "tool": "text1", "points": ["40,50"], "text": GREETING})];
+    settle.extend(click(PanelButton::Field(Field::Move)));
     settle.push(json!({"type": "computer.text", "text": "done 1 drove a step\n"}));
     Script {
         steps: vec![

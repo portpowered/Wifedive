@@ -33,6 +33,8 @@ const TEXT_MAX: usize = 300;
 const SENTENCE_MAX: usize = 150;
 /// How often a busy speaker is asked again.
 const BUSY_POLL: Duration = Duration::from_millis(50);
+/// How what was said begins in the log of events.
+pub const SAID: &str = "Said aloud: ";
 /// How long closing waits for the thread.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
@@ -140,10 +142,11 @@ impl Shared {
         }
     }
 
-    /// Says `text`. An error is why it could not, in words for the log of events.
-    fn say(&self, text: &Text, since: u64) -> Result<(), String> {
+    /// Says `text`; whether any of it was said. An error is why it could not, in words for the log of
+    /// events.
+    fn say(&self, text: &Text, since: u64) -> Result<bool, String> {
         let mut said = String::new();
-        let mut outcome = Ok(());
+        let mut failure = None;
         for sentence in &text.sentences {
             let stopped = || self.stopped(since);
             let result = self.voice.say(sentence, &stopped).and_then(|sound| {
@@ -161,23 +164,27 @@ impl Shared {
                 Ok(false) => break,
                 Err(_) if stopped() => break,
                 Err(e) => {
-                    outcome = Err(e);
+                    failure = Some(e);
                     break;
                 }
             }
         }
         if !said.is_empty() {
-            self.journal.note(EventKind::AgentMessage, format!("Said aloud: {said}"), None);
+            self.journal.note(EventKind::AgentMessage, format!("{SAID}{said}"), None);
         }
-        outcome
+        failure.map_or(Ok(!said.is_empty()), Err)
     }
 
     fn run(&self) {
         let mut failing = false;
         while let Some((text, since)) = self.next() {
-            let Err(why) = self.say(&text, since) else {
-                failing = false;
-                continue;
+            let why = match self.say(&text, since) {
+                Ok(said) => {
+                    // One that was dropped or hushed does not tell whether speech works again.
+                    failing &= !said;
+                    continue;
+                }
+                Err(why) => why,
             };
             tracing::warn!(why, "a text could not be said");
             if !failing {

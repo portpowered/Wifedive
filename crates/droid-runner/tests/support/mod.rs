@@ -156,6 +156,7 @@ impl Rig {
             chatgpt_token: String::new(),
             chatgpt_account: String::new(),
             relay: None,
+            voice_folder: None,
             loopback: true,
         };
         let mut rig = Rig {

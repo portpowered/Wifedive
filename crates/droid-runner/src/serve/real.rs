@@ -2,7 +2,7 @@
 //! the model's service.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +16,8 @@ use skydive_rtc::{PacketPath, UdpPath};
 
 use super::env::RunEnv;
 use super::journal::Journal;
+use super::pocket::PocketVoice;
+use super::speech::Voice;
 use super::time::RunTime;
 use super::{Deps, serve};
 use crate::controls::SystemClock;
@@ -62,7 +64,19 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
         .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))?;
     let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
     let driver = PortOsDriver::new(messenger, journal.commands(), camera_path(options.stun, env.loopback));
-    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), voice: None, journal, time, stop, work: options.work })
+    let voice = voice(env, &options.work);
+    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), voice, journal, time, stop, work: options.work })
+}
+
+/// The droid's voice. One that cannot be used is no reason not to run.
+fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
+    match PocketVoice::new(env.voice_folder.clone()?, work) {
+        Ok(voice) => Some(Arc::new(voice)),
+        Err(why) => {
+            tracing::warn!(why, "the droid has no voice in this run");
+            None
+        }
+    }
 }
 
 fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {

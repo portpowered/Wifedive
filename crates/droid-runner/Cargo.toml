@@ -40,6 +40,11 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# The voice's program runs at a lower priority than the droid. Already in Cargo.lock (skydive-roborock,
+# x11rb, tempfile); its safe API keeps this crate free of `unsafe`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["droid", "skydive"] }
 tempfile.workspace = true

@@ -80,6 +80,8 @@ pub struct RunEnv {
     pub chatgpt_token: String,
     pub chatgpt_account: String,
     pub relay: Option<RelayConfig>,
+    /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
+    pub voice_folder: Option<PathBuf>,
     /// The addresses are on this machine and the keys are made up.
     pub loopback: bool,
 }
@@ -150,6 +152,7 @@ impl RunEnv {
             chatgpt_token: need("CHATGPT_ACCESS_TOKEN")?,
             chatgpt_account: need("CHATGPT_ACCOUNT_ID")?,
             relay: relay(&need("RELAY_CREDENTIALS")?)?,
+            voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             loopback,
         })
     }
@@ -273,6 +276,16 @@ mod tests {
         assert!(read(&with("http://127.0.0.1:8080"), false).is_err());
         assert!(read(&with("http://10.0.0.2:8080"), true).is_err());
         assert!(read(&with("https://api.example.test"), true).is_err(), "a test never reaches the real service");
+    }
+
+    #[test]
+    fn a_droid_without_a_voice_folder_or_with_it_off_is_silent() {
+        let mut vars = variables();
+        assert!(read(&vars, false).is_ok_and(|e| e.voice_folder.is_none()));
+        for (value, folder) in [("", None), ("off", None), ("/opt/voice", Some(PathBuf::from("/opt/voice")))] {
+            vars.insert("VOICE_FOLDER", value.into());
+            assert!(read(&vars, false).is_ok_and(|e| e.voice_folder == folder), "{value:?}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub use fake_port_os::{FakePortOs, Keys};
 pub use model::{ScriptedModel, Stuck};
 pub use port_os::ScriptedPortOs;
 pub use scenario::Scenario;
-pub use voice::ToneVoice;
+pub use voice::{ToneVoice, fake_voice_folder};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
