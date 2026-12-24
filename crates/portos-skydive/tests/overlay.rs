@@ -260,7 +260,10 @@ fn lock_hangup_server_close_error_and_connection_loss_remove_both_layers() {
 /// Sends one command and waits for its result, then for the overlay to present it: a drawing is
 /// answered when it is handed over, before it is drawn.
 fn send(fake: &FakeSkydive, surface: &FakeOverlay, seq: &mut usize, cmd: &Value) {
-    let presented = surface.messages().len();
+    // Opening the window records clears of its own, which are not this command being drawn.
+    let clear = cmd["type"] == "computer.annotations.clear";
+    let drawn = || surface.messages().iter().filter(|m| clear == matches!(m, Recorded::Clear { .. })).count();
+    let before = drawn();
     *seq += 1;
     let id = format!("draw-{seq}");
     let stamp = fake.seen().newest_stime.unwrap();
@@ -275,7 +278,7 @@ fn send(fake: &FakeSkydive, surface: &FakeOverlay, seq: &mut usize, cmd: &Value)
         }
         result.is_some()
     });
-    wait(fake, || surface.messages().len() > presented);
+    wait(fake, || drawn() > before);
 }
 
 #[test]
@@ -372,8 +375,9 @@ fn missing_selection_or_clipboard_draws_nothing_then_recovers_in_the_same_call()
     deps.overlay = Some(Box::new(surface.clone()));
     let session = Session::start(deps).unwrap();
     wait(&fake, || fake.script_finished());
-    // Answered at hand-off: wait for the five the overlay can present (pen, outline, copy, cut, paste).
-    wait(&fake, || surface.messages().len() >= 5);
+    // Answered at hand-off: wait for the last one to be drawn. A count would not do, because opening
+    // the window records clears of its own, and the cut before the paste leaves the pixel blank.
+    wait(&fake, || matches!(surface.messages().last(), Some(Recorded::Draw { gesture: Some(g), .. }) if g == "paste"));
     assert_eq!(surface.pixels().unwrap().pixel(50, 50), [255, 0, 0, 255]);
     let _ = session.stop();
     let messages = fake.received();
