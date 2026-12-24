@@ -243,13 +243,14 @@ impl Rig {
         }
     }
 
-    /// Lets time pass, slowly, until `f`.
+    /// Lets time pass, slowly, until `f`: at most twenty times as fast as it does, for the camera and
+    /// the robot, which are simulated in real time, to keep up.
     pub fn pass_until(&self, what: &str, f: impl Fn() -> bool) {
         let deadline = Instant::now() + DEADLINE;
         while !f() {
             assert!(Instant::now() < deadline && !self.over(), "timed out waiting for {what}");
             self.step(Duration::from_millis(100));
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

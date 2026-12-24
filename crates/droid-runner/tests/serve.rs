@@ -383,12 +383,11 @@ fn a_move_answered_late_does_not_stop_the_robot_on_its_last_way_home() {
 #[test]
 fn a_model_that_drives_over_a_call_that_does_not_open_is_stopped() {
     let rig = Rig::at_once("find the ball", "F0.6", |rig| rig.model.stick(Some(Stuck::Opening)));
-    rig.pass_until("the robot to be told to move", || rig.moves() > 0);
-    let deadline = Instant::now() + support::DEADLINE;
-    while rig.device.count("stop") == 0 {
-        assert!(Instant::now() < deadline, "the robot was not stopped");
-        rig.step(Duration::from_millis(1));
-    }
+    rig.pass_until("the call to be made", || rig.model.calls() == 1);
+    // In real time from here, as the robot is: on the run's clock a slow machine could lose the call
+    // before the robot has moved.
+    until("the robot to be told to move", || rig.moves() > 0);
+    until("the robot to be stopped", || rig.device.count("stop") > 0);
     rig.model.stick(None);
     rig.ready();
     rig.drives();
