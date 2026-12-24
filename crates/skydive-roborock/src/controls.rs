@@ -569,8 +569,9 @@ impl Controls {
             tokens.push((index, tok, steps));
         }
         let asked = Instant::now();
-        let now = self.shared.clock.now();
         let mut state = self.shared.lock();
+        // Read under the lock: the line's idle time counts from when it is queued, not from before a wait for it.
+        let now = self.shared.clock.now();
         // The run may have ended while the line was being looked up.
         if state.phase != Phase::Running {
             return Err(ending());
