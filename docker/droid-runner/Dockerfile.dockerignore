@@ -1,0 +1,9 @@
+# The build needs the workspace sources only, not what a run or a build left behind.
+target
+**/target
+.git
+.claude
+packaging
+docs
+assets
+*.log

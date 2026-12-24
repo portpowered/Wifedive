@@ -1,7 +1,7 @@
 # L0–L2 checks (docs/test-plan.md §4) on every push and pull request.
 # The toolchain comes from rust-toolchain.toml; rustup installs it on first use.
 #
-# Budget: every job finishes in under 25 minutes, cold cache included. The
+# Budget: every job of a pull request finishes in under 25 minutes, cold cache included. The
 # job and step timeouts below turn a hang into a quick failure.
 name: ci
 

@@ -9,7 +9,7 @@ work on tasks, pause while a person drives, answer somebody who wants to watch, 
 
 ## Build and test
 
-From the root of a clean checkout (everything in the folder is sent to Docker, `target` too):
+From the root of a clean checkout:
 
 ```sh
 docker build -f docker/droid-runner/Dockerfile -t droid-runner:dev .
@@ -20,8 +20,8 @@ scripts/droid-runner-container-test.sh droid-runner:dev droid-mock:dev
 The test starts the released image next to `droid-mock`: a control plane, a robot in a simulated room
 with a WebRTC camera, a scripted model, a TURN relay and a viewer. The two containers share a network
 namespace that has only a loopback address, so nothing real can be reached and no key is real.
-`--loopback` is what lets the runner use plain HTTP there, and it then refuses every other address. A
-deployment never sets it.
+`--loopback` is what lets the runner use plain HTTP there; `PORTOS_API_URL` and `MODEL_URL` must then be
+loopback addresses. A deployment never sets it.
 
 The same run is a Rust test, `cargo test -p droid-runner --test binary`. Each failure, and a whole day
 on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
@@ -47,6 +47,21 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 (default `stun.l.google.com:19302`). `--log text` writes for people. `RUST_LOG` sets how much is logged.
 Keys, IDs and session descriptions are never logged.
 
+## Running it
+
+```sh
+docker run --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  --env-file run.env -v /srv/agent:/agents/agent droid-runner:dev
+```
+
+The image runs as user 10001. `AGENT_FOLDER` (here `/agents/agent`) must be a folder that user may write
+in, and so must `/tmp`: without it the run cannot start, and exits with 1 before its first report.
+
+The run leaves the device, the model and the agent's folder alone until the control plane has answered
+its first report: until then another container may have been started for the same run. An answer of 503
+means that is not settled yet, and the report is sent again two seconds later. A 401 (another container
+has taken over) or a 409 (the session has ended) ends the run.
+
 ## When it stops the device, and when it ends
 
 The device is stopped at once, and stays stopped, while the control plane has not answered for 5
@@ -60,14 +75,14 @@ seconds. A device that is on its way to its dock when its run ends goes on.
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|
 | `STANDBY` | 0 | Nothing to do for 10 minutes | yes, unless a person had taken over |
-| `USER_STOPPED` | 0 | The session was ended | yes, unless a person had taken over |
+| `USER_STOPPED` | 0 | The session was ended | yes, unless a person had taken over or the report was answered with 409 |
 | `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes, unless a person had taken over |
 | `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
 | `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |
 | `MODEL_TOKEN_REFUSED` | 0 | The model refused the sign-in | no |
 | `MODEL_REFUSED`, `MODEL_LOST` | 1 | The model said no, or could not be reached for 2 minutes | yes |
 | `DEVICE_REFUSED`, `DEVICE_LOST` | 1 | The device said no, or showed no picture for 2 minutes | tried |
-| `INTERNAL_ERROR` | 1 | A bug, no control plane for 2 minutes, or another run took over | no |
+| `INTERNAL_ERROR` | 1 | A bug, no control plane for 2 minutes, another run took over, or a `MODEL_RUNTIME` it does not have | no |
 
 The exit code is 2 when a variable is missing or cannot be used; its name is on stderr.
 

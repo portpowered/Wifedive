@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the droid-runner image against mocks with no network at all (ci.yml's docker job, and by hand):
+# Runs the droid-runner image against mocks with no network at all (ci.yml's droid-container job, and by hand):
 #
 #   scripts/droid-runner-container-test.sh <runner image> <mock image> [max-size-mb]
 #
@@ -42,36 +42,52 @@ if [ -z "$size" ] || [ "$mb" -gt "$max_mb" ]; then fail "$runner is $size, over 
 box=(--read-only --cap-drop ALL --security-opt no-new-privileges)
 docker run --rm --network none "${box[@]}" "$runner" --version
 
+# logged <runner|mock> <pattern>: whether that container's log has it. By way of a file: with pipefail,
+# a `grep -q` that stops reading at its first match makes the whole pipe fail.
+logged() {
+  docker logs "$name-$1" > "$tmp/log" 2>&1 || fail "the log of the $1 cannot be read"
+  grep -q -- "$2" "$tmp/log"
+}
+
+# until_logged <runner|mock> <pattern> <tenths of a second>
+until_logged() {
+  for _ in $(seq "$3"); do
+    if logged "$1" "$2"; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # start: a new agent's folder, the mocks, and the runner with the environment they print.
 start() {
   docker rm -f "$name-runner" "$name-mock" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true
   docker volume create "$name" >/dev/null
   docker run -d --name "$name-mock" --network none "${box[@]}" -v "$name:/agents" "$mock" /agents >/dev/null
-  for _ in $(seq 100); do docker logs "$name-mock" 2>&1 | grep -q '^ready$' && break; sleep 0.1; done
-  docker logs "$name-mock" 2>/dev/null | grep '^[A-Z_]*=' > "$tmp/env" || fail "the mocks printed no environment"
+  until_logged mock '^ready$' 100 || fail "the mocks did not get ready"
+  grep '^[A-Z_]*=' "$tmp/log" > "$tmp/env" || fail "the mocks printed no environment"
   # One CPU and 1 GiB, as little as a deployment would give it.
   docker run -d --name "$name-runner" --network "container:$name-mock" "${box[@]}" --cpus 1 --memory 1g --tmpfs /tmp \
     --env-file "$tmp/env" -v "$name:/agents" "$runner" serve --loopback >/dev/null
 }
 
 no_keys() {
-  if docker logs "$name-runner" 2>&1 | grep -q 'FAKE'; then fail "a key is in the runner's log"; fi
+  if logged runner 'FAKE'; then fail "a key is in the runner's log"; fi
 }
 
 echo "a whole run"
 start
 [ "$(timeout 180 docker wait "$name-mock")" = 0 ] || fail "the run did not go as it should"
 [ "$(timeout 30 docker wait "$name-runner")" = 0 ] || fail "the runner did not exit with 0"
-docker logs "$name-runner" 2>&1 | grep -q 'USER_STOPPED' || fail "the runner did not say why it ended"
+logged runner 'USER_STOPPED' || fail "the runner did not say why it ended"
 no_keys
 
 echo "a run told to stop"
 start
-for _ in $(seq 300); do docker logs "$name-runner" 2>&1 | grep -q 'the camera is on' && break; sleep 0.1; done
+until_logged runner 'the camera is on' 300 || fail "the runner did not open the camera"
 docker stop -t 10 "$name-runner" >/dev/null
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$name-runner")" = 0 ] || fail "the runner did not leave by itself in 10 s"
-docker logs "$name-runner" 2>&1 | grep -q 'RENEW' || fail "the runner did not say it was told to stop"
+logged runner 'RENEW' || fail "the runner did not say it was told to stop"
 docker cp -q "$name-mock:/agents/history/SKYDIVE/00000001-000001/state.json" "$tmp/state.json" || fail "nothing was saved"
 no_keys
 
