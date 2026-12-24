@@ -49,10 +49,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 mod job;
 mod keyboard;
 mod send_input;
+mod tree;
 mod typing;
 pub use job::ChildJob;
 pub use keyboard::*;
 pub use send_input::*;
+pub use tree::end_tree;
 pub use typing::*;
 
 /// A top-level window, by its `HWND`'s value.
@@ -296,6 +298,25 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 /// which a caller that only reads memory can live with.
 #[must_use]
 pub fn descendants(root: u32) -> Vec<u32> {
+    let parents = parents();
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        for &(pid, ppid) in &parents {
+            if ppid == parent && pid != parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+        i += 1;
+    }
+    found.remove(0);
+    found
+}
+
+/// Every process's id and its parent's, from one snapshot of the system's
+/// processes; empty when there is none. The parent may have ended.
+fn parents() -> Vec<(u32, u32)> {
     // SAFETY: no pointers; a failure returns INVALID_HANDLE_VALUE, checked below.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw.is_null() || raw as isize == -1 {
@@ -313,19 +334,7 @@ pub fn descendants(root: u32) -> Vec<u32> {
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) } != 0;
     }
-    let mut found = vec![root];
-    let mut i = 0;
-    while i < found.len() {
-        let parent = found[i];
-        for &(pid, ppid) in &parents {
-            if ppid == parent && pid != parent && !found.contains(&pid) {
-                found.push(pid);
-            }
-        }
-        i += 1;
-    }
-    found.remove(0);
-    found
+    parents
 }
 
 /// The memory process `pid` has committed for itself (its private bytes:

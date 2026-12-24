@@ -448,7 +448,7 @@ async fn a_codex_that_never_initializes_is_tried_again_and_a_click_is_refused_in
 
     // Four attempts failed; the fifth waits 3 s, with no Codex running.
     // Each failed attempt waits longer and kills a Codex and its child
-    // (taskkill takes a second or two on Windows).
+    // (ending what it started takes a moment).
     let fifth = |s: &Status| s.caption.as_deref() == Some("Codex is starting (attempt 5)");
     let s = until_within(&droid, Duration::from_secs(30), "the fifth attempt", fifth).await;
     assert_eq!(s.state, "setup");

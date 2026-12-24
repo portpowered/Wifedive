@@ -176,5 +176,9 @@ fn main() -> ExitCode {
     }
     let code = status.and_then(|s| s.code()).unwrap_or(255);
     log(&format!("exit {code}"));
-    ExitCode::from(u8::try_from(code).unwrap_or(255))
+    ExitCode::from(u8::try_from(code).unwrap_or_else(|_| {
+        // A crash on Windows (0xC0000005 and the like): told, since the 255 hides it.
+        eprintln!("portos-fake-ssh: the program ended with code {code:#010x}");
+        255
+    }))
 }

@@ -101,6 +101,16 @@ jobs:
       # capture test skips with a printed reason when the runner has no Screen Recording grant.
       - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-session --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
         timeout-minutes: 12
+      # A program that crashed says nothing in a test's output but its exit code: Windows' own record
+      # names the module and the exception.
+      - name: crashed programs (Windows event log)
+        if: failure() && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $filter = @{ LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting' }
+          $crashes = Get-WinEvent -FilterHashtable $filter -MaxEvents 40 -ErrorAction SilentlyContinue
+          if ($crashes) { $crashes | Format-List TimeCreated, Id, Message } else { 'none recorded' }
+          exit 0
       # The X11 desktop against a real X server (Xvfb): capture, MIT-SHM, XTEST, the activity
       # monitor, guarded input, the native computer-use backend, and the CLI's guarded desktop.
       # Without Xvfb the nextest run above skips these tests; most start their own private Xvfb.

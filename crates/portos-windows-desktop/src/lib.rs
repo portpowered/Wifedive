@@ -6,7 +6,8 @@
 //! window reads to watch its webview's renderer, and who has the keyboard
 //! (the foreground window as it changes, handing the keyboard back), which
 //! that window reads to never keep it. And a job object ([`ChildJob`])
-//! whose processes end with the process that holds it.
+//! whose processes end with the process that holds it, and ending a process
+//! with everything it started ([`end_tree`]).
 //!
 //! Policy is not here: which applications and windows may be used, whether
 //! an observation is still current, and the coordinates' bounds are checked

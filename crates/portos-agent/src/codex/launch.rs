@@ -6,8 +6,6 @@ use super::{
 };
 use codex_jsonrpc::Limits;
 use portos_codex::{ChildLauncher, ProcessError, client};
-#[cfg(windows)]
-use std::path::PathBuf;
 
 impl Launch {
     /// Starts `program app-server` with stderr discarded at launch. Worker
@@ -53,21 +51,16 @@ pub(super) async fn kill_tree(mut child: CodexChild) {
     }
 }
 
-/// Kills `pid`'s process tree: `taskkill /T` walks it from the parent, so
-/// it runs while the parent is still there.
+/// Kills `pid` and what it started. `pid` first, so it can start nothing
+/// more: `taskkill /T` missed a child started while it ran, and every child
+/// of a Codex that had already exited.
 #[cfg(windows)]
 async fn kill_descendants(pid: u32) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let taskkill = std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from("taskkill.exe"), |root| PathBuf::from(root).join("System32").join("taskkill.exe"));
-    let _ = tokio::process::Command::new(taskkill)
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .await;
+    // `pid` names no other process: `kill_tree` still holds the child.
+    let ended = tokio::task::spawn_blocking(move || portos_windows_desktop::end_tree(pid, SHUTDOWN_WITHIN)).await;
+    if !matches!(ended, Ok(true)) {
+        eprintln!("agent: something the old codex app-server started may still be running");
+    }
 }
 
 /// Kills `pid`'s descendants, found with `pgrep -P` while their parents are

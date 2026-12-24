@@ -10,6 +10,9 @@ Each release also calls out every change to permissions, data retention, network
 
 - **The Windows Skydive bundle's `.sha256` file** has plain line endings, so `sha256sum -c` accepts it. In
   0.8.5 the check fails, though the checksum in the file is right.
+- **A wedged Codex leaves nothing running (Windows):** when the droid restarts a Codex that stopped
+  answering, it now ends Codex first and then what Codex had started. Before, a program Codex was
+  just starting, or any program of a Codex that had already exited, could keep running.
 
 ## [0.8.5] - 2026-12-23
 

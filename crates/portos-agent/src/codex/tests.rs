@@ -443,7 +443,7 @@ pub(crate) async fn alive(pid: u32) -> bool {
 }
 
 /// Waits until process `pid` has exited, or fails after 20 s: a leak still
-/// fails, and a loaded Windows runner, where `taskkill` and the process
+/// fails, and a loaded Windows runner, where a kill and the process
 /// list lag, has time (10 s was once not enough in CI).
 pub(crate) async fn gone(pid: u32, what: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -451,6 +451,31 @@ pub(crate) async fn gone(pid: u32, what: &str) {
         assert!(tokio::time::Instant::now() < deadline, "{what} (pid {pid}) is still running");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// What Codex started is ended even when Codex itself is already gone: a
+/// tree walked from a living Codex misses it, and also a child Codex starts
+/// just as it is killed (once in CI, on a busy Windows runner).
+#[cfg(windows)]
+#[tokio::test]
+async fn what_codex_started_is_ended_when_codex_is_already_gone() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-hang-initialize"), "1").unwrap();
+    let info = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
+    let mut codex = portos_codex::ChildLauncher::new(fake(), info.clone()).spawn(home.path(), home.path(), &[]).unwrap();
+    let limits =
+        codex_jsonrpc::Limits { line_bytes: 65_536, pending_requests: 8, notifications: 8, request_timeout: Duration::from_secs(30) };
+    let mut io = codex.take_io(limits).unwrap();
+    let (pid, its_child) = tokio::select! {
+        _ = portos_codex::client::initialize(&mut io, &info) => panic!("the fake Codex answered"),
+        hung = hung(home.path(), 1) => hung[0],
+    };
+    let killed = tokio::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output().await.unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    gone(pid, "the fake Codex").await;
+    assert!(alive(its_child).await, "its child outlives it");
+    launch::kill_tree(codex).await;
+    gone(its_child, "the child of a Codex already gone").await;
 }
 
 /// A Codex that has wedged (on the user's machine, one that had run for
