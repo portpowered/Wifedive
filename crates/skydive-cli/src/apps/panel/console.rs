@@ -506,9 +506,12 @@ impl Panel {
             }
         } else {
             let audio = body.starts_with('|');
-            if self.studio.capture.is_some() && audio && !self.head.announcing {
+            // A Stop receipt can take several seconds. Sound-only buttons use
+            // the same independent mixer as Piano, even while PTZ is pending.
+            if audio && !self.head.announcing {
                 let a = book::sound(&self.memory, &key, false)?;
                 self.head.speaker.play(&self.device, &self.memory, a)?;
+                self.message = format!("Playing {key}");
             } else {
                 self.head.start(&self.memory, &key)?;
             }

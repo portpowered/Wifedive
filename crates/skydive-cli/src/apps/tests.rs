@@ -681,3 +681,17 @@ fn expressive_presets_resolve_to_distinct_samples_and_keep_the_alarm_separate() 
     assert_ne!(saved("happy"), saved("sad"));
     assert!(ring::book::validate_cue(&p.memory, "happy").is_ok());
 }
+
+#[test]
+fn happy_button_uses_the_speaker_without_cancelling_a_pending_sweep() {
+    let root = tempfile::tempdir().unwrap();
+    let mut p = simulated_panel(&root.path().join("a"));
+    tap(&mut p, 65, 491);
+    tap(&mut p, 714, 324);
+    assert!(p.head.speaker.busy());
+    assert_eq!(p.message, "Playing happy");
+    p.head.tick(&mut p.device, &p.memory).unwrap();
+    assert_eq!(p.head.offset, [0., 68.]);
+    tap(&mut p, 690, 181);
+    assert!(!p.head.active());
+}

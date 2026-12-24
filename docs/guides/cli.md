@@ -1022,6 +1022,8 @@ to start another sweep.
 Leaving the button, losing focus or changing tabs cancels a hold. **STOP**
 clears the queue and cancels audio. A discrete step already sent can finish.
 A timed turn has its own limit at the provider even if Stop cannot get through.
+A camera receipt can take several seconds after release. Sound-only buttons
+still work during this wait. New movements wait for the previous receipt.
 In an interactive session, a motion or speaker error stops the current
 sequence. A lost receipt blocks further turns. Check the view and use
 **Set origin** before moving again. There is no automatic retry. Scripted

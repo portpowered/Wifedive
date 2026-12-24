@@ -106,7 +106,7 @@ impl Panel {
             let [tilt, left] = self.head.offset;
             let status = if self.head.uncertain { "Set origin".into() } else { format!("Pan {:+.1}  Tilt {tilt:+.1} est", -left) };
             let state = if self.head.stopping() {
-                "Stopping".into()
+                "Waiting for STOP".into()
             } else if self.head.active() {
                 format!("Run {}", self.head.label)
             } else {

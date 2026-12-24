@@ -128,7 +128,7 @@ impl Head {
     }
     pub fn play(&mut self, program: Program, name: &str) -> Result<(), Failure> {
         if self.pending.is_some() {
-            return Err(Failure::failed("Ring turn in progress. Use STOP first"));
+            return Err(Failure::failed("Waiting for camera receipt. STOP cancels motion"));
         }
         self.stop();
         self.queue = program;

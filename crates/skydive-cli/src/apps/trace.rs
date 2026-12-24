@@ -44,7 +44,7 @@ impl Timings {
     pub fn error(&self, stage: &str, e: &Failure) {
         let category = match e.message() {
             "Camera speaker unavailable" => "speaker_unavailable",
-            "Ring turn in progress. Use STOP first" => "turn_pending",
+            "Waiting for camera receipt. STOP cancels motion" => "turn_pending",
             "Check camera and Set origin before moving" => "needs_origin",
             "Wait for fresh video" => "stale_video",
             "Camera speaker interrupted" => "speaker_interrupted",
