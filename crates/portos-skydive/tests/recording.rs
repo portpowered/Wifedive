@@ -286,13 +286,16 @@ fn recording_script() -> Script {
 }
 
 fn send_stale_frame(server: &FakeSkydive, frames: &fake::Shared) {
-    let before_change = server.video_frames().len();
-    {
+    let changed = {
         let mut script = fake::lock(frames);
         script.epoch = 2;
         script.display = (1280, 720);
-    }
-    wait_until(|| server.video_frames().len() >= before_change + 3);
+        script.seq
+    };
+    // The first frame's display is only old once the lane has sent one of the new display, which it
+    // has when the source makes another. What the server has seen does not tell: many frames of the
+    // first display can still be on their way to it.
+    wait_until(|| fake::lock(frames).seq >= changed + 2);
     let before_stale = server.video_frames().len();
     fake::lock(frames).lagging = Some(1);
     wait_until(|| fake::lock(frames).lagging.is_none() && server.video_frames().len() >= before_stale + 3);
