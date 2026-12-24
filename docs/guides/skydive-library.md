@@ -20,6 +20,10 @@ let config = Config::builder()
 let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) for a Call handle
 ```
 
+Use `.effort(skydive::Effort::High)` to request more reasoning time.
+The standalone CLI accepts `--effort`, `--thinking` and `--reasoning-effort`.
+Run `wifedive check --json` for a local report of compiled capabilities.
+
 ## The surface
 
 - Each side must be even and between 64 and 4096 pixels.
@@ -52,7 +56,7 @@ let report = skydive::run(&Stop::new(), config)?; // or skydive::start(config) f
 - `ConfigBuilder::frame_rate(60)` sends the pictures at that many frames a second, 5 to 120, in
   place of 30. The encoder's bit rate scales with it, so each frame keeps the same bits.
 - `Status::stages` has every stage the engine timed (count, p50, p90, p99, maximum), for a
-  latency report such as `skydive run --race --report`.
+  latency report such as `wifedive run --race --report`.
 - `ConfigBuilder::on_sent(|unit, keyframe| ..)` gets each H.264 access unit the model is sent,
   for recording. Nothing is written to disk unless you write it.
 
@@ -145,7 +149,7 @@ drop(desktop.capture);                                             // stops capt
 - Keys map from the portable `Key` (virtual-key codes) to X keysyms and then to this keyboard's
   keycodes. Text types each character on its key (with Shift where needed); a character no key
   gives is typed on a spare keycode, borrowed for the moment.
-- The `skydive` command line builds this add-on without `input`: `run --desktop --no-agent` only
+- The `wifedive` command line builds this add-on without `input`: `run --desktop --no-agent` only
   captures.
 
 ## What the model hears
@@ -331,7 +335,7 @@ skydive-roborock sessions show kitchen-tour                    # tasks, notes an
 skydive-roborock sessions rm kitchen-tour                      # asks first; --yes does not
 ```
 
-- **Shared:** the generic `skydive` command line ([its guide](cli.md#the-skydive-command-line)) uses
+- **Shared:** the generic `wifedive` command line ([its guide](cli.md#the-wifedive-command-line)) uses
   the same sessions, through the library's `skydive::sessions`.
 - **Names** are 1 to 40 lower-case letters, digits and `-`, unique within the store.
 - **Where:** `%LOCALAPPDATA%\Skydive\sessions` on Windows, `~/.local/share/skydive/sessions` on

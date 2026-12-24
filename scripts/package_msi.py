@@ -6,7 +6,7 @@ installs 5.x), which is not bundled. The MSI installs per user, under
 %LOCALAPPDATA%\Programs\PortOS, with no administrator rights: see the
 comment at the top of the .wxs for what it installs and changes.
 
-    PORTOS_BUILD_ID=1 cargo build --workspace --release
+    PORTOS_BUILD_ID=1 sh scripts/build_wifedive.sh release --workspace
     python scripts/package_msi.py --profile release --manufacturer NAME
 
 Writes ``dist/portos-wifedive-<version>-windows-x64.msi`` and adds its line to
@@ -59,6 +59,8 @@ def contents(build: Path, agents: Path = package.AGENTS, codex_cache: Path = Non
     agent's Codex comes from `codex_cache` (`package.provision_codex`)."""
     files = [
         ("portos.exe", build / "portos.exe"),
+        ("wifedive.exe", build / "wifedive.exe"),
+        ("WIFEDIVE.md", package.WIFEDIVE_GUIDE),
         ("portosw.exe", build / "portosw.exe"),
         ("portos-tray.exe", build / "portos-tray.exe"),
         ("portos.managed", b"msi\n"),
@@ -155,7 +157,7 @@ def main(argv=None) -> int:
         str(source) for _, source in contents(build, args.agents, args.codex_cache, args.codex_pin) if not isinstance(source, bytes) and not source.is_file()
     ]
     if missing:
-        print(f"package_msi: missing {', '.join(missing)}; run `cargo build --workspace --release` on Windows first", file=sys.stderr)
+        print(f"package_msi: missing {', '.join(missing)}; run `sh scripts/build_wifedive.sh release --workspace` on Windows first", file=sys.stderr)
         return 1
     problems = package.agent_problems(args.agents)
     for problem in problems:

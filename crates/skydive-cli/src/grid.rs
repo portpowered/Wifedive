@@ -1,4 +1,4 @@
-//! The toy grid game (`skydive run --grid`): a blue square walks a 16×12 grid to a red door, which
+//! The toy grid game (`wifedive run --grid`): a blue square walks a 16×12 grid to a red door, which
 //! moves on each time it is reached. Drawn in-process at 320×240, on every OS.
 
 use std::sync::{Arc, Mutex, PoisonError};

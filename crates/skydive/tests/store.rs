@@ -84,7 +84,11 @@ fn fresh_start_keeps_tasks_and_notes() {
     assert_eq!((before.tasks_open, before.tasks_done, before.notes, before.items), (1, 1, 1, 3), "{before:?}");
     assert!(before.last_saved.is_some());
 
+    let rejected = tmp.path().join("store/rejected");
+    std::fs::create_dir(&rejected).unwrap();
+    std::fs::write(rejected.join("saved.json"), b"{}").unwrap();
     store.fresh_start().unwrap();
+    assert!(!rejected.exists());
     let after = store.summary();
     assert_eq!((after.tasks_open, after.tasks_done, after.notes, after.items), (1, 1, 1, 0), "{after:?}");
     drop(store);

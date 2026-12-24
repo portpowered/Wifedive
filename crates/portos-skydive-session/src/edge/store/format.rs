@@ -80,7 +80,7 @@ impl StoreState {
             history: Some(history),
             tasks: list("tasks"),
             files: list("files"),
-            items: Vec::new(),
+            items: list("items"),
             deferred_files: list("deferred_files"),
             deferred_tasks: snapshot.get("deferred_tasks").cloned(),
         }
@@ -228,8 +228,34 @@ impl StoreState {
         (tasks, files)
     }
 
-    /// The opening offer already sent the inline tasks and files. Without `items` (the server
-    /// refused this store's items, `super::fallback`) the item page is empty.
+    /// Deferred archives and older, untyped records stay on the page protocol.
+    /// The snapshot accepts the typed `HistoryItem` schema only. Never transform
+    /// the opaque payload or strip fields to make an item fit.
+    pub(super) fn can_inline_items(&self) -> bool {
+        self.deferred_tasks.is_none()
+            && self.deferred_files.is_empty()
+            && self.items.iter().all(|item| {
+                matches!(
+                    item["kind"].as_str(),
+                    Some(
+                        "user_text"
+                            | "assistant_text"
+                            | "reasoning"
+                            | "command"
+                            | "command_result"
+                            | "observation"
+                            | "image_header"
+                            | "system_prompt"
+                    )
+                ) && item["id"].is_string()
+                    && item["revision"].is_u64()
+                    && item["task_ids"].is_array()
+                    && item["created"].is_number()
+                    && item["expires_at"].is_number()
+            })
+    }
+
+    /// Exclude records already delivered in the opening snapshot.
     pub(super) fn opening_pages(&self, items: bool) -> Vec<Vec<u8>> {
         let (tasks, files) = self.lists(true);
         state_pages(&tasks, &files, if items { &self.items } else { &[] })

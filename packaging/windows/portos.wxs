@@ -139,6 +139,14 @@
        rule ICE38) and every folder is removed on uninstall (ICE64). -->
   <Fragment>
     <ComponentGroup Id="Binaries" Directory="INSTALLFOLDER">
+      <Component Guid="A43031A8-9D7D-4881-B6CB-D8B504E929B9">
+        <File Id="wifedive.exe" Source="$(var.Stage)\wifedive.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="wifedive.exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Guid="FD192CE7-6FC4-4700-961C-E728C6571C31">
+        <File Id="WIFEDIVE.md" Source="$(var.Stage)\WIFEDIVE.md" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="WIFEDIVE.md" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <Component Guid="33D06166-0D37-4AD2-9EF1-B740020E7389">
         <File Id="portos.exe" Source="$(var.Stage)\portos.exe" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos.exe" Type="integer" Value="1" KeyPath="yes" />

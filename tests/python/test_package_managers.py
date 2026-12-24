@@ -67,13 +67,15 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn(".deb", formula)
         self.assertNotIn("windows", formula)
         self.assertIn('bin.install "portos"', formula)
+        self.assertIn('bin.install "wifedive"', formula)
+        self.assertIn('bin.install "portos-mac-backend" if OS.mac?', formula)
         self.assertIn('(lib/"portos/managed").write "homebrew\\n"', formula, "`portos update` leaves the install to brew")
         self.assertIn("brew upgrade portos", formula, "the caveats steer away from `portos update`")
         # Balanced blocks: every `do` and `def` has its `end`.
         opens = len(re.findall(r"\bdo\n|^\s*(class|def) ", formula, re.M))
         self.assertEqual(opens, len(re.findall(r"^\s*end$", formula, re.M)))
 
-    def test_winget_manifests_name_the_windows_archive_and_both_executables(self):
+    def test_winget_manifests_name_the_windows_archive_and_portable_commands(self):
         manifests = self.dist.parent / (self.dist.name + "-manifests")
         self.addCleanup(shutil.rmtree, manifests, True)
         code, out, err = run(
@@ -108,7 +110,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual((inst["InstallerType"], inst["NestedInstallerType"]), ("zip", "portable"))
         self.assertEqual(
             [(f["RelativeFilePath"], f["PortableCommandAlias"]) for f in inst["NestedInstallerFiles"]],
-            [("portos-1.2.0-windows-x64\\portos.exe", "portos"), ("portos-1.2.0-windows-x64\\portosw.exe", "portosw")],
+            [("portos-1.2.0-windows-x64\\portos.exe", "portos"), ("portos-1.2.0-windows-x64\\portosw.exe", "portosw"),
+             ("portos-1.2.0-windows-x64\\wifedive.exe", "wifedive")],
         )
         self.assertEqual(inst["Installers"][0]["Architecture"], "x64")
         locale = parsed["Example.PortOS.locale.en-US.yaml"]

@@ -767,7 +767,11 @@ const FRAMES_PER_TICK: u32 = 32;       // leaves the outbox room for everyone el
 - The Windows store prunes expired items and unreferenced completed tasks before building the offer
   and opening archive. Pending submissions and intents end with the call in TextInput, so only
   references in retained items, task origins, files and deferred lists survive until pruning.
-- The opening archive excludes tasks and files already inline in `state_snapshot`. Page 0 carries
+- The opening archive excludes tasks, files and items already inline in `state_snapshot`.
+  On normal continuation the disk store can send `state_snapshot.items` when the
+  typed records fit the session request and no tasks or files are deferred.
+  In this case `history.remaining_items` is zero and there are no item pages.
+  Large, deferred and legacy archives retain paged delivery. Page 0 carries
   the task records named by `deferred_tasks.ids` in descending id order. Page 1 follows `deferred_files` owner order, then file
   id ascending, without `referenced_item_ids`. Each fixed page is `[]` when its list is empty.
   Pages 2+ hold `history.remaining_items` records in total, sorted by `created` descending then

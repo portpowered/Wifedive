@@ -10,7 +10,7 @@
     "_comment": "Gates a release goes without, per target, each with its reason. A waived gate is recorded as waived in the evidence, never as passing, and release.py ci-tests does not wait for its ci.yml job. Remove a waiver once the release it was for is out."
   },
   "notShipped": {
-    "desktop": "native computer-use backends on macOS and Linux (Windows ships its native backend)",
+    "desktop": "Linux native computer use and macOS whole-desktop agent control (the macOS CLI supports window-scoped control)",
     "install": "installers: the SCM service and the app; installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
     "signatures": "detached signatures: release.json.sig (portos update installs only signed metadata, so release builds cannot update themselves yet), and signatures for the SBOMs, the build provenance, the Linux archives and the .deb",
     "cloud-staging": "staging E2E against the Port OS device gateway (L5)"
@@ -60,6 +60,7 @@
       "docs/guides/install-windows.md",
       "docs/guides/install-macos.md",
       "docs/guides/install-cli-archive.md",
+      "docs/guides/wifedive-quickstart.md",
       "docs/guides/connect-to-port-os.md",
       "docs/guides/computer-use-permissions.md",
       "docs/guides/use-with-ai-assistants.md",

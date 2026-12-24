@@ -1,20 +1,23 @@
-//! `skydive`: the model plays a toy grid game or drives this computer's desktop.
+//! `wifedive` runs an application, a game or desktop control.
 //!
 //! ```text
-//! skydive run --grid                                  # the model plays the grid game
-//! skydive run --grid --no-agent                       # a scripted walker plays it instead (no model)
-//! skydive run --desktop --no-agent                    # one capture of this desktop (Windows, Linux X11)
-//! skydive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
-//! skydive run --grid --session practice               # save the agent's session
-//! skydive run --race --seconds 60 --report race.json  # the click race, timed hit by hit
-//! skydive check                                       # what this computer can run
-//! skydive test [--input] [--takeover]                 # live checks of this desktop
-//! skydive sessions [show <name> | rm <name> [--yes]]  # saved sessions
+//! wifedive run --grid                                  # the model plays the grid game
+//! wifedive run --grid --no-agent                       # a scripted walker plays it instead (no model)
+//! wifedive run --desktop --no-agent                    # one capture of this desktop (Windows, Linux X11)
+//! wifedive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
+//! wifedive run --grid --session practice               # save the agent's session
+//! wifedive run --race --seconds 60 --report race.json  # the click race, timed hit by hit
+//! wifedive check                                       # what this computer can run
+//! wifedive test [--input] [--takeover]                 # live checks of this desktop
+//! wifedive sessions [show <name> | rm <name> [--yes]]  # saved sessions
 //! ```
 //!
 //! Nothing is written unless `--session` names a session (or `--new` makes one). Stop with
 //! Ctrl-C, `SIGTERM` or `--seconds`. Exit codes: [`skydive_cli::exit`].
 
+mod apps;
+#[cfg(all(target_os = "macos", feature = "mac-computer"))]
+mod computer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +41,7 @@ const RACE_SEED: u64 = 0x5EED_2026;
 const DRAW_EVERY: Duration = Duration::from_millis(33);
 
 #[derive(Parser, Debug)]
-#[command(name = "skydive", version, about = "The model plays a toy grid game or drives this computer's desktop.")]
+#[command(name = "wifedive", bin_name = "wifedive", version, about = "Run applications, the grid game, the click race or desktop control.")]
 struct Cli {
     /// Where sessions are saved (or `SKYDIVE_STORE`); the platform's data folder otherwise.
     #[arg(long, global = true)]
@@ -49,11 +52,19 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Start a call: the model plays the grid game (`--grid`), the click race (`--race`) or drives
-    /// this desktop (`--desktop`).
-    Run(RunArgs),
+    /// Local JSON-RPC computer-use session on macOS, scoped to explicit bundle IDs.
+    #[cfg(all(target_os = "macos", feature = "mac-computer"))]
+    ComputerUse {
+        #[arg(long, required = true)]
+        app_id: Vec<String>,
+    },
+    /// Operate an application, run a game, or drive the desktop.
+    Run(Box<RunArgs>),
     /// Say what this computer can run, and what this check does not cover yet.
-    Check,
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
     /// Live checks of this desktop: displays, capture and (when allowed) real input and takeover.
     Test(TestArgs),
     /// List the saved sessions (or show or remove one).
@@ -65,8 +76,47 @@ enum Command {
 
 #[derive(Args, Debug)]
 #[allow(clippy::struct_excessive_bools)] // command-line switches
-#[command(group(ArgGroup::new("what").required(true).args(["grid", "race", "desktop"])))]
+#[command(group(ArgGroup::new("what").required(true).args(["grid", "race", "desktop", "application"])))]
 struct RunArgs {
+    /// Start a tabbed workspace. Requires --session-id or --new.
+    #[arg(long, value_enum)]
+    application: Option<apps::Tab>,
+    /// Port OS endpoint for the starting device tab.
+    #[arg(long, requires = "application", conflicts_with = "simulate")]
+    endpoint_id: Option<String>,
+    /// Local device fixtures, without Port OS.
+    #[arg(long, requires = "application")]
+    simulate: bool,
+    /// Start a Ring gesture or sound once video arrives (e.g. nod, shake, pop, chirp).
+    #[arg(long = "macro", requires = "application")]
+    ring_macro: Option<String>,
+    /// Save a Ring macro in this session, e.g. glance=left,pause,right.
+    #[arg(long, requires = "application")]
+    define_macro: Vec<String>,
+    /// Follow a distinct colored target using bounded pan/tilt steps.
+    #[arg(long, requires = "application", value_enum, conflicts_with = "ring_macro")]
+    follow: Option<apps::Target>,
+    /// Undo acknowledged Ring steps at normal exit.
+    #[arg(long, requires = "application")]
+    return_home: bool,
+    /// Show the interactive panel (viewer build).
+    #[arg(long, requires = "application")]
+    view: bool,
+    /// Write per-action and model latency samples in this session.
+    #[arg(long, requires = "application")]
+    timings: bool,
+    /// Capture the panel and incoming audio immediately.
+    #[arg(long, requires = "application")]
+    record: bool,
+    /// Save incoming Ring or Roborock audio to a local WAV and enable timings for this run.
+    #[arg(long, requires = "application", conflicts_with = "no_record_voice")]
+    record_voice: bool,
+    /// Skip a scheduled voice recording on this run.
+    #[arg(long, requires = "application")]
+    no_record_voice: bool,
+    /// Save an initial picture in session memories.
+    #[arg(long, requires = "application")]
+    snapshot: bool,
     /// The toy grid game, drawn in-process (every OS).
     #[arg(long)]
     grid: bool,
@@ -79,7 +129,7 @@ struct RunArgs {
     size: Option<skydive::Size>,
     /// How hard the model thinks before acting: minimal, low, medium, high or xhigh (the recorded
     /// app's, and the default).
-    #[arg(long, value_parser = parse_effort)]
+    #[arg(long, visible_aliases=["thinking","reasoning-effort"], value_parser = parse_effort)]
     effort: Option<skydive::Effort>,
     /// Frames a second sent to the model, 5 to 120 (default 30): for measuring how the frame rate
     /// changes the model's reaction.
@@ -94,7 +144,7 @@ struct RunArgs {
     #[arg(long)]
     desktop: bool,
     /// Linux, `--desktop` with the model: the one monitor it may drive, `primary` or
-    /// `monitor:<name>` (the names `skydive check` lists). Required there.
+    /// `monitor:<name>` (the names `wifedive check` lists). Required there.
     #[arg(long, value_name = "primary|monitor:NAME")]
     display_grant: Option<String>,
     /// What the model should do: text, or @file to read it from a file.
@@ -112,7 +162,7 @@ struct RunArgs {
     codex_auth: Option<PathBuf>,
     /// Start or continue the saved session with this name (lower-case letters, digits and `-`,
     /// up to 40). Without it nothing is saved.
-    #[arg(long)]
+    #[arg(long, visible_alias = "session-id")]
     session: Option<String>,
     /// Start a new session; refused if the name exists. Without `--session` it is named
     /// `run-YYYYMMDD-HHMM`.
@@ -159,11 +209,25 @@ enum SessionsAction {
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
-    let cli = Cli::parse();
+    let cli =
+        if cfg!(feature = "viewer") && std::env::args_os().len() == 1 && std::env::current_exe().is_ok_and(|p| p.ends_with("Wifedive")) {
+            Cli::parse_from(["wifedive", "run", "--application", "notes", "--session-id", "workspace", "--no-agent", "--view"])
+        } else {
+            Cli::parse()
+        };
     let result = match &cli.command {
+        #[cfg(all(target_os = "macos", feature = "mac-computer"))]
+        Command::ComputerUse { app_id } => computer::run(app_id),
         Command::Run(args) => run(cli.store.as_deref(), args),
-        Command::Check => {
-            check(cli.store.as_deref());
+        Command::Check { json } => {
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::json!({"platform":os_name(),"version":env!("CARGO_PKG_VERSION"),"capabilities":{"applications":true,"viewer":cfg!(feature="viewer"),"computer_use":cfg!(all(target_os="macos",feature="mac-computer")),"desktop":DESKTOP_GUARDED}})
+                );
+            } else {
+                check(cli.store.as_deref());
+            }
             Ok(())
         }
         Command::Test(args) => test_command(args),
@@ -172,7 +236,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
-            eprintln!("skydive: {}", f.message());
+            eprintln!("wifedive: {}", f.message());
             if std::env::var("SKYDIVE_ERROR_FORMAT").is_ok_and(|v| v == "json") {
                 eprintln!("{}", f.json_line());
             }
@@ -206,12 +270,14 @@ const DESKTOP_INSTRUCTIONS: &str = "You see this computer's screen and can use i
 
 /// How a run's driving ended, for the session's run log.
 struct Ended {
+    recording: Option<PathBuf>,
     reason: String,
     moves: u64,
     reaction_ms: Option<u64>,
 }
 
 fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
+    apps::validate(args)?;
     // Refused before anything is opened or written.
     if args.desktop && !DESKTOP_BUILT {
         return Err(Failure::platform_unsupported(os_name()));
@@ -221,11 +287,11 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
         return Err(Failure::desktop_policy_missing());
     }
     if args.display_grant.is_some() && !live_desktop {
-        return Err(Failure::usage("--display-grant is only for `skydive run --desktop` with the model"));
+        return Err(Failure::usage("--display-grant is only for `wifedive run --desktop` with the model"));
     }
     if live_desktop && args.display_grant.is_none() {
         return Err(Failure::display_grant_required(
-            "`skydive run --desktop` with the model needs --display-grant primary (or monitor:<name>): the one monitor it may drive",
+            "`wifedive run --desktop` with the model needs --display-grant primary (or monitor:<name>): the one monitor it may drive",
         ));
     }
     if args.desktop {
@@ -250,7 +316,10 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             stop.stop();
         });
     }
-    let result = if args.grid {
+    let mut progress = apps::Progress::default();
+    let result = if let Some(tab) = args.application {
+        apps::run(tab, args, &stop, session.as_mut(), &mut progress)
+    } else if args.grid {
         run_grid(args, &stop, session.as_mut())
     } else if args.race {
         run_race(args, &stop, session.as_mut())
@@ -265,14 +334,14 @@ fn run(store: Option<&Path>, args: &RunArgs) -> Result<(), Failure> {
             start: started.0,
             seconds: started.1.elapsed().as_secs_f64(),
             end_reason: ended.map_or_else(|| "error".to_owned(), |e| e.reason.clone()),
-            moves: ended.map_or(0, |e| e.moves),
+            moves: ended.map_or(progress.moves, |e| e.moves),
             reaction_ms: ended.and_then(|e| e.reaction_ms),
-            recording: None,
+            recording: ended.and_then(|e| e.recording.clone()).or(progress.recording),
         };
         match (s.finish(&line), &result) {
             (Err(e), Ok(_)) => return Err(e.into()),
             // The run's own failure decides the exit code; the lost run line is a warning.
-            (Err(e), Err(_)) => eprintln!("skydive: warning: the session's run log was not saved: {e}"),
+            (Err(e), Err(_)) => eprintln!("wifedive: warning: the session's run log was not saved: {e}"),
             (Ok(()), _) => {}
         }
     }
@@ -309,7 +378,12 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
         }
         let w = snapshot(&world);
         println!("grid: {} steps, {} doors reached, {} pictures drawn", w.steps, w.doors, drawn);
-        return Ok(Ended { reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(), moves: w.steps, reaction_ms: None });
+        return Ok(Ended {
+            recording: None,
+            reason: if stop.is_stopped() { "user_stop" } else { "script_done" }.into(),
+            moves: w.steps,
+            reaction_ms: None,
+        });
     }
     // The drawing thread: a picture every slot while the call takes them.
     let done = Arc::new(AtomicBool::new(false));
@@ -333,7 +407,7 @@ fn run_grid(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     let _ = drawer.join();
     let w = snapshot(&world);
     println!("grid: {} steps, {} doors reached", w.steps, w.doors);
-    result.map(|end| Ended { reason: end.reason, moves: w.steps, reaction_ms: end.reaction_ms })
+    result.map(|end| Ended { recording: None, reason: end.reason, moves: w.steps, reaction_ms: end.reaction_ms })
 }
 
 /// `run --race`: the model plays the click race; each hit's reaction is timed, and `--report`
@@ -379,7 +453,7 @@ fn run_race(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
         std::fs::write(path, text).map_err(|e| Failure::failed(format!("cannot write {}: {e}", path.display())))?;
         eprintln!("race: the measurements are in {}", path.display());
     }
-    Ok(Ended { reason: end.reason, moves: r.hits + r.misses, reaction_ms: end.reaction_ms })
+    Ok(Ended { recording: None, reason: end.reason, moves: r.hits + r.misses, reaction_ms: end.reaction_ms })
 }
 
 /// The race's measurements: the settings, every reaction, the engine's breakdown and stage times.
@@ -437,7 +511,7 @@ fn run_desktop() -> Result<Ended, Failure> {
         "desktop: captured the screen into a {}x{} surface; the model would be sent {}x{}; no input was sent",
         size.width, size.height, picture.width, picture.height
     );
-    Ok(Ended { reason: "script_done".into(), moves: 0, reaction_ms: None })
+    Ok(Ended { recording: None, reason: "script_done".into(), moves: 0, reaction_ms: None })
 }
 
 /// The desktop's surface size and the picture size the model would be sent, from one capture.
@@ -484,7 +558,7 @@ fn run_desktop_live(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) 
     // The run is over: nothing more is sent, and whatever is held is let go.
     revoke.revoke();
     drop(desktop.capture);
-    result.map(|end| Ended { reason: end.reason, moves: 0, reaction_ms: end.reaction_ms })
+    result.map(|end| Ended { recording: None, reason: end.reason, moves: 0, reaction_ms: end.reaction_ms })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -539,20 +613,25 @@ struct CallEnd {
 }
 
 /// One call with the model until it ends or `stop`.
-fn call(
+fn io_failure(e: std::io::Error) -> Failure {
+    Failure::failed(e.to_string())
+}
+fn connect(
     args: &RunArgs,
     mut builder: skydive::ConfigBuilder,
     default_instructions: &str,
-    stop: &Stop,
     session: Option<&mut Session>,
-) -> Result<CallEnd, Failure> {
-    let instructions = match args.instructions.as_deref() {
+) -> Result<skydive::Call, Failure> {
+    let mut instructions = match args.instructions.as_deref() {
         Some(text) => match text.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
             None => text.to_owned(),
         },
         None => default_instructions.to_owned(),
     };
+    if args.application == Some(apps::Tab::RingCamera) && args.instructions.is_some() {
+        instructions.push_str("\nRing controls when asked to move: tap to step, click Sweep L 2s or Sweep R 2s once to pan, or hold an arrow key and release to stop. Wait for completion. Never repeat an uncertain turn.");
+    }
     builder = builder.instructions(instructions);
     if let Some(path) = &args.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
@@ -571,7 +650,17 @@ fn call(
     }
     let config = builder.build()?;
     eprintln!("connecting to the model ...");
-    let mut call = skydive::start(config)?;
+    Ok(skydive::start(config)?)
+}
+
+fn call(
+    args: &RunArgs,
+    builder: skydive::ConfigBuilder,
+    default_instructions: &str,
+    stop: &Stop,
+    session: Option<&mut Session>,
+) -> Result<CallEnd, Failure> {
+    let mut call = connect(args, builder, default_instructions, session)?;
     // An unreadable store was told at the start.
     let told = |notice: Option<skydive::StoreNotice>| notice.filter(|n| *n != skydive::StoreNotice::Unreadable);
     let mut notice = told(call.notice());
@@ -630,9 +719,9 @@ fn show(ms: Option<u64>) -> String {
     ms.map_or_else(|| "-".into(), |ms| format!("{ms} ms"))
 }
 
-/// `skydive check`: what this computer can run. It reads; it writes nothing.
+/// `wifedive check`: what this computer can run. It reads; it writes nothing.
 fn check(store: Option<&Path>) {
-    println!("skydive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
+    println!("wifedive {} on {}", env!("CARGO_PKG_VERSION"), os_name());
     println!("  ✓ grid game (run --grid): built in");
     match desktop_check() {
         Ok(add_on) if DESKTOP_GUARDED => {
@@ -677,7 +766,7 @@ fn linux_desktop_check() -> Result<String, String> {
     Ok(format!("the Linux add-on is built in (X11, display {}; monitors: {})", x11.display, names.join(", ")))
 }
 
-/// `skydive test`: this OS's live checks, one line each, then the totals. Fails (exit 1) when
+/// `wifedive test`: this OS's live checks, one line each, then the totals. Fails (exit 1) when
 /// any check failed; skipped checks say which flag runs them.
 fn test_command(args: &TestArgs) -> Result<(), Failure> {
     let opts = skydive::selftest::Options {
@@ -686,7 +775,7 @@ fn test_command(args: &TestArgs) -> Result<(), Failure> {
         takeover: args.takeover,
         person_within: Duration::from_secs(args.wait),
     };
-    println!("skydive test on {}", os_name());
+    println!("wifedive test on {}", os_name());
     let checks = desktop_self_test(&opts);
     for c in &checks {
         println!("{c}");
@@ -717,7 +806,7 @@ fn desktop_self_test(opts: &skydive::selftest::Options) -> Vec<skydive::selftest
     }
 }
 
-/// `skydive sessions [show <name> | rm <name> [--yes]]`.
+/// `wifedive sessions [show <name> | rm <name> [--yes]]`.
 fn sessions_command(store: Option<&Path>, action: Option<&SessionsAction>) -> Result<(), Failure> {
     let root = sessions::store_root(store);
     let out = match action {

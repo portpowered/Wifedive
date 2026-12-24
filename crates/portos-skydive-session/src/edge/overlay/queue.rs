@@ -58,14 +58,14 @@ pub(super) fn channel() -> io::Result<(Producer, Consumer)> {
     for _ in 0..QUEUE {
         recycle.try_send(Box::new(BumpArena::new())).map_err(|_| io::ErrorKind::InvalidData)?;
     }
-    let state = Mutex::new(State { requests: rx, painting: None });
+    let state = crate::edge::prepared_mutex(State { requests: rx, painting: None });
     let control = Arc::new(Control {
         clear: AtomicU64::new(0),
         hide: AtomicU64::new(0),
         outside: AtomicU32::new(0),
         spotlight: super::BoxQueue::new(),
         closed: AtomicBool::new(false),
-        admission: Mutex::new(()),
+        admission: crate::edge::prepared_mutex(()),
         state,
         wake: notify,
         recycle,

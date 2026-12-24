@@ -103,7 +103,7 @@ def fake_agents(into: Path) -> Path:
 
 def fake_build(build: Path):
     build.mkdir(parents=True)
-    for name in ("portos.exe", "portosw.exe", "portos-tray.exe", *WORKERS):
+    for name in ("portos.exe", "wifedive.exe", "portosw.exe", "portos-tray.exe", *WORKERS):
         (build / name).write_bytes(b"MZ " + name.encode())
 
 
@@ -277,6 +277,9 @@ class StagerTests(unittest.TestCase):
         claudia = ["agents/claudia/character.js", "agents/claudia/character.json", "agents/claudia/portrait.png", "agents/claudia/poster.png"]
         self.assertEqual(models, ["agents/NOTICE.md", *claudia, "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"])
         self.assertEqual((staged / "agents" / "vita" / "model.vrm").read_bytes(), (self.agents / "vita" / "model.vrm").read_bytes())
+        self.assertEqual((staged / "wifedive.exe").read_bytes(), b"MZ wifedive.exe")
+        self.assertTrue((staged / "WIFEDIVE.md").is_file())
+        self.assertFalse((staged / "skydive.exe").exists())
         self.assertEqual((staged / "portos.managed").read_bytes(), b"msi\n")
         self.assertEqual((staged / "portosw.exe").read_bytes(), b"MZ portosw.exe")
         self.assertEqual((staged / "portos-tray.exe").read_bytes(), b"MZ portos-tray.exe")
@@ -456,6 +459,9 @@ class InstallTests(unittest.TestCase):
         Codex from tests/python/codex_fixture.py, which is not a program."""
         names = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
         self.assertEqual(names, [p for p, _ in package_msi.contents(Path("build"))])
+        self.assertNotIn("skydive.exe", names)
+        version = subprocess.check_output([str(self.folder / "wifedive.exe"), "--version"], text=True, timeout=30)
+        self.assertRegex(version, r"^wifedive \d+\.")
         # The agents' characters are installed whole, as agents.json (and a
         # pack's character.json) names them.
         self.assertEqual(package_msi.package.agent_problems(self.folder / "agents", package_msi.package.AGENTS / "agents.json"), [])

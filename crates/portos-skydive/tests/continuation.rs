@@ -479,3 +479,61 @@ fn a_call_offers_the_saved_store_unchanged() {
     }
     assert_eq!(worker::unjoined_threads(), 0);
 }
+
+#[test]
+fn native_items_travel_once_in_the_snapshot_and_survive_repeated_restarts() {
+    let _guard = lock_calls(&CALLS);
+    let home = TestHome::new();
+    let fake = FakeSkydive::start_sessions([Script::input_text(), Script::input_text(), Script::input_text()]);
+    let config = config(&home, &fake);
+    let dir = config.data_dir.as_deref().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let record = |n| {
+        json!({"id":format!("session{n}/window0/item000002"),"kind":"command","created":now+n,
+        "expires_at":now+600,"task_ids":[],"revision":1,"ciphertext":format!("opaque-{n}")})
+    };
+    for n in 1..=3 {
+        let call = start(&config);
+        let offer = fake.offered_memory(usize::try_from(n - 1).unwrap()).unwrap();
+        assert_eq!(offer["history"]["number"], n);
+        assert_eq!(offer["history"]["remaining_items"], 0);
+        let snapshot = &offer["state_snapshot"];
+        if n == 1 {
+            assert!(snapshot.get("items").is_none());
+        } else {
+            assert_eq!(snapshot["items"], json!((1..n).map(record).collect::<Vec<_>>()));
+        }
+        fake.push(json!({"type":"memory.update","event_id":format!("evt:add{n}"),"update":{
+            "update_id":format!("upd:add{n}"),"base_revision":n-1,"next_task_id":1,"items":[record(n)],
+            "tasks":[],"files":[],"delete_task_ids":[],"delete_file_ids":[]
+        }}));
+        wait("the new item", || fake.received().iter().any(|e| e["type"] == "memory.updated" && e["revision"] == n));
+        assert_eq!(call.stop().close_reason, Some(CloseReason::UserStop));
+        assert_eq!(read_store(dir)["items"], json!((1..=n).map(record).collect::<Vec<_>>()));
+    }
+    let (init, start) = for_call(dir, &Profile::macos_recorded().unwrap(), 1).unwrap();
+    assert_eq!(init.state_snapshot["items"].as_array().unwrap().len(), 3);
+    assert_eq!(start.store.pages(Revision(3)).unwrap(), [b"[]", b"[]"]);
+    assert_eq!(fake.offers(), 3);
+}
+
+#[test]
+fn oversized_native_history_is_paged_instead_of_truncated_or_quarantined() {
+    let home = TestHome::new();
+    let dir = home.path().join("paged");
+    fs::create_dir_all(dir.join(STORE_DIR)).unwrap();
+    let items: Vec<_> = (0..132)
+        .map(|n| {
+            json!({"id":format!("item{n}"),"kind":"reasoning",
+        "created":n,"expires_at":n+600,"task_ids":[],"revision":1,"ciphertext":"x".repeat(65536)})
+        })
+        .collect();
+    let saved = json!({"version":1,"revision":9,"next_task_id":1,"history":{"id":"previous","number":1},
+        "tasks":[],"files":[],"items":items,"deferred_files":[]});
+    fs::write(dir.join(STORE_DIR).join(STATE_FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (init, start) = for_call(&dir, &Profile::macos_recorded().unwrap(), 1).unwrap();
+    assert_eq!(init.history.remaining_items, 132);
+    assert!(init.state_snapshot.get("items").is_none());
+    let pages = start.store.pages(Revision(9)).unwrap();
+    assert_eq!(pages.iter().skip(2).map(|p| serde_json::from_slice::<Vec<Value>>(p).unwrap().len()).sum::<usize>(), 132);
+}

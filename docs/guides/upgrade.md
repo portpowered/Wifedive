@@ -78,6 +78,9 @@ The update unpacks the archive beside the binary and swaps in the new files. The
 |---|---|
 | `portos` (`portos.exe` on Windows) | `portos.old` (`portos.exe.old`) |
 | `plugins/` | `plugins.old/` |
+| `wifedive` or `wifedive.exe` | `wifedive.old` or `wifedive.exe.old` |
+| `WIFEDIVE.md` | `WIFEDIVE.md.old` |
+| `portos-mac-backend` (macOS) | `portos-mac-backend.old` |
 | `portosw.exe` (Windows) | `portosw.exe.old` |
 
 They are replaced together: if one of them cannot be replaced, none is. The next update replaces the `.old` files.
@@ -108,7 +111,7 @@ portos update --rollback --dry-run
 portos update --rollback
 ```
 
-This exchanges `portos` and `portos.old`, and `plugins.old` and `portosw.exe.old` when the update kept them. The newer files become the `.old` ones, so running `portos update --rollback` again undoes the rollback. A registered per-user service is restarted, as after an update. The previous binary is the one this install ran before, so it is not verified again.
+This exchanges `portos` and `portos.old` along with the previous copies of the files and folders listed above. The newer files become the `.old` ones, so running `portos update --rollback` again undoes the rollback. A registered per-user service is restarted, as after an update. The previous binary is the one this install ran before, so it is not verified again.
 
 If there is no `portos.old`, the rollback fails with [`UPDATE_NO_PREVIOUS`](../reference/errors.md#update_no_previous) (exit code 7). Only an update keeps one, so you cannot roll back past the version you first installed.
 

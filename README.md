@@ -9,6 +9,10 @@ As of this writing,
 
 Use [wifedive](https://portoperatingsystem.com/products/wifedive/) to finish ~20%-50% more actions per minute (normal vs fastest).
 
+For the standalone CLI on macOS, Linux and Windows, see the
+[Wifedive quickstart](docs/guides/wifedive-quickstart.md). It covers Ring,
+Roborock, lights, Piano, Clicker, Notes and Mac window control.
+
 ## How to install
 
 1. [Download the installer](https://github.com/portpowered/Wifedive/releases/latest/download/portos-windows-x64.msi)

@@ -407,10 +407,11 @@ impl Tray {
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(self.menu.clone()))
                 .with_menu_on_left_click(false)
-                .with_tooltip(format!("{}: starting", portos_config::PRODUCT_NAME))
-                .with_icon(i);
+                .with_tooltip(format!("{}: starting", portos_config::PRODUCT_NAME));
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.with_icon(i);
             #[cfg(target_os = "macos")]
-            let builder = builder.with_icon_as_template(true);
+            let builder = builder.with_icon_templated(i);
             builder.build().map_err(|e| e.to_string())
         });
         match built {

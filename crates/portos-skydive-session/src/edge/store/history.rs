@@ -50,7 +50,7 @@ pub fn for_store(
     profile: &Profile,
     first_number: u64,
 ) -> Result<(SessionInit, StoreStart), RpcError> {
-    let init = match opened {
+    let mut init = match opened {
         Opened::Loaded => continue_call(&mut store, profile, first_number)?,
         Opened::Empty | Opened::Unreadable(_) => {
             let init = profile.first_run_init(first_number);
@@ -58,7 +58,14 @@ pub fn for_store(
             init
         }
     };
-    store.stage_session();
+    // The service accepts native records in state_snapshot.items even for a
+    // new history with no deferred tasks or files. With those same records
+    // in an otherwise empty paged archive it can close with protocol_error.
+    // The count is the number still to be fetched, not the total on disk.
+    if let Some(items) = store.stage_session() {
+        init.state_snapshot["items"] = Value::Array(items.to_vec());
+        init.history.remaining_items = 0;
+    }
     let notice = matches!(opened, Opened::Unreadable(_)).then_some(StoreNotice::Unreadable);
     if notice.is_some() {
         tracing::warn!("skydive store: the saved tasks could not be read; they are kept aside and the call starts fresh");
@@ -74,11 +81,7 @@ fn continue_call(store: &mut DiskStore, profile: &Profile, first_number: u64) ->
         history_key(&profile.first_run_init(first_number))
     };
     state.history = Some(key.clone());
-    let mut init = continuation(profile, state, key);
-    if store.items_refused() {
-        init.history.remaining_items = 0;
-    }
-    Ok(init)
+    Ok(continuation(profile, state, key))
 }
 
 /// The M5 probe reopens the last accepted history under the writer lock, without

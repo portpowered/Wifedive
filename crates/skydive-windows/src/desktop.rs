@@ -3,7 +3,7 @@
 //! The surface is the whole virtual screen (every monitor), scaled into a surface of at most the
 //! size asked for; the input is the real mouse and keyboard (`SendInput`), at the screen point
 //! under the surface pixel the model names. Policy is not here: this drives whatever is on screen,
-//! as the owner's `skydive run --desktop` asks.
+//! as the owner's `wifedive run --desktop` asks.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

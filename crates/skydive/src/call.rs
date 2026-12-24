@@ -370,6 +370,18 @@ impl Call {
         handle.say(text.to_owned(), TextSource::Typed).map_err(Error::from)
     }
 
+    /// Audio packets submitted on the current call’s outgoing track.
+    #[must_use]
+    pub fn audio_packets_sent(&self) -> u64 {
+        lock(&self.handle).as_ref().and_then(|h| h.status().audio).map_or(0, |a| a.counts.sent)
+    }
+
+    /// Timing aggregates only, without commands, identifiers or media.
+    #[must_use]
+    pub fn latency_summary(&self) -> serde_json::Value {
+        lock(&self.handle).as_ref().map_or(serde_json::Value::Null, |h| serde_json::json!(h.status().latency))
+    }
+
     #[must_use]
     pub fn status(&self) -> Status {
         self.refresh();

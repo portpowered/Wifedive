@@ -200,7 +200,11 @@ impl Setup {
         });
         let server = Server::start(tray.clone());
         let dir = th.path().join("browser");
-        let browser = Browser::launch(exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+        // Keep the fake microphone's Web Audio graph ticking when the Mac
+        // has no active output device. The meter and echo checks still read
+        // the real analyser and the browser's synthetic audio stream.
+        let extra = if cfg!(target_os = "macos") { vec!["--disable-audio-output".into()] } else { Vec::new() };
+        let browser = Browser::launch(exe, &dir.join("profile"), &dir.join("browser.log"), &extra);
         let mut page = browser.page();
         page.open_with(ipc, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
         Self { page, _browser: browser, _server: server, tray }

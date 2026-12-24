@@ -1,8 +1,8 @@
 //! The computer-use helper: serves a backend to the worker using the helper
 //! protocol (`portos_computer_use::remote`).
 //!
-//! - `--backend <name>`: serves that backend on stdio: `native` (Windows
-//!   only so far) or `fake`, the deterministic fake.
+//! - `--backend <name>`: serves that backend on stdio: `native` (Windows, Linux
+//!   or macOS) or `fake`, the deterministic fake.
 //! - `--backend <name> --session <id>`: first registers that login session
 //!   with a user-session broker (`portos_computer_use::broker`) on stdio.
 //! - `--backend <name> --session <id> --connect <endpoint>`: dials the

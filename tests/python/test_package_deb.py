@@ -50,6 +50,7 @@ class DebTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
+        (self.build / "wifedive").write_bytes(b"cli")
         (self.build / "portos").write_bytes(b"\x7fELF portos")
         (self.build / "portos-computer-use-worker").write_bytes(b"\x7fELF worker")
 
@@ -95,6 +96,10 @@ class DebTests(unittest.TestCase):
         data = read_tar_gz(dict(read_ar(self.make().read_bytes()))["data.tar.gz"])
         self.assertEqual(data["./usr/bin/portos"][0].mode, 0o755)
         self.assertEqual(data["./usr/bin/portos"][1], b"\x7fELF portos")
+        self.assertEqual(data["./usr/bin/wifedive"][1], b"cli")
+        self.assertEqual(data["./usr/bin/wifedive"][0].mode, 0o755)
+        self.assertIn("./usr/share/doc/portos/WIFEDIVE.md", data)
+        self.assertNotIn("./usr/bin/skydive", data)
         worker = data["./usr/lib/portos/plugins/computer-use/bin/portos-computer-use-worker"]
         self.assertEqual(worker[0].mode, 0o755)
         self.assertIn("./usr/lib/portos/plugins/computer-use/plugin.toml", data)

@@ -1,7 +1,7 @@
 """Builds the standalone `portos` CLI archive for this platform from a cargo
 build (release plan §6), and records its checksum in SHA256SUMS.
 
-    PORTOS_BUILD_ID=1 cargo build --workspace --release
+    PORTOS_BUILD_ID=1 sh scripts/build_wifedive.sh release --workspace
     python scripts/package.py --profile release
 
 Writes ``dist/portos-<version>-<platform>.zip`` on Windows and ``.tar.gz``
@@ -15,6 +15,9 @@ are sorted and timestamped with ``SOURCE_DATE_EPOCH`` (default 1980-01-01).
 
 Layout (one top-level directory, named like the archive):
 
+    wifedive[.exe]                   standalone application CLI
+    portos-mac-backend               macOS computer control helper
+    WIFEDIVE.md                      Wifedive quickstart
     portos[.exe]                     the CLI, daemon, app-server and MCP server
     portos-tray[.exe]                Windows and macOS: the tray launcher, which
                                      runs the `portos` beside it
@@ -93,6 +96,7 @@ import codex_release  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-amd64", "linux-arm64")
+WIFEDIVE_GUIDE = REPO / "docs/guides/wifedive-quickstart.md"
 AGENTS = REPO / "assets" / "agents"
 # Notices that must accompany a plugin's binaries: the agent's worker compiles
 # in the subtitles' reading dictionaries (crates/portos-ruby), whose licences
@@ -164,6 +168,10 @@ def plugin_files(platform_name: str, build: Path, exe: str, codex_cache: Path = 
             (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json", False),
         ]
         files += [(f"plugins/{plugin_id}/bin/{name}{exe}", build / f"{name}{exe}", True) for name in binaries]
+        if plugin_id == "computer-use" and platform_name.startswith("macos-"):
+            # The plugin can be installed outside the archive. Like wifedive,
+            # its native backend resolves the helper beside its own executable.
+            files.append(("plugins/computer-use/bin/portos-mac-backend", build / "portos-mac-backend", True))
         notices = PLUGIN_NOTICES.get(plugin_id)
         if notices:
             files += [(f"plugins/{plugin_id}/licenses/{p.name}", p, False) for p in sorted(notices.iterdir()) if p.is_file()]
@@ -266,8 +274,12 @@ def contents(build: Path, agents: Path = AGENTS, codex_cache: Path = None, codex
     """(archive path, source file, executable) for every file, sorted."""
     files = [
         (f"portos{EXE}", build / f"portos{EXE}", True),
+        (f"wifedive{EXE}", build / f"wifedive{EXE}", True),
+        ("WIFEDIVE.md", WIFEDIVE_GUIDE, False),
         ("README.md", REPO / "README.md", False),
     ]
+    if host_platform().startswith("macos-"):
+        files.append(("portos-mac-backend", build / "portos-mac-backend", True))
     files += plugin_files(host_platform(), build, EXE, codex_cache, codex_pin)
     if host_platform().startswith(("windows-", "macos-")):
         # The tray launcher: starts the daemon and opens the droid.
@@ -383,7 +395,7 @@ def main(argv=None) -> int:
     files = contents(build, args.agents, args.codex_cache, args.codex_pin)
     missing = [str(source) for _, source, _ in files if not source.is_file()]
     if missing:
-        print(f"package: missing {', '.join(missing)}; run `cargo build --workspace{' --release' if args.profile == 'release' else ''}` first", file=sys.stderr)
+        print(f"package: missing {', '.join(missing)}. Run `sh scripts/build_wifedive.sh {args.profile} --workspace` first", file=sys.stderr)
         return 1
     if agent_files(name, args.agents):
         problems = agent_problems(args.agents)

@@ -6,6 +6,48 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Added
+
+- The standalone Wifedive CLI ships in Port OS archives, installers and the separate
+  Skydive bundles. The Mac build includes a window control helper. See the
+  [quickstart](https://github.com/portpowered/Wifedive/blob/v0.9.0/docs/guides/wifedive-quickstart.md).
+- Open Ring or Roborock alongside Lights, Piano, Clicker and Notes. The model sees
+  the active application panel. Sessions save images, recordings and multi-page
+  boards. Drag images, erase items, delete pages and undo the last change.
+- Ring has a paged macro editor for movement and sound, optional device-wide
+  macros, bounded hold-to-pan and estimated return to origin. Piano uses the
+  connected speaker when available. Camera output uses a 64 kbps Opus audio
+  profile with mixing headroom and a short drain after each cue.
+- Ring accepts arrow-key holds and one-click two-second sweeps. Interactive
+  sessions stop motion and stay open after a recoverable error. Happy, Sad
+  and Curious use distinct recorded effects.
+
+### Security and privacy
+
+- Live devices use the linked Port OS account or the local Port CLI session.
+  Camera connections use STUN and WebRTC. Ring plays startup and shutdown
+  cues by default. Each can be muted. Agent runs send the active panel and
+  incoming camera audio to Skydive, including while another tab is selected.
+  The separate Mac computer-use command needs Accessibility and Screen
+  Recording for the applications you allow.
+- Optional `--record-voice` saves incoming camera sound to a local WAV and
+  enables diagnostic timings. Timings include panel coordinates, gesture
+  durations, camera receipts and audio health. They exclude raw media.
+- Local media, boards and optional timings are unencrypted in the named
+  session. Shared camera macros and cue settings persist across session
+  deletion. Small histories travel in the opening snapshot. If the server
+  refuses a paged history, the client keeps a local recovery copy and offers
+  new items on later calls. Use `--fresh` to clear the conversation and
+  recovery copies.
+
+### Upgrade notes
+
+- Change standalone `skydive` commands to `wifedive`. The previous command
+  is no longer shipped. Existing session locations and `skydive-roborock`
+  stay the same. Keep the Mac helper next to the executable.
+
 ### Fixed
 
 - **The Windows Skydive bundle's `.sha256` file** has plain line endings, so `sha256sum -c` accepts it. In
@@ -55,7 +97,7 @@ says 270 ms); the release-build median is 314–334 ms at night and 366–465 ms
   `run --grid` (a game the model walks), `run --race` (measures the model's reaction, with
   `--report FILE`), `run --desktop` (Linux under X11, with a display grant and guarded input; refused
   on Windows and macOS for now), `--effort`, `--fps`, `--size`, saved `--session`s, `check` and `test`.
-  See [the CLI guide](docs/guides/cli.md#the-skydive-command-line).
+  See [the CLI guide](docs/guides/cli.md#the-wifedive-command-line).
 - **`skydive-roborock`**, a robot vacuum driven by the model through Port OS: a move line, macros
   (letters, words, songs and sounds), Stop and Go home, the robot's camera and microphone, the owner's
   microphone, a panel (`--view`), saved sessions, `measure`, and a pan-tilt camera such as a Ring

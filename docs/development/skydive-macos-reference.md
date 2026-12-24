@@ -7,7 +7,7 @@ check.
 | Need | Approach |
 | --- | --- |
 | Screen capture | ScreenCaptureKit, in the signed-in user's session, with a stable app identity and an explicit display. Start with the portable encoder, then measure VideoToolbox. |
-| Grants | Screen Recording for capture and Accessibility for input. `skydive check` must tell unsupported, permission denied, no interactive session and ready apart. |
+| Grants | Screen Recording for capture and Accessibility for input. `wifedive check` must tell unsupported, permission denied, no interactive session and ready apart. |
 | Input | CGEvent only after the grant check ([`grant.rs`](../../crates/portos-skydive-session/src/edge/grant.rs)) and the physical-interruption check pass. Policy stays in the plugin engine ([contract](../computer-use-contract.md)). |
 | Owner microphone | Core Audio capture, behind the optional device package. Muted startup, immediate mute on focus loss, and `off` must never open a device. |
 | Viewer | On the main thread ([`view.rs`](../../crates/skydive-roborock/src/view.rs)); it mirrors the panel and takes no driving input. Needs no screen or input permission. |

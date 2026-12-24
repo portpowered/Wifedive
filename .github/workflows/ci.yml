@@ -54,9 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         # Ubuntu 24.04: setup-python has no 3.9 for the newer images.
-        # macos-latest is paused with the macOS release (release.yml PAUSED_TARGETS): GitHub has
-        # not had macOS arm64 runners free for it. Add it back here when the release builds macOS.
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -89,9 +87,9 @@ jobs:
         shell: bash
         run: target/debug/skydive-roborock --robot sim --no-agent --seconds 10
         timeout-minutes: 2
-      - name: smoke skydive (grid)
+      - name: smoke wifedive (grid)
         shell: bash
-        run: target/debug/skydive run --grid --no-agent
+        run: target/debug/wifedive run --grid --no-agent
         timeout-minutes: 2
       # Every test runs, so one failure does not hide the rest. A test that
       # hangs is killed (.config/nextest.toml) rather than stalling the job.
@@ -126,6 +124,9 @@ jobs:
       # nextest does not run doctests.
       - run: cargo test --workspace --locked --doc
         timeout-minutes: 3
+      - name: build Wifedive with the release features for archive tests
+        shell: bash
+        run: sh scripts/build_wifedive.sh debug
       # After the build: test_package.py packages and installs the CLI archive.
       # Each module runs in its own process, several at once.
       - run: python tests/python/parallel.py --timeout 240

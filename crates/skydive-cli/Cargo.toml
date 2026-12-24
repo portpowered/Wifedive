@@ -1,6 +1,6 @@
 [package]
 name = "skydive-cli"
-description = "The generic Skydive command line, `skydive`: the model plays a toy grid game or drives this computer's desktop, with saved sessions."
+description = "Wifedive command line for Skydive applications, saved sessions and computer control."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,10 +9,19 @@ rust-version.workspace = true
 publish = false
 
 [[bin]]
-name = "skydive"
+name = "wifedive"
 path = "src/main.rs"
 
 [dependencies]
+skydive-roborock = { path = "../skydive-roborock" }
+skydive-rtc = { path = "../skydive-rtc" }
+portos-cloud.workspace = true
+portos-config.workspace = true
+uuid.workspace = true
+serde.workspace = true
+png = "0.18"
+tempfile.workspace = true
+minifb = { version = "0.28", optional = true }
 skydive = { path = "../skydive" }
 # Typed errors (`code`, `data.type`, `data.reason`) behind the exit codes.
 portos-jsonrpc.workspace = true
@@ -23,20 +32,22 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# Each OS's desktop add-on (part 2, section 6.1). macOS's is capture only and serves `skydive test`;
-# `run --desktop` still exits with `PLATFORM_UNSUPPORTED` there. Linux's has its `input` feature on: the model drives the X11 desktop
-# only through its guarded input (display grant, physical takeover, revocation). Windows stays
-# capture-only here (`DESKTOP_POLICY_MISSING`).
+[features]
+mac-computer = ["dep:portos-computer-use"]
+viewer = ["dep:minifb","dep:objc2","dep:objc2-app-kit"]
 [target.'cfg(windows)'.dependencies]
 skydive-windows = { path = "../skydive-windows" }
 [target.'cfg(target_os = "linux")'.dependencies]
 skydive-linux = { path = "../skydive-linux", features = ["input"] }
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version="0.6", optional=true }
+objc2-app-kit = { version="0.3", default-features=false, features=["std","NSApplication","NSWindow","NSResponder"], optional=true }
+portos-computer-use = {workspace = true, optional = true}
+
 skydive-macos = { path = "../skydive-macos" }
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
-tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The guarded desktop's test runs against a private Xvfb with its own disposable window.

@@ -36,6 +36,7 @@ WINDOWS_EXES = sorted(
     [
         "portos.exe",
         "portosw.exe",
+        "wifedive.exe",
         "portos-tray.exe",
         "portos-computer-use-worker.exe",
         "portos-rtc-receiver-worker.exe",
@@ -45,7 +46,7 @@ WINDOWS_EXES = sorted(
     ]
 )
 MACOS_BINARIES = sorted(
-    ["portos", "portos-tray", "portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"]
+    ["portos", "wifedive", "portos-mac-backend", "portos-tray", "portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"]
 )
 
 
@@ -179,7 +180,7 @@ class WhatIsSigned(unittest.TestCase):
     def test_the_binaries_are_every_executable_the_archive_and_installers_ship(self):
         self.assertEqual(signing.binaries("windows-x64"), WINDOWS_EXES)
         self.assertEqual(signing.binaries("macos-arm64"), MACOS_BINARIES)
-        self.assertEqual(signing.binaries("linux-amd64"), ["portos", "portos-computer-use-worker"])
+        self.assertEqual(signing.binaries("linux-amd64"), ["portos", "portos-computer-use-worker", "wifedive"])
         # The MSI's executables (its staged .exe files).
         msi = sorted(Path(path).name for path, _ in package_msi.contents(Path("build")) if path.endswith(".exe"))
         # The Codex beside the agent worker comes signed by OpenAI.
@@ -194,7 +195,8 @@ class WhatIsSigned(unittest.TestCase):
         host = package.host_platform()
         if host in package.PLATFORMS:
             archive = sorted(Path(name).name for name, _, executable in package.contents(Path("build")) if executable)
-            self.assertEqual(archive, sorted(signing.binaries(host) + signing.signed_by_publisher(host)))
+            duplicates = ["portos-mac-backend"] if host.startswith("macos-") else []
+            self.assertEqual(archive, sorted(signing.binaries(host) + signing.signed_by_publisher(host) + duplicates))
 
     def test_stage_copies_them_and_refuses_a_missing_one(self):
         with tempfile.TemporaryDirectory() as tmp:

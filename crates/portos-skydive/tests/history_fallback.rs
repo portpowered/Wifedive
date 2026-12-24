@@ -174,6 +174,9 @@ fn a_refused_continuation_starts_again_without_its_items_and_keeps_the_tasks() {
     let saved = store(&dir);
     assert_eq!((saved["tasks"].as_array().unwrap().len(), saved["files"].as_array().unwrap().len()), (2, 1));
     assert_eq!(saved["items"], json!([]));
+    let rejected = fs::read_dir(dir.join(STORE_DIR).join("rejected")).unwrap().next().unwrap().unwrap().path();
+    let backup: Value = serde_json::from_slice(&fs::read(rejected).unwrap()).unwrap();
+    assert_eq!(backup["items"].as_array().unwrap().len(), 3);
     assert_eq!(saved["history"]["number"], NUMBER + 2);
     assert_eq!(kept_aside(&dir), Vec::<String>::new());
 }
@@ -193,7 +196,7 @@ fn a_refusal_after_a_memory_update_still_starts_again_without_the_items() {
     assert_eq!(server.offers(), 2, "one refused offer, one retry");
     assert_eq!(offered(&server, 1).2, 0, "the retry offers no items");
     assert_eq!(notice(&call).as_deref(), Some(HISTORY_REFUSED));
-    assert!(marked(&dir), "later calls offer no items");
+    assert!(marked(&dir), "the refusal is recorded");
     hang_up(call);
     assert_eq!(store(&dir)["items"], json!([]));
 }
@@ -300,7 +303,7 @@ fn a_refusal_before_the_history_frames_does_not_fall_back() {
 }
 
 #[test]
-fn after_a_fallback_later_calls_offer_no_items_and_are_not_held() {
+fn after_a_fallback_later_calls_offer_new_items() {
     let _calls = lock();
     let home = TestHome::new();
     let server = FakeSkydive::start_sessions([refused(), Script::input_text(), Script::input_text()]);
@@ -320,8 +323,8 @@ fn after_a_fallback_later_calls_offer_no_items_and_are_not_held() {
     assert!(call.end().is_some());
     assert_eq!(store(&dir)["items"].as_array().unwrap().len(), 1);
     call.start().unwrap();
-    assert_eq!(state_once_open(&call), "open", "no hold: no refusal is expected");
-    assert_eq!(offered(&server, 2), (REVISION + 1, NUMBER + 3, 0), "the saved item is not offered");
+    wait("the next offer", || server.offers() == 3);
+    assert_eq!(offered(&server, 2), (REVISION + 1, NUMBER + 3, 1), "new items survive a previous refusal");
     assert_eq!(notice(&call), None);
     hang_up(call);
     wait("the call's offers", || server.offers() >= 3);

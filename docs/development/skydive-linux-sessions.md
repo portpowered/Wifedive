@@ -8,7 +8,7 @@ session resolver and a qualification matrix. The X11 part is built; Wayland is n
 from systemd-logind (`/run/systemd/sessions`), with that login's `DISPLAY` and `XAUTHORITY`. A Wayland
 session is refused (`PLATFORM_UNSUPPORTED`). A process with logins but no local X11 one (an SSH shell, a
 service) is refused with `NO_INTERACTIVE_SESSION`, and a process with no logind state and no `DISPLAY` with
-`SCREEN_CAPTURE_UNAVAILABLE`. Capture, the computer-use backend (`backend = "native"`) and `skydive run
+`SCREEN_CAPTURE_UNAVAILABLE`. Capture, the computer-use backend (`backend = "native"`) and `wifedive run
 --desktop` use the resolver. Input goes through XTEST only behind the guards: a display grant on RandR
 monitors, target and own-window checks, an XInput2 raw-event monitor that treats any non-XTEST device as the
 person taking over, and revocation. The X11 build option is `skydive-linux`'s `input` feature. The consent

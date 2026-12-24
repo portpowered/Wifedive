@@ -169,6 +169,8 @@ pub struct DiskStore<D: Disk = OsDisk> {
     on_disk: Option<Arc<StoreState>>,
     /// Opening archive for a fresh call without a loaded snapshot.
     initial: Option<Arc<StoreState>>,
+    /// Only the opening revision can have items already delivered in the request.
+    inline_revision: Option<Revision>,
     /// Shared with the snapshots being built from it; changed copy on write.
     state: Arc<StoreState>,
     /// At least the encoded state's length: the last commit's, plus the bodies applied since (an
@@ -223,6 +225,7 @@ impl<D: Disk> DiskStore<D> {
             disk,
             on_disk: on_disk.map(Arc::new),
             initial: None,
+            inline_revision: None,
             state: Arc::new(state),
             bound,
             dirty: false,
@@ -283,13 +286,6 @@ impl<D: Disk> DiskStore<D> {
         &self.state
     }
 
-    /// Whether the server refused this store's items once, so calls offer and serve none
-    /// (`super::fallback`).
-    #[must_use]
-    pub fn items_refused(&self) -> bool {
-        self.dir.join(super::fallback::REFUSED_MARKER).exists()
-    }
-
     /// The file the state is written to.
     #[must_use]
     pub fn file(&self) -> PathBuf {
@@ -306,10 +302,13 @@ impl<D: Disk> DiskStore<D> {
     }
 
     /// Stages the session metadata alongside the current snapshot for the next commit.
-    pub(super) fn stage_session(&mut self) {
+    pub(super) fn stage_session(&mut self) -> Option<&[serde_json::Value]> {
         self.bound = self.state.encode().len();
         self.session_pending = true;
         self.base = Base::Unwritten;
+        let inline = !self.state.items.is_empty() && history::fits_bound(self.bound) && self.state.can_inline_items();
+        self.inline_revision = inline.then_some(Revision(self.state.revision));
+        inline.then_some(&self.state.items)
     }
 
     pub(super) fn state_mut(&mut self) -> &mut StoreState {
@@ -397,17 +396,17 @@ impl<D: Disk> Store for DiskStore<D> {
     /// The opening archive, or the committed state, frozen by sharing it: building its pages (the
     /// whole history, up to the session body's 8 MiB and more) is the encoder thread's work.
     fn page_source(&self, origin: Revision) -> Option<PageSource> {
-        let items = !self.items_refused();
         let opening = self.initial.as_ref().or(self.on_disk.as_ref());
         if let Some(state) = opening.filter(|s| s.revision == origin.0) {
             let state = Arc::clone(state);
-            return Some(Box::new(move || state.opening_pages(items)));
+            let include_items = self.inline_revision != Some(origin);
+            return Some(Box::new(move || state.opening_pages(include_items)));
         }
         if self.state.revision != origin.0 || self.dirty {
             return None;
         }
         let state = Arc::clone(&self.state);
-        Some(Box::new(move || state.pages(items)))
+        Some(Box::new(move || state.pages(true)))
     }
 }
 

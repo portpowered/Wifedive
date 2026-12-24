@@ -304,6 +304,12 @@ async fn refusals_carry_the_plugins_code_and_a_timed_out_delivery_is_unknown() {
         Answer::Reply(200, failed("UNREACHABLE", None)),
         Answer::Reply(403, json!({"family": "FORBIDDEN", "code": "FORBIDDEN", "message": "You cannot send messages to this endpoint."})),
         Answer::Reply(200, failed("TIMED_OUT", None)),
+        Answer::Reply(200, failed("OUTCOME_UNKNOWN", None)),
+        Answer::Reply(200, failed("REJECTED", Some(json!({"code":"OUTCOME_UNKNOWN","message":"lost"})))),
+        Answer::Reply(
+            200,
+            failed("REJECTED", Some(json!({"code":"FAILED","message":"lost","details":{"providerCode":"outcome_unknown"}}))),
+        ),
         Answer::Reply(200, json!({"id": "req-1", "status": "IN_PROGRESS", "results": [], "errors": []})),
         Answer::Reply(502, json!({})),
         Answer::Reply(200, json!("not a message request")),
@@ -312,7 +318,7 @@ async fn refusals_carry_the_plugins_code_and_a_timed_out_delivery_is_unknown() {
     let h = linked_home();
     let controller = Controller::from_link(&h.home, &api.device_client()).unwrap();
     let mut results = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..11 {
         results.push(controller.send(ENDPOINT, "remote-control", "move", json!({"seqNum": 2}), SEC).await.unwrap_err());
     }
     let refused = |code: &str, message: &str| ControllerError::Refused { code: code.into(), message: message.into() };
@@ -327,9 +333,12 @@ async fn refusals_carry_the_plugins_code_and_a_timed_out_delivery_is_unknown() {
             ControllerError::OutcomeUnknown,
             ControllerError::OutcomeUnknown,
             ControllerError::OutcomeUnknown,
+            ControllerError::OutcomeUnknown,
+            ControllerError::OutcomeUnknown,
+            ControllerError::OutcomeUnknown,
         ]
     );
-    assert_eq!(api.to("/message-requests").len(), 8, "nothing is sent again");
+    assert_eq!(api.to("/message-requests").len(), 11, "nothing is sent again");
     assert!(results[0].to_string().contains("remote_control_move_in_progress"), "{}", results[0]);
     results.iter().for_each(assert_no_secret);
 }

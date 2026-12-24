@@ -3,7 +3,7 @@
 install scripts with the standard library, then runs Apple's `pkgbuild`,
 which only exists on macOS.
 
-    cargo build --workspace --release
+    sh scripts/build_wifedive.sh release --workspace
     python scripts/package_pkg.py --profile release
 
 Writes ``dist/portos-<version>-macos-<arch>.pkg`` and adds its line to
@@ -17,6 +17,8 @@ staging directory.
 Installs:
 
     /usr/local/bin/portos
+    /usr/local/bin/wifedive
+    /usr/local/bin/portos-mac-backend
     /usr/local/lib/portos/plugins/<ID>/           the bundled plugins (computer-use,
                                                   rtc-receiver, and agent with its
                                                   avatar and the pinned Codex, fetched
@@ -66,6 +68,9 @@ def contents(build: Path, platform_name: str = PLATFORMS[0], codex_cache: Path =
     plugins = package.plugin_files(platform_name, build, "", codex_cache, codex_pin)
     files = [
         ("usr/local/bin/portos", build / "portos", 0o755),
+        ("usr/local/bin/wifedive", build / "wifedive", 0o755),
+        ("usr/local/share/doc/portos/WIFEDIVE.md", package.WIFEDIVE_GUIDE, 0o644),
+        ("usr/local/bin/portos-mac-backend", build / "portos-mac-backend", 0o755),
         *((f"{lib}/{path}", source, 0o755 if executable else 0o644) for path, source, executable in plugins),
         (f"{lib}/managed", b"pkg\n", 0o644),
         (f"{lib}/uninstall.sh", MACOS / "uninstall.sh", 0o755),
@@ -154,7 +159,7 @@ def main(argv=None) -> int:
     files = contents(build, name, args.codex_cache, args.codex_pin)
     missing = [str(source) for _, source, _ in files if not isinstance(source, bytes) and not source.is_file()]
     if missing:
-        print(f"package_pkg: missing {', '.join(missing)}; run `cargo build --workspace --release` on macOS first", file=sys.stderr)
+        print(f"package_pkg: missing {', '.join(missing)}; run `sh scripts/build_wifedive.sh release --workspace` on macOS first", file=sys.stderr)
         return 1
     root, scripts, _ = stage(build, args.target_dir / "pkg" / name, name, args.codex_cache, args.codex_pin)
     if args.stage_only:

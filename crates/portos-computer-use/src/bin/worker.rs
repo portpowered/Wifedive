@@ -1,7 +1,7 @@
 //! The computer-use plugin worker.
 //!
 //! By default it runs the backend the instance's `backend` setting names
-//! in-process: `native` (Windows only so far; the default) or `fake`. That
+//! in-process: `native` (Windows, Linux or macOS, the default) or `fake`. That
 //! is right when the daemon runs in the user's own desktop session, as a
 //! daemon the user started does. With `PORTOS_COMPUTER_USE_BROKER` (the
 //! daemon's broker endpoint) and `PORTOS_COMPUTER_USE_SESSION` (a login

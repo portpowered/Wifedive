@@ -103,10 +103,13 @@ def homebrew_formula(found: dict, version: str, base_url: str) -> str:
         f"{platforms}"
         "  def install\n"
         '    bin.install "portos"\n'
+        '    bin.install "wifedive"\n'
+        '    bin.install "portos-mac-backend" if OS.mac?\n'
         '    (lib/"portos/plugins").install "plugins/computer-use"\n'
         "    # `portos update` leaves a Homebrew install to `brew upgrade`.\n"
         '    (lib/"portos/managed").write "homebrew\\n"\n'
         '    doc.install "README.md"\n'
+        '    doc.install "WIFEDIVE.md"\n'
         "  end\n"
         "\n"
         "  def caveats\n"
@@ -120,6 +123,7 @@ def homebrew_formula(found: dict, version: str, base_url: str) -> str:
         "\n"
         "  test do\n"
         '    assert_match version.to_s, shell_output("#{bin}/portos --version")\n'
+        '    assert_match version.to_s, shell_output("#{bin}/wifedive --version")\n'
         '    system bin/"portos", "--home", testpath/"home", "init"\n'
         "  end\n"
         "end\n"
@@ -166,13 +170,14 @@ def winget_manifests(found: dict, version: str, base_url: str, identifier: str, 
             + [
                 ("InstallerType", "zip"),
                 ("NestedInstallerType", "portable"),
-                # Both get a link in the same directory, so the logon task
+                # All get a link in the same directory, so the logon task
                 # from `portos service install` finds portosw.exe beside portos.
                 (
                     "NestedInstallerFiles",
                     [
                         {"RelativeFilePath": f"{root}\\portos.exe", "PortableCommandAlias": "portos"},
                         {"RelativeFilePath": f"{root}\\portosw.exe", "PortableCommandAlias": "portosw"},
+                        {"RelativeFilePath": f"{root}\\wifedive.exe", "PortableCommandAlias": "wifedive"},
                     ],
                 ),
                 ("Installers", [{"Architecture": "x64", "InstallerUrl": f"{_base(base_url)}/{name}", "InstallerSha256": digest.upper()}]),

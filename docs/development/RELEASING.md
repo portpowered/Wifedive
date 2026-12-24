@@ -22,6 +22,18 @@ Every step below runs locally as well as in CI. The scripts need Python 3.9 or l
 
 ## 2. Tag and build
 
+The release workflow runs `sh scripts/build_wifedive.sh release --workspace`.
+Use that build for local packaging too. It enables the viewer and builds
+the Swift computer-control helper on macOS. Check `wifedive --version` and
+the offline Ring example in [the quickstart](../guides/wifedive-quickstart.md)
+from an extracted archive. Verify the archive contains `WIFEDIVE.md` and
+only the `wifedive` command for the standalone controller. The Windows
+daemon plugin has its own worker and version.
+
+The standalone camera transport links the workspace's source build of
+OpenH264 on every platform. Include this in the release review for codec
+distribution, independently of the RTC receiver plugin's system decoder.
+
 Push an annotated tag on the merged commit:
 
 ```sh
@@ -42,7 +54,10 @@ The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the s
 
 Nothing is published by the workflow.
 
-**macOS is paused for now.** GitHub has not had macOS arm64 runners free for the macOS jobs, so `release.yml`'s `PAUSED_TARGETS` names `macos-arm64`: the run builds, signs and bundles no macOS files, `release.py ci-tests` and `manifest` take `--paused` and neither wait for nor require them, and `evidence.json` says so under `notShipped.paused`. `ci.yml` and `release-cache.yml` run no macOS job either. To bring macOS back, empty `PAUSED_TARGETS` and put `macos-latest` back where its comments say.
+**macOS arm64 is enabled.** Keep `PAUSED_TARGETS` empty and verify the
+macOS test, package and Wifedive bundle jobs before tagging. If a platform
+is intentionally paused, document why in the release and check
+`notShipped.paused` in the evidence.
 
 The whole run takes about 30 to 45 minutes without signing, most of it waiting for `ci` on `main` and the Windows release build; signing adds the reviewers' approval, then a few minutes on Windows and Apple's notarization queue (usually minutes) on macOS. A pull request that changes the workflow, `scripts/release.py`, `scripts/release-gates.json`, `scripts/signing.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except signing and the draft release, with the test gates from the pull request's own `ci` run for its head commit. Its signing jobs show as skipped, and they never reach the `release-signing` environment.
 
