@@ -88,7 +88,7 @@ says 270 ms); the release-build median is 314–334 ms at night and 366–465 ms
   `run --grid` (a game the model walks), `run --race` (measures the model's reaction, with
   `--report FILE`), `run --desktop` (Linux under X11, with a display grant and guarded input; refused
   on Windows and macOS for now), `--effort`, `--fps`, `--size`, saved `--session`s, `check` and `test`.
-  See [the CLI guide](docs/guides/cli.md#the-skydive-command-line).
+  See [the CLI guide](docs/guides/cli.md#the-wifedive-command-line).
 - **`skydive-roborock`**, a robot vacuum driven by the model through Port OS: a move line, macros
   (letters, words, songs and sounds), Stop and Go home, the robot's camera and microphone, the owner's
   microphone, a panel (`--view`), saved sessions, `measure`, and a pan-tilt camera such as a Ring

@@ -103,7 +103,7 @@ status line shows the time left, and the brief says to press GO HOME under a min
 | Trial | What it shows | Status |
 | --- | --- | --- |
 | D1 | Generic `computer-use` sessions and observations on a graphical VM | Passed on Xvfb and on a real Xorg login with Xfce ([below](#d1-on-a-real-login-2026-12-23)) |
-| D2 | Wifedive capture, RTC and guarded input | Partial pass on Xvfb, scripted with no model (see below). On a real Xorg login (Xfce, logind seat), capture, guarded input and takeover passed through `wifedive test` ([below](#desktop-self-test-skydive-test)). A hardware keyboard and mouse and a live model are not run yet |
+| D2 | Wifedive capture, RTC and guarded input | Partial pass on Xvfb, scripted with no model (see below). On a real Xorg login (Xfce, logind seat), capture, guarded input and takeover passed through `wifedive test` ([below](#desktop-self-test-wifedive-test)). A hardware keyboard and mouse and a live model are not run yet |
 
 ### D1 and D2 on Xvfb (2026-12-23)
 
