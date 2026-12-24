@@ -405,12 +405,14 @@ impl<'a> Run<'a> {
         while let Some(answer) = self.reporter.as_ref().and_then(|r| r.answers.try_recv().ok()) {
             match answer {
                 Ok(directions) => {
-                    if !std::mem::replace(&mut self.accepted, true) {
+                    if !self.accepted {
                         // Not before: a run before this one may have been saving until now.
                         self.remember();
+                        self.accepted = true;
                         self.camera.begin(self.time.now());
                     }
-                    self.answered_at = now;
+                    // Not `now`: reading the saves can have taken minutes.
+                    self.answered_at = self.time.now();
                     self.hold(Hold::Offline, false);
                     self.follow(directions, now)?;
                 }

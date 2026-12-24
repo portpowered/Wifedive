@@ -233,6 +233,11 @@ impl Rig {
         self.clock.step(by, || self.over());
     }
 
+    /// Moves the clock on by `by` while the run is stuck and cannot see it.
+    pub fn skip(&self, by: Duration) {
+        self.clock.hands.lock().unwrap().now += by;
+    }
+
     /// Lets `d` pass, a second at a time, or until the run is over.
     pub fn pass(&self, d: Duration) {
         let mut left = d;

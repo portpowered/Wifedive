@@ -533,6 +533,28 @@ fn a_save_that_the_run_before_was_still_writing_is_carried_on_from() {
 }
 
 #[test]
+fn saves_that_take_minutes_to_read_do_not_end_the_run() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let rig = rig.next(|rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.model.stick(Some(Stuck::Import));
+    });
+    until("the save to be read", || rig.model.hangs());
+    for _ in 0..70 {
+        let reported = rig.port_os.reported();
+        rig.skip(SECOND * 2);
+        until("another report", || rig.port_os.reported() > reported);
+    }
+    rig.model.stick(None);
+    rig.pass(SECOND * 3);
+    rig.ready();
+    until("the task", || rig.told("find the ball"));
+}
+
+#[test]
 fn a_run_that_is_never_taken_in_leaves_the_device_and_the_folder_alone() {
     let taken = |e| (Some(e), false);
     for ((e, told_to_stop), reason) in [
