@@ -347,6 +347,25 @@ class CollectAndManifest(unittest.TestCase):
         self.assertEqual(evidence["problems"], ["macos-arm64: required gate package is fail"])
         self.assertEqual(evidence["gates"]["macos-arm64"]["rust-tests"], "waived")
 
+    def test_a_paused_target_needs_no_files_gates_or_signatures_and_says_why(self):
+        windows, linux = self.sources[0], self.sources[2]
+        release.collect(self.dist, [windows, linux])
+        self.finish()
+        for target in ("windows-x64", "linux-amd64"):
+            self.write_gates(target)
+        paused = {"macos-arm64": "no macOS runners"}
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0", root=self.checkout, paused=paused)
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertNotIn("macos-arm64", evidence["gates"])
+        self.assertNotIn("macos-arm64", evidence["signing"])
+        self.assertEqual(evidence["notShipped"]["paused"], "macos-arm64: no macOS runners")
+        self.assertNotIn("macOS", evidence["notShipped"].get("signing", ""))
+        # Without the pause the same files fail the release.
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0", root=self.checkout)
+        self.assertIn("no archive for macos-arm64", evidence["problems"])
+        with self.assertRaises(release.Failed):
+            release.manifest(self.dist, self.gates, COMMIT, "1.2.0", root=self.checkout, paused={"macos-x64": "x"})
+
     def test_gate_evidence_is_recorded_per_target_and_gate(self):
         release.collect(self.dist, self.sources)
         self.finish()

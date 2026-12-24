@@ -376,6 +376,20 @@ def apply_signing(artifacts: list, config: dict, version: str, records: dict, si
     return status, not_shipped, {"prerelease": bool(reasons), "reasons": reasons}, problems
 
 
+def pause(config: dict, paused: dict) -> dict:
+    """The gate config without the paused targets ({target: reason}), with notShipped.paused."""
+    if not paused:
+        return config
+    unknown = sorted(set(paused) - set(config["targets"]))
+    if unknown:
+        raise Failed(f"cannot pause {', '.join(unknown)}: not a release target")
+    config = dict(config, targets=[t for t in config["targets"] if t not in paused])
+    signing = config.get("signing", {})
+    config["signing"] = dict(signing, artifacts={t: a for t, a in signing.get("artifacts", {}).items() if t not in paused})
+    config["notShipped"] = dict(config["notShipped"], paused="; ".join(f"{t}: {why}" for t, why in sorted(paused.items())))
+    return config
+
+
 def waivers(config: dict) -> dict:
     """release-gates.json's `waived`: {target: {gate: reason}}."""
     return {t: g for t, g in config.get("waived", {}).items() if not t.startswith("_")}
@@ -390,14 +404,18 @@ def manifest(
     root: Path = REPO,
     signing_dir: Path = None,
     sign_jobs: dict = None,
+    paused: dict = None,
 ) -> dict:
-    config = json.loads(config_file.read_text(encoding="utf-8"))
+    """`paused` ({target: reason}) names targets this release is built without, such as when a
+    platform's runners are unavailable: none of their files, gates or signatures is required, and
+    notShipped.paused says which and why."""
+    config = pause(json.loads(config_file.read_text(encoding="utf-8")), paused)
     out.mkdir(parents=True, exist_ok=True)
     problems = package.verify(out)
     artifacts = []
     for line in (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if (out / "SHA256SUMS").exists() else []:
         digest, name = line.split("  ", 1)
-        kind, target = classify(name, config["targets"])
+        kind, target = classify(name, config["targets"] + list(paused or {}))
         artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target})
     signing, not_shipped, release, signing_problems = apply_signing(artifacts, config, version, signing_records(signing_dir), sign_jobs)
     problems.extend(signing_problems)
@@ -606,12 +624,14 @@ def main(argv=None) -> int:
     p.add_argument("--signing", type=Path, help="the signing jobs' records (scripts/signing.py verify); none: every artifact is unsigned")
     p.add_argument("--sign-jobs", type=json.loads, default={}, help='JSON of target to its signing job\'s result, such as {"windows-x64": "skipped"}')
     p.add_argument("--summary", type=Path, help="append what was signed and the release type to this Markdown file (GITHUB_STEP_SUMMARY)")
+    p.add_argument("--paused", type=json.loads, default={}, help='JSON of target to why this release is built without it, such as {"macos-arm64": "no runners"}')
     p = sub.add_parser("ci-tests", help="the test gates from ci.yml's test jobs for a commit")
     p.add_argument("--repository", required=True, help="OWNER/NAME")
     p.add_argument("--sha", required=True, help="the commit ci.yml tested (a pull request's head commit)")
     p.add_argument("--event", required=True, choices=["pull_request", "push"])
     p.add_argument("--output", type=Path, help="append <target>-gates and <target>-evidence to this file (GITHUB_OUTPUT)")
     p.add_argument("--deadline-minutes", type=float, default=30)
+    p.add_argument("--paused", type=json.loads, default={}, help="JSON of target to reason: targets not waited for (as manifest --paused)")
     p = sub.add_parser("metadata", help="write release.json, the update metadata to sign")
     p.add_argument("out", type=Path)
     p.add_argument("--version")
@@ -637,7 +657,9 @@ def main(argv=None) -> int:
             print(f"release: wrote {docs_snapshot(args.out, version)}")
         elif args.command == "manifest":
             version = args.version or workspace_version(REPO / "Cargo.toml")
-            evidence = manifest(args.out, args.gates, args.commit, version, root=args.root, signing_dir=args.signing, sign_jobs=args.sign_jobs)
+            evidence = manifest(
+                args.out, args.gates, args.commit, version, root=args.root, signing_dir=args.signing, sign_jobs=args.sign_jobs, paused=args.paused
+            )
             lines = signing_summary(evidence)
             for line in lines:
                 print(f"release: {line}")
@@ -650,7 +672,9 @@ def main(argv=None) -> int:
                 return 1
             print(f"release: every required gate passed; wrote {args.out / 'evidence.json'}")
         elif args.command == "ci-tests":
-            config = json.loads(GATES_FILE.read_text(encoding="utf-8"))
+            config = pause(json.loads(GATES_FILE.read_text(encoding="utf-8")), args.paused)
+            for target, why in args.paused.items():
+                print(f"release: {target}: paused ({why}), not waiting for {CI_TEST_JOBS[target]}")
             # A target whose test gates are all waived is not waited for: it records no gate.
             skipped = [t for t in config["targets"] if all(g in waivers(config).get(t, {}) for g in CI_TEST_GATES)]
             for target in skipped:

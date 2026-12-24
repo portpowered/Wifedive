@@ -6,7 +6,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
-## [0.8.4] - 2026-12-23
+## [0.8.5] - 2026-12-23
+
+The first release since 0.8.3: 0.8.4 was tagged but never published, because its macOS Skydive
+bundle got no runner. This release builds no macOS files (see Upgrade notes).
+
 
 **Latency: where a Skydive hit's time goes.**
 
@@ -83,7 +87,9 @@ says 270 ms); the release-build median is 314–334 ms at night and 366–465 ms
 
 ### Upgrade notes
 
-- None for the Wifedive tray app.
+- None for the Wifedive tray app on Windows.
+- **No macOS build in this release.** GitHub has not had macOS arm64 runners free, so the macOS
+  archive, PKG and Skydive bundle are paused; use 0.8.3 on macOS until they come back.
 - Code that embedded the engine from `portos-skydive` now finds it in `portos-skydive-session`.
 
 ## [0.8.3] - 2026-12-19

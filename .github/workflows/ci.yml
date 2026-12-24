@@ -54,7 +54,9 @@ jobs:
       fail-fast: false
       matrix:
         # Ubuntu 24.04: setup-python has no 3.9 for the newer images.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # macos-latest is paused with the macOS release (release.yml PAUSED_TARGETS): GitHub has
+        # not had macOS arm64 runners free for it. Add it back here when the release builds macOS.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
