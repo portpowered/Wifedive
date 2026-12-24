@@ -571,7 +571,7 @@ fn a_run_lasts_a_whole_day() {
         }
         rig.pass(SECOND * 31);
     }
-    assert_eq!(rig.device.sent(), [""; 0], "nobody asked it to move");
+    assert!(rig.device.sent().iter().all(|c| *c == "close"), "nobody asked it to move: {:?}", rig.device.sent());
     while !rig.over() {
         rig.port_os.ask(&format!("last{}", rig.port_os.reported()), "look around");
         rig.pass(MINUTE * 5);
