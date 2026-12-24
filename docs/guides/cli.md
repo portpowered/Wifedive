@@ -1009,7 +1009,8 @@ speaker. A forced exit or broken stream can prevent the farewell.
 On an explicit shared-speaker conflict the client requests a receive-only
 session. Check speaker status under the macro library before sending sound.
 
-**Drive.** Tap an arrow key or a blue direction in Auto for one step.
+**Drive.** The Ring agent waits up to 20 seconds for a fresh picture before
+taking control. Tap an arrow key or a blue direction in Auto for one step.
 A sustained press starts a fixed-speed pan after 320 ms locally or 150 ms
 for agent input. Release to stop. **Sweep L 2s** and **Sweep R 2s** each send
 one bounded pan. The Auto button cycles the pointer through Step, Hold and

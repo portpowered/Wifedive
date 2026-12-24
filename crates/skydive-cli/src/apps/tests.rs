@@ -695,3 +695,9 @@ fn happy_button_uses_the_speaker_without_cancelling_a_pending_sweep() {
     tap(&mut p, 690, 181);
     assert!(!p.head.active());
 }
+
+#[test]
+fn a_blank_surface_cannot_start_ring_agent_control() {
+    assert!(!camera_ready(&Device::Local));
+    assert!(camera_ready(&Device::TestHead(ring::Scene::new())));
+}

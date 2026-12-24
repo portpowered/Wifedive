@@ -80,6 +80,10 @@ pub fn validate(args: &RunArgs) -> Result<(), Failure> {
     Ok(())
 }
 
+fn camera_ready(device: &Device) -> bool {
+    device.frame().is_some_and(|f| f.is_complete() && f.captured.elapsed() <= Duration::from_secs(2))
+}
+
 fn start_agent(
     args: &RunArgs,
     session: &mut Session,
@@ -340,6 +344,21 @@ fn run_session(
     head.speaker.trace = timing.clone();
     let previous_clips = memory.board.clips.len();
     let device = Device::open(tab, args, &mut head)?;
+    // A model may send its first key-down as soon as the call opens.
+    // Do not present an empty panel, or defer a blind turn until video arrives.
+    if !args.no_agent && matches!(device, Device::Ring(_)) {
+        let waiting = Instant::now();
+        while !camera_ready(&device) {
+            if stop.is_stopped() {
+                return Ok(Ended { recording: None, reason: "user_stop".into(), moves: 0, reaction_ms: None });
+            }
+            if waiting.elapsed() >= Duration::from_secs(20) {
+                return Err(Failure::failed("camera video missing or stopped"));
+            }
+            std::thread::sleep(super::DRAW_EVERY);
+        }
+        timing.event(|| json!({"camera_ready_ms":waiting.elapsed().as_millis()}));
+    }
     let audio = device.audio();
     if args.record_voice || once {
         if audio.is_none() {
