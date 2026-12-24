@@ -191,7 +191,7 @@ graphical session, microphone, GPU or owner home directory.
    and recordings.
 3. Add or verify an explicit camera-only path that skips remote-control startup, keep-alives, sounds and
    movement. Prove zero move and start-session messages in a fake trace before using hardware. The normal
-   [robot startup](../crates/skydive-roborock/src/portos.rs) starts control alongside video and can undock
+   [robot startup](../crates/droid-devices/src/portos.rs) starts control alongside video and can undock
    the robot. `--no-agent` alone does not guarantee a stationary test. Done: `--stationary` (or
    `stationary = true`) opens the camera only, and the
    [Port OS tests](../crates/skydive-roborock/tests/portos.rs) prove a trace of the camera's two messages.

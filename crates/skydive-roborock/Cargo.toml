@@ -13,6 +13,7 @@ path = "src/bin/skydive-roborock.rs"
 
 [dependencies]
 skydive = { path = "../skydive" }
+droid-devices = { path = "../droid-devices" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
 # `answer` and `join`: the WebRTC session through a TURN relay (design 5.4). A workspace crate;
@@ -25,7 +26,6 @@ portos-config.workspace = true
 # Typed errors (`data.type`, `data.reason`) for the CLI's exit codes; a workspace crate, nothing is downloaded.
 portos-jsonrpc.workspace = true
 base64.workspace = true
-getrandom.workspace = true
 clap.workspace = true
 # The home folder for Codex's `auth.json` (`check::codex_auth_path`); already in Cargo.lock
 # through portos-config, nothing is downloaded.

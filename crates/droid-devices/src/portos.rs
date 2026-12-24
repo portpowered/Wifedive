@@ -24,12 +24,11 @@ use serde_json::{Value, json};
 use skydive_rtc::PacketPath;
 use skydive_sim::{Bounds, Pose};
 
-use crate::app::Parts;
-use crate::mic::MicGate;
+use crate::SAMPLE_RATE;
+use crate::gate::MicGate;
 use crate::pantilt::PanTiltCamera;
-use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
+use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Parts, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
 use crate::rtc::RtcCamera;
-use crate::sounds::SAMPLE_RATE;
 
 /// How long `start-session` may take (it drives a docked robot off its dock).
 const SESSION_TIMEOUT: Duration = Duration::from_secs(45);

@@ -20,12 +20,11 @@ use crate::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroErro
 use crate::moves::{Motion, Steps};
 use crate::panel::writer::{TEXT_MAX, Writer};
 use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
-use crate::robot::{Camera, Robot, RobotError, Speaker};
+use crate::robot::RobotError;
+pub use crate::robot::{Parts, STATIONARY_GUIDE};
 use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
 use crate::timeline::Timeline;
 
-/// What the model is told first in a stationary run.
-pub const STATIONARY_GUIDE: &str = "This run is stationary: the robot stays where it is, and every move and sound is refused. Look through the camera and say what you see. ";
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
 const VK_BACKSPACE: u16 = 0x08;
@@ -99,14 +98,6 @@ fn step_token(m: Motion, steps: Steps) -> String {
         Motion::TurnRight => format!("R{turn}"),
         Motion::TurnAround => "L180".to_owned(),
     }
-}
-
-/// The robot the panel drives: its moves, camera and speaker.
-#[derive(Clone)]
-pub struct Parts {
-    pub robot: Arc<dyn Robot>,
-    pub camera: Arc<dyn Camera>,
-    pub speaker: Arc<dyn Speaker>,
 }
 
 /// What Rec has recorded so far, while it is on.

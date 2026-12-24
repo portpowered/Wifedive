@@ -3,8 +3,8 @@
 
 use std::f64::consts::TAU;
 
-/// Samples per second of every sound.
-pub const SAMPLE_RATE: u32 = 48_000;
+pub use droid_devices::SAMPLE_RATE;
+
 /// Peak amplitude as a fraction of full scale.
 const AMPLITUDE: f64 = 0.7;
 /// Fade in and out, in samples (10 ms).

@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use skydive_sim::{Bounds, Pose};
 
+/// What the model is told first in a stationary run.
+pub const STATIONARY_GUIDE: &str = "This run is stationary: the robot stays where it is, and every move and sound is refused. Look through the camera and say what you see. ";
+
 /// One move: drive at `velocity` m/s (negative is backwards) while turning at `omega` rad/s
 /// (positive is left) for `duration_ms`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -206,7 +209,7 @@ impl Robot for StationaryRobot {
         true
     }
     fn first_note(&self) -> Option<&'static str> {
-        Some(crate::app::STATIONARY_GUIDE)
+        Some(STATIONARY_GUIDE)
     }
     fn start_note(&self) -> &'static str {
         "stationary: camera only, remote control not started"
@@ -257,6 +260,14 @@ pub trait Camera: Send + Sync {
 pub trait Speaker: Send + Sync {
     /// Plays 48 kHz mono PCM. [`RobotError::SoundBusy`] while another sound plays.
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError>;
+}
+
+/// The device a panel drives: its moves, camera and speaker.
+#[derive(Clone)]
+pub struct Parts {
+    pub robot: Arc<dyn Robot>,
+    pub camera: Arc<dyn Camera>,
+    pub speaker: Arc<dyn Speaker>,
 }
 
 /// A stationary run's speaker: every sound is refused with [`RobotError::Stationary`] and nothing
