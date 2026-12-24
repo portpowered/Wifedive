@@ -243,7 +243,7 @@ fn join_fails_when_media_never_connects_even_when_the_far_run_ends_first() {
     // The answer's ICE password is changed on the way: the lines cross, media never connects. The
     // far run's watch gives up after 2 s, long before `join`'s own 30 s: `join` sees it end first
     // and must still tell why.
-    let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-watch", "2"];
+    let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-connect", "2"];
     let mut c = join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--mic", "off"], &far);
     c.env("PORTOS_FAKE_SSH_SPOIL_ICE", "1");
     let started = Instant::now();
@@ -265,6 +265,7 @@ fn join_fails_when_the_relay_is_lost_even_when_the_far_run_notices_first() {
     let endpoint = model.endpoint();
     // The far run calls it lost after 2 s of quiet, long before `join`'s own 10 s. `join` sends a
     // tone every 20 ms, so the far side never goes 2 s without a packet while the relay is there.
+    // Connecting keeps its full 30 s: a slow runner can take over 2 s to connect.
     let far = ["--robot", "sim", "--test-server", &endpoint, "--test-relay-watch", "2"];
     let join = Proc::spawn(join_command(dir.path(), &turn, &["--log", "json"], &["--no-view", "--test-tone"], &far));
     join.until("the far panel's first picture", |t| t.contains(FIRST_PICTURE));

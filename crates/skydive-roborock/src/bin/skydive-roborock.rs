@@ -181,10 +181,15 @@ struct Args {
     /// A test model server on this computer, with made-up credentials (for tests).
     #[arg(long, hide = true)]
     test_server: Option<String>,
-    /// `answer`: the relay watch's connect and lost times in seconds, instead of 30 and 10 (for
-    /// tests). It can only shorten the watch, never turn it off.
+    /// `answer`: the relay watch's lost time in seconds, instead of 10 (for tests). It can only
+    /// shorten the watch, never turn it off.
     #[arg(long, hide = true, value_parser = clap::value_parser!(u64).range(1..=10))]
     test_relay_watch: Option<u64>,
+    /// `answer`: the relay watch's connect time in seconds, instead of 30 (for tests). Apart from
+    /// `--test-relay-watch`, so a test of a lost relay keeps the full time to connect on a slow
+    /// computer.
+    #[arg(long, hide = true, value_parser = clap::value_parser!(u64).range(1..=30))]
+    test_relay_connect: Option<u64>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -1698,9 +1703,10 @@ fn answer_main(args: &Args, settings: &Settings, log: &Log) -> Result<(), Failur
         log.say("relay", "answered join: the panel goes to the owner through the relay; their voice is not handed to a model");
     }
     let peer = Peer::new(Arc::new(session), hangup, log);
-    let watch = args.test_relay_watch.map_or((relay::SWAP_TIMEOUT, relay::LOST_AFTER), |s| {
-        (Duration::from_secs(s).min(relay::SWAP_TIMEOUT), Duration::from_secs(s).min(relay::LOST_AFTER))
-    });
+    let watch = (
+        args.test_relay_connect.map_or(relay::SWAP_TIMEOUT, |s| Duration::from_secs(s).min(relay::SWAP_TIMEOUT)),
+        args.test_relay_watch.map_or(relay::LOST_AFTER, |s| Duration::from_secs(s).min(relay::LOST_AFTER)),
+    );
     watch_owner(&peer, watch, log);
     let result = run(args, settings, log, None, Some(&peer));
     // The last line: `join` may see this run end before its own watch tells why.
@@ -2203,6 +2209,12 @@ mod tests {
         assert_eq!(args(&[]).test_relay_watch, None);
         for bad in ["0", "11", "18446744073709551615"] {
             assert!(Args::try_parse_from(["skydive-roborock", "--test-relay-watch", bad]).is_err(), "{bad}");
+        }
+        assert_eq!(args(&["--test-relay-connect", "2"]).test_relay_connect, Some(2));
+        assert_eq!(args(&["--test-relay-connect", "30"]).test_relay_connect, Some(30));
+        assert_eq!(args(&[]).test_relay_connect, None);
+        for bad in ["0", "31"] {
+            assert!(Args::try_parse_from(["skydive-roborock", "--test-relay-connect", bad]).is_err(), "{bad}");
         }
     }
 
