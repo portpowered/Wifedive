@@ -516,6 +516,13 @@ impl PortOsRobot {
         self.state().started
     }
 
+    /// Forgets remote control without ending it: somebody else has taken it over.
+    pub(crate) fn disown(&self) {
+        let mut state = self.state();
+        state.started = false;
+        state.stop_owed = false;
+    }
+
     /// Whether a `stop-session` is owed at the end of a run: remote control is on, or go home's
     /// own stop failed.
     #[must_use]
@@ -1186,6 +1193,24 @@ impl PortOsRig {
                 Err(e)
             }
         }
+    }
+
+    /// Opens the camera session over `path` and leaves remote control alone, so a docked robot stays
+    /// on its dock. The panel's robot is the real one: the caller starts remote control
+    /// ([`Robot::start_session`]) when it first wants to drive.
+    ///
+    /// # Errors
+    /// The camera session could not be opened.
+    pub fn start_docked(
+        messenger: Arc<dyn Messenger>,
+        remote_control: impl Into<RemoteControl>,
+        path: Box<dyn PacketPath>,
+        opts: &CameraOptions,
+    ) -> Result<PortOsRig, RobotError> {
+        let rc = remote_control.into();
+        let mut rig = PortOsRig::camera_only(Arc::clone(&messenger), path, opts, RigMode::Robot)?;
+        rig.robot = Arc::new(PortOsRobot::new(messenger, rc.bounds).with_move_batch(rc.move_batch));
+        Ok(rig)
     }
 
     /// Opens the camera session over `path` and nothing else: no `remote-control` message (the

@@ -1,0 +1,462 @@
+//! The agent's folder: what it remembers and the log of what happened, as files that outlive the
+//! container.
+//!
+//! ```text
+//! history/{model}/00000031-000007/conversation.gz   what the model remembers: run 31, its 7th save
+//! history/{model}/00000031-000007/runner.json       tasks, name, last event, checksum
+//! history/{model}/00000031-000007/state.json        what the save is, for Port OS; written last
+//! events/{session}/00000031-1-40.jsonl              what happened, in order
+//! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
+//! ```
+//!
+//! The folder is a mounted storage bucket: it has no locks, the last writer of a file wins, and a
+//! file is stored when it is closed. So a run writes only names that start with its own number, always
+//! new files, and a save counts only once its `state.json` is there. Port OS deletes old saves and
+//! events; a run deletes nothing.
+//!
+//! What belongs to a device is the exception: it is kept for good, so its one file is replaced. The
+//! new one is written whole under another name first (see [`crate::macros`]), so a run cut short
+//! leaves the old one or the new one, and a file that cannot be read is copied aside, not lost.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use portos_cloud::agent_runs::TaskStatus;
+use serde::{Deserialize, Serialize};
+
+use crate::app::MacroFiles;
+
+/// The format this version writes. It reads this one and the one before, once there is one.
+const FORMAT: u32 = 1;
+/// The longest conversation read back: the model's own store holds no more.
+const CONVERSATION_MAX: u64 = 64 * 1024 * 1024;
+/// The most events told to a run that carries on.
+const RECENT_EVENTS: usize = 30;
+
+const CONVERSATION: &str = "conversation.gz";
+const RUNNER: &str = "runner.json";
+const STATE: &str = "state.json";
+
+/// `state.json`: what Port OS says about a save (`AgentHistoryEntry`), and nothing else.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry<'a> {
+    model_runtime: &'a str,
+    run_number: u64,
+    number: u64,
+    session_id: &'a str,
+    size_bytes: u64,
+    created_at: &'a str,
+}
+
+/// `runner.json`: what a save says besides the conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedState {
+    pub format_version: u32,
+    /// The CRC-32C of the conversation file as it lies there, as cloud storage writes it: big-endian
+    /// in base64.
+    pub conversation_crc32c: String,
+    /// The last event of this run the save covers.
+    pub last_event: u64,
+    pub tasks: Vec<SavedTask>,
+    /// The name the agent picked for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_name: Option<String>,
+    /// The device was driven and not sent back to its dock.
+    #[serde(default)]
+    pub away_from_dock: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedTask {
+    pub id: String,
+    pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One thing that happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub session_id: String,
+    pub run_number: u64,
+    /// From 1 in each run.
+    pub sequence: u64,
+    pub occurred_at: String,
+    #[serde(rename = "type")]
+    pub kind: EventKind,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EventKind {
+    StatusChanged,
+    TaskChanged,
+    DeviceCommand,
+    AgentMessage,
+    PersonTookOver,
+    HistorySaved,
+    HistoryLost,
+    Error,
+}
+
+/// A message sent to the device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub namespace: String,
+    pub name: String,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Refused,
+    OutcomeUnknown,
+}
+
+/// The newest save that can be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Save {
+    pub run: u64,
+    pub state: SavedState,
+    /// What the model remembered; `None` when it had not saved anything.
+    pub conversation: Option<Vec<u8>>,
+}
+
+/// What a run finds in the folder.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub save: Option<Save>,
+    /// There are saves, and the newest of them could not be read.
+    pub damaged: bool,
+}
+
+/// One agent's folder, as one run writes it.
+#[derive(Clone)]
+pub struct Folder {
+    root: PathBuf,
+    model: String,
+    session: String,
+    run: u64,
+    /// Saves written so far.
+    saves: u64,
+}
+
+impl Folder {
+    /// The folder at `root`, for run `run` of the session with ID `session`, on `model`.
+    #[must_use]
+    pub fn new(root: &Path, model: &str, session: &str, run: u64) -> Folder {
+        Folder { root: root.to_owned(), model: model.to_owned(), session: session.to_owned(), run, saves: 0 }
+    }
+
+    fn history(&self) -> PathBuf {
+        self.root.join("history").join(&self.model)
+    }
+
+    /// The newest save another run left that is whole, trying `usable` on each: one it refuses is
+    /// passed over as a damaged one is. A save that was never finished is no save.
+    pub fn newest(&self, usable: impl Fn(&Save) -> bool) -> Found {
+        let mut saves: Vec<(u64, u64, PathBuf)> = entries(&self.history())
+            .filter_map(|(name, path)| {
+                let (run, number) = name.split_once('-')?;
+                Some((run.parse().ok()?, number.parse().ok()?, path))
+            })
+            .filter(|(run, _, path)| *run != self.run && path.join(STATE).exists())
+            .collect();
+        saves.sort_unstable();
+        let mut found = Found::default();
+        for (run, number, path) in saves.into_iter().rev() {
+            match read_save(&path, run) {
+                Ok(save) if usable(&save) => {
+                    found.save = Some(save);
+                    break;
+                }
+                Ok(_) => tracing::warn!(run, number, "a save cannot be used"),
+                Err(e) => tracing::warn!(run, number, error = %e, "a save cannot be read"),
+            }
+            found.damaged = true;
+        }
+        found
+    }
+
+    /// The last events after `save` (or the last of all), oldest first, without the many device
+    /// commands. Files that cannot be read are left out.
+    #[must_use]
+    pub fn events_after(&self, save: Option<&Save>) -> Vec<Event> {
+        let after = save.map_or((0, 0), |s| (s.run, s.state.last_event));
+        // Its run and last event are in a file's name.
+        let place = |name: &str| {
+            let mut parts = name.strip_suffix(".jsonl")?.split('-').map(str::parse::<u64>);
+            let (run, _, last) = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+            Some((run, last))
+        };
+        let mut files: Vec<((u64, u64), PathBuf)> = entries(&self.root.join("events"))
+            .flat_map(|(_, session)| entries(&session).collect::<Vec<_>>())
+            .filter_map(|(name, file)| Some((place(&name)?, file)))
+            .filter(|(place, _)| *place > after && place.0 != self.run)
+            .collect();
+        files.sort_unstable();
+        // From the newest back, and no further than it takes: a day leaves thousands.
+        let mut events: Vec<Event> = Vec::new();
+        for (_, file) in files.into_iter().rev() {
+            if events.len() >= RECENT_EVENTS {
+                break;
+            }
+            let text = fs::read_to_string(file).unwrap_or_default();
+            events.extend(
+                text.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| {
+                    (e.run_number, e.sequence) > after && !matches!(e.kind, EventKind::DeviceCommand | EventKind::HistorySaved)
+                }),
+            );
+        }
+        events.sort_by_key(|e| (e.run_number, e.sequence));
+        events.split_off(events.len().saturating_sub(RECENT_EVENTS))
+    }
+
+    /// Writes a save made at `created_at`: the file that makes it count comes last.
+    ///
+    /// # Errors
+    /// A file could not be written. The save does not count, and the next one uses another number.
+    pub fn save(&mut self, mut state: SavedState, conversation: Option<&[u8]>, created_at: &str) -> io::Result<()> {
+        self.saves += 1;
+        let dir = self.history().join(format!("{:08}-{:06}", self.run, self.saves));
+        fs::create_dir_all(&dir)?;
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(conversation.unwrap_or_default())?;
+        let gz = gz.finish()?;
+        state.format_version = FORMAT;
+        state.conversation_crc32c = checksum(&gz);
+        let entry = Entry {
+            model_runtime: &self.model,
+            run_number: self.run,
+            number: self.saves,
+            session_id: &self.session,
+            size_bytes: gz.len() as u64,
+            created_at,
+        };
+        write_new(&dir.join(CONVERSATION), &gz)?;
+        write_new(&dir.join(RUNNER), &serde_json::to_vec(&state)?)?;
+        write_new(&dir.join(STATE), &serde_json::to_vec(&entry)?)
+    }
+
+    /// Where what belongs to the device with ID `endpoint` is kept, whichever agent session drives
+    /// it: the macros. Makes the folder; without it a macro lasts for the run and the panel says it
+    /// could not be saved.
+    #[must_use]
+    pub fn device(&self, endpoint: &str) -> MacroFiles {
+        let dir = self.root.join("devices").join(last_part(endpoint));
+        if let Err(e) = fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, "the device's folder could not be made");
+        }
+        MacroFiles { own: Some(dir.join("macros.json")), shared: None }
+    }
+
+    /// Writes `events`, which follow each other, as one file.
+    ///
+    /// # Errors
+    /// The file could not be written.
+    pub fn write_events(&self, events: &[Event]) -> io::Result<()> {
+        let (Some(first), Some(last)) = (events.first(), events.last()) else { return Ok(()) };
+        let mut text = Vec::new();
+        for event in events {
+            serde_json::to_writer(&mut text, event)?;
+            text.push(b'\n');
+        }
+        let dir = self.root.join("events").join(last_part(&self.session));
+        fs::create_dir_all(&dir)?;
+        write_new(&dir.join(format!("{:08}-{}-{}.jsonl", self.run, first.sequence, last.sequence)), &text)
+    }
+}
+
+/// The last part of an ID, which a folder is named after.
+pub(super) fn last_part(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or_default()
+}
+
+/// Writes a file that was not there, and closes it: only then has the bucket got it. One that fails
+/// half way is taken away again if possible, so the same name can be tried again.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
+/// What `dir` holds, by name; nothing when it is not there.
+fn entries(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+}
+
+fn read_save(dir: &Path, run: u64) -> io::Result<Save> {
+    let bad = |why: &'static str| io::Error::new(io::ErrorKind::InvalidData, why);
+    let state: SavedState = serde_json::from_slice(&fs::read(dir.join(RUNNER))?)?;
+    if state.format_version != FORMAT {
+        return Err(bad("another format"));
+    }
+    let mut gz = Vec::new();
+    File::open(dir.join(CONVERSATION))?.take(CONVERSATION_MAX).read_to_end(&mut gz)?;
+    if checksum(&gz) != state.conversation_crc32c {
+        return Err(bad("the checksum does not match"));
+    }
+    let mut conversation = Vec::new();
+    GzDecoder::new(gz.as_slice()).take(CONVERSATION_MAX + 1).read_to_end(&mut conversation)?;
+    if conversation.len() as u64 > CONVERSATION_MAX {
+        return Err(bad("too long"));
+    }
+    Ok(Save { run, state, conversation: (!conversation.is_empty()).then_some(conversation) })
+}
+
+/// A CRC-32C as cloud storage writes it.
+fn checksum(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(crc32c(bytes).to_be_bytes())
+}
+
+/// CRC-32C (Castagnoli), a byte at a time.
+fn crc32c(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut i = 0;
+        while i < 256 {
+            #[allow(clippy::cast_possible_truncation)] // below 256
+            let mut c = i as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+                bit += 1;
+            }
+            table[i] = c;
+            i += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(!0u32, |crc, b| (crc >> 8) ^ TABLE[usize::from(crc.to_le_bytes()[0] ^ b)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = "port1/principals/p/agent-sessions/s1";
+    const AT: &str = "2026-12-24T18:05:00Z";
+
+    fn folder(root: &Path, run: u64) -> Folder {
+        Folder::new(root, "SKYDIVE", SESSION, run)
+    }
+
+    fn state(last_event: u64) -> SavedState {
+        SavedState {
+            last_event,
+            tasks: vec![SavedTask { id: "t-88".into(), status: TaskStatus::Done, note: Some("Cleaned it.".into()) }],
+            ..SavedState::default()
+        }
+    }
+
+    fn event(run: u64, sequence: u64, kind: EventKind) -> Event {
+        Event {
+            session_id: SESSION.into(),
+            run_number: run,
+            sequence,
+            occurred_at: AT.into(),
+            kind,
+            summary: format!("{run}.{sequence}"),
+            task_id: None,
+            command: None,
+        }
+    }
+
+    #[test]
+    fn the_checksum_is_the_one_cloud_storage_gives() {
+        assert_eq!(crc32c(b"123456789"), 0xE306_9283, "the standard check value");
+        assert_eq!(checksum(b"123456789"), "4waSgw==");
+    }
+
+    #[test]
+    fn a_save_is_read_back_by_the_next_run_and_lies_where_the_api_looks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut first = folder(tmp.path(), 30);
+        first.save(state(3), Some(b"old"), AT).unwrap();
+        first.save(state(97), Some(b"the conversation"), AT).unwrap();
+        let dir = tmp.path().join("history/SKYDIVE/00000030-000002");
+        let read = |name: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(dir.join(name)).unwrap()).unwrap();
+        let size = fs::metadata(dir.join("conversation.gz")).unwrap().len();
+        assert_eq!(
+            read("state.json"),
+            serde_json::json!({"modelRuntime": "SKYDIVE", "runNumber": 30, "number": 2, "sessionId": SESSION, "sizeBytes": size, "createdAt": AT}),
+            "Port OS takes these and no others"
+        );
+        let json = read("runner.json");
+        assert_eq!((json["formatVersion"].as_u64(), json["lastEvent"].as_u64()), (Some(1), Some(97)));
+        assert_eq!(json["tasks"][0], serde_json::json!({"id": "t-88", "status": "DONE", "note": "Cleaned it."}));
+
+        let found = folder(tmp.path(), 31).newest(|_| true);
+        let save = found.save.unwrap();
+        assert_eq!((save.run, save.state.last_event, save.conversation.as_deref()), (30, 97, Some(b"the conversation".as_slice())));
+        assert!(!found.damaged);
+    }
+
+    #[test]
+    fn a_damaged_or_half_written_save_gives_way_to_the_one_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = folder(tmp.path(), 5);
+        run.save(state(1), Some(b"good"), AT).unwrap();
+        run.save(state(2), Some(b"flipped"), AT).unwrap();
+        run.save(state(3), Some(b"no state"), AT).unwrap();
+        let file = |save: u32, name: &str| tmp.path().join(format!("history/SKYDIVE/00000005-00000{save}")).join(name);
+        let mut gz = fs::read(file(2, "conversation.gz")).unwrap();
+        gz[12] ^= 1;
+        fs::write(file(2, "conversation.gz"), gz).unwrap();
+        fs::remove_file(file(3, "state.json")).unwrap();
+        let found = folder(tmp.path(), 6).newest(|_| true);
+        assert_eq!(found.save.unwrap().state.last_event, 1);
+        assert!(found.damaged);
+
+        let none = folder(tmp.path(), 6).newest(|_| false);
+        assert!(none.save.is_none() && none.damaged, "a model that takes none of them has lost its memory");
+        assert!(!folder(&tmp.path().join("new"), 1).newest(|_| true).damaged, "a new agent has not");
+    }
+
+    #[test]
+    fn a_save_without_a_conversation_still_carries_the_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        folder(tmp.path(), 1).save(state(4), None, AT).unwrap();
+        let save = folder(tmp.path(), 2).newest(|_| true).save.unwrap();
+        assert_eq!((save.conversation, save.state.tasks.len()), (None, 1));
+    }
+
+    #[test]
+    fn events_go_in_files_named_by_their_numbers_and_the_next_run_reads_those_after_the_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut old = folder(tmp.path(), 7);
+        old.write_events(&[event(7, 1, EventKind::StatusChanged), event(7, 2, EventKind::TaskChanged)]).unwrap();
+        old.save(state(2), None, AT).unwrap();
+        old.write_events(&[event(7, 3, EventKind::DeviceCommand), event(7, 4, EventKind::Error)]).unwrap();
+        old.write_events(&[]).unwrap();
+        assert!(tmp.path().join("events/s1/00000007-3-4.jsonl").exists());
+        assert!(old.write_events(&[event(7, 3, EventKind::Error), event(7, 4, EventKind::Error)]).is_err(), "never written over");
+        folder(tmp.path(), 8).write_events(&[event(8, 1, EventKind::Error)]).unwrap();
+        let new = folder(tmp.path(), 9);
+        let save = new.newest(|_| true).save;
+        let told: Vec<String> = new.events_after(save.as_ref()).into_iter().map(|e| e.summary).collect();
+        assert_eq!(told, ["7.4", "8.1"]);
+    }
+}

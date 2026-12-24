@@ -1,0 +1,105 @@
+//! A run against the real things its environment names: Port OS, the device behind an endpoint and
+//! the model's service.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use droid_devices::portos::EndpointMessenger;
+use droid_devices::{OpenPath, PortOsDriver};
+use droid_model::{Credentials, Model, SkydiveAccess, SkydiveModel, Stop};
+use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
+use portos_cloud::controller::BlockingController;
+use portos_config::model::DeviceClientSection;
+use skydive_rtc::{PacketPath, UdpPath};
+
+use super::env::RunEnv;
+use super::journal::Journal;
+use super::time::RunTime;
+use super::{Deps, serve};
+use crate::controls::SystemClock;
+
+/// How long a STUN server has to say what this network's public address is.
+const STUN_WAIT: Duration = Duration::from_secs(2);
+
+/// What the command line adds to the environment.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Servers that say what this container's public address is (`host:port`).
+    pub stun: Vec<String>,
+    /// An empty folder the run may write in while it lasts.
+    pub work: PathBuf,
+}
+
+/// Runs what `env` describes until something ends it. A run that cannot be set up says so in its
+/// only report.
+#[must_use]
+pub fn run(env: &RunEnv, options: Options, stop: Stop) -> Exit {
+    let failed = |message: String| Exit { reason: ExitReason::InternalError, message };
+    let control = match HttpControlPlane::new(&env.api_url, &env.run_id, env.report_token.clone()) {
+        Ok(control) => Arc::new(control),
+        Err(e) => return failed(format!("Port OS cannot be called: {e}")),
+    };
+    match deps(env, options, stop, Arc::clone(&control) as Arc<dyn ControlPlane>) {
+        Ok(deps) => serve(env, deps),
+        Err(why) => {
+            let exit = failed(why);
+            if let Err(e) = control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }) {
+                tracing::warn!(error = %e, "the only report was not taken");
+            }
+            exit
+        }
+    }
+}
+
+fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlane>) -> Result<Deps, String> {
+    let time = RunTime::new(Arc::new(SystemClock::default()));
+    let journal = Journal::new(&env.session, env.run_number, time.clone());
+    // The token is never refreshed, so the token service is never called.
+    let service = DeviceClientSection { api_url: env.api_url.clone(), auth_url: env.api_url.clone(), ..DeviceClientSection::default() };
+    let controller = BlockingController::from_access_token(env.portos_token.clone(), &service)
+        .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))?;
+    let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
+    let driver = PortOsDriver::new(messenger, journal.commands(), camera_path(options.stun, env.loopback));
+    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), journal, time, stop, work: options.work })
+}
+
+fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {
+    let access = if env.loopback {
+        SkydiveAccess::Loopback(env.model_url.clone())
+    } else {
+        SkydiveAccess::ChatGpt {
+            credentials: Credentials::tokens(env.chatgpt_token.clone(), env.chatgpt_account.clone()),
+            endpoint: Some(env.model_url.clone()),
+        }
+    };
+    let model = SkydiveModel::new(access);
+    if env.model_runtime == model.runtime() {
+        Ok(Arc::new(model))
+    } else {
+        Err(format!("This runner does not know the model {}", env.model_runtime))
+    }
+}
+
+/// The path of the camera's media: straight to the device's service over UDP, from this network's
+/// public address.
+fn camera_path(stun: Vec<String>, loopback: bool) -> OpenPath {
+    Box::new(move || {
+        if loopback {
+            return UdpPath::bind(IpAddr::V4(Ipv4Addr::LOCALHOST)).map(|p| Box::new(p) as Box<dyn PacketPath>);
+        }
+        let host = skydive_rtc::stun::default_route_addr().ok_or_else(|| std::io::Error::other("no network route"))?;
+        let servers: Vec<SocketAddr> = stun
+            .iter()
+            .filter_map(|s| s.to_socket_addrs().inspect_err(|e| tracing::warn!(error = %e, "a STUN server cannot be used")).ok())
+            .flatten()
+            .filter(SocketAddr::is_ipv4)
+            .collect();
+        let path = UdpPath::bind_with_stun(host, &servers, STUN_WAIT)?;
+        if path.reflexive_addr().is_none() {
+            tracing::warn!("no STUN answer; the camera may not reach this container");
+        }
+        Ok(Box::new(path) as Box<dyn PacketPath>)
+    })
+}

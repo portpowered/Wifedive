@@ -1,0 +1,182 @@
+//! How a run ends: the device first, then what must be kept, then the last report, in time.
+//!
+//! A container that is told to stop has ten seconds, and any step here can hang on a network. So each
+//! runs on a thread of its own and is waited for only so long: less once the container is told to
+//! stop, which can happen at any point of an ordinary end too.
+
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use portos_cloud::agent_runs::{Exit, RunStatus};
+
+use droid_devices::Robot as _;
+
+use super::device::Hold;
+use super::folder::EventKind;
+use super::{End, Run};
+
+/// How long a step is waited for: ordinarily, and once the container has been told to stop. The
+/// short ones add up to less than its ten seconds.
+type Patience = (Duration, Duration);
+
+const HALT: Patience = (Duration::from_secs(12), Duration::from_millis(1500));
+/// How often a stop the device did not take is sent again at the end, and after what pause.
+const HALT_AGAIN: u32 = 3;
+const HALT_PAUSE: Duration = Duration::from_millis(300);
+const DOCK: Patience = (Duration::from_secs(90), Duration::from_millis(500));
+const HANG_UP: Patience = (Duration::from_secs(10), Duration::from_millis(500));
+const SAVE: Patience = (Duration::from_mins(1), Duration::from_millis(2500));
+const EVENTS: Patience = (Duration::from_secs(20), Duration::from_millis(500));
+const CLEAN_UP: Patience = (Duration::from_secs(20), Duration::from_millis(500));
+/// How long after being told to stop the container is left, when there is still something to close.
+const LEAVE: Duration = Duration::from_secs(9);
+const REPORT: Patience = (Duration::from_secs(40), Duration::from_secs(3));
+
+/// Starts `work` on a thread; `None` when that cannot be done.
+fn start(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(work)
+        .inspect_err(|e| tracing::error!(error = %e, "a thread could not be started"))
+        .ok()
+}
+
+impl Run<'_> {
+    /// When the container was told to stop, as far as this run noticed.
+    fn told_to_stop(&mut self) -> Option<Instant> {
+        if self.stop.is_stopped() {
+            self.told_to_stop.get_or_insert_with(Instant::now);
+        }
+        self.told_to_stop
+    }
+
+    /// Waits until `done`, and says whether it is.
+    fn wait(&mut self, (limit, hurried): Patience, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+        let started = Instant::now();
+        let mut hurried_since = None;
+        while !done(self) {
+            let hurry = self.told_to_stop().is_some() && hurried_since.get_or_insert_with(Instant::now).elapsed() >= hurried;
+            if hurry || started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+        }
+        true
+    }
+
+    fn wait_for(&mut self, patience: Patience, thread: Option<&JoinHandle<()>>) -> bool {
+        self.wait(patience, |_| thread.is_none_or(JoinHandle::is_finished))
+    }
+
+    /// Ends the run and reports it.
+    pub(super) fn finish(&mut self, end: &End) -> Exit {
+        self.told_to_stop();
+        self.say_status(RunStatus::Stopping);
+        let mut exit = end.exit.clone();
+        let halt = self.live.as_ref().and_then(|live| {
+            live.slot.hold(Hold::Ending, true);
+            let (app, slot) = (Arc::clone(&live.app), Arc::clone(&live.slot));
+            start("droid-halt", move || {
+                app.halt();
+                let mut again = 0;
+                while again < HALT_AGAIN && (slot.homing() || slot.needs_stop()) {
+                    std::thread::sleep(HALT_PAUSE);
+                    // Not a device on its way home, unless it turns out that it did not go.
+                    if slot.needs_stop() {
+                        again += 1;
+                        if let Err(e) = slot.stop() {
+                            tracing::warn!(error = %e, "the device did not take another stop");
+                        }
+                    }
+                }
+            })
+        });
+        if end.hurry {
+            // At the same time: there is none to lose.
+            self.save();
+        }
+        if !self.wait_for(HALT, halt.as_ref()) {
+            tracing::warn!("the device has not answered the stop");
+        }
+        if end.dock {
+            self.dock(&mut exit);
+        }
+        if !end.hurry {
+            // An ended call has written down all it remembers.
+            self.call.end();
+            self.wait(HANG_UP, |run| run.call.ended());
+            self.save();
+        }
+        if !self.wait(SAVE, |run| run.keeper.idle()) {
+            tracing::warn!("the last save is not written yet");
+        }
+        self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
+        self.write_events();
+        self.wait(EVENTS, |run| run.keeper.idle());
+        if end.hurry {
+            self.report(&exit);
+            let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
+            self.clean_up((left, left));
+        } else {
+            // First, so that nothing of this run reaches the device once another may start.
+            self.clean_up(CLEAN_UP);
+            self.report(&exit);
+        }
+        exit
+    }
+
+    /// Sends the device to its dock, unless it is there or a person who has taken over keeps it.
+    fn dock(&mut self, exit: &mut Exit) {
+        let Some(slot) = self.live.as_ref().filter(|live| !self.paused && live.slot.away()).map(|live| Arc::clone(&live.slot)) else {
+            return;
+        };
+        let (tell, told) = channel();
+        let thread = start("droid-dock", move || {
+            let _ = tell.send(slot.dock());
+        });
+        self.wait_for(DOCK, thread.as_ref());
+        match told.try_recv() {
+            Ok(Ok(())) => exit.message.push_str(". It is on its way back to its dock"),
+            failed => {
+                if let Ok(Err(e)) = failed {
+                    tracing::warn!(error = %e, "the device could not be sent to its dock");
+                }
+                exit.message.push_str(". It could not be sent back to its dock");
+                self.journal.note(EventKind::Error, "The device could not be sent back to its dock", None);
+            }
+        }
+    }
+
+    fn clean_up(&mut self, patience: Patience) {
+        self.call.end();
+        let (live, device) = (self.live.take(), self.camera.take());
+        // A person who has taken over goes on driving.
+        let theirs = self.paused && live.as_ref().is_none_or(|live| !live.slot.may_move());
+        let thread = start("droid-clean-up", move || {
+            if let Some(live) = live {
+                if theirs {
+                    live.slot.disown();
+                }
+                live.app.stop();
+            }
+            match device {
+                Some(device) if theirs => device.let_go(),
+                Some(device) => device.close(),
+                None => {}
+            }
+        });
+        self.wait_for(patience, thread.as_ref());
+        // What was sent to the device since.
+        self.write_events();
+        self.wait(EVENTS, |run| run.keeper.idle());
+    }
+
+    fn report(&mut self, exit: &Exit) {
+        let Some(reporter) = self.reporter.take() else { return };
+        let exit = exit.clone();
+        let thread = start("droid-last-report", move || reporter.exited(exit));
+        self.wait_for(REPORT, thread.as_ref());
+    }
+}

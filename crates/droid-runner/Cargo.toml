@@ -8,8 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[bin]]
+name = "droid-runner"
+path = "src/bin/droid-runner.rs"
+
 [dependencies]
 droid-devices = { path = "../droid-devices" }
+droid-model = { path = "../droid-model" }
 skydive = { path = "../skydive" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
@@ -17,16 +22,26 @@ skydive-sim = { path = "../skydive-sim" }
 skydive-turn = { path = "../skydive-turn" }
 str0m.workspace = true
 portos-cloud.workspace = true
+# The address of the API the device is reached through.
+portos-config.workspace = true
 # Typed errors (`data.type`, `data.reason`) for the exit codes.
 portos-jsonrpc.workspace = true
+base64.workspace = true
 clap.workspace = true
+# Saves in the agent's folder are gzipped; already used by the Skydive core.
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# RFC 3339 times in the environment, the events and the saves; already in Cargo.lock.
+time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
+# Only the binary's watch for SIGTERM; the library has no async runtime.
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+portos-testkit = { workspace = true, features = ["droid", "skydive"] }
 tempfile.workspace = true
 skydive-turn = { path = "../skydive-turn", features = ["test-util"] }
 

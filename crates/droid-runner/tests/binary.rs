@@ -1,0 +1,81 @@
+//! The `droid-runner` program as its container starts it, against mocks over real HTTP and WebRTC.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use portos_testkit::droid::Scenario;
+
+/// Kills the program if a test fails half way.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn runner() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_droid-runner"));
+    command.env_clear().stdout(Stdio::piped()).stderr(Stdio::piped());
+    // What a program on Windows cannot do without.
+    for keep in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(keep) {
+            command.env(keep, value);
+        }
+    }
+    command
+}
+
+#[test]
+fn a_run_drives_is_watched_and_ends_and_its_log_holds_no_secret() {
+    let folder = tempfile::tempdir().unwrap();
+    let scenario = Scenario::start().unwrap();
+    let env = scenario.env(folder.path().to_str().unwrap());
+    let mut command = runner();
+    command.args(["serve", "--loopback"]).envs(env.clone()).env("RUST_LOG", "debug");
+    let mut running = Running(command.spawn().unwrap());
+    // Read while it runs, or a full pipe would stop it.
+    let (stdout, stderr) = (running.0.stdout.take().unwrap(), running.0.stderr.take().unwrap());
+    let read = |mut from: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            from.read_to_string(&mut text).unwrap();
+            text
+        })
+    };
+    let (stdout, stderr) = (read(Box::new(stdout)), read(Box::new(stderr)));
+    let played = scenario.play(folder.path());
+    if played.is_err() {
+        let _ = running.0.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = running.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the runner does not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let log = format!("{}{}", stdout.join().unwrap(), stderr.join().unwrap());
+    assert_eq!(played, Ok(()), "{log}");
+    assert!(status.success(), "{status}: {log}");
+    assert!(log.contains("USER_STOPPED"), "{log}");
+    for secret in ["FAKE", "a=candidate", "ice-pwd"] {
+        assert!(!log.contains(secret), "{secret} is in the log: {log}");
+    }
+}
+
+#[test]
+fn a_missing_variable_is_named_and_real_addresses_need_https() {
+    let output = runner().arg("serve").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("RUN_CONFIG is not set"), "{output:?}");
+
+    let scenario = Scenario::start().unwrap();
+    let output = runner().arg("serve").envs(scenario.env("unused")).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("PORTOS_API_URL must be an https address"), "{output:?}");
+}

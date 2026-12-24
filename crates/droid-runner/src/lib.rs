@@ -18,6 +18,7 @@ pub mod macros;
 pub mod mixer;
 pub mod panel;
 pub mod relay;
+pub mod serve;
 pub mod sounds;
 pub mod timeline;
 pub mod viewers;

@@ -566,6 +566,13 @@ impl BlockingController {
         Ok((Self { runtime: Self::runtime()?, inner }, principal))
     }
 
+    /// For an access token the host holds in memory, against the service `device_client` names. The
+    /// token is never refreshed: once it is refused, calls fail with [`ControllerError::TokenExpired`].
+    pub fn from_access_token(token: String, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
+        let endpoints = Endpoints::from_config(device_client).map_err(|e| ControllerError::Http(e.message))?;
+        Ok(Self { runtime: Self::runtime()?, inner: Controller::with(Credentials::Session(token), &endpoints)? })
+    }
+
     /// See [`Controller::from_token_source`].
     pub fn from_token_source(source: TokenSource, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
         Ok(Self { runtime: Self::runtime()?, inner: Controller::from_token_source(source, device_client)? })

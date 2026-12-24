@@ -154,6 +154,13 @@ pub fn surface(size: Size) -> (Surface, Frames) {
 }
 
 impl Frames {
+    /// Another surface over the same pictures, for the call after the one that had the first. One
+    /// call at a time: two would each get some of the pictures.
+    #[must_use]
+    pub fn surface(&self) -> Surface {
+        Surface { shared: Arc::clone(&self.shared) }
+    }
+
     /// Whether a call is taking pictures now: a host may skip drawing while it is not.
     #[must_use]
     pub fn wanted(&self) -> bool {

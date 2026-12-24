@@ -1,0 +1,708 @@
+//! A droid's run against a simulated robot, a scripted model and a scripted Port OS: what it does
+//! with tasks, with people and with everything that can go wrong. The clock is the test's, so
+//! minutes and a whole day pass in moments; the robot moves in real time.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use droid_devices::{OpenError, Robot, RobotError};
+use droid_model::ModelError;
+use droid_runner::panel::{Field, PanelButton};
+use droid_runner::serve::folder::EventKind;
+use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
+use portos_testkit::droid::{Fault, Stuck};
+use support::{MINUTE, Plan, Rig, SECOND, middle, until};
+
+#[test]
+fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is_stopped() {
+    let mut rig = Rig::working(&Plan::default());
+    let first = &rig.model.told()[0];
+    for said in ["Task 1: find the ball", "Be kind to the cat.", "pick a short friendly"] {
+        assert!(first.contains(said), "{said} in {first}");
+    }
+    rig.drives();
+    until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+    rig.types("name Rover");
+    rig.types("done 1 it is behind the sofa");
+    rig.pass_until("the save", || rig.saved().is_some_and(|s| s.state.proposed_name.is_some()));
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(exit.message.contains("on its way back to its dock"), "{exit:?}");
+    assert_eq!(rig.port_os.statuses(), [RunStatus::Starting, RunStatus::Running, RunStatus::Stopping, RunStatus::Exited]);
+    assert_eq!(rig.port_os.exit().unwrap().reason, ExitReason::UserStopped);
+    until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+
+    let saved = rig.saved().unwrap().state;
+    assert_eq!(saved.proposed_name.as_deref(), Some("Rover"));
+    assert_eq!((saved.tasks[0].id.as_str(), saved.tasks[0].status), ("t1", TaskStatus::Done));
+    assert_eq!(saved.tasks[0].note.as_deref(), Some("it is behind the sofa"));
+    assert!(!saved.away_from_dock);
+    assert!(rig.wrote(EventKind::TaskChanged, "done: it is behind the sofa"));
+    assert!(rig.events().iter().any(|e| e.command.as_ref().is_some_and(|c| c.name == "move")), "every command is in the log");
+}
+
+#[test]
+fn the_robot_is_told_nothing_before_there_is_a_task_and_stays_on_its_dock() {
+    let mut rig = Rig::start(&Plan::default(), |_| {});
+    rig.ready();
+    rig.cannot_drive();
+    assert!(rig.model.click(middle(PanelButton::GoHome)));
+    rig.pass(MINUTE);
+    assert_eq!(rig.device.sent(), [""; 0]);
+    rig.port_os.ask("t1", "find the ball");
+    rig.pass_until("the task to be told", || rig.told("Task 1: find the ball"));
+    rig.drives();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.port_os.ask("t2", "say hello");
+    rig.pass_until("the second task", || rig.told("Task 2: say hello"));
+    rig.types("done 2 hello");
+    rig.types("name Rover");
+    rig.pass(SECOND * 30);
+    rig.pass(MINUTE * 9);
+    assert!(!rig.over(), "nine minutes are not ten");
+    assert!(rig.told("Not settled yet: task 1"), "it is reminded: {:?}", rig.model.told());
+    rig.pass(MINUTE * 2);
+    rig.ends(ExitReason::Standby);
+    assert_eq!(rig.device.count("home"), 0, "a robot that never left needs no sending home");
+
+    let mut rig = rig.next(|rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.port_os.ask("t2", "say hello");
+    });
+    rig.ready();
+    assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
+    let first = &rig.model.told()[0];
+    assert!(first.contains("Task 1: find the ball") && !first.contains("Task 2"), "only what was left: {first}");
+    assert!(first.contains("look around before you act") && first.contains("The run ended: Quiet for 10 minutes"), "{first}");
+    assert!(!first.contains("no name yet"), "{first}");
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    let saved = rig.saved().unwrap();
+    assert_eq!((saved.run, saved.state.tasks.len()), (2, 2), "what the run before settled stays in the save");
+}
+
+#[test]
+fn a_model_that_acts_as_its_call_opens_drives() {
+    let rig = Rig::at_once("find the ball", "F0.6", |_| {});
+    rig.pass_until("the robot to be told to move", || rig.moves() > 0);
+}
+
+#[test]
+fn a_task_settled_as_the_call_opens_stays_settled() {
+    let rig = Rig::at_once("say hello", "done 1 said it", |_| {});
+    rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.pass(MINUTE);
+    let tasks = rig.saved().unwrap().state.tasks;
+    assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
+}
+
+#[test]
+fn a_macro_saved_in_one_run_is_there_in_the_next() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.clicks(PanelButton::MacroNew);
+    rig.types_in(Field::Name, "tour");
+    rig.types_in(Field::Text, "F0.6 B0.6");
+    rig.clicks(PanelButton::Save);
+    let file = rig.path().join("devices/9c1e/macros.json");
+    until("the macro to be saved", || file.exists());
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(!rig.path().join("devices/9c1e/macros.json.tmp").exists());
+
+    let rig = rig.next(|rig| rig.port_os.ask("t2", "do the tour"));
+    rig.ready();
+    let before = rig.moves();
+    rig.types("@tour");
+    until("the saved moves to be made", || rig.moves() > before);
+}
+
+#[test]
+fn a_person_takes_over_and_hands_back() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    until("the robot to move", || rig.device.sim().moving());
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    assert!(rig.told("A person has taken over"));
+    rig.cannot_drive();
+    rig.port_os.ask("t2", "say hello");
+    rig.pass(SECOND * 10);
+    assert!(!rig.told("say hello"), "a task waits until the person is done");
+
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.pass_until("the task", || rig.told("say hello"));
+    let starts = rig.device.count("start");
+    rig.drives();
+    assert_eq!(rig.device.count("start"), starts + 1, "remote control is entered anew");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.wrote(EventKind::PersonTookOver, "took over"));
+}
+
+#[test]
+fn a_robot_on_its_way_home_is_stopped_for_a_person_and_counts_as_away() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives_far();
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("the robot to be stopped", || rig.device.count("stop") > stops);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_robot_on_its_way_home_gets_there_when_the_run_ends() {
+    for told_to_stop in [true, false] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.drives();
+        until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+        rig.clicks(PanelButton::GoHome);
+        until("the robot to be sent home", || rig.device.count("home") == 1);
+        if told_to_stop {
+            rig.stop.stop();
+            rig.ends(ExitReason::Renew);
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+            rig.ends(ExitReason::UserStopped);
+        }
+        until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+        assert!(!rig.saved().unwrap().state.away_from_dock);
+        let sent = rig.device.sent();
+        assert!(sent.ends_with(&["home", "close"]), "no stop on the way: {sent:?}");
+    }
+}
+
+/// Going home takes several messages, so a run may well end before the last is answered.
+#[test]
+fn a_robot_that_is_just_being_sent_home_gets_there_when_the_run_ends() {
+    for by in [100, 700, 1500, 3000] {
+        for told_to_stop in [true, false] {
+            let mut rig = Rig::working(&Plan::default());
+            rig.drives();
+            until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+            rig.device.fault(Some(Fault::SlowHome(Duration::from_millis(by))));
+            rig.clicks(PanelButton::GoHome);
+            until("the robot to be sent home", || rig.device.count("home") == 1);
+            if told_to_stop {
+                rig.stop.stop();
+                rig.ends(ExitReason::Renew);
+            } else {
+                rig.port_os.want(DesiredState::Ended);
+                rig.ends(ExitReason::UserStopped);
+                assert!(!rig.saved().unwrap().state.away_from_dock);
+            }
+            until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+            let sent = rig.device.sent();
+            assert!(sent.ends_with(&["home", "close"]) && rig.device.count("home") == 1, "{by} ms: {sent:?}");
+        }
+    }
+}
+
+#[test]
+fn a_robot_that_does_not_go_home_as_the_run_ends_is_stopped() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.fault(Some(Fault::HomeFailsLate(Duration::from_millis(500))));
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let sent = rig.device.sent();
+    assert!(sent[sent.iter().position(|c| *c == "home").unwrap()..].contains(&"stop"), "{sent:?}");
+    assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_drive_that_was_never_sent_leaves_a_robot_on_its_way_home_known_as_that() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives_far();
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    let starts = rig.device.count("start");
+    rig.device.fault(Some(Fault::Refuse(RobotError::NotSignedIn("scripted".into()))));
+    rig.types("F0.6");
+    until("remote control to be tried", || rig.device.count("start") > starts);
+    rig.device.fault(None);
+    let stops = rig.device.count("stop");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert_eq!(rig.device.count("stop"), stops, "it goes on: {:?}", rig.device.sent());
+    assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_robot_that_refuses_a_stop_outside_remote_control_can_be_driven_again() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::StartFailsLate));
+    rig.types("F0.6");
+    until("remote control to be tried", || rig.device.count("start") == 1);
+    rig.device.fault(Some(Fault::StopNotActive));
+    let deadline = Instant::now() + support::DEADLINE;
+    while rig.moves() == 0 {
+        assert!(Instant::now() < deadline, "it never drives again");
+        rig.types("F0.6");
+        std::thread::sleep(Duration::from_millis(50)); // a poll interval inside a deadline loop
+    }
+}
+
+#[test]
+fn a_robot_that_did_not_take_the_stop_is_stopped_again() {
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.fault(Some(Fault::Refuse(RobotError::Unavailable("scripted".into()))));
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the first stop", || rig.device.count("stop") > 0);
+    rig.device.fault(None);
+    let stops = rig.device.count("stop");
+    rig.pass_until("another stop", || rig.device.count("stop") > stops);
+    until("the robot to stand", || !rig.device.sim().moving());
+    // Now the person drives, and nothing of ours gets in the way.
+    rig.pass(SECOND * 10);
+    let stops = rig.device.count("stop");
+    rig.port_os.call_off("t1");
+    rig.pass(MINUTE);
+    assert_eq!(rig.device.count("stop"), stops);
+}
+
+#[test]
+fn a_save_that_hangs_does_not_keep_the_robot_from_being_stopped() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.stick(Some(Stuck::Export));
+    rig.types("name Rover");
+    rig.pass(SECOND * 5);
+    rig.drives();
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    assert!(rig.saved().is_none(), "the save hangs");
+    rig.model.stick(None);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert_eq!(rig.saved().unwrap().state.proposed_name.as_deref(), Some("Rover"));
+}
+
+#[test]
+fn a_call_that_does_not_answer_stops_the_robot_until_it_does() {
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.model.stick(Some(Stuck::State));
+    let deadline = Instant::now() + support::DEADLINE;
+    while rig.device.count("stop") == 0 {
+        assert!(Instant::now() < deadline, "the robot was not stopped");
+        rig.step(Duration::from_millis(1));
+    }
+    rig.cannot_drive();
+    rig.model.stick(None);
+    let moves = rig.moves();
+    rig.pass_until("the robot to drive again", || {
+        rig.types("F0.3");
+        rig.moves() > moves
+    });
+    assert_eq!(rig.model.calls(), 1);
+}
+
+#[test]
+fn a_task_called_off_while_the_call_is_made_is_not_done() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.model.stick(Some(Stuck::Start));
+        rig.port_os.ask("t1", "find the ball");
+    });
+    rig.pass_until("the call to be made", || rig.model.hangs());
+    rig.port_os.call_off("t1");
+    rig.pass(SECOND * 5);
+    rig.model.stick(None);
+    rig.pass_until("the agent to hear", || rig.told("Task 1 was called off"));
+    assert!(rig.told("Task 1: find the ball"), "it had been told already");
+}
+
+#[test]
+fn a_robot_that_was_only_starting_when_the_session_ended_is_sent_home() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::Delay(SECOND)));
+    rig.types("F0.6");
+    until("remote control to be started", || rig.device.count("start") == 1);
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    let sent = rig.device.sent();
+    assert!(sent.ends_with(&["home", "close"]), "{sent:?}");
+    assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_start_that_fails_after_the_robot_left_its_dock_is_stopped_and_sent_home() {
+    for person in [false, true] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.device.fault(Some(Fault::StartFailsLate));
+        rig.types("F0.6");
+        until("remote control to be tried", || rig.device.count("start") > 0);
+        rig.device.fault(None);
+        if person {
+            rig.port_os.want(DesiredState::Paused);
+            rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+            rig.pass_until("the robot to be stopped", || rig.device.count("stop") > 0);
+            rig.stop.stop();
+            rig.ends(ExitReason::Renew);
+            assert!(rig.saved().unwrap().state.away_from_dock);
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+            rig.ends(ExitReason::UserStopped);
+            assert_eq!(rig.device.count("home"), 1);
+        }
+    }
+}
+
+#[test]
+fn a_move_answered_late_does_not_stop_the_robot_on_its_last_way_home() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::SlowMoves(SECOND)));
+    rig.drives();
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(exit.message.contains("on its way back"), "{exit:?}");
+    until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+    let sent = rig.device.sent();
+    assert!(!sent[sent.iter().position(|c| *c == "home").unwrap()..].contains(&"stop"), "{sent:?}");
+}
+
+#[test]
+fn a_model_that_drives_over_a_call_that_does_not_open_is_stopped() {
+    let rig = Rig::at_once("find the ball", "F0.6", |rig| rig.model.stick(Some(Stuck::Opening)));
+    rig.pass_until("the call to be made", || rig.model.calls() == 1);
+    // In real time from here, as the robot is: on the run's clock a slow machine could lose the call
+    // before the robot has moved.
+    until("the robot to be told to move", || rig.moves() > 0);
+    until("the robot to be stopped", || rig.device.count("stop") > 0);
+    rig.model.stick(None);
+    rig.ready();
+    rig.drives();
+}
+
+/// A container that is told to stop has ten seconds.
+#[test]
+fn a_run_told_to_stop_says_so_in_time_however_slow_the_robot_and_the_folder_are() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::Delay(SECOND * 16)));
+    rig.model.stick(Some(Stuck::Export));
+    rig.types("F0.6");
+    until("remote control to be started", || rig.device.count("start") == 1);
+    let told = Instant::now();
+    rig.stop.stop();
+    until("the last report", || rig.port_os.exit().is_some());
+    assert!(told.elapsed() < SECOND * 9, "{:?}", told.elapsed());
+    until("the run to be over", || rig.over());
+    assert!(told.elapsed() < SECOND * 10, "{:?}", told.elapsed());
+    assert_eq!(rig.port_os.exit().unwrap().reason, ExitReason::Renew);
+    rig.model.stick(None);
+}
+
+#[test]
+fn a_run_left_paused_ends_quietly_and_leaves_the_robot_where_the_person_put_it() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass(MINUTE * 11);
+    rig.ends(ExitReason::Standby);
+    for command in ["home", "end", "close"] {
+        assert_eq!(rig.device.count(command), 0, "nothing gets in the way of the person who drives: {command}");
+    }
+    assert!(rig.saved().unwrap().state.away_from_dock, "the next run knows");
+}
+
+#[test]
+fn a_task_called_off_stops_the_robot() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.port_os.call_off("t1");
+    rig.pass_until("the agent to hear", || rig.told("Task 1 was called off"));
+    until("the robot to stop", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Dropped);
+}
+
+#[test]
+fn without_port_os_the_robot_stops_and_the_run_waits_two_minutes() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.port_os.failing(Some(RunCallError::Unavailable("scripted".into())));
+    rig.pass(SECOND * 8);
+    until("the robot to stop", || !rig.device.sim().moving());
+    rig.cannot_drive();
+    rig.port_os.failing(None);
+    rig.pass(SECOND * 4);
+    rig.drives();
+
+    rig.port_os.failing(Some(RunCallError::Unavailable("scripted".into())));
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::InternalError);
+    assert!(rig.saved().is_some(), "it saved before it left");
+    assert_eq!(rig.device.count("home"), 0, "another run carries on where it is");
+}
+
+#[test]
+fn a_replaced_run_and_an_ended_session_stop_at_once() {
+    for (e, reason) in [(RunCallError::Replaced, ExitReason::InternalError), (RunCallError::SessionEnded, ExitReason::UserStopped)] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.drives();
+        rig.port_os.failing(Some(e));
+        rig.pass(SECOND * 3);
+        rig.ends(reason);
+        assert!(!rig.device.sim().moving());
+    }
+}
+
+#[test]
+fn a_run_that_is_not_taken_in_yet_waits_and_touches_nothing() {
+    let mut rig = Rig::start(&Plan::default(), |rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.port_os.failing(Some(RunCallError::Unavailable("HTTP 503".into())));
+    });
+    rig.pass(SECOND * 100);
+    assert!(!rig.over(), "it reports again");
+    assert!(rig.port_os.reported() >= 45, "every two seconds: {}", rig.port_os.reported());
+    assert_eq!((rig.device.opened().0, rig.model.calls()), (0, 0));
+    rig.port_os.failing(None);
+    rig.pass_until("the first report to be taken", || rig.port_os.status().is_some());
+    rig.ready();
+    until("the task", || rig.told("find the ball"));
+    rig.drives();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn a_run_that_is_never_taken_in_leaves_the_device_and_the_folder_alone() {
+    let taken = |e| (Some(e), false);
+    for ((e, told_to_stop), reason) in [
+        (taken(RunCallError::Replaced), ExitReason::InternalError),
+        (taken(RunCallError::SessionEnded), ExitReason::UserStopped),
+        ((None, false), ExitReason::InternalError),
+        ((None, true), ExitReason::Renew),
+    ] {
+        let mut rig = Rig::start(&Plan::default(), |rig| rig.port_os.failing(Some(RunCallError::Unavailable("HTTP 503".into()))));
+        rig.pass(SECOND * 20);
+        if told_to_stop {
+            rig.stop.stop();
+        } else if e.is_some() {
+            rig.port_os.failing(e);
+        } else {
+            rig.pass(MINUTE * 2);
+        }
+        rig.ends(reason);
+        assert_eq!((rig.device.opened().0, rig.device.sent().len()), (0, 0));
+        assert_eq!(std::fs::read_dir(rig.path()).unwrap().count(), 0, "another container may be writing there");
+    }
+}
+
+#[test]
+fn a_frozen_camera_stops_the_robot_and_is_opened_again() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.offline(Some(OpenError::Unavailable("scripted".into())));
+    rig.device.freeze();
+    rig.pass(SECOND * 8);
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    rig.cannot_drive();
+    rig.device.offline(None);
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
+    rig.pass(SECOND * 2);
+    rig.drives();
+    assert_eq!(rig.model.calls(), 1, "the call goes on");
+
+    rig.device.offline(Some(OpenError::Unavailable("scripted".into())));
+    rig.device.freeze();
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::DeviceLost);
+    assert_eq!(rig.device.count("home"), 1, "it may still hear");
+}
+
+#[test]
+fn a_device_that_refuses_ends_the_run_with_that_reason_and_a_lost_sign_in_renews_it() {
+    let mut rig = Rig::start(&Plan::default(), |rig| rig.device.offline(Some(OpenError::Refused("camera_pin_required".into()))));
+    rig.pass(MINUTE * 3);
+    let exit = rig.ends(ExitReason::DeviceRefused);
+    assert!(exit.message.contains("camera_pin_required"));
+    assert_eq!(rig.model.calls(), 0, "no call without a picture");
+
+    let mut rig = Rig::start(&Plan::default(), |rig| rig.device.fail_open(OpenError::SignIn("expired".into())));
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn a_dropped_call_is_made_again_with_its_memory_and_tasks() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.drives();
+    rig.model.fail_call(ModelError::Unavailable("scripted".into()));
+    rig.model.drop_call("closed");
+    rig.pass_until("the second call", || rig.model.calls() == 2);
+    until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
+    assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
+    assert!(rig.model.told()[0].contains("Task 1: find the ball"));
+    rig.pass(SECOND);
+    rig.drives();
+
+    rig.model.unavailable(true);
+    rig.model.drop_call("closed");
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::ModelLost);
+    assert!(rig.wrote(EventKind::Error, "calling again"));
+}
+
+#[test]
+fn a_model_that_says_no_ends_the_run_with_why() {
+    let said = "scripted".to_owned();
+    for (e, reason) in [
+        (ModelError::SignInRefused(said.clone()), ExitReason::ModelTokenRefused),
+        (ModelError::UsageLimit(said.clone()), ExitReason::UsageLimit),
+        (ModelError::Refused(said.clone()), ExitReason::ModelRefused),
+        (ModelError::Setup(said), ExitReason::InternalError),
+    ] {
+        let mut rig = Rig::start(&Plan::default(), |rig| rig.model.fail_call(e));
+        rig.ends(reason);
+    }
+}
+
+#[test]
+fn a_container_told_to_stop_stops_the_robot_saves_and_leaves() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.drives();
+    until("the robot to move", || rig.device.sim().moving());
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(!rig.device.sim().moving());
+    assert_eq!(rig.device.count("home"), 0);
+    let saved = rig.saved().unwrap();
+    assert!(saved.state.away_from_dock);
+    assert_eq!(saved.conversation.as_deref(), Some(b"the ball is red".as_slice()));
+    assert_eq!(saved.state.tasks[0].status, TaskStatus::InProgress);
+
+    // The next one ends its session at once: the robot is still sent home.
+    let mut rig = rig.next(|_| {});
+    rig.ready();
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.device.count("home"), 1);
+}
+
+#[test]
+fn the_end_of_the_session_is_told_in_time_and_the_robot_is_home_by_then() {
+    let mut rig = Rig::working(&Plan { session: MINUTE * 9, ..Plan::default() });
+    rig.drives();
+    rig.pass(MINUTE * 4 + SECOND * 10);
+    assert!(rig.told("The session ends in five minutes"));
+    rig.port_os.ask("t2", "say hello");
+    rig.pass(MINUTE);
+    assert!(!rig.told("say hello"), "no new work");
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::TimeLimit);
+    assert_eq!(rig.device.count("home"), 1);
+}
+
+#[test]
+fn a_run_ends_at_a_quiet_moment_before_its_keys_run_out() {
+    let mut rig = Rig::working(&Plan { keys: MINUTE * 14, ..Plan::default() });
+    rig.pass(MINUTE * 3);
+    assert!(!rig.over());
+    rig.model.thinking(true);
+    rig.pass(MINUTE * 4);
+    assert!(!rig.over(), "not while it works");
+    rig.model.thinking(false);
+    rig.pass(SECOND * 15);
+    rig.ends(ExitReason::Renew);
+
+    let mut rig = Rig::working(&Plan { keys: MINUTE * 14, ..Plan::default() });
+    rig.model.thinking(true);
+    rig.pass(MINUTE * 13);
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn memory_the_model_cannot_use_is_said_and_the_tasks_are_kept() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let mut rig = rig.next(|rig| {
+        rig.model.refuse_memory();
+        rig.port_os.ask("t1", "find the ball");
+    });
+    rig.ready();
+    assert_eq!(rig.model.remembered(), None);
+    assert!(rig.told("Task 1: find the ball"));
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.wrote(EventKind::HistoryLost, "without it"));
+}
+
+#[test]
+fn a_move_whose_reply_is_lost_leaves_the_robot_counted_as_away() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::LoseReplies));
+    rig.types("F0.3");
+    until("remote control to be tried", || rig.device.count("start") > 0);
+    rig.device.fault(None);
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.device.count("home"), 1);
+    assert_eq!(rig.events().iter().filter(|e| e.command.as_ref().is_some_and(|c| c.name == "start")).count(), 1);
+}
+
+#[test]
+fn a_robot_that_cannot_be_sent_home_is_said() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.fault(Some(Fault::Refuse(RobotError::Unavailable("scripted".into()))));
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(exit.message.contains("could not be sent back"), "{exit:?}");
+}
+
+/// The camera is a shared one, which Port OS ends after an hour, and calls to the model drop too.
+#[test]
+fn a_run_lasts_a_whole_day() {
+    let mut rig = Rig::working(&Plan::default());
+    for hour in 1..24 {
+        // Something to do every nine minutes, or the run would go on standby.
+        for part in 0..6 {
+            let id = format!("h{hour}p{part}");
+            rig.port_os.ask(&id, "look around");
+            for _ in 0..180 {
+                rig.step(Duration::from_secs(3));
+            }
+            assert!(!rig.over(), "over in hour {hour}: {:?}", rig.port_os.exit());
+        }
+        rig.device.freeze();
+        rig.pass_until("the camera to be opened again", || rig.device.opened().0 == hour + 1);
+        if hour % 6 == 0 {
+            rig.model.drop_call("closed");
+            rig.pass_until("another call", || rig.model.calls() == hour / 6 + 1);
+        }
+        rig.pass(SECOND * 31);
+    }
+    assert!(rig.device.sent().iter().all(|c| *c == "close"), "nobody asked it to move: {:?}", rig.device.sent());
+    while !rig.over() {
+        rig.port_os.ask(&format!("last{}", rig.port_os.reported()), "look around");
+        rig.pass(MINUTE * 5);
+    }
+    rig.ends(ExitReason::TimeLimit);
+    assert!(rig.saved().is_some());
+    rig.events();
+}

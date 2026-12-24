@@ -1,0 +1,373 @@
+//! One run of a droid against mocks, on a clock the test moves.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::panic, reason = "each test file uses its part")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use droid_model::Stop;
+use droid_runner::controls::Clock;
+use droid_runner::panel::{Field, Panel, PanelButton};
+use droid_runner::serve::env::RunEnv;
+use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
+use droid_runner::serve::journal::Journal;
+use droid_runner::serve::time::RunTime;
+use droid_runner::serve::{Deps, serve};
+use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
+use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs};
+
+pub const DEADLINE: Duration = Duration::from_secs(30);
+pub const SECOND: Duration = Duration::from_secs(1);
+pub const MINUTE: Duration = Duration::from_mins(1);
+
+/// Waits in real time, without moving the run's clock.
+pub fn until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A clock that stands still until the test moves it. The run's two loops wait on it, one turn at a
+/// time: the test starts a turn and waits until a loop has been through one that began in it, and so
+/// has seen the new time and done what it calls for. In between they look again now and then, for
+/// what happens in real time.
+#[derive(Default)]
+pub struct TestClock {
+    hands: Mutex<Hands>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Hands {
+    now: Duration,
+    turn: u64,
+    /// The turn each loop has begun, and the last it has been all the way through.
+    begun: [u64; 2],
+    done: [u64; 2],
+}
+
+/// The loops, as places in [`Hands`].
+const REPORTER: usize = 0;
+const RUN: usize = 1;
+const RUN_THREAD: &str = "test-run";
+/// How often a loop looks again when the test does nothing.
+const IDLE: Duration = Duration::from_millis(1);
+
+impl Clock for TestClock {
+    fn now(&self) -> Duration {
+        self.hands.lock().unwrap().now
+    }
+    fn block_for(&self, _: Duration) -> Duration {
+        let me = match std::thread::current().name() {
+            Some("droid-reports") => REPORTER,
+            Some(RUN_THREAD) => RUN,
+            _ => return Duration::from_micros(50),
+        };
+        let mut hands = self.hands.lock().unwrap();
+        hands.done[me] = hands.begun[me];
+        self.moved.notify_all();
+        let (mut hands, idled) = self.moved.wait_timeout_while(hands, IDLE, |h| h.turn == h.begun[me]).unwrap();
+        hands.begun[me] = hands.turn;
+        // Even the shortest wait can take a system many milliseconds: none in a turn. After an idle one
+        // the caller waits with its own lock free, for others to get it.
+        if idled.timed_out() { Duration::from_micros(50) } else { Duration::ZERO }
+    }
+}
+
+impl TestClock {
+    /// Moves on by `by` and waits until both loops have been through it, the run after the reporter:
+    /// it has the answers then. Gives up when `over`.
+    fn step(&self, by: Duration, over: impl Fn() -> bool) {
+        let mut hands = self.hands.lock().unwrap();
+        hands.now += by;
+        for one in [REPORTER, RUN] {
+            hands.turn += 1;
+            let turn = hands.turn;
+            self.moved.notify_all();
+            let deadline = Instant::now() + DEADLINE;
+            while hands.done[one] < turn && !over() {
+                assert!(Instant::now() < deadline, "the run is stuck");
+                hands = self.moved.wait_timeout(hands, Duration::from_millis(5)).unwrap().0;
+            }
+        }
+    }
+}
+
+/// A run, and everything it touches.
+pub struct Rig {
+    pub clock: Arc<TestClock>,
+    pub port_os: ScriptedPortOs,
+    pub model: ScriptedModel,
+    pub device: ScriptedDevice,
+    pub stop: Stop,
+    pub env: RunEnv,
+    folder: Arc<tempfile::TempDir>,
+    run: Option<JoinHandle<Exit>>,
+}
+
+/// What differs from one test's run to another's.
+pub struct Plan {
+    pub number: u64,
+    /// The keys run out this long from now.
+    pub keys: Duration,
+    /// The session ends this long from now.
+    pub session: Duration,
+}
+
+impl Default for Plan {
+    fn default() -> Plan {
+        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24) }
+    }
+}
+
+impl Rig {
+    /// A run whose mocks are as `before` left them.
+    pub fn start(plan: &Plan, before: impl FnOnce(&Rig)) -> Rig {
+        Rig::in_folder(Arc::new(tempfile::tempdir().unwrap()), plan, before)
+    }
+
+    fn in_folder(folder: Arc<tempfile::TempDir>, plan: &Plan, before: impl FnOnce(&Rig)) -> Rig {
+        let clock = Arc::new(TestClock::default());
+        let time = RunTime::new(Arc::clone(&clock) as Arc<dyn Clock>);
+        let now = droid_runner::serve::time::parse(&time.stamp()).unwrap();
+        let env = RunEnv {
+            run_id: format!("run-{}", plan.number),
+            run_number: plan.number,
+            session: "port1/principals/p/agent-sessions/4f0d".into(),
+            endpoint_id: "port1/endpoints/9c1e".into(),
+            run_expires_at: now + plan.keys,
+            session_expires_at: now + plan.session,
+            standing_instructions: "Be kind to the cat.".into(),
+            ask_for_name: true,
+            api_url: String::new(),
+            model_runtime: "SCRIPTED".into(),
+            model_url: String::new(),
+            folder: folder.path().to_owned(),
+            portos_token: String::new(),
+            report_token: String::new(),
+            chatgpt_token: String::new(),
+            chatgpt_account: String::new(),
+            relay: None,
+            loopback: true,
+        };
+        let mut rig = Rig {
+            clock,
+            port_os: ScriptedPortOs::new(),
+            model: ScriptedModel::new(),
+            device: ScriptedDevice::new(),
+            stop: Stop::new(),
+            env,
+            folder,
+            run: None,
+        };
+        before(&rig);
+        until("the simulated camera", || droid_devices::Camera::latest(rig.device.sim()).is_some());
+        let journal = Journal::new(&rig.env.session, rig.env.run_number, time.clone());
+        rig.device.log_to(journal.commands());
+        let work = tempfile::tempdir().unwrap();
+        let deps = Deps {
+            control: Arc::new(rig.port_os.clone()),
+            model: Arc::new(rig.model.clone()),
+            driver: Arc::new(rig.device.clone()),
+            journal,
+            time,
+            stop: rig.stop.clone(),
+            work: work.path().to_owned(),
+        };
+        let env = rig.env.clone();
+        let run = move || {
+            let exit = serve(&env, deps);
+            drop(work);
+            exit
+        };
+        rig.run = Some(std::thread::Builder::new().name(RUN_THREAD.into()).spawn(run).unwrap());
+        rig
+    }
+
+    /// The next run of the same agent, after this one has ended.
+    pub fn next(mut self, before: impl FnOnce(&Rig)) -> Rig {
+        assert!(self.run.is_none(), "a run is still going");
+        let folder = Arc::clone(&self.folder);
+        self.env.run_number += 1;
+        Rig::in_folder(folder, &Plan { number: self.env.run_number, ..Plan::default() }, before)
+    }
+
+    /// A run that knows its first task before it can call the model, which then types `line` as the
+    /// call opens.
+    pub fn at_once(task: &str, line: &str, before: impl FnOnce(&Rig)) -> Rig {
+        let rig = Rig::start(&Plan::default(), |rig| {
+            rig.device.offline(Some(droid_devices::OpenError::Unavailable("not yet".into())));
+            rig.port_os.ask("t1", task);
+            rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), line);
+            before(rig);
+        });
+        rig.pass_until("the task to be known", || rig.port_os.reported() > 2);
+        rig.device.offline(None);
+        rig
+    }
+
+    /// A run that has its first task and is working on it.
+    pub fn working(plan: &Plan) -> Rig {
+        let rig = Rig::start(plan, |rig| rig.port_os.ask("t1", "find the ball"));
+        rig.ready();
+        // The run hears that the call is open a moment before the model reads its first message.
+        until("the task", || rig.told("find the ball"));
+        rig
+    }
+
+    /// Waits until the agent is ready.
+    pub fn ready(&self) {
+        until("the agent to be ready", || self.port_os.status() == Some(RunStatus::Running));
+    }
+
+    pub fn over(&self) -> bool {
+        self.run.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Moves the clock on by `by` and waits until the run has seen it.
+    pub fn step(&self, by: Duration) {
+        self.clock.step(by, || self.over());
+    }
+
+    /// Lets `d` pass, a second at a time, or until the run is over.
+    pub fn pass(&self, d: Duration) {
+        let mut left = d;
+        while !left.is_zero() && !self.over() {
+            let by = left.min(SECOND);
+            self.step(by);
+            left -= by;
+        }
+    }
+
+    /// Lets time pass, slowly, until `f`: at most twenty times as fast as it does, for the camera and
+    /// the robot, which are simulated in real time, to keep up.
+    pub fn pass_until(&self, what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !f() {
+            assert!(Instant::now() < deadline && !self.over(), "timed out waiting for {what}");
+            self.step(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Lets time pass until the run is over; its exit.
+    pub fn exit(&mut self) -> Exit {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.over() {
+            assert!(Instant::now() < deadline, "the run does not end");
+            self.step(Duration::from_millis(100));
+        }
+        let exit = self.run.take().unwrap().join().unwrap();
+        assert_eq!(self.port_os.status(), if self.port_os_answers() { Some(RunStatus::Exited) } else { self.port_os.status() });
+        let (opened, closed) = self.device.opened();
+        assert_eq!(opened, closed, "every camera session is closed");
+        assert!(!self.model.in_call(), "the call is over");
+        exit
+    }
+
+    fn port_os_answers(&self) -> bool {
+        self.port_os.exit().is_some()
+    }
+
+    /// The run ends with `reason`.
+    pub fn ends(&mut self, reason: ExitReason) -> Exit {
+        let exit = self.exit();
+        assert_eq!(exit.reason, reason, "{exit:?}");
+        exit
+    }
+
+    /// The model types `line` on the MOVE line.
+    pub fn types(&self, line: &str) {
+        assert!(self.model.enter(middle(PanelButton::Field(Field::Move)), line), "no call to type in");
+    }
+
+    /// The model clicks `button`.
+    pub fn clicks(&self, button: PanelButton) {
+        assert!(self.model.click(middle(button)), "no call to click in");
+    }
+
+    /// The model fills in a field of the macro writer.
+    pub fn types_in(&self, field: Field, text: &str) {
+        assert!(self.model.type_in(middle(PanelButton::Field(field)), text), "no call to type in");
+    }
+
+    /// How often the robot was told to move.
+    pub fn moves(&self) -> usize {
+        self.device.count("move")
+    }
+
+    /// The model drives a little, and the robot has started moving.
+    pub fn drives(&self) {
+        let before = self.moves();
+        self.types("F0.6");
+        until("the robot to be told to move", || self.moves() > before);
+    }
+
+    /// The model drives over a metre and the robot stands there: its way home takes seconds, however
+    /// slow the machine that runs the test.
+    pub fn drives_far(&self) {
+        let before = self.moves();
+        self.types("F0.6 F0.6");
+        until("the robot to be told to move", || self.moves() > before);
+        let mut still = Instant::now();
+        let deadline = Instant::now() + DEADLINE;
+        while still.elapsed() < Duration::from_millis(500) {
+            assert!(Instant::now() < deadline, "the robot does not arrive");
+            if self.device.sim().moving() {
+                still = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+        }
+        assert_eq!(droid_devices::Robot::docked(self.device.sim()), Ok(Some(false)));
+    }
+
+    /// The model tries to drive, and the robot is told nothing.
+    pub fn cannot_drive(&self) {
+        let before = self.moves();
+        self.types("F0.3");
+        // The line is refused or run on the panel's own threads: give it the time a move takes.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(self.moves(), before, "nothing is sent while it is held");
+    }
+
+    pub fn told(&self, text: &str) -> bool {
+        self.model.told().iter().any(|t| t.contains(text))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    /// The newest save, as the next run finds it.
+    pub fn saved(&self) -> Option<Save> {
+        Folder::new(self.path(), "SCRIPTED", "4f0d", u64::MAX).newest(|_| true).save
+    }
+
+    /// The events written, in order.
+    pub fn events(&self) -> Vec<Event> {
+        let run = format!("{:08}-", self.env.run_number);
+        let files = std::fs::read_dir(self.path().join("events/4f0d")).into_iter().flatten().map(|f| f.unwrap().path());
+        let files: Vec<PathBuf> = files.filter(|f| f.file_name().unwrap().to_string_lossy().starts_with(&run)).collect();
+        let mut events: Vec<Event> = files
+            .iter()
+            .flat_map(|f| std::fs::read_to_string(f).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<_>>())
+            .collect();
+        events.sort_by_key(|e| e.sequence);
+        assert_eq!(events.iter().map(|e| e.sequence).collect::<Vec<_>>(), (1..=events.len() as u64).collect::<Vec<_>>(), "no gap");
+        events
+    }
+
+    pub fn wrote(&self, kind: EventKind, text: &str) -> bool {
+        self.events().iter().any(|e| e.kind == kind && e.summary.contains(text))
+    }
+}
+
+/// The middle of a button on the panel the model sees.
+pub fn middle(button: PanelButton) -> (u32, u32) {
+    let (x, y, w, h) = Panel::new(1024, 576).button_rect(button);
+    (x + w / 2, y + h / 2)
+}

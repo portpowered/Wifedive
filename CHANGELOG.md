@@ -10,6 +10,9 @@ Each release also calls out every change to permissions, data retention, network
 
 - `skydive-roborock` reaches a TURN relay over TCP: `--turn "turn:host:port?transport=tcp"` for
   `join`, `answer` and `check`.
+- `droid-runner serve`: runs an agent that drives one device from a container, with nobody at the
+  screen. It reports, pauses while a person drives, lets people join and leave as viewers, saves what it
+  remembers and ends by itself. It is not part of a release yet.
 
 ### Changed
 
@@ -23,6 +26,9 @@ Each release also calls out every change to permissions, data retention, network
   not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password
   is never sent, only a hash made with it. The relay's username is readable on the way, as it is over
   UDP.
+- `droid-runner` connects only to the API, the model, the STUN server and the relay it is given, and to
+  the device's camera. It takes its keys from environment variables, never refreshes them and keeps
+  them out of its log. It writes the conversation and a log of what happened to the agent's folder.
 
 ## [0.9.0] - 2026-12-24
 

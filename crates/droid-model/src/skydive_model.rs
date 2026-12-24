@@ -9,8 +9,9 @@ use crate::{CallSetup, CallState, Model, ModelCall, ModelError};
 
 /// How to reach Skydive.
 pub enum SkydiveAccess {
-    /// The real service, with a sign-in the host holds.
-    ChatGpt(Credentials),
+    /// The real service, with a sign-in the host holds. An `endpoint` anywhere but on the real
+    /// service's own host is refused when a call starts: the sign-in goes nowhere else.
+    ChatGpt { credentials: Credentials, endpoint: Option<String> },
     /// A test server on this machine's loopback address, with made-up credentials.
     Loopback(String),
 }
@@ -58,15 +59,26 @@ impl Model for SkydiveModel {
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
         let CallSetup { surface, input, instructions, memory, stop } = setup;
+        let stopped = stop.clone();
         let mut builder = Config::builder().surface(surface).input(Boxed(input)).instructions(instructions).stop(stop);
         builder = match &self.access {
-            SkydiveAccess::ChatGpt(credentials) => builder.credentials(credentials.clone()),
+            SkydiveAccess::ChatGpt { credentials, endpoint } => {
+                let builder = builder.credentials(credentials.clone());
+                match endpoint {
+                    Some(url) => builder.endpoint(url),
+                    None => builder,
+                }
+            }
             SkydiveAccess::Loopback(url) => builder.credentials(Credentials::Fake).endpoint(url).loopback(),
         };
         if let Some(memory) = memory {
             builder = builder.store(Store::on(&memory).map_err(|e| model_error(&e))?);
         }
-        let call = skydive::start(builder.build().map_err(|e| model_error(&e))?).map_err(|e| model_error(&e))?;
+        let call = skydive::start(builder.build().map_err(|e| model_error(&e))?).map_err(|e| match model_error(&e) {
+            // The service closed a call that had only just opened: another may last.
+            ModelError::Ended if !stopped.is_stopped() => ModelError::Unavailable(e.to_string()),
+            other => other,
+        })?;
         Ok(Box::new(SkydiveCall(call)))
     }
 

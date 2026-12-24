@@ -12,6 +12,7 @@
 //! HTTP is injected ([`Http`]), so every rule here is tested against a
 //! scripted token service.
 
+pub mod agent_runs;
 pub mod controller;
 mod dpop;
 mod files;
