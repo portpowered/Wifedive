@@ -69,8 +69,9 @@ impl Viewers {
 
     /// Answers viewer `id`'s offer and returns the SDP answer; the viewer gets pictures once it has
     /// connected. A later offer of the same viewer replaces its session once that offer is answered,
-    /// so a bad one costs the viewer nothing. Blocks for as long as the relay takes, up to a few
-    /// seconds.
+    /// so a bad one leaves the session alone; an earlier offer still being answered is given up
+    /// either way. Blocks for as long as the relay takes: moments, or up to
+    /// [`crate::relay::RELAY_TIMEOUT`] for each thing asked of a relay that does not answer.
     ///
     /// # Errors
     /// Too many viewers, no relay, a relay that refused or did not answer, an unusable offer, or a
@@ -107,14 +108,14 @@ impl Viewers {
     /// Lets go of viewers that left without a word, or never connected. The host calls it every now
     /// and then: until it does, such a viewer keeps its place.
     pub fn tidy(&self) {
-        self.tidy_after(LOST_AFTER);
+        self.tidy_after(SWAP_TIMEOUT, LOST_AFTER);
     }
 
-    fn tidy_after(&self, lost_after: Duration) {
+    fn tidy_after(&self, never_connected: Duration, lost_after: Duration) {
         let mut gone = Vec::new();
         self.state().viewers.retain_mut(|v| {
             gone.extend(v.watching.take_if(|w| match w.session.link_after(lost_after) {
-                Link::Connecting => w.since.elapsed() >= SWAP_TIMEOUT,
+                Link::Connecting => w.since.elapsed() >= never_connected,
                 Link::Up => false,
                 Link::Lost => true,
             }));
@@ -344,9 +345,22 @@ mod tests {
         while let Err(e) = viewers.answer("e", &sdp) {
             assert!(matches!(e, ViewerError::Full), "{e}");
             assert!(Instant::now() < deadline, "no place came free");
-            viewers.tidy_after(Duration::from_secs(1)); // LOST_AFTER, shorter
+            viewers.tidy_after(SWAP_TIMEOUT, Duration::from_secs(1)); // lost sooner
             std::thread::sleep(Duration::from_millis(50)); // a poll interval inside a deadline loop
         }
+    }
+
+    #[test]
+    fn a_viewer_that_never_connects_gives_its_place_back() {
+        let fake = FakeTurnServer::spawn_tcp("user", "pass");
+        let relay = relay(&fake);
+        let viewers = Viewers::new(Some(relay.clone()));
+        let (_viewer, sdp) = offer(&relay);
+        assert!(viewers.answer("a", &sdp).is_ok());
+        viewers.tidy();
+        assert_eq!(viewers.state().viewers.len(), 1, "it still has time");
+        viewers.tidy_after(Duration::ZERO, LOST_AFTER);
+        assert_eq!(viewers.state().viewers.len(), 0);
     }
 
     #[test]
