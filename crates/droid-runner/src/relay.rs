@@ -159,6 +159,10 @@ fn link(connected: bool, seen: &AtomicBool, heard: &Heard, lost_after: Duration)
     }
 }
 
+/// The most addresses of one SDP that are asked for ahead: each can take the relay's whole time
+/// limit, and an SDP may name any number.
+const PERMITTED: usize = 8;
+
 impl TurnPath {
     /// Allocates a relayed address on `relay`. A local UDP socket is on the default route (on
     /// 127.0.0.1 for a relay on this computer, as in tests).
@@ -187,10 +191,11 @@ impl TurnPath {
         self.socket.relayed_addr()
     }
 
-    /// Installs a permission for every address the far side's SDP offers, so its first checks are
-    /// not dropped by the relay. Best effort: a refused one is left to the first send.
+    /// Installs a permission for the addresses the far side's SDP offers, so its first checks are
+    /// not dropped by the relay. Best effort: a refused one, or one past [`PERMITTED`], is left to
+    /// the first send.
     pub fn permit(&self, remote_sdp: &str) {
-        for ip in candidate_ips(remote_sdp) {
+        for ip in candidate_ips(remote_sdp).into_iter().take(PERMITTED) {
             if let Err(e) = self.socket.add_peer(ip) {
                 tracing::debug!("relay: no permission for a far candidate yet: {e}");
             }
