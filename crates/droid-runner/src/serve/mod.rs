@@ -296,7 +296,6 @@ impl<'a> Run<'a> {
 
     /// Everything until something ends the run.
     fn go(&mut self) -> End {
-        self.remember();
         loop {
             if let Err(end) = self.look() {
                 return end;
@@ -407,7 +406,9 @@ impl<'a> Run<'a> {
             match answer {
                 Ok(directions) => {
                     if !std::mem::replace(&mut self.accepted, true) {
-                        self.camera.begin(now);
+                        // Not before: a run before this one may have been saving until now.
+                        self.remember();
+                        self.camera.begin(self.time.now());
                     }
                     self.answered_at = now;
                     self.hold(Hold::Offline, false);

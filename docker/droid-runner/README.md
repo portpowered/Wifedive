@@ -72,11 +72,13 @@ to mend what broke.
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
 seconds. A device that is on its way to its dock when its run ends goes on.
 
+A device that a person has taken over is never sent to its dock.
+
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|
-| `STANDBY` | 0 | Nothing to do for 10 minutes | yes, unless a person had taken over |
-| `USER_STOPPED` | 0 | The session was ended | yes, unless a person had taken over or the report was answered with 409 |
-| `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes, unless a person had taken over |
+| `STANDBY` | 0 | Nothing to do for 10 minutes | yes |
+| `USER_STOPPED` | 0 | The session was ended | yes, unless the report was answered with 409 |
+| `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes |
 | `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
 | `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |
 | `MODEL_TOKEN_REFUSED` | 0 | The model refused the sign-in | no |
