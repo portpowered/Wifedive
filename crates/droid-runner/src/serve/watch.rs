@@ -95,6 +95,13 @@ impl CameraWatch {
         }
     }
 
+    /// Starts now with opening the device and with the time that may take.
+    pub fn begin(&mut self, now: Duration) {
+        self.retry_at = now;
+        self.changed_at = now;
+        self.lost_since = Some(now);
+    }
+
     /// Whether pictures come.
     #[must_use]
     pub fn seeing(&self) -> bool {

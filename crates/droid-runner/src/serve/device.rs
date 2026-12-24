@@ -233,7 +233,7 @@ impl DeviceSlot {
             let mut state = self.state();
             // The panel's controls stop a device again when a move from before is answered late.
             state.leaving = true;
-            if state.homeward.is_some() && !state.away {
+            if !state.away {
                 return Ok(());
             }
             Arc::clone(&state.last_robot)
@@ -422,7 +422,9 @@ impl Robot for DeviceSlot {
                 state.homeward = None;
                 state.may_move = false;
             }
-            if !state.may_move || state.leaving {
+            // The end of a run leaves a device alone that is on its way home.
+            let goes_home = state.homeward.is_some() && state.holds.contains(&Hold::Ending);
+            if !state.may_move || state.leaving || goes_home {
                 return Ok(());
             }
             if state.homeward.take().is_some() {

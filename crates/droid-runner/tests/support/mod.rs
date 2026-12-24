@@ -3,8 +3,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::panic, reason = "each test file uses its part")]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,26 +31,69 @@ pub fn until(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-/// A clock that stands still until the test moves it. Whoever waits on it looks again all the time;
-/// how often each of the run's two loops has is counted, so the test can move on once both have seen
-/// the new time and done what it calls for.
+/// A clock that stands still until the test moves it. The run's two loops wait on it, one turn at a
+/// time: the test starts a turn and waits until a loop has been through one that began in it, and so
+/// has seen the new time and done what it calls for. In between they look again now and then, for
+/// what happens in real time.
 #[derive(Default)]
 pub struct TestClock {
-    now: Mutex<Duration>,
-    reporter: AtomicU64,
-    run: AtomicU64,
+    hands: Mutex<Hands>,
+    moved: Condvar,
 }
+
+#[derive(Default)]
+struct Hands {
+    now: Duration,
+    turn: u64,
+    /// The turn each loop has begun, and the last it has been all the way through.
+    begun: [u64; 2],
+    done: [u64; 2],
+}
+
+/// The loops, as places in [`Hands`].
+const REPORTER: usize = 0;
+const RUN: usize = 1;
+const RUN_THREAD: &str = "test-run";
+/// How often a loop looks again when the test does nothing.
+const IDLE: Duration = Duration::from_millis(1);
 
 impl Clock for TestClock {
     fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
+        self.hands.lock().unwrap().now
     }
     fn block_for(&self, _: Duration) -> Duration {
-        match std::thread::current().name() {
-            Some("droid-reports") => self.reporter.fetch_add(1, Ordering::AcqRel),
-            _ => self.run.fetch_add(1, Ordering::AcqRel),
+        let me = match std::thread::current().name() {
+            Some("droid-reports") => REPORTER,
+            Some(RUN_THREAD) => RUN,
+            _ => return Duration::from_micros(50),
         };
-        Duration::from_micros(50)
+        let mut hands = self.hands.lock().unwrap();
+        hands.done[me] = hands.begun[me];
+        self.moved.notify_all();
+        let (mut hands, idled) = self.moved.wait_timeout_while(hands, IDLE, |h| h.turn == h.begun[me]).unwrap();
+        hands.begun[me] = hands.turn;
+        // Even the shortest wait can take a system many milliseconds: none in a turn. After an idle one
+        // the caller waits with its own lock free, for others to get it.
+        if idled.timed_out() { Duration::from_micros(50) } else { Duration::ZERO }
+    }
+}
+
+impl TestClock {
+    /// Moves on by `by` and waits until both loops have been through it, the run after the reporter:
+    /// it has the answers then. Gives up when `over`.
+    fn step(&self, by: Duration, over: impl Fn() -> bool) {
+        let mut hands = self.hands.lock().unwrap();
+        hands.now += by;
+        for one in [REPORTER, RUN] {
+            hands.turn += 1;
+            let turn = hands.turn;
+            self.moved.notify_all();
+            let deadline = Instant::now() + DEADLINE;
+            while hands.done[one] < turn && !over() {
+                assert!(Instant::now() < deadline, "the run is stuck");
+                hands = self.moved.wait_timeout(hands, Duration::from_millis(5)).unwrap().0;
+            }
+        }
     }
 }
 
@@ -137,11 +179,12 @@ impl Rig {
             work: work.path().to_owned(),
         };
         let env = rig.env.clone();
-        rig.run = Some(std::thread::spawn(move || {
+        let run = move || {
             let exit = serve(&env, deps);
             drop(work);
             exit
-        }));
+        };
+        rig.run = Some(std::thread::Builder::new().name(RUN_THREAD.into()).spawn(run).unwrap());
         rig
     }
 
@@ -171,6 +214,8 @@ impl Rig {
     pub fn working(plan: &Plan) -> Rig {
         let rig = Rig::start(plan, |rig| rig.port_os.ask("t1", "find the ball"));
         rig.ready();
+        // The run hears that the call is open a moment before the model reads its first message.
+        until("the task", || rig.told("find the ball"));
         rig
     }
 
@@ -185,15 +230,7 @@ impl Rig {
 
     /// Moves the clock on by `by` and waits until the run has seen it.
     pub fn step(&self, by: Duration) {
-        *self.clock.now.lock().unwrap() += by;
-        for count in [&self.clock.reporter, &self.clock.run] {
-            let seen = count.load(Ordering::Acquire) + 2;
-            let deadline = Instant::now() + DEADLINE;
-            while count.load(Ordering::Acquire) < seen && !self.over() {
-                assert!(Instant::now() < deadline, "the run is stuck");
-                std::thread::sleep(Duration::from_micros(20));
-            }
-        }
+        self.clock.step(by, || self.over());
     }
 
     /// Lets `d` pass, a second at a time, or until the run is over.

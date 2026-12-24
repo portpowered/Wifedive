@@ -240,11 +240,10 @@ fn a_drive_that_was_never_sent_leaves_a_robot_on_its_way_home_known_as_that() {
     until("remote control to be tried", || rig.device.count("start") > starts);
     rig.device.fault(None);
     let stops = rig.device.count("stop");
-    rig.port_os.want(DesiredState::Paused);
-    rig.pass_until("the robot to be stopped", || rig.device.count("stop") > stops);
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
-    assert!(rig.saved().unwrap().state.away_from_dock);
+    assert_eq!(rig.device.count("stop"), stops, "it goes on: {:?}", rig.device.sent());
+    assert!(!rig.saved().unwrap().state.away_from_dock);
 }
 
 #[test]
@@ -466,6 +465,49 @@ fn a_replaced_run_and_an_ended_session_stop_at_once() {
         rig.pass(SECOND * 3);
         rig.ends(reason);
         assert!(!rig.device.sim().moving());
+    }
+}
+
+#[test]
+fn a_run_that_is_not_taken_in_yet_waits_and_touches_nothing() {
+    let mut rig = Rig::start(&Plan::default(), |rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.port_os.failing(Some(RunCallError::Unavailable("HTTP 503".into())));
+    });
+    rig.pass(SECOND * 100);
+    assert!(!rig.over(), "it reports again");
+    assert!(rig.port_os.reported() >= 45, "every two seconds: {}", rig.port_os.reported());
+    assert_eq!((rig.device.opened().0, rig.model.calls()), (0, 0));
+    rig.port_os.failing(None);
+    rig.pass_until("the first report to be taken", || rig.port_os.status().is_some());
+    rig.ready();
+    until("the task", || rig.told("find the ball"));
+    rig.drives();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn a_run_that_is_never_taken_in_leaves_the_device_and_the_folder_alone() {
+    let taken = |e| (Some(e), false);
+    for ((e, told_to_stop), reason) in [
+        (taken(RunCallError::Replaced), ExitReason::InternalError),
+        (taken(RunCallError::SessionEnded), ExitReason::UserStopped),
+        ((None, false), ExitReason::InternalError),
+        ((None, true), ExitReason::Renew),
+    ] {
+        let mut rig = Rig::start(&Plan::default(), |rig| rig.port_os.failing(Some(RunCallError::Unavailable("HTTP 503".into()))));
+        rig.pass(SECOND * 20);
+        if told_to_stop {
+            rig.stop.stop();
+        } else if e.is_some() {
+            rig.port_os.failing(e);
+        } else {
+            rig.pass(MINUTE * 2);
+        }
+        rig.ends(reason);
+        assert_eq!((rig.device.opened().0, rig.device.sent().len()), (0, 0));
+        assert_eq!(std::fs::read_dir(rig.path()).unwrap().count(), 0, "another container may be writing there");
     }
 }
 

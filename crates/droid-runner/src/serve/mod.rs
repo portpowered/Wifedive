@@ -221,6 +221,9 @@ struct Run<'a> {
     returning: Option<JoinHandle<()>>,
     status: RunStatus,
     paused: bool,
+    /// Port OS has answered a report. Until then another container may have been started for this run:
+    /// this one leaves the device and the agent's folder alone.
+    accepted: bool,
     /// The container was told to stop, at this moment.
     told_to_stop: Option<Instant>,
     /// The agent gets no more tasks: the session is about to end.
@@ -270,6 +273,7 @@ impl<'a> Run<'a> {
             returning: None,
             status: RunStatus::Starting,
             paused: false,
+            accepted: false,
             told_to_stop: None,
             closing: false,
             forgot: false,
@@ -342,6 +346,9 @@ impl<'a> Run<'a> {
             return Err(End { hurry: true, ..End::now(ExitReason::Renew, "The container was told to stop") });
         }
         self.listen(now)?;
+        if !self.accepted {
+            return self.check_time(now);
+        }
         self.watch_camera(now)?;
         self.watch_call(now)?;
         self.hear_agent(now);
@@ -399,6 +406,9 @@ impl<'a> Run<'a> {
         while let Some(answer) = self.reporter.as_ref().and_then(|r| r.answers.try_recv().ok()) {
             match answer {
                 Ok(directions) => {
+                    if !std::mem::replace(&mut self.accepted, true) {
+                        self.camera.begin(now);
+                    }
                     self.answered_at = now;
                     self.hold(Hold::Offline, false);
                     self.follow(directions, now)?;
@@ -784,7 +794,7 @@ impl<'a> Run<'a> {
         }
         if now >= self.due.events {
             self.due.events = now + EVENTS_EVERY;
-            self.keeper.events(&self.journal);
+            self.write_events();
             // Closing a viewer's connection may take a moment too.
             let viewers = Arc::clone(&self.viewers);
             self.keeper.run(move |_| viewers.tidy());
@@ -799,8 +809,17 @@ impl<'a> Run<'a> {
         }
     }
 
+    fn write_events(&mut self) {
+        if self.accepted {
+            self.keeper.events(&self.journal);
+        }
+    }
+
     /// Writes a save. One that fails is tried again when the next is due.
     fn save(&mut self) {
+        if !self.accepted {
+            return;
+        }
         let state = SavedState {
             last_event: self.journal.last(),
             tasks: lock(&self.tasks).saved(),

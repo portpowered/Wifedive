@@ -113,7 +113,7 @@ impl Run<'_> {
             tracing::warn!("the last save is not written yet");
         }
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
-        self.keeper.events(&self.journal);
+        self.write_events();
         self.wait(EVENTS, |run| run.keeper.idle());
         if end.hurry {
             self.report(&exit);
@@ -169,7 +169,7 @@ impl Run<'_> {
         });
         self.wait_for(patience, thread.as_ref());
         // What was sent to the device since.
-        self.keeper.events(&self.journal);
+        self.write_events();
         self.wait(EVENTS, |run| run.keeper.idle());
     }
 
