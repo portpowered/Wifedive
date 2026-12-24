@@ -1,0 +1,121 @@
+//! The model behind a droid, as the runner sees it.
+//!
+//! A [`Model`] starts a [`ModelCall`]: the runner pushes pictures into a [`Surface`], says
+//! instructions, and the model answers with pointer and key actions on an [`InputSink`]. Nothing
+//! here knows a device, a panel or Port OS, so another model can be added behind the same trait.
+//! [`SkydiveModel`] is the first one.
+//!
+//! What a model remembers between calls lives in a folder the runner names
+//! ([`CallSetup::memory`]). Only the model knows what is in it: the runner copies it out and back in
+//! as bytes ([`Model::export`], [`Model::import`]).
+#![forbid(unsafe_code)]
+
+mod skydive_model;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use skydive::{Button, Frame, Frames, InputError, InputSink, Key, Size, Stop, Surface, surface};
+pub use skydive_model::{SkydiveAccess, SkydiveModel};
+
+/// What a call is made of.
+pub struct CallSetup {
+    /// The picture the model sees.
+    pub surface: Surface,
+    /// Where the model's clicks and keys go.
+    pub input: Box<dyn InputSink>,
+    /// The call's first message.
+    pub instructions: String,
+    /// The folder with what the model remembers; `None` keeps everything in memory.
+    pub memory: Option<PathBuf>,
+    /// Gives up connecting once it is set.
+    pub stop: Stop,
+}
+
+/// A model a runner can call.
+pub trait Model: Send + Sync {
+    /// The model's stable name. What one model saves only that model can read, so saves are filed
+    /// under it.
+    fn runtime(&self) -> &'static str;
+
+    /// Connects a call, waits for it to open and says the instructions. Blocks.
+    ///
+    /// # Errors
+    /// See [`ModelError`].
+    fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError>;
+
+    /// What the model remembers in `memory`, as one block of bytes; `None` when there is nothing.
+    /// A call may be using the folder.
+    ///
+    /// # Errors
+    /// The folder cannot be read.
+    fn export(&self, memory: &Path) -> io::Result<Option<Vec<u8>>>;
+
+    /// Puts what [`export`](Model::export) returned into the empty folder `memory`.
+    ///
+    /// # Errors
+    /// `InvalidData` for bytes this version cannot read, or the folder cannot be written.
+    fn import(&self, memory: &Path, saved: &[u8]) -> io::Result<()>;
+}
+
+/// A call that is open, or was.
+pub trait ModelCall: Send {
+    /// Says `text` to the model.
+    ///
+    /// # Errors
+    /// [`ModelError::Ended`] once the call is over, [`ModelError::Unavailable`] when it cannot take
+    /// the text now.
+    fn say(&self, text: &str) -> Result<(), ModelError>;
+    /// How the call is doing.
+    fn state(&self) -> CallState;
+    /// Ends the call and lets its memory folder go.
+    fn end(self: Box<Self>);
+}
+
+/// How a call is doing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallState {
+    /// The model is working on something.
+    pub thinking: bool,
+    /// Actions run on the input sink so far.
+    pub actions: u64,
+    /// The model would not take, or could not read, some of what it had saved.
+    pub forgot: bool,
+    /// Why the call ended, once it has.
+    pub ended: Option<String>,
+}
+
+/// Why a call could not be made or kept. Never a token or an account.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ModelError {
+    /// The model's service refused the sign-in. A fresh one is needed.
+    #[error("the model refused the sign-in: {0}")]
+    SignInRefused(String),
+    /// The account has used up what it may use.
+    #[error("the account's usage limit is reached: {0}")]
+    UsageLimit(String),
+    /// The service will not take this account or this program, and asking again does not help.
+    #[error("the model refused the call: {0}")]
+    Refused(String),
+    /// Nothing was started: safe to try again.
+    #[error("the model is unavailable: {0}")]
+    Unavailable(String),
+    /// A call may have been started on the service although this side has none.
+    #[error("whether the call started is unknown: {0}")]
+    OutcomeUnknown(String),
+    /// The call has ended, or the stop was set before it opened.
+    #[error("the call has ended")]
+    Ended,
+    /// The memory folder cannot be used, or the call was set up wrong.
+    #[error("the call could not be set up: {0}")]
+    Setup(String),
+}
+
+impl ModelError {
+    /// Whether calling again may work. After [`ModelError::OutcomeUnknown`] too: a call nobody is
+    /// connected to moves nothing and ends by itself.
+    #[must_use]
+    pub fn worth_retrying(&self) -> bool {
+        matches!(self, Self::Unavailable(_) | Self::OutcomeUnknown(_))
+    }
+}

@@ -186,6 +186,31 @@ pub fn contents(dir: &Path) -> Contents {
     read(dir)
 }
 
+/// The store on `dir` as one block of bytes, for a host that keeps copies of it elsewhere; `None`
+/// when nothing has been saved. Takes no lock, so a call may be using the store: the copy is what
+/// the next call would have read at that moment. The bytes are opaque; [`import`] reads them.
+///
+/// # Errors
+/// The store cannot be read.
+pub fn export(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    disk::saved_state(dir)
+}
+
+/// Puts what [`export`] returned into the empty store on `dir`, before a call opens it.
+///
+/// # Errors
+/// `InvalidData` for bytes this version cannot read, `AlreadyExists` when the store holds something,
+/// or the folder cannot be written.
+pub fn import(dir: &Path, saved: &[u8]) -> io::Result<()> {
+    StoreState::decode(saved).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the saved conversation is not readable"))?;
+    let store = dir.join(STORE_DIR);
+    if store.join(STATE_FILE).try_exists()? || store.join(LOG_FILE).try_exists()? {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "the store already holds a conversation"));
+    }
+    fs::create_dir_all(&store)?;
+    fs::write(store.join(STATE_FILE), saved)
+}
+
 fn read(dir: &Path) -> Contents {
     let state = disk::saved_state(dir).ok().flatten().and_then(|bytes| StoreState::decode(&bytes).ok()).unwrap_or_default();
     let tasks = state.tasks.iter().filter_map(|t| Some(Task { state: t["state"].as_str()?.to_owned(), title: task_title(t) })).collect();

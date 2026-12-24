@@ -1,0 +1,117 @@
+//! Skydive behind the [`Model`] trait.
+
+use std::io;
+use std::path::Path;
+
+use skydive::{Button, Config, Credentials, Error, ErrorKind, InputError, InputSink, Key, Store};
+
+use crate::{CallSetup, CallState, Model, ModelCall, ModelError};
+
+/// How to reach Skydive.
+pub enum SkydiveAccess {
+    /// The real service, with a sign-in the host holds.
+    ChatGpt(Credentials),
+    /// A test server on this machine's loopback address, with made-up credentials.
+    Loopback(String),
+}
+
+/// Skydive.
+pub struct SkydiveModel {
+    access: SkydiveAccess,
+}
+
+impl SkydiveModel {
+    #[must_use]
+    pub fn new(access: SkydiveAccess) -> SkydiveModel {
+        SkydiveModel { access }
+    }
+}
+
+/// A boxed sink as a sink.
+struct Boxed(Box<dyn InputSink>);
+
+impl InputSink for Boxed {
+    fn pointer(&mut self, x: u32, y: u32) -> Result<(), InputError> {
+        self.0.pointer(x, y)
+    }
+    fn button(&mut self, button: Button, down: bool) -> Result<(), InputError> {
+        self.0.button(button, down)
+    }
+    fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        self.0.wheel(dx, dy)
+    }
+    fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
+        self.0.key(key, down)
+    }
+    fn text(&mut self, text: &str) -> Result<(), InputError> {
+        self.0.text(text)
+    }
+    fn acknowledged(&self) -> u64 {
+        self.0.acknowledged()
+    }
+}
+
+impl Model for SkydiveModel {
+    fn runtime(&self) -> &'static str {
+        "SKYDIVE"
+    }
+
+    fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
+        let CallSetup { surface, input, instructions, memory, stop } = setup;
+        let mut builder = Config::builder().surface(surface).input(Boxed(input)).instructions(instructions).stop(stop);
+        builder = match &self.access {
+            SkydiveAccess::ChatGpt(credentials) => builder.credentials(credentials.clone()),
+            SkydiveAccess::Loopback(url) => builder.credentials(Credentials::Fake).endpoint(url).loopback(),
+        };
+        if let Some(memory) = memory {
+            builder = builder.store(Store::on(&memory).map_err(|e| model_error(&e))?);
+        }
+        let call = skydive::start(builder.build().map_err(|e| model_error(&e))?).map_err(|e| model_error(&e))?;
+        Ok(Box::new(SkydiveCall(call)))
+    }
+
+    fn export(&self, memory: &Path) -> io::Result<Option<Vec<u8>>> {
+        skydive::store::export(memory)
+    }
+
+    fn import(&self, memory: &Path, saved: &[u8]) -> io::Result<()> {
+        skydive::store::import(memory, saved)
+    }
+}
+
+struct SkydiveCall(skydive::Call);
+
+impl ModelCall for SkydiveCall {
+    fn say(&self, text: &str) -> Result<(), ModelError> {
+        self.0.say(text).map_err(|e| model_error(&e))
+    }
+
+    fn state(&self) -> CallState {
+        let status = self.0.status();
+        CallState {
+            thinking: status.thinking && !status.ended,
+            actions: status.actions,
+            forgot: self.0.notice().is_some(),
+            ended: status.ended.then(|| status.reason.unwrap_or_else(|| "closed".into())),
+        }
+    }
+
+    fn end(self: Box<Self>) {
+        let _ = self.0.end();
+    }
+}
+
+fn model_error(e: &Error) -> ModelError {
+    let message = e.to_string();
+    let reason = e.reason.as_deref().unwrap_or_default();
+    match (e.kind, reason) {
+        // The server's own code, which the message quotes; without one a 429 is a busy server.
+        (_, "SKYDIVE_BUSY") if message.contains("usage_limit") => ModelError::UsageLimit(message),
+        (_, "SKYDIVE_NO_ACCESS" | "SKYDIVE_CLIENT_OUTDATED" | "OFFER_REJECTED" | "ENDPOINT_REFUSED") => ModelError::Refused(message),
+        (ErrorKind::NotSignedIn, _) => ModelError::SignInRefused(message),
+        (ErrorKind::OutcomeUnknown, _) => ModelError::OutcomeUnknown(message),
+        (ErrorKind::Ended, _) => ModelError::Ended,
+        (ErrorKind::InvalidConfig | ErrorKind::StoreInUse | ErrorKind::StoreUnwritable, _) => ModelError::Setup(message),
+        (ErrorKind::Unavailable | ErrorKind::Transport | ErrorKind::Internal, _) => ModelError::Unavailable(message),
+    }
+}

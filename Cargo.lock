@@ -1135,6 +1135,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "droid-model"
+version = "0.9.0"
+dependencies = [
+ "portos-testkit",
+ "serde_json",
+ "skydive",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

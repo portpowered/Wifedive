@@ -1,0 +1,118 @@
+//! Skydive behind the model trait, against the fake server on loopback only.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::ErrorKind;
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use droid_model::{Button, CallSetup, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop};
+use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script};
+use serde_json::json;
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// Tells each key press.
+struct Presses(Sender<Key>);
+
+impl InputSink for Presses {
+    fn pointer(&mut self, _: u32, _: u32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn button(&mut self, _: Button, _: bool) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn wheel(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
+        if down {
+            self.0.send(key).ok();
+        }
+        Ok(())
+    }
+    fn text(&mut self, _: &str) -> Result<(), InputError> {
+        Ok(())
+    }
+}
+
+/// A call's setup whose surface keeps getting pictures until the returned stop is set.
+fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Receiver<Key>, Stop) {
+    let (surface, frames) = droid_model::surface(Size::new(320, 192));
+    let (tx, rx) = channel();
+    let drawing = Stop::new();
+    let done = drawing.clone();
+    thread::spawn(move || {
+        let pixels = vec![90u8; 320 * 192 * 4];
+        while !done.is_stopped() {
+            frames.push(Frame::Rgba { width: 320, height: 192, stride: 320 * 4, pixels: &pixels });
+            thread::sleep(Duration::from_millis(33)); // the picture rate
+        }
+    });
+    let setup = CallSetup {
+        surface,
+        input: Box::new(Presses(tx)),
+        instructions: "press a".into(),
+        memory: memory.map(Into::into),
+        stop: Stop::new(),
+    };
+    (setup, rx, drawing)
+}
+
+#[test]
+fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
+    let fake = FakeSkydive::start(Script::press_a());
+    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let memory = tempfile::tempdir().unwrap();
+    let (setup, presses, drawing) = setup(Some(memory.path()));
+    let call = model.start(setup).unwrap();
+    assert_eq!(presses.recv_timeout(LIMIT).unwrap(), Key::letter('a').unwrap());
+    let deadline = Instant::now() + LIMIT;
+    while call.state().actions == 0 {
+        assert!(Instant::now() < deadline, "the action was never counted");
+        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    }
+    assert_eq!(call.state().ended, None);
+    call.end();
+    drawing.stop();
+
+    // What it remembered moves to another folder as bytes.
+    let saved = model.export(memory.path()).unwrap().expect("the call saved its memory");
+    let other = tempfile::tempdir().unwrap();
+    model.import(other.path(), &saved).unwrap();
+    assert_eq!(model.export(other.path()).unwrap().unwrap(), saved);
+    assert_eq!(model.import(other.path(), &saved).unwrap_err().kind(), ErrorKind::AlreadyExists, "a save is never written over another");
+}
+
+#[test]
+fn an_unreadable_save_is_refused_and_writes_nothing() {
+    let model = SkydiveModel::new(SkydiveAccess::Loopback("http://127.0.0.1:1/realtime/sd".into()));
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(model.export(dir.path()).unwrap(), None);
+    assert_eq!(model.import(dir.path(), b"not a save").unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(model.export(dir.path()).unwrap(), None);
+}
+
+/// The error of a call the server answers with `status` and `code` (twice: a 401 is asked again).
+fn refused(status: u16, code: &str) -> ModelError {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let body = json!({ "error": { "code": code } }).to_string();
+    let server = runtime.block_on(FakeServer::start(vec![Reply::Status(status, body.clone()), Reply::Status(status, body)]));
+    let model = SkydiveModel::new(SkydiveAccess::Loopback(server.url.clone()));
+    let (setup, _presses, drawing) = setup(None);
+    let error = model.start(setup).map(drop).unwrap_err();
+    drawing.stop();
+    error
+}
+
+#[test]
+fn a_refused_call_says_what_would_help() {
+    assert!(matches!(refused(401, "unauthorized"), ModelError::SignInRefused(_)));
+    assert!(matches!(refused(403, "forbidden"), ModelError::Refused(_)));
+    assert!(matches!(refused(429, "usage_limit_reached"), ModelError::UsageLimit(_)));
+    let busy = refused(429, "slow_down");
+    assert!(matches!(busy, ModelError::Unavailable(_)) && busy.worth_retrying(), "{busy:?}");
+    let unknown = refused(500, "oops");
+    assert!(matches!(unknown, ModelError::OutcomeUnknown(_)), "{unknown:?}");
+}
