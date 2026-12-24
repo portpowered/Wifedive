@@ -1,0 +1,112 @@
+# droid-runner in Docker
+
+`droid-runner serve` is one run of a droid: an AI agent that drives one device until it has nothing
+left to do or is ended. The container makes outbound connections only and listens on no port.
+
+It is started and ended by a control plane. Everything it needs comes in environment variables when
+it starts; nothing is sent to it later. It reports every two seconds, and each answer says what to do:
+work on tasks, pause while a person drives, answer somebody who wants to watch, or end.
+
+## Build and test
+
+From the root of a clean checkout:
+
+```sh
+docker build -f docker/droid-runner/Dockerfile -t droid-runner:dev .
+docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:dev .
+scripts/droid-runner-container-test.sh droid-runner:dev droid-mock:dev
+```
+
+The test starts the released image next to `droid-mock`: a control plane, a robot in a simulated room
+with a WebRTC camera, a scripted model, a TURN relay and a viewer. The two containers share a network
+namespace that has only a loopback address, so nothing real can be reached and no key is real.
+`--loopback` is what lets the runner use plain HTTP there; `PORTOS_API_URL` and `MODEL_URL` must then be
+loopback addresses. A deployment never sets it.
+
+The same run is a Rust test, `cargo test -p droid-runner --test binary`. Each failure, and a whole day
+on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
+
+## Environment
+
+| Variable | What |
+|---|---|
+| `RUN_ID`, `RUN_NUMBER` | This run. The number rises with each run of an agent. |
+| `SESSION_ID` | The session the run is in. |
+| `ENDPOINT_ID` | The device. |
+| `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
+| `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
+| `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
+| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}` |
+| `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
+| `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
+| `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
+| `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in. Never refreshed. |
+| `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
+
+`--stun host:port` names the server that says what the container's public address is, for the camera
+(default `stun.l.google.com:19302`). `--log text` writes for people. `RUST_LOG` sets how much is logged.
+Keys, IDs and session descriptions are never logged.
+
+## Running it
+
+```sh
+docker run --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  --env-file run.env -v /srv/agent:/agents/agent droid-runner:dev
+```
+
+The image runs as user 10001. `AGENT_FOLDER` (here `/agents/agent`) must be a folder that user may write
+in, and so must `/tmp`: without it the run cannot start, and exits with 1 before its first report.
+
+The run leaves the device, the model and the agent's folder alone until the control plane has answered
+its first report: until then another container may have been started for the same run. An answer of 503
+means that is not settled yet, and the report is sent again two seconds later. A 401 (another container
+has taken over) or a 409 (the session has ended) ends the run.
+
+## When it stops the device, and when it ends
+
+The device is stopped at once, and stays stopped, while the control plane has not answered for 5
+seconds, the camera shows nothing new for 5 seconds, the model is not connected, a person has taken
+over, or there has been no task yet. A stop the device does not take is sent again. The run then tries
+to mend what broke.
+
+A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
+seconds. A device that is on its way to its dock when its run ends goes on.
+
+| Reason | Exit code | When | Sent to its dock |
+|---|---|---|---|
+| `STANDBY` | 0 | Nothing to do for 10 minutes | yes, unless a person had taken over |
+| `USER_STOPPED` | 0 | The session was ended | yes, unless a person had taken over or the report was answered with 409 |
+| `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes, unless a person had taken over |
+| `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
+| `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |
+| `MODEL_TOKEN_REFUSED` | 0 | The model refused the sign-in | no |
+| `MODEL_REFUSED`, `MODEL_LOST` | 1 | The model said no, or could not be reached for 2 minutes | yes |
+| `DEVICE_REFUSED`, `DEVICE_LOST` | 1 | The device said no, or showed no picture for 2 minutes | tried |
+| `INTERNAL_ERROR` | 1 | A bug, no control plane for 2 minutes, another run took over, or a `MODEL_RUNTIME` it does not have | no |
+
+The exit code is 2 when a variable is missing or cannot be used; its name is on stderr.
+
+## The agent's folder
+
+```text
+history/{model}/{run, 8 digits}-{save, 6 digits}/conversation.gz   what the model remembers
+history/{model}/{run}-{save}/runner.json                           for the next run
+history/{model}/{run}-{save}/state.json                            what the save is; written last
+events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
+devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
+```
+
+A save without `state.json` is not a save. `runner.json` holds `formatVersion` (1),
+`conversationCrc32c` (of `conversation.gz`, big-endian in base64), `lastEvent`, `tasks`
+(`{id, status, note}`), `proposedName` and `awayFromDock`. The next run uses the newest save that is
+whole and that its model takes, tells the agent what happened after it, and says in its log of events
+when memory was lost.
+
+`{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
+none, but for `macros.json`: that one is replaced whole, by way of `macros.json.tmp`, and one that
+cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
+
+## What the agent types
+
+The model has no voice, so it types on the panel's MOVE line: `done 2 the floor is clean`,
+`drop 2 the door is shut`, `tell I am in the kitchen`, and `name Rover` when it has no name yet.

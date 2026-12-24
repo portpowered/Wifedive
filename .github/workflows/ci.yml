@@ -1,7 +1,7 @@
 # L0–L2 checks (docs/test-plan.md §4) on every push and pull request.
 # The toolchain comes from rust-toolchain.toml; rustup installs it on first use.
 #
-# Budget: every job finishes in under 25 minutes, cold cache included. The
+# Budget: every job of a pull request finishes in under 25 minutes, cold cache included. The
 # job and step timeouts below turn a hang into a quick failure.
 name: ci
 
@@ -149,3 +149,20 @@ jobs:
         timeout-minutes: 22
       - run: scripts/skydive-roborock-smoke.sh skydive-roborock:ci 150
         timeout-minutes: 3
+
+  # The droid-runner image and the mocks it is tested against (docker/droid-runner/README.md), on
+  # every push to main for the same reason. Pull requests run the same scenario without a container
+  # (crates/droid-runner/tests/binary.rs). No network, no real key; nothing is pushed to a registry.
+  droid-container:
+    name: docker build and test (droid-runner)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f docker/droid-runner/Dockerfile -t droid-runner:ci .
+        timeout-minutes: 25
+      - run: docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:ci .
+        timeout-minutes: 15
+      - run: scripts/droid-runner-container-test.sh droid-runner:ci droid-mock:ci 150
+        timeout-minutes: 10
