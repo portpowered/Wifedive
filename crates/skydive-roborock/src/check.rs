@@ -517,6 +517,7 @@ mod tests {
         let closed = tcp.addr();
         drop(tcp);
         assert_eq!(say(&format!("turn:{closed}?transport=tcp")), "failed: TURN_NO_ANSWER");
+        assert_eq!(say("[::1]:3478"), "failed: RELAY_UNREACHABLE", "no IPv4 address");
         assert_eq!(say("relay"), "failed: USAGE");
     }
 

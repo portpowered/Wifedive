@@ -47,7 +47,7 @@ impl Wire {
                     Err(e) => Err(e),
                 }
             }
-            Wire::Tcp(tcp) => tcp.recv(buf, wait),
+            Wire::Tcp(tcp) => tcp.recv(buf, wait).inspect_err(|_| tcp.abandon()),
         }
     }
 }
@@ -94,6 +94,13 @@ impl TcpWire {
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         self.stream.local_addr()
+    }
+
+    /// Ends the connection both ways: once nothing can be read from the relay, nothing more is to
+    /// be sent to it either.
+    fn abandon(&self) {
+        self.queue.abandon();
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 
     fn recv(&self, buf: &mut [u8], wait: Duration) -> io::Result<Option<(usize, SocketAddr)>> {
@@ -212,6 +219,15 @@ impl Queue {
         self.changed.notify_all();
     }
 
+    /// Refuses every later message and drops those that wait.
+    fn abandon(&self) {
+        let mut state = self.state();
+        (state.closed, state.finished, state.data) = (true, true, 0);
+        state.messages.clear();
+        drop(state);
+        self.changed.notify_all();
+    }
+
     fn finished(&self) {
         self.state().finished = true;
         self.changed.notify_all();
@@ -240,6 +256,30 @@ mod tests {
         }
         assert_eq!(got, [first, second]);
         assert_eq!(stream, [0u8; 0]);
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_read_is_not_written_to_either() {
+        const WAIT: Duration = Duration::from_secs(10);
+        type Break = fn(&mut TcpStream);
+        let half_closed: Break = |s| s.shutdown(Shutdown::Write).unwrap();
+        let malformed: Break = |s| s.write_all(&[0xFF; 32]).unwrap();
+        for broken in [half_closed, malformed] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let wire = Wire::Tcp(TcpWire::connect(listener.local_addr().unwrap(), WAIT).unwrap());
+            let (mut relay, _) = listener.accept().unwrap();
+            relay.set_read_timeout(Some(WAIT)).unwrap();
+            let to = relay.local_addr().unwrap();
+            wire.send(to, stun::channel_data(0x4000, b"before")).unwrap();
+            broken(&mut relay);
+            assert!(wire.recv(&mut [0; 64], WAIT).is_err());
+            let refused = wire.send(to, stun::channel_data(0x4000, b"after")).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::BrokenPipe);
+            let mut got = Vec::new();
+            // The connection ends, cleanly or with a reset, and nothing more came over it.
+            let _ = relay.read_to_end(&mut got);
+            assert!(!got.windows(5).any(|w| w == b"after"));
+        }
     }
 
     #[test]

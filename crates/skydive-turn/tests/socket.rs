@@ -242,10 +242,14 @@ fn over_tcp_a_silent_server_times_out_and_a_closed_port_is_refused() {
 fn over_tcp_a_lost_connection_ends_the_socket() {
     let fake = FakeTurnServer::spawn_tcp(USER, PASS);
     let sock = allocate_tcp(&fake);
+    let peer: SocketAddr = (Ipv4Addr::LOCALHOST, 9).into();
+    sock.add_peer(peer.ip()).unwrap();
     fake.hang_up();
     let mut buf = [0u8; 16];
     let err = sock.recv_from(&mut buf, WAIT).unwrap_err();
     assert!(err.to_string().contains("closed the connection"), "{err}");
+    let err = sock.send_to(b"x", peer).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "sending fails too: {err}");
     // A new one works: nothing of the old one is in the way.
     allocate_tcp(&fake);
 }
