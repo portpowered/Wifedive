@@ -24,6 +24,8 @@ pub enum Stuck {
     State,
     /// Reading its memory.
     Export,
+    /// Taking up what it remembered in the run before.
+    Import,
 }
 
 #[derive(Default)]
@@ -223,6 +225,7 @@ impl Model for ScriptedModel {
     }
 
     fn import(&self, memory: &Path, saved: &[u8]) -> io::Result<()> {
+        self.wait_while_stuck(Stuck::Import);
         if lock(&self.0).unreadable {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "scripted"));
         }

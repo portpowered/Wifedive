@@ -157,7 +157,7 @@ jobs:
     name: docker build and test (droid-runner)
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f docker/droid-runner/Dockerfile -t droid-runner:ci .

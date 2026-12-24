@@ -229,6 +229,29 @@ fn a_robot_that_does_not_go_home_as_the_run_ends_is_stopped() {
 }
 
 #[test]
+fn a_person_who_takes_over_as_the_robot_is_sent_home_keeps_it_when_the_run_ends() {
+    for told_to_stop in [true, false] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.drives_far();
+        rig.device.fault(Some(Fault::SlowHome(SECOND)));
+        rig.clicks(PanelButton::GoHome);
+        until("the robot to be sent home", || rig.device.count("home") == 1);
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass_until("the person to have it", || rig.port_os.status() == Some(RunStatus::Paused));
+        if told_to_stop {
+            rig.stop.stop();
+            rig.ends(ExitReason::Renew);
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+            rig.ends(ExitReason::UserStopped);
+        }
+        let sent = rig.device.sent();
+        assert!(sent.iter().rposition(|c| *c == "home") < sent.iter().rposition(|c| *c == "stop"), "{sent:?}");
+        assert!(rig.saved().unwrap().state.away_from_dock);
+    }
+}
+
+#[test]
 fn a_drive_that_was_never_sent_leaves_a_robot_on_its_way_home_known_as_that() {
     let mut rig = Rig::working(&Plan::default());
     rig.drives_far();
@@ -477,13 +500,58 @@ fn a_run_that_is_not_taken_in_yet_waits_and_touches_nothing() {
     assert!(!rig.over(), "it reports again");
     assert!(rig.port_os.reported() >= 45, "every two seconds: {}", rig.port_os.reported());
     assert_eq!((rig.device.opened().0, rig.model.calls()), (0, 0));
+    // The two minutes a camera may be gone count from here.
+    rig.device.offline(Some(OpenError::Unavailable("scripted".into())));
     rig.port_os.failing(None);
-    rig.pass_until("the first report to be taken", || rig.port_os.status().is_some());
+    rig.pass(SECOND * 100);
+    assert!(!rig.over(), "{:?}", rig.port_os.exit());
+    rig.device.offline(None);
+    rig.pass_until("the camera to be opened", || rig.device.opened().0 == 1);
     rig.ready();
     until("the task", || rig.told("find the ball"));
     rig.drives();
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn a_save_that_the_run_before_was_still_writing_is_carried_on_from() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let (history, unfinished) = (rig.path().join("history"), rig.path().join("unfinished"));
+    let rig = rig.next(|rig| {
+        std::fs::rename(&history, &unfinished).unwrap();
+        rig.port_os.ask("t1", "find the ball");
+        rig.port_os.failing(Some(RunCallError::Unavailable("HTTP 503".into())));
+    });
+    rig.pass(SECOND * 10);
+    std::fs::rename(&unfinished, &history).unwrap();
+    rig.port_os.failing(None);
+    rig.pass_until("the task to be told", || rig.told("find the ball"));
+    assert!(rig.told("You have done this before"), "{:?}", rig.model.told());
+}
+
+#[test]
+fn saves_that_take_minutes_to_read_do_not_end_the_run() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.remember("the ball is red");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let rig = rig.next(|rig| {
+        rig.port_os.ask("t1", "find the ball");
+        rig.model.stick(Some(Stuck::Import));
+    });
+    until("the save to be read", || rig.model.hangs());
+    for _ in 0..70 {
+        let reported = rig.port_os.reported();
+        rig.skip(SECOND * 2);
+        until("another report", || rig.port_os.reported() > reported);
+    }
+    rig.model.stick(None);
+    rig.pass(SECOND * 3);
+    rig.ready();
+    until("the task", || rig.told("find the ball"));
 }
 
 #[test]

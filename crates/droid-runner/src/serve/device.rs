@@ -422,8 +422,8 @@ impl Robot for DeviceSlot {
                 state.homeward = None;
                 state.may_move = false;
             }
-            // The end of a run leaves a device alone that is on its way home.
-            let goes_home = state.homeward.is_some() && state.holds.contains(&Hold::Ending);
+            // The end of a run leaves a device alone that is on its way home, unless a person has it.
+            let goes_home = state.homeward.is_some() && state.holds.contains(&Hold::Ending) && !state.holds.contains(&Hold::TakenOver);
             if !state.may_move || state.leaving || goes_home {
                 return Ok(());
             }
