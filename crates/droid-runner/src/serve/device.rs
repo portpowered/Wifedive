@@ -72,6 +72,8 @@ struct State {
     motions: u64,
     /// It was sent home then, and has not said that it is there.
     homeward: Option<Instant>,
+    /// Going home has been asked for and not been answered: that takes several messages.
+    homing: bool,
     /// It was sent home for good: a stop now would leave it standing on the way.
     leaving: bool,
 }
@@ -123,6 +125,7 @@ impl DeviceSlot {
                 may_move: false,
                 motions: 0,
                 homeward: None,
+                homing: false,
                 leaving: false,
             }),
         })
@@ -132,6 +135,12 @@ impl DeviceSlot {
     #[must_use]
     pub fn may_move(&self) -> bool {
         self.state().may_move
+    }
+
+    /// Whether the device has been sent home and has not answered yet.
+    #[must_use]
+    pub fn homing(&self) -> bool {
+        self.state().homing
     }
 
     /// Whether the device may be moving other than on its way home, where a stop would leave it
@@ -207,19 +216,26 @@ impl DeviceSlot {
     }
 
     /// Sends the device to its dock at the end of a run, past every hold. Waits first for a start
-    /// of remote control that is still on its way: it would take the device off its dock again.
+    /// of remote control that is still on its way, which would take the device off its dock again, and
+    /// for the answer when it was sent home already.
     ///
     /// # Errors
     /// As [`Robot::go_home`].
     pub fn dock(&self) -> Result<(), RobotError> {
         let deadline = Instant::now() + SETTLE;
-        while self.state().driving == Driving::Entering && Instant::now() < deadline {
+        while {
+            let state = self.state();
+            (state.driving == Driving::Entering || state.homing) && Instant::now() < deadline
+        } {
             std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
         }
         let robot = {
             let mut state = self.state();
             // The panel's controls stop a device again when a move from before is answered late.
             state.leaving = true;
+            if state.homeward.is_some() && !state.away {
+                return Ok(());
+            }
             Arc::clone(&state.last_robot)
         };
         self.send_home(&robot).inspect_err(|_| self.state().leaving = false)
@@ -231,14 +247,26 @@ impl DeviceSlot {
     }
 
     fn send_home(&self, robot: &Arc<dyn Robot>) -> Result<(), RobotError> {
-        self.state().moving();
+        {
+            let mut state = self.state();
+            state.moving();
+            // From now on, not from the answer: a stop in between would strand it.
+            state.homing = true;
+            state.homeward = Some(Instant::now());
+        }
         let sent = robot.go_home();
         let mut state = self.state();
         state.moving();
+        state.homing = false;
+        if sent.is_err() {
+            state.homeward = None;
+        }
         sent?;
         state.driving = Driving::Off;
-        state.away = false;
-        state.homeward = Some(Instant::now());
+        // Unless it was stopped in the meantime.
+        if state.homeward.is_some() {
+            state.away = false;
+        }
         Ok(())
     }
 
@@ -288,8 +316,7 @@ impl DeviceSlot {
             let started = stopped.and_then(|()| {
                 let mut state = self.state();
                 state.unsure = false;
-                state.homeward = None;
-                before = Some((state.away, state.may_move, state.homeward));
+                before = Some((state.away, state.may_move, state.homeward.take()));
                 // It leaves its dock before the answer comes.
                 state.away |= !self.stationary;
                 state.moving();

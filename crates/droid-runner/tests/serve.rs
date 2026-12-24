@@ -189,6 +189,81 @@ fn a_robot_on_its_way_home_gets_there_when_the_run_ends() {
     }
 }
 
+/// Going home takes several messages, so a run may well end before the last is answered.
+#[test]
+fn a_robot_that_is_just_being_sent_home_gets_there_when_the_run_ends() {
+    for by in [100, 700, 1500, 3000] {
+        for told_to_stop in [true, false] {
+            let mut rig = Rig::working(&Plan::default());
+            rig.drives();
+            until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+            rig.device.fault(Some(Fault::SlowHome(Duration::from_millis(by))));
+            rig.clicks(PanelButton::GoHome);
+            until("the robot to be sent home", || rig.device.count("home") == 1);
+            if told_to_stop {
+                rig.stop.stop();
+                rig.ends(ExitReason::Renew);
+            } else {
+                rig.port_os.want(DesiredState::Ended);
+                rig.ends(ExitReason::UserStopped);
+                assert!(!rig.saved().unwrap().state.away_from_dock);
+            }
+            until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+            let sent = rig.device.sent();
+            assert!(sent.ends_with(&["home", "close"]) && rig.device.count("home") == 1, "{by} ms: {sent:?}");
+        }
+    }
+}
+
+#[test]
+fn a_robot_that_does_not_go_home_as_the_run_ends_is_stopped() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.fault(Some(Fault::HomeFailsLate(Duration::from_millis(500))));
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let sent = rig.device.sent();
+    assert!(sent[sent.iter().position(|c| *c == "home").unwrap()..].contains(&"stop"), "{sent:?}");
+    assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_drive_that_was_never_sent_leaves_a_robot_on_its_way_home_known_as_that() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    let starts = rig.device.count("start");
+    rig.device.fault(Some(Fault::Refuse(RobotError::NotSignedIn("scripted".into()))));
+    rig.types("F0.6");
+    until("remote control to be tried", || rig.device.count("start") > starts);
+    rig.device.fault(None);
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the robot to be stopped", || rig.device.count("stop") > stops);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn a_robot_that_refuses_a_stop_outside_remote_control_can_be_driven_again() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.fault(Some(Fault::StartFailsLate));
+    rig.types("F0.6");
+    until("remote control to be tried", || rig.device.count("start") == 1);
+    rig.device.fault(Some(Fault::StopNotActive));
+    let deadline = Instant::now() + support::DEADLINE;
+    while rig.moves() == 0 {
+        assert!(Instant::now() < deadline, "it never drives again");
+        rig.types("F0.6");
+        std::thread::sleep(Duration::from_millis(50)); // a poll interval inside a deadline loop
+    }
+}
+
 #[test]
 fn a_robot_that_did_not_take_the_stop_is_stopped_again() {
     let rig = Rig::working(&Plan::default());

@@ -21,6 +21,12 @@ pub enum Fault {
     LoseReplies,
     /// Starting remote control moves the robot off its dock and then says it failed.
     StartFailsLate,
+    /// A stop is refused: the robot says it is not in remote control.
+    StopNotActive,
+    /// The robot goes home, and says so this much later.
+    SlowHome(Duration),
+    /// The robot does not go home, and says so this much later.
+    HomeFailsLate(Duration),
     /// Moves are answered this much later than they end.
     SlowMoves(Duration),
     /// Every command takes this much longer.
@@ -164,6 +170,13 @@ impl OpenDevice for Session {
 
 struct Controls(Arc<Shared>);
 
+/// Does `run`, and answers `by` later.
+fn slowly<T>(by: Duration, run: impl FnOnce() -> T) -> T {
+    let result = run();
+    std::thread::sleep(by); // what is being simulated, not a wait for state
+    result
+}
+
 impl Controls {
     fn send<T>(&self, name: &'static str, run: impl FnOnce(&LocalSim) -> Result<T, RobotError>) -> Result<T, RobotError> {
         let (fault, log) = {
@@ -177,11 +190,13 @@ impl Controls {
                 run(&self.0.sim).and_then(|_| Err(RobotError::OutcomeUnknown("the reply was lost".into())))
             }
             Some(Fault::StartFailsLate) if name == "start" => run(&self.0.sim).and_then(|_| Err(RobotError::NotActive)),
-            Some(Fault::SlowMoves(by)) if name == "move" => {
-                let result = run(&self.0.sim);
+            Some(Fault::StopNotActive) if name == "stop" => Err(RobotError::NotActive),
+            Some(Fault::HomeFailsLate(by)) if name == "home" => {
                 std::thread::sleep(by); // what is being simulated, not a wait for state
-                result
+                Err(RobotError::Unavailable("scripted".into()))
             }
+            Some(Fault::SlowMoves(by)) if name == "move" => slowly(by, || run(&self.0.sim)),
+            Some(Fault::SlowHome(by)) if name == "home" => slowly(by, || run(&self.0.sim)),
             Some(Fault::Delay(by)) => {
                 std::thread::sleep(by); // what is being simulated, not a wait for state
                 run(&self.0.sim)

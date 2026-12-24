@@ -80,13 +80,15 @@ impl Run<'_> {
             let (app, slot) = (Arc::clone(&live.app), Arc::clone(&live.slot));
             start("droid-halt", move || {
                 app.halt();
-                for _ in 0..HALT_AGAIN {
-                    if !slot.needs_stop() {
-                        return;
-                    }
+                let mut again = 0;
+                while again < HALT_AGAIN && (slot.homing() || slot.needs_stop()) {
                     std::thread::sleep(HALT_PAUSE);
-                    if let Err(e) = slot.stop() {
-                        tracing::warn!(error = %e, "the device did not take another stop");
+                    // Not a device on its way home, unless it turns out that it did not go.
+                    if slot.needs_stop() {
+                        again += 1;
+                        if let Err(e) = slot.stop() {
+                            tracing::warn!(error = %e, "the device did not take another stop");
+                        }
                     }
                 }
             })
