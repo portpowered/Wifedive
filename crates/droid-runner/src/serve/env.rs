@@ -1,0 +1,284 @@
+//! What a run is told when its container starts: everything, in environment variables, and nothing
+//! later. No value of a secret one is ever printed.
+
+use std::path::PathBuf;
+
+use portos_cloud::Endpoints;
+use serde::Deserialize;
+use time::OffsetDateTime;
+
+use crate::relay::{RelayConfig, TurnCredentials, resolve};
+use crate::serve::folder::last_part;
+use crate::serve::time::parse;
+
+/// Why the environment cannot be used. Names the variable, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{variable} {problem}")]
+pub struct EnvError {
+    pub variable: &'static str,
+    pub problem: String,
+}
+
+fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
+    EnvError { variable, problem: problem.into() }
+}
+
+/// `RUN_CONFIG`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConfig {
+    #[serde(default)]
+    standing_instructions: Option<String>,
+    session_expires_at: String,
+    #[serde(default)]
+    ask_for_name: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRelay {
+    ice_servers: Vec<RawServer>,
+}
+
+#[derive(Deserialize)]
+struct RawServer {
+    urls: Urls,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    credential: String,
+}
+
+/// WebRTC allows one address or a list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Urls {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// A run's settings and keys.
+#[derive(Clone)]
+pub struct RunEnv {
+    pub run_id: String,
+    pub run_number: u64,
+    /// The session's ID. Its folder is named after the last part.
+    pub session: String,
+    pub endpoint_id: String,
+    /// When the first of the run's keys runs out.
+    pub run_expires_at: OffsetDateTime,
+    pub session_expires_at: OffsetDateTime,
+    pub standing_instructions: String,
+    /// The agent has no name of its own yet.
+    pub ask_for_name: bool,
+    pub api_url: String,
+    pub model_runtime: String,
+    pub model_url: String,
+    pub folder: PathBuf,
+    pub portos_token: String,
+    pub report_token: String,
+    pub chatgpt_token: String,
+    pub chatgpt_account: String,
+    pub relay: Option<RelayConfig>,
+    /// The addresses are on this machine and the keys are made up.
+    pub loopback: bool,
+}
+
+impl std::fmt::Debug for RunEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunEnv")
+            .field("run_number", &self.run_number)
+            .field("model_runtime", &self.model_runtime)
+            .field("relay", &self.relay.is_some())
+            .field("loopback", &self.loopback)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether an address is plain HTTP on this machine.
+fn is_loopback(url: &str) -> bool {
+    url.starts_with("http://") && Endpoints::new(url, url).is_ok()
+}
+
+impl RunEnv {
+    /// Reads the variables `get` gives. `loopback` (a test) takes plain-HTTP addresses on this
+    /// machine, and those only; without it every address must be HTTPS.
+    ///
+    /// # Errors
+    /// A variable is missing or cannot be used.
+    pub fn read(get: impl Fn(&str) -> Option<String>, loopback: bool) -> Result<RunEnv, EnvError> {
+        let need = |variable: &'static str| get(variable).filter(|v| !v.trim().is_empty()).ok_or_else(|| wrong(variable, "is not set"));
+        let time = |variable: &'static str, text: &str| parse(text).ok_or_else(|| wrong(variable, "holds a time that is not RFC 3339"));
+        let address = |variable: &'static str| {
+            let url = need(variable)?;
+            let fine = if loopback { is_loopback(&url) } else { url.starts_with("https://") };
+            match (fine, loopback) {
+                (true, _) => Ok(url),
+                (false, true) => Err(wrong(variable, "must be plain HTTP on this machine in a loopback test")),
+                (false, false) => Err(wrong(variable, "must be an https address")),
+            }
+        };
+        let config: RawConfig =
+            serde_json::from_str(&need("RUN_CONFIG")?).map_err(|e| wrong("RUN_CONFIG", format!("is not readable ({:?})", e.classify())))?;
+        let session = need("SESSION_ID")?;
+        if !file_name(last_part(&session)) {
+            return Err(wrong("SESSION_ID", "does not end in an ID"));
+        }
+        let endpoint_id = need("ENDPOINT_ID")?;
+        if !file_name(last_part(&endpoint_id)) {
+            return Err(wrong("ENDPOINT_ID", "does not end in an ID"));
+        }
+        let model_runtime = need("MODEL_RUNTIME")?;
+        if !file_name(&model_runtime) {
+            return Err(wrong("MODEL_RUNTIME", "is not a model's name"));
+        }
+        Ok(RunEnv {
+            run_id: need("RUN_ID")?,
+            run_number: need("RUN_NUMBER")?.parse().map_err(|_| wrong("RUN_NUMBER", "is not a number"))?,
+            session,
+            endpoint_id,
+            run_expires_at: time("RUN_EXPIRES_AT", &need("RUN_EXPIRES_AT")?)?,
+            session_expires_at: time("RUN_CONFIG", &config.session_expires_at)?,
+            standing_instructions: config.standing_instructions.unwrap_or_default(),
+            ask_for_name: config.ask_for_name,
+            api_url: address("PORTOS_API_URL")?,
+            model_runtime,
+            model_url: address("MODEL_URL")?,
+            folder: need("AGENT_FOLDER")?.into(),
+            portos_token: need("PORTOS_TOKEN")?,
+            report_token: need("PORTOS_REPORT_TOKEN")?,
+            chatgpt_token: need("CHATGPT_ACCESS_TOKEN")?,
+            chatgpt_account: need("CHATGPT_ACCOUNT_ID")?,
+            relay: relay(&need("RELAY_CREDENTIALS")?)?,
+            loopback,
+        })
+    }
+
+    /// The values that must never be written to a log.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<&str> {
+        let mut all = vec![
+            self.portos_token.as_str(),
+            self.report_token.as_str(),
+            self.chatgpt_token.as_str(),
+            self.chatgpt_account.as_str(),
+            self.endpoint_id.as_str(),
+        ];
+        if let Some(relay) = &self.relay {
+            all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
+        }
+        all
+    }
+}
+
+/// Whether `name` can be one part of a path in the agent's folder.
+fn file_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 100 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The first server in the relay's list that can be used, preferring one over TCP: the network the
+/// container is on may carry nothing else. `None` when the list has no relay, or its name does not
+/// resolve now: the run goes on, and nobody can watch it.
+fn relay(text: &str) -> Result<Option<RelayConfig>, EnvError> {
+    let raw: RawRelay =
+        serde_json::from_str(text).map_err(|e| wrong("RELAY_CREDENTIALS", format!("is not readable ({:?})", e.classify())))?;
+    let mut found: Vec<(String, TurnCredentials)> = Vec::new();
+    for server in raw.ice_servers {
+        let urls = match server.urls {
+            Urls::One(url) => vec![url],
+            Urls::Many(urls) => urls,
+        };
+        let credentials = TurnCredentials { username: server.username, password: server.credential };
+        found.extend(urls.into_iter().filter(|u| u.starts_with("turn:")).map(|u| (u, credentials.clone())));
+    }
+    found.sort_by_key(|(url, _)| !url.ends_with("transport=tcp"));
+    for (url, credentials) in found {
+        match resolve(&url) {
+            Ok((server, transport)) => return Ok(Some(RelayConfig { server, transport, credentials })),
+            Err(e) => tracing::warn!(error = %e, "a relay cannot be used"),
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::relay::RelayTransport;
+
+    fn variables() -> HashMap<&'static str, String> {
+        let relay = r#"{"iceServers":[{"urls":"stun:127.0.0.1:3478"},{"urls":["turn:127.0.0.1:3478","turn:127.0.0.1:443?transport=tcp"],"username":"SECRETuser","credential":"SECRETpass"}],"expiresAt":"2026-12-25T06:05:00Z"}"#;
+        HashMap::from([
+            ("RUN_ID", "run-31".to_owned()),
+            ("RUN_NUMBER", "31".into()),
+            ("SESSION_ID", "port1/principals/p/agent-sessions/4f0d".into()),
+            ("AGENT_ID", "port1/principals/p/agents/91c2".into()),
+            ("ENDPOINT_ID", "port1/principals/p/endpoints/SECRETendpoint".into()),
+            ("RUN_EXPIRES_AT", "2026-12-25T06:05:00Z".into()),
+            ("PORTOS_API_URL", "https://api.example.test".into()),
+            ("MODEL_RUNTIME", "SKYDIVE".into()),
+            ("MODEL_URL", "https://model.example.test/call".into()),
+            ("RUN_CONFIG", r#"{"standingInstructions":"Be kind.","sessionExpiresAt":"2026-12-25T18:05:00Z","askForName":true}"#.into()),
+            ("AGENT_FOLDER", "/agents/91c2".into()),
+            ("PORTOS_TOKEN", "SECRETtoken".into()),
+            ("PORTOS_REPORT_TOKEN", "SECRETreport".into()),
+            ("CHATGPT_ACCESS_TOKEN", "SECRETchatgpt".into()),
+            ("CHATGPT_ACCOUNT_ID", "SECRETaccount".into()),
+            ("RELAY_CREDENTIALS", relay.into()),
+        ])
+    }
+
+    fn read(vars: &HashMap<&'static str, String>, loopback: bool) -> Result<RunEnv, EnvError> {
+        RunEnv::read(|k| vars.get(k).cloned(), loopback)
+    }
+
+    #[test]
+    fn a_whole_environment_is_read_and_shows_no_secret() {
+        let env = read(&variables(), false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!((env.run_number, env.session.as_str(), env.ask_for_name), (31, "port1/principals/p/agent-sessions/4f0d", true));
+        assert_eq!(env.standing_instructions, "Be kind.");
+        assert_eq!(env.session_expires_at - env.run_expires_at, time::Duration::hours(12));
+        let relay = env.relay.clone().unwrap_or_else(|| unreachable!("a relay"));
+        assert_eq!((relay.server.port(), relay.transport), (443, RelayTransport::Tcp), "TCP first");
+        assert!(!format!("{env:?}").contains("SECRET"));
+        assert_eq!(env.secrets().iter().filter(|s| s.contains("SECRET")).count(), 7);
+    }
+
+    #[test]
+    fn what_is_missing_or_wrong_is_named_without_its_value() {
+        for name in variables().into_keys().filter(|k| *k != "AGENT_ID") {
+            for value in ["", "SECRET://"] {
+                let mut vars = variables();
+                vars.insert(name, value.into());
+                match read(&vars, false) {
+                    Err(e) => assert!(e.variable == name && !e.to_string().contains("SECRET"), "{e}"),
+                    // Any text can be an ID, a token or a folder.
+                    Ok(_) => assert!(!value.is_empty(), "{name} may not be empty"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_http_is_for_a_loopback_test_and_nothing_else_is_then() {
+        let with = |url: &str| {
+            let mut vars = variables();
+            vars.insert("PORTOS_API_URL", url.into());
+            vars.insert("MODEL_URL", url.into());
+            vars
+        };
+        assert!(read(&with("http://127.0.0.1:8080"), true).is_ok());
+        assert!(read(&with("http://127.0.0.1:8080"), false).is_err());
+        assert!(read(&with("http://10.0.0.2:8080"), true).is_err());
+        assert!(read(&with("https://api.example.test"), true).is_err(), "a test never reaches the real service");
+    }
+
+    #[test]
+    fn no_relay_is_no_reason_to_stop() {
+        let mut vars = variables();
+        vars.insert("RELAY_CREDENTIALS", r#"{"iceServers":[]}"#.into());
+        assert!(read(&vars, false).is_ok_and(|e| e.relay.is_none()));
+    }
+}

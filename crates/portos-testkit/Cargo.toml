@@ -31,6 +31,12 @@ path = "src/bin/fake_portos.rs"
 name = "portos-fake-ssh"
 path = "src/bin/fake_ssh.rs"
 
+# The other side of a droid's container test (docker/droid-runner/README.md).
+[[bin]]
+name = "droid-mock"
+path = "src/bin/droid_mock.rs"
+required-features = ["droid"]
+
 [dependencies]
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true
@@ -49,11 +55,20 @@ str0m.workspace = true
 # The fake Skydive peer's UDP receive buffer, as the link sets its own (already in the tree via
 # portos-skydive-transport).
 socket2 = "0.6"
+# What the droid's mocks stand in for (`droid`). Ours, and only built with that feature.
+droid-devices = { path = "../droid-devices", optional = true }
+droid-model = { path = "../droid-model", optional = true }
+droid-runner = { path = "../droid-runner", optional = true }
+skydive-rtc = { path = "../skydive-rtc", optional = true }
+skydive-turn = { path = "../skydive-turn", features = ["test-util"], optional = true }
+portos-cloud = { workspace = true, optional = true }
 
 [features]
 # The fake Skydive server (`skydive`): the realtime peer's WebRTC stack with
 # a scripted data-channel conversation. Nothing new is downloaded.
 skydive = []
+# Mocks for a droid's runner (`droid`): a scripted device, model and Port OS.
+droid = ["skydive", "dep:droid-devices", "dep:droid-model", "dep:droid-runner", "dep:portos-cloud", "dep:skydive-rtc", "dep:skydive-turn"]
 
 [dev-dependencies]
 portos-jsonrpc.workspace = true

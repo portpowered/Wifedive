@@ -104,6 +104,9 @@ fn step_token(m: Motion, steps: Steps) -> String {
 type Recording = Arc<Mutex<Option<Vec<String>>>>;
 /// Sees each panel picture as it is handed to the call: width, height, RGBA rows.
 type FrameTap = Box<dyn FnMut(u32, u32, &[u8]) + Send>;
+/// Takes a line entered into MOVE that is not about moving: `None` when it is one after all, else
+/// what to tell the model.
+type LineHook = Arc<dyn Fn(&str) -> Option<Result<String, String>> + Send + Sync>;
 
 struct Shared {
     parts: Parts,
@@ -127,6 +130,7 @@ struct Shared {
     halted: AtomicBool,
     painted: AtomicU64,
     frame_tap: Mutex<Option<FrameTap>>,
+    line_hook: Mutex<Option<LineHook>>,
 }
 
 /// The running controller.
@@ -199,6 +203,7 @@ impl App {
             halted: AtomicBool::new(false),
             painted: AtomicU64::new(0),
             frame_tap: Mutex::new(None),
+            line_hook: Mutex::new(None),
         });
         let painter = {
             let shared = Arc::clone(&shared);
@@ -259,6 +264,12 @@ impl App {
     /// the painter: return quickly.
     pub fn on_frame(&self, tap: impl FnMut(u32, u32, &[u8]) + Send + 'static) {
         *self.shared.frame_tap.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(tap));
+    }
+
+    /// Offers every line entered into MOVE to `hook` first: it may take the line and say how that
+    /// went, which the panel shows, or answer `None` to have it driven as a move line.
+    pub fn on_line(&self, hook: impl Fn(&str) -> Option<Result<String, String>> + Send + Sync + 'static) {
+        *lock(&self.shared.line_hook) = Some(Arc::new(hook));
     }
 
     /// Panels drawn so far.
@@ -790,6 +801,20 @@ impl Shared {
 
     fn run_line(&self, text: &str, by: &str) -> bool {
         self.input_row(by, format!("line {text}"));
+        let hook = lock(&self.line_hook).clone();
+        if let Some(taken) = hook.and_then(|hook| hook(text)) {
+            return match taken {
+                Ok(told) => {
+                    self.set_note(told);
+                    true
+                }
+                Err(why) => {
+                    self.refused(by, "line", &why);
+                    self.set_note(why);
+                    false
+                }
+            };
+        }
         // A line of one `@name` (or `@name*0.5`) is a macro played on its own (spec 3.6): it may
         // queue up to the macro's own cap, not a line's 6 s.
         if let Some((name, scale)) = self.lone_macro(text) {

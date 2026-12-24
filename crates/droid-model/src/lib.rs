@@ -15,7 +15,7 @@ mod skydive_model;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use skydive::{Button, Frame, Frames, InputError, InputSink, Key, Size, Stop, Surface, surface};
+pub use skydive::{Button, Credentials, Frame, Frames, InputError, InputSink, Key, Size, Stop, Surface, surface};
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
 
 /// What a call is made of.

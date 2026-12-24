@@ -1,0 +1,220 @@
+//! A simulated robot vacuum that fails on cue.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use droid_devices::{
+    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, LocalSim, MoveCmd, Moved, OpenDevice, OpenError, Parts, Robot,
+    RobotError, Speaker, World,
+};
+
+use super::lock;
+
+/// What goes wrong with the robot's controls until it is taken back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// Every command fails with this, and nothing is carried out.
+    Refuse(RobotError),
+    /// Moves are carried out, and their replies are lost.
+    LoseReplies,
+    /// Every command takes this much longer.
+    Delay(Duration),
+}
+
+#[derive(Default)]
+struct Script {
+    /// Answers to the next times the device is opened.
+    open_errors: VecDeque<OpenError>,
+    /// The answer to every time after those, while there is one.
+    offline: Option<OpenError>,
+    fault: Option<Fault>,
+    opened: usize,
+    closed: usize,
+    sent: Vec<&'static str>,
+    log: Option<CommandLog>,
+}
+
+struct Shared {
+    sim: Arc<LocalSim>,
+    script: Mutex<Script>,
+    frozen: AtomicBool,
+}
+
+/// A robot in a simulated room, opened as a runner opens a device. Clones share it.
+#[derive(Clone)]
+pub struct ScriptedDevice(Arc<Shared>);
+
+impl Default for ScriptedDevice {
+    fn default() -> ScriptedDevice {
+        ScriptedDevice::new()
+    }
+}
+
+impl ScriptedDevice {
+    #[must_use]
+    pub fn new() -> ScriptedDevice {
+        let sim = LocalSim::start(World::demo(), Bounds::default());
+        ScriptedDevice(Arc::new(Shared { sim, script: Mutex::default(), frozen: AtomicBool::new(false) }))
+    }
+
+    /// The simulated robot itself, for where it is.
+    #[must_use]
+    pub fn sim(&self) -> &LocalSim {
+        &self.0.sim
+    }
+
+    /// Tells `log` of every command, as a Port OS device does.
+    pub fn log_to(&self, log: CommandLog) {
+        lock(&self.0.script).log = Some(log);
+    }
+
+    /// The next time it is opened fails with `e`. Several queue up.
+    pub fn fail_open(&self, e: OpenError) {
+        lock(&self.0.script).open_errors.push_back(e);
+    }
+
+    /// Every time it is opened fails with this, until `None`.
+    pub fn offline(&self, e: Option<OpenError>) {
+        lock(&self.0.script).offline = e;
+    }
+
+    /// The camera shows nothing new until it is opened again.
+    pub fn freeze(&self) {
+        self.0.frozen.store(true, Ordering::Release);
+    }
+
+    pub fn fault(&self, fault: Option<Fault>) {
+        lock(&self.0.script).fault = fault;
+    }
+
+    /// The commands sent to the robot, in order: `start`, `move`, `stop`, `home`, `end`.
+    #[must_use]
+    pub fn sent(&self) -> Vec<&'static str> {
+        lock(&self.0.script).sent.clone()
+    }
+
+    #[must_use]
+    pub fn count(&self, command: &str) -> usize {
+        lock(&self.0.script).sent.iter().filter(|c| **c == command).count()
+    }
+
+    /// How often it was opened, and closed.
+    #[must_use]
+    pub fn opened(&self) -> (usize, usize) {
+        let script = lock(&self.0.script);
+        (script.opened, script.closed)
+    }
+}
+
+impl DeviceDriver for ScriptedDevice {
+    fn open(&self) -> Result<Box<dyn OpenDevice>, OpenError> {
+        let mut script = lock(&self.0.script);
+        if let Some(e) = script.open_errors.pop_front().or_else(|| script.offline.clone()) {
+            return Err(e);
+        }
+        script.opened += 1;
+        self.0.frozen.store(false, Ordering::Release);
+        Ok(Box::new(Session { shared: Arc::clone(&self.0), pictures: AtomicU64::new(0), closed: AtomicBool::new(false) }))
+    }
+}
+
+/// The device while it is open.
+struct Session {
+    shared: Arc<Shared>,
+    pictures: AtomicU64,
+    closed: AtomicBool,
+}
+
+impl OpenDevice for Session {
+    fn parts(&self) -> Parts {
+        let parts = Arc::new(Controls(Arc::clone(&self.shared)));
+        Parts { robot: Arc::clone(&parts) as Arc<dyn Robot>, camera: Arc::clone(&parts) as Arc<dyn Camera>, speaker: parts }
+    }
+
+    /// One more each time it is asked, unless the camera is frozen: that makes it work with any clock.
+    fn pictures(&self) -> u64 {
+        if self.shared.frozen.load(Ordering::Acquire) || self.shared.sim.latest().is_none() {
+            return self.pictures.load(Ordering::Acquire);
+        }
+        self.pictures.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            lock(&self.shared.script).closed += 1;
+        }
+    }
+}
+
+struct Controls(Arc<Shared>);
+
+impl Controls {
+    fn send<T>(&self, name: &'static str, run: impl FnOnce(&LocalSim) -> Result<T, RobotError>) -> Result<T, RobotError> {
+        let (fault, log) = {
+            let mut script = lock(&self.0.script);
+            script.sent.push(name);
+            (script.fault.clone(), script.log.clone())
+        };
+        let result = match fault {
+            Some(Fault::Refuse(e)) => Err(e),
+            Some(Fault::LoseReplies) if name == "move" || name == "start" => {
+                run(&self.0.sim).and_then(|_| Err(RobotError::OutcomeUnknown("the reply was lost".into())))
+            }
+            Some(Fault::Delay(by)) => {
+                std::thread::sleep(by); // what is being simulated, not a wait for state
+                run(&self.0.sim)
+            }
+            _ => run(&self.0.sim),
+        };
+        if let Some(log) = log {
+            let outcome = match &result {
+                Ok(_) => CommandOutcome::Succeeded,
+                Err(RobotError::OutcomeUnknown(_)) => CommandOutcome::Unknown,
+                Err(_) => CommandOutcome::Refused("SCRIPTED".into()),
+            };
+            log("remote-control", name, outcome);
+        }
+        result
+    }
+}
+
+impl Robot for Controls {
+    fn bounds(&self) -> Bounds {
+        self.0.sim.bounds()
+    }
+    fn start_session(&self) -> Result<(), RobotError> {
+        self.send("start", Robot::start_session)
+    }
+    fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        self.send("move", |sim| sim.move_and_wait(seq, m))
+    }
+    fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+        self.send("move", |sim| sim.send_move(seq, m))
+    }
+    fn stop(&self) -> Result<(), RobotError> {
+        self.send("stop", Robot::stop)
+    }
+    fn go_home(&self) -> Result<(), RobotError> {
+        self.send("home", Robot::go_home)
+    }
+    fn docked(&self) -> Result<Option<bool>, RobotError> {
+        self.0.sim.docked()
+    }
+    fn end_session(&self) -> Result<(), RobotError> {
+        self.send("end", Robot::end_session)
+    }
+}
+
+impl Camera for Controls {
+    fn latest(&self) -> Option<CameraFrame> {
+        self.0.sim.latest()
+    }
+}
+
+impl Speaker for Controls {
+    fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
+        self.0.sim.play(pcm)
+    }
+}

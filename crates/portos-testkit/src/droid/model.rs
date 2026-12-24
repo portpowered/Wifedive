@@ -1,0 +1,211 @@
+//! A model that does what the test types.
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use droid_model::{Button, CallSetup, CallState, Key, Model, ModelCall, ModelError};
+
+use super::lock;
+
+/// The file its memory is, in the folder it is given.
+const MEMORY: &str = "memory.txt";
+
+#[derive(Default)]
+struct Script {
+    errors: VecDeque<ModelError>,
+    unavailable: bool,
+    /// What each call was told: its instructions first.
+    calls: Vec<Vec<String>>,
+    /// What each call found in its memory folder.
+    remembered: Vec<Option<String>>,
+    /// The open call.
+    open: Option<Call>,
+    unreadable: bool,
+    /// What the next call types as it opens, and in which field.
+    at_once: Option<((u32, u32), String)>,
+}
+
+struct Call {
+    setup: CallSetup,
+    state: CallState,
+}
+
+/// A model with no mind of its own. Clones share it.
+#[derive(Clone, Default)]
+pub struct ScriptedModel(Arc<Mutex<Script>>);
+
+impl ScriptedModel {
+    #[must_use]
+    pub fn new() -> ScriptedModel {
+        ScriptedModel::default()
+    }
+
+    /// The next call fails with `e`. Several queue up.
+    pub fn fail_call(&self, e: ModelError) {
+        lock(&self.0).errors.push_back(e);
+    }
+
+    /// Whether every call fails, after those queued.
+    pub fn unavailable(&self, on: bool) {
+        lock(&self.0).unavailable = on;
+    }
+
+    /// Saved memory is refused, as by a newer version of the model.
+    pub fn refuse_memory(&self) {
+        lock(&self.0).unreadable = true;
+    }
+
+    /// Ends the open call from the model's side.
+    pub fn drop_call(&self, reason: &str) {
+        if let Some(call) = &mut lock(&self.0).open {
+            call.state.ended = Some(reason.into());
+        }
+    }
+
+    pub fn thinking(&self, on: bool) {
+        if let Some(call) = &mut lock(&self.0).open {
+            call.state.thinking = on;
+        }
+    }
+
+    /// How many calls were opened.
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        lock(&self.0).calls.len()
+    }
+
+    /// Whether a call is open and has not been dropped.
+    #[must_use]
+    pub fn in_call(&self) -> bool {
+        lock(&self.0).open.as_ref().is_some_and(|c| c.state.ended.is_none())
+    }
+
+    /// What the last call was told, its instructions first.
+    #[must_use]
+    pub fn told(&self) -> Vec<String> {
+        lock(&self.0).calls.last().cloned().unwrap_or_default()
+    }
+
+    /// What the last call found in its memory folder.
+    #[must_use]
+    pub fn remembered(&self) -> Option<String> {
+        lock(&self.0).remembered.last().cloned().flatten()
+    }
+
+    /// Remembers `text`: writes it to the open call's memory folder.
+    pub fn remember(&self, text: &str) {
+        let script = lock(&self.0);
+        let memory = script.open.as_ref().and_then(|c| c.setup.memory.as_deref()).expect("an open call with a memory folder");
+        std::fs::write(memory.join(MEMORY), text).unwrap();
+    }
+
+    /// The next call does [`ScriptedModel::enter`] as it opens, before the runner knows it has.
+    pub fn enter_at_once(&self, field: (u32, u32), line: &str) {
+        lock(&self.0).at_once = Some((field, line.to_owned()));
+    }
+
+    /// Clicks at `at` on the panel; whether there was a call to do it.
+    #[must_use]
+    pub fn click(&self, at: (u32, u32)) -> bool {
+        self.act(|call| {
+            let input = &mut call.setup.input;
+            let _ = input.pointer(at.0, at.1);
+            let _ = input.button(Button::Left, true);
+            let _ = input.button(Button::Left, false);
+        })
+    }
+
+    /// Clicks the field at `field` and types `text`; whether there was a call to do it.
+    #[must_use]
+    pub fn type_in(&self, field: (u32, u32), text: &str) -> bool {
+        self.click(field)
+            && self.act(|call| {
+                let _ = call.setup.input.text(text);
+            })
+    }
+
+    /// Clicks the field at `field`, types `line` and presses Enter.
+    #[must_use]
+    pub fn enter(&self, field: (u32, u32), line: &str) -> bool {
+        self.click(field)
+            && self.act(|call| {
+                let input = &mut call.setup.input;
+                let _ = input.text(line);
+                let _ = input.key(Key::ENTER, true);
+                let _ = input.key(Key::ENTER, false);
+            })
+    }
+
+    fn act(&self, act: impl FnOnce(&mut Call)) -> bool {
+        let mut script = lock(&self.0);
+        let Some(call) = script.open.as_mut().filter(|c| c.state.ended.is_none()) else { return false };
+        act(call);
+        call.state.actions += 1;
+        true
+    }
+}
+
+impl Model for ScriptedModel {
+    fn runtime(&self) -> &'static str {
+        "SCRIPTED"
+    }
+
+    fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
+        let mut script = lock(&self.0);
+        if let Some(e) = script.errors.pop_front() {
+            return Err(e);
+        }
+        if script.unavailable {
+            return Err(ModelError::Unavailable("scripted".into()));
+        }
+        script.calls.push(vec![setup.instructions.clone()]);
+        let remembered = setup.memory.as_deref().and_then(|m| std::fs::read_to_string(m.join(MEMORY)).ok());
+        script.remembered.push(remembered);
+        script.open = Some(Call { setup, state: CallState::default() });
+        let at_once = script.at_once.take();
+        drop(script);
+        if let Some((field, line)) = at_once {
+            let _ = self.enter(field, &line);
+        }
+        Ok(Box::new(ScriptedCall(self.clone())))
+    }
+
+    fn export(&self, memory: &Path) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(memory.join(MEMORY)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            read => read.map(Some),
+        }
+    }
+
+    fn import(&self, memory: &Path, saved: &[u8]) -> io::Result<()> {
+        if lock(&self.0).unreadable {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "scripted"));
+        }
+        std::fs::write(memory.join(MEMORY), saved)
+    }
+}
+
+struct ScriptedCall(ScriptedModel);
+
+impl ModelCall for ScriptedCall {
+    fn say(&self, text: &str) -> Result<(), ModelError> {
+        let mut script = lock(&self.0.0);
+        if script.open.as_ref().is_none_or(|c| c.state.ended.is_some()) {
+            return Err(ModelError::Ended);
+        }
+        if let Some(call) = script.calls.last_mut() {
+            call.push(text.to_owned());
+        }
+        Ok(())
+    }
+
+    fn state(&self) -> CallState {
+        lock(&self.0.0).open.as_ref().map_or_default(|c| c.state.clone())
+    }
+
+    fn end(self: Box<Self>) {
+        lock(&self.0.0).open = None;
+    }
+}

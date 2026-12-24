@@ -16,6 +16,8 @@
 
 pub mod app_log;
 pub mod browser;
+#[cfg(feature = "droid")]
+pub mod droid;
 pub mod ga;
 mod gateway;
 mod home;

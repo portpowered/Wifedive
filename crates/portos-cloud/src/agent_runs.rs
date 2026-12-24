@@ -1,0 +1,255 @@
+//! The calls a droid's run makes to Port OS: it reports how it is doing every couple of seconds, and
+//! each answer says what to do next. There is no other channel: nothing calls the run.
+//!
+//! - `POST {api}/internal/agent-runs/{runId}/reports` with `{status, exit?}` answers
+//!   `{desiredState, tasks, viewerOffers, leaseUntil}`.
+//! - `POST {api}/internal/agent-runs/{runId}/viewer-answers` with `{viewerId, answerSdp}` answers 204.
+//!
+//! Both take the run's own report token as a Bearer token; it is good for nothing else and is never
+//! refreshed.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::Endpoints;
+
+/// How long one call may take. A report that hangs must not eat the time the next ones have.
+const CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// The longest answer read: four offers of 64 KiB and the tasks fit many times over.
+const ANSWER_MAX: usize = 4 * 1024 * 1024;
+
+/// What a run says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RunStatus {
+    Starting,
+    Running,
+    Paused,
+    Stopping,
+    /// Always the last report, with an [`Exit`].
+    Exited,
+}
+
+/// Why a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExitReason {
+    /// Nothing to do for a while.
+    Standby,
+    /// One of the run's keys is about to run out: another run carries on with fresh ones.
+    Renew,
+    ModelTokenRefused,
+    UserStopped,
+    TimeLimit,
+    UsageLimit,
+    ModelRefused,
+    ModelLost,
+    DeviceRefused,
+    DeviceLost,
+    InternalError,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exit {
+    pub reason: ExitReason,
+    /// For people. Never a key.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub status: RunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Exit>,
+}
+
+/// What Port OS wants of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DesiredState {
+    Running,
+    /// A person has taken over the device.
+    Paused,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskStatus {
+    Queued,
+    InProgress,
+    Done,
+    Dropped,
+}
+
+/// Something the agent was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTask {
+    pub id: String,
+    pub text: String,
+    pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Somebody who wants to watch, waiting for an answer.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerOffer {
+    pub viewer_id: String,
+    pub offer_sdp: String,
+}
+
+impl std::fmt::Debug for ViewerOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerOffer").field("viewer_id", &self.viewer_id).field("offer_sdp", &"<hidden>").finish()
+    }
+}
+
+/// The answer to a report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Directions {
+    pub desired_state: DesiredState,
+    #[serde(default)]
+    pub tasks: Vec<AgentTask>,
+    #[serde(default)]
+    pub viewer_offers: Vec<ViewerOffer>,
+    /// Port OS counts the run as lost when nothing is reported by then (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_until: Option<String>,
+}
+
+/// Why a run's call failed. Never the token or SDP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunCallError {
+    /// The report token is wrong, or a newer run has replaced this one: stop.
+    Replaced,
+    /// The session is over: stop.
+    SessionEnded,
+    /// The viewer has left.
+    ViewerGone,
+    /// Port OS did not understand the call; the same call would fail again.
+    Rejected(u16),
+    /// No usable answer: call again.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for RunCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Replaced => f.write_str("Port OS no longer takes this run's reports"),
+            Self::SessionEnded => f.write_str("the session has ended"),
+            Self::ViewerGone => f.write_str("the viewer has left"),
+            Self::Rejected(status) => write!(f, "Port OS rejected the call (HTTP {status})"),
+            Self::Unavailable(why) => write!(f, "cannot reach Port OS: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for RunCallError {}
+
+/// Where a run reports to. Calls block.
+pub trait ControlPlane: Send + Sync {
+    /// Says how the run is doing and learns what to do next.
+    ///
+    /// # Errors
+    /// See [`RunCallError`].
+    fn report(&self, report: &Report) -> Result<Directions, RunCallError>;
+
+    /// Hands a viewer the answer to its offer.
+    ///
+    /// # Errors
+    /// See [`RunCallError`].
+    fn answer_viewer(&self, viewer_id: &str, answer_sdp: &str) -> Result<(), RunCallError>;
+}
+
+/// [`ControlPlane`] over HTTPS.
+pub struct HttpControlPlane {
+    http: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+    /// `{api}/internal/agent-runs/{runId}`.
+    base: reqwest::Url,
+    token: String,
+}
+
+impl HttpControlPlane {
+    /// For run `run_id` on the API at `api_url`: `https`, or plain HTTP on this machine's loopback
+    /// address (a test).
+    ///
+    /// # Errors
+    /// The address cannot be used, or the client cannot be set up.
+    pub fn new(api_url: &str, run_id: &str, report_token: impl Into<String>) -> Result<HttpControlPlane, RunCallError> {
+        let failed = |e: String| RunCallError::Unavailable(e);
+        Endpoints::new(api_url, api_url).map_err(|_| failed("the API address must be https".into()))?;
+        let mut base = reqwest::Url::parse(api_url).map_err(|e| failed(e.to_string()))?;
+        base.path_segments_mut().map_err(|()| failed("the API address cannot take a path".into()))?.pop_if_empty().extend([
+            "internal",
+            "agent-runs",
+            run_id,
+        ]);
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("portos-droid-runner/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(CALL_TIMEOUT)
+            .build()
+            .map_err(|e| failed(e.to_string()))?;
+        // Two threads: a viewer's answer never waits for a slow report, or the other way round.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("droid-control-plane")
+            .enable_all()
+            .build()
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(HttpControlPlane { http, runtime, base, token: report_token.into() })
+    }
+
+    fn post(&self, call: &str, body: &serde_json::Value) -> Result<Vec<u8>, RunCallError> {
+        let mut url = self.base.clone();
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.push(call);
+        }
+        let request =
+            self.http.post(url).bearer_auth(&self.token).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
+        // `without_url`: the address names the run.
+        let unavailable = |e: reqwest::Error| RunCallError::Unavailable(e.without_url().to_string());
+        self.runtime.block_on(async {
+            let mut response = request.send().await.map_err(unavailable)?;
+            match response.status().as_u16() {
+                200..=299 => {}
+                401 => return Err(RunCallError::Replaced),
+                404 => return Err(RunCallError::ViewerGone),
+                409 => return Err(RunCallError::SessionEnded),
+                status @ (408 | 429 | 500..) => return Err(RunCallError::Unavailable(format!("HTTP {status}"))),
+                status => return Err(RunCallError::Rejected(status)),
+            }
+            let mut answer = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(unavailable)? {
+                if answer.len() + chunk.len() > ANSWER_MAX {
+                    return Err(RunCallError::Unavailable("the answer is too long".into()));
+                }
+                answer.extend_from_slice(&chunk);
+            }
+            Ok(answer)
+        })
+    }
+}
+
+impl ControlPlane for HttpControlPlane {
+    fn report(&self, report: &Report) -> Result<Directions, RunCallError> {
+        let body = serde_json::to_value(report).map_err(|e| RunCallError::Unavailable(e.to_string()))?;
+        let answer = self.post("reports", &body).map_err(|e| match e {
+            // A report names no viewer: the run itself is not there.
+            RunCallError::ViewerGone => RunCallError::Rejected(404),
+            e => e,
+        })?;
+        serde_json::from_slice(&answer).map_err(|_| RunCallError::Unavailable("the answer to a report is not readable".into()))
+    }
+
+    fn answer_viewer(&self, viewer_id: &str, answer_sdp: &str) -> Result<(), RunCallError> {
+        self.post("viewer-answers", &json!({ "viewerId": viewer_id, "answerSdp": answer_sdp })).map(drop)
+    }
+}

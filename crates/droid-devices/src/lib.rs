@@ -7,6 +7,7 @@
 //! run is ended.
 #![forbid(unsafe_code)]
 
+pub mod driver;
 pub mod gate;
 pub mod moves;
 pub mod pantilt;
@@ -15,6 +16,7 @@ pub mod robot;
 pub mod rtc;
 pub mod sim;
 
+pub use driver::{CommandLog, CommandOutcome, DeviceDriver, DeviceKind, OpenDevice, OpenError, OpenPath, PortOsDriver};
 pub use gate::MicGate;
 pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Parts, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
