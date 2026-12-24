@@ -475,6 +475,26 @@ fn without_session_audio_a_sound_goes_through_play_audio_and_keeps_the_busy_rule
 }
 
 #[test]
+fn a_robot_that_says_it_is_busy_is_not_sent_the_sound_again_at_once() {
+    let fake = FakeMessenger::new(|_, _| Err(refused("talkback_busy")));
+    let speaker = PortOsSpeaker::new(Arc::clone(&fake) as Arc<dyn Messenger>, None);
+    let happy = pcm(skydive_roborock::Sound::Happy);
+    // Asked as often as can be, as a caller that waits for its turn does.
+    let ask = |sent: usize| {
+        let from = Instant::now();
+        until("the next try", || {
+            assert_eq!(speaker.play(&happy), Err(RobotError::SoundBusy));
+            fake.count("media-player/play-audio") == sent
+        });
+        from.elapsed()
+    };
+    ask(1);
+    let (second, third) = (ask(2), ask(3));
+    assert!(second >= Duration::from_millis(900), "{second:?}");
+    assert!(third >= Duration::from_millis(1900), "the wait grows: {third:?}");
+}
+
+#[test]
 fn with_session_audio_a_sound_goes_over_the_camera_session_and_shuts_the_microphone() {
     let robot = FakeRoborock::new();
     let fake = robot.messenger();

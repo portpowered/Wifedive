@@ -6,7 +6,8 @@
 //! and so is what is written meanwhile. A sentence that has started plays to its end, because a
 //! speaker cannot be told to stop.
 //!
-//! Speech is never worth a run: whatever goes wrong with it is noted once, and the droid goes on.
+//! Speech is never worth a run: when it begins to fail that is noted, and the droid goes on. The next
+//! text is tried all the same.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -23,14 +24,13 @@ use super::time::RunTime;
 
 /// The most texts that wait while another is said. Past that the oldest is dropped.
 const WAITING_MAX: usize = 3;
-/// A text that could not be started for this long is no longer worth saying.
+/// A text that has not started this long after it was written is no longer worth saying. Nor is the
+/// rest of one whose next sentence waited this long for the speaker.
 const STALE: Duration = Duration::from_secs(30);
 /// The most characters of one text that are said: about 20 seconds.
 const TEXT_MAX: usize = 300;
 /// A sentence longer than this is cut between two words, so that a hold is noticed soon enough.
 const SENTENCE_MAX: usize = 150;
-/// After this many failures in a row the voice is given up for the rest of the run.
-const FAILURES_MAX: u32 = 3;
 /// How often a busy speaker is asked again.
 const BUSY_POLL: Duration = Duration::from_millis(50);
 /// How long closing waits for the thread.
@@ -120,16 +120,20 @@ impl Shared {
         }
     }
 
-    /// Plays `sound` once the speaker is free. `Ok(false)` when it was stopped before that.
-    fn play(&self, sound: &[i16], since: u64) -> Result<bool, RobotError> {
-        let asked = self.time.now();
+    /// Plays `sound` once the speaker is free. `Ok(false)` when it was stopped, or `until` came, before
+    /// that.
+    fn play(&self, sound: &[i16], since: u64, until: Duration) -> Result<bool, RobotError> {
         loop {
             if self.stopped(since) {
                 return Ok(false);
             }
+            if self.time.now() >= until {
+                tracing::info!("the speaker was busy for too long: a text was not said");
+                return Ok(false);
+            }
             match self.slot.play(sound) {
                 Ok(()) => return Ok(true),
-                Err(RobotError::SoundBusy) if self.time.now().saturating_sub(asked) < STALE => self.time.sleep(BUSY_POLL),
+                Err(RobotError::SoundBusy) => self.time.sleep(BUSY_POLL),
                 Err(_) if self.slot.held().is_some() => return Ok(false),
                 Err(e) => return Err(e),
             }
@@ -143,8 +147,9 @@ impl Shared {
         for sentence in &text.sentences {
             let stopped = || self.stopped(since);
             let result = self.voice.say(sentence, &stopped).and_then(|sound| {
+                let from = if said.is_empty() { text.written } else { self.time.now() };
                 // What a voice returns once stopped is thrown away in `play`.
-                self.play(&sound, since).map_err(|e| e.to_string())
+                self.play(&sound, since, from + STALE).map_err(|e| e.to_string())
             });
             match result {
                 Ok(true) => {
@@ -168,23 +173,17 @@ impl Shared {
     }
 
     fn run(&self) {
-        let mut failures = 0;
+        let mut failing = false;
         while let Some((text, since)) = self.next() {
             let Err(why) = self.say(&text, since) else {
-                failures = 0;
+                failing = false;
                 continue;
             };
             tracing::warn!(why, "a text could not be said");
-            failures += 1;
-            if failures == 1 {
+            if !failing {
                 self.journal.note(EventKind::Error, format!("The droid could not speak: {why}"), None);
             }
-            if failures == FAILURES_MAX {
-                self.journal.note(EventKind::Error, "The droid stays silent for the rest of this run", None);
-                let mut state = self.state();
-                state.closed = true;
-                state.waiting.clear();
-            }
+            failing = true;
         }
     }
 }

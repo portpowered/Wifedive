@@ -1006,27 +1006,40 @@ pub struct PortOsSpeaker {
     camera: Option<Arc<PortOsCamera>>,
     /// Whether a sound the camera session cannot take goes through `media-player/play-audio`.
     media_player: bool,
-    /// Until when the robot plays (or may play) the last sound.
-    until: Mutex<Option<Instant>>,
+    busy: Mutex<Busy>,
 }
+
+#[derive(Default)]
+struct Busy {
+    /// Until when the robot plays (or may play) the last sound, or another one it refused ours for.
+    until: Option<Instant>,
+    /// How often in a row the robot said that it is busy.
+    refusals: u32,
+}
+
+/// The robot takes no new sound for this long after one has ended.
+const PLAYED_TAIL: Duration = Duration::from_millis(600);
+/// How long a robot that said it is busy is not sent another sound: every try carries the whole
+/// sound. Doubles with each refusal in a row, up to the second value.
+const REFUSED_WAIT: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(4));
 
 impl PortOsSpeaker {
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, camera: Option<Arc<PortOsCamera>>) -> PortOsSpeaker {
-        PortOsSpeaker { messenger, camera, media_player: true, until: Mutex::new(None) }
+        PortOsSpeaker { messenger, camera, media_player: true, busy: Mutex::default() }
     }
 
     /// A camera's speaker (such as a Ring's): sounds go out over `camera`'s session only, and are
     /// refused when its answer took no audio.
     #[must_use]
     pub fn camera_only(messenger: Arc<dyn Messenger>, camera: Arc<PortOsCamera>) -> PortOsSpeaker {
-        PortOsSpeaker { messenger, camera: Some(camera), media_player: false, until: Mutex::new(None) }
+        PortOsSpeaker { messenger, camera: Some(camera), media_player: false, busy: Mutex::default() }
     }
 
     /// Whether the robot is (or may be) playing a sound.
     #[must_use]
     pub fn playing(&self) -> bool {
-        let until = *self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = self.busy.lock().unwrap_or_else(PoisonError::into_inner).until;
         until.is_some_and(|u| u > Instant::now()) || self.camera.as_ref().is_some_and(|c| c.rtc.playing())
     }
 }
@@ -1043,9 +1056,9 @@ impl Speaker for PortOsSpeaker {
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
         let len = length(pcm);
         {
-            let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
             let now = Instant::now();
-            if until.is_some_and(|u| u > now) || self.camera.as_ref().is_some_and(|c| c.rtc.playing()) {
+            if busy.until.is_some_and(|u| u > now) || self.camera.as_ref().is_some_and(|c| c.rtc.playing()) {
                 return Err(RobotError::SoundBusy);
             }
             if let Some(cam) = &self.camera
@@ -1054,7 +1067,7 @@ impl Speaker for PortOsSpeaker {
             {
                 match cam.rtc.play(pcm) {
                     Ok(()) => {
-                        *until = Some(now + len);
+                        busy.until = Some(now + len);
                         return Ok(());
                     }
                     Err(RobotError::SoundBusy) => return Err(RobotError::SoundBusy),
@@ -1068,21 +1081,29 @@ impl Speaker for PortOsSpeaker {
                 return Err(RobotError::Unavailable(NO_CAMERA_AUDIO.into()));
             }
             // Busy while the message is out.
-            *until = Some(now + PLAY_TIMEOUT + len);
+            busy.until = Some(now + PLAY_TIMEOUT + len);
         }
         let audio = base64::engine::general_purpose::STANDARD.encode(wav(pcm));
         let body = json!({ "audio": { "data": audio, "mimeType": "audio/wav" }, "title": "Skydive" });
         let result = self.messenger.send("media-player", "play-audio", body, PLAY_TIMEOUT);
-        let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
             Ok(_) => {
-                *until = Some(Instant::now() + len);
+                *busy = Busy { until: Some(Instant::now() + len + PLAYED_TAIL), refusals: 0 };
                 Ok(())
             }
             Err(e) => {
                 let e = robot_error(e);
-                // A sound that may be playing keeps the speaker busy (and the microphone shut).
-                *until = matches!(e, RobotError::OutcomeUnknown(_)).then(|| Instant::now() + len);
+                let (wait, refusals) = match e {
+                    // A sound that may be playing keeps the speaker busy (and the microphone shut).
+                    RobotError::OutcomeUnknown(_) => (Some(len + PLAYED_TAIL), 0),
+                    RobotError::SoundBusy => {
+                        let (first, most) = REFUSED_WAIT;
+                        (Some(most.min(first * (1 << busy.refusals.min(8)))), busy.refusals.saturating_add(1))
+                    }
+                    _ => (None, 0),
+                };
+                *busy = Busy { until: wait.map(|w| Instant::now() + w), refusals };
                 Err(e)
             }
         }

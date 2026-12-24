@@ -45,6 +45,7 @@ struct Script {
     sent: Vec<&'static str>,
     played: Vec<Vec<i16>>,
     no_speaker: Option<RobotError>,
+    refused_sounds: usize,
     log: Option<CommandLog>,
 }
 
@@ -122,6 +123,12 @@ impl ScriptedDevice {
     /// Every sound fails with this, until `None`.
     pub fn no_speaker(&self, e: Option<RobotError>) {
         lock(&self.0.script).no_speaker = e;
+    }
+
+    /// How many sounds failed because of [`ScriptedDevice::no_speaker`].
+    #[must_use]
+    pub fn refused_sounds(&self) -> usize {
+        lock(&self.0.script).refused_sounds
     }
 
     /// How often it was opened, and closed.
@@ -263,8 +270,12 @@ impl Camera for Controls {
 
 impl Speaker for Controls {
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
-        if let Some(e) = lock(&self.0.script).no_speaker.clone() {
-            return Err(e);
+        {
+            let mut script = lock(&self.0.script);
+            if let Some(e) = script.no_speaker.clone() {
+                script.refused_sounds += 1;
+                return Err(e);
+            }
         }
         self.0.sim.play(pcm)?;
         lock(&self.0.script).played.push(pcm.to_vec());

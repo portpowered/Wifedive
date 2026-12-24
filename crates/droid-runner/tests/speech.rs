@@ -72,11 +72,35 @@ fn a_droid_that_writes_too_much_says_the_newest() {
     rig.pass(SECOND * 31);
     rig.writes("Eight.");
     rig.voice.stick(false);
-    until("nothing that waited too long", || rig.said(&["One.", "Three.", "Four.", "Five.", "Six.", "Eight."]));
+    until("nothing that waited too long", || rig.said(&["One.", "Three.", "Four.", "Five.", "Eight."]));
 }
 
 #[test]
-fn a_voice_that_fails_is_noted_once_and_the_droid_goes_on() {
+fn a_text_the_speaker_stays_busy_for_is_not_said_late_and_is_no_failure() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.no_speaker(Some(RobotError::SoundBusy));
+    for (n, text) in ["One. Two.", "Three.", "Four.", "Five."].into_iter().enumerate() {
+        // Half its time goes by with the voice, which does not give it more for the speaker.
+        rig.voice.stick(true);
+        rig.writes(text);
+        until("the voice to be at work", || rig.voice.asked().len() == n + 1);
+        rig.pass(SECOND * 16);
+        rig.voice.stick(false);
+        let sent = rig.device.refused_sounds();
+        until("the speaker to be asked", || rig.device.refused_sounds() > sent);
+        rig.pass(SECOND * 15);
+    }
+    // The speech thread still waits for the last one until it has looked at the time.
+    rig.writes("Six.");
+    until("the next text", || rig.voice.asked().last().is_some_and(|t| t == "Six."));
+    rig.device.no_speaker(None);
+    until("only the text that is still worth it", || rig.said(&["Six."]));
+    assert!(!rig.events().iter().any(|e| e.summary.contains("could not speak")), "a busy speaker is no failure");
+    assert_eq!(rig.voice.asked(), ["One.", "Three.", "Four.", "Five.", "Six."], "the rest of a dropped text is not made");
+}
+
+#[test]
+fn a_voice_that_fails_is_noted_once_and_tried_again() {
     let rig = Rig::working(&Plan::default());
     rig.voice.broken(Some("the voice crashed"));
     rig.writes("One.");
@@ -85,16 +109,19 @@ fn a_voice_that_fails_is_noted_once_and_the_droid_goes_on() {
     rig.writes("Two.");
     until("the voice to be back", || rig.said(&["Two."]));
     rig.device.no_speaker(Some(RobotError::Unavailable("no speaker".into())));
-    for n in 2..5 {
+    for n in 2..7 {
         rig.writes("Is this on?");
         until("another try", || rig.voice.asked().len() > n);
     }
-    rig.pass_until("the droid to give up", || rig.wrote(EventKind::Error, "stays silent for the rest"));
-    rig.writes("Hello?");
+    rig.writes("Still off?");
+    until("the last refusal", || rig.device.refused_sounds() == 6);
+    rig.device.no_speaker(None);
+    rig.writes("Three.");
+    until("the speaker to be back", || rig.said(&["Two.", "Three."]));
     rig.drives();
-    let errors = rig.events().iter().filter(|e| e.summary.contains("could not speak")).count();
-    assert_eq!(errors, 2, "one for each time it began to fail");
-    assert_eq!(rig.voice.asked().len(), 5, "a voice that was given up is not asked again");
+    let errors = || rig.events().iter().filter(|e| e.summary.contains("could not speak")).count();
+    rig.pass_until("the events", || rig.wrote(EventKind::AgentMessage, "Said aloud: Three."));
+    assert_eq!(errors(), 2, "one for each time it began to fail");
 }
 
 #[test]

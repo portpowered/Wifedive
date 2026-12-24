@@ -161,9 +161,9 @@ fn clip(text: &str, max: usize) -> String {
 pub fn guide(may_pick_name: bool, speaks: bool) -> String {
     let mut text = "People give you numbered tasks as messages. ".to_owned();
     text.push_str(if speaks {
-        "You have a voice: whatever you write on the picture with your text tool (text1) is said aloud in English by the device, for \
-         whoever is near it. Speak in short plain sentences, and write nothing there that is not meant to be heard. Your tasks are \
-         settled in writing: "
+        "You have a voice: from your first task on, what you write inside the picture with your text tool (text1) is said aloud in \
+         English by the device, for whoever is near it. Speak in one or two short plain sentences at a time (what is past 300 \
+         characters is not said), and write nothing there that is not meant to be heard. Your tasks are settled in writing: "
     } else {
         "You cannot speak: to say something, "
     });

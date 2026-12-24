@@ -149,8 +149,8 @@ impl ConfigBuilder {
     }
 
     /// Is told the text of each label the model draws on the picture (its `text1` ink), once per
-    /// label and not while it is still being written. Nothing else shows a label: a host can read
-    /// it out. Runs on a drawing thread: return quickly.
+    /// label and not while it is still being written, nor when it lies outside the picture. Nothing
+    /// else shows a label: a host can read it out. Runs on a drawing thread: return quickly.
     #[must_use]
     pub fn on_label(mut self, tap: impl FnMut(&str) + Send + 'static) -> Self {
         self.labels = Some(Box::new(tap));
