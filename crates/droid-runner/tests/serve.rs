@@ -154,8 +154,7 @@ fn a_person_takes_over_and_hands_back() {
 #[test]
 fn a_robot_on_its_way_home_is_stopped_for_a_person_and_counts_as_away() {
     let mut rig = Rig::working(&Plan::default());
-    rig.drives();
-    until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+    rig.drives_far();
     rig.clicks(PanelButton::GoHome);
     until("the robot to be sent home", || rig.device.count("home") == 1);
     let stops = rig.device.count("stop");
@@ -232,8 +231,7 @@ fn a_robot_that_does_not_go_home_as_the_run_ends_is_stopped() {
 #[test]
 fn a_drive_that_was_never_sent_leaves_a_robot_on_its_way_home_known_as_that() {
     let mut rig = Rig::working(&Plan::default());
-    rig.drives();
-    until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
+    rig.drives_far();
     rig.clicks(PanelButton::GoHome);
     until("the robot to be sent home", || rig.device.count("home") == 1);
     let starts = rig.device.count("start");

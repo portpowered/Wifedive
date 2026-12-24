@@ -269,6 +269,24 @@ impl Rig {
         until("the robot to be told to move", || self.moves() > before);
     }
 
+    /// The model drives over a metre and the robot stands there: its way home takes seconds, however
+    /// slow the machine that runs the test.
+    pub fn drives_far(&self) {
+        let before = self.moves();
+        self.types("F0.6 F0.6");
+        until("the robot to be told to move", || self.moves() > before);
+        let mut still = Instant::now();
+        let deadline = Instant::now() + DEADLINE;
+        while still.elapsed() < Duration::from_millis(500) {
+            assert!(Instant::now() < deadline, "the robot does not arrive");
+            if self.device.sim().moving() {
+                still = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+        }
+        assert_eq!(droid_devices::Robot::docked(self.device.sim()), Ok(Some(false)));
+    }
+
     /// The model tries to drive, and the robot is told nothing.
     pub fn cannot_drive(&self) {
         let before = self.moves();
