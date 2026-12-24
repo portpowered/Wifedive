@@ -204,3 +204,11 @@ pub(crate) fn from_ui(u: UiIn) -> FromUi {
         UiIn::Hangup => FromUi::Input(InputKind::Hangup),
     }
 }
+
+/// Some platforms allocate the native mutex on first use. Force that cost into
+/// lane startup before the session loop starts admitting messages.
+fn prepared_mutex<T>(value: T) -> std::sync::Mutex<T> {
+    let mutex = std::sync::Mutex::new(value);
+    drop(mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    mutex
+}

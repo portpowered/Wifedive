@@ -1,5 +1,5 @@
 //! W21 Analytics (plan §9.4): a test endpoint is never reached through a proxy, whatever loopback
-//! address the config accepted (here `127.0.0.2`, which no fixed list of prefixes names). The
+//! address the config accepted (`127.0.0.2` except on macOS, which lacks that alias by default). The
 //! proxy is set in the environment of a child copy of this test (setting it here would change the
 //! environment of every test in this process); the child posts once, and this one checks the fake
 //! endpoint took the request and the fake proxy saw no connection.
@@ -67,7 +67,7 @@ fn a_test_endpoint_is_never_reached_through_a_proxy() {
         assert_eq!(sent, Outcome::Taken);
         return;
     }
-    let fake = FakeGa::start_on(Ipv4Addr::new(127, 0, 0, 2)).unwrap();
+    let fake = FakeGa::start_on(if cfg!(target_os = "macos") { Ipv4Addr::LOCALHOST } else { Ipv4Addr::new(127, 0, 0, 2) }).unwrap();
     let proxy = Proxy::start();
     let at = format!("http://127.0.0.1:{}", proxy.port);
     let mut child = Command::new(std::env::current_exe().unwrap());

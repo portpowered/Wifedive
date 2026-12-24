@@ -65,7 +65,8 @@ fn the_release_checks_errors_never_print_the_secret() {
 }
 
 async fn endpoint() -> (TcpListener, String) {
-    let listener = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).await.unwrap();
+    let listener =
+        TcpListener::bind((if cfg!(target_os = "macos") { Ipv4Addr::LOCALHOST } else { Ipv4Addr::new(127, 0, 0, 2) }, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     (listener, format!("http://{address}/debug/mp/collect?measurement_id=G-DUMMY00000&api_secret={SECRET}"))
 }

@@ -334,7 +334,8 @@ impl<S: Store> StoreLane<S> {
     /// Keeps the session's thread-count guard alive while the writer drains, even after a join timeout.
     pub(crate) fn spawn_with_guard(deps: StoreDeps, store: S, guard: impl Send + 'static) -> io::Result<(Self, StoreSink)> {
         let (tx, rx) = sync_channel::<StoreCmd>(STORE_QUEUE);
-        let slots: Slots = Arc::new((0..STORE_SLOTS).map(|_| Mutex::new(vec![0u8; STORE_SLOT_BYTES].into_boxed_slice())).collect());
+        let slots: Slots =
+            Arc::new((0..STORE_SLOTS).map(|_| crate::edge::prepared_mutex(vec![0u8; STORE_SLOT_BYTES].into_boxed_slice())).collect());
         let (free_tx, free) = sync_channel::<u32>(STORE_SLOTS);
         for i in 0..STORE_SLOTS {
             let _ = free_tx.try_send(u32::try_from(i).unwrap_or(u32::MAX));

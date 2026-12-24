@@ -373,7 +373,7 @@ impl JobLane {
     /// The OS could not start the thread.
     pub fn spawn(deps: JobDeps) -> io::Result<(Self, JobSink)> {
         let n = deps.slots.max(1);
-        let slots: Slots = Arc::new((0..n).map(|_| Mutex::new(vec![0u8; SLOT_BYTES].into_boxed_slice())).collect());
+        let slots: Slots = Arc::new((0..n).map(|_| crate::edge::prepared_mutex(vec![0u8; SLOT_BYTES].into_boxed_slice())).collect());
         let free = Arc::new(FreeSlots::new(n));
         // Room for every buffer filled, and for the drops between them.
         let (filled, work) = sync_channel::<Filled>(n.saturating_mul(2));
