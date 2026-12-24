@@ -14,12 +14,11 @@ path = "src/bin/skydive-roborock.rs"
 [dependencies]
 skydive = { path = "../skydive" }
 droid-devices = { path = "../droid-devices" }
+droid-runner = { path = "../droid-runner" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
-# `answer` and `join`: the WebRTC session through a TURN relay (design 5.4). A workspace crate;
-# str0m (already a dependency of skydive-rtc, in Cargo.lock) for the relayed ICE candidate.
+# `check`: the TURN relay's rung.
 skydive-turn = { path = "../skydive-turn" }
-str0m.workspace = true
 # The real robot through Port OS Cloud: the controller client and this computer's stored link.
 portos-cloud.workspace = true
 portos-config.workspace = true
@@ -35,7 +34,6 @@ serde_json.workspace = true
 # TOML), nothing is downloaded.
 serde.workspace = true
 toml.workspace = true
-thiserror.workspace = true
 # Only the CLI's Ctrl-C watch (already in Cargo.lock); the library has no async runtime.
 tokio.workspace = true
 tracing.workspace = true

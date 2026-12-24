@@ -13,7 +13,7 @@ use portos_jsonrpc::{ErrorCode, RpcError, error_codes};
 use serde_json::{Value, json};
 
 use crate::robot::RobotError;
-use crate::sessions::{Refusal, SessionError};
+use skydive::sessions::{Refusal, SessionError};
 
 /// The call ended (Ctrl-C, `SIGTERM`, `--seconds`, the model hung up, the script finished), a stop
 /// came before the first camera picture, or `check` passed.
@@ -191,8 +191,8 @@ mod tests {
         let dir = tmp.path().join("t");
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("{e}"));
         std::fs::write(dir.join("session.json"), r#"{"format": 99}"#).unwrap_or_else(|e| unreachable!("{e}"));
-        let request = crate::sessions::Request { session: Some("t".into()), new: false, fresh: false, store: Some(tmp.path().into()) };
-        let refused = crate::sessions::open(&request, std::time::UNIX_EPOCH).map(drop);
+        let request = skydive::sessions::Request { session: Some("t".into()), new: false, fresh: false, store: Some(tmp.path().into()) };
+        let refused = skydive::sessions::open(&request, std::time::UNIX_EPOCH).map(drop);
         let f = Failure::from(refused.err().unwrap_or_else(|| unreachable!("a newer session opened")));
         assert_eq!((f.exit, f.reason()), (STORE_UNREADABLE, Some("SESSION_NEWER")));
     }

@@ -1147,6 +1147,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "droid-runner"
+version = "0.9.0"
+dependencies = [
+ "clap",
+ "droid-devices",
+ "portos-cloud",
+ "portos-jsonrpc 0.9.0",
+ "serde",
+ "serde_json",
+ "skydive",
+ "skydive-rtc",
+ "skydive-sim",
+ "skydive-turn",
+ "str0m",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4616,6 +4637,7 @@ dependencies = [
  "clap",
  "dirs 6.0.0",
  "droid-devices",
+ "droid-runner",
  "minifb",
  "portos-cloud",
  "portos-config",
@@ -4628,9 +4650,7 @@ dependencies = [
  "skydive-rtc",
  "skydive-sim",
  "skydive-turn",
- "str0m",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
  "tracing",

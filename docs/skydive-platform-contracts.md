@@ -28,7 +28,7 @@ The dependency guard is [`dependency_rule.rs`](../crates/skydive/tests/dependenc
 
 ## 2. The robot CLI: config, token files, exit codes
 
-Source: [`exit.rs`](../crates/skydive-roborock/src/exit.rs) and the
+Source: [`exit.rs`](../crates/droid-runner/src/exit.rs) and the
 [settings and exit-code section](guides/skydive-library.md#checks-settings-and-exit-codes) of the library
 guide; deployment in the [cloud VM guide](guides/skydive-cloud-vm.md).
 
@@ -64,7 +64,7 @@ carrying them. A side-effecting call that may have reached the robot is exit 6, 
 
 ## 3. `join` and `answer` signalling
 
-Source: [`relay.rs`](../crates/skydive-roborock/src/relay.rs); behaviour in the
+Source: [`relay.rs`](../crates/droid-runner/src/relay.rs); behaviour in the
 [library guide](guides/skydive-library.md#talking-to-a-run-far-away-join-and-answer) and the
 [cloud VM guide](guides/skydive-cloud-vm.md#talk-to-the-run-from-your-desktop). Signalling is one JSON line
 each way over the SSH pipe; media goes only through the TURN relay.

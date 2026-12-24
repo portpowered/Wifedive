@@ -30,6 +30,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub use droid_runner::log::LogFormat;
 use serde::Deserialize;
 
 use crate::exit::Failure;
@@ -52,17 +53,6 @@ pub enum RobotKind {
     Sim,
     /// The owner's Roborock through Port OS Cloud (needs `--endpoint`).
     Portos,
-}
-
-/// How the run reports.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum LogFormat {
-    /// Lines for people on stderr.
-    #[default]
-    Text,
-    /// One JSON object a line on stdout: timings, states and errors; never a token, an ID or audio.
-    Json,
 }
 
 /// `robot.toml` as written. Unknown keys are refused, so a typo is not silently ignored.

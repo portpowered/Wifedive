@@ -1098,7 +1098,7 @@ mod tests {
     /// parse, and GO HOME and the time left are where it says they are.
     #[test]
     fn the_explore_brief_matches_the_panel() {
-        let brief = include_str!("../briefs/explore.txt");
+        let brief = include_str!("../../skydive-roborock/briefs/explore.txt");
         for line in ["F1.0", "F1.5", "L90", "R90", "B0.3"] {
             let limits = Limits { max_velocity: 0.3, max_omega: 0.8, min_ms: 500, max_ms: 5000, step_ms: 500 };
             assert!(crate::line::parse_line(line, &limits).is_ok(), "{line} does not parse");
