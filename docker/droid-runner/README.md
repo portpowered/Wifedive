@@ -17,7 +17,9 @@ docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:dev .
 scripts/droid-runner-container-test.sh droid-runner:dev droid-mock:dev
 ```
 
-The test starts the released image next to `droid-mock`: a control plane, a robot in a simulated room
+The first build downloads the voice's program (source from PyPI, its crates from crates.io and GitHub)
+and its model (68 MB, from Hugging Face). The test starts the
+released image next to `droid-mock`: a control plane, a robot in a simulated room
 with a WebRTC camera, a scripted model, a TURN relay and a viewer. The two containers share a network
 namespace that has only a loopback address, so nothing real can be reached and no key is real.
 `--loopback` is what lets the runner use plain HTTP there; `PORTOS_API_URL` and `MODEL_URL` must then be
@@ -42,6 +44,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
 | `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in. Never refreshed. |
 | `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
+| `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.l.google.com:19302`). `--log text` writes for people. `RUST_LOG` sets how much is logged.
@@ -108,7 +111,28 @@ when memory was lost.
 none, but for `macros.json`: that one is replaced whole, by way of `macros.json.tmp`, and one that
 cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
 
+## How the agent speaks
+
+What the model writes on the picture with its text tool (`text1`) is said aloud on the device's speaker,
+in English. The voice is [Kyutai's Pocket TTS](https://github.com/kyutai-labs/pocket-tts), in the image
+at `/opt/voice` with its credits. It runs in the container, once a sentence, at a lower priority than
+the rest: no text leaves the container for it, and it gets none of the run's keys. It needs a CPU with
+AVX2.
+
+- Texts are said in the order written. Three wait at most, and one that has not started 30 seconds after
+  it was written is dropped. 300 characters of a text are said.
+- Nothing is said before the first task, while a person drives, or when the run is ending. A sentence
+  that has started plays to its end.
+- What was said is in the log of events (`Said aloud: ..`). A voice that fails is noted there, and the
+  run goes on.
+
+Measured on one CPU (Xeon) with the container test's mocks: a short sentence is ready in about a quarter
+of a second, and the picture stays at 30 frames a second meanwhile, with single gaps of up to 80 ms. The
+voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
+
+`VOICE_FOLDER=off` makes the droid silent, and the model is told that it cannot speak.
+
 ## What the agent types
 
-The model has no voice, so it types on the panel's MOVE line: `done 2 the floor is clean`,
+It settles its tasks on the panel's MOVE line: `done 2 the floor is clean`,
 `drop 2 the door is shut`, `tell I am in the kitchen`, and `name Rover` when it has no name yet.

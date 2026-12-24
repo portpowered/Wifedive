@@ -164,5 +164,5 @@ jobs:
         timeout-minutes: 25
       - run: docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:ci .
         timeout-minutes: 15
-      - run: scripts/droid-runner-container-test.sh droid-runner:ci droid-mock:ci 150
+      - run: scripts/droid-runner-container-test.sh droid-runner:ci droid-mock:ci 200
         timeout-minutes: 10

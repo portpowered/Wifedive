@@ -1,11 +1,33 @@
 //! A voice with no model behind it.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droid_runner::serve::speech::Voice;
 
 use super::lock;
+use crate::workspace_bin;
+
+/// Makes a voice's folder in `home` with `portos-fake-voice` in place of the `pocket-tts` program.
+///
+/// # Errors
+/// The folder cannot be written.
+pub fn fake_voice_folder(home: &Path) -> std::io::Result<PathBuf> {
+    let folder = home.join("voice");
+    std::fs::create_dir_all(&folder)?;
+    let program = workspace_bin("portos-fake-voice");
+    // Not a copy: a program another test starts meanwhile would hold the new file open for writing for a
+    // moment, and Linux does not run a file that is.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(program, folder.join("pocket-tts"))?;
+    #[cfg(not(unix))]
+    std::fs::copy(program, folder.join("pocket-tts.exe"))?;
+    for file in ["model.yaml", "voice.safetensors"] {
+        std::fs::write(folder.join(file), "nothing: the voice is made up")?;
+    }
+    Ok(folder)
+}
 
 /// How long the tone for one character is.
 const PER_CHARACTER: Duration = Duration::from_millis(5);

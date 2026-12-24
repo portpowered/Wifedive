@@ -5,13 +5,13 @@
 #
 # The two containers share one network namespace that holds nothing but its loopback address, so the
 # runner can reach the mocks and nothing else. Fails when the image is over the size target, when a
-# whole run (drive, watch, stop, go home, save) does not go as it should, when a run told to stop does
+# whole run (drive, speak, watch, stop, go home, save) does not go as it should, when a run told to stop does
 # not save and leave in ten seconds, or when a key shows up in a log.
 set -euo pipefail
 
 runner=${1:?usage: droid-runner-container-test.sh <runner image> <mock image> [max-size-mb]}
 mock=${2:?usage: droid-runner-container-test.sh <runner image> <mock image> [max-size-mb]}
-max_mb=${3:-150}
+max_mb=${3:-200}
 
 name=droid-test-$$
 tmp=$(mktemp -d)

@@ -21,6 +21,7 @@ pub mod env;
 pub mod folder;
 pub mod journal;
 mod keeper;
+pub mod pocket;
 pub mod real;
 pub mod reporter;
 pub mod speech;
