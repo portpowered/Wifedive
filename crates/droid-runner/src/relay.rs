@@ -554,12 +554,21 @@ impl Answerer {
     /// # Errors
     /// The relay refused or did not answer, or the offer cannot be answered.
     pub fn answer(relay: &RelayConfig, offer_sdp: &str, hears_owner: bool) -> Result<(AnswerSession, String), RelayError> {
+        let (session, sdp) = Answerer::answer_sdp(relay, offer_sdp)?;
+        Ok((session, answer_line(&sdp, hears_owner)))
+    }
+
+    /// [`Answerer::answer`], giving the answer's SDP itself.
+    ///
+    /// # Errors
+    /// The same.
+    pub fn answer_sdp(relay: &RelayConfig, offer_sdp: &str) -> Result<(AnswerSession, String), RelayError> {
         let path = TurnPath::allocate(relay)?;
         path.permit(offer_sdp);
         let handle = path.handle();
         let (session, sdp) = Streamer::answer(Box::new(path), offer_sdp)?;
         let session = AnswerSession { session: Arc::new(session), voice: Mutex::new(None), seen: AtomicBool::new(false), path: handle };
-        Ok((session, answer_line(&sdp, hears_owner)))
+        Ok((session, sdp))
     }
 }
 
