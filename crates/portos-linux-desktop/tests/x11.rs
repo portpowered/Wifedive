@@ -223,8 +223,8 @@ mod linux {
         assert_eq!(monitors.len(), 1, "{monitors:?}");
         assert!(monitors[0].primary);
         assert_eq!(monitors[0].rect, Rect { x: 0, y: 0, width: 800, height: 600 });
-        conn.destroy_window(back).unwrap();
-        conn.flush().unwrap();
+        // The observer asks on its own connection: the server has closed the window once this returns.
+        conn.destroy_window(back).unwrap().check().unwrap();
         assert_eq!(observer.window(back).unwrap(), None, "a closed window is gone");
     }
 
