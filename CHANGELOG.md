@@ -11,6 +11,13 @@ Each release also calls out every change to permissions, data retention, network
 - `skydive-roborock` reaches a TURN relay over TCP: `--turn "turn:host:port?transport=tcp"` for
   `join`, `answer` and `check`.
 
+### Security and privacy
+
+- With `transport=tcp`, `skydive-roborock` opens a TCP connection to the TURN relay you name. It is
+  not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password
+  is never sent, only a hash made with it. The relay's username is readable on the way, as it is over
+  UDP.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
