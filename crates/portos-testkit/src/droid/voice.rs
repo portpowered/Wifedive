@@ -16,7 +16,13 @@ use crate::workspace_bin;
 pub fn fake_voice_folder(home: &Path) -> std::io::Result<PathBuf> {
     let folder = home.join("voice");
     std::fs::create_dir_all(&folder)?;
-    std::fs::copy(workspace_bin("portos-fake-voice"), folder.join(format!("pocket-tts{}", std::env::consts::EXE_SUFFIX)))?;
+    let program = workspace_bin("portos-fake-voice");
+    // Not a copy: a program another test starts meanwhile would hold the new file open for writing for a
+    // moment, and Linux does not run a file that is.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(program, folder.join("pocket-tts"))?;
+    #[cfg(not(unix))]
+    std::fs::copy(program, folder.join("pocket-tts.exe"))?;
     for file in ["model.yaml", "voice.safetensors"] {
         std::fs::write(folder.join(file), "nothing: the voice is made up")?;
     }

@@ -17,7 +17,8 @@ docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:dev .
 scripts/droid-runner-container-test.sh droid-runner:dev droid-mock:dev
 ```
 
-The first build downloads the voice (68 MB) from PyPI and Hugging Face, by checksum. The test starts the
+The first build downloads the voice's program (source from PyPI, its crates from crates.io and GitHub)
+and its model (68 MB, from Hugging Face). The test starts the
 released image next to `droid-mock`: a control plane, a robot in a simulated room
 with a WebRTC camera, a scripted model, a TURN relay and a viewer. The two containers share a network
 namespace that has only a loopback address, so nothing real can be reached and no key is real.

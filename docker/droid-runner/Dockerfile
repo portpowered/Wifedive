@@ -5,9 +5,9 @@
 #   docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:<tag> .
 #
 # The image holds only the binary and its voice (/opt/voice) on distroless (glibc, libstdc++, CA
-# certificates): no shell, no key and no mock. Everything a run needs comes in environment variables. It makes outbound connections
-# only and listens on no port. Run it with a read-only root filesystem: it writes in /tmp and in the
-# agent's folder, mounted below /agents.
+# certificates): no shell, no key and no mock. Everything a run needs comes in environment variables.
+# It makes outbound connections only and listens on no port. Run it with a read-only root filesystem:
+# it writes in /tmp and in the agent's folder, mounted below /agents.
 #
 # OpenH264 is built from its bundled source, which Cisco's H.264 patent licence does not cover.
 
@@ -28,7 +28,8 @@ RUN cargo build --release --locked -p portos-testkit --features droid --bin droi
  && install -m 0755 -s target/release/droid-mock /droid-mock
 
 # The droid's voice: Kyutai's Pocket TTS, its program and its English model with 7 million parameters.
-# Everything is pinned by its checksum. The program is the Rust one in the PyPI source package; it needs
+# What is downloaded is pinned: the source and the model by checksum here, the crates by the source's
+# Cargo.lock. The program is the Rust one in the PyPI source package; it needs
 # a CPU with AVX2 (x86-64-v3).
 FROM rust:1.100-slim-bookworm AS voice
 RUN apt-get update \

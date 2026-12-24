@@ -42,9 +42,6 @@ fn what_goes_wrong_is_said_without_the_text() {
         assert!(e.contains(why) && !e.contains("secretword"), "{e}");
     }
     assert!(voice.say("Hello.", &|| false).is_ok(), "the next sentence is said");
-    let e = voice.with_limit(Duration::from_millis(100)).say("hang secretword", &|| false).unwrap_err();
-    assert!(e.contains("took longer") && !e.contains("secretword"), "{e}");
-
     let e = PocketVoice::new(tempfile::tempdir().unwrap().path().into(), &std::env::temp_dir()).err().unwrap();
     assert!(e.contains("has no pocket-tts"), "{e}");
 }
@@ -56,10 +53,24 @@ fn a_voice_that_is_stopped_leaves_no_program_behind() {
     let from = Instant::now();
     assert!(voice.say("hang", &|| pid.exists() || from.elapsed() > LIMIT).is_err());
     assert!(from.elapsed() < LIMIT, "it never started");
-    // It is waited for before `say` returns, so its number is free again.
-    #[cfg(target_os = "linux")]
-    {
-        let pid = std::fs::read_to_string(pid).unwrap();
+    gone(&pid);
+}
+
+#[test]
+fn a_voice_that_takes_too_long_is_ended() {
+    let (_home, work, voice) = rig();
+    let from = Instant::now();
+    let e = voice.with_limit(Duration::from_secs(2)).say("hang secretword", &|| false).unwrap_err();
+    assert!(e.contains("took longer") && !e.contains("secretword"), "{e}");
+    assert!(from.elapsed() < LIMIT);
+    gone(&work.join("voice.pid"));
+}
+
+/// The program that wrote its number in `file` has ended. It is waited for before `say` returns, so its
+/// number is free again.
+fn gone(file: &std::path::Path) {
+    let pid = std::fs::read_to_string(file).unwrap();
+    if cfg!(target_os = "linux") {
         assert!(!std::path::Path::new("/proc").join(pid).exists(), "it still runs");
     }
 }
