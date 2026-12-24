@@ -77,6 +77,9 @@ impl Run<'_> {
         let mut exit = end.exit.clone();
         let halt = self.live.as_ref().and_then(|live| {
             live.slot.hold(Hold::Ending, true);
+            if let Some(speech) = &live.speech {
+                speech.hush();
+            }
             let (app, slot) = (Arc::clone(&live.app), Arc::clone(&live.slot));
             start("droid-halt", move || {
                 app.halt();

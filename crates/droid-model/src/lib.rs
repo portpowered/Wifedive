@@ -18,12 +18,18 @@ use std::path::{Path, PathBuf};
 pub use skydive::{Button, Credentials, Frame, Frames, InputError, InputSink, Key, Size, Stop, Surface, surface};
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
 
+/// Is told what the model writes.
+pub type Writes = Box<dyn FnMut(&str) + Send>;
+
 /// What a call is made of.
 pub struct CallSetup {
     /// The picture the model sees.
     pub surface: Surface,
     /// Where the model's clicks and keys go.
     pub input: Box<dyn InputSink>,
+    /// Told of each text the model writes on the picture with its text tool, once it is whole.
+    /// Return quickly.
+    pub writes: Option<Writes>,
     /// The call's first message.
     pub instructions: String,
     /// The folder with what the model remembers; `None` keeps everything in memory.

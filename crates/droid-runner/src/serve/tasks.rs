@@ -158,12 +158,20 @@ fn clip(text: &str, max: usize) -> String {
 
 /// What the model is told about these words, after the panel's own guide.
 #[must_use]
-pub fn guide(may_pick_name: bool) -> String {
-    let mut text = "People give you numbered tasks as messages. You cannot speak: to say something, click the MOVE line, type one of \
-        these and press Enter. `done 2 the floor is clean` when task 2 is finished, with how it went. `drop 2 the door is shut` when it \
+pub fn guide(may_pick_name: bool, speaks: bool) -> String {
+    let mut text = "People give you numbered tasks as messages. ".to_owned();
+    text.push_str(if speaks {
+        "You have a voice: from your first task on, what you write inside the picture with your text tool (text1) is said aloud in \
+         English by the device, for whoever is near it. Speak in one or two short plain sentences at a time (what is past 300 \
+         characters is not said), and write nothing there that is not meant to be heard. Your tasks are settled in writing: "
+    } else {
+        "You cannot speak: to say something, "
+    });
+    text.push_str(
+        "click the MOVE line, type one of these and press Enter. `done 2 the floor is clean` when task 2 is finished, with how it went. `drop 2 the door is shut` when it \
         cannot be done, with why. `tell I am in the kitchen` to tell the people watching something. Settle every task with done or drop. \
-        With no task left, stay still and wait."
-        .to_owned();
+        With no task left, stay still and wait.",
+    );
     if may_pick_name {
         text.push_str(" You have no name yet: pick a short friendly one now and type it as `name Rover`.");
     }

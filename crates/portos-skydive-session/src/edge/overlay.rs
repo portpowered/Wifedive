@@ -14,7 +14,7 @@ use super::{EffectSink, LoopClock, Refused};
 use crate::rings::InRing;
 
 mod fake;
-pub use fake::{FakeOverlay, Recorded};
+pub use fake::{FakeOverlay, LabelTap, Recorded};
 mod lane;
 mod paint;
 mod queue;

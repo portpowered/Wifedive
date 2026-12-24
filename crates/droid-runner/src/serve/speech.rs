@@ -1,0 +1,318 @@
+//! The droid's speech: what the model writes on the picture is said aloud on the device's speaker.
+//!
+//! [`Speech::writer`] takes the text and returns at once. One thread turns it into sound with a
+//! [`Voice`], a sentence at a time, and plays each when the speaker is free. While the device is
+//! held (a person has taken over, the run is ending) nothing is said: what waits is thrown away,
+//! and so is what is written meanwhile. A sentence that has started plays to its end, because a
+//! speaker cannot be told to stop.
+//!
+//! Speech is never worth a run: when it begins to fail that is noted, and the droid goes on. The next
+//! text is tried all the same.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use droid_devices::{RobotError, Speaker as _};
+use droid_model::Writes;
+
+use super::device::DeviceSlot;
+use super::folder::EventKind;
+use super::journal::Journal;
+use super::time::RunTime;
+
+/// The most texts that wait while another is said. Past that the oldest is dropped.
+const WAITING_MAX: usize = 3;
+/// A text that has not started this long after it was written is no longer worth saying. Nor is the
+/// rest of one whose next sentence waited this long for the speaker.
+const STALE: Duration = Duration::from_secs(30);
+/// The most characters of one text that are said: about 20 seconds.
+const TEXT_MAX: usize = 300;
+/// A sentence longer than this is cut between two words, so that a hold is noticed soon enough.
+const SENTENCE_MAX: usize = 150;
+/// How often a busy speaker is asked again.
+const BUSY_POLL: Duration = Duration::from_millis(50);
+/// How long closing waits for the thread.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// Turns text into sound.
+pub trait Voice: Send + Sync {
+    /// `text` as 48 kHz mono samples. Blocks; gives up soon after `stopped` says so.
+    ///
+    /// # Errors
+    /// Why there is no sound, in words for the run's log of events. Never the text itself.
+    fn say(&self, text: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<i16>, String>;
+}
+
+struct Text {
+    sentences: Vec<String>,
+    written: Duration,
+}
+
+#[derive(Default)]
+struct State {
+    waiting: VecDeque<Text>,
+    /// Rises with every hush: what was begun before the last one is not finished.
+    hushed: u64,
+    closed: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    news: Condvar,
+    slot: Arc<DeviceSlot>,
+    voice: Arc<dyn Voice>,
+    journal: Journal,
+    time: RunTime,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hush(&self) {
+        let mut state = self.state();
+        state.hushed += 1;
+        state.waiting.clear();
+    }
+
+    /// Whether what was begun at `since` (a count of hushes) is not to go on.
+    fn stopped(&self, since: u64) -> bool {
+        let state = self.state();
+        state.closed || state.hushed != since
+    }
+
+    fn write(&self, text: &str) {
+        let sentences = sentences(text);
+        if sentences.is_empty() {
+            return;
+        }
+        // With the state locked: a hold that comes on after this look is followed by a hush.
+        let mut state = self.state();
+        if state.closed || self.slot.held().is_some() {
+            return;
+        }
+        if state.waiting.len() >= WAITING_MAX {
+            state.waiting.pop_front();
+            tracing::info!("the droid writes faster than it can speak: a text was not said");
+        }
+        state.waiting.push_back(Text { sentences, written: self.time.now() });
+        self.news.notify_all();
+    }
+
+    /// The next text and the count of hushes it belongs to; `None` once closed.
+    fn next(&self) -> Option<(Text, u64)> {
+        let mut state = self.state();
+        loop {
+            if state.closed {
+                return None;
+            }
+            if let Some(text) = state.waiting.pop_front() {
+                if self.time.now().saturating_sub(text.written) < STALE {
+                    return Some((text, state.hushed));
+                }
+                tracing::info!("a text waited too long and was not said");
+                continue;
+            }
+            state = self.news.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Plays `sound` once the speaker is free. `Ok(false)` when it was stopped, or `until` came, before
+    /// that.
+    fn play(&self, sound: &[i16], since: u64, until: Duration) -> Result<bool, RobotError> {
+        loop {
+            if self.stopped(since) {
+                return Ok(false);
+            }
+            if self.time.now() >= until {
+                tracing::info!("the speaker was busy for too long: a text was not said");
+                return Ok(false);
+            }
+            match self.slot.play(sound) {
+                Ok(()) => return Ok(true),
+                Err(RobotError::SoundBusy) => self.time.sleep(BUSY_POLL),
+                Err(_) if self.slot.held().is_some() => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Says `text`. An error is why it could not, in words for the log of events.
+    fn say(&self, text: &Text, since: u64) -> Result<(), String> {
+        let mut said = String::new();
+        let mut outcome = Ok(());
+        for sentence in &text.sentences {
+            let stopped = || self.stopped(since);
+            let result = self.voice.say(sentence, &stopped).and_then(|sound| {
+                let from = if said.is_empty() { text.written } else { self.time.now() };
+                // What a voice returns once stopped is thrown away in `play`.
+                self.play(&sound, since, from + STALE).map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(true) => {
+                    if !said.is_empty() {
+                        said.push(' ');
+                    }
+                    said.push_str(sentence);
+                }
+                Ok(false) => break,
+                Err(_) if stopped() => break,
+                Err(e) => {
+                    outcome = Err(e);
+                    break;
+                }
+            }
+        }
+        if !said.is_empty() {
+            self.journal.note(EventKind::AgentMessage, format!("Said aloud: {said}"), None);
+        }
+        outcome
+    }
+
+    fn run(&self) {
+        let mut failing = false;
+        while let Some((text, since)) = self.next() {
+            let Err(why) = self.say(&text, since) else {
+                failing = false;
+                continue;
+            };
+            tracing::warn!(why, "a text could not be said");
+            if !failing {
+                self.journal.note(EventKind::Error, format!("The droid could not speak: {why}"), None);
+            }
+            failing = true;
+        }
+    }
+}
+
+/// A run's speech, on a thread of its own until it is dropped.
+pub struct Speech {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Speech {
+    /// Speech through `slot`'s speaker.
+    ///
+    /// # Errors
+    /// The thread could not be started.
+    pub fn start(voice: Arc<dyn Voice>, slot: Arc<DeviceSlot>, journal: Journal, time: RunTime) -> std::io::Result<Speech> {
+        let shared = Arc::new(Shared { state: Mutex::default(), news: Condvar::new(), slot, voice, journal, time });
+        let thread = {
+            let shared = Arc::clone(&shared);
+            std::thread::Builder::new().name("droid-speech".into()).spawn(move || shared.run())?
+        };
+        Ok(Speech { shared, thread: Some(thread) })
+    }
+
+    /// Takes what a model writes.
+    pub fn writer(&self) -> Writes {
+        let shared = Arc::clone(&self.shared);
+        Box::new(move |text| shared.write(text))
+    }
+
+    /// Throws away what is not playing yet.
+    pub fn hush(&self) {
+        self.shared.hush();
+    }
+}
+
+impl Drop for Speech {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state();
+            state.closed = true;
+            state.waiting.clear();
+        }
+        self.shared.news.notify_all();
+        let Some(thread) = self.thread.take() else { return };
+        // A device can take long to answer: the thread ends by itself after that.
+        let deadline = Instant::now() + CLOSE_WAIT;
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1)); // a poll interval inside a deadline loop
+        }
+    }
+}
+
+/// `text` as sentences to say, without what cannot be said; empty when nothing is left.
+fn sentences(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut sentence = String::new();
+    let mut end = |sentence: &mut String| {
+        let words = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+        sentence.clear();
+        if words.chars().any(char::is_alphanumeric) {
+            found.push(words);
+        }
+    };
+    let short = shorten(text, TEXT_MAX);
+    let mut chars = short.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => end(&mut sentence),
+            '.' | '!' | '?' => {
+                sentence.push(c);
+                // Not in "3.5", nor between the marks of "?!".
+                if chars.peek().is_none_or(|next| next.is_whitespace()) {
+                    end(&mut sentence);
+                }
+            }
+            c if c.is_whitespace() => {
+                if sentence.chars().count() >= SENTENCE_MAX {
+                    end(&mut sentence);
+                } else {
+                    sentence.push(' ');
+                }
+            }
+            c if c.is_alphanumeric() || ",;:'’\"()-–—%&+/°$€£@#".contains(c) => sentence.push(c),
+            // Emoji, control characters and the like.
+            _ => sentence.push(' '),
+        }
+    }
+    end(&mut sentence);
+    found
+}
+
+/// `text` up to `max` characters, cut between two words where there are any.
+fn shorten(text: &str, max: usize) -> &str {
+    let Some((cut, next)) = text.char_indices().nth(max) else { return text };
+    let head = &text[..cut];
+    if next.is_whitespace() {
+        return head;
+    }
+    head.rfind(char::is_whitespace).map_or(head, |space| &head[..space])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_said_a_sentence_at_a_time() {
+        assert_eq!(
+            sentences("Hi! I'm in the kitchen.  It is 3.5 m wide\nReally?!"),
+            ["Hi!", "I'm in the kitchen.", "It is 3.5 m wide", "Really?!"]
+        );
+        assert_eq!(sentences("Größe 5°, déjà vu"), ["Größe 5°, déjà vu"]);
+    }
+
+    #[test]
+    fn what_cannot_be_said_is_left_out() {
+        assert_eq!(sentences("Hello 👋 there\u{7}!"), ["Hello there !"]);
+        for nothing in ["", "  \n ", "👋", "...", "→ ?!"] {
+            assert_eq!(sentences(nothing), [""; 0], "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_cut_between_words() {
+        let long = "word ".repeat(100);
+        let said = sentences(&long);
+        assert_eq!(said.join(" ").split(' ').count(), 60);
+        assert!(said.iter().all(|s| s.len() <= SENTENCE_MAX + 5), "{said:?}");
+        assert_eq!(sentences(&"é".repeat(400)), ["é".repeat(300)]);
+    }
+}

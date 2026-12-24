@@ -59,6 +59,9 @@ Run `wifedive check --json` for a local report of compiled capabilities.
   latency report such as `wifedive run --race --report`.
 - `ConfigBuilder::on_sent(|unit, keyframe| ..)` gets each H.264 access unit the model is sent,
   for recording. Nothing is written to disk unless you write it.
+- `ConfigBuilder::on_label(|text| ..)` gets the text of each label the model draws on the picture
+  (its `text1` ink), once it is finished. Labels are shown nowhere else, so a host can read them
+  out. One placed outside the picture is not told. It runs on a drawing thread: return quickly.
 
 ## The input sink
 
