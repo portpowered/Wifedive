@@ -30,7 +30,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-rm -f "/Library/LaunchDaemons/$LABEL.plist" /usr/local/bin/portos
+rm -f "/Library/LaunchDaemons/$LABEL.plist" /usr/local/bin/portos /usr/local/bin/wifedive /usr/local/bin/portos-mac-backend
 rm -rf /usr/local/lib/portos /usr/local/share/doc/portos
 pkgutil --forget "$IDENTIFIER" >/dev/null 2>&1 || true
 

@@ -65,13 +65,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is paused with the macOS release (release.yml PAUSED_TARGETS).
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace --release --locked
+      - run: sh scripts/build_wifedive.sh release --workspace
+        shell: bash
         timeout-minutes: 10

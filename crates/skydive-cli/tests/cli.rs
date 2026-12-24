@@ -1,4 +1,4 @@
-//! The `skydive` binary as people run it: the grid game without a model, the desktop refusals (on
+//! The `wifedive` binary as people run it: the grid game without a model, the desktop refusals (on
 //! macOS, on Windows with the model, and on Linux without an X11 display or a display grant), the
 //! guarded Linux desktop against a private Xvfb, `check`, and saved sessions. Temporary store
 //! folders only; the calls talk to the fake model server on loopback.
@@ -15,7 +15,7 @@ use portos_testkit::skydive::{FakeSkydive, Script};
 const RUN_LIMIT: Duration = Duration::from_secs(90);
 
 fn bin() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_skydive"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_wifedive"));
     // Nothing from the environment: the store is always named by the test.
     c.env_remove("SKYDIVE_STORE").env_remove("SKYDIVE_ERROR_FORMAT").env("RUST_LOG", "warn");
     c
@@ -78,6 +78,13 @@ fn ok(out: &Output) -> String {
 
 fn entries(dir: &Path) -> usize {
     std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn public_command_is_wifedive() {
+    assert!(option_env!("CARGO_BIN_EXE_skydive").is_none());
+    assert_eq!(ok(&run(&["--version"])).trim(), concat!("wifedive ", env!("CARGO_PKG_VERSION")));
+    assert!(ok(&run(&["run", "--help"])).contains("Usage: wifedive run"));
 }
 
 #[test]
@@ -309,14 +316,14 @@ fn the_grid_call_opens_and_ends_against_the_test_server() {
     assert!(fake.offers() >= 1, "{t}");
 }
 
-/// `skydive test` takes its spans in whole seconds, within limits: a zero span is a usage error.
+/// `wifedive test` takes its spans in whole seconds, within limits: a zero span is a usage error.
 #[test]
 fn the_self_test_refuses_a_zero_capture_span() {
     let out = run(&["test", "--seconds", "0"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
 
-/// On a private Xvfb, `skydive test` binds to `DISPLAY`, captures, and skips what sends input; with
+/// On a private Xvfb, `wifedive test` binds to `DISPLAY`, captures, and skips what sends input; with
 /// `--input` the guarded XTEST moves land there and are not taken for a person's.
 #[cfg(target_os = "linux")]
 #[test]
@@ -340,4 +347,26 @@ fn the_self_test_without_a_display_fails_with_its_reason() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(text(&out).contains("✗ session"), "{}", text(&out));
     assert_eq!(error_json(&out)["error"]["reason"], "SELF_TEST_FAILED");
+}
+
+#[test]
+fn application_run_persists_media_and_reopens_the_same_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().to_str().unwrap();
+    let args = ["run", "--application", "ring-camera", "--no-agent", "--session-id", "room", "--store", store];
+    assert_eq!(run(&args).status.code(), Some(2));
+    assert_eq!(entries(tmp.path()), 0);
+    ok(&run(&[args.as_slice(), &["--simulate", "--record", "--snapshot", "--timings"]].concat()));
+    let session = tmp.path().join("room");
+    let memory = session.join("memories");
+    let board = std::fs::read(memory.join("board.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&board).unwrap();
+    assert!(memory.join(v["pictures"][0].as_str().unwrap()).is_file());
+    assert!(memory.join(v["clips"][0].as_str().unwrap()).join("timeline.jsonl").is_file());
+    assert!(std::fs::read_to_string(memory.join("timings.jsonl")).unwrap().contains("client_render_us"));
+    ok(&run(&["run", "--application", "notes", "--no-agent", "--session-id", "room", "--store", store]));
+    assert_eq!(board, std::fs::read(memory.join("board.json")).unwrap());
+    let runs = std::fs::read_to_string(session.join("runs.jsonl")).unwrap();
+    assert_eq!(runs.lines().count(), 2);
+    assert!(runs.contains(v["clips"][0].as_str().unwrap()));
 }

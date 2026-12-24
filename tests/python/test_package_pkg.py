@@ -50,6 +50,8 @@ class PkgTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
+        for name in ("portos-mac-backend", "wifedive"):
+            (self.build / name).write_bytes(name.encode())
         (self.build / "portos").write_bytes(b"\xcf\xfa\xed\xfe portos\r\n")
         for worker in ("portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"):
             (self.build / worker).write_bytes(b"\xcf\xfa\xed\xfe " + worker.encode())
@@ -69,6 +71,8 @@ class PkgTests(unittest.TestCase):
             [
                 "Library/LaunchDaemons/com.portoperatingsystem.portos.daemon.plist",
                 "usr/local/bin/portos",
+                "usr/local/bin/portos-mac-backend",
+                "usr/local/bin/wifedive",
                 "usr/local/lib/portos/managed",
                 "usr/local/lib/portos/plugins/agent/bin/codex",
                 "usr/local/lib/portos/plugins/agent/bin/codex-code-mode-host",
@@ -84,6 +88,7 @@ class PkgTests(unittest.TestCase):
                 "usr/local/lib/portos/plugins/agent/licenses/codex/NOTICE",
                 "usr/local/lib/portos/plugins/agent/plugin.toml",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
+                "usr/local/lib/portos/plugins/computer-use/bin/portos-mac-backend",
                 "usr/local/lib/portos/plugins/computer-use/config.schema.json",
                 "usr/local/lib/portos/plugins/computer-use/plugin.toml",
                 "usr/local/lib/portos/plugins/rtc-receiver/bin/portos-rtc-receiver-worker",
@@ -91,6 +96,7 @@ class PkgTests(unittest.TestCase):
                 "usr/local/lib/portos/plugins/rtc-receiver/plugin.toml",
                 "usr/local/lib/portos/uninstall.sh",
                 "usr/local/share/doc/portos/README.md",
+                "usr/local/share/doc/portos/WIFEDIVE.md",
             ],
         )
         self.assertEqual(sorted(p.name for p in scripts.iterdir()), ["postinstall", "preinstall"])
@@ -100,11 +106,14 @@ class PkgTests(unittest.TestCase):
             executable,
             {
                 "usr/local/bin/portos",
+                "usr/local/bin/portos-mac-backend",
+                "usr/local/bin/wifedive",
                 "usr/local/lib/portos/plugins/agent/bin/codex",
                 "usr/local/lib/portos/plugins/agent/bin/codex-code-mode-host",
                 "usr/local/lib/portos/plugins/agent/bin/portos-agent-worker",
                 "usr/local/lib/portos/plugins/agent/bin/portos-avatar",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
+                "usr/local/lib/portos/plugins/computer-use/bin/portos-mac-backend",
                 "usr/local/lib/portos/plugins/rtc-receiver/bin/portos-rtc-receiver-worker",
                 "usr/local/lib/portos/uninstall.sh",
                 "scripts/preinstall",

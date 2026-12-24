@@ -133,7 +133,10 @@ class PackageTests(unittest.TestCase):
         self.assertIn(first.name, (root.name + ".zip", root.name + ".tar.gz"))
         names = sorted(str(p.relative_to(root)).replace(os.sep, "/") for p in root.rglob("*") if p.is_file())
         exe = package.EXE
-        expected = [f"portos{exe}", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
+        expected = [f"portos{exe}", f"wifedive{exe}", "WIFEDIVE.md", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
+        if package.host_platform().startswith("macos-"):
+            expected += ["portos-mac-backend", "plugins/computer-use/bin/portos-mac-backend"]
+            self.assertEqual((root / "portos-mac-backend").read_bytes(), (root / "plugins/computer-use/bin/portos-mac-backend").read_bytes())
         expected.append(f"plugins/computer-use/bin/portos-computer-use-worker{exe}")
         if not package.host_platform().startswith("linux-"):
             # The RTC receiver ships on Windows and macOS.
@@ -224,6 +227,13 @@ class PackageTests(unittest.TestCase):
             return done.stdout
 
         self.assertRegex(portos("--version"), r"^portos \d+\.\d+\.\d+")
+        self.assertFalse((root / f"skydive{package.EXE}").exists())
+        self.assertEqual((root / "WIFEDIVE.md").read_bytes(), package.WIFEDIVE_GUIDE.read_bytes())
+        cli = str(root / f"wifedive{package.EXE}")
+        self.assertRegex(subprocess.check_output([cli, "--version"], text=True, timeout=30), r"^wifedive \d+\.")
+        subprocess.run([cli, "run", "--application", "ring", "--simulate", "--no-agent",
+                        "--session-id", "packaged", "--store", str(self.tmp / "store"), "--macro", "nod"],
+                       check=True, capture_output=True, timeout=30)
         portos("init")
         portos("plugin", "install", "--from", str(root / "plugins" / "computer-use"))
         if not package.host_platform().startswith("linux-"):
@@ -302,7 +312,7 @@ class UsageTests(unittest.TestCase):
             codex = codex_fixture.codex_args(*codex_fixture.fake_release(Path(empty) / "codex"))
             code, _, err = run_package("--target-dir", empty, "--profile", "release", "--out", empty, *codex)
         self.assertEqual(code, 1)
-        self.assertIn("cargo build --workspace --release", err)
+        self.assertIn("sh scripts/build_wifedive.sh release --workspace", err)
 
 
 if __name__ == "__main__":

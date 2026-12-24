@@ -37,6 +37,7 @@ docs/
   guides/                      # task-oriented, mirrored to the website for customer-facing ones
     install-windows.md  install-macos.md  install-linux.md  install-cli-archive.md
     connect-to-port-os.md  computer-use-permissions.md  use-with-ai-assistants.md
+    wifedive-quickstart.md     #   standalone CLI, camera controls, sessions and Notes
     quick-start.md             #   install, link with a device code, share a device
     getting-started.md         #   daemon, CLI and plugins in one path
     run-as-daemon.md  embed-app-server.md  local-mcp-codex-claude.md

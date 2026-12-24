@@ -50,6 +50,12 @@ impl Viewer {
     /// Makes the offer: H.264 video to receive, Opus audio both ways, full ICE with the path's
     /// candidates. Returns the viewer and the SDP offer.
     pub fn offer(path: Box<dyn PacketPath>, opts: ViewerOptions) -> Result<(Viewer, String), RtcError> {
+        Self::offer_with_speaker(path, opts, true)
+    }
+
+    /// Offer receive-only Opus when another shared viewer owns the device speaker.
+    pub fn offer_with_speaker(path: Box<dyn PacketPath>, opts: ViewerOptions, speaker: bool) -> Result<(Viewer, String), RtcError> {
+        let direction = if speaker { Direction::SendRecv } else { Direction::RecvOnly };
         if !opts.video && !opts.audio {
             return Err(RtcError::Sdp("an offer needs video or audio".into()));
         }
@@ -68,8 +74,7 @@ impl Viewer {
             rtc.add_local_candidate(candidate);
         }
         let mut api = rtc.sdp_api();
-        let audio_mid =
-            opts.audio.then(|| api.add_media(StrKind::Audio, Direction::SendRecv, Some("skydive".into()), Some("voice".into()), None));
+        let audio_mid = opts.audio.then(|| api.add_media(StrKind::Audio, direction, Some("skydive".into()), Some("voice".into()), None));
         let video_mid =
             opts.video.then(|| api.add_media(StrKind::Video, Direction::RecvOnly, Some("skydive".into()), Some("camera".into()), None));
         let (offer, pending) = api.apply().ok_or_else(|| RtcError::Sdp("str0m made no offer".into()))?;
@@ -91,7 +96,7 @@ impl Viewer {
         let (frames_tx, frames_rx) = mpsc::sync_channel::<VideoFrame>(1);
         let (audio_tx, audio_rx) = mpsc::sync_channel::<AudioChunk>(AUDIO_QUEUE);
         let on_packet: PacketHook = Arc::new(Mutex::new(None));
-        let audio_out = AudioOut::new(out_tx)?;
+        let audio_out = AudioOut::for_speaker(out_tx)?;
 
         let mut session = ViewerSession {
             shared: Arc::clone(&shared),
@@ -196,9 +201,19 @@ impl ViewerSession {
     /// Sends 48 kHz mono PCM, in 20 ms Opus frames (a remainder waits for the next call).
     /// Dropped before the session is connected.
     pub fn send_audio(&self, pcm: &[i16]) {
-        if self.audio_enabled {
-            self.audio_out.lock().unwrap_or_else(PoisonError::into_inner).push(pcm, self.shared.connected());
-        }
+        let _ = self.try_audio(pcm);
+    }
+
+    /// False if the encoder or network queue dropped any of these samples.
+    #[must_use]
+    pub fn try_audio(&self, pcm: &[i16]) -> bool {
+        self.audio_enabled && self.audio_out.lock().unwrap_or_else(PoisonError::into_inner).push(pcm, self.shared.connected())
+    }
+
+    /// Opus packets successfully submitted to the RTC writer (not a remote playout acknowledgement).
+    #[must_use]
+    pub fn outgoing_audio(&self) -> u64 {
+        self.shared.outgoing_audio.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether the answer took the audio this side sends: [`ViewerSession::send_audio`] goes

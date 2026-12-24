@@ -1,6 +1,6 @@
 # Install the `portos` archive
 
-The standalone archive is one folder that holds the `portos` binary and the bundled computer-use plugin. You install it for your own account, in a folder you own, without administrator rights, and it updates itself with `portos update`. If you want Port OS to run at boot as a system service instead, use a package; see [running as a daemon or service](run-as-daemon.md).
+The standalone archive is one folder that includes `portos`, [`wifedive`](wifedive-quickstart.md) and the bundled computer-use plugin. You install it for your own account, in a folder you own, without administrator rights, and it updates itself with `portos update`. If you want Port OS to run at boot as a system service instead, use a package; see [running as a daemon or service](run-as-daemon.md).
 
 > **Status (pre-release).** Archives are published as pre-releases on [GitHub](https://github.com/portpowered/portos-wifedive/releases), or you build one yourself, as below. They are not signed: macOS archives are not notarized and Windows binaries carry no Authenticode signature. Each archive has a SHA-256 checksum in `SHA256SUMS`, and nothing more. The [changelog](../../CHANGELOG.md) and the [release plan](../release-plan.md#6-artifacts-per-release) describe what exists so far.
 
@@ -13,6 +13,9 @@ It holds one folder with the same name as the archive:
 | Path | What it is |
 |---|---|
 | `portos` (`portos.exe` on Windows) | The daemon, the CLI, the embedded app-server and the local MCP server |
+| `wifedive` (`wifedive.exe` on Windows) | Application controller and session CLI |
+| `WIFEDIVE.md` | [Wifedive quickstart](wifedive-quickstart.md) |
+| `portos-mac-backend` (macOS only) | Window control helper for `wifedive computer-use` |
 | `portosw.exe` (Windows only) | Runs the daemon without a console window, for the logon task that `portos service install` creates |
 | `plugins/computer-use/` | The bundled computer-use plugin (`plugin.toml`, `config.schema.json` and `bin/portos-computer-use-worker`), ready for `portos plugin install --from` |
 | `plugins/rtc-receiver/` (Windows and macOS) | The [RTC receiver](rtc-receiver.md) plugin, laid out the same way |
@@ -21,14 +24,14 @@ It holds one folder with the same name as the archive:
 | `agents/` (Windows and macOS) | The characters of the agents the tray offers: VRM models (`<id>/model.vrm`) and character packs (`<id>/character.json` and its files, such as Claudia's), and their licences in `NOTICE.md` |
 | `README.md` | The project README, and any `LICENSE` file the repository has |
 
-Keep these files together. `portos update` replaces the binary, `plugins/` and `portosw.exe` as one, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.
+Keep these files together. `portos update` updates both CLIs, the quickstart, `plugins/` and the platform helper together, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.
 
 ## Build the archive
 
 Build on the system you want to install on; the script packages only that system's build. You need the Rust toolchain and Python 3 (see [CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
 ```sh
-cargo build --workspace --release
+sh scripts/build_wifedive.sh release --workspace
 python scripts/package.py
 ```
 

@@ -1,0 +1,146 @@
+# Wifedive CLI quickstart
+
+Use `wifedive` to run a camera controller, lights or a local workspace. The
+agent sees the active panel. It can switch tabs, but it cannot see your Mac
+desktop through an application run.
+
+## Install and try it offline
+
+The Port OS release archive puts `wifedive` next to `portos` and this guide
+(`WIFEDIVE.md`). Extract the whole directory and add it to PATH. Keep
+`portos-mac-backend` beside the CLI on macOS. The installers put the CLI in
+`/usr/local/bin` on macOS, `/usr/bin` on Debian and
+`%LOCALAPPDATA%\Programs\PortOS` on Windows.
+
+For a per-user Mac build from a checkout, install Rust and the Xcode command
+line tools, then run these commands from the repository root.
+
+```sh
+scripts/install_wifedive_mac.sh
+export PATH="$HOME/.local/bin:$PATH"
+open "$HOME/Applications/Wifedive.app"
+```
+
+Double-clicking the app opens the local Notes board named `workspace`.
+To try a simulated Ring with no account, run the following in a terminal.
+
+```sh
+wifedive --version
+wifedive check
+wifedive run --application ring --simulate --session-id demo --no-agent --view
+```
+
+Close the window, press Escape or use Ctrl-C to finish. Omit `--view` for
+headless use. The panel renders independently of the monitor refresh rate.
+
+## Connect a Ring camera
+
+Use your linked Port OS account or sign in with the separate `port` CLI.
+List endpoints, then copy the camera's full ID into the variable below.
+Use an endpoint ID, not an account token or a temporary WebRTC session ID.
+
+```sh
+port endpoint list --json
+export RING_ID='replace-with-the-camera-endpoint-id'
+wifedive run --application ring --endpoint-id "$RING_ID" --session-id room --view --no-agent
+```
+
+**Live runs can move the camera and make sounds in the room.** Ring plays
+a short start and end cue by default when it has speaker access. Toggle
+each cue beside **Init** and **End**. Tap a direction for a step or hold
+to pan. Release to stop. **STOP** also clears queued movement and sound.
+
+## Ask the agent to operate it
+
+Sign in to Codex first. Removing `--no-agent` sends the active panel and
+live camera audio to Skydive, including camera audio while on other tabs.
+The application path does not open the computer microphone.
+
+```sh
+wifedive run --application ring --endpoint-id "$RING_ID" --session-id room \
+  --view --timings --seconds 300 --thinking high --return-home \
+  --instructions "Pan slowly, save an image, then insert it on the Notes board."
+```
+
+`--return-home` estimates the starting position from movement receipts.
+Add `--snapshot` to save the first picture or `--record` for a clip.
+**Save image**, **Record** and **Stop rec** work in the panel too.
+`--timings` writes local, action, network and estimated model timings to
+`memories/timings.jsonl`. The server does not report exact inference time.
+
+## Macros and piano
+
+Run a preset or save and run a named movement and sound. Use `--simulate`
+in place of `--endpoint-id "$RING_ID"` to rehearse without a live camera.
+
+```sh
+wifedive run --application ring --endpoint-id "$RING_ID" --session-id room --no-agent --macro hello
+wifedive run --application ring --endpoint-id "$RING_ID" --session-id room --no-agent \
+  --define-macro 'wink=R0.2 L0.2|pop|80|50' --macro wink
+```
+
+The example turns right and left for 0.2 seconds each. Pop starts after
+80 ms at 50% gain. **New** opens the writer. **Preview** checks the draft
+locally. **Try Ring** sends it to the camera. **Save** keeps it.
+
+- **Session** is the default. Macros and pins live with Notes in
+  `<store>/<session-id>/memories/board.json`.
+- **Device** shares macros and cue settings across sessions for that camera
+  in `<store>/.ring/<endpoint-uuid>.json`. Removing a session leaves them intact.
+- Choose **Delete**, then tap a saved macro twice to confirm. **Done** exits
+  delete mode. A built-in is hidden for this session. **Restore** brings
+  back hidden presets. Reassign a cue or edit a dependent macro first.
+
+Open **Piano** from Ring or Roborock to play through the connected speaker
+when available. On macOS choose **Local** for the Mac or **Both** for both
+outputs. Local playback uses macOS `afplay`. A standalone Piano run opens
+without a camera.
+
+## Reopen a session and organize Notes
+
+```sh
+wifedive sessions
+wifedive sessions show room
+wifedive run --application notes --session-id room --view --no-agent
+```
+
+Use the same session ID for the board, media, counter and saved agent
+history. Reuse the Ring command and endpoint ID to reconnect the camera.
+On macOS the default store is `~/Library/Application Support/Skydive/sessions`.
+Use `--store PATH` consistently to keep data elsewhere. Local files are unencrypted.
+
+Use **+ Page** and the arrows beside the page number to manage pages.
+Text continues on a new page when full. **Prev** and **Next** browse saved
+images. Choose **Insert image**, then drag it in **Text** mode. **Draw**
+adds strokes. **Erase** removes the tapped stroke, picture or line of text.
+Press **Clear** or **Delete page** twice to confirm. **Undo** restores the
+last edit before you switch pages or close. Removing a picture from the
+board keeps its original in the session library.
+
+## More applications
+
+```sh
+wifedive run --application piano --session-id room --view --no-agent
+wifedive run --application clicker --session-id room --view --no-agent
+wifedive run --application roborock --simulate --session-id robot --view --no-agent
+wifedive run --application lights --endpoint-id "$LIGHT_ID" --session-id lamp --view --no-agent
+```
+
+Set `LIGHT_ID` from the endpoint list first. To drive a real Roborock,
+replace `--simulate` with its endpoint flag. A live run starts remote control.
+
+## Mac window control
+
+Use a separate local JSON-RPC process for computer control. This example
+checks permissions for a TextEdit session and exits.
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"status","params":{}}' | \
+  wifedive computer-use --app-id com.apple.TextEdit
+```
+
+Grant Screen Recording and Accessibility to the invoking app for window
+capture and input. For an interactive session, keep the process open,
+send `start-session`, then use its session ID for `list-windows`,
+`focus-window`, `observe` and `end-session`. Only the listed bundle IDs
+are allowed. Run `wifedive run --help` for all application flags.

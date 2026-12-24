@@ -105,8 +105,9 @@ pub struct Controller {
 
 /// Where the access token comes from: the stored link, which refreshes, or an injected token, which never does.
 enum Credentials {
-    Link(Tokens<HttpsClient, FileGrantStore>),
+    Link(Box<Tokens<HttpsClient, FileGrantStore>>),
     Injected(TokenSource),
+    Session(String),
 }
 
 impl Credentials {
@@ -114,6 +115,7 @@ impl Credentials {
         match self {
             Self::Link(tokens) => tokens.access_token().await,
             Self::Injected(source) => source.access_token(),
+            Self::Session(token) => Ok(token.clone()),
         }
     }
 
@@ -122,6 +124,7 @@ impl Credentials {
     async fn refresh_after_unauthorized(&self, rejected: &str) -> Result<String, RpcError> {
         match self {
             Self::Link(tokens) => tokens.refresh_after_unauthorized(rejected).await,
+            Self::Session(_) => Err(crate::token_source::expired()),
             Self::Injected(source) => source.access_token().ok().filter(|t| t != rejected).ok_or_else(crate::token_source::expired),
         }
     }
@@ -211,7 +214,7 @@ impl Controller {
         }
         let tokens = Tokens::open(HttpsClient::new().map_err(|e| ControllerError::Http(e.message))?, endpoints.clone(), store)
             .map_err(|e| ControllerError::Http(e.message))?;
-        Self::with(Credentials::Link(tokens), &endpoints)
+        Self::with(Credentials::Link(Box::new(tokens)), &endpoints)
     }
 
     /// The controller for an injected access token (see [`TokenSource`]), against the service
@@ -335,7 +338,7 @@ impl Controller {
             // A newer injected token refused too is still an expired token: nothing is stored to revoke.
             return Err(match self.tokens {
                 Credentials::Link(_) => ControllerError::Unauthorized,
-                Credentials::Injected(_) => ControllerError::TokenExpired,
+                Credentials::Injected(_) | Credentials::Session(_) => ControllerError::TokenExpired,
             });
         }
         Ok(second)
@@ -505,7 +508,12 @@ fn sent_reply(status: u16, body: &[u8]) -> Result<Sent, ControllerError> {
 }
 
 fn delivery_error(e: RequestError) -> ControllerError {
-    if e.code == "TIMED_OUT" {
+    let unknown = |code: &str| matches!(code.to_ascii_uppercase().replace('-', "_").as_str(), "TIMED_OUT" | "OUTCOME_UNKNOWN");
+    if unknown(&e.code)
+        || e.error.as_ref().is_some_and(|error| {
+            unknown(&error.code) || error.details.as_ref().and_then(|d| d.provider_code.as_deref()).is_some_and(unknown)
+        })
+    {
         return ControllerError::OutcomeUnknown;
     }
     match e.error {
@@ -548,6 +556,14 @@ impl BlockingController {
     /// See [`Controller::from_link`].
     pub fn from_link(home: &Home, device_client: &DeviceClientSection) -> Result<Self, ControllerError> {
         Ok(Self { runtime: Self::runtime()?, inner: Controller::from_link(home, device_client)? })
+    }
+
+    /// Use the current Port CLI session without persisting its token.
+    pub fn from_port_token(token: String) -> Result<(Self, Option<String>), ControllerError> {
+        let endpoints = Endpoints::from_config(&DeviceClientSection::default()).map_err(|e| ControllerError::Http(e.message))?;
+        let principal = crate::grant::principal_of(&token);
+        let inner = Controller::with(Credentials::Session(token), &endpoints)?;
+        Ok((Self { runtime: Self::runtime()?, inner }, principal))
     }
 
     /// See [`Controller::from_token_source`].

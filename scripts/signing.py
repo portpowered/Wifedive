@@ -77,7 +77,9 @@ def binaries(platform_name: str) -> list:
     """The file names of the executables a release for `platform_name`
     ships, in the archive or the installer: the ones to sign."""
     exe = ".exe" if platform_name.startswith("windows-") else ""
-    names = ["portos"]
+    names = ["portos", "wifedive"]
+    if platform_name.startswith("macos-"):
+        names.append("portos-mac-backend")
     if platform_name.startswith(("windows-", "macos-")):
         names.append("portos-tray")
     if exe:
@@ -260,7 +262,10 @@ def _extract_executables(archive: Path, into: Path) -> dict:
             for member in t.getmembers():
                 if member.isfile() and member.mode & 0o111:
                     target = into / Path(member.name).name
-                    target.write_bytes(t.extractfile(member).read())
+                    content = t.extractfile(member).read()
+                    if target.name in found and target.read_bytes() != content:
+                        raise Failed(f"{archive.name} has conflicting copies of {target.name}")
+                    target.write_bytes(content)
                     found[target.name] = target
     return found
 
@@ -322,7 +327,13 @@ def check_pkg(pkg: Path, platform_name: str, notary: Path, run) -> dict:
             problems.append(f"pkgutil --expand-full {pkg.name}: {(done.stderr or '').strip()}")
             signed = False
         else:
-            inside = {p.name: p for p in expanded.rglob("*") if p.is_file() and p.parent.name == "bin"}
+            inside = {}
+            for path in expanded.rglob("*"):
+                if path.is_file() and path.parent.name == "bin":
+                    if path.name in inside and inside[path.name].read_bytes() != path.read_bytes():
+                        problems.append(f"{pkg.name} has conflicting copies of {path.name}")
+                        signed = False
+                    inside[path.name] = path
             # The tray is the archive's only; the package installs the CLI and the plugins.
             wanted = [name for name in binaries(platform_name) if name != "portos-tray"]
             for name in wanted:

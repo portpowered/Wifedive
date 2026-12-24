@@ -13,8 +13,8 @@
 //! does.
 //!
 //! The OS work sits behind [`ComputerBackend`]. This build has the
-//! deterministic [`FakeBackend`] and the native backend on Windows
-//! (`native_windows`) and on Linux with X11 (`native_linux`); [`LocalBackend`] picks one by the instance's
+//! deterministic [`FakeBackend`] and native backends on Windows, Linux and macOS.
+//! [`LocalBackend`] picks one by the instance's
 //! `backend` setting. When the daemon runs in the user's session, its
 //! worker runs the backend in-process. When it does not, the backend lives
 //! in the user-session helper and the worker reaches it through
@@ -25,7 +25,7 @@
 //! here too: the display grant ([`grant`]) and physical takeover
 //! ([`takeover`]); a backend's activity monitor only reports.
 //!
-//! Not yet: a native backend for macOS, UI Automation elements on Windows,
+//! Not yet: UI Automation elements on Windows,
 //! AT-SPI elements on Linux, and the consent prompt, session indicator and
 //! stop control of the computer-use contract.
 
@@ -41,6 +41,8 @@ pub mod grant;
 pub mod local;
 #[cfg(target_os = "linux")]
 pub mod native_linux;
+#[cfg(target_os = "macos")]
+pub mod native_macos;
 #[cfg(windows)]
 pub mod native_windows;
 mod open;

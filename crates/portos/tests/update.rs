@@ -56,6 +56,11 @@ impl Release {
         std::fs::write(tree.join(format!("portos{EXE}")), &payload).unwrap();
         std::fs::create_dir_all(tree.join("plugins/computer-use")).unwrap();
         std::fs::write(tree.join("plugins/computer-use/plugin.toml"), format!("new {version}")).unwrap();
+        std::fs::write(tree.join(format!("wifedive{EXE}")), "new wifedive").unwrap();
+        std::fs::write(tree.join("WIFEDIVE.md"), "new guide").unwrap();
+        if cfg!(target_os = "macos") {
+            std::fs::write(tree.join("portos-mac-backend"), "new helper").unwrap();
+        }
         if cfg!(windows) {
             std::fs::write(tree.join("portosw.exe"), b"new portosw").unwrap();
         }
@@ -131,6 +136,11 @@ impl Install {
         // What came with the archive beside the binary.
         std::fs::create_dir_all(dir.path().join("plugins/computer-use")).unwrap();
         std::fs::write(dir.path().join("plugins/computer-use/plugin.toml"), "old").unwrap();
+        std::fs::write(dir.path().join(format!("wifedive{EXE}")), "old wifedive").unwrap();
+        std::fs::write(dir.path().join("WIFEDIVE.md"), "old guide").unwrap();
+        if cfg!(target_os = "macos") {
+            std::fs::write(dir.path().join("portos-mac-backend"), "old helper").unwrap();
+        }
         if cfg!(windows) {
             std::fs::write(dir.path().join("portosw.exe"), b"old portosw").unwrap();
         }
@@ -264,7 +274,14 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     assert!(!install.exe.with_file_name(".portos-update").exists(), "no staging left behind");
 
     // The archive's companions came with it, each keeping the previous one.
-    let companions: &[&str] = if cfg!(windows) { &["plugins", "portosw.exe"] } else { &["plugins"] };
+    let companions: &[&str] = if cfg!(windows) {
+        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md"]
+    } else if cfg!(target_os = "macos") {
+        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend"]
+    } else {
+        &["plugins", "wifedive", "WIFEDIVE.md"]
+    };
+    assert_eq!(install.read(&format!("wifedive{EXE}")), "new wifedive");
     assert_eq!(report["replaced"], json!(companions));
     assert_eq!(install.read("plugins/computer-use/plugin.toml"), "new 99.0.0");
     assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "old");
@@ -281,6 +298,8 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     assert_eq!(report["replaced"], json!(companions));
     assert_eq!(install.read("plugins/computer-use/plugin.toml"), "old");
     assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "new 99.0.0");
+    assert_eq!(install.read(&format!("wifedive{EXE}")), "old wifedive");
+    assert_eq!(install.read("WIFEDIVE.md"), "old guide");
     if cfg!(windows) {
         assert_eq!(install.read("portosw.exe"), "old portosw");
     }

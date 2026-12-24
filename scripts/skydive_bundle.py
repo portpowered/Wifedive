@@ -3,12 +3,13 @@ Standard library only, Python 3.9+.
 
     python scripts/skydive_bundle.py --target x86_64-unknown-linux-gnu --version 0.8.3 [--build target/release] [--out skydive-dist]
 
-Packs `skydive` (the generic CLI) and `skydive-roborock` (the robot CLI) for the Rust target
+Packs `wifedive` (the generic CLI) and `skydive-roborock` (the robot CLI) for the Rust target
 triple into `skydive-<version>-<target>.tar.gz` (`.zip` for Windows), with the two licences, and
 writes `<archive>.sha256` beside it. The target is in the name so no bundle is mistaken for
 another CPU's. Build the two binaries first:
 
-    cargo build --release --locked -p skydive-cli -p skydive-roborock
+    sh scripts/build_wifedive.sh release
+    cargo build --release --locked -p skydive-roborock
 
 Exit codes: 0 written, 1 a binary is missing, 2 usage.
 """
@@ -27,7 +28,7 @@ TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
 )
-BINARIES = ("skydive", "skydive-roborock")
+BINARIES = ("wifedive", "skydive-roborock")
 LICENSES = ("LICENSE-APACHE", "LICENSE-MIT")
 
 
@@ -46,6 +47,9 @@ def main() -> int:
     exe = ".exe" if "windows" in args.target else ""
     build = Path(args.build)
     files = [(build / f"{name}{exe}", f"{name}{exe}", 0o755) for name in BINARIES]
+    if args.target.endswith("-apple-darwin"):
+        files.append((build / "portos-mac-backend", "portos-mac-backend", 0o755))
+    files.append((REPO / "docs/guides/wifedive-quickstart.md", "WIFEDIVE.md", 0o644))
     files += [(REPO / name, name, 0o644) for name in LICENSES]
     missing = [str(src) for src, _, _ in files if not src.is_file()]
     if missing:

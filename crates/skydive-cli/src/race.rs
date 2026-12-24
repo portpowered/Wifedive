@@ -1,4 +1,4 @@
-//! The grid race (`skydive run --race`): a stand-in for the click trials' Grid race, drawn in-process
+//! The grid race (`wifedive run --race`): a stand-in for the click trials' Grid race, drawn in-process
 //! so a whole round trip is measured without a screen. A 16×16 board; the blue target jumps to a
 //! new cell after each hit, so the next click cannot be guessed ahead. Each reaction is timed from
 //! the picture showing the target being handed to the call to the click landing on it.

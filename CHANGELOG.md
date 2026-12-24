@@ -6,6 +6,42 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Added
+
+- The standalone Wifedive CLI ships in Port OS archives, installers and the separate
+  Skydive bundles. The Mac build includes a window control helper. See the
+  [quickstart](https://github.com/portpowered/Wifedive/blob/v0.9.0/docs/guides/wifedive-quickstart.md).
+- Open Ring or Roborock alongside Lights, Piano, Clicker and Notes. The model sees
+  the active application panel. Sessions save images, recordings and multi-page
+  boards. Drag images, erase items, delete pages and undo the last change.
+- Ring has a paged macro editor for movement and sound, optional device-wide
+  macros, bounded hold-to-pan and estimated return to origin. Piano uses the
+  connected speaker when available. Camera output uses a 64 kbps Opus audio
+  profile with mixing headroom and a short drain after each cue.
+
+### Security and privacy
+
+- Live devices use the linked Port OS account or the local Port CLI session.
+  Camera connections use STUN and WebRTC. Ring plays startup and shutdown
+  cues by default. Each can be muted. Agent runs send the active panel and
+  incoming camera audio to Skydive, including while another tab is selected.
+  The separate Mac computer-use command needs Accessibility and Screen
+  Recording for the applications you allow.
+- Local media, boards and optional timings are unencrypted in the named
+  session. Shared camera macros and cue settings persist across session
+  deletion. Small histories travel in the opening snapshot. If the server
+  refuses a paged history, the client keeps a local recovery copy and offers
+  new items on later calls. Use `--fresh` to clear the conversation and
+  recovery copies.
+
+### Upgrade notes
+
+- Change standalone `skydive` commands to `wifedive`. The previous command
+  is no longer shipped. Existing session locations and `skydive-roborock`
+  stay the same. Keep the Mac helper next to the executable.
+
 ### Fixed
 
 - **The Windows Skydive bundle's `.sha256` file** has plain line endings, so `sha256sum -c` accepts it. In

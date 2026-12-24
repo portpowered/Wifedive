@@ -117,7 +117,7 @@ async fn the_helper_exits_cleanly_when_the_worker_disconnects() {
 
 #[tokio::test]
 async fn the_backend_must_be_named() {
-    let refused: &[&[&str]] = if cfg!(any(windows, target_os = "linux")) {
+    let refused: &[&[&str]] = if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
         &[&[], &["--backend", "quartz"], &["--bogus"]]
     } else {
         &[&[], &["--backend", "native"], &["--bogus"]]
@@ -129,8 +129,8 @@ async fn the_backend_must_be_named() {
     }
 }
 
-/// On Windows and Linux the helper serves the native backend, and says so.
-#[cfg(any(windows, target_os = "linux"))]
+/// On Windows, Linux and macOS the helper serves the native backend, and says so.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn the_helper_serves_the_native_backend() {
     use portos_computer_use::ComputerBackend;

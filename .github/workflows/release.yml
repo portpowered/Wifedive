@@ -34,6 +34,10 @@ on:
       - scripts/package*.py
       - scripts/skydive_bundle.py
       - docker/skydive-roborock/**
+      - scripts/build_wifedive.sh
+      - crates/skydive-cli/**
+      - crates/portos-computer-use/MacBackend.swift
+      - docs/guides/wifedive-quickstart.md
       # The Codex the agent plugin ships (scripts/codex_release.py fetches it).
       - codex.release
       - scripts/codex_release.py
@@ -62,11 +66,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
-  # Targets this release is built without, and why (scripts/release.py --paused): no package,
-  # signing, Skydive bundle or test gate, and evidence.json says so under notShipped.paused. To
-  # build macOS again, empty this and add macos-latest back to the package and skydive-bundles
-  # matrices, the sign-macos job's `if`, and ci.yml's test matrix.
-  PAUSED_TARGETS: '{"macos-arm64": "macOS builds are paused: GitHub has not had macOS arm64 runners free for them"}'
+  PAUSED_TARGETS: '{}'
 
 jobs:
   check:
@@ -131,6 +131,13 @@ jobs:
           target: windows-x64
           gates: ${{ steps.ci.outputs.windows-x64-gates || '{}' }}
           evidence: ${{ steps.ci.outputs.windows-x64-evidence || '{}' }}
+      - if: always()
+        uses: ./.github/actions/gates
+        with:
+          file: macos-arm64-tests
+          target: macos-arm64
+          gates: ${{ steps.ci.outputs.macos-arm64-gates || '{}' }}
+          evidence: ${{ steps.ci.outputs.macos-arm64-evidence || '{}' }}
 
   # The package gate and the release files. It does not wait for the tag
   # check: the draft job needs both.
@@ -140,8 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is paused (PAUSED_TARGETS).
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       # The agents' VRM models are in Git LFS, and only the Windows and
@@ -179,7 +185,11 @@ jobs:
         # Windows and macOS that includes the agent's portos-avatar), and
         # packaging fails if one is missing.
         run: |
-          cargo build --workspace --release --locked
+          sh scripts/build_wifedive.sh release --workspace
+          target/release/wifedive --version
+          smoke=$(mktemp -d)
+          trap 'rm -rf "$smoke"' EXIT
+          target/release/wifedive run --application ring --simulate --no-agent --session-id smoke --store "$smoke" --macro hello
           python scripts/package.py --profile release --out dist
           if [ "$RUNNER_OS" = Linux ] && [ -n "$PORTOS_DEB_MAINTAINER" ]; then
             python scripts/package_deb.py --profile release --out dist
@@ -391,8 +401,7 @@ jobs:
   sign-macos:
     name: sign and notarize (macos-arm64)
     needs: [package]
-    # Paused with the macOS package (PAUSED_TARGETS); put back `github.ref_type == 'tag'`.
-    if: false
+    if: github.ref_type == 'tag'
     runs-on: macos-latest
     environment: release-signing
     timeout-minutes: 45
@@ -573,7 +582,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          # aarch64-apple-darwin (macos-latest) is paused (PAUSED_TARGETS).
+          - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
@@ -589,7 +598,9 @@ jobs:
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm cmake
       - shell: bash
-        run: cargo build --release --locked -p skydive-cli -p skydive-roborock
+        run: |
+          sh scripts/build_wifedive.sh release
+          cargo build --release --locked -p skydive-roborock
         timeout-minutes: 35
       - shell: bash
         env:
@@ -602,7 +613,8 @@ jobs:
         run: |
           exe=""; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           target/release/skydive-roborock$exe --version
-          target/release/skydive$exe --version
+          target/release/wifedive$exe --version
+          target/release/wifedive$exe run --store "$RUNNER_TEMP/sessions" --application ring --simulate --session-id demo --no-agent --snapshot
       - uses: actions/upload-artifact@v4
         with:
           name: skydive-bundle-${{ matrix.target }}
@@ -758,8 +770,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           python3 scripts/release.py notes "${TAG#v}" --out notes.md
-          # One Skydive bundle per target (three while macOS is paused), each with its checksum: a failed bundle job fails the draft.
-          [ "$(ls skydive-in/*.sha256 2> /dev/null | wc -l)" -eq 3 ] || { echo "expected 3 skydive bundles (macOS is paused)" >&2; exit 1; }
+          # One Skydive bundle per target, each with its checksum: a failed bundle job fails the draft.
+          [ "$(ls skydive-in/*.sha256 2> /dev/null | wc -l)" -eq 4 ] || { echo "expected 4 skydive bundles" >&2; exit 1; }
           mkdir -p latest
           msi=$(ls dist/*-windows-x64.msi)
           cp "$msi" latest/portos-windows-x64.msi

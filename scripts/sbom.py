@@ -5,7 +5,7 @@ test plan R01). Standard library only, Python 3.9+.
 
 Writes ``dist/portos-<version>-<platform>.cdx.json``, a CycloneDX 1.5 JSON
 SBOM, and adds its line to ``dist/SHA256SUMS``. It lists every crate the
-shipped binaries (`portos` and the bundled plugins: computer-use, and
+shipped binaries (`portos`, `wifedive`, computer-use, and
 on Windows and macOS the RTC receiver and the agent with its avatar) depend on for that platform, as `cargo metadata --locked --filter-platform` resolves
 them: normal dependencies only (not dev- or build-dependencies), each
 with its package URL, its declared license and the SHA-256 that
@@ -51,7 +51,7 @@ TRIPLES = {
 def shipped(platform_name: str) -> tuple:
     """The packages whose binaries a release for `platform_name` ships; the
     first is the product."""
-    return ("portos",) + tuple(crate for _, crate, _ in package.bundled_plugins(platform_name))
+    return ("portos", "skydive-cli") + tuple(crate for _, crate, _ in package.bundled_plugins(platform_name))
 
 
 def lock_checksums(lock_text: str) -> dict:
@@ -176,7 +176,8 @@ def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtim
 
 
 def cargo_metadata(triple: str, offline: bool) -> dict:
-    cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", triple]
+    cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", triple,
+           "--features", "skydive-cli/viewer,skydive-cli/mac-computer"]
     if offline:
         cmd.append("--offline")
     # cargo writes UTF-8 whatever the locale; package descriptions are not all ASCII.

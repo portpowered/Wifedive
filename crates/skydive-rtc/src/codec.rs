@@ -1,6 +1,6 @@
 //! H.264 (`OpenH264`) and Opus, wrapped for the peers.
 
-use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use openh264::OpenH264API;
@@ -216,11 +216,22 @@ impl AudioOut {
         Ok(AudioOut { encoder: opus_encoder()?, pending: Vec::new(), packet: vec![0; 4000], next_rtp: 0, anchor: None, tx })
     }
 
+    /// The viewer sends effects and instruments as well as speech to the camera.
+    /// Keep the camera microphone encoder on its original voice profile.
+    pub(crate) fn for_speaker(tx: SyncSender<Outgoing>) -> Result<Self, RtcError> {
+        let mut out = Self::new(tx)?;
+        let codec = |e: opus::Error| RtcError::Codec(format!("Opus speaker encoder: {e}"));
+        out.encoder.set_application(opus::Application::Audio).map_err(codec)?;
+        out.encoder.set_bitrate(opus::Bitrate::Bits(64_000)).map_err(codec)?;
+        Ok(out)
+    }
+
     /// Takes 48 kHz mono PCM. Before the session is connected it is dropped.
-    pub(crate) fn push(&mut self, pcm: &[i16], connected: bool) {
+    pub(crate) fn push(&mut self, pcm: &[i16], connected: bool) -> bool {
+        let mut ok = true;
         if !connected {
             self.pending.clear();
-            return;
+            return false;
         }
         self.pending.extend_from_slice(pcm);
         let now = Instant::now();
@@ -232,14 +243,19 @@ impl AudioOut {
                 Ok(n) => {
                     let rtp_time = self.rtp_time(now);
                     let item = Outgoing::Audio { data: self.packet[..n].to_vec(), at: now, rtp_time };
-                    if let Err(TrySendError::Full(_)) = self.tx.try_send(item) {
+                    if self.tx.try_send(item).is_err() {
+                        ok = false;
                         tracing::debug!("skydive-rtc: outgoing audio dropped: the network thread is behind");
                     }
                 }
-                Err(e) => tracing::debug!("skydive-rtc: Opus encode: {e}"),
+                Err(e) => {
+                    ok = false;
+                    tracing::debug!("skydive-rtc: Opus encode: {e}");
+                }
             }
         }
         self.pending.drain(..used);
+        ok
     }
 
     /// The RTP time of the next frame: counted in samples, moved up to the wall clock after a pause.
@@ -369,6 +385,34 @@ mod tests {
         // Skip the codec's start-up.
         let (a, b) = (rms(&tone[AUDIO_FRAME * 5..]), rms(&decoded[AUDIO_FRAME * 5..]));
         assert!((b - a).abs() < a * 0.5, "input RMS {a}, decoded RMS {b}");
+    }
+
+    #[test]
+    fn speaker_profile_preserves_the_short_camera_cues() {
+        fn snr(mut encoder: opus::Encoder, source: &[i16]) -> f64 {
+            let mut decoder = opus_decoder().unwrap();
+            let delay = encoder.get_lookahead().unwrap() as usize;
+            let mut decoded = Vec::new();
+            let mut packet = [0; 4000];
+            let mut output = [0; AUDIO_FRAME];
+            for frame in source.as_chunks::<AUDIO_FRAME>().0.iter().chain(std::iter::once(&[0; AUDIO_FRAME])) {
+                let n = encoder.encode(frame, &mut packet).unwrap();
+                assert_eq!(decoder.decode(&packet[..n], &mut output, false).unwrap(), AUDIO_FRAME);
+                decoded.extend_from_slice(&output);
+            }
+            let noise = source.iter().zip(&decoded[delay..]).map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2)).sum::<f64>();
+            10. * (rms(source).powi(2) * source.len() as f64 / noise).log10()
+        }
+        for name in ["chirp", "pop"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skydive-cli/assets").join(format!("{name}.s16le"));
+            let data = std::fs::read(path).unwrap();
+            let pcm: Vec<_> = data.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect();
+            let (tx, _) = std::sync::mpsc::sync_channel(1);
+            let before = snr(opus_encoder().unwrap(), &pcm);
+            let after = snr(AudioOut::for_speaker(tx).unwrap().encoder, &pcm);
+            eprintln!("{name} Opus round trip: voice {before:.1} dB, speaker {after:.1} dB");
+            assert!(after > before, "speaker encoding regressed for {name}");
+        }
     }
 
     #[test]

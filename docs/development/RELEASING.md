@@ -22,6 +22,18 @@ Every step below runs locally as well as in CI. The scripts need Python 3.9 or l
 
 ## 2. Tag and build
 
+The release workflow runs `sh scripts/build_wifedive.sh release --workspace`.
+Use that build for local packaging too. It enables the viewer and builds
+the Swift computer-control helper on macOS. Check `wifedive --version` and
+the offline Ring example in [the quickstart](../guides/wifedive-quickstart.md)
+from an extracted archive. Verify the archive contains `WIFEDIVE.md` and
+only the `wifedive` command for the standalone controller. The Windows
+daemon plugin has its own worker and version.
+
+The standalone camera transport links the workspace's source build of
+OpenH264 on every platform. Include this in the release review for codec
+distribution, independently of the RTC receiver plugin's system decoder.
+
 Push an annotated tag on the merged commit:
 
 ```sh

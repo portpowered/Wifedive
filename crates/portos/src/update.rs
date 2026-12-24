@@ -295,10 +295,15 @@ fn failed(what: &str, e: impl std::fmt::Display) -> RpcError {
 }
 
 /// What an archive install has beside the binary that an update replaces
-/// with it: the bundled plugins (for `portos plugin install --from`) and,
-/// on Windows, the console-less launcher the logon task runs.
+/// with it. Include the standalone CLI, its guide and the platform helper.
 fn companions() -> &'static [&'static str] {
-    if cfg!(windows) { &["plugins", "portosw.exe"] } else { &["plugins"] }
+    if cfg!(windows) {
+        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md"]
+    } else if cfg!(target_os = "macos") {
+        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend"]
+    } else {
+        &["plugins", "wifedive", "WIFEDIVE.md"]
+    }
 }
 
 fn exists(path: &Path) -> bool {
@@ -367,7 +372,7 @@ pub struct Installed {
 }
 
 /// Unpacks the verified archive beside `exe` and swaps the binary in, with
-/// the archive's companions (`plugins/`, and `portosw.exe` on Windows),
+/// the archive's companions,
 /// keeping each previous one as `<name>.old`. On any failure everything
 /// stays as it was.
 pub fn install(verified: &Verified, exe: &Path) -> Result<Installed, RpcError> {
@@ -531,7 +536,7 @@ pub fn rollback_unavailable(previous: &Path) -> RpcError {
 /// place and keeps the current one as `<name>.old`, so a second rollback
 /// undoes the first. The previous binary is the one this install ran
 /// before, so it is not verified again. Companions the update replaced
-/// (`plugins.old`, `portosw.exe.old`) are exchanged the same way.
+/// are exchanged the same way.
 pub fn rollback(exe: &Path) -> Result<Installed, RpcError> {
     let previous = previous_path(exe);
     if !fs::symlink_metadata(&previous).is_ok_and(|m| m.is_file()) {

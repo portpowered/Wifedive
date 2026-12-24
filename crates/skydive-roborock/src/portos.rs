@@ -264,6 +264,30 @@ impl EndpointMessenger {
         result
     }
 
+    /// Only enable continuous control when this endpoint also offers Stop.
+    pub fn camera_controls(&self) -> Result<[[bool; 4]; 2], ControllerError> {
+        let endpoint = self.watch(self.controller.endpoint(&self.endpoint))?;
+        let camera = endpoint["interfaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| i["name"].as_str().is_some_and(|s| s.rsplit('/').next() == Some("camera")));
+        let has = |cmd: &str| {
+            camera.is_some_and(|i| {
+                ["messages", "commands"].iter().any(|key| i[key].as_array().is_some_and(|a| a.iter().any(|v| v == cmd || v["name"] == cmd)))
+            })
+        };
+        let allowed = |key: &str, enabled: bool| {
+            ["UP", "DOWN", "LEFT", "RIGHT"].map(|dir| {
+                enabled && camera.is_some_and(|i| i["configuration"][key].as_array().is_none_or(|dirs| dirs.iter().any(|d| d == dir)))
+            })
+        };
+        Ok([
+            allowed("supportedPtzStepDirections", has("step-ptz")),
+            allowed("supportedPtzMoveDirections", has("move-ptz") && has("stop-ptz")),
+        ])
+    }
+
     /// The robot's remote-control configuration as Port OS describes it (a read; nothing is sent to
     /// the robot): `Ok(None)` when the endpoint has no remote control.
     ///
@@ -396,7 +420,9 @@ pub fn robot_error(e: ControllerError) -> RobotError {
     match e {
         ControllerError::Refused { code, message } => {
             let norm = code.to_ascii_lowercase().replace('-', "_");
-            if norm.ends_with("move_in_progress") {
+            if norm.ends_with("outcome_unknown") || norm.ends_with("timed_out") {
+                RobotError::OutcomeUnknown(message)
+            } else if norm.ends_with("move_in_progress") {
                 RobotError::MoveInProgress
             } else if matches!(norm.as_str(), "remote_control_not_active" | "remote_control_not_started" | "not_active") {
                 RobotError::NotActive
@@ -785,6 +811,31 @@ fn session_id() -> String {
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
+/// Tilt (positive up), pan (positive right) and coordinate references returned by Ring.
+#[derive(Debug, Clone, Copy)]
+pub struct Position {
+    pub moved: f64,
+    pub degrees: [f64; 2],
+    pub anchored: [bool; 2],
+}
+impl Position {
+    fn read(body: &Value, pan: bool) -> Option<Self> {
+        let moving = [body["tiltMoving"].as_bool()?, body["panMoving"].as_bool()?];
+        if moving[usize::from(pan)]
+            || !matches!(body["tiltReference"].as_str()?, "BOTTOM_END" | "SESSION_START")
+            || !matches!(body["panReference"].as_str()?, "LEFT_END" | "SESSION_START")
+        {
+            return None;
+        }
+        let moved = body["movedDegrees"].as_f64()?;
+        let degrees = [body["tiltDegrees"].as_f64()?, body["panDegrees"].as_f64()?];
+        if !(0.0..=360.0).contains(&moved) || degrees.iter().any(|x| x.abs() > 360.0) {
+            return None;
+        }
+        Some(Self { moved, degrees, anchored: [body["tiltReference"] == "BOTTOM_END", body["panReference"] == "LEFT_END"] })
+    }
+}
+
 /// The robot's camera session: the controller offers over its packet path (which must carry
 /// reachable candidates: there is no trickle ICE), the robot answers through
 /// `rtc-session/initiate-session-with-offer`, and closing sends `disconnect-session`.
@@ -810,10 +861,20 @@ impl PortOsCamera {
     /// The robot refused the offer, its answer had no usable SDP, or the session could not be set
     /// up. A session the robot may have started is disconnected first.
     pub fn open(messenger: Arc<dyn Messenger>, path: Box<dyn PacketPath>, opts: &CameraOptions) -> Result<PortOsCamera, RobotError> {
+        Self::open_with_speaker(messenger, path, opts, true)
+    }
+
+    /// A receive-only shared viewer still receives the camera microphone.
+    pub fn open_with_speaker(
+        messenger: Arc<dyn Messenger>,
+        path: Box<dyn PacketPath>,
+        opts: &CameraOptions,
+        speaker: bool,
+    ) -> Result<PortOsCamera, RobotError> {
         let session_id = session_id();
         let may_exist = Cell::new(false);
         let held = Cell::new(None);
-        let opened = RtcCamera::open_on(path, |offer| {
+        let opened = RtcCamera::open_with_speaker(path, speaker, |offer| {
             let body = offer_body(&session_id, offer, opts);
             // A shared session lasts while its request is held, and Port OS wants the first hold
             // within 30 s of the answer: hold it before ICE starts.
@@ -853,6 +914,53 @@ impl PortOsCamera {
     #[must_use]
     pub fn rtc(&self) -> &RtcCamera {
         &self.rtc
+    }
+
+    /// A single bounded step on cameras offering Port OS camera/step-ptz.
+    pub fn step_ptz(&self, direction: &str) -> Result<(), RobotError> {
+        self.step_receipt(direction).map(drop)
+    }
+
+    /// The estimated turn in degrees, if reported. A zero means the head was at its limit.
+    ///
+    /// # Errors
+    /// As for a single camera step. Never retry a lost acknowledgement.
+    pub fn step_receipt(&self, direction: &str) -> Result<Option<f64>, RobotError> {
+        let receipt = self
+            .messenger
+            .send("camera", "step-ptz", json!({"sessionId": self.session_id, "direction":direction}), MOVE_MARGIN)
+            .map_err(robot_error)?;
+        let body = &receipt["body"];
+        tracing::info!(
+            direction,
+            moved_degrees = body["movedDegrees"].as_f64(),
+            pan_degrees = body["panDegrees"].as_f64(),
+            tilt_degrees = body["tiltDegrees"].as_f64(),
+            "camera step acknowledged"
+        );
+        Ok(body["movedDegrees"].as_f64())
+    }
+
+    /// Only bounded turns. A lost release can never request an indefinite rotation.
+    pub fn turn(&self, direction: &str, millis: Option<u32>) -> Result<Position, RobotError> {
+        let mut body = json!({"sessionId": self.session_id,"direction":direction});
+        let command = match millis {
+            None => "step-ptz",
+            Some(ms @ 100..=2000) => {
+                body["seconds"] = json!(f64::from(ms) / 1000.0);
+                "move-ptz"
+            }
+            _ => return Err(RobotError::OutOfRange("use 100 to 2000 ms".into())),
+        };
+        self.position(command, body, matches!(direction, "LEFT" | "RIGHT"))
+    }
+    /// May be sent concurrently with a timed turn.
+    pub fn stop_axis(&self, pan: bool) -> Result<Position, RobotError> {
+        self.position("stop-ptz", json!({"sessionId":self.session_id, "axis": if pan {"PAN"} else {"TILT"}}), pan)
+    }
+    fn position(&self, command: &str, body: Value, pan: bool) -> Result<Position, RobotError> {
+        let reply = self.messenger.send("camera", command, body, MOVE_MARGIN).map_err(robot_error)?;
+        Position::read(body_of(&reply), pan).ok_or_else(|| RobotError::OutcomeUnknown(format!("missing or invalid {command} receipt")))
     }
 
     /// Stops the session's threads, then sends `disconnect-session` (once).
@@ -1334,5 +1442,23 @@ mod tests {
         assert_eq!(&w[8..16], b"WAVEfmt ");
         assert_eq!(u32::from_le_bytes([w[24], w[25], w[26], w[27]]), SAMPLE_RATE);
         assert_eq!(&w[44..], &[1, 0, 0xfe, 0xff, 3, 0]);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::Position;
+    use serde_json::json;
+    #[test]
+    fn only_a_completed_turn_with_known_references_is_a_receipt() {
+        let mut body = json!({"movedDegrees":10,"panDegrees":20,"tiltDegrees":4,
+                         "panReference":"LEFT_END","tiltReference":"SESSION_START",
+                         "panMoving":false,"tiltMoving":false});
+        assert!(Position::read(&body, true).is_some());
+        body["panMoving"] = json!(true);
+        assert!(Position::read(&body, true).is_none());
+        body["panMoving"] = json!(false);
+        body["tiltReference"] = json!("unknown");
+        assert!(Position::read(&body, true).is_none());
     }
 }

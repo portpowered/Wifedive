@@ -17,7 +17,7 @@ use skydive_roborock::app::{App, STATIONARY_GUIDE};
 use skydive_roborock::measure::{self, Check};
 use skydive_roborock::pantilt::PAN_TILT_GUIDE;
 use skydive_roborock::portos::{
-    CameraOptions, CameraSession, Messenger, NO_CAMERA_AUDIO, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl,
+    CameraOptions, CameraSession, Messenger, NO_CAMERA_AUDIO, PortOsCamera, PortOsRig, PortOsRobot, PortOsSpeaker, RemoteControl,
     remote_control_from_endpoint, whole_seconds,
 };
 use skydive_roborock::rtc::SimStreamer;
@@ -162,6 +162,27 @@ fn loopback() -> Box<dyn PacketPath> {
 
 fn start_rig(messenger: &Arc<FakeMessenger>) -> PortOsRig {
     PortOsRig::start(Arc::clone(messenger) as Arc<dyn Messenger>, Bounds::default(), loopback(), &CameraOptions::default()).unwrap()
+}
+
+#[test]
+fn ring_step_and_disconnect_share_the_audio_video_session_without_robot_control() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let opts = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
+    let camera = PortOsCamera::open(fake.clone(), loopback(), &opts).unwrap();
+    until("shared camera request is held", || fake.count("hold") == 1);
+    camera.step_ptz("RIGHT").unwrap();
+    drop(camera);
+    assert_eq!(
+        fake.names(),
+        ["rtc-session/initiate-session-with-offer", "hold", "camera/step-ptz", "rtc-session/disconnect-session", "hold ended"]
+    );
+    let offer = &fake.bodies("rtc-session/initiate-session-with-offer")[0];
+    assert_eq!(offer["sessionMode"], "SHARED");
+    let sdp = offer["offer"]["value"].as_str().unwrap();
+    assert!(sdp.contains("m=video") && sdp.contains("m=audio"));
+    assert_eq!(fake.bodies("camera/step-ptz"), [json!({"sessionId":offer["sessionId"],"direction":"RIGHT"})]);
+    assert_eq!(fake.bodies("rtc-session/disconnect-session")[0]["sessionId"], offer["sessionId"]);
 }
 
 #[test]
@@ -919,4 +940,28 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
     drop(rig);
     assert_eq!(fake.names(), ["rtc-session/initiate-session-with-offer", "rtc-session/disconnect-session"]);
     assert_eq!(robot.heard_samples(), 0, "no sound went over the session either");
+}
+
+#[test]
+fn bounded_ring_motion_and_stop_are_bound_to_the_same_live_offer() {
+    let robot = FakeRoborock::new();
+    let fake = robot.messenger();
+    let camera = PortOsCamera::open(fake.clone(), loopback(), &CameraOptions::default()).unwrap();
+    let session = &fake.bodies("rtc-session/initiate-session-with-offer")[0]["sessionId"];
+    for ms in [0, 99, 2001] {
+        assert!(matches!(camera.turn("LEFT", Some(ms)), Err(RobotError::OutOfRange(_))));
+    }
+    // This fake acknowledges the message with no position. Never treat the lost receipt as a retryable rejection.
+    assert!(matches!(camera.turn("LEFT", Some(250)), Err(RobotError::OutcomeUnknown(_))));
+    assert!(matches!(camera.stop_axis(true), Err(RobotError::OutcomeUnknown(_))));
+    assert_eq!(fake.bodies("camera/move-ptz"), [json!({"sessionId":session,"direction":"LEFT","seconds":0.25})]);
+    assert_eq!(fake.bodies("camera/stop-ptz"), [json!({"sessionId":session,"axis":"PAN"})]);
+    until("RTC ready", || camera.rtc().connected() && camera.rtc().sends_audio());
+    let frames = 5;
+    for _ in 0..frames {
+        assert!(camera.rtc().send_mixed_frame(&[42; 960]));
+    }
+    until("outgoing audio counted at the writer and decoded at the peer", || {
+        camera.rtc().outgoing_audio() == frames && robot.heard_samples() > 0
+    });
 }

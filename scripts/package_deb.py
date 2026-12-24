@@ -2,7 +2,7 @@
 (architecture plan §11, release plan §6). Standard library only: a .deb
 is an ar archive of `debian-binary`, `control.tar.gz` and `data.tar.gz`.
 
-    cargo build --workspace --release
+    sh scripts/build_wifedive.sh release --workspace
     python scripts/package_deb.py --profile release --maintainer "Name <address>"
 
 Writes ``dist/portos_<version>_<arch>.deb`` and adds its line to
@@ -13,6 +13,7 @@ sorted and timestamped with ``SOURCE_DATE_EPOCH``.
 Installs:
 
     /usr/bin/portos
+    /usr/bin/wifedive
     /usr/lib/portos/plugins/computer-use/   for `portos plugin install --from`
     /usr/lib/portos/managed                 `portos update` defers to APT
     /usr/lib/systemd/system/portos.service  the daemon as user portos on
@@ -57,6 +58,8 @@ def contents(build: Path):
     plugin = REPO / "crates/portos-computer-use/plugin"
     files = [
         ("usr/bin/portos", build / "portos", 0o755),
+        ("usr/bin/wifedive", build / "wifedive", 0o755),
+        ("usr/share/doc/portos/WIFEDIVE.md", package.WIFEDIVE_GUIDE, 0o644),
         ("usr/lib/portos/plugins/computer-use/plugin.toml", plugin / "plugin.toml", 0o644),
         ("usr/lib/portos/plugins/computer-use/config.schema.json", plugin / "config.schema.json", 0o644),
         ("usr/lib/portos/plugins/computer-use/bin/portos-computer-use-worker", build / "portos-computer-use-worker", 0o755),
@@ -172,7 +175,7 @@ def main(argv=None) -> int:
     build = args.target_dir / args.profile
     missing = [str(source) for _, source, _ in contents(build) if not isinstance(source, bytes) and not source.is_file()]
     if missing:
-        print(f"package_deb: missing {', '.join(missing)}; run `cargo build --workspace --release` on Linux first", file=sys.stderr)
+        print(f"package_deb: missing {', '.join(missing)}; run `sh scripts/build_wifedive.sh release --workspace` on Linux first", file=sys.stderr)
         return 1
     version = args.version or package.built_version(build / "portos")
     try:

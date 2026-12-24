@@ -600,6 +600,7 @@ mod window {
             }
 
             #[cfg(not(windows))]
+            #[allow(clippy::unused_self)] // The Windows implementation restores focus from this instance.
             pub fn give_back(&self) {}
         }
 

@@ -64,6 +64,7 @@ pub(crate) struct Shared {
     pub(crate) last_picture_ms: AtomicU64,
     video_frames: AtomicU64,
     audio_packets: AtomicU64,
+    pub(crate) outgoing_audio: AtomicU64,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     /// The newest round trip in microseconds; `u64::MAX`: none yet.
@@ -83,6 +84,7 @@ impl Shared {
             last_picture_ms: AtomicU64::new(0),
             video_frames: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
+            outgoing_audio: AtomicU64::new(0),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
             rtt_us: AtomicU64::new(u64::MAX),
@@ -376,6 +378,8 @@ impl Driver {
             let Some(pt) = payload_type(&writer, codec) else { continue };
             if let Err(e) = writer.write(pt, at, time, data) {
                 tracing::debug!(role = self.role, "skydive-rtc: {codec:?} not sent: {e}");
+            } else if codec == Codec::Opus {
+                self.shared.outgoing_audio.fetch_add(1, Ordering::Release);
             }
         }
     }

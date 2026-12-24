@@ -103,7 +103,7 @@ status line shows the time left, and the brief says to press GO HOME under a min
 | Trial | What it shows | Status |
 | --- | --- | --- |
 | D1 | Generic `computer-use` sessions and observations on a graphical VM | Passed on Xvfb and on a real Xorg login with Xfce ([below](#d1-on-a-real-login-2026-12-23)) |
-| D2 | Wifedive capture, RTC and guarded input | Partial pass on Xvfb, scripted with no model (see below). On a real Xorg login (Xfce, logind seat), capture, guarded input and takeover passed through `skydive test` ([below](#desktop-self-test-skydive-test)). A hardware keyboard and mouse and a live model are not run yet |
+| D2 | Wifedive capture, RTC and guarded input | Partial pass on Xvfb, scripted with no model (see below). On a real Xorg login (Xfce, logind seat), capture, guarded input and takeover passed through `wifedive test` ([below](#desktop-self-test-skydive-test)). A hardware keyboard and mouse and a live model are not run yet |
 
 ### D1 and D2 on Xvfb (2026-12-23)
 
@@ -117,7 +117,7 @@ the model, so no sign-in or model was involved.
 | Run | Result |
 | --- | --- |
 | D1: `computer-use` engine, native Linux backend, `allowed_apps = ["xterm"]` | Session started. `list-windows` showed only the xterm (median 3.0 ms over 20 calls). `observe` of the xterm gave a 484x316 JPEG in 8.2 ms median, 9.4 ms p95 (30 calls). `click` took 14 ms, `type-text` (5 characters) 35 ms and `press-key` 15 ms, and the xterm received the line. Once the xterm closed, `click` on the old observation was refused with `STALE_OBSERVATION`. The process used 230 ms of CPU in 0.4 s; RSS was 6.5 MB. |
-| D2: `skydive run --desktop --display-grant primary` against the fake server, 30 s | Granted monitor `screen` (1280x800). The first frame reached the fake server over WebRTC 200 ms after start. Video ran at 30.0 fps with a 33.3 ms frame interval (median, p95 and max; 899 frames, 15 IDR). The server's move, click, text and Enter reached the xterm 0.4 s after start. CPU was 12% of one core while the call was open (capture, H.264 and RTC); RSS was 65 MB, steady. The run ended on `--seconds` and exited 0. |
+| D2: `wifedive run --desktop --display-grant primary` against the fake server, 30 s | Granted monitor `screen` (1280x800). The first frame reached the fake server over WebRTC 200 ms after start. Video ran at 30.0 fps with a 33.3 ms frame interval (median, p95 and max; 899 frames, 15 IDR). The server's move, click, text and Enter reached the xterm 0.4 s after start. CPU was 12% of one core while the call was open (capture, H.264 and RTC); RSS was 65 MB, steady. The run ended on `--seconds` and exited 0. |
 | D2: guarded input into the xterm | Typing 6 characters and Enter took 42 ms, and the xterm received them. In 5 takeovers, the person's key let go of a held button within 1.3 ms (median 0.6 ms), and the next step was refused with `USER_ACTIVE` each time. Keys with no application window focused were refused (`OUTSIDE_GRANT`). Revocation let go of a held button in 0.3 ms, and every later step was refused with `DISPLAY_GRANT_REQUIRED`. |
 | Capture alone (debug build, `portos-linux-desktop` test) | 1280x720 through MIT-SHM took 0.5 ms a picture, and through `GetImage` 15.8 ms. |
 
@@ -140,10 +140,10 @@ xfdesktop).
 
 Cost: about $0.05 (the VM ran about 20 minutes and was deleted).
 
-## Desktop self-test (`skydive test`)
+## Desktop self-test (`wifedive test`)
 
-`skydive test` runs each OS's live desktop checks and prints one line each; `--input` adds real input
-and `--takeover` a person's ([the CLI guide](../guides/cli.md#the-skydive-command-line)). It ran on
+`wifedive test` runs each OS's live desktop checks and prints one line each; `--input` adds real input
+and `--takeover` a person's ([the CLI guide](../guides/cli.md#the-wifedive-command-line)). It ran on
 2026-12-23 on the owner's desktop and on two short-lived Azure desktop VMs in West US 2. Both VMs were
 `Standard_D2as_v5` in a separate resource group, one after the other (the region's quota is 4 vCPUs and the
 robot VM holds 2), and were deleted when done. The Windows binary was a release build with a static C
@@ -153,7 +153,7 @@ runtime; on Linux the debug build from the robot VM was used.
 | --- | --- |
 | Owner's Windows 11 desktop, one 3840x2160 display at 150 % | `--input`: all checks passed. Capture took 80.6 ms a picture, median (p95 93.3 ms; 480 ms in a debug build). The hooks saw the 2 moves and F24 as 4 injected events and 0 physical. All 5 pointer landings were exact. `--takeover`, later the same day with the owner moving the mouse: all 6 checks passed; the person's mouse movement was seen 0.0 ms after it happened and moved the input epoch, so a running step would stop. The first attempt failed only because no one touched the mouse within 120 s. |
 | Azure Windows Server 2022 (Desktop Experience), auto-logon console session, 1024x768 | Run in the logged-in session (an interactive scheduled task), `--input`: all checks passed. Capture took 16.0 ms (p95 31.6 ms). Injected input was seen as 4 injected and 0 physical, and all 5 landings were exact. From SSH (no desktop) capture was refused with "Access is denied" and the pointer could not be read, so the run exited 1 with `SELF_TEST_FAILED`, as it should. `--takeover` not run: there is no person or hardware input on the VM. |
-| Azure Ubuntu 24.04: Xorg with the dummy video driver (one 1920x1080 monitor), lightdm auto-logon into Xfce, a logind session on seat0 | Run from SSH with no `DISPLAY`: it bound to the active local login through logind. With `--takeover`, all 6 checks passed. Capture through MIT-SHM took 0.4 ms (p95 0.4 ms). The 3 guarded XTEST moves landed and were not taken for the person's. The "person" was a uinput virtual mouse (a kernel input device that Xorg treats as physical, not XTEST) moving 50 px; the guard counted it and refused the next step with `USER_ACTIVE`. `skydive check` named display `:0` and monitor `DUMMY0`. |
+| Azure Ubuntu 24.04: Xorg with the dummy video driver (one 1920x1080 monitor), lightdm auto-logon into Xfce, a logind session on seat0 | Run from SSH with no `DISPLAY`: it bound to the active local login through logind. With `--takeover`, all 6 checks passed. Capture through MIT-SHM took 0.4 ms (p95 0.4 ms). The 3 guarded XTEST moves landed and were not taken for the person's. The "person" was a uinput virtual mouse (a kernel input device that Xorg treats as physical, not XTEST) moving 50 px; the guard counted it and refused the next step with `USER_ACTIVE`. `wifedive check` named display `:0` and monitor `DUMMY0`. |
 
 **Limits:** the Linux "person" is a virtual kernel device; Windows' takeover ran with a real person
 only on the owner's desktop. The dummy video driver has no GPU, so its capture time is a lower

@@ -29,6 +29,7 @@ def metadata():
     a git crate under portos; a crate nothing ships."""
     ids = {
         "portos": WS.format("portos"),
+        "cli": WS.format("skydive-cli"),
         "cu": WS.format("portos-computer-use"),
         "testkit": WS.format("portos-testkit"),
         "serde": REG.format("serde", "1.0.0"),
@@ -51,12 +52,14 @@ def metadata():
             pkg("derive", "serde_derive", "1.0.0", crates_io, "MIT OR Apache-2.0"),
             pkg("tempfile", "tempfile", "3.0.0", crates_io, "MIT"),
             pkg("cc", "cc", "1.2.0", crates_io, "MIT"),
+            pkg("cli", "skydive-cli", "0.1.0", None),
             pkg("git", "xcrate", "0.2.0", "git+https://example.com/x.git?rev=abc#abc"),
         ],
-        "workspace_members": [ids["portos"], ids["cu"], ids["testkit"]],
+        "workspace_members": [ids["portos"], ids["cu"], ids["testkit"], ids["cli"]],
         "resolve": {
             "nodes": [
                 {"id": ids["portos"], "deps": [dep(ids["serde"], None), dep(ids["tempfile"], "dev"), dep(ids["git"], None)]},
+                {"id": ids["cli"], "deps": []},
                 {"id": ids["cu"], "deps": [dep(ids["serde"], None), dep(ids["cc"], "build")]},
                 {"id": ids["testkit"], "deps": [dep(ids["tempfile"], None)]},
                 {"id": ids["serde"], "deps": [dep(ids["derive"], "build", None)]},
@@ -102,7 +105,7 @@ class SbomTests(unittest.TestCase):
         self.assertEqual((product["name"], product["version"], product["type"]), ("portos", "1.2.0", "application"))
         by_name = {c["name"]: c for c in bom["components"]}
         # Dev-only (tempfile), build-only (cc) and unshipped workspace crates are out.
-        self.assertEqual(set(by_name), {"portos-computer-use", "serde", "serde_derive", "xcrate"})
+        self.assertEqual(set(by_name), {"skydive-cli", "portos-computer-use", "serde", "serde_derive", "xcrate"})
         self.assertEqual(by_name["portos-computer-use"]["type"], "application")
         self.assertEqual(by_name["serde"]["purl"], "pkg:cargo/serde@1.0.0")
         self.assertEqual(by_name["serde"]["hashes"], [{"alg": "SHA-256", "content": "aaaa"}])
@@ -179,6 +182,8 @@ class SbomTests(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         bom = json.loads(text)
         names = {c["name"] for c in bom["components"]}
+        self.assertIn("skydive-cli", names)
+        self.assertIn("minifb", names)
         self.assertIn("portos-computer-use", names)
         self.assertEqual("portos-rtc-receiver" in names, not host.startswith("linux-"), "the RTC receiver ships on Windows and macOS")
         if not host.startswith("linux-"):

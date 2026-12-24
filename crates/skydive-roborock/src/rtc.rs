@@ -52,7 +52,14 @@ impl RtcCamera {
     /// # Errors
     /// The offer or the answer failed.
     pub fn open_on(path: Box<dyn PacketPath>, answer: impl FnOnce(&str) -> Result<String, RobotError>) -> Result<RtcCamera, RobotError> {
-        let (viewer, offer) = Viewer::offer(path, ViewerOptions::default()).map_err(rtc)?;
+        Self::open_with_speaker(path, true, answer)
+    }
+    pub(crate) fn open_with_speaker(
+        path: Box<dyn PacketPath>,
+        speaker: bool,
+        answer: impl FnOnce(&str) -> Result<String, RobotError>,
+    ) -> Result<RtcCamera, RobotError> {
+        let (viewer, offer) = Viewer::offer_with_speaker(path, ViewerOptions::default(), speaker).map_err(rtc)?;
         let answer_sdp = answer(&offer)?;
         let session = Arc::new(viewer.accept(&answer_sdp).map_err(rtc)?);
         let latest = Arc::new(Mutex::new(None));
@@ -93,6 +100,18 @@ impl RtcCamera {
     #[must_use]
     pub fn sends_audio(&self) -> bool {
         self.session.sends_audio()
+    }
+
+    /// For a caller with its own paced mixer, used instead of `Speaker::play`.
+    #[must_use]
+    pub fn send_mixed_frame(&self, pcm: &[i16; 960]) -> bool {
+        self.session.try_audio(pcm)
+    }
+
+    /// Count frames accepted by the RTC writer.
+    #[must_use]
+    pub fn outgoing_audio(&self) -> u64 {
+        self.session.outgoing_audio()
     }
 
     /// Whether a sound is still going out.

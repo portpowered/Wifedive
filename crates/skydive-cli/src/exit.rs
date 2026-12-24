@@ -1,4 +1,4 @@
-//! The `skydive` command line's exit codes (docs/guides/cli.md, "The `skydive` command line"). Each
+//! The `wifedive` command line's exit codes (docs/guides/cli.md, "The `wifedive` command line"). Each
 //! failure is a typed JSON-RPC error (`code`, `data.type`, `data.reason`); the code follows from it.
 //! Every `REASON_*` below has an entry in docs/reference/errors.md (checked by
 //! `crates/portos/tests/docs.rs`).
@@ -103,7 +103,7 @@ impl Failure {
     pub fn platform_unsupported(os: &str) -> Failure {
         Failure::typed(
             error_codes::UNSUPPORTED,
-            format!("desktop control is not available on {os} yet (try `skydive run --grid`)"),
+            format!("desktop control is not available on {os} yet (try `wifedive run --grid`)"),
             Some(REASON_PLATFORM_UNSUPPORTED),
         )
     }
@@ -134,9 +134,9 @@ impl Failure {
     pub fn desktop_policy_missing() -> Failure {
         Failure::typed(
             error_codes::UNSUPPORTED,
-            "`skydive run --desktop` with the model is not available yet: it has no permission or activity checks in front of \
+            "`wifedive run --desktop` with the model is not available yet: it has no permission or activity checks in front of \
              the real mouse and keyboard. For policy-backed desktop control use Wifedive (`portos wifedive`); \
-             `skydive run --desktop --no-agent` checks the screen capture",
+             `wifedive run --desktop --no-agent` checks the screen capture",
             Some(REASON_DESKTOP_POLICY_MISSING),
         )
     }
@@ -223,7 +223,7 @@ mod tests {
     fn each_failure_has_its_code_and_reason() {
         let f = Failure::platform_unsupported("Linux");
         assert_eq!((f.code(), f.reason()), (PLATFORM_UNSUPPORTED, Some("PLATFORM_UNSUPPORTED")));
-        assert_eq!(f.message(), "desktop control is not available on Linux yet (try `skydive run --grid`)");
+        assert_eq!(f.message(), "desktop control is not available on Linux yet (try `wifedive run --grid`)");
         assert_eq!(f.0.data.as_ref().and_then(|d| d["type"].as_str()), Some("UNSUPPORTED"));
         let f = Failure::display_unsupported("desktop capture on Wayland is not supported yet");
         assert_eq!((f.code(), f.reason(), f.0.kind()), (PLATFORM_UNSUPPORTED, Some("PLATFORM_UNSUPPORTED"), Some("UNSUPPORTED")));

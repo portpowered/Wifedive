@@ -1,4 +1,4 @@
-# Release layout: this directory plus bin/portos-computer-use-worker[.exe].
+# The worker in bin/ needs the sibling portos-mac-backend helper on macOS.
 manifest_version = 1
 [plugin]
 id = "computer-use"

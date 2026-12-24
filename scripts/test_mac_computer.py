@@ -1,0 +1,92 @@
+"""Opt-in native input smoke. Create and observe only a throwaway AppKit window."""
+import json
+import pathlib
+import plistlib
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+APP_ID = "com.portos.WifediveSmoke"
+SOURCE = r"""
+import Cocoa
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let window = NSWindow(contentRect: NSRect(x: 200, y: 240, width: 400, height: 220),
+                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+window.title = "Port OS smoke"
+let field = NSTextField(frame: NSRect(x: 20, y: 145, width: 350, height: 30))
+class Target: NSObject {
+    @objc func clicked() {
+        print("click", field.stringValue)
+        fflush(stdout)
+    }
+}
+let target = Target()
+let button = NSButton(title: "Verify", target: target, action: #selector(Target.clicked))
+button.frame = NSRect(x: 35, y: 40, width: 310, height: 64)
+window.contentView?.addSubview(field)
+window.contentView?.addSubview(button)
+window.makeKeyAndOrderFront(nil)
+window.makeFirstResponder(field)
+app.activate(ignoringOtherApps: true)
+app.run()
+"""
+
+
+def smoke(client, fixture):
+    def rpc(method, **body):
+        print(json.dumps(dict(id=1, method=method, params=body)), file=client.stdin, flush=True)
+        reply = json.loads(client.stdout.readline())
+        if "error" in reply:
+            raise RuntimeError((method, reply["error"]))
+        return reply["result"]
+
+    status = rpc("status")
+    assert status["input-control-permission"] == status["screen-capture-permission"] == "granted", status
+    sid = rpc("start-session")["sessionId"]
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if rpc("list-windows", sessionId=sid)["windows"]:
+            break
+    else:
+        raise RuntimeError("fixture window not found")
+    focus = rpc("focus-window", sessionId=sid, target={"appId": APP_ID})
+    observed = rpc("observe", sessionId=sid, target=focus["target"])
+    assert observed["image"]["byteLength"] > 500
+    binding = dict(sessionId=sid, observationId=observed["observationId"])
+    rpc("type-text", text="verified", **binding)
+    rpc("click", position={"x": 190, "y": observed["geometry"]["pixelHeight"] - 72}, **binding)
+    if not select.select([fixture.stdout], [], [], 5)[0]:
+        raise RuntimeError("the test button did not receive the click")
+    assert fixture.stdout.readline().strip() == "click verified"
+    rpc("end-session", sessionId=sid)
+    print("macOS window capture, typing and click passed")
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temp:
+        contents = pathlib.Path(temp, "Fixture.app", "Contents")
+        exe = contents / "MacOS" / "Fixture"
+        exe.parent.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleExecutable="Fixture", CFBundleIdentifier=APP_ID, CFBundlePackageType="APPL")))
+        src = pathlib.Path(temp, "main.swift")
+        src.write_text(SOURCE)
+        subprocess.run(["swiftc", str(src), "-o", str(exe)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(contents.parent)], check=True)
+        with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True) as fixture:
+            try:
+                with subprocess.Popen([sys.argv[1] if len(sys.argv) > 1 else "wifedive", "computer-use", "--app-id", APP_ID],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+                    try:
+                        smoke(client, fixture)
+                    finally:
+                        client.stdin.close()
+            finally:
+                fixture.terminate()
+
+
+if __name__ == "__main__":
+    main()
