@@ -61,7 +61,9 @@ fn turning_statistics_off_closes_a_request_under_way_with_no_retry() {
     let started = Instant::now();
     let config = SkydiveConfig { analytics: false, data_dir: Some(dir.path().to_owned()), ..SkydiveConfig::default() };
     analytics.start(&config);
-    assert!(started.elapsed() < Duration::from_millis(900), "the restart waited {:?}", started.elapsed());
+    // At most the 1 s deadline and the join's margin (0.5 s), and some for a busy machine; that the stop
+    // closed the request, not its 3 s timeout, is checked below.
+    assert!(started.elapsed() < Duration::from_millis(2_500), "the restart waited {:?}", started.elapsed());
     until("the connection was not closed", || fake.closed() == 1);
     assert!(fake.held_for()[0] < PROMPT, "closed by the stop, not the timeout: {:?}", fake.held_for());
     assert_eq!(fake.requests().len(), 1, "no retry, and nothing at exit");

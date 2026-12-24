@@ -109,7 +109,8 @@ fn reap_children<C: StopChild>(mut children: [&mut Option<C>; 2], deadline: Inst
         // A kill can race with exit. Only the subsequent wait can confirm cleanup.
         let _ = child.kill();
     }
-    while Instant::now() < deadline {
+    // Each child is looked at once even if this thread was held up past the deadline.
+    loop {
         for slot in &mut children {
             if let Some(child) = slot.as_mut()
                 && matches!(child.try_wait(), Ok(Some(_)))
@@ -120,9 +121,11 @@ fn reap_children<C: StopChild>(mut children: [&mut Option<C>; 2], deadline: Inst
         if children.iter().all(|slot| slot.is_none()) {
             return Ok(());
         }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "could not confirm analytics fixture process exit within the stop budget"));
+        }
         poll_until(deadline);
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "could not confirm analytics fixture process exit within the stop budget"))
 }
 
 fn poll_until(deadline: Instant) {
