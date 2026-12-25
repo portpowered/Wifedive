@@ -16,6 +16,7 @@ pub mod line;
 pub mod log;
 pub mod macros;
 pub mod mixer;
+pub mod mp4;
 pub mod panel;
 pub mod relay;
 pub mod serve;

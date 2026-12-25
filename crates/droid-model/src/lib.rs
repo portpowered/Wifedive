@@ -23,6 +23,10 @@ pub use skydive_model::{SkydiveAccess, SkydiveModel};
 /// Is told what the model writes.
 pub type Writes = Box<dyn FnMut(&str) + Send>;
 
+/// Is given each picture the model is sent, as an H.264 access unit (Annex B), and whether it is a
+/// keyframe, which needs none before it. The first one of a call is.
+pub type Sent = Box<dyn FnMut(&[u8], bool) + Send>;
+
 /// What a call is made of.
 pub struct CallSetup {
     /// The picture the model sees.
@@ -34,6 +38,8 @@ pub struct CallSetup {
     /// Told of each text the model writes on the picture with its text tool, once it is whole.
     /// Return quickly.
     pub writes: Option<Writes>,
+    /// Given each picture as it is sent, to record what the model saw. Return quickly.
+    pub sent: Option<Sent>,
     /// The call's first message.
     pub instructions: String,
     /// The folder with what the model remembers; `None` keeps everything in memory.

@@ -9,6 +9,7 @@ use droid_model::Stop;
 use droid_runner::log::{Log, LogFormat};
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::real::{self, Options};
+use droid_runner::serve::records::Records;
 use portos_cloud::agent_runs::{Exit, ExitReason};
 
 /// Runs a droid: an AI agent that drives one device.
@@ -54,7 +55,12 @@ fn main() -> ExitCode {
         log.redact(secret);
     }
     log.redact_id(&env.endpoint_id);
+    log.redact_id(&env.session);
+    log.redact_id(&env.run_id);
+    let records = Records::new(&env, &log);
     init_tracing(&log);
+    let hook = log.clone();
+    std::panic::set_hook(Box::new(move |info| hook.panicked(info)));
     let stop = Stop::new();
     watch_stop(&stop);
     let work = match work_folder() {
@@ -65,9 +71,12 @@ fn main() -> ExitCode {
         }
     };
     log.say("state", &format!("run {} is starting", env.run_number));
-    let exit = real::run(&env, Options { stun, work: work.clone() }, stop);
+    let exit = real::run(&env, Options { stun, work: work.clone(), records: records.clone() }, stop.clone());
     let _ = std::fs::remove_dir_all(work);
     log.line("info", "exit", serde_json::json!({ "reason": exit.reason, "msg": exit.message }));
+    if !records.finish(&stop) {
+        log.warn("records", "the end of the log is not in the agent's folder");
+    }
     if worked(&exit) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 

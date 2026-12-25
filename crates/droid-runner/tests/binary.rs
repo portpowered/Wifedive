@@ -68,6 +68,31 @@ fn a_run_drives_is_watched_and_ends_and_its_log_holds_no_secret() {
     for secret in ["FAKE", "a=candidate", "ice-pwd"] {
         assert!(!log.contains(secret), "{secret} is in the log: {log}");
     }
+
+    let value = |name: &str| env.iter().find(|(n, _)| *n == name).unwrap().1.as_str();
+    let kept = |what: &str| -> String {
+        let session = value("SESSION_ID").rsplit('/').next().unwrap();
+        let mut pieces: Vec<_> = std::fs::read_dir(folder.path().join(what).join(session)).unwrap().map(|f| f.unwrap().path()).collect();
+        pieces.sort();
+        pieces.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect()
+    };
+    let films = folder.path().join("recordings").join(value("SESSION_ID").rsplit('/').next().unwrap());
+    let film = std::fs::read(films.join(format!("{:08}-0001.mp4", value("RUN_NUMBER").parse::<u32>().unwrap()))).unwrap();
+    if let Some(keep) = std::env::var_os("PORTOS_SCREENSHOTS") {
+        std::fs::write(std::path::Path::new(&keep).join("droid.mp4"), &film).unwrap();
+    }
+    for part in [b"moov", b"avcC", b"Opus"] {
+        assert!(film.windows(4).any(|w| w == part), "the film has pictures and sound");
+    }
+    let (logs, traces) = (kept("logs"), kept("traces"));
+    assert!(logs.lines().last().unwrap().contains("USER_STOPPED"), "the last line of the log is there: {logs}");
+    // The video encoder writes a few of its own on stderr.
+    assert_eq!(logs.lines().count(), log.lines().filter(|l| l.starts_with('{')).count(), "as is every other");
+    assert!(traces.contains(r#""kind":"move""#) && traces.contains(r#""kind":"recording""#), "{traces}");
+    let ids = ["SESSION_ID", "RUN_ID", "ENDPOINT_ID"].map(value);
+    for secret in ["FAKE", "a=candidate", "ice-pwd"].iter().chain(&ids) {
+        assert!(!logs.contains(secret) && !traces.contains(secret), "{secret} is in the log or the trace: {logs}{traces}");
+    }
 }
 
 #[test]

@@ -9,8 +9,8 @@
 # given it as theirs. That network leads nowhere.
 #
 # Fails when the image is over the size target, when a whole run (drive, speak, watch, stop, go home,
-# save) does not go as it should, when a run told to stop does not save and leave in ten seconds, or when
-# a key shows up in a log.
+# save) does not go as it should, when a run told to stop does not save, keep its log and
+# leave in ten seconds, or when a key shows up in a log.
 set -euo pipefail
 
 runner=${1:?usage: droid-runner-container-test.sh <runner image> <mock image> [max-size-mb]}
@@ -109,6 +109,11 @@ docker stop -t 10 "$name-runner" >/dev/null
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$name-runner")" = 0 ] || fail "the runner did not leave by itself in 10 s"
 logged runner 'RENEW' || fail "the runner did not say it was told to stop"
 docker cp -q "$name-mock:/agents/history/SKYDIVE/00000001-000001/state.json" "$tmp/state.json" || fail "nothing was saved"
+for what in logs traces; do
+  docker cp -q "$name-mock:/agents/$what" "$tmp/$what" || fail "the runner kept no $what"
+done
+grep -rq '"exit".*RENEW' "$tmp/logs" || fail "the last line of the log is not in the agent's folder"
+if grep -rq FAKE "$tmp/logs" "$tmp/traces"; then fail "a key is in the agent's folder"; fi
 no_keys
 
 echo "container test ok"

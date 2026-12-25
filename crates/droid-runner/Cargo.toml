@@ -26,6 +26,8 @@ portos-cloud.workspace = true
 portos-config.workspace = true
 # Typed errors (`data.type`, `data.reason`) for the exit codes.
 portos-jsonrpc.workspace = true
+# The sound of a recording; already in Cargo.lock (skydive-rtc, for the same sound in a call).
+opus = "0.4"
 base64.workspace = true
 clap.workspace = true
 # Saves in the agent's folder are gzipped; already used by the Skydive core.

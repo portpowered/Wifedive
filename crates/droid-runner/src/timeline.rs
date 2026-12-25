@@ -11,6 +11,15 @@
 //!   `network_ms`, `model_ms` (estimated), `camera_rtt_ms`, `actions`, `clicks`.
 //! - `sound`: a sound sent to the robot's speaker: `sound`, `ok`.
 //!
+//! and in a droid's run ([`crate::serve`]):
+//!
+//! - `model`: a call to the model: `what` (`calling`, `open`, `dropped`), the `instructions` it starts
+//!   with, `why` it dropped.
+//! - `told`: something said to the model: `text`, `ok`.
+//! - `wrote`: what the model wrote on the picture: `text`.
+//! - `recording`: a film that began then: its `piece` (none when it could not be written), `length_ms`.
+//! - `hold`: something began (`on`) or stopped to keep the device from moving: `why`.
+//!
 //! Rows are kept in memory for [`Timeline::summary`] and, when a recording directory was given,
 //! written to `timeline.jsonl` there. Nothing is written anywhere else. A run's timeline is
 //! redacted by its log ([`Timeline::redacted_by`]): no token, PIN or ID reaches a row.
@@ -160,6 +169,12 @@ impl Timeline {
     #[must_use]
     pub fn rows(&self, kind: &str) -> Vec<Value> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).rows.iter().filter(|r| r["kind"] == kind).cloned().collect()
+    }
+
+    /// The rows since the last time, oldest first; they are not kept any longer.
+    #[must_use]
+    pub fn take(&self) -> Vec<Value> {
+        std::mem::take(&mut self.inner.lock().unwrap_or_else(PoisonError::into_inner).rows)
     }
 
     /// The run in a few lines: moves, their times, what the call's timing said last.

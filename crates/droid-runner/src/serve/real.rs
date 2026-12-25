@@ -17,6 +17,7 @@ use skydive_rtc::{PacketPath, UdpPath};
 use super::env::RunEnv;
 use super::journal::Journal;
 use super::pocket::PocketVoice;
+use super::records::Records;
 use super::speech::Voice;
 use super::time::RunTime;
 use super::{Deps, serve};
@@ -26,12 +27,14 @@ use crate::controls::SystemClock;
 const STUN_WAIT: Duration = Duration::from_secs(2);
 
 /// What the command line adds to the environment.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Options {
     /// Servers that say what this container's public address is (`host:port`).
     pub stun: Vec<String>,
     /// An empty folder the run may write in while it lasts.
     pub work: PathBuf,
+    /// Where the run's log and trace go.
+    pub records: Records,
 }
 
 /// Runs what `env` describes until something ends it. A run that cannot be set up says so in its
@@ -43,12 +46,15 @@ pub fn run(env: &RunEnv, options: Options, stop: Stop) -> Exit {
         Ok(control) => Arc::new(control),
         Err(e) => return failed(format!("Port OS cannot be called: {e}")),
     };
+    let records = options.records.clone();
     match deps(env, options, stop, Arc::clone(&control) as Arc<dyn ControlPlane>) {
         Ok(deps) => serve(env, deps),
         Err(why) => {
             let exit = failed(why);
-            if let Err(e) = control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }) {
-                tracing::warn!(error = %e, "the only report was not taken");
+            match control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }) {
+                // The run is this container's, and so is the folder.
+                Ok(_) => records.begin(super::PANEL),
+                Err(e) => tracing::warn!(error = %e, "the only report was not taken"),
             }
             exit
         }
@@ -65,7 +71,17 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
     let driver = PortOsDriver::new(messenger, journal.commands(), camera_path(options.stun, env.loopback));
     let voice = voice(env, &options.work);
-    Ok(Deps { control, model: model(env)?, driver: Arc::new(driver), voice, journal, time, stop, work: options.work })
+    Ok(Deps {
+        control,
+        model: model(env)?,
+        driver: Arc::new(driver),
+        voice,
+        journal,
+        time,
+        stop,
+        work: options.work,
+        records: options.records,
+    })
 }
 
 /// The droid's voice. One that cannot be used is no reason not to run.

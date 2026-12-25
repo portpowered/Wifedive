@@ -85,6 +85,9 @@ pub struct RunEnv {
     pub voice_folder: Option<PathBuf>,
     /// Whether the model hears the device's microphone, as it does unless that is turned off.
     pub microphone: bool,
+    /// Whether what the model sees and hears is kept in the agent's folder, as it is unless that is
+    /// turned off.
+    pub recording: bool,
     /// A test: the addresses are on this machine and the keys are made up. Media goes from this one
     /// of the machine's addresses.
     pub loopback: Option<IpAddr>,
@@ -124,6 +127,11 @@ impl RunEnv {
                 (false, false) => Err(wrong(variable, "must be an https address")),
             }
         };
+        let on = |variable: &'static str| match get(variable).as_deref().map(str::trim) {
+            None | Some("" | "on") => Ok(true),
+            Some("off") => Ok(false),
+            Some(_) => Err(wrong(variable, "must be on or off")),
+        };
         let config: RawConfig =
             serde_json::from_str(&need("RUN_CONFIG")?).map_err(|e| wrong("RUN_CONFIG", format!("is not readable ({:?})", e.classify())))?;
         let session = need("SESSION_ID")?;
@@ -157,11 +165,8 @@ impl RunEnv {
             chatgpt_account: need("CHATGPT_ACCOUNT_ID")?,
             relay: relay(&need("RELAY_CREDENTIALS")?)?,
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
-            microphone: match get("MICROPHONE").as_deref().map(str::trim) {
-                None | Some("" | "on") => true,
-                Some("off") => false,
-                Some(_) => return Err(wrong("MICROPHONE", "must be on or off")),
-            },
+            microphone: on("MICROPHONE")?,
+            recording: on("RECORDING")?,
             loopback,
         })
     }
@@ -175,6 +180,7 @@ impl RunEnv {
             self.chatgpt_token.as_str(),
             self.chatgpt_account.as_str(),
             self.endpoint_id.as_str(),
+            self.run_id.as_str(),
         ];
         if let Some(relay) = &self.relay {
             all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
@@ -299,15 +305,19 @@ mod tests {
     }
 
     #[test]
-    fn the_microphone_is_on_unless_it_is_turned_off() {
-        let mut vars = variables();
-        assert!(read(&vars, false).is_ok_and(|e| e.microphone));
-        for (value, microphone) in [("", true), ("on", true), ("off", false)] {
-            vars.insert("MICROPHONE", value.into());
-            assert!(read(&vars, false).is_ok_and(|e| e.microphone == microphone), "{value:?}");
+    fn the_microphone_and_the_recording_are_on_unless_they_are_turned_off() {
+        type Get = fn(&RunEnv) -> bool;
+        let both: [(&str, Get); 2] = [("MICROPHONE", |e| e.microphone), ("RECORDING", |e| e.recording)];
+        for (variable, get) in both {
+            let mut vars = variables();
+            assert!(read(&vars, false).is_ok_and(|e| get(&e)));
+            for (value, on) in [("", true), ("on", true), ("off", false)] {
+                vars.insert(variable, value.into());
+                assert!(read(&vars, false).is_ok_and(|e| get(&e) == on), "{variable} {value:?}");
+            }
+            vars.insert(variable, "of".into());
+            assert!(read(&vars, false).is_err_and(|e| e.variable == variable), "a typo is not taken for on");
         }
-        vars.insert("MICROPHONE", "of".into());
-        assert!(read(&vars, false).is_err_and(|e| e.variable == "MICROPHONE"), "a typo is not taken for on");
     }
 
     #[test]

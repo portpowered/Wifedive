@@ -76,7 +76,7 @@ impl InputSink for Ignored {
 fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
     let device = ScriptedDevice::new();
     device.drives(false);
-    let mut hearing = Hearing::new(true);
+    let mut hearing = Hearing::new(true, None);
     hearing.listen(device.open().unwrap().as_ref());
     // Not silence, which is a packet of a few bytes.
     let wave: Vec<i16> = (0..960).map(|i| (i % 120) * 100).collect();
@@ -91,6 +91,7 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
             hears: hearing.for_call(),
             input: Box::new(Ignored),
             writes: None,
+            sent: None,
             instructions: "press a".into(),
             memory: None,
             stop: Stop::new(),
@@ -109,7 +110,7 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
 fn a_device_that_is_let_go_is_not_heard_while_it_is_being_closed() {
     let device = ScriptedDevice::new();
     device.drives(false);
-    let mut hearing = Hearing::new(true);
+    let mut hearing = Hearing::new(true, None);
     hearing.listen(device.open().unwrap().as_ref());
     let closing = hearing.stop().unwrap();
     let _ = device.hear(&BLOCK);

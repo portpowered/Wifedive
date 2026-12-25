@@ -31,7 +31,8 @@ const SAVE: Patience = (Duration::from_mins(1), Duration::from_millis(2500));
 const EVENTS: Patience = (Duration::from_secs(20), Duration::from_millis(500));
 const CLEAN_UP: Patience = (Duration::from_secs(20), Duration::from_millis(500));
 /// How long after being told to stop the container is left, when there is still something to close.
-const LEAVE: Duration = Duration::from_secs(9);
+/// The rest of its ten seconds is for the last lines of the log ([`super::records::Records::finish`]).
+const LEAVE: Duration = Duration::from_secs(8);
 const REPORT: Patience = (Duration::from_secs(40), Duration::from_secs(3));
 
 /// Starts `work` on a thread; `None` when that cannot be done.
@@ -45,11 +46,8 @@ fn start(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<
 
 impl Run<'_> {
     /// When the container was told to stop, as far as this run noticed.
-    fn told_to_stop(&mut self) -> Option<Instant> {
-        if self.stop.is_stopped() {
-            self.told_to_stop.get_or_insert_with(Instant::now);
-        }
-        self.told_to_stop
+    fn told_to_stop(&self) -> Option<Instant> {
+        self.records.told_to_stop(&self.stop)
     }
 
     /// Waits until `done`, and says whether it is.
@@ -117,6 +115,11 @@ impl Run<'_> {
         }
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
         self.write_events();
+        self.records.write();
+        if end.hurry {
+            // The film so far. The last moments are written at the very end, if there is time.
+            self.records.cut();
+        }
         self.wait(EVENTS, |run| run.keeper.idle());
         if end.hurry {
             self.report(&exit);

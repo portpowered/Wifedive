@@ -7,12 +7,13 @@
 //! history/{model}/00000031-000007/state.json        what the save is, for Port OS; written last
 //! events/{session}/00000031-1-40.jsonl              what happened, in order
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
+//! logs/ and traces/                                 for finding out what went wrong (super::records)
 //! ```
 //!
 //! The folder is a mounted storage bucket: it has no locks, the last writer of a file wins, and a
 //! file is stored when it is closed. So a run writes only names that start with its own number, always
-//! new files, and a save counts only once its `state.json` is there. Port OS deletes old saves and
-//! events; a run deletes nothing.
+//! new files, and a save counts only once its `state.json` is there. Port OS deletes old saves,
+//! events and records; a run deletes nothing.
 //!
 //! What belongs to a device is the exception: it is kept for good, so its one file is replaced. The
 //! new one is written whole under another name first (see [`crate::macros`]), so a run cut short
@@ -282,6 +283,17 @@ impl Folder {
         let dir = self.root.join("events").join(last_part(&self.session));
         fs::create_dir_all(&dir)?;
         write_new(&dir.join(format!("{:08}-{}-{}.jsonl", self.run, first.sequence, last.sequence)), &text)
+    }
+
+    /// Writes `bytes` as piece `part` of this run's `what` in this session, a file that ends in `ending`.
+    ///
+    /// # Errors
+    /// The file could not be written; `AlreadyExists` when it is there.
+    pub fn write_piece(&self, what: &str, part: u32, ending: &str, bytes: &[u8]) -> io::Result<()> {
+        let dir = self.root.join(what).join(last_part(&self.session));
+        // A file in its place is `AlreadyExists` too, on Windows at any level, and is not the piece.
+        fs::create_dir_all(&dir).map_err(io::Error::other)?;
+        write_new(&dir.join(format!("{:08}-{part:04}.{ending}", self.run)), bytes)
     }
 }
 

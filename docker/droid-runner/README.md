@@ -48,6 +48,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 | `MICROPHONE` | Optional: `on` (as when unset) or `off`. Whether the model hears the device's microphone. |
+| `RECORDING` | Optional: `on` (as when unset) or `off`. Whether what the model sees and hears is kept in the agent's folder. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
@@ -108,6 +109,9 @@ history/{model}/{run}-{save}/runner.json                           for the next 
 history/{model}/{run}-{save}/state.json                            what the save is; written last
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
+logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log
+traces/{session}/{run}-{piece}.jsonl                               what the model was told and did
+recordings/{session}/{run}-{piece}.mp4                             what the model saw and heard
 ```
 
 A save without `state.json` is not a save. `runner.json` holds `formatVersion` (1),
@@ -119,6 +123,35 @@ when memory was lost.
 `{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
 none, but for `macros.json`: that one is replaced whole, by way of `macros.json.tmp`, and one that
 cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
+
+## Finding out what went wrong
+
+Read these for a session, by time. Every line has the time of day (UTC): `occurredAt` in an event, `at` in
+the log and the trace.
+
+- `events/`: what happened, in words.
+- `logs/`: every JSON line the runner wrote to stdout, to the last (`exit`, with the reason). A crash is an
+  `error` line with the event `panic` and its `place` in the code.
+- `traces/`: one line for each thing, by `kind`. `model` is a call to the model, with the whole
+  instructions it started with, or why it dropped. `told` is what was said to the model later, `wrote` what it
+  wrote on the picture, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
+  move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played,
+  `macro` and `macros` a macro saved, deleted or not kept, `session` how remote control began and ended,
+  `hold` why the device was kept from moving (`on`) or no longer is, and `recording` when a film began.
+- `recordings/`: the pictures the model was sent, and the sound of the device's microphone unless
+  `MICROPHONE=off`. H.264 and Opus in MP4, a new file after about a minute. While the model is not
+  connected the last picture stands still. `RECORDING=off` keeps none.
+
+The log and the trace are written every ten seconds and when the run ends, in new files, and all of it on
+threads of their own: a folder that is slow or gone holds up neither the device nor the run. Up to 4 MB of the
+log and 20,000 lines of the trace wait for a folder that cannot be written; a film that cannot be written is
+lost. A run that is killed loses the last ten seconds, and the film it was making. One that was never taken in, or could not read its environment, leaves nothing here: the container host's
+copy of stdout is all there is of it. The log has no more than stdout with `--log json`, and nothing with
+`--log text`. No key, address of a call or ID of the run, session or device is in either.
+
+The recordings show and carry the sound of wherever the device is, people included, and the trace holds the
+owner's instructions and tasks. The runner deletes none of it: that is for whoever keeps the folder. A minute
+of film is at most 19 MB, and far less while little moves.
 
 ## How the agent speaks
 
@@ -145,8 +178,8 @@ voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 
 The model hears what the device's microphone hears, as the camera's session brings it, for a camera and
 for a robot that drives; `MICROPHONE=off` turns that off. The sound goes to the model's service in the
-same call as the picture, and nowhere else: the runner neither keeps nor logs it, and people who watch
-do not get it.
+same call as the picture, and into the recording in the agent's folder (`RECORDING=off` keeps none). It is
+never logged, and people who watch do not get it.
 
 - The microphone stays open while the device plays a sound, so people can talk over the droid. The runner
   relies on the device to cancel its own echo, and tells the model not to answer its own words.
