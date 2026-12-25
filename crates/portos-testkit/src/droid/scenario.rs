@@ -80,8 +80,6 @@ impl Scenario {
             ("MODEL_URL", self.model.endpoint()),
             ("RUN_CONFIG", json!({"standingInstructions": "Be careful.", "sessionExpiresAt": later, "askForName": false}).to_string()),
             ("AGENT_FOLDER", folder.into()),
-            // The simulated robot drives, and is not heard unless that is asked for.
-            ("MICROPHONE", "on".into()),
             ("PORTOS_TOKEN", DEVICE_KEY.into()),
             ("PORTOS_REPORT_TOKEN", REPORT_KEY.into()),
             ("CHATGPT_ACCESS_TOKEN", CHATGPT_KEY.into()),

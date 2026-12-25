@@ -1,5 +1,5 @@
 //! The device's microphone on its way to whoever listens: a [`MicPump`] carries it, and a [`MicGate`]
-//! shuts it while the device's own speaker plays.
+//! can shut it while the device's own speaker plays.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -27,6 +27,12 @@ impl MicGate {
     /// A gate shut while `playing()` holds and for `tail` after.
     pub fn new(playing: impl Fn() -> bool + Send + Sync + 'static, tail: Duration) -> MicGate {
         MicGate { playing: Box::new(playing), tail, last_playing: Mutex::new(None) }
+    }
+
+    /// A gate that never shuts, for a device that cancels its own echo.
+    #[must_use]
+    pub fn open() -> MicGate {
+        MicGate::new(|| false, Duration::ZERO)
     }
 
     /// Whether audio arriving at `now` passes.

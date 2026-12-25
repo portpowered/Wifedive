@@ -1,4 +1,4 @@
-//! What the model hears: the device's microphone, by default when the device stays where it is.
+//! What the model hears: the device's microphone, unless that is turned off.
 //! What reaches the model of it is in `binary.rs`, over real calls.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -18,7 +18,7 @@ const BLOCK: [i16; 960] = [1000; 960];
 const HEARS: &str = "You hear what the device's microphone hears";
 
 /// A run that is ready, with a device that drives or not.
-fn run(drives: bool, microphone: Option<bool>) -> Rig {
+fn run(drives: bool, microphone: bool) -> Rig {
     let rig = Rig::start(&Plan { microphone, ..Plan::default() }, |rig| rig.device.drives(drives));
     rig.ready();
     rig
@@ -32,16 +32,16 @@ fn heard(rig: &Rig) -> bool {
 }
 
 #[test]
-fn a_camera_is_heard_and_a_robot_that_drives_is_not_unless_that_is_set() {
-    assert!(heard(&run(false, None)));
-    assert!(!heard(&run(true, None)));
-    assert!(!heard(&run(false, Some(false))));
-    assert!(heard(&run(true, Some(true))));
+fn a_camera_and_a_robot_that_drives_are_heard_unless_that_is_turned_off() {
+    for drives in [false, true] {
+        assert!(heard(&run(drives, Plan::default().microphone)), "on by default: drives {drives}");
+        assert!(!heard(&run(drives, false)), "off: drives {drives}");
+    }
 }
 
 #[test]
 fn a_camera_and_a_call_opened_again_are_joined_again() {
-    let rig = run(false, None);
+    let rig = run(false, true);
     rig.device.freeze();
     rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
     until("the new camera session to be heard", || rig.device.hear(&BLOCK));
@@ -76,7 +76,7 @@ impl InputSink for Ignored {
 fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
     let device = ScriptedDevice::new();
     device.drives(false);
-    let mut hearing = Hearing::new(None);
+    let mut hearing = Hearing::new(true);
     hearing.listen(device.open().unwrap().as_ref());
     // Not silence, which is a packet of a few bytes.
     let wave: Vec<i16> = (0..960).map(|i| (i % 120) * 100).collect();
@@ -109,7 +109,7 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
 fn a_device_that_is_let_go_is_not_heard_while_it_is_being_closed() {
     let device = ScriptedDevice::new();
     device.drives(false);
-    let mut hearing = Hearing::new(None);
+    let mut hearing = Hearing::new(true);
     hearing.listen(device.open().unwrap().as_ref());
     let closing = hearing.stop().unwrap();
     let _ = device.hear(&BLOCK);
@@ -119,7 +119,7 @@ fn a_device_that_is_let_go_is_not_heard_while_it_is_being_closed() {
 
 #[test]
 fn nobody_listens_after_the_run() {
-    let mut rig = run(false, None);
+    let mut rig = run(false, true);
     rig.stop.stop();
     rig.exit();
     assert!(!rig.device.hear(&BLOCK));

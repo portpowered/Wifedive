@@ -120,12 +120,12 @@ pub struct Plan {
     pub session: Duration,
     /// The droid has a voice.
     pub speaks: bool,
-    pub microphone: Option<bool>,
+    pub microphone: bool,
 }
 
 impl Default for Plan {
     fn default() -> Plan {
-        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true, microphone: None }
+        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true, microphone: true }
     }
 }
 

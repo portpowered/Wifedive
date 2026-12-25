@@ -16,8 +16,8 @@ Each release also calls out every change to permissions, data retention, network
   when that one does not answer (`--stun`). It is not part of a release yet.
 - A droid speaks: what its model writes on the picture is said aloud on the device's speaker, with
   Kyutai's Pocket TTS inside the container. `VOICE_FOLDER=off` keeps it silent.
-- A droid on a camera, such as a Ring, hears: the camera's sound goes to the model by default.
-  `MICROPHONE=off` turns that off, and `MICROPHONE=on` turns it on for a robot that drives.
+- A droid hears: the sound of its device's microphone, a camera's or a robot's, goes to the model, also
+  while the droid speaks. `MICROPHONE=off` turns that off.
 
 ### Changed
 
@@ -46,7 +46,7 @@ Each release also calls out every change to permissions, data retention, network
 - `droid-runner` connects only to the API, the model, the STUN server and the relay it is given, and to
   the device's camera. It takes its keys from environment variables, never refreshes them and keeps
   them out of its log. It writes the conversation and a log of what happened to the agent's folder.
-- `droid-runner` sends the sound of a camera's microphone to the model's service, in the same call as its
+- `droid-runner` sends the sound of the device's microphone to the model's service, in the same call as its
   pictures, unless `MICROPHONE=off`. It keeps and logs none of it.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What
   was said is in the log of what happened.

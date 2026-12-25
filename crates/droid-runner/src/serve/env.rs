@@ -83,9 +83,8 @@ pub struct RunEnv {
     pub relay: Option<RelayConfig>,
     /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
     pub voice_folder: Option<PathBuf>,
-    /// Whether the model hears the device's microphone; `None` leaves it to the device
-    /// ([`super::hearing::Hearing`]).
-    pub microphone: Option<bool>,
+    /// Whether the model hears the device's microphone, as it does unless that is turned off.
+    pub microphone: bool,
     /// A test: the addresses are on this machine and the keys are made up. Media goes from this one
     /// of the machine's addresses.
     pub loopback: Option<IpAddr>,
@@ -159,9 +158,8 @@ impl RunEnv {
             relay: relay(&need("RELAY_CREDENTIALS")?)?,
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             microphone: match get("MICROPHONE").as_deref().map(str::trim) {
-                None | Some("") => None,
-                Some("on") => Some(true),
-                Some("off") => Some(false),
+                None | Some("" | "on") => true,
+                Some("off") => false,
                 Some(_) => return Err(wrong("MICROPHONE", "must be on or off")),
             },
             loopback,
@@ -301,15 +299,15 @@ mod tests {
     }
 
     #[test]
-    fn the_microphone_is_left_to_the_device_unless_it_is_set() {
+    fn the_microphone_is_on_unless_it_is_turned_off() {
         let mut vars = variables();
-        assert!(read(&vars, false).is_ok_and(|e| e.microphone.is_none()));
-        for (value, microphone) in [("", None), ("on", Some(true)), ("off", Some(false))] {
+        assert!(read(&vars, false).is_ok_and(|e| e.microphone));
+        for (value, microphone) in [("", true), ("on", true), ("off", false)] {
             vars.insert("MICROPHONE", value.into());
             assert!(read(&vars, false).is_ok_and(|e| e.microphone == microphone), "{value:?}");
         }
         vars.insert("MICROPHONE", "of".into());
-        assert!(read(&vars, false).is_err_and(|e| e.variable == "MICROPHONE"), "a typo does not turn it on");
+        assert!(read(&vars, false).is_err_and(|e| e.variable == "MICROPHONE"), "a typo is not taken for on");
     }
 
     #[test]
