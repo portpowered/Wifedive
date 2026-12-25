@@ -847,11 +847,15 @@ fn a_run_ends_at_a_quiet_moment_before_its_keys_run_out() {
     rig.pass(MINUTE * 3);
     assert!(!rig.over());
     rig.model.thinking(true);
+    rig.port_os.ask("t2", "say hello");
+    rig.pass_until("the second task", || rig.told("say hello"));
     rig.pass(MINUTE * 4);
     assert!(!rig.over(), "not while it works");
     rig.model.thinking(false);
-    rig.pass(SECOND * 15);
+    rig.pass(SECOND * 20);
     rig.ends(ExitReason::Renew);
+    let tasks = rig.saved().unwrap().state.tasks;
+    assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done; 2], "the next run does not do them again");
 
     let mut rig = Rig::working(&Plan { keys: MINUTE * 14, ..Plan::default() });
     rig.model.thinking(true);

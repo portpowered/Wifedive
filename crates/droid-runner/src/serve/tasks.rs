@@ -17,7 +17,6 @@ pub struct Task {
     pub id: String,
     pub text: String,
     pub status: TaskStatus,
-    pub note: Option<String>,
 }
 
 impl Task {
@@ -62,7 +61,6 @@ impl Tasks {
                     id: task.id.clone(),
                     text: task.text.clone(),
                     status: TaskStatus::Queued,
-                    note: None,
                 });
             }
         }
@@ -86,7 +84,7 @@ impl Tasks {
         self.all.iter().find(|t| t.status == TaskStatus::Queued).cloned()
     }
 
-    /// The model was told about task `number`, and may have settled it already.
+    /// The model was told about task `number`.
     pub fn started(&mut self, number: usize) {
         if let Some(t) = self.all.iter_mut().find(|t| t.number == number && t.status == TaskStatus::Queued) {
             t.status = TaskStatus::InProgress;
@@ -106,7 +104,7 @@ impl Tasks {
     /// Every task's state, for a save: this run's, and what earlier ones settled.
     #[must_use]
     pub fn saved(&self) -> Vec<SavedTask> {
-        let mine = self.all.iter().map(|t| SavedTask { id: t.id.clone(), status: t.status, note: t.note.clone() });
+        let mine = self.all.iter().map(|t| SavedTask { id: t.id.clone(), status: t.status, note: None });
         self.settled.iter().cloned().chain(mine).collect()
     }
 }

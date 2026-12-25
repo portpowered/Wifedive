@@ -36,8 +36,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -96,8 +96,9 @@ const LEAVE_BEFORE: Duration = Duration::from_mins(1);
 /// looking.
 const RENEW_BEFORE: Duration = Duration::from_mins(10);
 const RENEW_LATEST: Duration = Duration::from_mins(2);
-/// What counts as a quiet moment.
-const LULL: Duration = Duration::from_secs(10);
+/// What counts as a quiet moment: not before the tasks at hand count as done, or the next run is handed
+/// them again.
+const LULL: Duration = FINISHED_AFTER;
 
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
 const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry on.";
@@ -225,7 +226,7 @@ struct Run<'a> {
     viewers: Arc<Viewers>,
     /// Viewers whose offer was taken up.
     greeted: HashSet<String>,
-    tasks: Arc<Mutex<Tasks>>,
+    tasks: Tasks,
     /// Names the model picked.
     named: (Sender<String>, Receiver<String>),
     name: Option<String>,
@@ -256,10 +257,6 @@ struct Run<'a> {
     due: Due,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl<'a> Run<'a> {
     fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
         let Deps { control, model, driver, voice, journal, time, stop, work, records } = deps;
@@ -284,7 +281,7 @@ impl<'a> Run<'a> {
             live: None,
             viewers: Arc::new(Viewers::new(env.relay.clone())),
             greeted: HashSet::new(),
-            tasks: Arc::default(),
+            tasks: Tasks::default(),
             named: channel(),
             name: None,
             away: false,
@@ -346,7 +343,7 @@ impl<'a> Run<'a> {
         if let Some(Save { state, .. }) = found.save {
             self.away = state.away_from_dock;
             self.name = state.proposed_name;
-            *lock(&self.tasks) = Tasks::after(state.tasks);
+            self.tasks = Tasks::after(state.tasks);
             self.background.push_str(
                 "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act. \
                  What people asked you aloud then is off.",
@@ -468,7 +465,7 @@ impl<'a> Run<'a> {
         for offer in viewer_offers {
             self.greet(offer);
         }
-        let called_off = lock(&self.tasks).listed(&tasks);
+        let called_off = self.tasks.listed(&tasks);
         for task in called_off {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
             if self.call.calling() && self.told.contains(&task.number) {
@@ -498,7 +495,7 @@ impl<'a> Run<'a> {
                 self.paused = false;
                 self.active_at = now;
                 self.hold(Hold::TakenOver, false);
-                let busy = lock(&self.tasks).open().next().is_some();
+                let busy = self.tasks.open().next().is_some();
                 self.tell(if busy { HANDED_BACK } else { HANDED_BACK_IDLE });
                 if self.status == RunStatus::Paused {
                     self.say_status(RunStatus::Running);
@@ -681,7 +678,7 @@ impl<'a> Run<'a> {
             && self.camera.seeing()
             && let Some(live) = &self.live
         {
-            let open: Vec<_> = lock(&self.tasks).open().cloned().collect();
+            let open: Vec<_> = self.tasks.open().cloned().collect();
             let words = guide(self.env.ask_for_name && self.name.is_none(), live.speech.is_some(), self.hearing.on());
             let mut instructions = format!("{}\n\n{words}", live.app.guide());
             if !self.env.standing_instructions.trim().is_empty() {
@@ -750,10 +747,8 @@ impl<'a> Run<'a> {
     }
 
     fn started(&mut self, number: usize, now: Duration) {
-        let mut tasks = lock(&self.tasks);
-        let id = tasks.open().find(|t| t.number == number && t.status == TaskStatus::Queued).map(|t| t.id.clone());
-        tasks.started(number);
-        drop(tasks);
+        let id = self.tasks.open().find(|t| t.number == number && t.status == TaskStatus::Queued).map(|t| t.id.clone());
+        self.tasks.started(number);
         if let Some(id) = id {
             self.journal.note(EventKind::TaskChanged, "The agent started on a task", Some(&id));
         }
@@ -764,7 +759,7 @@ impl<'a> Run<'a> {
         while !self.paused
             && !self.closing
             && self.call.open()
-            && let Some(task) = { lock(&self.tasks).next() }
+            && let Some(task) = self.tasks.next()
         {
             if !self.tell(&task.line()) {
                 return;
@@ -791,7 +786,7 @@ impl<'a> Run<'a> {
         if now.saturating_sub(self.active_at.max(self.held_at)) < FINISHED_AFTER {
             return;
         }
-        let finished = lock(&self.tasks).finished();
+        let finished = self.tasks.finished();
         for task in finished {
             self.journal.note(EventKind::TaskChanged, "The agent finished with a task", Some(&task.id));
             self.due.save_wanted.get_or_insert(now);
@@ -801,7 +796,7 @@ impl<'a> Run<'a> {
     /// Shows on the panel what holds the device, or else the task at hand.
     fn show_note(&mut self) {
         let Some(live) = &self.live else { return };
-        let task = lock(&self.tasks).open().last().map(tasks::Task::line);
+        let task = self.tasks.open().last().map(tasks::Task::line);
         let note = live.slot.held().map(|h| h.why().to_owned()).or(task);
         if note != self.note {
             live.app.set_note(note.clone());
@@ -871,7 +866,7 @@ impl<'a> Run<'a> {
         }
         let state = SavedState {
             last_event: self.journal.last(),
-            tasks: lock(&self.tasks).saved(),
+            tasks: self.tasks.saved(),
             proposed_name: self.name.clone(),
             away_from_dock: self.live.as_ref().map_or(self.away, |l| l.slot.away()),
             ..SavedState::default()

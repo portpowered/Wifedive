@@ -46,8 +46,8 @@ Each release also calls out every change to permissions, data retention, network
 - A droid that a person hands back without an open task is told that what it was asked before is off, not to carry on.
 - A droid does what it is asked aloud. It was told to act on typed tasks only, and could neither move nor speak
   before the first one.
-- The panel's error about a refused move line goes away with the next line or macro that is taken, or a line
-  that settles a task. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
+- The panel's error about a refused move line goes away with the next line or macro that is taken, or the line
+  that gives the droid a name. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
