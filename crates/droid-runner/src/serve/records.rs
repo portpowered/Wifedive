@@ -1,5 +1,5 @@
 //! What a run leaves for people who want to know what went wrong: its log and its trace, in pieces in
-//! the agent's folder.
+//! the agent's folder. What the model saw and heard is there too ([`super::recording`]).
 //!
 //! ```text
 //! logs/{session}/00000031-0001.jsonl     the runner's log: warnings, errors, crashes and how it ended
@@ -18,16 +18,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use droid_model::{Sent, Size};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
 use super::env::RunEnv;
 use super::folder::Folder;
-use crate::log::{Log, day_stamp};
+use super::recording::{Heard, Recording};
+use crate::log::{Log, day_stamp, wall_now};
 use crate::timeline::Timeline;
 
 const LOGS: &str = "logs";
 const TRACES: &str = "traces";
+const RECORDINGS: &str = "recordings";
 
 /// Writes a piece as [`Folder::write_piece`] does: what, its number, how the file's name ends, its bytes.
 pub type Put = Arc<dyn Fn(&str, u32, &str, &[u8]) -> io::Result<()> + Send + Sync>;
@@ -42,6 +44,8 @@ enum Ask {
 struct Inner {
     log: Log,
     trace: Arc<Timeline>,
+    /// `None` when that is turned off.
+    recording: Option<Recording>,
     put: Put,
     /// The thread that writes, from when the run may.
     writer: Mutex<Option<Sender<Ask>>>,
@@ -61,17 +65,18 @@ impl Records {
     #[must_use]
     pub fn new(env: &RunEnv, log: &Log) -> Records {
         let folder = Folder::new(&env.folder, &env.model_runtime, &env.session, env.run_number);
-        Records::through(Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)), log)
+        Records::through(Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)), log, env.recording)
     }
 
     /// [`Records::new`] with another way to write.
     #[must_use]
-    pub fn through(put: Put, log: &Log) -> Records {
+    pub fn through(put: Put, log: &Log, recording: bool) -> Records {
         log.keep();
         Records {
             inner: Arc::new(Inner {
                 log: log.clone(),
                 trace: Arc::new(Timeline::memory().redacted_by(log)),
+                recording: recording.then(Recording::new),
                 put,
                 writer: Mutex::new(None),
                 asked: Arc::default(),
@@ -85,16 +90,32 @@ impl Records {
         &self.inner.trace
     }
 
-    /// The folder is this run's now: what was gathered may be written there.
-    pub fn begin(&self) {
+    /// Records the pictures of a call that is about to be made, if anything is recorded.
+    #[must_use]
+    pub fn pictures(&self) -> Option<Sent> {
+        self.inner.recording.as_ref().map(Recording::pictures)
+    }
+
+    /// Records the sound the model hears, if anything is recorded.
+    #[must_use]
+    pub fn heard(&self) -> Option<Heard> {
+        self.inner.recording.as_ref().map(Recording::heard)
+    }
+
+    /// The folder is this run's now: what was gathered may be written there. The model is sent pictures of
+    /// `size`.
+    pub fn begin(&self, size: Size) {
         let mut writer = self.inner.writer.lock().unwrap_or_else(PoisonError::into_inner);
         if writer.is_some() {
             return;
         }
         let (ask, asks) = channel();
         let (log, trace, asked) = (self.inner.log.clone(), Arc::clone(&self.inner.trace), Arc::clone(&self.inner.asked));
-        let pieces = |what| Pieces { put: Arc::clone(&self.inner.put), what, part: 0, held: Vec::new(), failing: false };
-        let (logs, traces) = (pieces(LOGS), pieces(TRACES));
+        let pieces = |what, ending| Pieces::new(Arc::clone(&self.inner.put), what, ending);
+        if let Some(recording) = &self.inner.recording {
+            recording.begin(size, Arc::clone(&trace), pieces(RECORDINGS, "mp4"));
+        }
+        let (logs, traces) = (pieces(LOGS, "jsonl"), pieces(TRACES, "jsonl"));
         match std::thread::Builder::new().name("droid-records".into()).spawn(move || write(&asks, &log, &trace, &asked, logs, traces)) {
             Ok(_) => *writer = Some(ask),
             Err(e) => tracing::error!(error = %e, "the log and the trace are not kept: a thread could not be started"),
@@ -112,12 +133,31 @@ impl Records {
         }
     }
 
+    /// Asks for the recording so far to be written, and does not wait for it.
+    pub fn cut(&self) {
+        if let Some(recording) = &self.inner.recording {
+            recording.write(None);
+        }
+    }
+
     /// Writes the rest, for at most `patience`. Whether all of it is in the folder; a run that never
     /// [began](Records::begin) leaves nothing there.
     #[must_use]
     pub fn finish(&self, patience: Duration) -> bool {
-        let (tell, told) = channel();
-        self.ask(Ask::Last(tell)) && told.recv_timeout(patience).unwrap_or(false)
+        let until = Instant::now() + patience;
+        let wait = |told: &Receiver<bool>| told.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(false);
+        // The recording's thread does its part meanwhile. What the trace says of the last film may come
+        // too late for the first write.
+        let filmed = self.inner.recording.as_ref().map(|recording| {
+            let (tell, filmed) = channel();
+            recording.write(Some(tell));
+            filmed
+        });
+        let last = || {
+            let (tell, told) = channel();
+            self.ask(Ask::Last(tell)) && wait(&told)
+        };
+        last() && filmed.is_none_or(|filmed| wait(&filmed) && last())
     }
 }
 
@@ -134,7 +174,7 @@ fn write(asks: &Receiver<Ask>, log: &Log, trace: &Timeline, asked: &AtomicBool, 
 
 /// The trace's new rows as lines, with the time of day.
 fn rows(trace: &Timeline) -> Vec<u8> {
-    let (day, now) = (OffsetDateTime::now_utc(), trace.ms(Instant::now()));
+    let (day, now) = (wall_now(), trace.ms(Instant::now()));
     let mut text = Vec::new();
     for row in trace.take() {
         let ago = now.saturating_sub(row["t_ms"].as_u64().unwrap_or(now));
@@ -149,9 +189,10 @@ fn rows(trace: &Timeline) -> Vec<u8> {
 }
 
 /// One kind of file, written piece by piece.
-struct Pieces {
+pub(super) struct Pieces {
     put: Put,
     what: &'static str,
+    ending: &'static str,
     part: u32,
     /// Taken, and not written yet.
     held: Vec<u8>,
@@ -159,6 +200,10 @@ struct Pieces {
 }
 
 impl Pieces {
+    pub(super) fn new(put: Put, what: &'static str, ending: &'static str) -> Pieces {
+        Pieces { put, what, ending, part: 0, held: Vec::new(), failing: false }
+    }
+
     /// Writes what is held, then what `more` gives. What cannot be written is held for the next time.
     fn write(&mut self, more: impl Fn() -> Vec<u8>) -> bool {
         loop {
@@ -168,21 +213,33 @@ impl Pieces {
             if self.held.is_empty() {
                 return true;
             }
-            match (self.put)(self.what, self.part + 1, "jsonl", &self.held) {
+            let held = std::mem::take(&mut self.held);
+            if self.write_one(&held).is_none() {
+                self.held = held;
+                return false;
+            }
+        }
+    }
+
+    /// Writes `bytes` as the next piece; its number, or `None` when it cannot be written.
+    pub(super) fn write_one(&mut self, bytes: &[u8]) -> Option<u32> {
+        loop {
+            self.part += 1;
+            match (self.put)(self.what, self.part, self.ending, bytes) {
                 Ok(()) => {
-                    self.held = Vec::new();
                     self.failing = false;
+                    return Some(self.part);
                 }
                 // Another container was started for this run, and wrote it.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => {
+                    self.part -= 1;
                     if !std::mem::replace(&mut self.failing, true) {
-                        tracing::warn!(error = %e, what = self.what, "a piece could not be written; it is kept");
+                        tracing::warn!(error = %e, what = self.what, "a piece could not be written");
                     }
-                    return false;
+                    return None;
                 }
             }
-            self.part += 1;
         }
     }
 }
@@ -193,13 +250,7 @@ mod tests {
 
     fn pieces(root: &std::path::Path) -> Pieces {
         let folder = Folder::new(root, "SKYDIVE", "port1/principals/p/agent-sessions/s1", 7);
-        Pieces {
-            put: Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)),
-            what: LOGS,
-            part: 0,
-            held: Vec::new(),
-            failing: false,
-        }
+        Pieces::new(Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)), LOGS, "jsonl")
     }
 
     /// Gives `text` once.

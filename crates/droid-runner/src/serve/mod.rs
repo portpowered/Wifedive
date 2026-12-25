@@ -24,6 +24,7 @@ pub mod journal;
 mod keeper;
 pub mod pocket;
 pub mod real;
+mod recording;
 pub mod records;
 pub mod reporter;
 pub mod speech;
@@ -269,7 +270,7 @@ impl<'a> Run<'a> {
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
             voice,
-            hearing: Hearing::new(env.microphone),
+            hearing: Hearing::new(env.microphone, records.heard()),
             model,
             control,
             journal,
@@ -437,7 +438,7 @@ impl<'a> Run<'a> {
                         // Not before: a run before this one may have been saving until now.
                         self.remember();
                         self.accepted = true;
-                        self.records.begin();
+                        self.records.begin(PANEL);
                         self.camera.begin(self.time.now());
                     }
                     // Not `now`: reading the saves can have taken minutes.
@@ -703,6 +704,7 @@ impl<'a> Run<'a> {
                 input: Box::new(live.app.input()),
                 writes: live.speech.as_ref().map(|speech| self.noted(speech.writer())),
                 instructions,
+                sent: self.records.pictures(),
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
             };

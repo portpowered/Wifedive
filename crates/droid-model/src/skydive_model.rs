@@ -60,7 +60,7 @@ impl Model for SkydiveModel {
     }
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
-        let CallSetup { surface, hears, input, writes, instructions, memory, stop } = setup;
+        let CallSetup { surface, hears, input, writes, sent, instructions, memory, stop } = setup;
         let stopped = stop.clone();
         let mut builder = Config::builder().surface(surface).input(Boxed(input)).instructions(instructions).stop(stop);
         builder = match &self.access {
@@ -78,6 +78,9 @@ impl Model for SkydiveModel {
         }
         if let Some(writes) = writes {
             builder = builder.on_label(writes);
+        }
+        if let Some(sent) = sent {
+            builder = builder.on_sent(sent);
         }
         if let Some(memory) = memory {
             builder = builder.store(Store::on(&memory).map_err(|e| model_error(&e))?);

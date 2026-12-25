@@ -59,6 +59,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
         hears: None,
         input: Box::new(Presses(tx)),
         writes: None,
+        sent: None,
         instructions: "press a".into(),
         memory: memory.map(Into::into),
         stop: Stop::new(),

@@ -1155,6 +1155,7 @@ dependencies = [
  "droid-devices",
  "droid-model",
  "flate2",
+ "opus",
  "portos-cloud",
  "portos-config",
  "portos-jsonrpc 0.9.0",

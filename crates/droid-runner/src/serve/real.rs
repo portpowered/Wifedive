@@ -53,7 +53,7 @@ pub fn run(env: &RunEnv, options: Options, stop: Stop) -> Exit {
             let exit = failed(why);
             match control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }) {
                 // The run is this container's, and so is the folder.
-                Ok(_) => records.begin(),
+                Ok(_) => records.begin(super::PANEL),
                 Err(e) => tracing::warn!(error = %e, "the only report was not taken"),
             }
             exit

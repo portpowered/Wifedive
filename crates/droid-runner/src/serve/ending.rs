@@ -123,6 +123,10 @@ impl Run<'_> {
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
         self.write_events();
         self.records.write();
+        if end.hurry {
+            // The film so far. The last moments are written at the very end, if there is time.
+            self.records.cut();
+        }
         self.wait(EVENTS, |run| run.keeper.idle());
         if end.hurry {
             self.report(&exit);

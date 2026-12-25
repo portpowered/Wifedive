@@ -17,6 +17,7 @@
 //!   with, `why` it dropped.
 //! - `told`: something said to the model: `text`, `ok`.
 //! - `wrote`: what the model wrote on the picture: `text`.
+//! - `recording`: a film that began then: its `piece` (none when it could not be written), `length_ms`.
 //! - `hold`: something began (`on`) or stopped to keep the device from moving: `why`.
 //!
 //! Rows are kept in memory for [`Timeline::summary`] and, when a recording directory was given,

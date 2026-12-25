@@ -159,6 +159,10 @@ impl Kept {
     }
 }
 
+/// The time of day, to stamp lines with. Nothing is waited for by it.
+#[rustfmt::skip]
+pub(crate) fn wall_now() -> OffsetDateTime { OffsetDateTime::now_utc() }
+
 /// A time of day to the millisecond, as Port OS writes it.
 pub(crate) fn day_stamp(day: OffsetDateTime) -> String {
     day.replace_nanosecond(u32::from(day.millisecond()) * 1_000_000).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
@@ -325,7 +329,7 @@ impl Log {
         drop(redactor);
         if let Some(kept) = self.inner.kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
             // The line is an object with fields in it.
-            kept.push(format!("{{\"at\":\"{}\",{}\n", day_stamp(OffsetDateTime::now_utc()), text.trim_start_matches('{')));
+            kept.push(format!("{{\"at\":\"{}\",{}\n", day_stamp(wall_now()), text.trim_start_matches('{')));
         }
         let mut out = self.inner.out.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(out, "{text}");

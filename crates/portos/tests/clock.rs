@@ -30,12 +30,13 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 /// `fn wall_now() -> SystemTime`: one read of the wall clock each in the tray (to compare with file
 /// times: a recording's age) and in `skydive::sessions` (a run's start and a session's dates, as
 /// written to disk); neither sets a deadline. `droid-runner` reads it once as it starts, to put the
-/// times of day it is given on its monotonic clock.
-const ALLOWED_RUST: [&str; 4] = [
+/// times of day it is given on its monotonic clock, and to stamp the lines of its log and trace.
+const ALLOWED_RUST: [&str; 5] = [
     "rfc3339(SystemTime::now())",
     "SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)",
     "fn wall_now() -> SystemTime { SystemTime::now() }",
     "OffsetDateTime::now_utc() - clock.now()",
+    "fn wall_now() -> OffsetDateTime { OffsetDateTime::now_utc() }",
 ];
 
 #[test]

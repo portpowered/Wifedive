@@ -18,8 +18,9 @@ Each release also calls out every change to permissions, data retention, network
   Kyutai's Pocket TTS inside the container. `VOICE_FOLDER=off` keeps it silent.
 - A droid hears: the sound of its device's microphone, a camera's or a robot's, goes to the model, also
   while the droid speaks. `MICROPHONE=off` turns that off.
-- `droid-runner` keeps its log, crashes included, and a trace of what its model was told and did in the
-  agent's folder, for finding out what went wrong in a session.
+- `droid-runner` keeps its log, crashes included, a trace of what its model was told and did, and a
+  recording of what the model saw and heard in the agent's folder, for finding out what went wrong in a
+  session. `RECORDING=off` keeps no recording.
 
 ### Changed
 
@@ -51,7 +52,9 @@ Each release also calls out every change to permissions, data retention, network
   a trace of what the model was told and did to the agent's folder. Those two hold the owner's
   instructions and tasks, and no key or ID.
 - `droid-runner` sends the sound of the device's microphone to the model's service, in the same call as its
-  pictures, unless `MICROPHONE=off`. It keeps and logs none of it.
+  pictures, unless `MICROPHONE=off`.
+- `droid-runner` records the pictures the model is sent and that sound to the agent's folder, unless
+  `RECORDING=off`, and logs neither. It deletes no recording: whoever keeps the folder does.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What
   was said is in the log of what happened.
 

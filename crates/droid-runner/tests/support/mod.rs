@@ -163,6 +163,7 @@ impl Rig {
             relay: None,
             voice_folder: None,
             microphone: plan.microphone,
+            recording: true,
             loopback: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         };
         let mut rig = Rig {
@@ -191,7 +192,7 @@ impl Rig {
             drop(held.lock().unwrap());
             agent.write_piece(what, part, ending, bytes)
         };
-        let records = Records::through(Arc::new(put), &log);
+        let records = Records::through(Arc::new(put), &log, rig.env.recording);
         log.say("state", "the test's run is starting");
         let deps = Deps {
             control: Arc::new(rig.port_os.clone()),
