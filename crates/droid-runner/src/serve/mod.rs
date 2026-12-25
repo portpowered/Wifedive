@@ -102,9 +102,12 @@ const RENEW_LATEST: Duration = Duration::from_mins(2);
 /// them again.
 const LULL: Duration = FINISHED_AFTER;
 
-const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
-const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry on.";
-const HANDED_BACK_IDLE: &str = "The person has handed the device back. What you were asked before they took over is off.";
+const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back. What you are asked aloud meanwhile is not for \
+     later: do not do it then.";
+const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry \
+     on with your open tasks. Whatever you were asked aloud until now is off.";
+const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
+     were asked while they had it. Do only what you are asked from now on.";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
 
 /// What a run touches.
@@ -347,8 +350,8 @@ impl<'a> Run<'a> {
             self.name = state.proposed_name;
             self.tasks = Tasks::after(state.tasks);
             self.background.push_str(
-                "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act. \
-                 What people asked you aloud then is off.",
+                "\n\nYou have done this before. Time has passed and things may have been moved. Whatever you were asked then, in messages \
+                 or aloud, is off, unless it is listed below as a task.",
             );
         }
         if !events.is_empty() {

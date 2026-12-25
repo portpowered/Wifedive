@@ -83,7 +83,7 @@ seconds. A device that is on its way to its dock when its run ends goes on.
 
 A device that a person has taken over is never sent to its dock, and a camera has none. When the person hands
 the device back, the agent carries on with its open tasks; without one it is told that what it was asked
-before is off.
+before, also while the person had the device, is off.
 
 Nothing else keeps the agent from moving: it may move without being asked, also a robot off its dock.
 
@@ -215,7 +215,8 @@ never logged, and people who watch do not get it.
 
 A task is told to the model as a message (`Task 2: look at the door`). The model does not report on it: it
 counts as done once the model has done nothing for 15 seconds while it was free to act, whatever came of
-it, and the next run is not given it again. One that is still open when the run ends is. So a long pause in the middle
+it, and the next run is not given it again. One that is still open when the run ends is.
+The model remembers the others from its conversation, and is told that they are off. A long pause in the middle
 of a task ends it too, though the model goes on with it.
 
 A model with no name yet picks one and types it on the panel's MOVE line: `name Rover`.

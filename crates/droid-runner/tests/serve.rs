@@ -85,16 +85,42 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
     let first = &rig.model.told()[0];
     assert!(first.contains("Task 1: find the cat") && !first.contains("Task 2"), "only what was not done yet: {first}");
-    assert!(
-        first.contains("look around before you act. What people asked you aloud then is off.")
-            && first.contains("The run ended: Quiet for 10 minutes"),
-        "{first}"
-    );
+    assert!(first.contains(ALL_OFF) && first.contains("The run ended: Quiet for 10 minutes"), "{first}");
     assert!(!first.contains("no name yet"), "{first}");
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
     let saved = rig.saved().unwrap();
     assert_eq!((saved.run, saved.state.tasks.len()), (2, 3), "what the run before settled stays in the save");
+}
+
+/// What a later run is told, whose conversation still has what was asked before.
+const ALL_OFF: &str = "Whatever you were asked then, in messages or aloud, is off, unless it is listed below as a task.";
+
+#[test]
+fn a_later_run_is_given_an_unfinished_task_only_while_it_is_open() {
+    for (ends, still_open) in [(ExitReason::UserStopped, false), (ExitReason::Renew, true)] {
+        let mut rig = Rig::working(&Plan::default());
+        rig.model.remember("Task 1: find the ball");
+        if still_open {
+            rig.stop.stop();
+        } else {
+            rig.port_os.want(DesiredState::Ended);
+        }
+        rig.ends(ends);
+        let rig = rig.next(|rig| {
+            if still_open {
+                rig.port_os.ask("t1", "find the ball");
+            }
+        });
+        rig.ready();
+        assert_eq!(rig.model.remembered().as_deref(), Some("Task 1: find the ball"));
+        let first = &rig.model.told()[0];
+        let (_, below) = first.split_once(ALL_OFF).unwrap();
+        assert_eq!(below.contains("Task 1: find the ball"), still_open, "{first}");
+        for rule in ["carry on", "look around before you act"] {
+            assert!(!first.contains(rule), "{rule} in {first}");
+        }
+    }
 }
 
 #[test]
@@ -168,12 +194,13 @@ fn a_device_handed_back_carries_on_with_an_open_task_only() {
     };
     let rig = Rig::working(&Plan::default());
     hand_over(&rig);
-    until("the model to carry on", || rig.told("look around, then carry on"));
-    assert!(!rig.told("is off"));
+    until("the model to carry on", || rig.told("carry on with your open tasks. Whatever you were asked aloud until now is off"));
+    assert!(rig.told("What you are asked aloud meanwhile is not for later"));
+    assert!(!rig.told("also what you were asked while they had it"));
 
     rig.pass_until("the task to be done", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
     hand_over(&rig);
-    until("the model to know", || rig.told("What you were asked before they took over is off"));
+    until("the model to know", || rig.told("Whatever you were asked until now is off, also what you were asked while they had it"));
     assert_eq!(rig.model.told().iter().filter(|t| t.contains("carry on")).count(), 1);
 }
 
