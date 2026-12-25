@@ -19,6 +19,7 @@ pub mod device;
 mod ending;
 pub mod env;
 pub mod folder;
+pub mod hearing;
 pub mod journal;
 mod keeper;
 pub mod pocket;
@@ -47,6 +48,7 @@ use portos_cloud::agent_runs::{
 use self::device::{DeviceSlot, Hold};
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
+use self::hearing::Hearing;
 use self::journal::Journal;
 use self::keeper::Keeper;
 use self::reporter::Reporter;
@@ -208,6 +210,7 @@ struct Run<'a> {
     camera: CameraWatch,
     call: CallWatch,
     voice: Option<Arc<dyn Voice>>,
+    hearing: Hearing,
     frames: Frames,
     live: Option<Live>,
     viewers: Arc<Viewers>,
@@ -258,6 +261,7 @@ impl<'a> Run<'a> {
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
             voice,
+            hearing: Hearing::new(env.microphone),
             model,
             control,
             journal,
@@ -550,10 +554,13 @@ impl<'a> Run<'a> {
     fn watch_camera(&mut self, now: Duration) -> Result<(), End> {
         match self.camera.look(now)? {
             None => {}
-            Some(CameraNews::Opened(device)) => match &self.live {
-                Some(live) => live.slot.replace(Some(device.as_ref())),
-                None => self.go_live(&DeviceSlot::new(device.as_ref(), self.away))?,
-            },
+            Some(CameraNews::Opened(device)) => {
+                self.hearing.listen(device.as_ref());
+                match &self.live {
+                    Some(live) => live.slot.replace(Some(device.as_ref())),
+                    None => self.go_live(&DeviceSlot::new(device.as_ref(), self.away))?,
+                }
+            }
             Some(CameraNews::Seeing) => {
                 self.hold(Hold::Blind, false);
                 tracing::info!("the camera is on");
@@ -566,8 +573,10 @@ impl<'a> Run<'a> {
                     slot.replace(None);
                 }
                 let theirs = self.paused;
+                let microphone = self.hearing.stop();
                 // The stop goes before the goodbye, and the device may answer neither.
                 let close = move || {
+                    drop(microphone);
                     if let Some(Err(e)) = slot.map(|slot| slot.stop()) {
                         tracing::warn!(error = %e, "the device did not take the stop");
                     }
@@ -658,8 +667,8 @@ impl<'a> Run<'a> {
             && let Some(live) = &self.live
         {
             let open: Vec<_> = lock(&self.tasks).open().cloned().collect();
-            let mut instructions =
-                format!("{}\n\n{}", live.app.guide(), guide(self.env.ask_for_name && self.name.is_none(), live.speech.is_some()));
+            let words = guide(self.env.ask_for_name && self.name.is_none(), live.speech.is_some(), self.hearing.on());
+            let mut instructions = format!("{}\n\n{words}", live.app.guide());
             if !self.env.standing_instructions.trim().is_empty() {
                 instructions.push_str("\n\nThe owner's standing instructions:\n");
                 instructions.push_str(self.env.standing_instructions.trim());
@@ -672,6 +681,7 @@ impl<'a> Run<'a> {
             self.told = open.iter().map(|t| t.number).collect();
             let setup = CallSetup {
                 surface: self.frames.surface(),
+                hears: self.hearing.for_call(),
                 input: Box::new(live.app.input()),
                 writes: live.speech.as_ref().map(Speech::writer),
                 instructions,

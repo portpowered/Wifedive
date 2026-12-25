@@ -17,7 +17,7 @@ pub mod rtc;
 pub mod sim;
 
 pub use driver::{CommandLog, CommandOutcome, DeviceDriver, DeviceKind, OpenDevice, OpenError, OpenPath, PortOsDriver};
-pub use gate::MicGate;
+pub use gate::{MicGate, MicPump, MicSink};
 pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Parts, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
 pub use sim::LocalSim;

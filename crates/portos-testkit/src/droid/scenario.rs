@@ -80,6 +80,8 @@ impl Scenario {
             ("MODEL_URL", self.model.endpoint()),
             ("RUN_CONFIG", json!({"standingInstructions": "Be careful.", "sessionExpiresAt": later, "askForName": false}).to_string()),
             ("AGENT_FOLDER", folder.into()),
+            // The simulated robot drives, and is not heard unless that is asked for.
+            ("MICROPHONE", "on".into()),
             ("PORTOS_TOKEN", DEVICE_KEY.into()),
             ("PORTOS_REPORT_TOKEN", REPORT_KEY.into()),
             ("CHATGPT_ACCESS_TOKEN", CHATGPT_KEY.into()),
@@ -88,7 +90,7 @@ impl Scenario {
         ]
     }
 
-    /// Follows the run to its end: the model drives the robot, speaks (so the runner must have a
+    /// Follows the run to its end: the model drives the robot, hears it, speaks (so the runner must have a
     /// voice, of any kind) and settles the task, somebody
     /// watches through the relay, the session is stopped, the robot goes home, and what the run
     /// leaves in `folder` (the agent's, as it is seen from here) is there.
@@ -98,6 +100,8 @@ impl Scenario {
     pub fn play(&self, folder: &Path) -> Result<(), String> {
         self.wait("the run to be ready", || self.port_os.status() == Some(RunStatus::Running))?;
         self.wait("the robot to drive", || self.server.messages().iter().any(|m| m == "remote-control/move"))?;
+        // More than the few bytes of a packet of silence.
+        self.wait("the model to hear the robot's microphone", || self.model.audio().iter().filter(|p| p.len > 50).count() >= 10)?;
         self.watch()?;
         let save = folder.join("history/SKYDIVE/00000001-000001");
         let done = || {

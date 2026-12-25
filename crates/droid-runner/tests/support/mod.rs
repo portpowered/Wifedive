@@ -120,11 +120,12 @@ pub struct Plan {
     pub session: Duration,
     /// The droid has a voice.
     pub speaks: bool,
+    pub microphone: Option<bool>,
 }
 
 impl Default for Plan {
     fn default() -> Plan {
-        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true }
+        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true, microphone: None }
     }
 }
 
@@ -157,6 +158,7 @@ impl Rig {
             chatgpt_account: String::new(),
             relay: None,
             voice_folder: None,
+            microphone: plan.microphone,
             loopback: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         };
         let mut rig = Rig {

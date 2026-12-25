@@ -10,93 +10,10 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
-use skydive_rtc::AudioChunk;
-
-pub use droid_devices::MicGate;
+pub use droid_devices::gate::{DEFAULT_TAIL, MicGate, MicPump, MicStats};
 
 use crate::mixer::SourceHandle;
-
-/// How long the microphone stays shut after the robot stops playing: the robot's own playout
-/// buffer and the room's echo.
-pub const DEFAULT_TAIL: Duration = Duration::from_millis(300);
-/// How long the pump waits before it looks at its stop flag again.
-const POLL: Duration = Duration::from_millis(100);
-
-/// Counters of a [`MicPump`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct MicStats {
-    /// Samples handed to the sink.
-    pub passed: u64,
-    /// Samples dropped because the robot was playing.
-    pub gated: u64,
-}
-
-/// A thread (`skydive-mic`) that hands the microphone audio the gate admits to a sink. Dropping it
-/// stops and joins the thread.
-pub struct MicPump {
-    stop: Arc<AtomicBool>,
-    passed: Arc<AtomicU64>,
-    gated: Arc<AtomicU64>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl MicPump {
-    /// Starts moving `mic` through `gate` into `sink` (48 kHz mono, 20 ms chunks).
-    ///
-    /// # Errors
-    /// The thread could not be started.
-    pub fn start(mic: Receiver<AudioChunk>, gate: Arc<MicGate>, mut sink: impl FnMut(&[i16]) + Send + 'static) -> std::io::Result<MicPump> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let passed = Arc::new(AtomicU64::new(0));
-        let gated = Arc::new(AtomicU64::new(0));
-        let thread = std::thread::Builder::new().name("skydive-mic".into()).spawn({
-            let (stop, passed, gated) = (Arc::clone(&stop), Arc::clone(&passed), Arc::clone(&gated));
-            move || {
-                while !stop.load(Ordering::Acquire) {
-                    match mic.recv_timeout(POLL) {
-                        Ok(chunk) => {
-                            let n = u64::try_from(chunk.pcm.len()).unwrap_or(0);
-                            if gate.admit(Instant::now()) {
-                                sink(&chunk.pcm);
-                                passed.fetch_add(n, Ordering::Relaxed);
-                            } else {
-                                gated.fetch_add(n, Ordering::Relaxed);
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-            }
-        })?;
-        Ok(MicPump { stop, passed, gated, thread: Some(thread) })
-    }
-
-    #[must_use]
-    pub fn stats(&self) -> MicStats {
-        MicStats { passed: self.passed.load(Ordering::Relaxed), gated: self.gated.load(Ordering::Relaxed) }
-    }
-
-    /// Stops and joins the thread. Twice is fine.
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
-            tracing::error!("the microphone thread panicked");
-        }
-    }
-}
-
-impl Drop for MicPump {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// How the owner's microphone reaches the agent (`--owner-mic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,16 +81,9 @@ impl OwnerFeed {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::sync_channel;
     use std::sync::{Mutex, PoisonError};
 
     use super::*;
-
-    fn switch() -> (Arc<AtomicBool>, impl Fn() -> bool + Send + Sync + 'static) {
-        let on = Arc::new(AtomicBool::new(false));
-        let read = Arc::clone(&on);
-        (on, move || read.load(Ordering::SeqCst))
-    }
 
     #[test]
     fn hold_sends_only_while_the_key_is_held() {
@@ -208,52 +118,5 @@ mod tests {
         let off = OwnerFeed::new(OwnerMic::Off, key, mixer.source("off"));
         off.push(&[5; BLOCK]);
         assert_eq!(heard(&mixer), None);
-    }
-
-    #[test]
-    fn the_gate_shuts_while_playing_and_for_the_tail_after() {
-        let (playing, f) = switch();
-        let gate = MicGate::new(f, Duration::from_millis(300));
-        let t0 = Instant::now();
-        assert!(gate.admit(t0), "open before anything plays");
-        playing.store(true, Ordering::SeqCst);
-        assert!(!gate.admit(t0 + Duration::from_millis(10)));
-        assert!(!gate.admit(t0 + Duration::from_millis(500)));
-        playing.store(false, Ordering::SeqCst);
-        assert!(!gate.admit(t0 + Duration::from_millis(700)), "still in the tail");
-        assert!(gate.admit(t0 + Duration::from_millis(800)), "open once the tail has passed");
-    }
-
-    #[test]
-    fn the_pump_passes_audio_only_while_nothing_plays() {
-        let (playing, f) = switch();
-        let gate = Arc::new(MicGate::new(f, Duration::ZERO));
-        let (tx, rx) = sync_channel(16);
-        let heard = Arc::new(AtomicU64::new(0));
-        let sink_heard = Arc::clone(&heard);
-        let mut pump = MicPump::start(rx, gate, move |pcm| {
-            sink_heard.fetch_add(u64::try_from(pcm.len()).unwrap_or(0), Ordering::SeqCst);
-        })
-        .unwrap();
-        let chunk = || AudioChunk { pcm: vec![100; 960], received: Instant::now() };
-        let until = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-
-        tx.send(chunk()).unwrap();
-        until("the first chunk to pass", &|| pump.stats().passed == 960);
-        playing.store(true, Ordering::SeqCst);
-        tx.send(chunk()).unwrap();
-        until("the second chunk to be gated", &|| pump.stats().gated == 960);
-        playing.store(false, Ordering::SeqCst);
-        tx.send(chunk()).unwrap();
-        until("the third chunk to pass", &|| pump.stats().passed == 1920);
-        assert_eq!(heard.load(Ordering::SeqCst), 1920, "the sink got exactly what passed");
-        pump.stop();
-        pump.stop();
     }
 }

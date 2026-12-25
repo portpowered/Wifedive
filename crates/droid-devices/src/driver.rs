@@ -10,6 +10,7 @@ use portos_cloud::controller::{ControllerError, HoldCancel, HoldEnd, Sent};
 use serde_json::Value;
 use skydive_rtc::PacketPath;
 
+use crate::gate::{DEFAULT_TAIL, MicPump, MicSink};
 use crate::portos::{CameraOptions, CameraSession, EndpointMessenger, Messenger, PortOsRig, RemoteControl};
 use crate::{Parts, RobotError};
 
@@ -28,6 +29,11 @@ pub trait OpenDevice: Send + Sync {
     fn parts(&self) -> Parts;
     /// Camera pictures received so far: when this stops rising, the camera has stopped.
     fn pictures(&self) -> u64;
+    /// Hands what the device hears to `sink` until the pump is dropped, except while its own speaker
+    /// plays. `None` when that cannot be done. Only the first call for an open device gets anything.
+    fn hear(&self, sink: MicSink) -> Option<MicPump>;
+    /// Whether the device drives around: its own motors are most of what it hears then.
+    fn drives(&self) -> bool;
     /// Halts the device if it was driven, leaves remote control and closes the camera. Twice is fine.
     fn close(&self);
     /// Closes the camera and sends nothing else: somebody else has the controls now. Twice is fine.
@@ -209,6 +215,16 @@ impl OpenDevice for PortOsRig {
 
     fn pictures(&self) -> u64 {
         self.camera.rtc().frames_received()
+    }
+
+    fn hear(&self, sink: MicSink) -> Option<MicPump> {
+        MicPump::start(self.camera.rtc().microphone(), self.mic_gate(DEFAULT_TAIL), sink)
+            .inspect_err(|e| tracing::error!(error = %e, "the device cannot be heard: a thread could not be started"))
+            .ok()
+    }
+
+    fn drives(&self) -> bool {
+        !self.stationary()
     }
 
     fn close(&self) {

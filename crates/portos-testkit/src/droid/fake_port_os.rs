@@ -159,11 +159,14 @@ impl Shared {
         let body = &message["body"];
         let done = match name.as_str() {
             "rtc-session/initiate-session-with-offer" => {
-                SimStreamer::answer(Arc::clone(&self.sim), body["offer"]["value"].as_str().unwrap_or_default()).map(|(streamer, sdp)| {
-                    *lock(&self.camera) = Some(streamer);
-                    json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
-                        "body": {"answer": {"format": "SDP", "value": {"sdp": sdp, "streamToken": "fake"}}}})
-                })
+                SimStreamer::answer(Arc::clone(&self.sim), body["offer"]["value"].as_str().unwrap_or_default()).and_then(
+                    |(mut streamer, sdp)| {
+                        streamer.hear_a_tone()?;
+                        *lock(&self.camera) = Some(streamer);
+                        Ok(json!({"header": {"namespace": "rtc-session", "name": "answer-generated"},
+                        "body": {"answer": {"format": "SDP", "value": {"sdp": sdp, "streamToken": "fake"}}}}))
+                    },
+                )
             }
             "rtc-session/disconnect-session" => {
                 drop(lock(&self.camera).take());

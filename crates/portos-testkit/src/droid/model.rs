@@ -130,6 +130,12 @@ impl ScriptedModel {
         lock(&self.0).calls.last().cloned().unwrap_or_default()
     }
 
+    /// Whether the open call was given something to hear.
+    #[must_use]
+    pub fn hears(&self) -> bool {
+        lock(&self.0).open.as_ref().is_some_and(|c| c.setup.hears.is_some())
+    }
+
     /// What the last call found in its memory folder.
     #[must_use]
     pub fn remembered(&self) -> Option<String> {
