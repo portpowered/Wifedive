@@ -47,6 +47,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in. Never refreshed. |
 | `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
+| `MICROPHONE` | Optional: `on` or `off`. Unset, the model hears a device that stays where it is (a camera) and not one that drives. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
@@ -135,6 +136,19 @@ of a second, and the picture stays at 30 frames a second meanwhile, with single 
 voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 
 `VOICE_FOLDER=off` makes the droid silent, and the model is told that it cannot speak.
+
+## What the agent hears
+
+The model hears what the device's microphone hears, as the camera's session brings it. That is on by default
+for a device that stays where it is, such as a Ring, and off for one that drives, whose own motors are most of
+what it hears; `MICROPHONE` sets it either way. The sound goes to the model's service in the same call as the
+picture, and nowhere else: the runner neither keeps nor logs it, and people who watch do not get it.
+
+- The microphone is shut while a sound is sent to the device, and for 0.3 seconds after, so that the droid
+  does not hear itself. A device whose sound takes longer than that to go there and back can still be heard
+  saying its last words.
+- The model is told whether it hears, and that people near the device may talk to it but do not give it its
+  tasks.
 
 ## What the agent types
 

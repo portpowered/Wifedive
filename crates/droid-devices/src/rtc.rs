@@ -251,6 +251,29 @@ impl SimStreamer {
         Ok((SimStreamer { session, heard, stop, threads: vec![feed, listen] }, answer))
     }
 
+    /// Has the robot's microphone hear a steady tone from now on (440 Hz).
+    ///
+    /// # Errors
+    /// The thread could not be started.
+    pub fn hear_a_tone(&mut self) -> Result<(), RobotError> {
+        let (session, stop) = (Arc::clone(&self.session), Arc::clone(&self.stop));
+        self.threads.push(spawn("skydive-sim-mic", move || {
+            // 440 Hz: 11 whole waves in 1200 samples.
+            #[allow(clippy::cast_possible_truncation)]
+            let wave: Vec<i16> =
+                (0..1200_i32).map(|i| (f64::from(i) * 11.0 / 1200.0 * std::f64::consts::TAU).sin() * 8000.0).map(|s| s as i16).collect();
+            let mut samples = wave.iter().copied().cycle();
+            let mut next = Instant::now();
+            while !stop.load(Ordering::Acquire) {
+                session.push_audio(&samples.by_ref().take(AUDIO_FRAME).collect::<Vec<_>>());
+                // Real-time pacing (not a wait for state).
+                next = (next + AUDIO_FRAME_TIME).max(Instant::now());
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        })?);
+        Ok(())
+    }
+
     /// Samples of audio the robot's speaker received.
     #[must_use]
     pub fn heard_samples(&self) -> u64 {

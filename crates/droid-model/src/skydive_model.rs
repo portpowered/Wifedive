@@ -60,7 +60,7 @@ impl Model for SkydiveModel {
     }
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
-        let CallSetup { surface, input, writes, instructions, memory, stop } = setup;
+        let CallSetup { surface, hears, input, writes, instructions, memory, stop } = setup;
         let stopped = stop.clone();
         let mut builder = Config::builder().surface(surface).input(Boxed(input)).instructions(instructions).stop(stop);
         builder = match &self.access {
@@ -73,6 +73,9 @@ impl Model for SkydiveModel {
             }
             SkydiveAccess::Loopback { endpoint, address } => builder.credentials(Credentials::Fake).endpoint(endpoint).address(*address),
         };
+        if let Some(samples) = hears {
+            builder = builder.audio_in(samples);
+        }
         if let Some(writes) = writes {
             builder = builder.on_label(writes);
         }

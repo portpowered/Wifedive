@@ -2,13 +2,16 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use droid_devices::{
-    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, LocalSim, MoveCmd, Moved, OpenDevice, OpenError, Parts, Robot,
-    RobotError, Speaker, World,
+    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, LocalSim, MicGate, MicPump, MicSink, MoveCmd, Moved, OpenDevice,
+    OpenError, Parts, Robot, RobotError, Speaker, World,
 };
+
+use skydive_rtc::AudioChunk;
 
 use super::lock;
 
@@ -46,6 +49,9 @@ struct Script {
     played: Vec<Vec<i16>>,
     no_speaker: Option<RobotError>,
     refused_sounds: usize,
+    stays: bool,
+    /// The microphone of the device as it was last opened, once somebody listens.
+    microphone: Option<Sender<AudioChunk>>,
     log: Option<CommandLog>,
 }
 
@@ -131,6 +137,18 @@ impl ScriptedDevice {
         lock(&self.0.script).refused_sounds
     }
 
+    /// Whether it counts as a device that drives (as it does at first).
+    pub fn drives(&self, on: bool) {
+        lock(&self.0.script).stays = !on;
+    }
+
+    /// The open device's microphone hears `pcm`; whether anybody listens to it.
+    #[must_use]
+    pub fn hear(&self, pcm: &[i16]) -> bool {
+        let chunk = AudioChunk { pcm: pcm.to_vec(), received: Instant::now() };
+        lock(&self.0.script).microphone.as_ref().is_some_and(|m| m.send(chunk).is_ok())
+    }
+
     /// How often it was opened, and closed.
     #[must_use]
     pub fn opened(&self) -> (usize, usize) {
@@ -170,6 +188,16 @@ impl OpenDevice for Session {
             return self.pictures.load(Ordering::Acquire);
         }
         self.pictures.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn hear(&self, sink: MicSink) -> Option<MicPump> {
+        let (microphone, heard) = channel();
+        lock(&self.shared.script).microphone = Some(microphone);
+        MicPump::start(heard, Arc::new(MicGate::new(|| false, Duration::ZERO)), sink).ok()
+    }
+
+    fn drives(&self) -> bool {
+        !lock(&self.shared.script).stays
     }
 
     fn close(&self) {

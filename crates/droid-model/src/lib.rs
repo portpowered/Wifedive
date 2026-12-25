@@ -15,7 +15,9 @@ mod skydive_model;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use skydive::{Button, Credentials, Frame, Frames, InputError, InputSink, Key, Size, Stop, Surface, surface};
+pub use skydive::{
+    AudioIn, Button, Credentials, Frame, Frames, InputError, InputSink, Key, Samples, Size, Stop, Surface, audio_in, surface,
+};
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
 
 /// Is told what the model writes.
@@ -25,6 +27,8 @@ pub type Writes = Box<dyn FnMut(&str) + Send>;
 pub struct CallSetup {
     /// The picture the model sees.
     pub surface: Surface,
+    /// What the model hears (made with [`audio_in`]); `None` for a model that hears nothing.
+    pub hears: Option<Samples>,
     /// Where the model's clicks and keys go.
     pub input: Box<dyn InputSink>,
     /// Told of each text the model writes on the picture with its text tool, once it is whole.

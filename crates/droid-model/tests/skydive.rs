@@ -56,6 +56,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
     });
     let setup = CallSetup {
         surface,
+        hears: None,
         input: Box::new(Presses(tx)),
         writes: None,
         instructions: "press a".into(),
@@ -88,6 +89,26 @@ fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
     model.import(other.path(), &saved).unwrap();
     assert_eq!(model.export(other.path()).unwrap().unwrap(), saved);
     assert_eq!(model.import(other.path(), &saved).unwrap_err().kind(), ErrorKind::AlreadyExists, "a save is never written over another");
+}
+
+#[test]
+fn a_call_hears_what_it_is_given() {
+    let fake = FakeSkydive::start(Script::press_a());
+    let model = SkydiveModel::new(on_loopback(fake.endpoint()));
+    let (mut setup, _presses, drawing) = setup(None);
+    let (microphone, samples) = droid_model::audio_in(48_000);
+    setup.hears = Some(samples);
+    let call = model.start(setup).unwrap();
+    // A sawtooth: a packet of silence is only a few bytes.
+    let block: Vec<i16> = (0..960).map(|i| (i % 120) * 100).collect();
+    let deadline = Instant::now() + LIMIT;
+    while fake.audio().iter().filter(|p| p.len > 50).count() < 5 {
+        assert!(Instant::now() < deadline, "nothing was heard");
+        microphone.push(&block);
+        thread::sleep(Duration::from_millis(20)); // the microphone's pace
+    }
+    call.end();
+    drawing.stop();
 }
 
 #[test]
