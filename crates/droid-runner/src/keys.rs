@@ -1,4 +1,4 @@
-//! The model's keys: arrows drive (held while down), Space turns around, 1 to 3 play the sounds,
+//! The model's keys: arrows drive (held while down; up and down tilt a pan-tilt camera, once a press), Space turns around, 1 to 3 play the sounds,
 //! Esc is STOP. While a text line has focus, Enter, Backspace, Space and typed text edit it
 //! instead (see `app`), but Esc still stops. Keys are Windows virtual-key codes, the codes the
 //! Skydive input carries.

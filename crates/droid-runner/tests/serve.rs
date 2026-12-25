@@ -102,6 +102,7 @@ fn a_task_settled_as_the_call_opens_stays_settled() {
     let rig = Rig::at_once("say hello", "done 1 said it", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
+    until("the save to be written", || rig.saved().is_some());
     let tasks = rig.saved().unwrap().state.tasks;
     assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
 }
@@ -149,6 +150,51 @@ fn a_person_takes_over_and_hands_back() {
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
     assert!(rig.wrote(EventKind::PersonTookOver, "took over"));
+}
+
+#[test]
+fn a_device_handed_back_waits_when_there_is_nothing_to_do() {
+    let hand_over = |rig: &Rig| {
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+        rig.port_os.want(DesiredState::Running);
+        rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    };
+    let rig = Rig::working(&Plan::default());
+    hand_over(&rig);
+    until("the model to carry on", || rig.told("look around, then carry on"));
+    assert!(!rig.told("stay still and wait for one"));
+
+    rig.types("done 1 found it");
+    rig.pass_until("the task to be settled", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
+    hand_over(&rig);
+    until("the model to wait", || rig.told("You have no task now: stay still and wait for one"));
+    assert_eq!(rig.model.told().iter().filter(|t| t.contains("carry on")).count(), 1);
+}
+
+#[test]
+fn a_camera_has_no_dock_to_be_sent_to() {
+    let camera = |rig: &Rig| rig.device.drives(false);
+    let mut rig = Rig::start(&Plan::default(), |rig| {
+        camera(rig);
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    // The buttons in the place of Forward and Back.
+    rig.clicks(PanelButton::TiltUp);
+    until("the tilt", || rig.device.count("tilt") == 1);
+    rig.types("L45 D20");
+    until("the turn and the tilt", || rig.moves() == 1 && rig.device.count("tilt") == 2);
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(!exit.message.contains("dock"), "{exit:?}");
+    assert_eq!(rig.device.count("home"), 0);
+    assert!(!rig.saved().unwrap().state.away_from_dock);
 }
 
 #[test]

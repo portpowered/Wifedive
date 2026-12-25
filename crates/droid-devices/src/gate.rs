@@ -76,6 +76,9 @@ impl MicPump {
                 while !stop.load(Ordering::Acquire) {
                     match mic.recv_timeout(POLL) {
                         Ok(chunk) => {
+                            if stop.load(Ordering::Acquire) {
+                                return;
+                            }
                             let n = u64::try_from(chunk.pcm.len()).unwrap_or(0);
                             if gate.admit(Instant::now()) {
                                 sink(&chunk.pcm);
@@ -98,9 +101,14 @@ impl MicPump {
         MicStats { passed: self.passed.load(Ordering::Relaxed), gated: self.gated.load(Ordering::Relaxed) }
     }
 
+    /// Lets nothing more through, without waiting for the thread.
+    pub fn shut(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
     /// Stops and joins the thread. Twice is fine.
     pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.shut();
         if let Some(t) = self.thread.take()
             && t.join().is_err()
         {
@@ -171,7 +179,11 @@ mod tests {
         tx.send(chunk()).unwrap();
         until("the third chunk to pass", &|| pump.stats().passed == 1920);
         assert_eq!(heard.load(Ordering::SeqCst), 1920, "the sink got exactly what passed");
+
+        pump.shut();
+        let _ = tx.send(chunk()); // refused when the thread has gone already
         pump.stop();
+        assert_eq!(heard.load(Ordering::SeqCst), 1920, "nothing passes once it is shut");
         pump.stop();
     }
 }

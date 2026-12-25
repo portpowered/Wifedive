@@ -1,5 +1,6 @@
 //! The screen the model sees, drawn in software into RGBA8: the camera picture top left; on the
-//! right the drive buttons (the steps, STOP, GO HOME) and the macro row (New, Edit, Rec, the
+//! right the drive buttons (the steps, STOP, GO HOME; a pan-tilt camera has the tilts in place of
+//! forward and back, and no GO HOME) and the macro row (New, Edit, Rec, the
 //! filters, eight macro buttons a page and the page buttons); under the camera the MOVE and NOTES
 //! lines with their Go and Play buttons, or the writer while a macro is open; then the status
 //! lines along the bottom.
@@ -55,6 +56,10 @@ const ROW_BUTTON_W: u32 = 114;
 /// The help line under the rows (when the writer is closed).
 const HELP_Y: u32 = 590;
 const HELP: &str = "MOVE takes moves (F B L R AL AR M W), macros (@name) and sounds (\u{266a}name). NOTES plays notes.";
+/// The same for a pan-tilt camera.
+const HELP_PAN_TILT: &str = "MOVE takes turns (L R), tilts (U D), waits (W), macros (@name) and sounds (\u{266a}name). NOTES plays notes.";
+/// How far a click on a tilt button tilts, in degrees.
+pub const TILT_DEG: u32 = 20;
 /// The first status line.
 const STATUS_Y: u32 = 662;
 /// The most characters the MOVE and NOTES lines hold.
@@ -129,6 +134,10 @@ impl Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelButton {
     Move(Motion),
+    /// Tilts a pan-tilt camera up by [`TILT_DEG`]: in the place of Forward.
+    TiltUp,
+    /// Tilts it down: in the place of Back.
+    TiltDown,
     /// A built-in sound by key (1 to 3): plays the built-in macro of that name. Not drawn; the
     /// sounds are buttons on the macro row.
     Sound(Sound),
@@ -173,9 +182,11 @@ pub enum PanelButton {
 impl PanelButton {
     /// Every button that may be drawn: the right-hand columns row by row, the macro row, the rows
     /// under the camera, then the writer's.
-    pub const ALL: [PanelButton; 39] = [
+    pub const ALL: [PanelButton; 41] = [
         PanelButton::Move(Motion::Forward),
         PanelButton::Move(Motion::Back),
+        PanelButton::TiltUp,
+        PanelButton::TiltDown,
         PanelButton::Move(Motion::TurnLeft),
         PanelButton::Move(Motion::TurnRight),
         PanelButton::Move(Motion::TurnAround),
@@ -222,6 +233,8 @@ impl PanelButton {
     pub fn label(self) -> &'static str {
         match self {
             PanelButton::Move(m) => m.label(),
+            PanelButton::TiltUp => "Tilt up",
+            PanelButton::TiltDown => "Tilt down",
             PanelButton::Sound(s) => s.label(),
             PanelButton::Stop => "STOP",
             PanelButton::GoHome => "GO HOME",
@@ -249,8 +262,8 @@ impl PanelButton {
     fn design_rect(self) -> Option<(u32, u32, u32, u32)> {
         let cell = |row: u32, col: usize| (COLUMN_X[col], DRIVE_Y + row * ROW_STEP, BUTTON_W, BUTTON_H);
         Some(match self {
-            PanelButton::Move(Motion::Forward) => cell(0, 0),
-            PanelButton::Move(Motion::Back) => cell(0, 1),
+            PanelButton::Move(Motion::Forward) | PanelButton::TiltUp => cell(0, 0),
+            PanelButton::Move(Motion::Back) | PanelButton::TiltDown => cell(0, 1),
             PanelButton::Move(Motion::TurnLeft) => cell(1, 0),
             PanelButton::Move(Motion::TurnRight) => cell(1, 1),
             PanelButton::Move(Motion::TurnAround) => cell(2, 0),
@@ -359,6 +372,8 @@ impl PanelState {
         let open = self.writer.is_some();
         match b {
             PanelButton::Sound(_) => false,
+            PanelButton::Move(Motion::Forward | Motion::Back) | PanelButton::GoHome => !self.status.pan_tilts,
+            PanelButton::TiltUp | PanelButton::TiltDown => self.status.pan_tilts,
             PanelButton::Macro(i) => i < self.macros.buttons.len(),
             PanelButton::Field(f) => f.in_writer() == open,
             PanelButton::Go | PanelButton::Play => !open,
@@ -499,7 +514,7 @@ impl Panel {
             self.draw_writer(&mut canvas, w);
         } else {
             let scale = self.text_scale(SMALL_SCALE);
-            canvas.text(self.sx(ROW_LABEL_X), self.sy(HELP_Y), scale, ROW_LABEL, HELP);
+            canvas.text(self.sx(ROW_LABEL_X), self.sy(HELP_Y), scale, ROW_LABEL, if state.status.pan_tilts { HELP_PAN_TILT } else { HELP });
         }
         self.draw_status(&mut canvas, state);
     }
@@ -562,7 +577,7 @@ impl Panel {
         let writer = state.writer.as_ref();
         let (fill, label) = match b {
             PanelButton::Move(m) if state.status.held == Some(m) => (PRESSED_FILL, PRESSED_LABEL),
-            PanelButton::Move(_) => (MOVE_FILL, LABEL),
+            PanelButton::Move(_) | PanelButton::TiltUp | PanelButton::TiltDown => (MOVE_FILL, LABEL),
             PanelButton::Macro(i) => match macro_button(i) {
                 Some(m) if state.sound_playing.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&m.name)) => (PRESSED_FILL, PRESSED_LABEL),
                 Some(m) if m.kind == Kind::Sound && state.sound_playing.is_some() => (GREYED_FILL, GREYED_LABEL),
@@ -802,7 +817,8 @@ mod tests {
     #[test]
     fn every_button_is_hit_at_its_centre_and_is_big_enough() {
         for panel in [Panel::default(), Panel::new(1920, 1080), Panel::new(1280, 800)] {
-            for state in [closed(), open(None), open(Some(false))] {
+            let camera = PanelState { status: ControlStatus { pan_tilts: true, ..ControlStatus::default() }, ..closed() };
+            for state in [closed(), camera, open(None), open(Some(false))] {
                 for b in state.visible() {
                     let r = panel.button_rect(b);
                     let (dw, dh) = (r.2 * DESIGN_W / panel.width(), r.3 * DESIGN_H / panel.height());
@@ -838,6 +854,26 @@ mod tests {
         assert_eq!(open(Some(true)).label(PanelButton::Delete), "Click again to delete");
         assert_eq!(closed.label(PanelButton::Macro(0)), "*\u{266a}happy");
         assert_eq!(closed.label(PanelButton::Macro(7)), "~wiggle");
+    }
+
+    #[test]
+    fn a_pan_tilt_camera_has_tilts_in_place_of_what_it_cannot_do() {
+        let status = ControlStatus { pan_tilts: true, ..ControlStatus::default() };
+        let camera = PanelState { status, ..closed() };
+        let (robot, shown) = (closed().visible(), camera.visible());
+        let only = |a: &[PanelButton], b: &[PanelButton]| a.iter().filter(|x| !b.contains(x)).copied().collect::<Vec<_>>();
+        assert_eq!(only(&shown, &robot), [PanelButton::TiltUp, PanelButton::TiltDown]);
+        assert_eq!(only(&robot, &shown), [PanelButton::Move(Motion::Forward), PanelButton::Move(Motion::Back), PanelButton::GoHome]);
+        // Its help line fits the panel, and is another one.
+        let panel = Panel::default();
+        for help in [HELP, HELP_PAN_TILT] {
+            assert!(ROW_LABEL_X + text_width(help, SMALL_SCALE) <= DESIGN_W, "{help}");
+        }
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        panel.draw(&mut a, None, &closed());
+        panel.draw(&mut b, None, &camera);
+        let row = |out: &[u8]| out[(HELP_Y * DESIGN_W * 4) as usize..((HELP_Y + GLYPH_H * SMALL_SCALE) * DESIGN_W * 4) as usize].to_vec();
+        assert_ne!(row(&a), row(&b));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::line::{Item, Limits, compile_token};
 use crate::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroError, Snapshot};
 use crate::moves::{Motion, Steps};
 use crate::panel::writer::{TEXT_MAX, Writer};
-use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState};
+use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState, TILT_DEG};
 use crate::robot::RobotError;
 pub use crate::robot::{Parts, STATIONARY_GUIDE};
 use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
@@ -253,7 +253,7 @@ impl App {
     #[must_use]
     pub fn guide(&self) -> String {
         let steps = self.shared.controls.steps();
-        let guide = panel_guide(&self.book(), steps);
+        let guide = panel_guide(&self.book(), steps, self.shared.parts.robot.pan_tilts());
         match self.shared.parts.robot.first_note() {
             Some(note) => format!("{note}{guide}"),
             None => guide,
@@ -459,8 +459,18 @@ impl Shared {
         self.release(b, by);
     }
 
+    /// What `b` stands for on this device: the up and down arrows tilt a pan-tilt camera.
+    fn fitting(&self, b: PanelButton) -> PanelButton {
+        match b {
+            PanelButton::Move(Motion::Forward) if self.parts.robot.pan_tilts() => PanelButton::TiltUp,
+            PanelButton::Move(Motion::Back) if self.parts.robot.pan_tilts() => PanelButton::TiltDown,
+            b => b,
+        }
+    }
+
     /// A press; a move button stays held when `hold` (a click's step is one step).
     fn press_as(&self, b: PanelButton, by: &str, hold: bool) {
+        let b = self.fitting(b);
         // A first click on Delete, Save or New waits for a second one; any other press forgets it.
         {
             let mut ui = self.ui();
@@ -493,6 +503,8 @@ impl Shared {
         match b {
             PanelButton::Move(m) if hold => self.controls.press(m),
             PanelButton::Move(m) => self.controls.click(m),
+            PanelButton::TiltUp => _ = self.run_line(&format!("U{TILT_DEG}"), by),
+            PanelButton::TiltDown => _ = self.run_line(&format!("D{TILT_DEG}"), by),
             PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => self.controls.stop(),
             PanelButton::GoHome => self.controls.go_home(),
@@ -908,7 +920,7 @@ impl Shared {
     }
 
     fn release(&self, b: PanelButton, by: &str) {
-        if let PanelButton::Move(m) = b {
+        if let PanelButton::Move(m) = self.fitting(b) {
             self.input_row(by, format!("release {}", b.label()));
             self.controls.release(m);
         }
@@ -1081,18 +1093,27 @@ impl InputSink for PanelInput {
 
 /// What the model is told the panel is, before the owner's own instructions: the buttons with the
 /// step sizes the run uses (`steps`, as the controls drive them), the move line, the macros (the
-/// pinned ones by name, and how many others there are) and the writer, in under 600 characters.
+/// pinned ones by name, and how many others there are) and the writer, in under 600 characters. For a
+/// pan-tilt camera, the buttons and moves it has.
 #[must_use]
-pub fn panel_guide(book: &Book, steps: Steps) -> String {
+pub fn panel_guide(book: &Book, steps: Steps, pan_tilts: bool) -> String {
     const TAIL: &str = "Esc is STOP. STOP when unsure.";
-    let head = format!(
-        "You drive a robot vacuum through its camera. Buttons: Forward/Back {} cm, Turn left/right {} deg, \
+    let turn = steps.turn_deg.round();
+    let head = if pan_tilts {
+        format!(
+            "Buttons: Tilt up/down {TILT_DEG} deg, Turn left/right {turn} deg, Turn around, STOP; arrow keys do the same. Click MOVE, \
+type, Enter: L45/R90 turn deg, U20/D20 tilt deg, W2 wait s, @name macro, \u{266a}name sound; 12 tokens. NOTES: C5 E5 G5 /fast. "
+        )
+    } else {
+        format!(
+            "You drive a robot vacuum through its camera. Buttons: Forward/Back {} cm, Turn left/right {} deg, \
 Turn around, STOP, GO HOME; hold one (or an arrow key) to repeat. Click MOVE, type, Enter: F0.6 forward m, B0.3 back, L45/R90 \
 turn deg, AL0.5/AR0.5 quarter arc radius m, M0.2,0,0.5 raw (m/s, rad/s, s), W2 wait s, @name macro, \u{266a}name sound; 12 \
 tokens, 6 s. NOTES: C5 E5 G5 /fast. ",
-        (steps.drive_m * 100.0).round(),
-        steps.turn_deg.round()
-    );
+            (steps.drive_m * 100.0).round(),
+            turn
+        )
+    };
     let pinned: Vec<&str> = book.pinned().iter().map(String::as_str).collect();
     let others = book.page(Filter::All, 0).total.saturating_sub(pinned.len());
     let letters = book.page(Filter::Letters, 0).total;
@@ -1136,11 +1157,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pan_tilt_cameras_guide_names_what_it_can_do() {
+        let g = panel_guide(&Book::new(Vec::new()), Steps::default(), true);
+        assert!(g.contains("Tilt up/down 20 deg, Turn left/right 30 deg") && g.contains("U20/D20"), "{g}");
+        assert!(!["Forward", "vacuum", "GO HOME", "F0.6"].iter().any(|w| g.contains(w)), "{g}");
+    }
+
+    #[test]
     fn the_guide_names_the_step_sizes() {
         let book = Book::new(Vec::new());
-        let g = panel_guide(&book, Steps::default());
+        let g = panel_guide(&book, Steps::default(), false);
         assert!(g.contains("Forward/Back 30 cm, Turn left/right 30 deg"), "{g}");
-        let g = panel_guide(&book, Steps { drive_m: 0.5, turn_deg: 45.0 });
+        let g = panel_guide(&book, Steps { drive_m: 0.5, turn_deg: 45.0 }, false);
         assert!(g.contains("Forward/Back 50 cm, Turn left/right 45 deg") && !g.contains("30 cm"), "{g}");
         assert!(g.len() < 600, "{} characters", g.len());
         assert_eq!(step_token(Motion::TurnLeft, Steps::default()), "L30");

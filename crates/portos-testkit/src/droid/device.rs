@@ -108,7 +108,7 @@ impl ScriptedDevice {
         lock(&self.0.script).fault = fault;
     }
 
-    /// The commands sent to the robot, in order: `start`, `move`, `stop`, `home`, `end`; and `close`, which stops the
+    /// The commands sent to the robot, in order: `start`, `move`, `tilt`, `stop`, `home`, `end`; and `close`, which stops the
     /// robot and ends remote control.
     #[must_use]
     pub fn sent(&self) -> Vec<&'static str> {
@@ -137,7 +137,7 @@ impl ScriptedDevice {
         lock(&self.0.script).refused_sounds
     }
 
-    /// Whether it counts as a device that drives (as it does at first).
+    /// Whether it is a device that drives (as it is at first), or a pan-tilt camera.
     pub fn drives(&self, on: bool) {
         lock(&self.0.script).stays = !on;
     }
@@ -280,7 +280,19 @@ impl Robot for Controls {
         self.send("stop", Robot::stop)
     }
     fn go_home(&self) -> Result<(), RobotError> {
+        if self.pan_tilts() {
+            return self.send("home", |_| Err(RobotError::OutOfRange("it has no dock".into())));
+        }
         self.send("home", Robot::go_home)
+    }
+    fn pan_tilts(&self) -> bool {
+        lock(&self.0.script).stays
+    }
+    fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
+        if !self.pan_tilts() {
+            return self.0.sim.tilt(seq, degrees);
+        }
+        self.send("tilt", |_| Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: degrees, pose: None }))
     }
     fn docked(&self) -> Result<Option<bool>, RobotError> {
         self.0.sim.docked()

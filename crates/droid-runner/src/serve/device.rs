@@ -98,6 +98,7 @@ pub struct DeviceSlot {
     batch: Option<BatchLimits>,
     keep_alive: Option<Duration>,
     stationary: bool,
+    pan_tilts: bool,
     first_note: Option<&'static str>,
 }
 
@@ -113,15 +114,16 @@ impl DeviceSlot {
             batch: robot.batch_limits(),
             keep_alive: robot.keep_alive(),
             stationary: robot.stationary(),
+            pan_tilts: robot.pan_tilts(),
             first_note: robot.first_note(),
             state: Mutex::new(State {
                 parts: Some(parts),
-                last_robot: robot,
+                last_robot: Arc::clone(&robot),
                 holds: Vec::new(),
                 driving: Driving::Off,
                 stops: 0,
                 unsure: false,
-                away,
+                away: away && !stays(robot.as_ref()),
                 may_move: false,
                 motions: 0,
                 homeward: None,
@@ -201,9 +203,14 @@ impl DeviceSlot {
         self.state().away
     }
 
+    /// Whether the device can be anywhere but where it stands: one that cannot has no dock to be sent to.
+    fn can_leave(&self) -> bool {
+        !stays(self)
+    }
+
     /// A person drove the device: where it is now is unknown.
     pub fn moved_by_someone(&self) {
-        if !self.stationary {
+        if self.can_leave() {
             self.state().away = true;
         }
     }
@@ -318,7 +325,7 @@ impl DeviceSlot {
                 state.unsure = false;
                 before = Some((state.away, state.may_move, state.homeward.take()));
                 // It leaves its dock before the answer comes.
-                state.away |= !self.stationary;
+                state.away |= self.can_leave();
                 state.moving();
                 drop(state);
                 robot.start_session()
@@ -330,7 +337,7 @@ impl DeviceSlot {
                 // Nothing was sent: the device is where it was, unless a person has moved it since.
                 Err(RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutOfTime(_) | RobotError::Stationary) => {
                     if let Some((away, may_move, homeward)) = before {
-                        state.away = away || state.holds.contains(&Hold::TakenOver);
+                        state.away = away || (self.can_leave() && state.holds.contains(&Hold::TakenOver));
                         state.may_move = may_move;
                         state.homeward = homeward;
                     }
@@ -349,6 +356,10 @@ impl DeviceSlot {
         // Entering takes a vacuum up to 20 s, and much can happen in that time.
         self.free()
     }
+}
+
+fn stays(robot: &dyn Robot) -> bool {
+    robot.stationary() || robot.pan_tilts()
 }
 
 fn refused(hold: Hold) -> RobotError {
@@ -370,6 +381,9 @@ impl Robot for DeviceSlot {
     }
     fn stationary(&self) -> bool {
         self.stationary
+    }
+    fn pan_tilts(&self) -> bool {
+        self.pan_tilts
     }
     fn first_note(&self) -> Option<&'static str> {
         self.first_note
@@ -429,7 +443,7 @@ impl Robot for DeviceSlot {
             }
             if state.homeward.take().is_some() {
                 // It stands somewhere on the way.
-                state.away |= !self.stationary;
+                state.away |= self.can_leave();
             }
             (Arc::clone(&state.last_robot), state.motions)
         };

@@ -96,6 +96,8 @@ const RENEW_LATEST: Duration = Duration::from_mins(2);
 const LULL: Duration = Duration::from_secs(10);
 
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
+const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry on.";
+const HANDED_BACK_IDLE: &str = "The person has handed the device back. You have no task now: stay still and wait for one.";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing and settle your tasks; no new ones come.";
 
 /// What a run touches.
@@ -339,7 +341,8 @@ impl<'a> Run<'a> {
             self.name = state.proposed_name;
             *lock(&self.tasks) = Tasks::after(state.tasks);
             self.background.push_str(
-                "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act.",
+                "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act, \
+                 and stay still while you have no task.",
             );
         }
         if !events.is_empty() {
@@ -483,7 +486,8 @@ impl<'a> Run<'a> {
                 self.paused = false;
                 self.active_at = now;
                 self.hold(Hold::TakenOver, false);
-                self.tell("The person has handed the device back. It may be somewhere else now: look around, then carry on.");
+                let busy = lock(&self.tasks).open().next().is_some();
+                self.tell(if busy { HANDED_BACK } else { HANDED_BACK_IDLE });
                 if self.status == RunStatus::Paused {
                     self.say_status(RunStatus::Running);
                 }
