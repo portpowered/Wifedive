@@ -157,7 +157,7 @@ impl Rig {
             chatgpt_account: String::new(),
             relay: None,
             voice_folder: None,
-            loopback: true,
+            loopback: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         };
         let mut rig = Rig {
             clock,

@@ -1,7 +1,7 @@
 //! A run against the real things its environment names: Port OS, the device behind an endpoint and
 //! the model's service.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,8 +80,8 @@ fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
 }
 
 fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {
-    let access = if env.loopback {
-        SkydiveAccess::Loopback(env.model_url.clone())
+    let access = if let Some(address) = env.loopback {
+        SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }
     } else {
         SkydiveAccess::ChatGpt {
             credentials: Credentials::tokens(env.chatgpt_token.clone(), env.chatgpt_account.clone()),
@@ -98,10 +98,10 @@ fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {
 
 /// The path of the camera's media: straight to the device's service over UDP, from this network's
 /// public address.
-fn camera_path(stun: Vec<String>, loopback: bool) -> OpenPath {
+fn camera_path(stun: Vec<String>, loopback: Option<IpAddr>) -> OpenPath {
     Box::new(move || {
-        if loopback {
-            return UdpPath::bind(IpAddr::V4(Ipv4Addr::LOCALHOST)).map(|p| Box::new(p) as Box<dyn PacketPath>);
+        if let Some(address) = loopback {
+            return UdpPath::bind(address).map(|p| Box::new(p) as Box<dyn PacketPath>);
         }
         let host = skydive_rtc::stun::default_route_addr().ok_or_else(|| std::io::Error::other("no network route"))?;
         let servers: Vec<SocketAddr> = stun

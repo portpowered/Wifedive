@@ -1,6 +1,7 @@
 //! What a run is told when its container starts: everything, in environment variables, and nothing
 //! later. No value of a secret one is ever printed.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use portos_cloud::Endpoints;
@@ -82,8 +83,9 @@ pub struct RunEnv {
     pub relay: Option<RelayConfig>,
     /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
     pub voice_folder: Option<PathBuf>,
-    /// The addresses are on this machine and the keys are made up.
-    pub loopback: bool,
+    /// A test: the addresses are on this machine and the keys are made up. Media goes from this one
+    /// of the machine's addresses.
+    pub loopback: Option<IpAddr>,
 }
 
 impl std::fmt::Debug for RunEnv {
@@ -108,13 +110,13 @@ impl RunEnv {
     ///
     /// # Errors
     /// A variable is missing or cannot be used.
-    pub fn read(get: impl Fn(&str) -> Option<String>, loopback: bool) -> Result<RunEnv, EnvError> {
+    pub fn read(get: impl Fn(&str) -> Option<String>, loopback: Option<IpAddr>) -> Result<RunEnv, EnvError> {
         let need = |variable: &'static str| get(variable).filter(|v| !v.trim().is_empty()).ok_or_else(|| wrong(variable, "is not set"));
         let time = |variable: &'static str, text: &str| parse(text).ok_or_else(|| wrong(variable, "holds a time that is not RFC 3339"));
         let address = |variable: &'static str| {
             let url = need(variable)?;
-            let fine = if loopback { is_loopback(&url) } else { url.starts_with("https://") };
-            match (fine, loopback) {
+            let fine = if loopback.is_some() { is_loopback(&url) } else { url.starts_with("https://") };
+            match (fine, loopback.is_some()) {
                 (true, _) => Ok(url),
                 (false, true) => Err(wrong(variable, "must be plain HTTP on this machine in a loopback test")),
                 (false, false) => Err(wrong(variable, "must be an https address")),
@@ -207,6 +209,7 @@ fn relay(text: &str) -> Result<Option<RelayConfig>, EnvError> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::net::Ipv4Addr;
 
     use super::*;
     use crate::relay::RelayTransport;
@@ -234,7 +237,7 @@ mod tests {
     }
 
     fn read(vars: &HashMap<&'static str, String>, loopback: bool) -> Result<RunEnv, EnvError> {
-        RunEnv::read(|k| vars.get(k).cloned(), loopback)
+        RunEnv::read(|k| vars.get(k).cloned(), loopback.then_some(Ipv4Addr::LOCALHOST.into()))
     }
 
     #[test]

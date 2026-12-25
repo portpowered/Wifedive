@@ -16,7 +16,8 @@ const MAX_MESSAGE_SIZE: u32 = 262_144;
 #[derive(Debug, Clone)]
 pub struct Str0mConfig {
     /// The address offered as the ICE host candidate; `None`: the address
-    /// of the interface with the default route.
+    /// of the interface with the default route. 192.0.2.1 is offered for a
+    /// link-local IPv4 address, which ICE does not take.
     pub host: Option<IpAddr>,
     /// How long ICE and DTLS may take once the answer is applied.
     pub connect_timeout: Duration,

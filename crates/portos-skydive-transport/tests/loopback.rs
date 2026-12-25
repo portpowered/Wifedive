@@ -340,6 +340,19 @@ async fn an_unreachable_server_is_retry_safe() {
     assert!(err.retry_safe());
 }
 
+/// All the address some containers have. ICE takes no such candidate, so another stands in for it.
+#[test]
+fn a_link_local_address_connects() {
+    let profile = Profile::macos_recorded().unwrap();
+    let link_local = IpAddr::from([169, 254, 8, 1]);
+    let mut transport = Str0mTransport::new(Str0mConfig { host: Some(link_local), ..loopback_config(&profile) }).unwrap();
+    let offer = transport.offer().unwrap();
+    assert!(!offer.contains("169.254.") && offer.contains(&format!("192.0.2.1 {} typ host", transport.local_addr().port())), "{offer}");
+    let peer = Peer::answer(&offer, Script::default());
+    let link = Box::new(transport).start(&peer.answer).unwrap();
+    wait_for(&link, |e| matches!(e, Inbound::ChannelOpen { .. }).then_some(()));
+}
+
 #[test]
 fn a_dead_peer_times_the_connect_out() {
     let profile = Profile::macos_recorded().unwrap();

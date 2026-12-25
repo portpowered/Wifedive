@@ -571,7 +571,7 @@ struct Parts {
     input: crate::config::MakeInput,
     credentials: crate::credentials::Credentials,
     endpoint: Option<String>,
-    loopback: bool,
+    address: Option<std::net::IpAddr>,
     connect_timeout: Option<Duration>,
     sent: Option<Arc<Mutex<SentTap>>>,
     /// The offscreen surface the model's ink goes to; every attempt draws on the same one.
@@ -590,7 +590,7 @@ impl Parts {
             input: config.input,
             credentials: config.credentials,
             endpoint: config.endpoint,
-            loopback: config.loopback,
+            address: config.address,
             connect_timeout: config.connect_timeout,
             sent: config.sent.map(|tap| Arc::new(Mutex::new(tap))),
             overlay: config.labels.map_or_else(FakeOverlay::default, |tap| FakeOverlay::with_labels(Arc::new(Mutex::new(tap)))),
@@ -623,9 +623,7 @@ impl Parts {
             endpoint.clone_into(&mut profile.endpoint);
         }
         let mut transport = Str0mConfig::from_profile(&profile);
-        if self.loopback {
-            transport.host = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-        }
+        transport.host = self.address;
         if let Some(timeout) = self.connect_timeout {
             transport.connect_timeout = timeout;
         }

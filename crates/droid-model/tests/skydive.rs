@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
+fn on_loopback(endpoint: String) -> SkydiveAccess {
+    SkydiveAccess::Loopback { endpoint, address: std::net::Ipv4Addr::LOCALHOST.into() }
+}
+
 /// Tells each key press.
 struct Presses(Sender<Key>);
 
@@ -64,7 +68,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
 #[test]
 fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
     let fake = FakeSkydive::start(Script::press_a());
-    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let model = SkydiveModel::new(on_loopback(fake.endpoint()));
     let memory = tempfile::tempdir().unwrap();
     let (setup, presses, drawing) = setup(Some(memory.path()));
     let call = model.start(setup).unwrap();
@@ -105,7 +109,7 @@ fn what_the_model_writes_is_told_once_and_not_while_it_is_being_written() {
     let results = Step::AwaitClient { type_: "computer.command.results".into(), timeout: LIMIT };
     let steps = vec![Step::SessionCreated, first_text, Step::SendFresh(commands), results];
     let fake = FakeSkydive::start(Script { steps, accept_text: false });
-    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let model = SkydiveModel::new(on_loopback(fake.endpoint()));
     let (mut setup, presses, drawing) = setup(None);
     let (tx, written) = channel();
     setup.writes = Some(Box::new(move |text| drop(tx.send(text.to_owned()))));
@@ -125,7 +129,7 @@ fn what_the_model_writes_is_told_once_and_not_while_it_is_being_written() {
 fn saying_something_to_a_call_the_service_ended_says_the_call_has_ended() {
     let first_text = Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT };
     let fake = FakeSkydive::start(Script { steps: vec![Step::SessionCreated, first_text, Step::Close], accept_text: true });
-    let model = SkydiveModel::new(SkydiveAccess::Loopback(fake.endpoint()));
+    let model = SkydiveModel::new(on_loopback(fake.endpoint()));
     let (setup, _presses, drawing) = setup(None);
     let call = model.start(setup).unwrap();
     let deadline = Instant::now() + LIMIT;
@@ -141,7 +145,7 @@ fn saying_something_to_a_call_the_service_ended_says_the_call_has_ended() {
 
 #[test]
 fn an_unreadable_save_is_refused_and_writes_nothing() {
-    let model = SkydiveModel::new(SkydiveAccess::Loopback("http://127.0.0.1:1/realtime/sd".into()));
+    let model = SkydiveModel::new(on_loopback("http://127.0.0.1:1/realtime/sd".into()));
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(model.export(dir.path()).unwrap(), None);
     assert_eq!(model.import(dir.path(), b"not a save").unwrap_err().kind(), ErrorKind::InvalidData);
@@ -153,7 +157,7 @@ fn refused(status: u16, code: &str) -> ModelError {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let body = json!({ "error": { "code": code } }).to_string();
     let server = runtime.block_on(FakeServer::start(vec![Reply::Status(status, body.clone()), Reply::Status(status, body)]));
-    let model = SkydiveModel::new(SkydiveAccess::Loopback(server.url.clone()));
+    let model = SkydiveModel::new(on_loopback(server.url.clone()));
     let (setup, _presses, drawing) = setup(None);
     let error = model.start(setup).map(drop).unwrap_err();
     drawing.stop();
