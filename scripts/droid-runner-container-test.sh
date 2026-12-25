@@ -5,7 +5,8 @@
 #
 # The two containers share one network namespace that holds nothing but its loopback address, so the
 # runner can reach the mocks and nothing else. One more run has a link-local address there too, all the
-# address some hosts give a container, and everything goes from it; that network leads nowhere.
+# address some hosts give a container: the camera, the model's call and the connection to the relay are
+# given it as theirs. That network leads nowhere.
 #
 # Fails when the image is over the size target, when a whole run (drive, speak, watch, stop, go home,
 # save) does not go as it should, when a run told to stop does not save and leave in ten seconds, or when
@@ -63,7 +64,7 @@ until_logged() {
 }
 
 # start [address]: a new agent's folder, the mocks, and the runner with the environment they print. With
-# an address, one of the test's own network, the relay is on it and the runner's media goes from it.
+# an address, one of the test's own network, the relay is on it and the runner's media is offered from it.
 start() {
   local net=(--network none) loopback=--loopback
   if [ $# -gt 0 ]; then
