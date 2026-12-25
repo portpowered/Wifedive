@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(env.effort, Some(Effort::Low));
         for effort in ["MINIMAL", "TURBO"] {
             let error = with(&format!(r#""effort":"{effort}""#)).err().unwrap_or_else(|| unreachable!("{effort} was taken"));
-            assert_eq!(error.variable, "RUN_CONFIG");
+            assert!(error.variable == "RUN_CONFIG" && !error.to_string().contains(effort), "{error}");
         }
     }
 

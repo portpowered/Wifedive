@@ -40,7 +40,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}` |
+| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}`, and what the owner [replaced](#what-the-agent-is-told) |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -194,7 +194,8 @@ run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of
 `XHIGH`). One that is missing or empty leaves the built-in one. The other parts are always added, and with
 a replaced behaviour a run that does not hear or speak still says so.
 
-What stops the device does not depend on these texts: see
+What makes the runner stop the device does not depend on these texts. Only a spoken stop does, through
+part 4: see
 [when it stops the device](#when-it-stops-the-device-and-when-it-ends).
 
 ## What the agent hears
