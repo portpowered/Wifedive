@@ -21,6 +21,7 @@ Each release also calls out every change to permissions, data retention, network
 - `droid-runner` keeps its log, crashes included, a trace of what its model was told and did, and a
   recording of what the model saw and heard in the agent's folder, for finding out what went wrong in a
   session. `RECORDING=off` keeps no recording.
+- A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 
 ### Changed
 
@@ -37,9 +38,11 @@ Each release also calls out every change to permissions, data retention, network
   (169.254.0.0/16), as some hosts give it. They failed with `the packet path has no ICE candidate` and
   `ICE bad candidate: invalid ip`.
 - A tilt counts in the panel's `last done`, and a good one clears the last error, as a move does.
-- A droid that a person hands back without an open task is told to stay still and wait, not to carry on.
-- The panel's error about a refused move line goes away with the next line or macro that is taken, or a line
-  that settles a task. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
+- A droid that a person hands back without an open task is told that what it was asked before is off, not to carry on.
+- A droid does what it is asked aloud. It was told to act on typed tasks only, and could neither move nor speak
+  before the first one.
+- The panel's error about a refused move line goes away with the next line or macro that is taken, or the line
+  that gives the droid a name. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
@@ -59,6 +62,8 @@ Each release also calls out every change to permissions, data retention, network
   `RECORDING=off`, and logs neither. It deletes no recording: whoever keeps the folder does.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What
   was said is in the log of what happened.
+- Anybody a droid's device can hear can direct the droid, unless `MICROPHONE=off`, and a droid may move
+  without being asked.
 
 ## [0.9.0] - 2026-12-24
 

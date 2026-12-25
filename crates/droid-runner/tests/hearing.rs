@@ -15,7 +15,7 @@ use portos_testkit::skydive::{FakeSkydive, Script};
 use support::{Plan, Rig, until};
 
 const BLOCK: [i16; 960] = [1000; 960];
-const HEARS: &str = "You hear what the device's microphone hears";
+const HEARS: &str = "you hear what your microphone hears";
 
 /// A run that is ready, with a device that drives or not.
 fn run(drives: bool, microphone: bool) -> Rig {
