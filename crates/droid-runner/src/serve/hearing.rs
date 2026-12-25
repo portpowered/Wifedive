@@ -10,24 +10,23 @@ use droid_model::{AudioIn, Samples, audio_in};
 pub struct Hearing {
     /// The last call's end.
     call: Arc<Mutex<Option<AudioIn>>>,
-    /// Asked for or refused ([`super::env::RunEnv::microphone`]).
-    wanted: Option<bool>,
+    /// Whether devices are heard ([`super::env::RunEnv::microphone`]).
+    wanted: bool,
     /// The open device's end.
     device: Option<MicPump>,
 }
 
 impl Hearing {
-    /// `wanted` says whether a device is heard; `None` leaves it to the device: one that stays where
-    /// it is is heard, one that drives is not, for its motors.
+    /// Hears the devices it is given if `wanted`, else none.
     #[must_use]
-    pub fn new(wanted: Option<bool>) -> Hearing {
+    pub fn new(wanted: bool) -> Hearing {
         Hearing { call: Arc::default(), wanted, device: None }
     }
 
     /// Listens to `device`, which has just been opened, if it is to be heard.
     pub fn listen(&mut self, device: &dyn OpenDevice) {
         self.device = None;
-        if self.wanted.unwrap_or_else(|| !device.drives()) {
+        if self.wanted {
             let call = Arc::clone(&self.call);
             let sink: MicSink = Box::new(move |pcm| {
                 if let Some(call) = call.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {

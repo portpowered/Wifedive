@@ -193,11 +193,7 @@ impl OpenDevice for Session {
     fn hear(&self, sink: MicSink) -> Option<MicPump> {
         let (microphone, heard) = channel();
         lock(&self.shared.script).microphone = Some(microphone);
-        MicPump::start(heard, Arc::new(MicGate::new(|| false, Duration::ZERO)), sink).ok()
-    }
-
-    fn drives(&self) -> bool {
-        !lock(&self.shared.script).stays
+        MicPump::start(heard, Arc::new(MicGate::open()), sink).ok()
     }
 
     fn close(&self) {

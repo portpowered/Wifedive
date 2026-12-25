@@ -517,15 +517,10 @@ fn with_session_audio_a_sound_goes_over_the_camera_session_and_shuts_the_microph
 }
 
 #[test]
-fn a_camera_is_heard_except_while_it_plays_a_sound() {
+fn a_device_is_heard_also_while_it_plays_a_sound() {
     let robot = FakeRoborock::new();
     let fake = robot.messenger();
-    let driving = start_rig(&fake);
-    assert!(driving.drives());
-    driving.stop();
-
     let rig = PortOsRig::start_pan_tilt(Arc::clone(&fake) as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
-    assert!(!rig.drives(), "it stays where it is, so it is heard by default");
     robot.streamer.lock().unwrap().as_mut().unwrap().hear_a_tone().unwrap();
     let loud = Arc::new(AtomicU64::new(0));
     let heard = Arc::clone(&loud);
@@ -537,17 +532,11 @@ fn a_camera_is_heard_except_while_it_plays_a_sound() {
     until("the tone", || loud.load(Ordering::SeqCst) > 5);
 
     rig.speaker.play(&pcm(Sound::Alarm)).unwrap();
-    let held_back = microphone.stats().gated;
-    until("the microphone to be held back", || microphone.stats().gated > held_back + 5 * 960);
-    assert!(rig.speaker.playing(), "all of that while the sound played");
     let before = loud.load(Ordering::SeqCst);
-    until("the sound to finish", || {
-        let silent = loud.load(Ordering::SeqCst) == before;
-        let over = !rig.speaker.playing();
-        assert!(silent || over, "the droid hears itself");
-        over
-    });
-    until("the tone again", || loud.load(Ordering::SeqCst) > before + 5);
+    until("the tone during the sound", || loud.load(Ordering::SeqCst) > before + 5);
+    assert!(rig.speaker.playing(), "all of that while the sound played");
+    until("the sound to finish", || !rig.speaker.playing());
+    assert_eq!(microphone.stats().gated, 0, "nothing was held back");
     drop(microphone);
     rig.stop();
 }
