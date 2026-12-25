@@ -143,9 +143,10 @@ voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 
 ## What the agent hears
 
-The model hears what the device's microphone hears, as the camera's session brings it, for a
-camera and for a robot that drives; `MICROPHONE=off` turns that off. The sound goes to the model's service in the same call as the
-picture, and nowhere else: the runner neither keeps nor logs it, and people who watch do not get it.
+The model hears what the device's microphone hears, as the camera's session brings it, for a camera and
+for a robot that drives; `MICROPHONE=off` turns that off. The sound goes to the model's service in the
+same call as the picture, and nowhere else: the runner neither keeps nor logs it, and people who watch
+do not get it.
 
 - The microphone stays open while the device plays a sound, so people can talk over the droid. The runner
   relies on the device to cancel its own echo, and tells the model not to answer its own words.

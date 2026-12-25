@@ -194,7 +194,9 @@ mod tests {
     #[test]
     fn a_model_answers_people_only_when_it_hears_and_speaks() {
         for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
-            assert_eq!(guide(false, speaks, hears).contains("Answer who talks to you"), speaks && hears, "{speaks} {hears}");
+            let words = guide(false, speaks, hears);
+            assert_eq!(words.contains("Answer who talks to you"), speaks && hears, "{speaks} {hears}");
+            assert_eq!(words.contains("If you hear your own words there, do not answer them"), hears, "{speaks} {hears}");
         }
     }
 
