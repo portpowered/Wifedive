@@ -247,7 +247,8 @@ By default a call uses Codex's sign-in (`$CODEX_HOME/auth.json` or `~/.codex/aut
 WebRTC, a panel with move buttons and macros, a per-action timeline and optional recording.
 
 The panel shows the camera; on the right the drive buttons (Forward, Back, Turn left, Turn
-right, Turn around, STOP, GO HOME) and the macro row; under the camera two text lines:
+right, Turn around, STOP, GO HOME; a pan-tilt camera has Tilt up and Tilt down in place of Forward
+and Back, and no GO HOME) and the macro row; under the camera two text lines:
 
 - **MOVE** takes a move line: click it, type, press Enter (or Go). `F0.6` forward 0.6 m, `B0.3`
   back, `L45`/`R90` turn in degrees, `AL0.5`/`AR0.5` a quarter circle of that radius, `M0.2,0,0.5`
@@ -384,10 +385,11 @@ skydive-roborock --robot portos --endpoint <ring-id> --pan-tilt --camera-session
 - **Pan-tilt camera** (`--pan-tilt`, or `pan_tilt = true`): the endpoint is a camera that turns,
   such as a Ring Stick Up Cam Pan-Tilt, not a robot. The run is camera only, as `--stationary`,
   but the panel's turns pan the camera by their angle (`L45` pans 45° left) through
-  `camera/step-ptz` in the run's own RTC session, `U20`/`D20` on the move line tilt it, and STOP
+  `camera/step-ptz` in the run's own RTC session, Tilt up, Tilt down, the up and down arrow keys
+  (20° a press) and `U20`/`D20` on the move line tilt it, and STOP
   sends `camera/stop-ptz`. A step reports what the camera did: at the end of its range it moves
-  less than asked, and the timeline's `turned_deg`/`tilted_deg` say so. Forward, back and GO HOME
-  are refused with a reason the model reads ("this camera cannot drive"). Sounds play on the
+  less than asked, and the timeline's `turned_deg`/`tilted_deg` say so. The panel has no Forward,
+  Back or GO HOME, and a move line that drives is refused with a reason the model reads ("this camera cannot drive"). Sounds play on the
   camera's speaker over the same session (a camera has no `media-player`, so a session whose
   answer takes no audio refuses them), and the camera's microphone reaches the model, shut while
   a sound plays. The model is told this first. `--pan-tilt` needs `--robot portos`.

@@ -1161,10 +1161,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
                 state.status.last_error = None;
             }
             Err(e) => {
-                if !matches!(
-                    e,
-                    RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_)
-                ) {
+                if answered(e) {
                     state.status.last_done = Some(seq);
                 }
                 tracing::warn!(seq, motion = ?motion, error = %e, "move failed");
@@ -1174,6 +1171,11 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         }
     }
     shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
+}
+
+/// Whether the robot itself refused, rather than something on the way to it.
+fn answered(e: &RobotError) -> bool {
+    !matches!(e, RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_))
 }
 
 /// One queued entry: a move sent and answered on accept, a batch sent from its own thread (it
@@ -1273,15 +1275,20 @@ fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generat
     {
         let mut state = shared.lock();
         if state.generation == generation {
-            // The camera takes its steps in turn: a pan before this one is over too.
-            state.status.running = None;
-            state.driving_until = state.driving_until.min(shared.clock.now());
+            if result.is_ok() {
+                // The camera takes its steps in turn: a pan before this one is over too.
+                state.status.running = None;
+                state.driving_until = state.driving_until.min(shared.clock.now());
+            }
             state.status.last_error = result.as_ref().err().map(|e| format!("{label}: {e}"));
             if result.is_err() {
                 state.queue.clear();
             }
         }
-        state.status.last_done = Some(seq);
+        // A move that still runs is done after this one.
+        if state.status.running.is_none() && result.as_ref().err().is_none_or(answered) {
+            state.status.last_done = Some(seq);
+        }
     }
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     shared.record(&MoveRecord { seq, motion: None, steps, what: label.to_owned(), pressed: asked, sent, done: Instant::now(), result });

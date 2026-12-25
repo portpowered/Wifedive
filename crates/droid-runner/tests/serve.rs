@@ -9,7 +9,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::ModelError;
+use droid_model::{Key, ModelError};
 use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
@@ -83,7 +83,11 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
     let first = &rig.model.told()[0];
     assert!(first.contains("Task 1: find the ball") && !first.contains("Task 2"), "only what was left: {first}");
-    assert!(first.contains("look around before you act") && first.contains("The run ended: Quiet for 10 minutes"), "{first}");
+    assert!(
+        first.contains("look around before you act, and stay still while you have no task")
+            && first.contains("The run ended: Quiet for 10 minutes"),
+        "{first}"
+    );
     assert!(!first.contains("no name yet"), "{first}");
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
@@ -181,6 +185,8 @@ fn a_camera_has_no_dock_to_be_sent_to() {
     });
     rig.ready();
     until("the task", || rig.told("look at the door"));
+    let first = &rig.model.told()[0];
+    assert!(first.contains("Tilt up/down") && !first.contains("vacuum"), "its own guide: {first}");
     // The buttons in the place of Forward and Back.
     rig.clicks(PanelButton::TiltUp);
     until("the tilt", || rig.device.count("tilt") == 1);
@@ -194,6 +200,42 @@ fn a_camera_has_no_dock_to_be_sent_to() {
     let exit = rig.ends(ExitReason::UserStopped);
     assert!(!exit.message.contains("dock"), "{exit:?}");
     assert_eq!(rig.device.count("home"), 0);
+    assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn an_arrow_key_tilts_a_camera_once_however_long_it_is_held() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.drives(false);
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    for (n, key) in [(1, Key::ARROW_UP), (2, Key::ARROW_DOWN)] {
+        assert!(rig.model.key(key, true) && rig.model.key(key, true));
+        until("the tilt", || rig.device.count("tilt") == n);
+        assert!(rig.model.key(key, false));
+    }
+    // Whatever else the keys did went before this line.
+    rig.types("U5");
+    until("the last tilt", || rig.device.count("tilt") >= 3);
+    assert_eq!((rig.device.count("tilt"), rig.moves()), (3, 0));
+}
+
+#[test]
+fn a_camera_saved_as_away_from_its_dock_is_not() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.saved().unwrap().state.away_from_dock);
+    let mut rig = rig.next(|rig| rig.device.drives(false));
+    rig.ready();
+    let homes = rig.device.count("home");
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(!exit.message.contains("dock"), "{exit:?}");
+    assert_eq!(rig.device.count("home"), homes);
     assert!(!rig.saved().unwrap().state.away_from_dock);
 }
 
