@@ -57,7 +57,7 @@ use self::keeper::Keeper;
 use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
-use self::tasks::{Said, Tasks, guide, read_line};
+use self::tasks::{Tasks, guide, read_name};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
@@ -70,8 +70,9 @@ const PANEL: Size = Size::new(1024, 576);
 const TICK: Duration = Duration::from_millis(100);
 /// How long the agent may have nothing to do before the run ends.
 const QUIET_LIMIT: Duration = Duration::from_mins(10);
-/// How long into a quiet spell the model is reminded of tasks it has not settled.
-const REMIND_AFTER: Duration = Duration::from_mins(5);
+/// How long the model must have done nothing, free to act, for its tasks to count as done: it does not
+/// say so itself, and a task that stays open is handed to it again by the next run.
+const FINISHED_AFTER: Duration = Duration::from_secs(15);
 /// How long without an answer from Port OS stops the device: two reports missed.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 /// How long without one ends the run.
@@ -100,8 +101,8 @@ const LULL: Duration = Duration::from_secs(10);
 
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back.";
 const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry on.";
-const HANDED_BACK_IDLE: &str = "The person has handed the device back. You have no task now: stay still and wait for one.";
-const CLOSING: &str = "The session ends in five minutes. Finish what you are doing and settle your tasks; no new ones come.";
+const HANDED_BACK_IDLE: &str = "The person has handed the device back. What you were asked before they took over is off.";
+const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
 
 /// What a run touches.
 pub struct Deps {
@@ -225,7 +226,8 @@ struct Run<'a> {
     /// Viewers whose offer was taken up.
     greeted: HashSet<String>,
     tasks: Arc<Mutex<Tasks>>,
-    said: (Sender<Said>, Receiver<Said>),
+    /// Names the model picked.
+    named: (Sender<String>, Receiver<String>),
     name: Option<String>,
     away: bool,
     /// What the call is told about the runs before this one, and the tasks its first message has.
@@ -248,7 +250,8 @@ struct Run<'a> {
     answered_at: Duration,
     active_at: Duration,
     actions: u64,
-    reminded: bool,
+    /// When the device was last held: until then the model could not act.
+    held_at: Duration,
     note: Option<String>,
     due: Due,
 }
@@ -282,7 +285,7 @@ impl<'a> Run<'a> {
             viewers: Arc::new(Viewers::new(env.relay.clone())),
             greeted: HashSet::new(),
             tasks: Arc::default(),
-            said: channel(),
+            named: channel(),
             name: None,
             away: false,
             background: String::new(),
@@ -298,7 +301,7 @@ impl<'a> Run<'a> {
             answered_at: now,
             active_at: now,
             actions: 0,
-            reminded: false,
+            held_at: now,
             note: None,
             due: Due {
                 events: now + EVENTS_EVERY,
@@ -345,8 +348,8 @@ impl<'a> Run<'a> {
             self.name = state.proposed_name;
             *lock(&self.tasks) = Tasks::after(state.tasks);
             self.background.push_str(
-                "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act, \
-                 and stay still while you have no task.",
+                "\n\nYou have done this before and carry on now. Time has passed and things may have been moved: look around before you act. \
+                 What people asked you aloud then is off.",
             );
         }
         if !events.is_empty() {
@@ -371,6 +374,7 @@ impl<'a> Run<'a> {
         self.watch_call(now)?;
         self.hear_agent(now);
         self.hand_out_tasks(now);
+        self.finish_tasks(now);
         self.show_note();
         self.check_time(now)?;
         self.stop_again(now);
@@ -605,11 +609,10 @@ impl<'a> Run<'a> {
     /// Draws the panel over the device, now that it is known what the device can do.
     fn go_live(&mut self, slot: &Arc<DeviceSlot>) -> Result<(), End> {
         slot.hold(Hold::Blind, true);
-        slot.hold(Hold::NoTask, true);
         slot.hold(Hold::NoModel, true);
         slot.hold(Hold::TakenOver, self.paused);
         let taken_over = self.paused.then_some(Hold::TakenOver);
-        for hold in [Hold::Blind, Hold::NoTask, Hold::NoModel].into_iter().chain(taken_over) {
+        for hold in [Hold::Blind, Hold::NoModel].into_iter().chain(taken_over) {
             self.records.trace().row("hold", json!({ "why": hold.why(), "on": true }));
         }
         let macros = self.folder.device(&self.env.endpoint_id);
@@ -618,17 +621,11 @@ impl<'a> Run<'a> {
             .map_err(|e| End::now(ExitReason::InternalError, format!("The panel could not be started: {e}")))?;
         let viewers = Arc::clone(&self.viewers);
         app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
-        let (tasks, said, may_pick_name) = (Arc::clone(&self.tasks), self.said.0.clone(), self.env.ask_for_name);
+        let (named, may_pick_name) = (self.named.0.clone(), self.env.ask_for_name);
         app.on_line(move |line| {
-            let read = read_line(line, &mut lock(&tasks), may_pick_name)?;
-            Some(read.map(|what| {
-                let told = match &what {
-                    Said::Settled(task) if task.status == TaskStatus::Done => format!("task {} is done", task.number),
-                    Said::Settled(task) => format!("task {} is dropped", task.number),
-                    Said::Tell(_) => "told them".to_owned(),
-                    Said::Name(name) => format!("your name is {name}"),
-                };
-                let _ = said.send(what);
+            Some(read_name(line, may_pick_name)?.map(|name| {
+                let told = format!("your name is {name}");
+                let _ = named.send(name);
                 told
             }))
         });
@@ -709,9 +706,6 @@ impl<'a> Run<'a> {
                 stop: Stop::new(),
             };
             self.called_off.clear();
-            if !self.told.is_empty() {
-                self.hold(Hold::NoTask, false);
-            }
             self.hold(Hold::NoModel, false);
             self.call.start(setup, now);
         }
@@ -728,9 +722,6 @@ impl<'a> Run<'a> {
         }
         if self.driving() {
             self.active_at = now;
-        }
-        if self.active_at == now {
-            self.reminded = false;
         }
         Ok(())
     }
@@ -775,8 +766,6 @@ impl<'a> Run<'a> {
             && self.call.open()
             && let Some(task) = { lock(&self.tasks).next() }
         {
-            // Before it hears of the task: it may act on it at once.
-            self.hold(Hold::NoTask, false);
             if !self.tell(&task.line()) {
                 return;
             }
@@ -784,24 +773,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Notes what the agent typed about its work.
+    /// Notes the name the agent typed.
     fn hear_agent(&mut self, now: Duration) {
-        while let Ok(said) = self.said.1.try_recv() {
+        while let Ok(name) = self.named.1.try_recv() {
             self.active_at = now;
-            match said {
-                Said::Settled(task) => {
-                    let what = if task.status == TaskStatus::Done { "done" } else { "dropped" };
-                    let note = task.note.map_or_else(String::new, |n| format!(": {n}"));
-                    self.journal.note(EventKind::TaskChanged, format!("A task was {what}{note}"), Some(&task.id));
-                    self.due.save_wanted.get_or_insert(now);
-                }
-                Said::Tell(text) => self.journal.note(EventKind::AgentMessage, text, None),
-                Said::Name(name) => {
-                    self.journal.note(EventKind::AgentMessage, format!("The agent picked the name {name}"), None);
-                    self.name = Some(name);
-                    self.due.save_wanted.get_or_insert(now);
-                }
-            }
+            self.journal.note(EventKind::AgentMessage, format!("The agent picked the name {name}"), None);
+            self.name = Some(name);
+            self.due.save_wanted.get_or_insert(now);
+        }
+    }
+
+    /// Takes the tasks the agent was told about for done once it has come to rest.
+    fn finish_tasks(&mut self, now: Duration) {
+        if !self.call.open() || self.live.as_ref().is_none_or(|live| live.slot.held().is_some()) {
+            self.held_at = now;
+        }
+        if now.saturating_sub(self.active_at.max(self.held_at)) < FINISHED_AFTER {
+            return;
+        }
+        let finished = lock(&self.tasks).finished();
+        for task in finished {
+            self.journal.note(EventKind::TaskChanged, "The agent finished with a task", Some(&task.id));
+            self.due.save_wanted.get_or_insert(now);
         }
     }
 
@@ -835,13 +828,6 @@ impl<'a> Run<'a> {
         }
         if quiet >= QUIET_LIMIT {
             return Err(End::new(ExitReason::Standby, "Quiet for 10 minutes"));
-        }
-        if quiet >= REMIND_AFTER && !self.reminded && !self.paused {
-            self.reminded = true;
-            let open: Vec<String> = lock(&self.tasks).open().map(|t| t.number.to_string()).collect();
-            if !open.is_empty() {
-                self.tell(&format!("Not settled yet: task {}. Carry on, or settle with done or drop.", open.join(", ")));
-            }
         }
         Ok(())
     }

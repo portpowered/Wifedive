@@ -14,8 +14,6 @@ const HOME_WITHIN: Duration = Duration::from_mins(10);
 /// Why the device may not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Hold {
-    /// Nobody has asked for anything yet.
-    NoTask,
     /// Port OS cannot be reached.
     Offline,
     /// The camera shows nothing new.
@@ -33,7 +31,6 @@ impl Hold {
     #[must_use]
     pub fn why(self) -> &'static str {
         match self {
-            Hold::NoTask => "nothing to do yet: wait for a task before moving",
             Hold::Offline => "the connection to Port OS is down: moving is off until it is back",
             Hold::Blind => "the camera has stopped: moving is off until it shows a new picture",
             Hold::NoModel => "the agent is reconnecting: moving is off",

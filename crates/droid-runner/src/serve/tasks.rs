@@ -1,6 +1,5 @@
-//! The agent's tasks, and the few words the model has for talking about them: typed on the MOVE
-//! line, because the model has no voice and the panel has no other place for text that every run
-//! shows.
+//! The agent's tasks, what the model is told about people, and the name it picks: typed on the MOVE
+//! line, because the panel has no other place for text that every run shows.
 
 use portos_cloud::agent_runs::{AgentTask, TaskStatus};
 
@@ -8,8 +7,6 @@ use super::folder::SavedTask;
 
 /// The most tasks of earlier runs a save goes on carrying, the newest ones.
 const SETTLED_MAX: usize = 100;
-/// The longest note or message kept.
-const TEXT_MAX: usize = 500;
 /// The longest name an agent may give itself.
 const NAME_MAX: usize = 30;
 
@@ -96,16 +93,14 @@ impl Tasks {
         }
     }
 
-    /// The model has settled task `number`; the task, or what to tell the model.
-    fn settle(&mut self, number: &str, status: TaskStatus, note: &str) -> Result<Task, String> {
-        let found = number.parse().ok().and_then(|n: usize| self.all.iter_mut().find(|t| t.number == n));
-        let task = found.ok_or_else(|| format!("there is no task {}", clip(number, 20)))?;
-        if !task.open() {
-            return Err(format!("task {} is settled already", task.number));
+    /// The model is through with every task it was told about. Returns them.
+    pub fn finished(&mut self) -> Vec<Task> {
+        let mut done = Vec::new();
+        for task in self.all.iter_mut().filter(|t| t.status == TaskStatus::InProgress) {
+            task.status = TaskStatus::Done;
+            done.push(task.clone());
         }
-        task.status = status;
-        task.note = (!note.is_empty()).then(|| clip(note, TEXT_MAX));
-        Ok(task.clone())
+        done
     }
 
     /// Every task's state, for a save: this run's, and what earlier ones settled.
@@ -116,73 +111,50 @@ impl Tasks {
     }
 }
 
-/// Something the model said about its work.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Said {
-    /// It settled this task.
-    Settled(Task),
-    /// A message for whoever is watching.
-    Tell(String),
-    /// The name it picked.
-    Name(String),
-}
-
-/// Reads a line the model entered: `None` when it is not about its work, else what it said or what
-/// is wrong with it.
-pub fn read_line(line: &str, tasks: &mut Tasks, may_pick_name: bool) -> Option<Result<Said, String>> {
+/// Reads a line the model entered: `None` when it is not a name, else the name it picked or what is
+/// wrong with it.
+pub fn read_name(line: &str, may_pick: bool) -> Option<Result<String, String>> {
     let line = line.trim();
-    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let rest = rest.trim();
-    match word.to_ascii_lowercase().as_str() {
-        word @ ("done" | "drop") => {
-            let (number, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            let status = if word == "done" { TaskStatus::Done } else { TaskStatus::Dropped };
-            Some(tasks.settle(number.trim_end_matches(':'), status, note.trim()).map(Said::Settled))
-        }
-        "tell" if rest.is_empty() => Some(Err("write what to tell after tell".into())),
-        "tell" => Some(Ok(Said::Tell(clip(rest, TEXT_MAX)))),
-        "name" if !may_pick_name => Some(Err("you have a name already".into())),
-        "name" => {
-            let fits = (1..=NAME_MAX).contains(&rest.chars().count())
-                && rest.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
-                && rest.chars().any(char::is_alphabetic);
-            Some(if fits { Ok(Said::Name(rest.to_owned())) } else { Err(format!("a name is up to {NAME_MAX} letters, digits and spaces")) })
-        }
-        _ => None,
+    let (word, name) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    if !word.eq_ignore_ascii_case("name") {
+        return None;
     }
+    if !may_pick {
+        return Some(Err("you have a name already".into()));
+    }
+    let name = name.trim();
+    let fits = (1..=NAME_MAX).contains(&name.chars().count())
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
+        && name.chars().any(char::is_alphabetic);
+    Some(if fits { Ok(name.to_owned()) } else { Err(format!("a name is up to {NAME_MAX} letters, digits and spaces")) })
 }
 
-fn clip(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect()
-}
-
-/// What the model is told about these words, after the panel's own guide.
+/// What the model is told about people, after the panel's own guide.
 #[must_use]
 pub fn guide(may_pick_name: bool, speaks: bool, hears: bool) -> String {
-    let mut text = "People give you numbered tasks as messages. ".to_owned();
-    text.push_str(if hears {
-        "You hear what the device's microphone hears. If you hear your own words there, do not answer them. Somebody near it \
-         may talk to you, but what you are to do comes from your tasks, not from what you hear. "
+    let mut text = if hears {
+        "People tell you what to do in messages, and by talking to you: you hear what your microphone hears. Do what they ask. \
+         If somebody says stop, press Esc at once. You may also hear your own voice, a TV, or people who talk to each other: do \
+         not answer that or act on it. "
     } else {
-        "The device's microphone is off: you hear nothing. "
-    });
+        "People tell you what to do in messages. Your microphone is off: you hear nothing. "
+    }
+    .to_owned();
     if hears && speaks {
         text.push_str("Answer who talks to you. ");
     }
     text.push_str(if speaks {
-        "You have a voice: from your first task on, what you write inside the picture with your text tool (text1) is said aloud in \
-         English by the device, for whoever is near it. Speak in one or two short plain sentences at a time (what is past 300 \
-         characters is not said), and write nothing there that is not meant to be heard. Your tasks are settled in writing: "
+        "You have a voice: what you write inside the picture with your text tool (text1) is said aloud in English, for whoever is \
+         near you. Speak in one or two short plain sentences at a time (what is past 300 characters is not said), and write \
+         nothing there that is not meant to be heard."
     } else {
-        "You cannot speak: to say something, "
+        "You cannot speak."
     });
-    text.push_str(
-        "click the MOVE line, type one of these and press Enter. `done 2 the floor is clean` when task 2 is finished, with how it went. `drop 2 the door is shut` when it \
-        cannot be done, with why. `tell I am in the kitchen` to tell the people watching something. Settle every task with done or drop. \
-        With no task left, stay still and wait.",
-    );
     if may_pick_name {
-        text.push_str(" You have no name yet: pick a short friendly one now and type it as `name Rover`.");
+        text.push_str(
+            " You have no name yet: pick a short friendly one now. To take it, click the MOVE line, type it as \
+             `name Rover` and press Enter.",
+        );
     }
     text
 }
@@ -192,11 +164,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_answers_people_only_when_it_hears_and_speaks() {
+    fn a_model_does_what_it_hears_and_answers_when_it_hears_and_speaks() {
         for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
             let words = guide(false, speaks, hears);
             assert_eq!(words.contains("Answer who talks to you"), speaks && hears, "{speaks} {hears}");
-            assert_eq!(words.contains("If you hear your own words there, do not answer them"), hears, "{speaks} {hears}");
+            for said in ["by talking to you", "If somebody says stop, press Esc at once", "your own voice, a TV"] {
+                assert_eq!(words.contains(said), hears, "{said}: {speaks} {hears}");
+            }
+            assert_eq!(words.contains("You cannot speak"), !speaks, "{speaks} {hears}");
+        }
+    }
+
+    #[test]
+    fn a_model_is_not_told_to_wait_for_tasks_or_to_report_on_them() {
+        for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
+            let words = guide(true, speaks, hears);
+            for rule in ["task", "done", "drop", "`tell", "stay still", "wait"] {
+                assert!(!words.contains(rule), "{rule} in {words}");
+            }
         }
     }
 
@@ -205,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_told_once_settled_by_its_number_and_saved() {
+    fn a_task_is_told_once_finished_and_saved() {
         let mut tasks = Tasks::default();
         let open = [asked("a", TaskStatus::Queued), asked("b", TaskStatus::Queued)];
         assert_eq!(tasks.listed(&open), []);
@@ -213,13 +198,10 @@ mod tests {
         assert_eq!(first.line(), "Task 1: do a");
         tasks.started(1);
         assert_eq!(tasks.next().unwrap().id, "b");
-        let Some(Ok(Said::Settled(done))) = read_line("DONE 1: it is clean", &mut tasks, false) else { unreachable!("settled") };
-        assert_eq!((done.status, done.note.as_deref()), (TaskStatus::Done, Some("it is clean")));
+        assert_eq!(tasks.finished().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a"], "not one it was not told about");
+        assert_eq!(tasks.finished(), [], "once");
         tasks.listed(&open);
         assert_eq!(tasks.open().count(), 1, "Port OS lists a settled task until it has read the save");
-        assert!(read_line("done 1", &mut tasks, false).unwrap().is_err());
-        assert!(read_line("done 9", &mut tasks, false).unwrap().is_err());
-        assert!(read_line("drop", &mut tasks, false).unwrap().is_err());
         assert_eq!(tasks.saved().iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done, TaskStatus::Queued]);
     }
 
@@ -245,15 +227,13 @@ mod tests {
 
     #[test]
     fn other_lines_are_moves_and_a_name_is_checked() {
-        let mut tasks = Tasks::default();
-        for line in ["F1 L90", "@dance", "", "forward"] {
-            assert_eq!(read_line(line, &mut tasks, true), None, "{line}");
+        for line in ["F1 L90", "@dance", "", "forward", "done 1", "names"] {
+            assert_eq!(read_name(line, true), None, "{line}");
         }
-        assert_eq!(read_line("tell  hello there ", &mut tasks, true), Some(Ok(Said::Tell("hello there".into()))));
-        assert_eq!(read_line("name Mr Dusty", &mut tasks, true), Some(Ok(Said::Name("Mr Dusty".into()))));
+        assert_eq!(read_name(" Name  Mr Dusty ", true), Some(Ok("Mr Dusty".into())));
         for bad in ["name", "name <b>", "name 12", &format!("name {}", "x".repeat(31))] {
-            assert!(read_line(bad, &mut tasks, true).unwrap().is_err(), "{bad}");
+            assert!(read_name(bad, true).unwrap().is_err(), "{bad}");
         }
-        assert!(read_line("name Rover", &mut tasks, false).unwrap().is_err());
+        assert!(read_name("name Rover", false).unwrap().is_err());
     }
 }

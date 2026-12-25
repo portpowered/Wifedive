@@ -15,7 +15,7 @@ use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
 use portos_testkit::droid::{Fault, Stuck};
-use support::{MINUTE, Plan, Rig, SECOND, middle, until};
+use support::{MINUTE, Plan, Rig, SECOND, until};
 
 #[test]
 fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is_stopped() {
@@ -27,8 +27,8 @@ fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is
     rig.drives();
     until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
     rig.types("name Rover");
-    rig.types("done 1 it is behind the sofa");
-    rig.pass_until("the save", || rig.saved().is_some_and(|s| s.state.proposed_name.is_some()));
+    until("the robot to arrive", || !rig.device.sim().moving());
+    rig.pass_until("the save", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
     rig.port_os.want(DesiredState::Ended);
     let exit = rig.ends(ExitReason::UserStopped);
     assert!(exit.message.contains("on its way back to its dock"), "{exit:?}");
@@ -39,25 +39,23 @@ fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is
     let saved = rig.saved().unwrap().state;
     assert_eq!(saved.proposed_name.as_deref(), Some("Rover"));
     assert_eq!((saved.tasks[0].id.as_str(), saved.tasks[0].status), ("t1", TaskStatus::Done));
-    assert_eq!(saved.tasks[0].note.as_deref(), Some("it is behind the sofa"));
     assert!(!saved.away_from_dock);
-    assert!(rig.wrote(EventKind::TaskChanged, "done: it is behind the sofa"));
+    assert!(rig.wrote(EventKind::TaskChanged, "The agent finished with a task"));
     assert!(rig.events().iter().any(|e| e.command.as_ref().is_some_and(|c| c.name == "move")), "every command is in the log");
 }
 
 #[test]
-fn the_robot_is_told_nothing_before_there_is_a_task_and_stays_on_its_dock() {
-    let mut rig = Rig::start(&Plan::default(), |_| {});
+fn the_robot_moves_and_speaks_without_a_task() {
+    let rig = Rig::start(&Plan::default(), |_| {});
     rig.ready();
-    rig.cannot_drive();
-    assert!(rig.model.click(middle(PanelButton::GoHome)));
-    rig.pass(MINUTE);
-    assert_eq!(rig.device.sent(), [""; 0]);
-    rig.port_os.ask("t1", "find the ball");
-    rig.pass_until("the task to be told", || rig.told("Task 1: find the ball"));
+    assert_eq!(rig.device.sent(), [""; 0], "nothing is sent for the model");
+    let first = &rig.model.told()[0];
+    for rule in ["comes from your tasks", "first task", "stay still", "`done", "`drop", "`tell"] {
+        assert!(!first.contains(rule), "{rule} in {first}");
+    }
+    rig.writes("Hello.");
+    until("the words", || rig.said(&["Hello."]));
     rig.drives();
-    rig.stop.stop();
-    rig.ends(ExitReason::Renew);
 }
 
 #[test]
@@ -66,12 +64,12 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.model.remember("the ball is red");
     rig.port_os.ask("t2", "say hello");
     rig.pass_until("the second task", || rig.told("Task 2: say hello"));
-    rig.types("done 2 hello");
     rig.types("name Rover");
     rig.pass(SECOND * 30);
     rig.pass(MINUTE * 9);
     assert!(!rig.over(), "nine minutes are not ten");
-    assert!(rig.told("Not settled yet: task 1"), "it is reminded: {:?}", rig.model.told());
+    let told = rig.model.told().len();
+    assert_eq!(told, 2, "nothing but its tasks: {:?}", rig.model.told());
     rig.pass(MINUTE * 2);
     rig.ends(ExitReason::Standby);
     assert_eq!(rig.device.count("home"), 0, "a robot that never left needs no sending home");
@@ -79,13 +77,14 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     let mut rig = rig.next(|rig| {
         rig.port_os.ask("t1", "find the ball");
         rig.port_os.ask("t2", "say hello");
+        rig.port_os.ask("t3", "find the cat");
     });
     rig.ready();
     assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
     let first = &rig.model.told()[0];
-    assert!(first.contains("Task 1: find the ball") && !first.contains("Task 2"), "only what was left: {first}");
+    assert!(first.contains("Task 1: find the cat") && !first.contains("Task 2"), "only what was not done yet: {first}");
     assert!(
-        first.contains("look around before you act, and stay still while you have no task")
+        first.contains("look around before you act. What people asked you aloud then is off.")
             && first.contains("The run ended: Quiet for 10 minutes"),
         "{first}"
     );
@@ -93,7 +92,7 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
     let saved = rig.saved().unwrap();
-    assert_eq!((saved.run, saved.state.tasks.len()), (2, 2), "what the run before settled stays in the save");
+    assert_eq!((saved.run, saved.state.tasks.len()), (2, 3), "what the run before settled stays in the save");
 }
 
 #[test]
@@ -103,8 +102,8 @@ fn a_model_that_acts_as_its_call_opens_drives() {
 }
 
 #[test]
-fn a_task_settled_as_the_call_opens_stays_settled() {
-    let rig = Rig::at_once("say hello", "done 1 said it", |_| {});
+fn a_task_the_first_message_had_is_done_once_the_model_rests() {
+    let rig = Rig::at_once("say hello", "name Rover", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
     until("the save to be written", || rig.saved().is_some());
@@ -158,7 +157,7 @@ fn a_person_takes_over_and_hands_back() {
 }
 
 #[test]
-fn a_device_handed_back_waits_when_there_is_nothing_to_do() {
+fn a_device_handed_back_carries_on_with_an_open_task_only() {
     let hand_over = |rig: &Rig| {
         rig.port_os.want(DesiredState::Paused);
         rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
@@ -168,13 +167,34 @@ fn a_device_handed_back_waits_when_there_is_nothing_to_do() {
     let rig = Rig::working(&Plan::default());
     hand_over(&rig);
     until("the model to carry on", || rig.told("look around, then carry on"));
-    assert!(!rig.told("stay still and wait for one"));
+    assert!(!rig.told("is off"));
 
-    rig.types("done 1 found it");
-    rig.pass_until("the task to be settled", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
+    rig.pass_until("the task to be done", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
     hand_over(&rig);
-    until("the model to wait", || rig.told("You have no task now: stay still and wait for one"));
+    until("the model to know", || rig.told("What you were asked before they took over is off"));
     assert_eq!(rig.model.told().iter().filter(|t| t.contains("carry on")).count(), 1);
+}
+
+#[test]
+fn a_task_stays_open_while_the_model_works_on_it_or_cannot() {
+    let rig = Rig::working(&Plan::default());
+    let done = || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done));
+    for _ in 0..4 {
+        rig.pass(SECOND * 10);
+        rig.types("name Rover"); // anything it does
+    }
+    assert!(!done(), "it is at work");
+
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.pass(MINUTE * 6);
+    until("a save", || rig.saved().is_some());
+    assert!(!done(), "a person has the device");
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.pass(SECOND * 10);
+    assert!(!done(), "it has just got it back");
+    rig.pass_until("the task to be done", done);
 }
 
 #[test]

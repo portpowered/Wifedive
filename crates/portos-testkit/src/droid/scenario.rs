@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use droid_devices::{Motion, Robot};
-use droid_runner::panel::{Field, Panel, PanelButton};
+use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::relay::{RelayConfig, RelayTransport, TurnCredentials, TurnPath};
 use droid_runner::serve::speech::SAID;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
@@ -89,7 +89,7 @@ impl Scenario {
     }
 
     /// Follows the run to its end: the model drives the robot, hears it, speaks (so the runner must have a
-    /// voice, of any kind) and settles the task, somebody
+    /// voice, of any kind) and comes to rest, somebody
     /// watches through the relay, the session is stopped, the robot goes home, and what the run
     /// leaves in `folder` (the agent's, as it is seen from here) is there.
     ///
@@ -158,7 +158,7 @@ fn events(folder: &Path) -> String {
     files.filter_map(|f| std::fs::read_to_string(f.path()).ok()).collect()
 }
 
-/// A model that clicks Forward once, says hello and then settles its task.
+/// A model that clicks Forward once, then says hello.
 fn drives() -> Script {
     let panel = Panel::new(1024, 576);
     let click = |button: PanelButton| {
@@ -176,16 +176,14 @@ fn drives() -> Script {
         json!({"type": "computer.commands", "event_id": format!("event_{number}"), "batch_seq": number, "updates": updates})
     };
     let results = || Step::AwaitClient { type_: "computer.command.results".into(), timeout: DEADLINE };
-    let mut settle = vec![json!({"type": "computer.ink", "tool": "text1", "points": ["40,50"], "text": GREETING})];
-    settle.extend(click(PanelButton::Field(Field::Move)));
-    settle.push(json!({"type": "computer.text", "text": "done 1 drove a step\n"}));
+    let hello = vec![json!({"type": "computer.ink", "tool": "text1", "points": ["40,50"], "text": GREETING})];
     Script {
         steps: vec![
             Step::SessionCreated,
             Step::AwaitClient { type_: "input.text.append".into(), timeout: DEADLINE },
             Step::SendFresh(batch(1, click(PanelButton::Move(Motion::Forward)).to_vec())),
             results(),
-            Step::SendFresh(batch(2, settle)),
+            Step::SendFresh(batch(2, hello)),
             results(),
         ],
         accept_text: true,

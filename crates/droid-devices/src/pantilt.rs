@@ -17,9 +17,9 @@ use crate::portos::{Messenger, body_of, robot_error};
 use crate::robot::{MoveCmd, Moved, Robot, RobotError};
 
 /// What the model is told first in a pan-tilt run.
-pub const PAN_TILT_GUIDE: &str = "This is a pan-tilt camera on a shelf, not a robot: a turn (L45, R90, Turn left) pans it by that \
-angle, and Tilt up, Tilt down or U20/D20 on the move line tilt it. It cannot drive and has no dock. Sounds play on \
-its speaker, and you hear its microphone. ";
+pub const PAN_TILT_GUIDE: &str = "You are a camera. You stand in one place and look around: a turn (L45, R90, Turn left) pans you \
+by that angle, and Tilt up, Tilt down or U20/D20 on the move line tilt you. You cannot drive and have no dock. Sounds \
+play on your speaker. ";
 
 /// How long a `step-ptz` may take to answer: the camera turns at most 360° a step.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -203,5 +203,11 @@ mod tests {
         assert_eq!(tilt_of(-15.04).unwrap(), (Direction::Down, 15.0));
         let tiny = tilt_of(0.5).unwrap_err();
         assert!(matches!(&tiny, RobotError::OutOfRange(why) if why.contains("tilt")), "{tiny:?}");
+    }
+
+    #[test]
+    fn the_model_is_told_that_it_is_the_camera() {
+        assert!(PAN_TILT_GUIDE.starts_with("You are a camera."), "{PAN_TILT_GUIDE}");
+        assert!(!PAN_TILT_GUIDE.contains("robot"), "{PAN_TILT_GUIDE}");
     }
 }

@@ -74,15 +74,18 @@ has taken over) or a 409 (the session has ended) ends the run.
 ## When it stops the device, and when it ends
 
 The device is stopped at once, and stays stopped, while the control plane has not answered for 5
-seconds, the camera shows nothing new for 5 seconds, the model is not connected, a person has taken
-over, or there has been no task yet. A stop the device does not take is sent again. The run then tries
+seconds, the camera shows nothing new for 5 seconds, the model is not connected, or a person has taken
+over. A stop the device does not take is sent again. The run then tries
 to mend what broke.
 
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
 seconds. A device that is on its way to its dock when its run ends goes on.
 
 A device that a person has taken over is never sent to its dock, and a camera has none. When the person hands
-the device back, the agent carries on with its open tasks; without one it is told to stay still and wait.
+the device back, the agent carries on with its open tasks; without one it is told that what it was asked
+before is off.
+
+Nothing else keeps the agent from moving: it may move without being asked, also a robot off its dock.
 
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.
@@ -163,7 +166,7 @@ AVX2.
 
 - Texts are said in the order written. Three wait at most, and one that has not started 30 seconds after
   it was written is dropped. 300 characters of a text are said.
-- Nothing is said before the first task, while a person drives, or when the run is ending. A sentence
+- Nothing is said while a person drives, or when the run is ending. A sentence
   that has started plays to its end.
 - What was said is in the log of events (`Said aloud: ..`). A voice that fails is noted there, and the
   run goes on.
@@ -183,10 +186,14 @@ never logged, and people who watch do not get it.
 
 - The microphone stays open while the device plays a sound, so people can talk over the droid. The runner
   relies on the device to cancel its own echo, and tells the model not to answer its own words.
-- The model is told whether it hears, and that people near the device may talk to it but do not give it its
-  tasks.
+- The model is told whether it hears, and to do what people ask it aloud. So anybody the device hears can
+  direct it. It is told to stop at once when somebody says stop, and to leave alone its own voice, a TV and
+  talk between people. The runner does not see what was said: only the recording has it.
 
-## What the agent types
+## The agent's tasks
 
-It settles its tasks on the panel's MOVE line: `done 2 the floor is clean`,
-`drop 2 the door is shut`, `tell I am in the kitchen`, and `name Rover` when it has no name yet.
+A task is told to the model as a message (`Task 2: look at the door`). The model does not report on it: it
+counts as done once the model has done nothing for 15 seconds while it was free to act, whatever came of
+it, and the next run is not given it again. One that is still open when the run ends is.
+
+A model with no name yet picks one and types it on the panel's MOVE line: `name Rover`.
