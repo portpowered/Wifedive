@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use droid_model::{Button, CallSetup, CallState, Key, Model, ModelCall, ModelError};
+use droid_model::{Button, CallSetup, CallState, Effort, Key, Model, ModelCall, ModelError};
 
 use super::lock;
 
@@ -134,6 +134,12 @@ impl ScriptedModel {
     #[must_use]
     pub fn hears(&self) -> bool {
         lock(&self.0).open.as_ref().is_some_and(|c| c.setup.hears.is_some())
+    }
+
+    /// The effort the open call was asked for.
+    #[must_use]
+    pub fn effort(&self) -> Option<Effort> {
+        lock(&self.0).open.as_ref().and_then(|c| c.setup.effort)
     }
 
     /// What the last call found in its memory folder.

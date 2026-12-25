@@ -177,6 +177,26 @@ voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 
 `VOICE_FOLDER=off` makes the droid silent, and the model is told that it cannot speak.
 
+## What the agent is told
+
+A call to the model starts with these parts, in this order:
+
+1. How its device works: a text for cameras or one for vacuums.
+2. The pinned macros, by name.
+3. How it behaves. The built-in text depends on whether the run hears and speaks.
+4. To stop when somebody says stop, if it hears.
+5. The question for a name, if it has none.
+6. `standingInstructions`, what happened in earlier runs, and the open tasks.
+
+`droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
+run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:
+`cameraInstructions`, `vacuumInstructions`, `behaviorInstructions` and `effort` (`LOW`, `MEDIUM`, `HIGH` or
+`XHIGH`). One that is missing or empty leaves the built-in one. The other parts are always added, and with
+a replaced behaviour a run that does not hear or speak still says so.
+
+What stops the device does not depend on these texts: see
+[when it stops the device](#when-it-stops-the-device-and-when-it-ends).
+
 ## What the agent hears
 
 The model hears what the device's microphone hears, as the camera's session brings it, for a camera and

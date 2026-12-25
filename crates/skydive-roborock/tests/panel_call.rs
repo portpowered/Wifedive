@@ -599,7 +599,7 @@ fn the_guide_names_pinned_macros_and_the_count() {
     let (rig, app, _surface, _timeline) = rig_and_app();
     let guide = app.guide();
     assert!(guide.len() < 600, "{} characters: {guide}", guide.len());
-    assert!(guide.contains("Pinned: happy, sad, alarm; 1 more and 37 letters"), "{guide}");
+    assert!(guide.contains("Pinned macros: happy, sad, alarm; 1 more and 37 letters"), "{guide}");
     assert!(guide.contains("New opens the writer"), "{guide}");
     nine_macros(&app);
     for i in 1..=5 {
@@ -607,7 +607,7 @@ fn the_guide_names_pinned_macros_and_the_count() {
     }
     let guide = app.guide();
     assert!(guide.len() < 600, "{} characters: {guide}", guide.len());
-    assert!(guide.contains("Pinned: happy, sad, alarm, m1, m2, m3, m4, m5; 5 more"), "{guide}");
+    assert!(guide.contains("Pinned macros: happy, sad, alarm, m1, m2, m3, m4, m5; 5 more"), "{guide}");
     app.stop();
     rig.stop();
 }

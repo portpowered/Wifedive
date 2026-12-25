@@ -4,12 +4,14 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use droid_model::Effort;
 use portos_cloud::Endpoints;
 use serde::Deserialize;
 use time::OffsetDateTime;
 
 use crate::relay::{RelayConfig, TurnCredentials, resolve};
 use crate::serve::folder::last_part;
+use crate::serve::instructions::Replaced;
 use crate::serve::time::parse;
 
 /// Why the environment cannot be used. Names the variable, never its value.
@@ -33,6 +35,14 @@ struct RawConfig {
     session_expires_at: String,
     #[serde(default)]
     ask_for_name: bool,
+    #[serde(default)]
+    camera_instructions: Option<String>,
+    #[serde(default)]
+    vacuum_instructions: Option<String>,
+    #[serde(default)]
+    behavior_instructions: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +80,10 @@ pub struct RunEnv {
     pub run_expires_at: OffsetDateTime,
     pub session_expires_at: OffsetDateTime,
     pub standing_instructions: String,
+    /// What the owner put in place of the built-in instructions.
+    pub replaced: Replaced,
+    /// How hard the model thinks before each step; `None` for the default.
+    pub effort: Option<Effort>,
     /// The agent has no name of its own yet.
     pub ask_for_name: bool,
     pub api_url: String,
@@ -134,6 +148,16 @@ impl RunEnv {
         };
         let config: RawConfig =
             serde_json::from_str(&need("RUN_CONFIG")?).map_err(|e| wrong("RUN_CONFIG", format!("is not readable ({:?})", e.classify())))?;
+        let effort = match config.effort.as_deref().filter(|name| !name.is_empty()) {
+            None => None,
+            // The service refuses calls with the lowest one.
+            Some(name) => Some(
+                Effort::named(&name.to_ascii_lowercase())
+                    .filter(|e| *e != Effort::Minimal)
+                    .ok_or_else(|| wrong("RUN_CONFIG", "names an effort that is not LOW, MEDIUM, HIGH or XHIGH"))?,
+            ),
+        };
+        let written = |text: Option<String>| text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
         let session = need("SESSION_ID")?;
         if !file_name(last_part(&session)) {
             return Err(wrong("SESSION_ID", "does not end in an ID"));
@@ -154,6 +178,12 @@ impl RunEnv {
             run_expires_at: time("RUN_EXPIRES_AT", &need("RUN_EXPIRES_AT")?)?,
             session_expires_at: time("RUN_CONFIG", &config.session_expires_at)?,
             standing_instructions: config.standing_instructions.unwrap_or_default(),
+            replaced: Replaced {
+                camera: written(config.camera_instructions),
+                vacuum: written(config.vacuum_instructions),
+                behavior: written(config.behavior_instructions),
+            },
+            effort,
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
             model_runtime,
@@ -258,11 +288,30 @@ mod tests {
         let env = read(&variables(), false).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!((env.run_number, env.session.as_str(), env.ask_for_name), (31, "port1/principals/p/agent-sessions/4f0d", true));
         assert_eq!(env.standing_instructions, "Be kind.");
+        assert_eq!(env.replaced, Replaced::default(), "the built-in ones, unless the owner replaced them");
+        assert_eq!(env.effort, None);
         assert_eq!(env.session_expires_at - env.run_expires_at, time::Duration::hours(12));
         let relay = env.relay.clone().unwrap_or_else(|| unreachable!("a relay"));
         assert_eq!((relay.server.port(), relay.transport), (443, RelayTransport::Tcp), "TCP first");
         assert!(!format!("{env:?}").contains("SECRET"));
         assert_eq!(env.secrets().iter().filter(|s| s.contains("SECRET")).count(), 7);
+    }
+
+    #[test]
+    fn the_owner_may_replace_the_instructions_and_the_effort() {
+        let with = |more: &str| {
+            let mut vars = variables();
+            vars.insert("RUN_CONFIG", format!(r#"{{"sessionExpiresAt":"2026-12-25T18:05:00Z",{more}}}"#));
+            read(&vars, false)
+        };
+        let env = with(r#""cameraInstructions":" You are an owl. ","vacuumInstructions":"","behaviorInstructions":"Hoot.","effort":"LOW""#)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(env.replaced, Replaced { camera: Some("You are an owl.".into()), vacuum: None, behavior: Some("Hoot.".into()) });
+        assert_eq!(env.effort, Some(Effort::Low));
+        for effort in ["MINIMAL", "TURBO"] {
+            let error = with(&format!(r#""effort":"{effort}""#)).err().unwrap_or_else(|| unreachable!("{effort} was taken"));
+            assert_eq!(error.variable, "RUN_CONFIG");
+        }
     }
 
     #[test]

@@ -7,12 +7,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use droid_model::Stop;
+use droid_model::{Effort, Stop};
 use droid_runner::controls::Clock;
 use droid_runner::log::{Log, LogFormat};
 use droid_runner::panel::{Field, Panel, PanelButton};
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
+use droid_runner::serve::instructions::Replaced;
 use droid_runner::serve::journal::Journal;
 use droid_runner::serve::records::Records;
 use droid_runner::serve::speech::Voice;
@@ -125,11 +126,22 @@ pub struct Plan {
     /// The droid has a voice.
     pub speaks: bool,
     pub microphone: bool,
+    /// What the owner put in place of the built-in instructions and effort.
+    pub replaced: Replaced,
+    pub effort: Option<Effort>,
 }
 
 impl Default for Plan {
     fn default() -> Plan {
-        Plan { number: 1, keys: Duration::from_hours(25), session: Duration::from_hours(24), speaks: true, microphone: true }
+        Plan {
+            number: 1,
+            keys: Duration::from_hours(25),
+            session: Duration::from_hours(24),
+            speaks: true,
+            microphone: true,
+            replaced: Replaced::default(),
+            effort: None,
+        }
     }
 }
 
@@ -151,6 +163,8 @@ impl Rig {
             run_expires_at: now + plan.keys,
             session_expires_at: now + plan.session,
             standing_instructions: "Be kind to the cat.".into(),
+            replaced: plan.replaced.clone(),
+            effort: plan.effort,
             ask_for_name: true,
             api_url: String::new(),
             model_runtime: "SCRIPTED".into(),

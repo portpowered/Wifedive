@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use skydive::{
-    AudioIn, Button, Credentials, Frame, Frames, InputError, InputSink, Key, Samples, Size, Stop, Surface, audio_in, surface,
+    AudioIn, Button, Credentials, Effort, Frame, Frames, InputError, InputSink, Key, Samples, Size, Stop, Surface, audio_in, surface,
 };
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
 
@@ -42,6 +42,8 @@ pub struct CallSetup {
     pub sent: Option<Sent>,
     /// The call's first message.
     pub instructions: String,
+    /// How hard the model thinks before each step; `None` for the model's default.
+    pub effort: Option<Effort>,
     /// The folder with what the model remembers; `None` keeps everything in memory.
     pub memory: Option<PathBuf>,
     /// Gives up connecting once it is set.

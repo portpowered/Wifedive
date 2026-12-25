@@ -96,6 +96,21 @@ fn a_run_drives_is_watched_and_ends_and_its_log_holds_no_secret() {
 }
 
 #[test]
+fn the_built_in_instructions_are_printed_without_an_environment() {
+    let output = runner().arg("instructions").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (field, text) in [
+        ("cameraInstructions", "You are a camera."),
+        ("vacuumInstructions", "You drive a robot vacuum"),
+        ("behaviorInstructions", "Do what they ask."),
+        ("effort", "XHIGH"),
+    ] {
+        assert!(printed[field].as_str().unwrap().contains(text), "{printed}");
+    }
+}
+
+#[test]
 fn a_missing_variable_is_named_and_real_addresses_need_https() {
     let output = runner().arg("serve").output().unwrap();
     assert_eq!(output.status.code(), Some(2));

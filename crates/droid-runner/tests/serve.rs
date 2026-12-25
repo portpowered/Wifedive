@@ -9,10 +9,12 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::{Key, ModelError};
+use droid_model::{Effort, Key, ModelError};
 use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
+use droid_runner::serve::instructions::{Defaults, Replaced};
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
 use portos_testkit::droid::{Fault, Stuck};
 use support::{MINUTE, Plan, Rig, SECOND, until};
@@ -195,6 +197,35 @@ fn a_task_stays_open_while_the_model_works_on_it_or_cannot() {
     rig.pass(SECOND * 10);
     assert!(!done(), "it has just got it back");
     rig.pass_until("the task to be done", done);
+}
+
+#[test]
+fn a_model_is_told_the_built_in_texts_that_the_program_prints() {
+    let printed = Defaults::new();
+    // The camera's own words about itself come from the device, and the one in these tests has none.
+    let camera = printed.camera_instructions.strip_prefix(PAN_TILT_GUIDE).unwrap().trim_start();
+    for (robot, device) in [(true, printed.vacuum_instructions.as_str()), (false, camera)] {
+        let rig = Rig::start(&Plan::default(), |rig| rig.device.drives(robot));
+        rig.ready();
+        let first = &rig.model.told()[0];
+        assert!(first.starts_with(device), "{first}");
+        assert!(first.contains(&printed.behavior_instructions) && first.contains("Pinned macros: happy"), "{first}");
+        assert_eq!(rig.model.effort(), None, "the model's own");
+    }
+}
+
+#[test]
+fn the_owners_texts_and_effort_replace_the_built_in_ones() {
+    let replaced =
+        Replaced { camera: Some("You are an owl.".into()), vacuum: Some("You are a mouse.".into()), behavior: Some("Hoot.".into()) };
+    let plan = Plan { replaced, effort: Some(Effort::Low), ..Plan::default() };
+    let rig = Rig::start(&plan, |rig| rig.device.drives(false));
+    rig.ready();
+    let (first, printed) = (&rig.model.told()[0], Defaults::new());
+    assert!(first.starts_with("You are an owl.") && first.contains("\n\nHoot.") && !first.contains("mouse"), "{first}");
+    assert!(!first.contains(&printed.camera_instructions) && !first.contains(&printed.behavior_instructions), "{first}");
+    assert!(first.contains("`name Rover`") && first.contains("Be kind to the cat."), "what is always added: {first}");
+    assert_eq!(rig.model.effort(), Some(Effort::Low));
 }
 
 #[test]

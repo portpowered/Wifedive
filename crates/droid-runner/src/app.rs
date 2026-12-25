@@ -247,6 +247,19 @@ impl App {
         self.shared.state(None)
     }
 
+    /// How this device is used, the same for every run of its kind: the robot's own note, then
+    /// [`controls_guide`].
+    #[must_use]
+    pub fn device_guide(&self) -> String {
+        device_guide(self.shared.parts.robot.first_note(), self.shared.controls.steps(), self.pan_tilts())
+    }
+
+    /// Whether the device is a pan-tilt camera, not a robot that drives.
+    #[must_use]
+    pub fn pan_tilts(&self) -> bool {
+        self.shared.parts.robot.pan_tilts()
+    }
+
     /// What the model is told the panel is, before the owner's own instructions: see
     /// [`panel_guide`], after the robot's own note: a stationary run says first that the robot will
     /// not move, a pan-tilt camera that turns pan it.
@@ -1092,13 +1105,26 @@ impl InputSink for PanelInput {
     }
 }
 
-/// What the model is told the panel is, before the owner's own instructions: the buttons with the
-/// step sizes the run uses (`steps`, as the controls drive them), the move line, the macros (the
-/// pinned ones by name, and how many others there are) and the writer, in under 600 characters. For a
-/// pan-tilt camera, the buttons and moves it has.
+/// What the model is told the panel is, before the owner's own instructions: [`controls_guide`], then
+/// [`macros_note`], in under 600 characters.
 #[must_use]
 pub fn panel_guide(book: &Book, steps: Steps, pan_tilts: bool) -> String {
-    const TAIL: &str = "Esc is STOP. STOP when unsure.";
+    let guide = controls_guide(steps, pan_tilts);
+    let room = 599usize.saturating_sub(guide.len() + 1);
+    format!("{guide} {}", macros_note(book, room))
+}
+
+/// `first_note` (see [`crate::robot::Robot::first_note`]) and the [`controls_guide`].
+#[must_use]
+pub fn device_guide(first_note: Option<&str>, steps: Steps, pan_tilts: bool) -> String {
+    format!("{}{}", first_note.unwrap_or_default(), controls_guide(steps, pan_tilts))
+}
+
+/// How the panel is used: the buttons with the step sizes the run uses (`steps`, as the controls drive
+/// them), the move line and the writer. For a pan-tilt camera, the buttons and moves it has. The same
+/// for every run of a kind of device.
+#[must_use]
+pub fn controls_guide(steps: Steps, pan_tilts: bool) -> String {
     let turn = steps.turn_deg.round();
     let head = if pan_tilts {
         format!(
@@ -1115,23 +1141,27 @@ tokens, 6 s. NOTES: C5 E5 G5 /fast. ",
             turn
         )
     };
+    format!(
+        "{head}Macros: click to play; New opens the writer: type, Preview, look, fix, Save; more under the filters and < >. \
+Esc is STOP. STOP when unsure."
+    )
+}
+
+/// The macros there are now: the pinned ones by name, and how many others. Long pinned names are cut
+/// from the end, so that the note is at most `room` bytes where it can be.
+#[must_use]
+pub fn macros_note(book: &Book, room: usize) -> String {
     let pinned: Vec<&str> = book.pinned().iter().map(String::as_str).collect();
     let others = book.page(Filter::All, 0).total.saturating_sub(pinned.len());
     let letters = book.page(Filter::Letters, 0).total;
-    let macros = |names: &[&str], cut: usize| {
-        let more = if cut > 0 { format!(" +{cut}") } else { String::new() };
-        format!(
-            "Macros: click to play; New opens the writer: type, Preview, look, fix, Save. Pinned: {}{more}; {others} more and \
-{letters} letters under the filters and < >. ",
-            if names.is_empty() { "none".to_owned() } else { names.join(", ") }
-        )
-    };
-    // Long pinned names are cut from the end, so the guide stays short.
     let mut shown = pinned.len();
     loop {
-        let guide = format!("{head}{}{TAIL}", macros(&pinned[..shown], pinned.len() - shown));
-        if guide.len() < 600 || shown == 0 {
-            return guide;
+        let names = if shown == 0 { "none".to_owned() } else { pinned[..shown].join(", ") };
+        let cut = pinned.len() - shown;
+        let more = if cut > 0 { format!(" +{cut}") } else { String::new() };
+        let note = format!("Pinned macros: {names}{more}; {others} more and {letters} letters.");
+        if note.len() <= room || shown == 0 {
+            return note;
         }
         shown -= 1;
     }
