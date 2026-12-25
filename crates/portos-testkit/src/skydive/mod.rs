@@ -53,6 +53,9 @@ pub enum Step {
     /// `session.created`, once the channel is open and video flows (the
     /// real server's gate); it echoes the history the client offered.
     SessionCreated,
+    /// `session.created` as soon as the channel is open, video or not: for a whole program whose
+    /// first picture a loaded machine can make later than the client waits for the session.
+    SessionCreatedBeforeVideo,
     /// Send this message.
     Send(Value),
     /// Send an inline memory update with its first task linked to the latest

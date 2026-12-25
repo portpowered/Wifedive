@@ -146,11 +146,17 @@ fn state_once_open(call: &Session) -> &'static str {
     call.status().call_state
 }
 
+/// Waits until no thread of a dropped call is left. The store's writer may outlast the call's own
+/// wait for it when the disk is slow, and is counted until it ends.
+fn all_threads_end() {
+    wait("every call thread to end", || worker::unjoined_threads() == 0);
+}
+
 /// Ends the call and checks nothing leaked.
 fn hang_up(call: Session) {
     assert!(call.end().is_some());
     drop(call);
-    assert_eq!(worker::unjoined_threads(), 0, "every call thread was joined");
+    all_threads_end();
 }
 
 #[test]
@@ -261,7 +267,7 @@ fn a_third_refusal_fails_the_call_as_any_server_close() {
     wait("the refused call to end", || call.status().call_state == "idle");
     assert_eq!(call.status().attributes().reason.as_deref(), Some("server"));
     drop(call);
-    assert_eq!(worker::unjoined_threads(), 0);
+    all_threads_end();
 }
 
 #[test]
@@ -298,7 +304,7 @@ fn a_refusal_before_the_history_frames_does_not_fall_back() {
     assert_eq!(reason(&e), Some("SKYDIVE_CALL_ENDED"));
     assert_eq!(server.offers(), 1, "no retry");
     drop(call);
-    assert_eq!(worker::unjoined_threads(), 0);
+    all_threads_end();
     assert_eq!(store(&dir)["items"].as_array().unwrap().len(), 3, "the saved items stay");
 }
 

@@ -61,8 +61,8 @@ impl Driver {
         while let Some(step) = self.steps.front().cloned() {
             let since = *self.front_since.get_or_insert_with(Instant::now);
             let done = match &step {
-                Step::SessionCreated => {
-                    let ready = seen.channel_open && seen.video_frames > 0;
+                Step::SessionCreated | Step::SessionCreatedBeforeVideo => {
+                    let ready = seen.channel_open && (seen.video_frames > 0 || matches!(step, Step::SessionCreatedBeforeVideo));
                     if ready {
                         outbox.push(self.session_created().to_string());
                         seen.created_sent = true;

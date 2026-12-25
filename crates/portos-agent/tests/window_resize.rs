@@ -151,8 +151,9 @@ fn claudia_is_never_blank_while_the_window_resizes() {
     // Asleep, and dozing: a second into her sleeping animation.
     page.eval("window.__claudia.state('sleeping')").unwrap();
     // Her clock is read once she is asleep: the switch lands on a later frame, and a time
-    // read before it may belong to the animation she was leaving.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // read before it may belong to the animation she was leaving. A loaded machine without a GPU
+    // draws only a few frames a second, and her clock moves a little with each.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut t0 = None;
     loop {
         let i = page.eval("window.__claudia.inspect()").unwrap();

@@ -64,19 +64,19 @@ fn one_call(record: bool) -> Run {
     devices.plug(Flow::Capture, "test-mic", "Fake microphone");
     devices.plug(Flow::Render, "test-speaker", "Fake speaker");
     let (mut deps, _log) = call::deps(&fake.endpoint());
-    let frames = Arc::new(Mutex::new(fake::Script::default()));
+    let frames = Arc::new(Mutex::new(fake::Script { due_ns: fake::LIVE_DUE_NS, ..fake::Script::default() }));
     deps.media = Box::new(CaptureLane::spawn(fake::builder(frames), Arc::default()).unwrap());
     deps.audio = Some(Box::new(Devices(devices.clone())));
     deps.output = OutputOptions { data_dir: Some(home.path().to_owned()), record, trace: record, ..OutputOptions::default() };
     let session = Session::start(deps).unwrap();
     wait("the call to open and frames to follow", || {
         let seen = fake.seen();
-        seen.newest_stime > seen.created_stime && seen.audio_packets > 0
+        seen.settled_stime > seen.created_stime && seen.audio_packets > 0
     });
 
     let mut round_trips_us = Vec::with_capacity(BATCHES);
     for batch in 1..=BATCHES {
-        let stamp = fake.seen().newest_stime.unwrap();
+        let stamp = fake.seen().settled_stime.unwrap();
         let id = |kind: &str| format!("{kind}-{batch}");
         let pushed = Instant::now();
         fake.push(json!({"type":"computer.commands","event_id":format!("batch-{batch}"),"batch_seq":batch,"updates":[
@@ -87,6 +87,8 @@ fn one_call(record: bool) -> Run {
         let last = id("scroll");
         let mut results = 0;
         wait("the batch's results", || {
+            let status = session.status();
+            assert!(!status.ended, "the call ended: {:?}", status.reason);
             let seen = fake.seen();
             let done = seen.texts.iter().rev().take(8).any(|t| t.contains("computer.command.results") && t.contains(&last));
             if done {

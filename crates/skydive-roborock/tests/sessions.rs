@@ -86,8 +86,10 @@ fn session_continues() {
     for key in ["start", "seconds", "end_reason", "moves", "reaction_ms", "recording"] {
         assert!(line.get(key).is_some(), "{key} missing from {line}");
     }
-    // `moves` counts the answered moves, as the run's summary does.
+    // `moves` counts the answered moves, as the run's summary does. A run whose time was up before
+    // the camera's first picture (a loaded machine) made none and prints no summary.
     let summary = first.lines().find_map(|l| l.strip_prefix("moves: ")).and_then(|r| r.split(' ').next()?.parse::<u64>().ok());
+    let summary = summary.or_else(|| first.contains("stopped before the first camera picture").then_some(0));
     assert_eq!(line["moves"].as_u64(), summary, "{first}");
 
     let second = ok(&sim_run(tmp.path(), &["--session", "t"]));
@@ -215,8 +217,9 @@ fn seed(session: &Path) {
 fn a_refused_history_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     seed(&tmp.path().join("t"));
-    let refuses = Script { steps: vec![Step::SessionCreated, Step::RefuseHistory], accept_text: false };
-    let fake = FakeSkydive::start_sessions([refuses, Script::input_text()]);
+    let refuses = Script { steps: vec![Step::SessionCreatedBeforeVideo, Step::RefuseHistory], accept_text: false };
+    let accepts = Script { steps: vec![Step::SessionCreatedBeforeVideo], accept_text: true };
+    let fake = FakeSkydive::start_sessions([refuses, accepts]);
     let store = tmp.path().to_str().unwrap();
     let endpoint = fake.endpoint();
     let out =

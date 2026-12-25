@@ -47,7 +47,10 @@ pub async fn dial(name: &str) -> io::Result<Option<BoxStream>> {
     {
         match tokio::net::UnixStream::connect(name).await {
             Ok(stream) => Ok(Some(Box::new(stream))),
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+            // A reset is a listener that closed before it accepted this connection: gone as well.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset) => {
+                Ok(None)
+            }
             Err(e) => Err(e),
         }
     }

@@ -265,4 +265,19 @@ mod tests {
     fn the_pipe_dacl_is_the_check_on_windows() {
         assert!(peer(None, None).is_owner_or_root());
     }
+
+    /// A quitting process closes its listener while the one that asked it to quit dials again: the
+    /// dial finds a connection or nobody, never an error.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listener_that_closes_during_a_dial_is_nobody_listening() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..500 {
+            let path = dir.path().join(format!("{i}.sock"));
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let closes = std::thread::spawn(move || drop(listener));
+            while super::dial(path.to_str().unwrap()).await.unwrap().is_some() {}
+            closes.join().unwrap();
+        }
+    }
 }
