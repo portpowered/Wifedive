@@ -105,9 +105,9 @@ const LULL: Duration = FINISHED_AFTER;
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back. What you are asked aloud meanwhile is not for \
      later: do not do it then.";
 const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry \
-     on with your open tasks. Whatever you were asked aloud until now is off.";
+     on with the tasks below. Whatever you were asked aloud until now is off.";
 const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
-     were asked while they had it. Do only what you are asked from now on.";
+     were asked while they had it.";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
 
 /// What a run touches.
@@ -247,6 +247,8 @@ struct Run<'a> {
     returning: Option<JoinHandle<()>>,
     status: RunStatus,
     paused: bool,
+    /// The device was handed back while there was no call to say so.
+    back_untold: bool,
     /// Port OS has answered a report. Until then another container may have been started for this run:
     /// this one leaves the device and the agent's folder alone.
     accepted: bool,
@@ -297,6 +299,7 @@ impl<'a> Run<'a> {
             returning: None,
             status: RunStatus::Starting,
             paused: false,
+            back_untold: false,
             accepted: false,
             closing: false,
             forgot: false,
@@ -492,6 +495,7 @@ impl<'a> Run<'a> {
                 }
                 self.journal.note(EventKind::PersonTookOver, "A person took over", None);
                 self.tell(TAKEN_OVER);
+                self.back_untold = false;
                 if self.status == RunStatus::Running {
                     self.say_status(RunStatus::Paused);
                 }
@@ -500,8 +504,7 @@ impl<'a> Run<'a> {
                 self.paused = false;
                 self.active_at = now;
                 self.hold(Hold::TakenOver, false);
-                let busy = self.tasks.open().next().is_some();
-                self.tell(if busy { HANDED_BACK } else { HANDED_BACK_IDLE });
+                self.tell_handed_back();
                 if self.status == RunStatus::Paused {
                     self.say_status(RunStatus::Running);
                 }
@@ -509,6 +512,13 @@ impl<'a> Run<'a> {
             DesiredState::Paused | DesiredState::Running => {}
         }
         Ok(())
+    }
+
+    fn tell_handed_back(&mut self) {
+        // One it has not been told about yet is handed out after this.
+        let tasks: Vec<_> = self.tasks.open().filter(|t| t.status == TaskStatus::InProgress).map(tasks::Task::line).collect();
+        let text = if tasks.is_empty() { HANDED_BACK_IDLE.to_owned() } else { format!("{HANDED_BACK}\n{}", tasks.join("\n")) };
+        self.back_untold = !self.tell(&text);
     }
 
     fn tell_called_off(&mut self, number: usize) {
@@ -658,6 +668,8 @@ impl<'a> Run<'a> {
                 }
                 if self.paused {
                     self.tell(TAKEN_OVER);
+                } else if self.back_untold {
+                    self.tell_handed_back();
                 }
                 if self.closing {
                     self.tell(CLOSING);

@@ -194,7 +194,9 @@ fn a_device_handed_back_carries_on_with_an_open_task_only() {
     };
     let rig = Rig::working(&Plan::default());
     hand_over(&rig);
-    until("the model to carry on", || rig.told("carry on with your open tasks. Whatever you were asked aloud until now is off"));
+    until("the model to carry on", || {
+        rig.told("carry on with the tasks below. Whatever you were asked aloud until now is off.\nTask 1: find the ball")
+    });
     assert!(rig.told("What you are asked aloud meanwhile is not for later"));
     assert!(!rig.told("also what you were asked while they had it"));
 
@@ -202,6 +204,24 @@ fn a_device_handed_back_carries_on_with_an_open_task_only() {
     hand_over(&rig);
     until("the model to know", || rig.told("Whatever you were asked until now is off, also what you were asked while they had it"));
     assert_eq!(rig.model.told().iter().filter(|t| t.contains("carry on")).count(), 1);
+}
+
+#[test]
+fn a_hand_back_without_a_call_is_told_to_the_next_one() {
+    let rig = Rig::working(&Plan::default());
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.model.unavailable(true);
+    rig.model.drop_call("scripted");
+    until("the call to end", || !rig.model.in_call());
+    rig.port_os.want(DesiredState::Running);
+    rig.pass(SECOND * 10);
+    assert!(!rig.told("handed the device back"), "nobody is there to hear it");
+    rig.model.unavailable(false);
+    rig.pass_until("the next call to hear it", || rig.told("handed the device back"));
+    assert!(rig.model.told().iter().any(|t| t.contains("Whatever you were asked aloud until now is off.\nTask 1: find the ball")));
+    rig.pass(SECOND * 5);
+    assert_eq!(rig.model.told().iter().filter(|t| t.contains("handed the device back")).count(), 1, "once");
 }
 
 #[test]

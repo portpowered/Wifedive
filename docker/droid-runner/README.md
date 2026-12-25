@@ -82,8 +82,8 @@ A container that is told to stop (`SIGTERM`) stops the device, saves, reports an
 seconds. A device that is on its way to its dock when its run ends goes on.
 
 A device that a person has taken over is never sent to its dock, and a camera has none. When the person hands
-the device back, the agent carries on with its open tasks; without one it is told that what it was asked
-before, also while the person had the device, is off.
+the device back, the agent carries on with its open tasks, and is told that whatever else it was asked before,
+also while the person had the device, is off.
 
 Nothing else keeps the agent from moving: it may move without being asked, also a robot off its dock.
 

@@ -40,8 +40,8 @@ Each release also calls out every change to permissions, data retention, network
   (169.254.0.0/16), as some hosts give it. They failed with `the packet path has no ICE candidate` and
   `ICE bad candidate: invalid ip`.
 - A tilt counts in the panel's `last done`, and a good one clears the last error, as a move does.
-- A droid that a person hands back without an open task is told that what it was asked before, also while
-  the person had it, is off, not to carry on.
+- A droid that a person hands back carries on with its open tasks only. It is told that whatever else it was
+  asked before, also while the person had it, is off, also when it was reconnecting at that moment.
 - A droid's next run no longer goes on with a task that was called off when the last one was stopped, and is
   no longer told to look around first, which turned a camera unasked.
 - A droid does what it is asked aloud. It was told to act on typed tasks only, and could neither move nor speak
