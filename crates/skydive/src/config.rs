@@ -1,6 +1,7 @@
 //! What a call needs, built with [`Config::builder`]. Nothing is written to disk unless a
 //! [`Store`] is given here.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -39,7 +40,7 @@ pub struct Config {
     pub(crate) instructions: Option<String>,
     pub(crate) credentials: Credentials,
     pub(crate) endpoint: Option<String>,
-    pub(crate) loopback: bool,
+    pub(crate) address: Option<IpAddr>,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) stop: Option<Stop>,
     pub(crate) sent: Option<SentTap>,
@@ -89,7 +90,7 @@ impl std::fmt::Debug for Config {
             .field("surface", &self.surface.size())
             .field("instructions", &self.instructions.as_ref().map(String::len))
             .field("credentials", &self.credentials)
-            .field("loopback", &self.loopback)
+            .field("address", &self.address)
             .field("store", &self.store.is_some())
             .field("audio_in", &self.audio.is_some())
             .field("effort", &self.effort)
@@ -113,7 +114,7 @@ pub struct ConfigBuilder {
     instructions: Option<String>,
     credentials: Option<Credentials>,
     endpoint: Option<String>,
-    loopback: bool,
+    address: Option<IpAddr>,
     connect_timeout: Option<Duration>,
     stop: Option<Stop>,
     sent: Option<SentTap>,
@@ -206,8 +207,15 @@ impl ConfigBuilder {
 
     /// Offer only the loopback address (a test server on this machine).
     #[must_use]
-    pub fn loopback(mut self) -> Self {
-        self.loopback = true;
+    pub fn loopback(self) -> Self {
+        self.address(Ipv4Addr::LOCALHOST.into())
+    }
+
+    /// Offer this one of the machine's addresses. Default: the one of the interface with the
+    /// default route.
+    #[must_use]
+    pub fn address(mut self, address: IpAddr) -> Self {
+        self.address = Some(address);
         self
     }
 
@@ -270,7 +278,7 @@ impl ConfigBuilder {
             instructions: self.instructions,
             credentials: self.credentials.unwrap_or(Credentials::Codex),
             endpoint: self.endpoint,
-            loopback: self.loopback,
+            address: self.address,
             connect_timeout: self.connect_timeout,
             stop: self.stop,
             sent: self.sent,

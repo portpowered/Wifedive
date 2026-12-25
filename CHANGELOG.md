@@ -25,8 +25,9 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
-- A camera connects from a container whose only address is link-local (169.254.0.0/16), as some hosts
-  give it. It failed with `the packet path has no ICE candidate`.
+- A camera and a Skydive call connect from a container whose only address is link-local
+  (169.254.0.0/16), as some hosts give it. They failed with `the packet path has no ICE candidate` and
+  `ICE bad candidate: invalid ip`.
 
 ### Security and privacy
 

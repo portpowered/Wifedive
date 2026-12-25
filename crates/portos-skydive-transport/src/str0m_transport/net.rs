@@ -1,4 +1,19 @@
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+
+/// Offered in place of a link-local IPv4 address: one kept for documentation (RFC 5737), which no
+/// real peer has.
+const STAND_IN: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+/// The address ICE is told for `ip`. str0m refuses a link-local IPv4 address, which is all some
+/// containers have (on Cloud Run, for one), so such an address gets a stand-in, as in
+/// `skydive_rtc`'s `UdpPath`. A peer elsewhere cannot send to either: it answers the address our
+/// checks come from.
+pub(super) fn ice_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) if v4.is_link_local() => STAND_IN.into(),
+        _ => ip,
+    }
+}
 
 /// The send buffer asked of the system, so a burst of datagrams (a keyframe) is queued by the
 /// system rather than block `send_to` on the link thread.

@@ -47,7 +47,7 @@ use crate::link_io::{Datagram, LinkIo, Wake};
 use crate::transport::{CloseReason, Inbound, LINK_CAPACITY, Link, LinkStats, Outbound, PhaseStamps, Transport};
 pub use config::{CONNECT_TIMEOUT, IceLiveness, Str0mConfig};
 use inbound::{Backlog, Unpublished};
-use net::{bind_udp, default_route_address, is_rtp};
+use net::{bind_udp, default_route_address, ice_ip, is_rtp};
 
 /// The most inbound events held back for a slow caller before the session
 /// is failed rather than grow without bound.
@@ -111,7 +111,7 @@ impl Str0mTransport {
         let any = if ip.is_ipv4() { IpAddr::V4(Ipv4Addr::UNSPECIFIED) } else { IpAddr::V6(Ipv6Addr::UNSPECIFIED) };
         let socket = bind_udp(SocketAddr::new(any, 0)).map_err(|e| SkydiveError::Setup(format!("UDP socket: {e}")))?;
         let port = socket.local_addr().map_err(|e| SkydiveError::Setup(format!("UDP socket address: {e}")))?.port();
-        let local = SocketAddr::new(ip, port);
+        let local = SocketAddr::new(ice_ip(ip), port);
         let profile_level_id = u32::from_str_radix(&config.video.profile_level_id, 16)
             .map_err(|_| SkydiveError::Setup(format!("bad profile-level-id {}", config.video.profile_level_id)))?;
         let mut rtc_config = RtcConfig::new()
@@ -152,8 +152,8 @@ impl Str0mTransport {
         self.tap = Some(Box::new(tap));
     }
 
-    /// The host candidate: the interface address and the socket's port (the socket itself is
-    /// bound to every interface).
+    /// The host candidate: the interface address (192.0.2.1 for a link-local one, which ICE does not
+    /// take) and the socket's port (the socket itself is bound to every interface).
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.local

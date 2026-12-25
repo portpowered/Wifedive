@@ -1,6 +1,7 @@
 //! Skydive behind the [`Model`] trait.
 
 use std::io;
+use std::net::IpAddr;
 use std::path::Path;
 
 use skydive::{Button, Config, Credentials, Error, ErrorKind, InputError, InputSink, Key, Store};
@@ -12,8 +13,9 @@ pub enum SkydiveAccess {
     /// The real service, with a sign-in the host holds. An `endpoint` anywhere but on the real
     /// service's own host is refused when a call starts: the sign-in goes nowhere else.
     ChatGpt { credentials: Credentials, endpoint: Option<String> },
-    /// A test server on this machine's loopback address, with made-up credentials.
-    Loopback(String),
+    /// A test server on this machine's loopback address, with made-up credentials. The call's media
+    /// goes from `address`, one of this machine's.
+    Loopback { endpoint: String, address: IpAddr },
 }
 
 /// Skydive.
@@ -69,7 +71,7 @@ impl Model for SkydiveModel {
                     None => builder,
                 }
             }
-            SkydiveAccess::Loopback(url) => builder.credentials(Credentials::Fake).endpoint(url).loopback(),
+            SkydiveAccess::Loopback { endpoint, address } => builder.credentials(Credentials::Fake).endpoint(endpoint).address(*address),
         };
         if let Some(writes) = writes {
             builder = builder.on_label(writes);

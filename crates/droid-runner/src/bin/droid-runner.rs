@@ -1,5 +1,6 @@
 //! `droid-runner serve`: one run of a droid in a container (docker/droid-runner/README.md).
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -31,8 +32,9 @@ enum Command {
         #[arg(long, value_enum, default_value_t = LogFormat::Json)]
         log: LogFormat,
         /// A test: every address must be plain HTTP on this machine, and no real credential is used.
-        #[arg(long)]
-        loopback: bool,
+        /// Media goes from ADDRESS, one of this machine's.
+        #[arg(long, value_name = "ADDRESS", num_args = 0..=1, require_equals = true, default_missing_value = "127.0.0.1")]
+        loopback: Option<IpAddr>,
     },
 }
 
