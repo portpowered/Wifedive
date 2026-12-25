@@ -23,8 +23,9 @@ enum Command {
     /// Runs until there is nothing left to do or the run is ended. Everything it needs comes in
     /// environment variables; it listens on no port.
     Serve {
-        /// A STUN server (host:port) that tells this container its public address; repeat for more.
-        #[arg(long, default_value = "stun.l.google.com:19302")]
+        /// A STUN server (host:port) that tells this container its public address; repeat for more,
+        /// which are asked in turn until one answers.
+        #[arg(long, default_values = ["stun.cloudflare.com:3478", "global.stun.twilio.com:3478"])]
         stun: Vec<String>,
         /// What the log looks like: one JSON object a line on stdout, or text on stderr.
         #[arg(long, value_enum, default_value_t = LogFormat::Json)]

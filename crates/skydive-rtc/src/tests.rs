@@ -1,14 +1,19 @@
 //! A viewer and a streamer over UDP on 127.0.0.1.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use skydive_turn::TurnSocket;
+use skydive_turn::fake::FakeTurnServer;
+use str0m::Candidate;
+
 use crate::codec::contains_idr;
-use crate::{MediaKind, MediaPacket, Streamer, StreamerSession, UdpPath, Viewer, ViewerOptions, ViewerSession};
+use crate::{MediaKind, MediaPacket, PacketPath, Streamer, StreamerSession, UdpPath, Viewer, ViewerOptions, ViewerSession};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const W: u32 = 320;
@@ -202,6 +207,92 @@ fn a_video_only_session_sends_no_audio() {
     let (streamer, answer) = Streamer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
     let session = viewer.accept(&answer).unwrap();
     assert!(!session.sends_audio());
+    session.close();
+    streamer.close();
+}
+
+/// The address a container has where its host translates it on the way out.
+const LINK_LOCAL: Ipv4Addr = Ipv4Addr::new(169, 254, 8, 1);
+
+/// A peer that can only be reached through a TURN relay, and answers nobody else.
+struct Relayed(TurnSocket);
+
+impl Relayed {
+    fn allocate(relay: &FakeTurnServer) -> Relayed {
+        let local = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        Relayed(TurnSocket::allocate(local, relay.addr(), "user".into(), "pass".into(), Duration::from_secs(5)).unwrap())
+    }
+}
+
+impl PacketPath for Relayed {
+    fn candidates(&self) -> Vec<Candidate> {
+        vec![Candidate::relayed(self.0.relayed_addr(), self.0.local_addr(), "udp").unwrap()]
+    }
+
+    /// Lets in whoever it sends to: the relay goes by the IP address and not by the port.
+    fn send(&mut self, _from: SocketAddr, to: SocketAddr, data: &[u8]) -> io::Result<()> {
+        self.0.add_peer(to.ip()).map_err(io::Error::other)?;
+        self.0.send_to(data, to)
+    }
+
+    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>> {
+        Ok(self.0.recv_from(buf, timeout)?.map(|(n, peer)| (peer, self.0.relayed_addr(), n)))
+    }
+}
+
+/// A picture and sound get across: the peers have answered each other's checks.
+fn media_flows(session: &ViewerSession, streamer: &StreamerSession) {
+    let frames = session.frames();
+    let heard = streamer.audio();
+    let mut n = 0u32;
+    let (mut seen, mut spoken) = (false, false);
+    wait_until("a picture one way and sound the other", || {
+        streamer.push_frame(&picture(n), W, H);
+        session.send_audio(&tone(n as usize * 960));
+        n += 1;
+        seen |= frames.try_recv().is_ok();
+        spoken |= heard.try_iter().any(|c| !c.pcm.is_empty());
+        seen && spoken
+    });
+}
+
+/// A NAT that gives each destination another public port: what STUN learnt has the right address
+/// and a port nobody listens on. The far side's checks go astray, and it has to answer ours.
+#[test]
+fn a_link_local_socket_behind_a_nat_with_a_port_per_destination_reaches_a_relayed_peer() {
+    let relay = FakeTurnServer::spawn("user", "pass");
+    let astray = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mapped = astray.local_addr().unwrap();
+    let (server, stun) = fake_stun(mapped);
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let path = UdpPath::bind_with_stun(host, &[server], Duration::from_secs(5)).unwrap().pretend_on(LINK_LOCAL);
+    stun.join().unwrap();
+
+    let (viewer, offer) = Viewer::offer(Box::new(path), ViewerOptions::default()).unwrap();
+    assert!(offer.contains("192.0.2.1") && offer.contains(&format!(" {} typ srflx", mapped.port())), "{offer}");
+    assert!(!offer.contains("169.254."), "{offer}");
+    let (streamer, answer) = Streamer::answer(Box::new(Relayed::allocate(&relay)), &offer).unwrap();
+    let session = viewer.accept(&answer).unwrap();
+    wait_until("both sides to connect", || session.connected() && streamer.connected());
+    media_flows(&session, &streamer);
+    session.close();
+    streamer.close();
+}
+
+/// Checks that arrive at a link-local socket are answered: the far side sends its own to it.
+#[test]
+fn a_link_local_socket_answers_the_checks_of_its_peer() {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let path = UdpPath::bind(host).unwrap();
+    let own = path.local_addr();
+    let mut path = path.pretend_on(LINK_LOCAL);
+    // As if STUN had learnt the port that is open to everybody.
+    path.set_reflexive(own);
+    let (viewer, offer) = Viewer::offer(Box::new(path), ViewerOptions::default()).unwrap();
+    let (streamer, answer) = Streamer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
+    let session = viewer.accept(&answer).unwrap();
+    wait_until("both sides to connect", || session.connected() && streamer.connected());
+    media_flows(&session, &streamer);
     session.close();
     streamer.close();
 }

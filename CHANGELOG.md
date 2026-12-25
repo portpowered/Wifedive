@@ -12,7 +12,8 @@ Each release also calls out every change to permissions, data retention, network
   `join`, `answer` and `check`.
 - `droid-runner serve`: runs an agent that drives one device from a container, with nobody at the
   screen. It reports, pauses while a person drives, lets people join and leave as viewers, saves what it
-  remembers and ends by itself. It is not part of a release yet.
+  remembers and ends by itself. It asks Cloudflare's STUN server for its public address, or Twilio's
+  when that one does not answer (`--stun`). It is not part of a release yet.
 - A droid speaks: what its model writes on the picture is said aloud on the device's speaker, with
   Kyutai's Pocket TTS inside the container. `VOICE_FOLDER=off` keeps it silent.
 
@@ -21,6 +22,11 @@ Each release also calls out every change to permissions, data retention, network
 - `skydive-roborock check` names a bad `--turn` as `join` does: `RELAY_UNREACHABLE` when the name
   does not resolve or has no IPv4 address, and `USAGE` (exit code 2) when it is not `host:port`. Both
   were `TURN_NO_ANSWER` (exit code 1).
+
+### Fixed
+
+- A camera connects from a container whose only address is link-local (169.254.0.0/16), as some hosts
+  give it. It failed with `the packet path has no ICE candidate`.
 
 ### Security and privacy
 

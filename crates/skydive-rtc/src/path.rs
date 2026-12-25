@@ -1,7 +1,7 @@
 //! Where a peer's datagrams go: a plain UDP socket here, a TURN relay elsewhere.
 
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
 use str0m::Candidate;
@@ -23,11 +23,27 @@ pub trait PacketPath: Send + 'static {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>>;
 }
 
+/// Stands for a link-local socket address in ICE: an address for documentation (RFC 5737), which no
+/// network routes, so nothing meant for it can reach anybody.
+const STAND_IN: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+/// The address ICE knows a socket on `local` by: its own, but for an IPv4 link-local one. Some
+/// container hosts give nothing else and translate it on the way out, and ICE takes no such
+/// candidate; without one for the socket it also drops every check that arrives there.
+fn ice_addr(local: SocketAddr) -> SocketAddr {
+    match local.ip() {
+        IpAddr::V4(ip) if ip.is_link_local() => SocketAddr::new(STAND_IN.into(), local.port()),
+        _ => local,
+    }
+}
+
 /// A UDP socket on one interface address, offered as a host candidate, plus a server-reflexive
 /// candidate (its public address behind a NAT) when [`UdpPath::bind_with_stun`] learnt one.
 pub struct UdpPath {
     socket: UdpSocket,
     local: SocketAddr,
+    /// What ICE knows the socket by ([`ice_addr`]).
+    ice: SocketAddr,
     reflexive: Option<SocketAddr>,
     read_timeout: Option<Duration>,
 }
@@ -38,7 +54,19 @@ impl UdpPath {
     pub fn bind(host: IpAddr) -> io::Result<UdpPath> {
         let socket = UdpSocket::bind(SocketAddr::new(host, 0))?;
         let local = socket.local_addr()?;
-        Ok(UdpPath { socket, local, reflexive: None, read_timeout: None })
+        Ok(UdpPath { socket, local, ice: ice_addr(local), reflexive: None, read_timeout: None })
+    }
+
+    /// This path as if its socket had the address `ip`.
+    #[cfg(test)]
+    pub(crate) fn pretend_on(mut self, ip: Ipv4Addr) -> UdpPath {
+        self.ice = ice_addr(SocketAddr::new(ip.into(), self.local.port()));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_reflexive(&mut self, mapped: SocketAddr) {
+        self.reflexive = Some(mapped);
     }
 
     /// [`UdpPath::bind`], then asks the STUN `servers` in turn (each for up to `timeout`) for the
@@ -70,7 +98,8 @@ impl UdpPath {
         self.reflexive
     }
 
-    /// The socket's address: the host candidate.
+    /// The socket's address: the host candidate, unless it is an IPv4 link-local one, which
+    /// 192.0.2.1 stands for there.
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.local
@@ -80,13 +109,13 @@ impl UdpPath {
 impl PacketPath for UdpPath {
     fn candidates(&self) -> Vec<Candidate> {
         let mut out = Vec::new();
-        match Candidate::host(self.local, "udp") {
+        match Candidate::host(self.ice, "udp") {
             Ok(candidate) => out.push(candidate),
             Err(e) => tracing::warn!(address = %self.local, "skydive-rtc: no host candidate: {e}"),
         }
         // str0m sends a server-reflexive candidate's checks from its base, this socket.
         if let Some(mapped) = self.reflexive {
-            match Candidate::server_reflexive(mapped, self.local, "udp") {
+            match Candidate::server_reflexive(mapped, self.ice, "udp") {
                 Ok(candidate) => out.push(candidate),
                 Err(e) => tracing::warn!(address = %mapped, "skydive-rtc: no server-reflexive candidate: {e}"),
             }
@@ -106,7 +135,7 @@ impl PacketPath for UdpPath {
             self.read_timeout = Some(timeout);
         }
         match self.socket.recv_from(buf) {
-            Ok((n, source)) => Ok(Some((source, self.local, n))),
+            Ok((n, source)) => Ok(Some((source, self.ice, n))),
             // Windows reports an ICMP port unreachable from an earlier send as a reset on the next
             // receive: the peer is gone or not there yet, which ICE finds out by itself.
             Err(e)
@@ -118,6 +147,20 @@ impl PacketPath for UdpPath {
                 Ok(None)
             }
             Err(e) => Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_link_local_ipv4_address_gets_a_stand_in() {
+        let ice = |a: &str| ice_addr(a.parse().unwrap()).to_string();
+        assert_eq!(ice("169.254.8.1:4000"), "192.0.2.1:4000");
+        for own in ["10.0.0.7:4000", "127.0.0.1:4000", "[fd00::7]:4000"] {
+            assert_eq!(ice(own), own);
         }
     }
 }

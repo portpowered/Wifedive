@@ -4678,6 +4678,7 @@ dependencies = [
  "getrandom 0.4.3",
  "openh264",
  "opus",
+ "skydive-turn",
  "str0m",
  "thiserror 2.0.21",
  "tracing",

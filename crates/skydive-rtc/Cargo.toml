@@ -22,5 +22,8 @@ opus = "0.4"
 thiserror.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+skydive-turn = { path = "../skydive-turn", features = ["test-util"] }
+
 [lints]
 workspace = true
