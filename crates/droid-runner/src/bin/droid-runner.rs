@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use droid_model::Stop;
 use droid_runner::log::{Log, LogFormat};
 use droid_runner::serve::env::RunEnv;
+use droid_runner::serve::instructions::Defaults;
 use droid_runner::serve::real::{self, Options};
 use droid_runner::serve::records::Records;
 use portos_cloud::agent_runs::{Exit, ExitReason};
@@ -37,10 +38,19 @@ enum Command {
         #[arg(long, value_name = "ADDRESS", num_args = 0..=1, require_equals = true, default_missing_value = "127.0.0.1")]
         loopback: Option<IpAddr>,
     },
+    /// Prints the built-in instructions and effort as JSON: what a droid is told unless its owner
+    /// replaced it in `RUN_CONFIG`.
+    Instructions,
 }
 
 fn main() -> ExitCode {
-    let Command::Serve { stun, log, loopback } = Args::parse().command;
+    let (stun, log, loopback) = match Args::parse().command {
+        Command::Serve { stun, log, loopback } => (stun, log, loopback),
+        Command::Instructions => {
+            println!("{:#}", serde_json::json!(Defaults::new()));
+            return ExitCode::SUCCESS;
+        }
+    };
     let log = Log::stdout(log);
     // Before anything is logged: the log must know every secret first.
     let env = match RunEnv::read(|name| std::env::var(name).ok(), loopback) {

@@ -93,6 +93,7 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
             writes: None,
             sent: None,
             instructions: "press a".into(),
+            effort: None,
             memory: None,
             stop: Stop::new(),
         };

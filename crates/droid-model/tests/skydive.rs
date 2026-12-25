@@ -7,7 +7,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use droid_model::{Button, CallSetup, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop};
+use droid_model::{
+    Button, CallSetup, Effort, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop,
+};
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 use serde_json::{Value, json};
 
@@ -61,6 +63,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
         writes: None,
         sent: None,
         instructions: "press a".into(),
+        effort: None,
         memory: memory.map(Into::into),
         stop: Stop::new(),
     };
@@ -90,6 +93,20 @@ fn a_call_sees_the_picture_hears_the_instruction_and_presses_a_key() {
     model.import(other.path(), &saved).unwrap();
     assert_eq!(model.export(other.path()).unwrap().unwrap(), saved);
     assert_eq!(model.import(other.path(), &saved).unwrap_err().kind(), ErrorKind::AlreadyExists, "a save is never written over another");
+}
+
+#[test]
+fn a_call_asks_for_the_effort_it_is_given() {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    for (effort, asked) in [(None, "xhigh"), (Some(Effort::Low), "low")] {
+        let server = runtime.block_on(FakeServer::start(vec![Reply::Status(401, "{}".into())]));
+        let (mut setup, _presses, drawing) = setup(None);
+        setup.effort = effort;
+        assert!(SkydiveModel::new(on_loopback(server.url.clone())).start(setup).is_err());
+        drawing.stop();
+        let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+        assert_eq!(request["session"]["computer"]["reasoning_effort"], asked);
+    }
 }
 
 #[test]

@@ -127,12 +127,12 @@ pub fn read_name(line: &str, may_pick: bool) -> Option<Result<String, String>> {
     Some(if fits { Ok(name.to_owned()) } else { Err(format!("a name is up to {NAME_MAX} letters, digits and spaces")) })
 }
 
-/// What the model is told about people, after the panel's own guide.
+/// How the model is told to behave, after the guide to its device.
 #[must_use]
-pub fn guide(may_pick_name: bool, speaks: bool, hears: bool) -> String {
+pub fn behavior(speaks: bool, hears: bool) -> String {
     let mut text = if hears {
         "People tell you what to do in messages, and by talking to you: you hear what your microphone hears. Do what they ask. \
-         If somebody says stop, press Esc at once. You may also hear your own voice, a TV, or people who talk to each other: do \
+         You may also hear your own voice, a TV, or people who talk to each other: do \
          not answer that or act on it. "
     } else {
         "People tell you what to do in messages. Your microphone is off: you hear nothing. "
@@ -148,14 +148,16 @@ pub fn guide(may_pick_name: bool, speaks: bool, hears: bool) -> String {
     } else {
         "You cannot speak."
     });
-    if may_pick_name {
-        text.push_str(
-            " You have no name yet: pick a short friendly one now. To take it, click the MOVE line, type it as \
-             `name Rover` and press Enter.",
-        );
-    }
     text
 }
+
+/// What a model that hears is always told. It acts on what it hears itself, so nothing but these words makes
+/// a spoken stop work, and the owner's own text must not lose them.
+pub const OBEY_STOP: &str = "If somebody says stop, press Esc at once.";
+
+/// What a model without a name is told.
+pub const PICK_A_NAME: &str = "You have no name yet: pick a short friendly one now. To take it, click the MOVE line, type it as \
+                               `name Rover` and press Enter.";
 
 #[cfg(test)]
 mod tests {
@@ -164,9 +166,9 @@ mod tests {
     #[test]
     fn a_model_does_what_it_hears_and_answers_when_it_hears_and_speaks() {
         for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
-            let words = guide(false, speaks, hears);
+            let words = behavior(speaks, hears);
             assert_eq!(words.contains("Answer who talks to you"), speaks && hears, "{speaks} {hears}");
-            for said in ["by talking to you", "If somebody says stop, press Esc at once", "your own voice, a TV"] {
+            for said in ["by talking to you", "your own voice, a TV"] {
                 assert_eq!(words.contains(said), hears, "{said}: {speaks} {hears}");
             }
             assert_eq!(words.contains("You cannot speak"), !speaks, "{speaks} {hears}");
@@ -176,7 +178,7 @@ mod tests {
     #[test]
     fn a_model_is_not_told_to_wait_for_tasks_or_to_report_on_them() {
         for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
-            let words = guide(true, speaks, hears);
+            let words = format!("{} {PICK_A_NAME}", behavior(speaks, hears));
             for rule in ["task", "done", "drop", "`tell", "stay still", "wait"] {
                 assert!(!words.contains(rule), "{rule} in {words}");
             }

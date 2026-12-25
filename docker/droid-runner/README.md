@@ -40,7 +40,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}` |
+| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}`, and what the owner [replaced](#what-the-agent-is-told) |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -176,6 +176,27 @@ of a second, and the picture stays at 30 frames a second meanwhile, with single 
 voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 
 `VOICE_FOLDER=off` makes the droid silent, and the model is told that it cannot speak.
+
+## What the agent is told
+
+A call to the model starts with these parts, in this order:
+
+1. How its device works: a text for cameras or one for vacuums.
+2. The pinned macros, by name.
+3. How it behaves. The built-in text depends on whether the run hears and speaks.
+4. To stop when somebody says stop, if it hears.
+5. The question for a name, if it has none.
+6. `standingInstructions`, what happened in earlier runs, and the open tasks.
+
+`droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
+run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:
+`cameraInstructions`, `vacuumInstructions`, `behaviorInstructions` and `effort` (`LOW`, `MEDIUM`, `HIGH` or
+`XHIGH`). One that is missing or empty leaves the built-in one. The other parts are always added, and with
+a replaced behaviour a run that does not hear or speak still says so.
+
+What makes the runner stop the device does not depend on these texts. Only a spoken stop does, through
+part 4: see
+[when it stops the device](#when-it-stops-the-device-and-when-it-ends).
 
 ## What the agent hears
 

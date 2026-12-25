@@ -20,6 +20,7 @@ mod ending;
 pub mod env;
 pub mod folder;
 pub mod hearing;
+pub mod instructions;
 pub mod journal;
 mod keeper;
 pub mod pocket;
@@ -42,7 +43,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use droid_devices::{DeviceDriver, Robot as _};
-use droid_model::{CallSetup, Frames, Model, Size, Stop, Writes};
+use droid_model::{CallSetup, Effort, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Directions, Exit, ExitReason, RunCallError, RunStatus, TaskStatus, ViewerOffer,
 };
@@ -52,12 +53,13 @@ use self::device::{DeviceSlot, Hold};
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
 use self::hearing::Hearing;
+use self::instructions::{Facts, opening};
 use self::journal::Journal;
 use self::keeper::Keeper;
 use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
-use self::tasks::{Tasks, guide, read_name};
+use self::tasks::{Tasks, read_name};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
@@ -679,8 +681,14 @@ impl<'a> Run<'a> {
             && let Some(live) = &self.live
         {
             let open: Vec<_> = self.tasks.open().cloned().collect();
-            let words = guide(self.env.ask_for_name && self.name.is_none(), live.speech.is_some(), self.hearing.on());
-            let mut instructions = format!("{}\n\n{words}", live.app.guide());
+            let mut instructions = opening(Facts {
+                device: self.env.replaced.device(live.app.pan_tilts()).unwrap_or_else(|| live.app.device_guide()),
+                behavior: self.env.replaced.behavior.as_deref(),
+                book: &live.app.book(),
+                speaks: live.speech.is_some(),
+                hears: self.hearing.on(),
+                may_pick_name: self.env.ask_for_name && self.name.is_none(),
+            });
             if !self.env.standing_instructions.trim().is_empty() {
                 instructions.push_str("\n\nThe owner's standing instructions:\n");
                 instructions.push_str(self.env.standing_instructions.trim());
@@ -690,7 +698,9 @@ impl<'a> Run<'a> {
                 instructions.push_str("\n\n");
                 instructions.push_str(&task.line());
             }
-            self.records.trace().row("model", json!({ "what": "calling", "instructions": instructions }));
+            self.records
+                .trace()
+                .row("model", json!({ "what": "calling", "instructions": instructions, "effort": self.env.effort.map(Effort::as_str) }));
             self.told = open.iter().map(|t| t.number).collect();
             let setup = CallSetup {
                 surface: self.frames.surface(),
@@ -698,6 +708,7 @@ impl<'a> Run<'a> {
                 input: Box::new(live.app.input()),
                 writes: live.speech.as_ref().map(|speech| self.noted(speech.writer())),
                 instructions,
+                effort: self.env.effort,
                 sent: self.records.pictures(),
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
