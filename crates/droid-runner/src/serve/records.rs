@@ -14,11 +14,11 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use droid_model::{Sent, Size};
+use droid_model::{Sent, Size, Stop};
 use serde_json::{Value, json};
 
 use super::env::RunEnv;
@@ -30,6 +30,11 @@ use crate::timeline::Timeline;
 const LOGS: &str = "logs";
 const TRACES: &str = "traces";
 const RECORDINGS: &str = "recordings";
+/// How long the last lines and pictures are waited for, and how long after the container was told to stop
+/// it is left all the same: it has ten seconds.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+const LAST: Duration = Duration::from_secs(20);
+const LEAVE_BY: Duration = Duration::from_secs(9);
 
 /// Writes a piece as [`Folder::write_piece`] does: what, its number, how the file's name ends, its bytes.
 pub type Put = Arc<dyn Fn(&str, u32, &str, &[u8]) -> io::Result<()> + Send + Sync>;
@@ -51,6 +56,8 @@ struct Inner {
     writer: Mutex<Option<Sender<Ask>>>,
     /// A write was asked for and has not begun.
     asked: Arc<AtomicBool>,
+    /// When the container was told to stop, as far as the run noticed.
+    told_to_stop: Mutex<Option<Instant>>,
 }
 
 /// A run's log and trace on their way to the agent's folder. Clones share them.
@@ -80,6 +87,7 @@ impl Records {
                 put,
                 writer: Mutex::new(None),
                 asked: Arc::default(),
+                told_to_stop: Mutex::new(None),
             }),
         }
     }
@@ -140,12 +148,35 @@ impl Records {
         }
     }
 
-    /// Writes the rest, for at most `patience`. Whether all of it is in the folder; a run that never
-    /// [began](Records::begin) leaves nothing there.
+    /// When `stop` was set, as far as anybody who asked here noticed.
+    pub(super) fn told_to_stop(&self, stop: &Stop) -> Option<Instant> {
+        let mut told = self.inner.told_to_stop.lock().unwrap_or_else(PoisonError::into_inner);
+        if stop.is_stopped() {
+            told.get_or_insert_with(Instant::now);
+        }
+        *told
+    }
+
+    /// Writes the rest, as long as there is time: less once `stop` is set, before or meanwhile. Whether all
+    /// of it is in the folder; a run that never [began](Records::begin) leaves nothing there.
     #[must_use]
-    pub fn finish(&self, patience: Duration) -> bool {
+    pub fn finish(&self, stop: &Stop) -> bool {
+        self.last(stop, LAST, LEAVE_BY)
+    }
+
+    fn last(&self, stop: &Stop, patience: Duration, leave_by: Duration) -> bool {
         let until = Instant::now() + patience;
-        let wait = |told: &Receiver<bool>| told.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(false);
+        let wait = |told: &Receiver<bool>| {
+            loop {
+                let until = self.told_to_stop(stop).map_or(until, |told| until.min(told + leave_by));
+                let left = until.saturating_duration_since(Instant::now());
+                match told.recv_timeout(left.min(LOOK_EVERY)) {
+                    Ok(written) => return written,
+                    Err(RecvTimeoutError::Timeout) if left > LOOK_EVERY => {}
+                    Err(_) => return false,
+                }
+            }
+        };
         // The recording's thread does its part meanwhile. What the trace says of the last film may come
         // too late for the first write.
         let filmed = self.inner.recording.as_ref().map(|recording| {
@@ -247,6 +278,7 @@ impl Pieces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log::LogFormat;
 
     fn pieces(root: &std::path::Path) -> Pieces {
         let folder = Folder::new(root, "SKYDIVE", "port1/principals/p/agent-sessions/s1", 7);
@@ -267,6 +299,39 @@ mod tests {
         assert!(two.write(once("c\n")), "another container of the same run");
         let read = |part: u32| std::fs::read_to_string(tmp.path().join(format!("logs/s1/00000007-{part:04}.jsonl"))).unwrap();
         assert_eq!([read(1), read(2), read(3)], ["a\n", "b\n", "c\n"]);
+    }
+
+    #[test]
+    fn the_last_wait_is_cut_short_when_the_container_is_told_to_stop_meanwhile() {
+        let (hold, held) = channel::<()>();
+        let held = Mutex::new(held);
+        let put = Arc::new(move |_: &str, _: u32, _: &str, _: &[u8]| {
+            let _ = held.lock().unwrap().recv();
+            Ok(())
+        });
+        let log = Log::new(LogFormat::Json, Box::new(std::io::sink()));
+        let records = Records::through(put, &log, true);
+        records.begin(Size::new(1024, 576));
+        log.say("exit", "the end");
+        let (stop, began) = (Stop::new(), Instant::now());
+        let stopping = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200)); // the wait has begun, or the stop comes before it
+                stop.stop();
+            })
+        };
+        assert!(!records.last(&stop, Duration::from_mins(5), Duration::from_millis(100)));
+        assert!(began.elapsed() < Duration::from_mins(1), "{:?}", began.elapsed());
+        stopping.join().unwrap();
+        drop(hold);
+    }
+
+    #[test]
+    fn nothing_is_recorded_when_that_is_turned_off() {
+        let log = Log::new(LogFormat::Json, Box::new(std::io::sink()));
+        let records = Records::through(Arc::new(|_: &str, _: u32, _: &str, _: &[u8]| Ok(())), &log, false);
+        assert!(records.pictures().is_none() && records.heard().is_none());
     }
 
     #[test]

@@ -135,7 +135,8 @@ the log and the trace.
 - `traces/`: one line for each thing, by `kind`. `model` is a call to the model, with the whole
   instructions it started with, or why it dropped. `told` is what was said to the model later, `wrote` what it
   wrote on the picture, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
-  move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played, and
+  move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played,
+  `macro` and `macros` a macro saved, deleted or not kept, `session` how remote control began and ended,
   `hold` why the device was kept from moving (`on`) or no longer is, and `recording` when a film began.
 - `recordings/`: the pictures the model was sent, and the sound of the device's microphone unless
   `MICROPHONE=off`. H.264 and Opus in MP4, a new file after about a minute. While the model is not

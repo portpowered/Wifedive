@@ -49,7 +49,6 @@ use portos_cloud::agent_runs::{
 use serde_json::json;
 
 use self::device::{DeviceSlot, Hold};
-pub use self::ending::LAST_RECORDS;
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
 use self::hearing::Hearing;
@@ -243,8 +242,6 @@ struct Run<'a> {
     /// Port OS has answered a report. Until then another container may have been started for this run:
     /// this one leaves the device and the agent's folder alone.
     accepted: bool,
-    /// The container was told to stop, at this moment.
-    told_to_stop: Option<Instant>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -296,7 +293,6 @@ impl<'a> Run<'a> {
             status: RunStatus::Starting,
             paused: false,
             accepted: false,
-            told_to_stop: None,
             closing: false,
             forgot: false,
             answered_at: now,
@@ -612,6 +608,10 @@ impl<'a> Run<'a> {
         slot.hold(Hold::NoTask, true);
         slot.hold(Hold::NoModel, true);
         slot.hold(Hold::TakenOver, self.paused);
+        let taken_over = self.paused.then_some(Hold::TakenOver);
+        for hold in [Hold::Blind, Hold::NoTask, Hold::NoModel].into_iter().chain(taken_over) {
+            self.records.trace().row("hold", json!({ "why": hold.why(), "on": true }));
+        }
         let macros = self.folder.device(&self.env.endpoint_id);
         let panel = Panel::new(PANEL.width, PANEL.height);
         let app = App::start_with(slot.parts(), self.frames.clone(), panel, Arc::clone(self.records.trace()), &macros)

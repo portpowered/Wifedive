@@ -7,7 +7,6 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use droid_model::Stop;
 use droid_runner::log::{Log, LogFormat};
-use droid_runner::serve::LAST_RECORDS;
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::real::{self, Options};
 use droid_runner::serve::records::Records;
@@ -57,6 +56,7 @@ fn main() -> ExitCode {
     }
     log.redact_id(&env.endpoint_id);
     log.redact_id(&env.session);
+    log.redact_id(&env.run_id);
     let records = Records::new(&env, &log);
     init_tracing(&log);
     let hook = log.clone();
@@ -74,7 +74,7 @@ fn main() -> ExitCode {
     let exit = real::run(&env, Options { stun, work: work.clone(), records: records.clone() }, stop.clone());
     let _ = std::fs::remove_dir_all(work);
     log.line("info", "exit", serde_json::json!({ "reason": exit.reason, "msg": exit.message }));
-    if !records.finish(if stop.is_stopped() { LAST_RECORDS.1 } else { LAST_RECORDS.0 }) {
+    if !records.finish(&stop) {
         log.warn("records", "the end of the log is not in the agent's folder");
     }
     if worked(&exit) { ExitCode::SUCCESS } else { ExitCode::FAILURE }

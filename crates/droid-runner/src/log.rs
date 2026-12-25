@@ -244,7 +244,7 @@ impl Log {
         };
         let mut text = Vec::with_capacity(kept.bytes);
         if kept.lost > 0 {
-            let _ = writeln!(text, "{}", json!({ "level": "warn", "event": "lost", "lines": kept.lost }));
+            let _ = writeln!(text, "{}", json!({ "at": day_stamp(wall_now()), "level": "warn", "event": "lost", "lines": kept.lost }));
         }
         for line in kept.lines {
             text.extend_from_slice(line.as_bytes());

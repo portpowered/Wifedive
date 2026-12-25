@@ -17,7 +17,7 @@ use droid_runner::serve::journal::Journal;
 use droid_runner::serve::records::Records;
 use droid_runner::serve::speech::Voice;
 use droid_runner::serve::time::RunTime;
-use droid_runner::serve::{Deps, LAST_RECORDS, serve};
+use droid_runner::serve::{Deps, serve};
 use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
 use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs, ToneVoice};
 
@@ -206,10 +206,11 @@ impl Rig {
             records: records.clone(),
         };
         let env = rig.env.clone();
+        let stop = rig.stop.clone();
         let run = move || {
             let exit = serve(&env, deps);
             log.say("exit", &exit.message);
-            let _ = records.finish(LAST_RECORDS.1);
+            let _ = records.finish(&stop);
             drop(work);
             exit
         };
