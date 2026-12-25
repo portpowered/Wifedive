@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 pub const CANVAS_PROBE: &str = include_str!("canvas_probe.js");
 
 /// How long the browser has to start and open its debugging port.
-const START_TIMEOUT: Duration = Duration::from_secs(30);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long one `DevTools` call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one request to the `DevTools` HTTP endpoints may take.

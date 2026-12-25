@@ -37,8 +37,10 @@ pub(super) const IDR: &[u8] =
 
 /// The fake display: a 1080p monitor at 100 % scaling.
 const DISPLAY: (u32, u32) = (1920, 1080);
-/// How soon the fake pipeline is due again.
+/// How soon the fake pipeline is due again, unless [`Script::due_ns`] says otherwise.
 const DUE_NS: u64 = media::NS_PER_MS;
+/// The product's frame interval, for [`Script::due_ns`].
+pub const LIVE_DUE_NS: u64 = 1_000_000_000 / portos_skydive_media::CONTEXT_FPS as u64;
 /// The fake rig's rings: room for every frame a test makes.
 const RING_CAP: usize = 4096;
 
@@ -56,6 +58,11 @@ pub struct Script {
     /// A reused source texture, even while the access unit and its wire mark keep changing.
     pub reuse_source: Option<media::MonoTime>,
     pub manual_time: Option<Arc<ManualClock>>,
+    /// How soon after a frame the next is due: a frame a millisecond unless a test sets it. A whole
+    /// call that goes on for a while wants [`LIVE_DUE_NS`]: at a thousand frames a second, a
+    /// transport thread a loaded machine holds up for a quarter of a second has a full link, which
+    /// ends the call.
+    pub due_ns: u64,
     pub clock: Option<media::ClockMap>,
     pub inspect: bool,
     pub keyframes: u32,
@@ -99,6 +106,7 @@ impl Default for Script {
             last_mono: media::MonoTime(0),
             reuse_source: None,
             manual_time: None,
+            due_ns: DUE_NS,
             clock: None,
             inspect: false,
             keyframes: 0,
@@ -338,7 +346,7 @@ impl FrameSource for Fake {
         if script.inspect && script.encoder.stall != Stall::Inspect {
             return media::MonoTime(0);
         }
-        script.manual_time.as_ref().map_or_else(|| crate::clock::now().add_ns(DUE_NS), |clock| media::MonoTime(clock.now().0))
+        script.manual_time.as_ref().map_or_else(|| crate::clock::now().add_ns(script.due_ns), |clock| media::MonoTime(clock.now().0))
     }
 
     fn request_inspect(&mut self) {
