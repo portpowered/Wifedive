@@ -32,9 +32,10 @@ const TRACES: &str = "traces";
 const RECORDINGS: &str = "recordings";
 /// How long the last lines and pictures are waited for, and how long after the container was told to stop
 /// it is left all the same: it has ten seconds.
-const LOOK_EVERY: Duration = Duration::from_millis(20);
 const LAST: Duration = Duration::from_secs(20);
 const LEAVE_BY: Duration = Duration::from_secs(9);
+/// How often that wait looks whether the container was told to stop.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
 
 /// Writes a piece as [`Folder::write_piece`] does: what, its number, how the file's name ends, its bytes.
 pub type Put = Arc<dyn Fn(&str, u32, &str, &[u8]) -> io::Result<()> + Send + Sync>;
@@ -338,10 +339,14 @@ mod tests {
     fn what_cannot_be_written_is_written_later() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("agent");
-        std::fs::write(&root, "in the way").unwrap();
         let mut logs = pieces(&root);
-        assert!(!logs.write(once("a\n")));
-        std::fs::remove_file(&root).unwrap();
+        // Where a folder should be: the agent's, or the one for its logs.
+        for (n, in_the_way) in [root.clone(), root.join("logs")].iter().enumerate() {
+            std::fs::create_dir_all(in_the_way.parent().unwrap()).unwrap();
+            std::fs::write(in_the_way, "in the way").unwrap();
+            assert!(!logs.write(once(if n == 0 { "a\n" } else { "not taken: a is still held\n" })));
+            std::fs::remove_file(in_the_way).unwrap();
+        }
         assert!(logs.write(once("b\n")));
         let read = |part: u32| std::fs::read_to_string(root.join(format!("logs/s1/00000007-{part:04}.jsonl"))).unwrap();
         assert_eq!([read(1), read(2)], ["a\n", "b\n"]);

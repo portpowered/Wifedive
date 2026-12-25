@@ -291,7 +291,8 @@ impl Folder {
     /// The file could not be written; `AlreadyExists` when it is there.
     pub fn write_piece(&self, what: &str, part: u32, ending: &str, bytes: &[u8]) -> io::Result<()> {
         let dir = self.root.join(what).join(last_part(&self.session));
-        fs::create_dir_all(&dir)?;
+        // A file in its place is `AlreadyExists` too, on Windows at any level, and is not the piece.
+        fs::create_dir_all(&dir).map_err(io::Error::other)?;
         write_new(&dir.join(format!("{:08}-{part:04}.{ending}", self.run)), bytes)
     }
 }
