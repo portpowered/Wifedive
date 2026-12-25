@@ -38,8 +38,8 @@ Each release also calls out every change to permissions, data retention, network
   `ICE bad candidate: invalid ip`.
 - A tilt counts in the panel's `last done`, and a good one clears the last error, as a move does.
 - A droid that a person hands back without an open task is told to stay still and wait, not to carry on.
-- The panel's error about a refused move line goes away with the next line that is taken, such as one that
-  settles a task. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
+- The panel's error about a refused move line goes away with the next line or macro that is taken, or a line
+  that settles a task. It stayed until the next move. A line that is too long says "moves and waits", not "driving".
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
