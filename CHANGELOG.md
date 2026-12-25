@@ -32,11 +32,6 @@ Each release also calls out every change to permissions, data retention, network
   down in place of Forward and Back, which it always refused, and no GO HOME. Its up and down arrow keys
   tilt, and its help line and the model's guide name what a camera can do.
 
-### Security and privacy
-
-- Anybody a droid's device can hear can direct the droid, unless `MICROPHONE=off`, and a droid may move
-  without being asked.
-
 ### Fixed
 
 - A camera and a Skydive call connect from a container whose only address is link-local
@@ -67,6 +62,8 @@ Each release also calls out every change to permissions, data retention, network
   `RECORDING=off`, and logs neither. It deletes no recording: whoever keeps the folder does.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What
   was said is in the log of what happened.
+- Anybody a droid's device can hear can direct the droid, unless `MICROPHONE=off`, and a droid may move
+  without being asked.
 
 ## [0.9.0] - 2026-12-24
 
