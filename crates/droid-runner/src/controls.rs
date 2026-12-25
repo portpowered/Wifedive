@@ -123,7 +123,8 @@ pub struct ControlStatus {
     /// The `seq` of the last move whose reply came (carried out or refused by the robot), or that
     /// ran out or was taken over.
     pub last_done: Option<u64>,
-    /// The last error (a refused line, a full queue, a robot error), cleared by the next move sent.
+    /// The last error (a refused line, a full queue, a robot error), cleared by the next move sent,
+    /// and a refused line's also by the next line taken.
     pub last_error: Option<String>,
     /// The drive button held down.
     pub held: Option<Motion>,
@@ -224,6 +225,8 @@ enum Phase {
 
 struct State {
     status: ControlStatus,
+    /// The error of the last refused line or macro: `last_error` while nothing else has gone wrong.
+    refused: Option<String>,
     /// One step owed by a press: (button, when pressed).
     pending: Option<(Motion, Instant)>,
     next_seq: u64,
@@ -294,6 +297,19 @@ impl Shared {
 }
 
 impl State {
+    /// A line or macro is refused with `error`.
+    fn refuse(&mut self, error: String) {
+        self.refused = Some(error.clone());
+        self.status.last_error = Some(error);
+    }
+
+    /// Another line or macro is taken: the refused one's error goes, and any other stays.
+    fn forget_refused(&mut self) {
+        if self.refused.take().is_some_and(|e| self.status.last_error.as_ref() == Some(&e)) {
+            self.status.last_error = None;
+        }
+    }
+
     /// Driving ahead at `now`: queued, being sent, and the rest of the running move or wait.
     fn ahead_ms(&self, now: Duration) -> u32 {
         let queued = self.queue.iter().map(|q| q.entry.ms()).fold(0, u32::saturating_add);
@@ -352,6 +368,7 @@ impl Controls {
                 pending: None,
                 next_seq: 1,
                 dropped_clicks: 0,
+                refused: None,
                 phase: Phase::Running,
                 queue: VecDeque::new(),
                 generation: 0,
@@ -548,7 +565,7 @@ impl Controls {
     pub fn run_line(&self, text: &str) -> Result<(), LineError> {
         let result = self.queue_line(text);
         if let Err(e) = &result {
-            self.shared.lock().status.last_error = Some(e.to_string());
+            self.shared.lock().refuse(e.to_string());
         }
         result
     }
@@ -585,7 +602,7 @@ impl Controls {
                 return Err(LineError {
                     index: *index,
                     token: (*tok).to_owned(),
-                    reason: format!("queue full: {} s of driving, at most {} s", secs(total), secs(QUEUE_CAP_MS)),
+                    reason: format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(QUEUE_CAP_MS)),
                 });
             }
         }
@@ -595,6 +612,12 @@ impl Controls {
         drop(state);
         self.shared.wake.notify_all();
         Ok(())
+    }
+
+    /// Forgets the error of a refused line or macro: another line has been taken since. An error of
+    /// the robot's stays.
+    pub fn forget_refused(&self) {
+        self.shared.lock().forget_refused();
     }
 
     /// Queues a macro's items (already looked up, at its scale) after what is queued. A macro may
@@ -607,7 +630,7 @@ impl Controls {
         self.run_macro_within(items, MACRO_CAP_MS)
     }
 
-    /// Queues a macro's items as [`Controls::run_macro`] does, up to `cap_ms` of driving queued:
+    /// Queues a macro's items as [`Controls::run_macro`] does, up to `cap_ms` of moves and waits queued:
     /// the macro's own cap ([`MACRO_CAP_MS`], or [`NESTED_MACRO_CAP_MS`] for a word).
     ///
     /// # Errors
@@ -629,7 +652,7 @@ impl Controls {
             }
             let total = state.ahead_ms(now).saturating_add(steps_ms(&steps));
             if total > cap_ms {
-                return Err(format!("queue full: {} s of driving, at most {} s", secs(total), secs(cap_ms)));
+                return Err(format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(cap_ms)));
             }
             let entries = entries(steps.into_iter().map(|s| ("macro".to_owned(), s)), self.shared.batch, false, Instant::now());
             enqueue(&mut state, entries, now);
@@ -637,7 +660,7 @@ impl Controls {
         });
         match &result {
             Ok(()) => self.shared.wake.notify_all(),
-            Err(e) => self.shared.lock().status.last_error = Some(e.clone()),
+            Err(e) => self.shared.lock().refuse(e.clone()),
         }
         result
     }
@@ -783,6 +806,7 @@ impl Drop for Controls {
 
 /// Adds a line's or macro's entries: it takes over a held button and abandons a trip home.
 fn enqueue(state: &mut State, entries: Vec<Queued>, now: Duration) {
+    state.forget_refused();
     state.queue.extend(entries);
     state.last_action = now;
     state.pending = None;
@@ -2116,6 +2140,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_lines_error_goes_with_the_next_line_or_macro_and_the_robots_stays() {
+        let q = queue(None, None, 0);
+        let error = |q: &Queue| q.controls.status().last_error;
+        for taken in ["a line", "a macro"] {
+            assert!(q.controls.run_line("W3 W3 W3").is_err() && error(&q).is_some());
+            // Waits only: no move is sent that would clear it.
+            let ok =
+                if taken == "a line" { q.controls.run_line("W0.5").is_ok() } else { q.controls.run_macro(vec![Item::Wait(500)]).is_ok() };
+            assert!(ok, "{taken}");
+            assert_eq!(error(&q), None, "{taken}");
+        }
+        *q.robot.fail_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(1);
+        assert!(q.controls.run_line("W3 W3 W3").is_err());
+        assert_eq!(q.controls.run_line("F0.6"), Ok(()));
+        q.until("the robot's error", |q| error(q).is_some());
+        q.controls.forget_refused();
+        assert_eq!(q.controls.run_line("W0.5"), Ok(()));
+        assert!(error(&q).is_some_and(|e| e.contains("taken over")), "{:?}", error(&q));
+    }
+
+    #[test]
     fn the_queue_refuses_past_six_seconds_and_keeps_what_it_had() {
         let mut q = queue(None, Some(1), 0);
         let two_s = Item::Move(MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 2000 });
@@ -2131,6 +2176,7 @@ mod tests {
         assert_eq!(q.controls.status().queued_ms, 4000, "a refused line leaves the queue as it was");
         assert!(q.controls.status().last_error.is_some_and(|m| m.contains("queue full")));
         assert_eq!(q.controls.run_line("F0.6"), Ok(()), "exactly 6 s is allowed");
+        assert_eq!(q.controls.status().last_error, None, "a line that is taken clears the refused one's error");
         assert_eq!(q.controls.status().queued_ms, 6000);
         assert!(q.controls.run_line("W0.5").is_err_and(|e| e.index == 0));
         q.release();

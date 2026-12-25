@@ -817,6 +817,7 @@ impl Shared {
         if let Some(taken) = hook.and_then(|hook| hook(text)) {
             return match taken {
                 Ok(told) => {
+                    self.controls.forget_refused();
                     self.set_note(told);
                     true
                 }
