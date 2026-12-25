@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use droid_devices::{OpenError, Robot, RobotError};
@@ -502,6 +503,54 @@ fn a_model_that_drives_over_a_call_that_does_not_open_is_stopped() {
     rig.model.stick(None);
     rig.ready();
     rig.drives();
+}
+
+#[test]
+fn a_run_leaves_its_log_and_what_the_model_was_told_and_did() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.pass(SECOND * 11);
+    until("the trace", || rig.recorded("traces").iter().any(|r| r["kind"] == "input"));
+    rig.port_os.ask("t2", "say hello");
+    rig.pass_until("the second task", || rig.told("say hello"));
+    rig.writes("I see the ball");
+    rig.model.fail_call(ModelError::Unavailable("scripted".into()));
+    rig.model.drop_call("closed");
+    rig.pass_until("the second call", || rig.model.calls() == 2);
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+
+    let (trace, log) = (rig.recorded("traces"), rig.recorded("logs"));
+    let has = |kind: &str, field: &str, text: &str| trace.iter().any(|r| r["kind"] == kind && r[field].to_string().contains(text));
+    assert!(has("model", "instructions", "Be kind to the cat."), "{trace:?}");
+    assert!(has("told", "text", "say hello") && has("wrote", "text", "I see the ball"), "{trace:?}");
+    assert!(has("input", "what", "F0.6") && has("move", "motion", "F0.6"), "{trace:?}");
+    assert!(has("model", "why", "closed") && has("hold", "why", "the agent is reconnecting"), "{trace:?}");
+    let said: Vec<_> = log.iter().map(|l| l["msg"].as_str().unwrap()).collect();
+    assert_eq!(
+        (said[0], *said.last().unwrap()),
+        ("the test's run is starting", "The session was stopped. It is on its way back to its dock")
+    );
+    for line in trace.iter().chain(&log) {
+        assert!(droid_runner::serve::time::parse(line["at"].as_str().unwrap()).is_some(), "{line}");
+        assert!(!line.to_string().contains("9c1e"), "an ID: {line}");
+    }
+}
+
+#[test]
+fn a_log_that_cannot_be_written_holds_up_neither_the_robot_nor_the_end() {
+    let mut rig = Rig::working(&Plan::default());
+    let records = Arc::clone(&rig.records);
+    let stuck = records.lock().unwrap();
+    rig.pass(SECOND * 25);
+    rig.drives();
+    let told = Instant::now();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(told.elapsed() < SECOND * 10, "{:?}", told.elapsed());
+    assert!(!rig.device.sim().moving());
+    assert!(rig.saved().is_some() && rig.wrote(EventKind::StatusChanged, "The run ended"));
+    drop(stuck);
 }
 
 /// A container that is told to stop has ten seconds.

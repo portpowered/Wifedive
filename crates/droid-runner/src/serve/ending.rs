@@ -31,8 +31,13 @@ const SAVE: Patience = (Duration::from_mins(1), Duration::from_millis(2500));
 const EVENTS: Patience = (Duration::from_secs(20), Duration::from_millis(500));
 const CLEAN_UP: Patience = (Duration::from_secs(20), Duration::from_millis(500));
 /// How long after being told to stop the container is left, when there is still something to close.
-const LEAVE: Duration = Duration::from_secs(9);
+/// The rest of its ten seconds is for the last lines of the log ([`LAST_RECORDS`]).
+const LEAVE: Duration = Duration::from_secs(8);
 const REPORT: Patience = (Duration::from_secs(40), Duration::from_secs(3));
+
+/// How long whoever runs [`serve`](super::serve) should wait for [`Records::finish`](super::records::Records::finish)
+/// after it: ordinarily, and once the container has been told to stop.
+pub const LAST_RECORDS: Patience = (Duration::from_secs(20), Duration::from_secs(1));
 
 /// Starts `work` on a thread; `None` when that cannot be done.
 fn start(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
@@ -117,6 +122,7 @@ impl Run<'_> {
         }
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
         self.write_events();
+        self.records.write();
         self.wait(EVENTS, |run| run.keeper.idle());
         if end.hurry {
             self.report(&exit);

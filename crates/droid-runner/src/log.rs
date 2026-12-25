@@ -13,12 +13,16 @@
 //! {"t_ms":9020,"level":"error","event":"exit","exit":11,"error":{"code":-32003,"type":"DENIED","reason":"TOKEN_EXPIRED","message":"..."}}
 //! ```
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::Write;
+use std::panic::PanicHookInfo;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::Context;
 
@@ -26,6 +30,8 @@ use crate::exit::Failure;
 
 /// What a redacted secret becomes.
 pub const REDACTED: &str = "[redacted]";
+/// The most bytes of lines kept for [`Log::take_kept`]; the oldest go first.
+const KEPT_MAX: usize = 4 * 1024 * 1024;
 /// Shorter strings are not redacted: they would hit ordinary words.
 const MIN_SECRET: usize = 6;
 /// Parts of a Port OS ID that are not secret.
@@ -131,11 +137,40 @@ fn scrub_strings(value: Value, r: &Redactor) -> Value {
     }
 }
 
+/// Lines kept to be written somewhere else too.
+#[derive(Default)]
+struct Kept {
+    lines: VecDeque<String>,
+    bytes: usize,
+    /// Lines that had to go since the last were taken.
+    lost: u64,
+}
+
+impl Kept {
+    fn push(&mut self, line: String) {
+        self.bytes += line.len();
+        self.lines.push_back(line);
+        while self.bytes > KEPT_MAX
+            && let Some(old) = self.lines.pop_front()
+        {
+            self.bytes -= old.len();
+            self.lost += 1;
+        }
+    }
+}
+
+/// A time of day to the millisecond, as Port OS writes it.
+pub(crate) fn day_stamp(day: OffsetDateTime) -> String {
+    day.replace_nanosecond(u32::from(day.millisecond()) * 1_000_000).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
+}
+
 struct Inner {
     format: LogFormat,
     redactor: RwLock<Redactor>,
     started: Instant,
     out: Mutex<Box<dyn Write + Send>>,
+    /// Set once lines are to be kept.
+    kept: Mutex<Option<Kept>>,
 }
 
 /// The run's log. Cheap to clone; every clone writes to the same place.
@@ -154,7 +189,15 @@ impl Log {
     /// A log in `format` whose JSON lines go to `out` (text goes to stderr).
     #[must_use]
     pub fn new(format: LogFormat, out: Box<dyn Write + Send>) -> Log {
-        Log { inner: Arc::new(Inner { format, redactor: RwLock::new(Redactor::default()), started: Instant::now(), out: Mutex::new(out) }) }
+        Log {
+            inner: Arc::new(Inner {
+                format,
+                redactor: RwLock::new(Redactor::default()),
+                started: Instant::now(),
+                out: Mutex::new(out),
+                kept: Mutex::new(None),
+            }),
+        }
     }
 
     /// A log in `format` whose JSON lines go to stdout.
@@ -181,6 +224,39 @@ impl Log {
     /// Keeps a short secret (the camera's PIN) out of every later line, as a whole word.
     pub fn redact_exact(&self, secret: &str) {
         self.inner.redactor.write().unwrap_or_else(PoisonError::into_inner).add_exact(secret);
+    }
+
+    /// Keeps a copy of every later JSON line for [`Log::take_kept`].
+    pub fn keep(&self) {
+        self.inner.kept.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
+    }
+
+    /// The lines kept since the last time, each with the time of day (`at`), and a line that says how
+    /// many are missing when there were too many to keep.
+    #[must_use]
+    pub fn take_kept(&self) -> Vec<u8> {
+        let Some(kept) = self.inner.kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map(std::mem::take) else {
+            return Vec::new();
+        };
+        let mut text = Vec::with_capacity(kept.bytes);
+        if kept.lost > 0 {
+            let _ = writeln!(text, "{}", json!({ "level": "warn", "event": "lost", "lines": kept.lost }));
+        }
+        for line in kept.lines {
+            text.extend_from_slice(line.as_bytes());
+        }
+        text
+    }
+
+    /// Logs a panic and its place in the code, for [`std::panic::set_hook`].
+    pub fn panicked(&self, info: &PanicHookInfo<'_>) {
+        let place = info.location().map_or_default(ToString::to_string);
+        let msg = info.payload_as_str().unwrap_or("a panic without a message");
+        let thread = std::thread::current().name().unwrap_or_default().to_owned();
+        match self.inner.format {
+            LogFormat::Text => eprintln!("panic in {thread} at {place}: {}", self.scrub(msg)),
+            LogFormat::Json => self.line("error", "panic", json!({ "msg": msg, "place": place, "thread": thread })),
+        }
     }
 
     /// `text` redacted, for a text line.
@@ -247,6 +323,10 @@ impl Log {
         let text = scrub_strings(Value::Object(map), &redactor).to_string();
         let text = redactor.scrub_long(&text);
         drop(redactor);
+        if let Some(kept) = self.inner.kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            // The line is an object with fields in it.
+            kept.push(format!("{{\"at\":\"{}\",{}\n", day_stamp(OffsetDateTime::now_utc()), text.trim_start_matches('{')));
+        }
         let mut out = self.inner.out.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(out, "{text}");
         let _ = out.flush();
@@ -364,6 +444,33 @@ mod tests {
         assert_eq!(lines[2]["error"]["reason"], "ROBOT_UNAVAILABLE");
         assert_eq!((lines[3]["level"].as_str(), lines[3]["ms"].as_u64()), (Some("warn"), Some(12)));
         assert_eq!(lines[3]["msg"], "endpoint read failed");
+    }
+
+    #[test]
+    fn kept_lines_are_taken_once_and_the_newest_stay_when_there_are_too_many() {
+        let log = Log::new(LogFormat::Json, Box::new(std::io::sink()));
+        log.say("state", "before");
+        assert!(log.take_kept().is_empty(), "nothing is kept unless that is asked for");
+        log.keep();
+        log.redact(TOKEN);
+        log.say("state", &format!("with {TOKEN}"));
+        let take = || -> Vec<Value> {
+            let text = String::from_utf8(log.take_kept()).unwrap();
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        };
+        let lines = take();
+        assert_eq!((lines.len(), lines[0]["msg"].as_str()), (1, Some("with [redacted]")));
+        assert!(crate::serve::time::parse(lines[0]["at"].as_str().unwrap()).is_some(), "{}", lines[0]);
+        assert_eq!(take(), [] as [Value; 0]);
+
+        let long = "x".repeat(KEPT_MAX / 4);
+        for n in 0..5 {
+            log.say("state", &format!("{n}{long}"));
+        }
+        let lines = take();
+        assert_eq!((lines[0]["event"].as_str(), lines[0]["lines"].as_u64()), (Some("lost"), Some(2)));
+        assert_eq!(lines.len(), 4);
+        assert!(lines[3]["msg"].as_str().unwrap().starts_with('4'));
     }
 
     #[test]

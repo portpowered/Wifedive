@@ -1,0 +1,233 @@
+//! What a run leaves for people who want to know what went wrong: its log and its trace, in pieces in
+//! the agent's folder.
+//!
+//! ```text
+//! logs/{session}/00000031-0001.jsonl     the runner's log: warnings, errors, crashes and how it ended
+//! traces/{session}/00000031-0001.jsonl   what the model was told and did, and each move (crate::timeline)
+//! ```
+//!
+//! Every line has the time of day (`at`), as the events have. Every line has gone through the log's
+//! redactor. Pieces are whole new files, so a run cut short loses only what came after the last one.
+//!
+//! None of this may hold up the run or the device. It is gathered in memory, no more than so much, and
+//! written on a thread of its own: a folder that hangs costs the lines, not the run.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
+use super::env::RunEnv;
+use super::folder::Folder;
+use crate::log::{Log, day_stamp};
+use crate::timeline::Timeline;
+
+const LOGS: &str = "logs";
+const TRACES: &str = "traces";
+
+/// Writes a piece as [`Folder::write_piece`] does: what, its number, how the file's name ends, its bytes.
+pub type Put = Arc<dyn Fn(&str, u32, &str, &[u8]) -> io::Result<()> + Send + Sync>;
+
+enum Ask {
+    /// Write what there is.
+    Write,
+    /// The same, and say when that is done and whether it worked.
+    Last(Sender<bool>),
+}
+
+struct Inner {
+    log: Log,
+    trace: Arc<Timeline>,
+    put: Put,
+    /// The thread that writes, from when the run may.
+    writer: Mutex<Option<Sender<Ask>>>,
+    /// A write was asked for and has not begun.
+    asked: Arc<AtomicBool>,
+}
+
+/// A run's log and trace on their way to the agent's folder. Clones share them.
+#[derive(Clone)]
+pub struct Records {
+    inner: Arc<Inner>,
+}
+
+impl Records {
+    /// Gathers what `log` says from now on, and a trace whose secrets `log` takes out. Nothing is written
+    /// before [`Records::begin`].
+    #[must_use]
+    pub fn new(env: &RunEnv, log: &Log) -> Records {
+        let folder = Folder::new(&env.folder, &env.model_runtime, &env.session, env.run_number);
+        Records::through(Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)), log)
+    }
+
+    /// [`Records::new`] with another way to write.
+    #[must_use]
+    pub fn through(put: Put, log: &Log) -> Records {
+        log.keep();
+        Records {
+            inner: Arc::new(Inner {
+                log: log.clone(),
+                trace: Arc::new(Timeline::memory().redacted_by(log)),
+                put,
+                writer: Mutex::new(None),
+                asked: Arc::default(),
+            }),
+        }
+    }
+
+    /// The run's trace.
+    #[must_use]
+    pub fn trace(&self) -> &Arc<Timeline> {
+        &self.inner.trace
+    }
+
+    /// The folder is this run's now: what was gathered may be written there.
+    pub fn begin(&self) {
+        let mut writer = self.inner.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if writer.is_some() {
+            return;
+        }
+        let (ask, asks) = channel();
+        let (log, trace, asked) = (self.inner.log.clone(), Arc::clone(&self.inner.trace), Arc::clone(&self.inner.asked));
+        let pieces = |what| Pieces { put: Arc::clone(&self.inner.put), what, part: 0, held: Vec::new(), failing: false };
+        let (logs, traces) = (pieces(LOGS), pieces(TRACES));
+        match std::thread::Builder::new().name("droid-records".into()).spawn(move || write(&asks, &log, &trace, &asked, logs, traces)) {
+            Ok(_) => *writer = Some(ask),
+            Err(e) => tracing::error!(error = %e, "the log and the trace are not kept: a thread could not be started"),
+        }
+    }
+
+    fn ask(&self, ask: Ask) -> bool {
+        self.inner.writer.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|w| w.send(ask).is_ok())
+    }
+
+    /// Asks for what there is to be written, and does not wait for it.
+    pub fn write(&self) {
+        if !self.inner.asked.swap(true, Ordering::AcqRel) && !self.ask(Ask::Write) {
+            self.inner.asked.store(false, Ordering::Release);
+        }
+    }
+
+    /// Writes the rest, for at most `patience`. Whether all of it is in the folder; a run that never
+    /// [began](Records::begin) leaves nothing there.
+    #[must_use]
+    pub fn finish(&self, patience: Duration) -> bool {
+        let (tell, told) = channel();
+        self.ask(Ask::Last(tell)) && told.recv_timeout(patience).unwrap_or(false)
+    }
+}
+
+fn write(asks: &Receiver<Ask>, log: &Log, trace: &Timeline, asked: &AtomicBool, mut logs: Pieces, mut traces: Pieces) {
+    while let Ok(ask) = asks.recv() {
+        asked.store(false, Ordering::Release);
+        // The trace first: a warning about it is in the log then.
+        let whole = traces.write(|| rows(trace)) & logs.write(|| log.take_kept());
+        if let Ask::Last(tell) = ask {
+            let _ = tell.send(whole);
+        }
+    }
+}
+
+/// The trace's new rows as lines, with the time of day.
+fn rows(trace: &Timeline) -> Vec<u8> {
+    let (day, now) = (OffsetDateTime::now_utc(), trace.ms(Instant::now()));
+    let mut text = Vec::new();
+    for row in trace.take() {
+        let ago = now.saturating_sub(row["t_ms"].as_u64().unwrap_or(now));
+        let mut line = json!({ "at": day_stamp(day - Duration::from_millis(ago)) });
+        if let (Some(line), Value::Object(row)) = (line.as_object_mut(), row) {
+            line.extend(row);
+        }
+        text.extend_from_slice(line.to_string().as_bytes());
+        text.push(b'\n');
+    }
+    text
+}
+
+/// One kind of file, written piece by piece.
+struct Pieces {
+    put: Put,
+    what: &'static str,
+    part: u32,
+    /// Taken, and not written yet.
+    held: Vec<u8>,
+    failing: bool,
+}
+
+impl Pieces {
+    /// Writes what is held, then what `more` gives. What cannot be written is held for the next time.
+    fn write(&mut self, more: impl Fn() -> Vec<u8>) -> bool {
+        loop {
+            if self.held.is_empty() {
+                self.held = more();
+            }
+            if self.held.is_empty() {
+                return true;
+            }
+            match (self.put)(self.what, self.part + 1, "jsonl", &self.held) {
+                Ok(()) => {
+                    self.held = Vec::new();
+                    self.failing = false;
+                }
+                // Another container was started for this run, and wrote it.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    if !std::mem::replace(&mut self.failing, true) {
+                        tracing::warn!(error = %e, what = self.what, "a piece could not be written; it is kept");
+                    }
+                    return false;
+                }
+            }
+            self.part += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pieces(root: &std::path::Path) -> Pieces {
+        let folder = Folder::new(root, "SKYDIVE", "port1/principals/p/agent-sessions/s1", 7);
+        Pieces {
+            put: Arc::new(move |what, part, ending, bytes| folder.write_piece(what, part, ending, bytes)),
+            what: LOGS,
+            part: 0,
+            held: Vec::new(),
+            failing: false,
+        }
+    }
+
+    /// Gives `text` once.
+    fn once(text: &str) -> impl Fn() -> Vec<u8> + use<> {
+        let text = Mutex::new(text.as_bytes().to_vec());
+        move || std::mem::take(&mut *text.lock().unwrap())
+    }
+
+    #[test]
+    fn pieces_follow_each_other_and_never_replace_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut one, mut two) = (pieces(tmp.path()), pieces(tmp.path()));
+        assert!(one.write(once("a\n")) && one.write(once("")) && one.write(once("b\n")));
+        assert!(two.write(once("c\n")), "another container of the same run");
+        let read = |part: u32| std::fs::read_to_string(tmp.path().join(format!("logs/s1/00000007-{part:04}.jsonl"))).unwrap();
+        assert_eq!([read(1), read(2), read(3)], ["a\n", "b\n", "c\n"]);
+    }
+
+    #[test]
+    fn what_cannot_be_written_is_written_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("agent");
+        std::fs::write(&root, "in the way").unwrap();
+        let mut logs = pieces(&root);
+        assert!(!logs.write(once("a\n")));
+        std::fs::remove_file(&root).unwrap();
+        assert!(logs.write(once("b\n")));
+        let read = |part: u32| std::fs::read_to_string(root.join(format!("logs/s1/00000007-{part:04}.jsonl"))).unwrap();
+        assert_eq!([read(1), read(2)], ["a\n", "b\n"]);
+    }
+}

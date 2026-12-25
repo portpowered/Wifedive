@@ -108,6 +108,8 @@ history/{model}/{run}-{save}/runner.json                           for the next 
 history/{model}/{run}-{save}/state.json                            what the save is; written last
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
+logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log
+traces/{session}/{run}-{piece}.jsonl                               what the model was told and did
 ```
 
 A save without `state.json` is not a save. `runner.json` holds `formatVersion` (1),
@@ -119,6 +121,27 @@ when memory was lost.
 `{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
 none, but for `macros.json`: that one is replaced whole, by way of `macros.json.tmp`, and one that
 cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
+
+## Finding out what went wrong
+
+Read these for a session, by time. Every line has the time of day (UTC): `occurredAt` in an event, `at` in
+the log and the trace.
+
+- `events/`: what happened, in words.
+- `logs/`: every JSON line the runner wrote to stdout, to the last (`exit`, with the reason). A crash is an
+  `error` line with the event `panic` and its `place` in the code.
+- `traces/`: one line for each thing, by `kind`. `model` is a call to the model, with the whole
+  instructions it started with, or why it dropped. `told` is what was said to the model later, `wrote` what it
+  wrote on the picture, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
+  move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played, and
+  `hold` why the device was kept from moving (`on`) or no longer is.
+
+They are written every ten seconds and when the run ends, in new files, on a thread of their own: a
+folder that is slow or gone holds up neither the device nor the run. Up to 4 MB of the log and 20,000 lines
+of the trace wait for a folder that cannot be written. A run that is killed loses the last ten seconds, and
+one that was never taken in, or could not read its environment, leaves nothing here: the container host's
+copy of stdout is all there is of it. The log has no more than stdout with `--log json`, and nothing with
+`--log text`. No key, address of a call or ID of the run, session or device is in either.
 
 ## How the agent speaks
 

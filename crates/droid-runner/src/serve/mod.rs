@@ -24,6 +24,7 @@ pub mod journal;
 mod keeper;
 pub mod pocket;
 pub mod real;
+pub mod records;
 pub mod reporter;
 pub mod speech;
 pub mod tasks;
@@ -40,17 +41,20 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use droid_devices::{DeviceDriver, Robot as _};
-use droid_model::{CallSetup, Frames, Model, Size, Stop};
+use droid_model::{CallSetup, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Directions, Exit, ExitReason, RunCallError, RunStatus, TaskStatus, ViewerOffer,
 };
+use serde_json::json;
 
 use self::device::{DeviceSlot, Hold};
+pub use self::ending::LAST_RECORDS;
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
 use self::hearing::Hearing;
 use self::journal::Journal;
 use self::keeper::Keeper;
+use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
 use self::tasks::{Said, Tasks, guide, read_line};
@@ -58,7 +62,6 @@ use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
 use crate::panel::Panel;
-use crate::timeline::Timeline;
 use crate::viewers::Viewers;
 
 /// The panel the model sees, a size it is sent unscaled.
@@ -114,6 +117,8 @@ pub struct Deps {
     pub stop: Stop,
     /// An empty folder on the container's own disk, for the model's memory while the run lasts.
     pub work: PathBuf,
+    /// Takes the run's trace, and writes it and the log. The caller [finishes](Records::finish) it.
+    pub records: Records,
 }
 
 /// Runs until something ends the run, reports that and returns it.
@@ -208,6 +213,7 @@ struct Run<'a> {
     reporter: Option<Reporter>,
     folder: Folder,
     keeper: Keeper,
+    records: Records,
     memory: PathBuf,
     camera: CameraWatch,
     call: CallWatch,
@@ -255,7 +261,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<'a> Run<'a> {
     fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
-        let Deps { control, model, driver, voice, journal, time, stop, work } = deps;
+        let Deps { control, model, driver, voice, journal, time, stop, work, records } = deps;
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
         Run {
@@ -271,6 +277,7 @@ impl<'a> Run<'a> {
             reporter: Some(reporter),
             folder,
             keeper,
+            records,
             memory: work,
             frames,
             live: None,
@@ -395,8 +402,11 @@ impl<'a> Run<'a> {
     fn hold(&mut self, hold: Hold, on: bool) {
         if let Some(live) = &self.live
             && live.slot.hold(hold, on)
-            && on
         {
+            self.records.trace().row("hold", json!({ "why": hold.why(), "on": on }));
+            if !on {
+                return;
+            }
             live.app.controls().stop();
             if let Some(speech) = &live.speech {
                 speech.hush();
@@ -427,6 +437,7 @@ impl<'a> Run<'a> {
                         // Not before: a run before this one may have been saving until now.
                         self.remember();
                         self.accepted = true;
+                        self.records.begin();
                         self.camera.begin(self.time.now());
                     }
                     // Not `now`: reading the saves can have taken minutes.
@@ -602,7 +613,7 @@ impl<'a> Run<'a> {
         slot.hold(Hold::TakenOver, self.paused);
         let macros = self.folder.device(&self.env.endpoint_id);
         let panel = Panel::new(PANEL.width, PANEL.height);
-        let app = App::start_with(slot.parts(), self.frames.clone(), panel, Arc::new(Timeline::memory()), &macros)
+        let app = App::start_with(slot.parts(), self.frames.clone(), panel, Arc::clone(self.records.trace()), &macros)
             .map_err(|e| End::now(ExitReason::InternalError, format!("The panel could not be started: {e}")))?;
         let viewers = Arc::clone(&self.viewers);
         app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
@@ -633,6 +644,7 @@ impl<'a> Run<'a> {
         match self.call.look(now)? {
             None => {}
             Some(CallNews::Open) => {
+                self.records.trace().row("model", json!({ "what": "open" }));
                 let told = std::mem::take(&mut self.told);
                 for number in told {
                     self.started(number, now);
@@ -654,6 +666,7 @@ impl<'a> Run<'a> {
             }
             Some(CallNews::Dropped(reason)) => {
                 self.actions = 0;
+                self.records.trace().row("model", json!({ "what": "dropped", "why": reason }));
                 self.journal.note(EventKind::Error, format!("The call to the model ended ({reason}); calling again"), None);
             }
         }
@@ -682,12 +695,13 @@ impl<'a> Run<'a> {
                 instructions.push_str("\n\n");
                 instructions.push_str(&task.line());
             }
+            self.records.trace().row("model", json!({ "what": "calling", "instructions": instructions }));
             self.told = open.iter().map(|t| t.number).collect();
             let setup = CallSetup {
                 surface: self.frames.surface(),
                 hears: self.hearing.for_call(),
                 input: Box::new(live.app.input()),
-                writes: live.speech.as_ref().map(Speech::writer),
+                writes: live.speech.as_ref().map(|speech| self.noted(speech.writer())),
                 instructions,
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
@@ -728,7 +742,18 @@ impl<'a> Run<'a> {
 
     /// Says something to the model, if it is there.
     fn tell(&mut self, text: &str) -> bool {
-        self.call.say(text)
+        let ok = self.call.say(text);
+        self.records.trace().row("told", json!({ "text": text, "ok": ok }));
+        ok
+    }
+
+    /// `writes`, with what the model writes in the trace too.
+    fn noted(&self, mut writes: Writes) -> Writes {
+        let trace = Arc::clone(self.records.trace());
+        Box::new(move |text| {
+            trace.row("wrote", json!({ "text": text }));
+            writes(text);
+        })
     }
 
     fn started(&mut self, number: usize, now: Duration) {
@@ -830,6 +855,7 @@ impl<'a> Run<'a> {
         if now >= self.due.events {
             self.due.events = now + EVENTS_EVERY;
             self.write_events();
+            self.records.write();
             // Closing a viewer's connection may take a moment too.
             let viewers = Arc::clone(&self.viewers);
             self.keeper.run(move |_| viewers.tidy());

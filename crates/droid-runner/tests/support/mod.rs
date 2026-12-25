@@ -9,13 +9,15 @@ use std::time::{Duration, Instant};
 
 use droid_model::Stop;
 use droid_runner::controls::Clock;
+use droid_runner::log::{Log, LogFormat};
 use droid_runner::panel::{Field, Panel, PanelButton};
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
 use droid_runner::serve::journal::Journal;
+use droid_runner::serve::records::Records;
 use droid_runner::serve::speech::Voice;
 use droid_runner::serve::time::RunTime;
-use droid_runner::serve::{Deps, serve};
+use droid_runner::serve::{Deps, LAST_RECORDS, serve};
 use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
 use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs, ToneVoice};
 
@@ -107,6 +109,8 @@ pub struct Rig {
     pub voice: ToneVoice,
     pub stop: Stop,
     pub env: RunEnv,
+    /// The log and the trace cannot be written while this is held.
+    pub records: Arc<Mutex<()>>,
     folder: Arc<tempfile::TempDir>,
     run: Option<JoinHandle<Exit>>,
 }
@@ -169,6 +173,7 @@ impl Rig {
             voice: ToneVoice::new(),
             stop: Stop::new(),
             env,
+            records: Arc::default(),
             folder,
             run: None,
         };
@@ -177,6 +182,17 @@ impl Rig {
         let journal = Journal::new(&rig.env.session, rig.env.run_number, time.clone());
         rig.device.log_to(journal.commands());
         let work = tempfile::tempdir().unwrap();
+        let log = Log::new(LogFormat::Json, Box::new(std::io::sink()));
+        for secret in rig.env.secrets() {
+            log.redact(secret);
+        }
+        let (agent, held) = (Folder::new(&rig.env.folder, "SCRIPTED", &rig.env.session, rig.env.run_number), Arc::clone(&rig.records));
+        let put = move |what: &str, part: u32, ending: &str, bytes: &[u8]| {
+            drop(held.lock().unwrap());
+            agent.write_piece(what, part, ending, bytes)
+        };
+        let records = Records::through(Arc::new(put), &log);
+        log.say("state", "the test's run is starting");
         let deps = Deps {
             control: Arc::new(rig.port_os.clone()),
             model: Arc::new(rig.model.clone()),
@@ -186,10 +202,13 @@ impl Rig {
             time,
             stop: rig.stop.clone(),
             work: work.path().to_owned(),
+            records: records.clone(),
         };
         let env = rig.env.clone();
         let run = move || {
             let exit = serve(&env, deps);
+            log.say("exit", &exit.message);
+            let _ = records.finish(LAST_RECORDS.1);
             drop(work);
             exit
         };
@@ -383,6 +402,13 @@ impl Rig {
         events.sort_by_key(|e| e.sequence);
         assert_eq!(events.iter().map(|e| e.sequence).collect::<Vec<_>>(), (1..=events.len() as u64).collect::<Vec<_>>(), "no gap");
         events
+    }
+
+    /// The lines of this run's `logs` or `traces`, in order.
+    pub fn recorded(&self, what: &str) -> Vec<serde_json::Value> {
+        let piece = |n: u32| self.path().join(format!("{what}/4f0d/{:08}-{n:04}.jsonl", self.env.run_number));
+        let pieces = (1..).map_while(|n| std::fs::read_to_string(piece(n)).ok());
+        pieces.flat_map(|p| p.lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<_>>()).collect()
     }
 
     pub fn wrote(&self, kind: EventKind, text: &str) -> bool {

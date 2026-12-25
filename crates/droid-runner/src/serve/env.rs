@@ -175,6 +175,7 @@ impl RunEnv {
             self.chatgpt_token.as_str(),
             self.chatgpt_account.as_str(),
             self.endpoint_id.as_str(),
+            self.run_id.as_str(),
         ];
         if let Some(relay) = &self.relay {
             all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
