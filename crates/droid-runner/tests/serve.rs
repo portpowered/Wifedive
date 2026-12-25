@@ -9,7 +9,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::ModelError;
+use droid_model::{Key, ModelError};
 use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
@@ -83,7 +83,11 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     assert_eq!(rig.model.remembered().as_deref(), Some("the ball is red"));
     let first = &rig.model.told()[0];
     assert!(first.contains("Task 1: find the ball") && !first.contains("Task 2"), "only what was left: {first}");
-    assert!(first.contains("look around before you act") && first.contains("The run ended: Quiet for 10 minutes"), "{first}");
+    assert!(
+        first.contains("look around before you act, and stay still while you have no task")
+            && first.contains("The run ended: Quiet for 10 minutes"),
+        "{first}"
+    );
     assert!(!first.contains("no name yet"), "{first}");
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
@@ -102,6 +106,7 @@ fn a_task_settled_as_the_call_opens_stays_settled() {
     let rig = Rig::at_once("say hello", "done 1 said it", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
+    until("the save to be written", || rig.saved().is_some());
     let tasks = rig.saved().unwrap().state.tasks;
     assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
 }
@@ -149,6 +154,89 @@ fn a_person_takes_over_and_hands_back() {
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
     assert!(rig.wrote(EventKind::PersonTookOver, "took over"));
+}
+
+#[test]
+fn a_device_handed_back_waits_when_there_is_nothing_to_do() {
+    let hand_over = |rig: &Rig| {
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+        rig.port_os.want(DesiredState::Running);
+        rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    };
+    let rig = Rig::working(&Plan::default());
+    hand_over(&rig);
+    until("the model to carry on", || rig.told("look around, then carry on"));
+    assert!(!rig.told("stay still and wait for one"));
+
+    rig.types("done 1 found it");
+    rig.pass_until("the task to be settled", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
+    hand_over(&rig);
+    until("the model to wait", || rig.told("You have no task now: stay still and wait for one"));
+    assert_eq!(rig.model.told().iter().filter(|t| t.contains("carry on")).count(), 1);
+}
+
+#[test]
+fn a_camera_has_no_dock_to_be_sent_to() {
+    let camera = |rig: &Rig| rig.device.drives(false);
+    let mut rig = Rig::start(&Plan::default(), |rig| {
+        camera(rig);
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    let first = &rig.model.told()[0];
+    assert!(first.contains("Tilt up/down") && !first.contains("vacuum"), "its own guide: {first}");
+    // The buttons in the place of Forward and Back.
+    rig.clicks(PanelButton::TiltUp);
+    until("the tilt", || rig.device.count("tilt") == 1);
+    rig.types("L45 D20");
+    until("the turn and the tilt", || rig.moves() == 1 && rig.device.count("tilt") == 2);
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(!exit.message.contains("dock"), "{exit:?}");
+    assert_eq!(rig.device.count("home"), 0);
+    assert!(!rig.saved().unwrap().state.away_from_dock);
+}
+
+#[test]
+fn an_arrow_key_tilts_a_camera_once_however_long_it_is_held() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.drives(false);
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    for (n, key) in [(1, Key::ARROW_UP), (2, Key::ARROW_DOWN)] {
+        assert!(rig.model.key(key, true) && rig.model.key(key, true));
+        until("the tilt", || rig.device.count("tilt") == n);
+        assert!(rig.model.key(key, false));
+    }
+    // Whatever else the keys did went before this line.
+    rig.types("U5");
+    until("the last tilt", || rig.device.count("tilt") >= 3);
+    assert_eq!((rig.device.count("tilt"), rig.moves()), (3, 0));
+}
+
+#[test]
+fn a_camera_saved_as_away_from_its_dock_is_not() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.saved().unwrap().state.away_from_dock);
+    let mut rig = rig.next(|rig| rig.device.drives(false));
+    rig.ready();
+    let homes = rig.device.count("home");
+    rig.port_os.want(DesiredState::Ended);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert!(!exit.message.contains("dock"), "{exit:?}");
+    assert_eq!(rig.device.count("home"), homes);
+    assert!(!rig.saved().unwrap().state.away_from_dock);
 }
 
 #[test]

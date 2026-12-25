@@ -154,6 +154,14 @@ impl ScriptedModel {
         lock(&self.0).at_once = Some((field, line.to_owned()));
     }
 
+    /// Presses `key` or lets it go; whether there was a call to do it.
+    #[must_use]
+    pub fn key(&self, key: Key, down: bool) -> bool {
+        self.act(|call| {
+            let _ = call.setup.input.key(key, down);
+        })
+    }
+
     /// Clicks at `at` on the panel; whether there was a call to do it.
     #[must_use]
     pub fn click(&self, at: (u32, u32)) -> bool {

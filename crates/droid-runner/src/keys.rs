@@ -1,5 +1,5 @@
 //! The model's keys: arrows drive (held while down), Space turns around, 1 to 3 play the sounds,
-//! Esc is STOP. While a text line has focus, Enter, Backspace, Space and typed text edit it
+//! Esc is STOP. On a pan-tilt camera the up and down arrows tilt, once a press. While a text line has focus, Enter, Backspace, Space and typed text edit it
 //! instead (see `app`), but Esc still stops. Keys are Windows virtual-key codes, the codes the
 //! Skydive input carries.
 

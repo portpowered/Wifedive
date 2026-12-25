@@ -24,12 +24,18 @@ Each release also calls out every change to permissions, data retention, network
 - `skydive-roborock check` names a bad `--turn` as `join` does: `RELAY_UNREACHABLE` when the name
   does not resolve or has no IPv4 address, and `USAGE` (exit code 2) when it is not `host:port`. Both
   were `TURN_NO_ANSWER` (exit code 1).
+- The panel for a pan-tilt camera (`skydive-roborock --pan-tilt`, `droid-runner`) has Tilt up and Tilt
+  down in place of Forward and Back, which it always refused, and no GO HOME. Its up and down arrow keys
+  tilt, and its help line and the model's guide name what a camera can do.
 
 ### Fixed
 
 - A camera and a Skydive call connect from a container whose only address is link-local
   (169.254.0.0/16), as some hosts give it. They failed with `the packet path has no ICE candidate` and
   `ICE bad candidate: invalid ip`.
+- A tilt counts in the panel's `last done`, and a good one clears the last error, as a move does.
+- A droid that a person hands back without an open task is told to stay still and wait, not to carry on.
+- A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
 

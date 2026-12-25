@@ -38,9 +38,9 @@ impl Hearing {
         }
     }
 
-    /// Lets go of the device; it is closed once this is dropped.
+    /// Hears nothing more of the device, and lets go of it: it is closed once this is dropped.
     pub fn stop(&mut self) -> Option<MicPump> {
-        self.device.take()
+        self.device.take().inspect(MicPump::shut)
     }
 
     /// Whether the device is heard.

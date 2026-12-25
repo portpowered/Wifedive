@@ -106,6 +106,18 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
 }
 
 #[test]
+fn a_device_that_is_let_go_is_not_heard_while_it_is_being_closed() {
+    let device = ScriptedDevice::new();
+    device.drives(false);
+    let mut hearing = Hearing::new(None);
+    hearing.listen(device.open().unwrap().as_ref());
+    let closing = hearing.stop().unwrap();
+    let _ = device.hear(&BLOCK);
+    until("the microphone's thread to leave", || !device.hear(&BLOCK));
+    assert_eq!(closing.stats().passed, 0);
+}
+
+#[test]
 fn nobody_listens_after_the_run() {
     let mut rig = run(false, None);
     rig.stop.stop();

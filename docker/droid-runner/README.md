@@ -80,7 +80,11 @@ to mend what broke.
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
 seconds. A device that is on its way to its dock when its run ends goes on.
 
-A device that a person has taken over is never sent to its dock.
+A device that a person has taken over is never sent to its dock, and a camera has none. When the person hands
+the device back, the agent carries on with its open tasks; without one it is told to stay still and wait.
+
+For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
+Back, and no GO HOME. The up and down arrow keys tilt it too.
 
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|

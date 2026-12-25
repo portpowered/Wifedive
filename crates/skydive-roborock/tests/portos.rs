@@ -912,6 +912,8 @@ fn a_pan_tilt_rig_pans_the_camera_on_turns_and_never_drives() {
     until("the tilts in the timeline", || {
         timeline.rows("move").iter().filter(|r| r["tilted_deg"].as_f64().is_some_and(|t| t != 0.0)).count() == 2
     });
+    let status = app.controls().status();
+    assert_eq!((status.running, status.last_done), (None, Some(3)), "the tilts are counted like the pan before them");
 
     app.stop();
     rig.stop();

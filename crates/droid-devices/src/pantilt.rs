@@ -18,7 +18,7 @@ use crate::robot::{MoveCmd, Moved, Robot, RobotError};
 
 /// What the model is told first in a pan-tilt run.
 pub const PAN_TILT_GUIDE: &str = "This is a pan-tilt camera on a shelf, not a robot: a turn (L45, R90, Turn left) pans it by that \
-angle, and U20/D20 on the move line tilt it up or down. It cannot drive, so forward, back and GO HOME are refused. Sounds play on \
+angle, and Tilt up, Tilt down or U20/D20 on the move line tilt it. It cannot drive and has no dock. Sounds play on \
 its speaker, and you hear its microphone. ";
 
 /// How long a `step-ptz` may take to answer: the camera turns at most 360° a step.
@@ -154,6 +154,9 @@ impl Robot for PanTiltCamera {
     /// Nothing: a camera has no remote-control session.
     fn end_session(&self) -> Result<(), RobotError> {
         Ok(())
+    }
+    fn pan_tilts(&self) -> bool {
+        true
     }
     fn first_note(&self) -> Option<&'static str> {
         Some(PAN_TILT_GUIDE)

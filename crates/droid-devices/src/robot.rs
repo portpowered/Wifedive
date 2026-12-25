@@ -137,8 +137,11 @@ pub trait Robot: Send + Sync {
     fn stationary(&self) -> bool {
         false
     }
-    /// What the model is told about this robot before the panel guide, when it is not a robot
-    /// that drives (a stationary run, a pan-tilt camera).
+    /// Whether this is a pan-tilt camera: it turns and tilts where it is, cannot drive, and has no
+    /// dock.
+    fn pan_tilts(&self) -> bool {
+        false
+    }
     /// Tilts a pan-tilt camera by `degrees` (positive up) and waits until it has. A robot cannot.
     ///
     /// # Errors
@@ -147,6 +150,8 @@ pub trait Robot: Send + Sync {
         let _ = (seq, degrees);
         Err(RobotError::OutOfRange("this robot cannot tilt: U and D are for a pan-tilt camera".into()))
     }
+    /// What the model is told about this robot before the panel guide, when it is not a robot
+    /// that drives (a stationary run, a pan-tilt camera).
     fn first_note(&self) -> Option<&'static str> {
         None
     }

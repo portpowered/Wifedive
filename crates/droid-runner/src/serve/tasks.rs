@@ -191,6 +191,13 @@ pub fn guide(may_pick_name: bool, speaks: bool, hears: bool) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_model_answers_people_only_when_it_hears_and_speaks() {
+        for (speaks, hears) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_eq!(guide(false, speaks, hears).contains("Answer who talks to you"), speaks && hears, "{speaks} {hears}");
+        }
+    }
+
     fn asked(id: &str, status: TaskStatus) -> AgentTask {
         AgentTask { id: id.into(), text: format!("do {id}"), status, note: None }
     }

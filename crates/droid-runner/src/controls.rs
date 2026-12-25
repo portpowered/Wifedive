@@ -134,6 +134,8 @@ pub struct ControlStatus {
     pub going_home: bool,
     /// A stationary run (`--stationary`): the robot refuses every move and sound.
     pub stationary: bool,
+    /// A pan-tilt camera: it turns and tilts, and nothing drives.
+    pub pan_tilts: bool,
 }
 
 /// One move, for the latency timeline.
@@ -346,7 +348,7 @@ impl Controls {
         let now = clock.now();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                status: ControlStatus { stationary: robot.stationary(), ..ControlStatus::default() },
+                status: ControlStatus { stationary: robot.stationary(), pan_tilts: robot.pan_tilts(), ..ControlStatus::default() },
                 pending: None,
                 next_seq: 1,
                 dropped_clicks: 0,
@@ -1159,10 +1161,7 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
                 state.status.last_error = None;
             }
             Err(e) => {
-                if !matches!(
-                    e,
-                    RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_)
-                ) {
+                if answered(e) {
                     state.status.last_done = Some(seq);
                 }
                 tracing::warn!(seq, motion = ?motion, error = %e, "move failed");
@@ -1172,6 +1171,11 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         }
     }
     shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
+}
+
+/// Whether the robot itself refused, rather than something on the way to it.
+fn answered(e: &RobotError) -> bool {
+    !matches!(e, RobotError::Unavailable(_) | RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutcomeUnknown(_))
 }
 
 /// One queued entry: a move sent and answered on accept, a batch sent from its own thread (it
@@ -1267,9 +1271,24 @@ fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generat
     let result = shared.robot.tilt(seq, degrees);
     if let Err(e) = &result {
         tracing::warn!(seq, what = %label, error = %e, "tilt failed");
+    }
+    {
         let mut state = shared.lock();
-        state.status.last_error = Some(format!("{label}: {e}"));
-        state.queue.clear();
+        if state.generation == generation {
+            if result.is_ok() {
+                // The camera takes its steps in turn: a pan before this one is over too.
+                state.status.running = None;
+                state.driving_until = state.driving_until.min(shared.clock.now());
+            }
+            state.status.last_error = result.as_ref().err().map(|e| format!("{label}: {e}"));
+            if result.is_err() {
+                state.queue.clear();
+            }
+        }
+        // A move that still runs is done after this one.
+        if state.status.running.is_none() && result.as_ref().err().is_none_or(answered) {
+            state.status.last_done = Some(seq);
+        }
     }
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     shared.record(&MoveRecord { seq, motion: None, steps, what: label.to_owned(), pressed: asked, sent, done: Instant::now(), result });
