@@ -298,8 +298,11 @@ impl Rig {
         }
         let exit = self.run.take().unwrap().join().unwrap();
         assert_eq!(self.port_os.status(), if self.port_os_answers() { Some(RunStatus::Exited) } else { self.port_os.status() });
-        let (opened, closed) = self.device.opened();
-        assert_eq!(opened, closed, "every camera session is closed");
+        // A camera that stopped is closed on a thread of its own, which may outlast the run.
+        until("every camera session to be closed", || {
+            let (opened, closed) = self.device.opened();
+            opened == closed
+        });
         assert!(!self.model.in_call(), "the call is over");
         exit
     }

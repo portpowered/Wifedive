@@ -123,7 +123,7 @@ pub struct ControlStatus {
     /// The `seq` of the last move whose reply came (carried out or refused by the robot), or that
     /// ran out or was taken over.
     pub last_done: Option<u64>,
-    /// The last error (a refused line, a full queue, a robot error), cleared by the next move sent.
+    /// The last error (a refused line, a full queue, a robot error), cleared by the next line taken or move sent.
     pub last_error: Option<String>,
     /// The drive button held down.
     pub held: Option<Motion>,
@@ -585,16 +585,23 @@ impl Controls {
                 return Err(LineError {
                     index: *index,
                     token: (*tok).to_owned(),
-                    reason: format!("queue full: {} s of driving, at most {} s", secs(total), secs(QUEUE_CAP_MS)),
+                    reason: format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(QUEUE_CAP_MS)),
                 });
             }
         }
         let labelled = tokens.into_iter().flat_map(|(_, tok, steps)| steps.into_iter().map(move |s| (tok.to_owned(), s)));
         let entries = entries(labelled, self.shared.batch, true, asked);
+        // The line before this one may have been refused: that is past.
+        state.status.last_error = None;
         enqueue(&mut state, entries, now);
         drop(state);
         self.shared.wake.notify_all();
         Ok(())
+    }
+
+    /// Forgets the last error: something else has worked since.
+    pub fn clear_error(&self) {
+        self.shared.lock().status.last_error = None;
     }
 
     /// Queues a macro's items (already looked up, at its scale) after what is queued. A macro may
@@ -629,7 +636,7 @@ impl Controls {
             }
             let total = state.ahead_ms(now).saturating_add(steps_ms(&steps));
             if total > cap_ms {
-                return Err(format!("queue full: {} s of driving, at most {} s", secs(total), secs(cap_ms)));
+                return Err(format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(cap_ms)));
             }
             let entries = entries(steps.into_iter().map(|s| ("macro".to_owned(), s)), self.shared.batch, false, Instant::now());
             enqueue(&mut state, entries, now);
@@ -2131,6 +2138,7 @@ mod tests {
         assert_eq!(q.controls.status().queued_ms, 4000, "a refused line leaves the queue as it was");
         assert!(q.controls.status().last_error.is_some_and(|m| m.contains("queue full")));
         assert_eq!(q.controls.run_line("F0.6"), Ok(()), "exactly 6 s is allowed");
+        assert_eq!(q.controls.status().last_error, None, "a line that is taken clears the refused one's error");
         assert_eq!(q.controls.status().queued_ms, 6000);
         assert!(q.controls.run_line("W0.5").is_err_and(|e| e.index == 0));
         q.release();
