@@ -576,10 +576,10 @@ impl<'a> Run<'a> {
                 let microphone = self.hearing.stop();
                 // The stop goes before the goodbye, and the device may answer neither.
                 let close = move || {
-                    drop(microphone);
                     if let Some(Err(e)) = slot.map(|slot| slot.stop()) {
                         tracing::warn!(error = %e, "the device did not take the stop");
                     }
+                    drop(microphone);
                     if theirs { device.let_go() } else { device.close() }
                 };
                 if let Err(e) = std::thread::Builder::new().name("droid-device-close".into()).spawn(close) {

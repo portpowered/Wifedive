@@ -5,7 +5,14 @@
 
 mod support;
 
-use support::{Plan, Rig, SECOND, until};
+use std::time::Duration;
+
+use droid_devices::DeviceDriver as _;
+use droid_model::{Button, CallSetup, Frame, InputError, InputSink, Key, Model as _, Size, SkydiveAccess, SkydiveModel, Stop};
+use droid_runner::serve::hearing::Hearing;
+use portos_testkit::droid::ScriptedDevice;
+use portos_testkit::skydive::{FakeSkydive, Script};
+use support::{Plan, Rig, until};
 
 const BLOCK: [i16; 960] = [1000; 960];
 const HEARS: &str = "You hear what the device's microphone hears";
@@ -37,12 +44,65 @@ fn a_camera_and_a_call_opened_again_are_joined_again() {
     let rig = run(false, None);
     rig.device.freeze();
     rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
-    rig.pass(SECOND);
-    until("the new camera session to be heard", || heard(&rig));
+    until("the new camera session to be heard", || rig.device.hear(&BLOCK));
 
     rig.model.drop_call("scripted");
     rig.pass_until("another call", || rig.model.calls() == 2 && rig.model.in_call());
     assert!(heard(&rig));
+}
+
+/// Takes whatever the model does.
+struct Ignored;
+
+impl InputSink for Ignored {
+    fn pointer(&mut self, _: u32, _: u32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn button(&mut self, _: Button, _: bool) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn wheel(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn key(&mut self, _: Key, _: bool) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn text(&mut self, _: &str) -> Result<(), InputError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
+    let device = ScriptedDevice::new();
+    device.drives(false);
+    let mut hearing = Hearing::new(None);
+    hearing.listen(device.open().unwrap().as_ref());
+    // Not silence, which is a packet of a few bytes.
+    let wave: Vec<i16> = (0..960).map(|i| (i % 120) * 100).collect();
+    for call in ["the first call", "the second call"] {
+        let fake = FakeSkydive::start(Script::press_a());
+        let model = SkydiveModel::new(SkydiveAccess::Loopback { endpoint: fake.endpoint(), address: std::net::Ipv4Addr::LOCALHOST.into() });
+        let (surface, frames) = droid_model::surface(Size::new(320, 192));
+        let pixels = vec![90; 320 * 192 * 4];
+        frames.push(Frame::Rgba { width: 320, height: 192, stride: 320 * 4, pixels: &pixels });
+        let setup = CallSetup {
+            surface,
+            hears: hearing.for_call(),
+            input: Box::new(Ignored),
+            writes: None,
+            instructions: "press a".into(),
+            memory: None,
+            stop: Stop::new(),
+        };
+        let open = model.start(setup).unwrap();
+        until(call, || {
+            assert!(device.hear(&wave));
+            std::thread::sleep(Duration::from_millis(20)); // the microphone's pace
+            fake.audio().iter().filter(|p| p.len > 50).count() >= 5
+        });
+        open.end();
+    }
 }
 
 #[test]
