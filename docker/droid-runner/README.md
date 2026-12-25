@@ -47,7 +47,9 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
-(default `stun.l.google.com:19302`). `--log text` writes for people. `RUST_LOG` sets how much is logged.
+(default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
+turn until one answers. A container that has only a link-local address (169.254.0.0/16) offers 192.0.2.1 in its
+place, and its public address. `--log text` writes for people. `RUST_LOG` sets how much is logged.
 Keys, IDs and session descriptions are never logged.
 
 ## Running it
