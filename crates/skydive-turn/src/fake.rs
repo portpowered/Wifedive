@@ -354,7 +354,13 @@ impl FakeTurnServer {
 
     /// Like [`FakeTurnServer::spawn_tcp`], returning the bind error.
     pub fn try_spawn_tcp(username: impl Into<String>, password: impl Into<String>) -> io::Result<FakeTurnServer> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        FakeTurnServer::try_spawn_tcp_on(Ipv4Addr::LOCALHOST.into(), username, password)
+    }
+
+    /// Like [`FakeTurnServer::try_spawn_tcp`], listening on `address`. The addresses it gives out
+    /// stay on 127.0.0.1.
+    pub fn try_spawn_tcp_on(address: IpAddr, username: impl Into<String>, password: impl Into<String>) -> io::Result<FakeTurnServer> {
+        let listener = TcpListener::bind((address, 0))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         FakeTurnServer::run(addr, Front::Tcp { listener, clients: HashMap::new() }, FakeTurn::new(username, password))

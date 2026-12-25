@@ -1,4 +1,19 @@
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+
+/// Offered in place of a link-local IPv4 address: one kept for documentation (RFC 5737), which no
+/// real peer has.
+const STAND_IN: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+/// The address ICE is told for `ip`. str0m refuses a link-local IPv4 address, which is all some
+/// containers have, so such an address gets a stand-in, as in
+/// `skydive_rtc`'s `UdpPath`. A peer elsewhere cannot send to either: it answers the address our
+/// checks come from.
+pub(super) fn ice_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) if v4.is_link_local() => STAND_IN.into(),
+        _ => ip,
+    }
+}
 
 /// The send buffer asked of the system, so a burst of datagrams (a keyframe) is queued by the
 /// system rather than block `send_to` on the link thread.
@@ -37,5 +52,21 @@ pub(super) fn is_rtp(datagram: &[u8]) -> bool {
     match datagram {
         [first, second, ..] => RTP_FIRST_BYTE.contains(first) && !RTCP_PAYLOAD_TYPES.contains(&(second & PAYLOAD_TYPE_MASK)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv6Addr;
+
+    use super::*;
+
+    #[test]
+    fn only_a_link_local_ipv4_address_gets_a_stand_in() {
+        assert_eq!(ice_ip(Ipv4Addr::new(169, 254, 8, 1).into()), IpAddr::from(STAND_IN));
+        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(169, 253, 8, 1)] {
+            assert_eq!(ice_ip(ip.into()), IpAddr::from(ip));
+        }
+        assert_eq!(ice_ip(Ipv6Addr::LOCALHOST.into()), IpAddr::from(Ipv6Addr::LOCALHOST));
     }
 }

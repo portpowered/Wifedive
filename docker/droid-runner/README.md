@@ -23,7 +23,9 @@ released image next to `droid-mock`: a control plane, a robot in a simulated roo
 with a WebRTC camera, a scripted model, a TURN relay and a viewer. The two containers share a network
 namespace that has only a loopback address, so nothing real can be reached and no key is real.
 `--loopback` is what lets the runner use plain HTTP there; `PORTOS_API_URL` and `MODEL_URL` must then be
-loopback addresses. A deployment never sets it.
+loopback addresses. A deployment never sets it. `--loopback=ADDRESS` offers the media from that address of
+the machine: the test does a second run from a link-local one (169.254.0.0/16), all the address some
+hosts give a container, on a network that leads nowhere.
 
 The same run is a Rust test, `cargo test -p droid-runner --test binary`. Each failure, and a whole day
 on a clock the test moves, is in `cargo test -p droid-runner --test serve`.

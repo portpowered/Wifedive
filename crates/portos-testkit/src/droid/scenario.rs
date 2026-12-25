@@ -1,8 +1,9 @@
 //! Everything around a real runner, in its own process or container: Port OS, a robot in a
 //! simulated room, a model that drives it, a relay and somebody who watches. All of it is on the
 //! loopback address, which a container shares with the runner's when both are in one network
-//! namespace.
+//! namespace. The relay can be on another address of that namespace.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -45,10 +46,20 @@ impl Scenario {
     /// # Errors
     /// Something could not be started.
     pub fn start() -> std::io::Result<Scenario> {
+        Scenario::start_with_relay_on(Ipv4Addr::LOCALHOST.into())
+    }
+
+    /// [`Scenario::start`] with the relay on `address`, so that the connections to it come from
+    /// there too.
+    ///
+    /// # Errors
+    /// Something could not be started.
+    pub fn start_with_relay_on(address: IpAddr) -> std::io::Result<Scenario> {
         let port_os = ScriptedPortOs::new();
         port_os.ask(TASK, "drive forward a little");
         let server = FakePortOs::start(0, port_os.clone(), Keys { device: DEVICE_KEY.into(), report: REPORT_KEY.into() })?;
-        Ok(Scenario { port_os, server, model: FakeSkydive::start(drives()), relay: FakeTurnServer::try_spawn_tcp(RELAY_USER, RELAY_KEY)? })
+        let relay = FakeTurnServer::try_spawn_tcp_on(address, RELAY_USER, RELAY_KEY)?;
+        Ok(Scenario { port_os, server, model: FakeSkydive::start(drives()), relay })
     }
 
     /// The environment the runner is started with; `folder` is the agent's, as the runner sees it.
