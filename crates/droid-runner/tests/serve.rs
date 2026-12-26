@@ -214,9 +214,10 @@ fn a_task_the_first_message_had_is_done_once_the_model_rests() {
     let rig = Rig::at_once("say hello", "name Rover", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
-    until("the save to be written", || rig.saved().is_some());
-    let tasks = rig.saved().unwrap().state.tasks;
-    assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
+    // An earlier save, for the name, has the task still open, and a slow folder gets the next one later.
+    rig.pass_until("a save with the task done", || {
+        rig.saved().is_some_and(|save| save.state.tasks.iter().map(|t| t.status).eq([TaskStatus::Done]))
+    });
 }
 
 #[test]
