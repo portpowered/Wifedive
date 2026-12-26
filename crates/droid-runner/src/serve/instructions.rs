@@ -5,7 +5,7 @@ use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_model::Effort;
 use serde::Serialize;
 
-use super::tasks::{OBEY_STOP, PICK_A_NAME, behavior};
+use super::tasks::{END_WHEN_ASKED, OBEY_STOP, PICK_A_NAME, behavior};
 use crate::Steps;
 use crate::app::{device_guide, macros_note};
 use crate::macros::Book;
@@ -71,7 +71,7 @@ pub struct Facts<'a> {
 }
 
 /// The device's guide, the behaviour, and what is added whether or not they were replaced: a replaced
-/// text cannot know which macros there are, that this run is silent, that a spoken stop needs it, or that the droid has no name.
+/// text cannot know which macros there are, that this run is silent, that a spoken stop needs it, how the session is ended, or that the droid has no name.
 #[must_use]
 pub fn opening(facts: Facts<'_>) -> String {
     let mut parts = vec![facts.device, macros_note(facts.book, MACROS_MAX)];
@@ -89,6 +89,7 @@ pub fn opening(facts: Facts<'_>) -> String {
     if facts.hears {
         parts.push(OBEY_STOP.into());
     }
+    parts.push(END_WHEN_ASKED.into());
     if facts.may_pick_name {
         parts.push(PICK_A_NAME.into());
     }
@@ -119,7 +120,10 @@ mod tests {
         assert!(camera.starts_with("CAMERA.\n\nPinned macros:") && !camera.contains("VACUUM."), "{camera}");
         assert!(vacuum.starts_with("VACUUM.") && !vacuum.contains("CAMERA."), "{vacuum}");
         for text in [&camera, &vacuum] {
-            assert!(text.contains("BE NICE.") && text.contains(OBEY_STOP) && text.contains("`name Rover`"), "{text}");
+            assert!(
+                text.contains("BE NICE.") && text.contains(OBEY_STOP) && text.contains(END_WHEN_ASKED) && text.contains("`name Rover`"),
+                "{text}"
+            );
             assert!(!text.contains("BUILT IN.") && !text.contains(&behavior(true, true)), "{text}");
         }
         assert!(told(&Replaced::default(), true, true).contains(&behavior(true, true)));

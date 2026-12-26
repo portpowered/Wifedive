@@ -155,6 +155,11 @@ pub fn behavior(speaks: bool, hears: bool) -> String {
 /// a spoken stop work, and the owner's own text must not lose them.
 pub const OBEY_STOP: &str = "If somebody says stop, press Esc at once.";
 
+/// What every model is told, whatever the owner wrote: ending the session is nothing it can guess, nor do
+/// unasked.
+pub const END_WHEN_ASKED: &str = "If you are asked to end the session or to switch yourself off, click End session, then click it again. \
+                                  Never do that unasked: being told to stop is not a reason.";
+
 /// What a model without a name is told.
 pub const PICK_A_NAME: &str = "You have no name yet: pick a short friendly one now. To take it, click the MOVE line, type it as \
                                `name Rover` and press Enter.";

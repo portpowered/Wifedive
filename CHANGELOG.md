@@ -23,6 +23,7 @@ Each release also calls out every change to permissions, data retention, network
 - `droid-runner` keeps its log, crashes included, a trace of what its model was told and did, and a
   recording of what the model saw and heard in the agent's folder, for finding out what went wrong in a
   session. `RECORDING=off` keeps no recording.
+- A droid can end its session when it is asked to: its panel has an End session button, which takes two clicks.
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 
 ### Changed
