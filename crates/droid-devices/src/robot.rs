@@ -287,10 +287,28 @@ pub trait Camera: Send + Sync {
     fn latest(&self) -> Option<CameraFrame>;
 }
 
+/// Samples in one frame of a [`Line`]: 20 ms at 48 kHz.
+pub const SOUND_FRAME: usize = 960;
+
 /// The robot's speaker.
 pub trait Speaker: Send + Sync {
     /// Plays 48 kHz mono PCM. [`RobotError::SoundBusy`] while another sound plays.
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError>;
+    /// The speaker as a line for sound that is made while it plays, such as a held piano key; `None`
+    /// for one that only takes whole sounds.
+    fn line(&self) -> Option<&dyn Line> {
+        None
+    }
+}
+
+/// A speaker that takes sound frame by frame, at the pace it plays.
+pub trait Line: Send + Sync {
+    /// Whether it takes a frame now.
+    fn connected(&self) -> bool;
+    /// Hands over one frame; `false` when it was not taken.
+    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool;
+    /// Frames that have gone out since the line was opened, by anybody.
+    fn sent(&self) -> u64;
 }
 
 /// The device a panel drives: its moves, camera and speaker.

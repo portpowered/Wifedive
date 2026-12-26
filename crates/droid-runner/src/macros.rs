@@ -789,7 +789,7 @@ impl Resolver for Mutex<Book> {
 
 /// The samples of a sound macro's note line (up to 64 notes and 10 s).
 fn sound_samples(text: &str) -> Result<Vec<i16>, String> {
-    crate::sounds::saved_notes(text)
+    droid_apps::piano::saved_sound(text)
 }
 
 /// Reads `macros.json`, or says what is wrong with it (worded to follow the path).

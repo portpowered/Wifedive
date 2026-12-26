@@ -96,6 +96,7 @@ impl Run<'_> {
         });
         if end.hurry {
             // At the same time: there is none to lose.
+            self.save_notebook();
             self.save();
         }
         if !self.wait_for(HALT, halt.as_ref()) {
@@ -108,6 +109,7 @@ impl Run<'_> {
             // An ended call has written down all it remembers.
             self.call.end();
             self.wait(HANG_UP, |run| run.call.ended());
+            self.save_notebook();
             self.save();
         }
         if !self.wait(SAVE, |run| run.keeper.idle()) {

@@ -186,6 +186,20 @@ fn ms(t: Duration) -> u32 {
     u32::try_from(t.as_millis()).unwrap_or(u32::MAX)
 }
 
+/// What the text of a saved tune begins with; the rest is for [`render`].
+pub const TUNE: &str = "keys ";
+
+/// The sound of a saved text: a tune, or else notes as in [`saved_notes`].
+///
+/// # Errors
+/// What is wrong with the text.
+pub fn saved_sound(text: &str) -> Result<Vec<i16>, String> {
+    match text.trim_start().strip_prefix(TUNE) {
+        Some(tune) => render(tune),
+        None => saved_notes(text),
+    }
+}
+
 /// The sound of a tune: `start:key` or `start:key:duration` in milliseconds, with spaces between.
 ///
 /// # Errors

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use droid_devices::{
-    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, Direction, LocalSim, MicGate, MicPump, MicSink, MoveCmd, Moved,
-    OpenDevice, OpenError, Parts, Robot, RobotError, Speaker, World,
+    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, Direction, Line, LocalSim, MicGate, MicPump, MicSink, MoveCmd,
+    Moved, OpenDevice, OpenError, Parts, Robot, RobotError, SOUND_FRAME, Speaker, World,
 };
 
 use skydive_rtc::AudioChunk;
@@ -48,6 +48,8 @@ struct Script {
     sent: Vec<&'static str>,
     played: Vec<Vec<i16>>,
     no_speaker: Option<RobotError>,
+    /// What the speaker took frame by frame, on a device that streams.
+    streamed: Option<Vec<i16>>,
     refused_sounds: usize,
     stays: bool,
     turns_on: bool,
@@ -125,6 +127,17 @@ impl ScriptedDevice {
     #[must_use]
     pub fn played(&self) -> Vec<Vec<i16>> {
         lock(&self.0.script).played.clone()
+    }
+
+    /// The speaker takes sound frame by frame too, as a camera's does.
+    pub fn stream(&self) {
+        lock(&self.0.script).streamed = Some(Vec::new());
+    }
+
+    /// What the speaker took frame by frame.
+    #[must_use]
+    pub fn streamed(&self) -> Vec<i16> {
+        lock(&self.0.script).streamed.clone().unwrap_or_default()
     }
 
     /// Every sound fails with this, until `None`.
@@ -317,7 +330,23 @@ impl Camera for Controls {
     }
 }
 
+impl Line for Controls {
+    fn connected(&self) -> bool {
+        lock(&self.0.script).no_speaker.is_none()
+    }
+    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool {
+        lock(&self.0.script).streamed.as_mut().map(|s| s.extend(frame)).is_some()
+    }
+    fn sent(&self) -> u64 {
+        lock(&self.0.script).streamed.as_ref().map_or(0, |s| (s.len() / SOUND_FRAME) as u64)
+    }
+}
+
 impl Speaker for Controls {
+    fn line(&self) -> Option<&dyn Line> {
+        lock(&self.0.script).streamed.is_some().then_some(self)
+    }
+
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
         {
             let mut script = lock(&self.0.script);
