@@ -205,8 +205,8 @@ pub struct Me {
     confirm: bool,
     /// The save that is under way.
     saving: Option<Profile>,
-    /// A save that nobody answered: it may have been taken.
-    unknown: Option<Profile>,
+    /// The saves that nobody answered: one of them may have been taken.
+    unknown: Vec<Profile>,
     /// Name was clicked before anything could be typed.
     early: bool,
 }
@@ -228,7 +228,7 @@ impl Me {
             top: 0,
             confirm: false,
             saving: None,
-            unknown: None,
+            unknown: Vec::new(),
             early: false,
         }
     }
@@ -281,12 +281,15 @@ impl Me {
                     saved.allowed = false;
                 }
                 if matches!(e, Refused::Failed(_)) {
-                    self.unknown = asked;
+                    self.unknown.extend(asked);
                 }
                 *message = format!("Not saved: {}", why(&e));
                 return;
             }
         };
+        if !refused {
+            self.next_name();
+        }
         let News { theirs, lost } = self.take(now);
         let saved = self.saved.as_ref();
         *message = if refused && saved.is_some_and(|s| !s.allowed) {
@@ -309,7 +312,7 @@ impl Me {
         let draft = self.clean();
         let shown = self.text().to_owned();
         // What it saved itself, without having heard so, is nobody else's change.
-        let own = self.unknown.take().filter(|asked| *asked == now.profile);
+        let own = std::mem::take(&mut self.unknown).into_iter().find(|asked| *asked == now.profile);
         let before = own.unwrap_or_else(|| self.saved.as_ref().map_or_else(|| draft.clone(), |s| s.profile.clone()));
         let theirs = now.profile.differs(&before);
         let (mine, apart) = (draft.differs(&before), draft.differs(&now.profile));
@@ -318,6 +321,9 @@ impl Me {
         // A field that nobody else changed keeps the draft, and one that the draft left alone is `now`'s.
         let takes = |field| theirs.contains(&field) || !mine.contains(&field);
         if takes(NAME) {
+            if self.draft.name != *name {
+                self.next_name();
+            }
             self.draft.name.clone_from(name);
         }
         if takes(INSTRUCTIONS) {
@@ -383,6 +389,13 @@ impl Me {
         self.caret = self.text().floor_char_boundary(at);
     }
 
+    /// The name there is counts as done: what is typed next takes its place.
+    fn next_name(&mut self) {
+        if self.focus == Focus::Name {
+            self.focus = Focus::WholeName;
+        }
+    }
+
     /// After the text that is shown has become another one: the caret and the first line are in it.
     fn settle(&mut self) {
         self.goes_to(self.caret);
@@ -443,7 +456,7 @@ impl Me {
                 }
                 match edit {
                     Edit::Name => {
-                        let first = std::mem::take(&mut self.early) || self.focus == Focus::Text;
+                        let first = std::mem::take(&mut self.early) || self.focus != Focus::WholeName;
                         self.focus = if first { Focus::WholeName } else { Focus::Name };
                     }
                     Edit::Think(effort) => self.draft.effort = Some(effort),
@@ -927,6 +940,45 @@ mod tests {
     }
 
     #[test]
+    fn a_new_name_takes_the_place_of_the_one_before() {
+        let named = |name: &str| Profile { name: name.into(), ..rover() };
+        for clicks in [false, true] {
+            // It took one already in this session.
+            let mut d = Desk::new();
+            d.click(Edit::Name);
+            d.types("Re");
+            d.types("x");
+            let saved = d.saves();
+            assert_eq!(saved.name, "Rex");
+            d.me.stored(Ok(stored(saved)), &mut d.said);
+            d.me.read(Ok(stored(named("Rex"))), &mut d.said);
+            if clicks {
+                d.click(Edit::Read(Part::Instructions));
+                d.click(Edit::Name);
+            }
+            d.types("Max");
+            assert_eq!(d.me.draft.name, "Max");
+            // The owner gave it another one meanwhile.
+            d.saves();
+            d.me.stored(Err(Refused::Changed(Box::new(stored(named("Pip"))))), &mut d.said);
+            assert_eq!(d.me.draft.name, "Pip");
+            if clicks {
+                d.click(Edit::Read(Part::Instructions));
+                d.click(Edit::Name);
+            }
+            d.types("Max");
+            assert_eq!(d.me.draft.name, "Max");
+        }
+        // A click while it is typed starts over.
+        let mut d = Desk::new();
+        d.click(Edit::Name);
+        d.types("Re");
+        d.click(Edit::Name);
+        d.types("Max");
+        assert_eq!(d.me.draft.name, "Max");
+    }
+
+    #[test]
     fn its_own_save_that_was_not_answered_is_not_somebody_elses_change() {
         for refused in [false, true] {
             let mut d = Desk::new();
@@ -934,6 +986,9 @@ mod tests {
             let first = d.saves();
             d.me.stored(Err(Refused::Failed("no answer".into())), &mut d.said);
             d.types(" Dance.");
+            // Neither was the next one, which never arrived.
+            d.saves();
+            d.me.stored(Err(Refused::Failed("no answer".into())), &mut d.said);
             if refused {
                 d.saves();
                 d.me.stored(Err(Refused::Changed(Box::new(stored(first)))), &mut d.said);
