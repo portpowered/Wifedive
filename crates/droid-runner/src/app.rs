@@ -86,6 +86,11 @@ fn field_max(f: Field) -> usize {
     }
 }
 
+/// A tilt of `degrees`, positive up, as move-line text, for Rec.
+fn tilt_token(degrees: f64) -> String {
+    format!("{}{}", if degrees > 0.0 { 'U' } else { 'D' }, degrees.abs().round())
+}
+
 /// A drive button's step of `steps` as move-line text, for Rec.
 fn step_token(m: Motion, steps: Steps) -> String {
     // To a millionth, so float noise goes (the default turn is 29.999... degrees from radians) and
@@ -182,6 +187,12 @@ impl App {
                     lock(&unseen).push((m.seq, m.done));
                     if let (Some(motion), Some(tokens)) = (m.motion, lock(&rec).as_mut()) {
                         tokens.push(step_token(motion, m.steps));
+                    }
+                    if m.held
+                        && let (Ok(moved), Some(tokens)) = (&m.result, lock(&rec).as_mut())
+                        && moved.tilted_deg.abs() >= 1.0
+                    {
+                        tokens.push(tilt_token(moved.tilted_deg));
                     }
                 }
             });
@@ -1227,6 +1238,7 @@ mod tests {
         let g = panel_guide(&book, Steps { drive_m: 0.5, turn_deg: 45.0 }, false);
         assert!(g.contains("Forward/Back 50 cm, Turn left/right 45 deg") && !g.contains("30 cm"), "{g}");
         assert!(g.len() < 600, "{} characters", g.len());
+        assert_eq!((tilt_token(12.4), tilt_token(-33.0)), ("U12".to_owned(), "D33".to_owned()));
         assert_eq!(step_token(Motion::TurnLeft, Steps::default()), "L30");
         assert_eq!(step_token(Motion::Back, Steps { drive_m: 0.45, turn_deg: 45.0 }), "B0.45");
         assert_eq!(step_token(Motion::TurnRight, Steps { drive_m: 0.3, turn_deg: 12.34 }), "R12.34");

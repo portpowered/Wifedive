@@ -337,6 +337,10 @@ fn a_held_button_turns_a_camera_once_until_it_is_let_go() {
         until("the stop", || rig.device.count("stop") == n);
     }
     assert_eq!((rig.moves(), rig.device.count("tilt")), (0, 0), "no step");
+    // A tap is one step.
+    rig.clicks(PanelButton::TiltUp);
+    until("the step", || rig.device.count("tilt") == 1);
+    assert_eq!((rig.device.count("turn"), rig.device.count("stop")), (2, 2));
     // A turn that is held when a person takes over is stopped.
     assert!(rig.model.key(Key::ARROW_RIGHT, true));
     until("the third turn", || rig.device.count("turn") == 3);
