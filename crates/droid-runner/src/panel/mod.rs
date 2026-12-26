@@ -12,6 +12,7 @@ pub mod writer;
 
 use droid_devices::Direction;
 
+use crate::apps::Tab;
 use crate::controls::ControlStatus;
 use crate::font::{ADVANCE, GLYPH_H, draw_text, text_width};
 use crate::macros::{Filter, Kind};
@@ -26,6 +27,8 @@ const DESIGN_H: u32 = 720;
 /// The camera area, in design pixels.
 const CAMERA_W: u32 = 832;
 const CAMERA_H: u32 = 468;
+/// The camera area while another tab than the device's is open: where the macros are otherwise.
+const SMALL_CAMERA: (u32, u32, u32, u32) = (848, 214, 424, 238);
 /// The two button columns on the right, in design pixels.
 const COLUMN_X: [u32; 2] = [848, 1064];
 const BUTTON_W: u32 = 208;
@@ -369,6 +372,8 @@ pub struct PanelState {
     pub writer: Option<WriterView>,
     /// The End session button: `None` when it is not shown, else whether it was clicked once.
     pub end: Option<bool>,
+    /// The open tab, on a panel that has tabs.
+    pub tab: Option<Tab>,
 }
 
 impl PanelState {
@@ -383,6 +388,12 @@ impl PanelState {
         }
     }
 
+    /// Whether the panel shows all there is for the device: not while another tab is open.
+    #[must_use]
+    pub fn on_device(&self) -> bool {
+        self.tab.is_none_or(Tab::is_device)
+    }
+
     /// The buttons drawn (and clickable) in this state.
     #[must_use]
     pub fn visible(&self) -> Vec<PanelButton> {
@@ -393,9 +404,11 @@ impl PanelState {
         let open = self.writer.is_some();
         match b {
             PanelButton::Sound(_) => false,
+            PanelButton::Move(Motion::TurnLeft | Motion::TurnRight | Motion::TurnAround) | PanelButton::Stop => true,
             PanelButton::Move(Motion::Forward | Motion::Back) | PanelButton::GoHome => !self.status.pan_tilts,
             PanelButton::TiltUp | PanelButton::TiltDown => self.status.pan_tilts,
             PanelButton::EndSession => self.end.is_some(),
+            _ if !self.on_device() => false,
             PanelButton::Macro(i) => i < self.macros.buttons.len(),
             PanelButton::Field(f) => f.in_writer() == open,
             PanelButton::Go | PanelButton::Play => !open,
@@ -500,8 +513,7 @@ impl Panel {
     /// The button's rectangle: (x, y, width, height) in panel pixels; empty for a key-only sound.
     #[must_use]
     pub fn button_rect(&self, b: PanelButton) -> (u32, u32, u32, u32) {
-        let (x, y, w, h) = b.design_rect().unwrap_or_default();
-        (self.sx(x), self.sy(y), self.sx(w), self.sy(h))
+        self.scaled(b.design_rect().unwrap_or_default())
     }
 
     /// The camera area: (x, y, width, height) in panel pixels.
@@ -510,11 +522,16 @@ impl Panel {
         (0, 0, self.sx(CAMERA_W), self.sy(CAMERA_H))
     }
 
+    /// A rectangle in design pixels, in panel pixels.
+    #[must_use]
+    pub(crate) fn scaled(self, (x, y, w, h): (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+        (self.sx(x), self.sy(y), self.sx(w), self.sy(h))
+    }
+
     /// The writer's preview box: (x, y, width, height) in panel pixels.
     #[must_use]
     pub fn preview_rect(&self) -> (u32, u32, u32, u32) {
-        let (x, y, w, h) = writer::PREVIEW;
-        (self.sx(x), self.sy(y), self.sx(w), self.sy(h))
+        self.scaled(writer::PREVIEW)
     }
 
     /// Draws the panel into `out` (resized to `width * height * 4` bytes of RGBA8). A camera
@@ -525,15 +542,20 @@ impl Panel {
         out.resize(w * self.height as usize * 4, 0);
         let mut canvas = Canvas { px: out, width: self.width, height: self.height };
         canvas.fill(0, 0, self.width, self.height, BACKGROUND);
-        self.draw_camera(&mut canvas, camera.filter(|f| f.is_complete()), state.camera_age_ms);
-        self.draw_macro_texts(&mut canvas, state);
+        let area = if state.on_device() { self.camera_rect() } else { self.scaled(SMALL_CAMERA) };
+        self.draw_camera(&mut canvas, area, camera.filter(|f| f.is_complete()), state.camera_age_ms);
+        if state.on_device() {
+            self.draw_macro_texts(&mut canvas, state);
+        }
         for b in state.visible() {
             match b {
                 PanelButton::Field(f) => self.draw_field(&mut canvas, f, state),
                 _ => self.draw_button(&mut canvas, b, state),
             }
         }
-        if let Some(w) = &state.writer {
+        if !state.on_device() {
+            // The tab's own part is drawn over this.
+        } else if let Some(w) = &state.writer {
             self.draw_writer(&mut canvas, w);
         } else {
             let scale = self.text_scale(SMALL_SCALE);
@@ -542,9 +564,9 @@ impl Panel {
         self.draw_status(&mut canvas, state);
     }
 
-    fn draw_camera(self, c: &mut Canvas<'_>, camera: Option<&CameraFrame>, age_ms: Option<u64>) {
-        let (ax, ay, aw, ah) = self.camera_rect();
-        let text_scale = self.text_scale(4);
+    fn draw_camera(self, c: &mut Canvas<'_>, area: (u32, u32, u32, u32), camera: Option<&CameraFrame>, age_ms: Option<u64>) {
+        let (ax, ay, aw, ah) = area;
+        let text_scale = self.text_scale(if area == self.camera_rect() { 4 } else { 3 });
         let Some(frame) = camera else {
             c.fill(ax, ay, aw, ah, NO_CAMERA);
             c.text_centered((ax, ay, aw, ah), text_scale, LABEL, "waiting for camera");

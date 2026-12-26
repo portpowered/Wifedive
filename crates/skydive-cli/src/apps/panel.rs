@@ -45,8 +45,14 @@ pub struct Panel {
     pub message: String,
     last_frame: Option<Instant>,
 }
-const NOTES_LAYOUT: Layout =
-    Layout { page: (24, 80, 912, 386), tools: (24, 480), pictures: (458, 480), pages: (24, 531), hint: ((542, 542), 394) };
+const NOTES_LAYOUT: Layout = Layout {
+    page: (24, 80, 912, 386),
+    tools: (24, 480),
+    pictures: (458, 480),
+    pages: (24, 531),
+    hint: ((542, 542), 394),
+    no_pictures: "Use Save image in any tab",
+};
 
 impl Panel {
     pub fn new(memory: Memory, device: Device, tab: Tab) -> Self {
@@ -354,7 +360,7 @@ impl Panel {
         if self.tab() == Tab::Notes {
             self.moves += 1;
             self.message.clear();
-            self.notes.write(t, &mut self.memory.board.notebook, &mut self.memory.album).map_err(io_failure)?;
+            self.notes.write(t, &mut self.memory.board.notebook, &mut self.memory.album, &mut self.message).map_err(io_failure)?;
             self.memory.save().map_err(io_failure)?;
         } else if self.tab() == Tab::RingCamera {
             self.enter(t);

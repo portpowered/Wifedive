@@ -199,8 +199,7 @@ pub fn pcm(text: &str) -> Result<Vec<i16>, Failure> {
         "pet curious" => include_bytes!("../../../assets/curious.s16le"),
         "pop" => include_bytes!("../../../assets/pop.s16le"),
         "chirp" => include_bytes!("../../../assets/chirp.s16le"),
-        _ if text.starts_with("keys ") => return droid_apps::piano::render(&text[5..]).map_err(Failure::usage),
-        _ => return sounds::saved_notes(text).map_err(Failure::usage),
+        _ => return droid_apps::piano::saved_sound(text).map_err(Failure::usage),
     };
     Ok(bytes.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect())
 }

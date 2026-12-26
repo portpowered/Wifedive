@@ -6,6 +6,7 @@
 //! [`Writer`] is the open macro and what its last check found; the app turns clicks into calls on
 //! it and on the macro book. [`WriterView`] is what the panel draws.
 
+use droid_apps::piano;
 use skydive_sim::trail;
 
 use super::{ADVANCE, BORDER, Canvas, ERROR_TEXT, FIELD_FILL, GLYPH_H, OUTLINE, PanelButton, ROW_LABEL, SMALL_SCALE, narrow, text_width};
@@ -159,6 +160,11 @@ impl Writer {
                 Err(e) => (e.to_string(), false, Preview::Empty),
             },
             Kind::Sound if text.is_empty() => ("type notes like C5 E5 G5 /fast or droid happy 1.5".to_owned(), false, Preview::Empty),
+            // Its keys overlap, which the piano roll cannot show.
+            Kind::Sound if text.starts_with(piano::TUNE) => match piano::saved_sound(text) {
+                Ok(sound) => (tune_summary(text, sound.len()), true, Preview::Empty),
+                Err(e) => (e, false, Preview::Empty),
+            },
             Kind::Sound => match parse_saved_notes(text) {
                 Ok(line) => (notes_summary(text, &line), true, Preview::Notes(line.notes)),
                 Err(e) => (e, false, Preview::Empty),
@@ -234,6 +240,12 @@ pub fn notes_summary(text: &str, line: &NoteLine) -> String {
     let n = line.notes.iter().filter(|n| !n.is_rest()).count();
     let plural = if n == 1 { "note" } else { "notes" };
     format!("{n} {plural} · {secs:.1} s")
+}
+
+/// `tune · 12 keys · 4.2 s`.
+fn tune_summary(text: &str, samples: usize) -> String {
+    let tenths = samples * 10 / crate::sounds::SAMPLE_RATE as usize;
+    format!("tune · {} keys · {}.{} s", text.split_whitespace().count() - 1, tenths / 10, tenths % 10)
 }
 
 /// The piano roll's bars inside `rect` (x, y, width, height): one per note that is not a rest,

@@ -5,10 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use droid_devices::portos::PortOsCamera;
+pub use droid_devices::{Line, SOUND_FRAME as FRAME};
 
-/// Samples in one frame: 20 ms at 48 kHz.
-pub const FRAME: usize = 960;
 /// The most sounds at the same time.
 pub const MAX_VOICES: usize = 8;
 const PERIOD: Duration = Duration::from_millis(20);
@@ -16,27 +14,6 @@ const PERIOD: Duration = Duration::from_millis(20);
 const RELEASE: usize = 480;
 /// The shortest a key sounds, in samples (120 ms).
 const SHORTEST: usize = 5760;
-
-/// Where the mixed sound goes.
-pub trait Line: Send + Sync {
-    fn connected(&self) -> bool;
-    /// Hands over one frame; `false` when it was not taken.
-    fn send(&self, frame: &[i16; FRAME]) -> bool;
-    /// Frames that have gone out since the line was opened, by anybody.
-    fn sent(&self) -> u64;
-}
-
-impl Line for PortOsCamera {
-    fn connected(&self) -> bool {
-        self.rtc().connected()
-    }
-    fn send(&self, frame: &[i16; FRAME]) -> bool {
-        self.rtc().send_mixed_frame(frame)
-    }
-    fn sent(&self) -> u64 {
-        self.rtc().outgoing_audio()
-    }
-}
 
 struct Voice {
     key: Option<usize>,
@@ -194,10 +171,13 @@ impl Mixer {
     ) -> Result<(), &'static str> {
         if self.worker.is_none() {
             let (shared, line) = (Arc::clone(&self.inner), Arc::clone(line));
-            self.state().expected = line.sent();
             self.worker = Some(std::thread::spawn(move || run(&shared, line.as_ref())));
         }
         let mut state = self.state();
+        if state.voices.is_empty() && state.flush == 0 && state.tail.is_none() {
+            // The line may have been opened again since the last sound.
+            state.expected = line.sent();
+        }
         if state.failed || state.voices.len() >= MAX_VOICES {
             return Err("Camera speaker busy or interrupted");
         }

@@ -91,6 +91,18 @@ The panel has an End session button. The agent is told to click it, twice, when 
 or to switch itself off, and not to do so unasked. It may finish what it is saying first, for up to 20 seconds.
 Its tasks then count as done. The button does nothing while a person has the device.
 
+The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
+are a piano and a notebook, the same ones as in the desktop panel (`crates/droid-apps`):
+
+- **Piano:** a key sounds while it is held, for up to 4 seconds. A recorded tune can be saved as a macro. A
+  camera takes the sound as it comes; a robot takes whole sounds only, so there a key is a short note.
+- **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
+
+What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
+move, a key, or a line being drawn. STOP and a person taking over also end the piano's sound on a camera; a
+robot plays a sound it was sent to its end, a tune for up to 10 seconds. What is typed on
+Notes or Piano goes there; only Esc and the arrow keys do the same on each tab.
+
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.
 
@@ -115,6 +127,7 @@ history/{model}/{run, 8 digits}-{save, 6 digits}/conversation.gz   what the mode
 history/{model}/{run}-{save}/runner.json                           for the next run
 history/{model}/{run}-{save}/state.json                            what the save is; written last
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
+notebook/notebook.json, notebook/{id}.png                          what the agent wrote on its Notes tab
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
 logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log
 traces/{session}/{run}-{piece}.jsonl                               what the model was told and did
@@ -128,8 +141,14 @@ whole and that its model takes, tells the agent what happened after it, and says
 when memory was lost.
 
 `{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
-none, but for `macros.json`: that one is replaced whole, by way of `macros.json.tmp`, and one that
+none, but for the notebook and `macros.json`: this one is replaced whole, by way of `macros.json.tmp`, and one that
 cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
+
+The notebook is the agent's, whatever device it is on. A run copies it when it starts, and writes it back
+within 10 seconds of a change and when it ends. A picture that is not in it any more is deleted. A notebook
+that is damaged is renamed to `notebook/damaged-{run}.json`, and from then on no picture is deleted, for it
+may be one of that notebook's. When a write fails, the droid is told on the tab and the run tries again.
+A run that Port OS does not answer, or that was replaced, writes no notebook: another run may have it.
 
 ## Finding out what went wrong
 
@@ -189,9 +208,10 @@ A call to the model starts with these parts, in this order:
 2. The pinned macros, by name.
 3. How it behaves. The built-in text depends on whether the run hears and speaks.
 4. To stop when somebody says stop, if it hears.
-5. To click End session when it is asked to end the session, and not unasked.
-6. The question for a name, if it has none.
-7. `standingInstructions`, what happened in earlier runs, and the open tasks.
+5. Which tabs the panel has.
+6. To click End session when it is asked to end the session, and not unasked.
+7. The question for a name, if it has none.
+8. `standingInstructions`, what happened in earlier runs, and the open tasks.
 
 `droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
 run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:

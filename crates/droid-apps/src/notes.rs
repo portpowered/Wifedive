@@ -15,8 +15,11 @@ const DOTS: Color = [47, 64, 77, 255];
 const MARGIN: Point = (16, 12);
 const LINE_H: u32 = 18;
 const LETTER_W: u32 = 2 * font::ADVANCE;
-/// The most pictures on a page.
+/// The most pictures and strokes on a page, and points in a stroke.
 const MAX_PINS: usize = 24;
+const MAX_STROKES: usize = 1000;
+const MAX_POINTS: usize = 4000;
+const FULL: &str = "The notebook is full. Delete a page first";
 /// How far from a stroke the eraser still takes it.
 const REACH: f64 = 8.;
 
@@ -32,6 +35,8 @@ pub struct Layout {
     pub pages: Point,
     /// The line that says what a click does, and how much room it has.
     pub hint: (Point, u32),
+    /// What to say in the place of the pictures while there is none.
+    pub no_pictures: &'static str,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +77,8 @@ enum Drag {
 /// when a call answers that they changed.
 pub struct Notes {
     layout: Layout,
+    /// The most pages of the notebook.
+    max_pages: usize,
     tool: Tool,
     undo: Option<Undo>,
     /// The last change was typing, so that Undo takes back all of it.
@@ -83,7 +90,14 @@ pub struct Notes {
 impl Notes {
     #[must_use]
     pub fn new(layout: Layout) -> Self {
-        Self { layout, tool: Tool::default(), undo: None, typing: false, confirm: None, drag: None }
+        Self { layout, max_pages: usize::MAX, tool: Tool::default(), undo: None, typing: false, confirm: None, drag: None }
+    }
+
+    /// The same for a notebook of at most `pages` pages.
+    #[must_use]
+    pub fn at_most(mut self, pages: usize) -> Self {
+        self.max_pages = pages;
+        self
     }
 
     /// Forgets a first click on Clear or Delete page.
@@ -92,7 +106,7 @@ impl Notes {
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.layout);
+        *self = Self::new(self.layout).at_most(self.max_pages);
     }
 
     fn remember(&mut self, page: &Page) {
@@ -183,7 +197,7 @@ impl Notes {
     fn draw_pictures(&self, bar: &mut Bar<'_, '_>, book: &Notebook, album: &Album) {
         let (x, y) = self.layout.pictures;
         if book.pictures.is_empty() {
-            bar.canvas.text((x + 11, y + 15), 2, MUTED, "Use Save image in any tab");
+            bar.canvas.text((x + 11, y + 15), 2, MUTED, self.layout.no_pictures);
             return;
         }
         bar.button((x, y, 64, 42), "Prev", Edit::PreviousPicture, false);
@@ -244,6 +258,10 @@ impl Notes {
                 }
                 book.go_to(target);
                 self.reset();
+            }
+            Edit::Add if book.pages() >= self.max_pages => {
+                *message = FULL.into();
+                return Ok(false);
             }
             Edit::Add => {
                 book.insert_page(i + 1, Page::default());
@@ -306,6 +324,10 @@ impl Notes {
                 }
                 Ok(false)
             }
+            Tool::Draw if page.lines.len() >= MAX_STROKES => {
+                *message = "Full page. Add another page".into();
+                Ok(false)
+            }
             Tool::Draw => {
                 self.remember(page);
                 page.lines.push(vec![p]);
@@ -341,7 +363,7 @@ impl Notes {
                 }
             }
             Some(Drag::Ink) => {
-                if let Some(line) = book.page.lines.last_mut() {
+                if let Some(line) = book.page.lines.last_mut().filter(|l| l.len() < MAX_POINTS) {
                     line.push((p.0.clamp(ORIGIN.0, right - 2), p.1.clamp(ORIGIN.1, bottom - 1)));
                 }
             }
@@ -354,17 +376,22 @@ impl Notes {
         self.drag.take().is_some()
     }
 
-    /// Types `text` at the end of the page. A full page goes on in a new one.
+    /// Types `text` at the end of the page. A full page goes on in a new one; in a full notebook the
+    /// rest is left out, which `message` says.
     ///
     /// # Errors
     /// A picture cannot be read.
-    pub fn write(&mut self, text: &str, book: &mut Notebook, album: &mut Album) -> io::Result<()> {
+    pub fn write(&mut self, text: &str, book: &mut Notebook, album: &mut Album, message: &mut String) -> io::Result<()> {
         let (letters, lines) = self.room();
         for c in text.chars().filter(|c| c.is_ascii_graphic() || matches!(c, ' ' | '\n')) {
             self.type_on(&book.page);
             let full = book.page.text.rsplit('\n').next().is_some_and(|s| s.len() >= letters);
             if full || c == '\n' {
                 if book.page.text.split('\n').count() >= lines {
+                    if book.pages() >= self.max_pages {
+                        *message = FULL.into();
+                        break;
+                    }
                     book.insert_page(book.page_index + 1, Page::default());
                     self.reset();
                     self.type_on(&book.page);
@@ -441,7 +468,8 @@ mod tests {
     use super::*;
 
     /// A page that is smaller than the desktop's and in another place.
-    const SMALL: Layout = Layout { page: (8, 8, 640, 300), tools: (8, 320), pictures: (8, 370), pages: (8, 420), hint: ((8, 470), 600) };
+    const SMALL: Layout =
+        Layout { page: (8, 8, 640, 300), tools: (8, 320), pictures: (8, 370), pages: (8, 420), hint: ((8, 470), 600), no_pictures: "" };
 
     struct Desk {
         notes: Notes,
@@ -469,20 +497,35 @@ mod tests {
     }
 
     #[test]
+    fn a_full_notebook_takes_no_more_pages() {
+        let mut d = Desk::new();
+        d.notes = Notes::new(SMALL).at_most(2);
+        assert!(d.edit(Edit::Add) && !d.edit(Edit::Add));
+        assert_eq!((d.book.pages(), d.said.as_str()), (2, FULL));
+        d.said.clear();
+        d.notes.write(&"line\n".repeat(40), &mut d.book, &mut d.album, &mut d.said).unwrap();
+        assert_eq!((d.book.pages(), d.said.as_str()), (2, FULL));
+        d.edit(Edit::DeletePage);
+        d.edit(Edit::DeletePage);
+        assert_eq!(d.book.pages(), 1);
+        assert!(d.edit(Edit::Add), "there is room again");
+    }
+
+    #[test]
     fn choosing_a_picture_does_not_split_what_undo_takes_back() {
         let mut d = Desk::new();
         for _ in 0..2 {
             d.album.add(&mut d.book, &[9; 16], (2, 2)).unwrap();
         }
-        d.notes.write("one", &mut d.book, &mut d.album).unwrap();
+        d.notes.write("one", &mut d.book, &mut d.album, &mut d.said).unwrap();
         d.edit(Edit::PreviousPicture);
-        d.notes.write("two", &mut d.book, &mut d.album).unwrap();
+        d.notes.write("two", &mut d.book, &mut d.album, &mut d.said).unwrap();
         assert_eq!(d.book.page.text, "onetwo");
         d.edit(Edit::Undo);
         assert_eq!(d.book.page.text, "");
-        d.notes.write("one", &mut d.book, &mut d.album).unwrap();
+        d.notes.write("one", &mut d.book, &mut d.album, &mut d.said).unwrap();
         d.edit(Edit::Tool(Tool::Text));
-        d.notes.write("two", &mut d.book, &mut d.album).unwrap();
+        d.notes.write("two", &mut d.book, &mut d.album, &mut d.said).unwrap();
         d.edit(Edit::Undo);
         assert_eq!(d.book.page.text, "one", "another button does");
     }
@@ -528,11 +571,11 @@ mod tests {
         let mut d = Desk::new();
         let (letters, lines) = d.notes.room();
         assert_eq!((letters, lines), (50, 16));
-        d.notes.write(&"x".repeat(51), &mut d.book, &mut d.album).unwrap();
+        d.notes.write(&"x".repeat(51), &mut d.book, &mut d.album, &mut d.said).unwrap();
         assert_eq!(d.book.page.text, format!("{}\nx", "x".repeat(50)));
-        d.notes.write(&"\n".repeat(15), &mut d.book, &mut d.album).unwrap();
+        d.notes.write(&"\n".repeat(15), &mut d.book, &mut d.album, &mut d.said).unwrap();
         assert_eq!((d.book.page_index, d.book.pages()), (1, 2));
-        d.notes.write("ok", &mut d.book, &mut d.album).unwrap();
+        d.notes.write("ok", &mut d.book, &mut d.album, &mut d.said).unwrap();
         d.notes.backspace(&mut d.book);
         assert_eq!(d.book.page.text, "o");
     }

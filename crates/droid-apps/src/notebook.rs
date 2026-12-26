@@ -70,6 +70,30 @@ impl Notebook {
         let next = self.other_pages.remove(self.page_index);
         Some(std::mem::replace(&mut self.page, next))
     }
+
+    /// Forgets the pictures that `gone` names, and takes them off their pages. It is given a picture's
+    /// name and whether it is on a page.
+    pub fn tidy(&mut self, gone: impl Fn(&str, bool) -> bool) {
+        let mut places = vec![None; self.pictures.len()];
+        let mut pages: Vec<&mut Page> = self.other_pages.iter_mut().chain([&mut self.page]).collect();
+        let mut kept = Vec::new();
+        for (id, name) in std::mem::take(&mut self.pictures).into_iter().enumerate() {
+            if !gone(&name, pages.iter().any(|p| p.pins.iter().any(|(i, _)| *i == id))) {
+                places[id] = Some(kept.len());
+                kept.push(name);
+            }
+        }
+        for page in &mut pages {
+            page.pins = page.pins.iter().filter_map(|(id, at)| Some(((*places.get(*id)?)?, *at))).collect();
+        }
+        self.pictures = kept;
+    }
+}
+
+/// Whether `name` is a picture in `dir` that can be shown.
+#[must_use]
+pub fn readable(dir: &Path, name: &str) -> bool {
+    read(dir, name).is_ok()
 }
 
 /// A picture as it is on a page: RGBA8, [`PICTURE_W`] wide.
@@ -195,6 +219,17 @@ mod tests {
         let album = Album::open(dir.path(), &book).unwrap();
         assert_eq!(album.shown[&0], Picture { size: (240, 160), rgba: vec![10; 240 * 160 * 4] });
         assert_eq!(album.shown.len(), 2);
+    }
+
+    #[test]
+    fn pictures_on_no_page_and_missing_ones_are_forgotten() {
+        let mut book = Notebook { pictures: ["a", "b", "c", "d"].map(|n| format!("{n}.png")).into(), ..Notebook::default() };
+        book.page.pins = vec![(3, (1, 1)), (0, (2, 2)), (9, (3, 3))];
+        book.other_pages.push(Page { pins: vec![(3, (4, 4)), (1, (5, 5))], ..Page::default() });
+        book.tidy(|name, used| name == "a.png" || !used);
+        assert_eq!(book.pictures, ["b.png", "d.png"]);
+        assert_eq!(book.page.pins, [(1, (1, 1))]);
+        assert_eq!(book.other_pages[0].pins, [(1, (4, 4)), (0, (5, 5))]);
     }
 
     #[test]

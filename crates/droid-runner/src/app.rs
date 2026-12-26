@@ -9,10 +9,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use droid_apps::canvas::Canvas;
+use droid_apps::notebook::Notebook;
+use droid_apps::piano::saved_sound;
 use droid_devices::Direction;
 use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
+use crate::apps::{Apps, Found, Pressed, Tab, TabButton};
 use crate::controls::{Controls, Resolver};
 use crate::gestures::gestures;
 use crate::keys::{key_action, key_holds};
@@ -24,13 +28,14 @@ use crate::panel::writer::{TEXT_MAX, Writer};
 use crate::panel::{FIELD_MAX, Field, MacroButton, MacroRow, Panel, PanelButton, PanelState, TILT_DEG};
 use crate::robot::RobotError;
 pub use crate::robot::{Parts, STATIONARY_GUIDE};
-use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes, saved_notes};
+use crate::sounds::{SAMPLE_RATE, builtin_sounds, notes};
 use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
 const VK_BACKSPACE: u16 = 0x08;
 const VK_ENTER: u16 = 0x0D;
+const VK_ESCAPE: u16 = 0x1B;
 const VK_SPACE: u16 = 0x20;
 
 /// Where macros are kept: the session's own file (read, and written on every change) and the
@@ -144,6 +149,8 @@ struct Shared {
     frame_tap: Mutex<Option<FrameTap>>,
     line_hook: Mutex<Option<LineHook>>,
     end_hook: Mutex<Option<EndHook>>,
+    /// The tabs, where the host offers them.
+    apps: Mutex<Option<Apps>>,
 }
 
 /// The running controller.
@@ -224,6 +231,7 @@ impl App {
             frame_tap: Mutex::new(None),
             line_hook: Mutex::new(None),
             end_hook: Mutex::new(None),
+            apps: Mutex::new(None),
         });
         let painter = {
             let shared = Arc::clone(&shared);
@@ -238,7 +246,7 @@ impl App {
     /// The input sink for the call: the model's clicks and keys press the panel's buttons.
     #[must_use]
     pub fn input(&self) -> PanelInput {
-        PanelInput { shared: Arc::clone(&self.shared), pointer: (0, 0), mouse: None, keys: Vec::new() }
+        PanelInput { shared: Arc::clone(&self.shared), pointer: (0, 0), down: false, mouse: None, keys: Vec::new() }
     }
 
     #[must_use]
@@ -316,6 +324,29 @@ impl App {
         self.shared.ui().end_armed = false;
     }
 
+    /// Gives the panel its tabs: the device, the piano, and the notebook in `found`.
+    pub fn offer_apps(&self, found: Found) {
+        let s = &self.shared;
+        *lock(&s.apps) = Some(Apps::new(s.panel, !self.pan_tilts(), Arc::clone(&s.parts.speaker), found));
+    }
+
+    /// Ends every sound of the piano and lets go of its keys.
+    pub fn hush(&self) {
+        self.shared.hush();
+    }
+
+    /// The notebook, if it has changed since the last time.
+    #[must_use]
+    pub fn notebook_changes(&self) -> Option<Notebook> {
+        lock(&self.shared.apps).as_mut()?.changes()
+    }
+
+    /// Whether the notebook could be written where it is kept; the droid is shown when it could not.
+    /// `true` for the first failure in a row.
+    pub fn notebook_stored(&self, ok: bool) -> bool {
+        lock(&self.shared.apps).as_mut().is_some_and(|apps| apps.stored(ok))
+    }
+
     /// Panels drawn so far.
     #[must_use]
     pub fn painted(&self) -> u64 {
@@ -370,6 +401,7 @@ impl App {
         if s.parts.robot.stationary() {
             s.controls.stop_for_good().ok();
             s.timeline.row("session", json!({ "what": "stationary: nothing to stop" }));
+            s.hush();
             return;
         }
         match s.controls.stop_for_good() {
@@ -380,6 +412,7 @@ impl App {
                 s.timeline.row("session", json!({ "what": "robot stop failed", "error": e.to_string() }));
             }
         }
+        s.hush();
     }
 
     /// Stops: halts the robot ([`App::halt`]: the queue cleared, `stop-session`), waits for a
@@ -422,6 +455,88 @@ impl Shared {
         self.controls.action();
         let seq = self.inputs.fetch_add(1, Ordering::Relaxed) + 1;
         self.timeline.row("input", json!({ "seq": seq, "by": by, "what": what }));
+    }
+
+    /// The open tab, on a panel that has tabs.
+    fn tab(&self) -> Option<Tab> {
+        lock(&self.apps).as_ref().map(Apps::open)
+    }
+
+    /// The open tab when it is not the device's.
+    fn other_tab(&self) -> Option<Tab> {
+        self.tab().filter(|t| !t.is_device())
+    }
+
+    fn hush(&self) {
+        if let Some(apps) = lock(&self.apps).as_mut() {
+            apps.hush();
+        }
+    }
+
+    /// The tab's button under `p`, if any.
+    fn tab_button(&self, p: (u32, u32)) -> Option<TabButton> {
+        lock(&self.apps).as_ref()?.hit(p)
+    }
+
+    /// Forgets first clicks that wait for a second one, but the one on `b`.
+    fn disarm(&self, b: Option<PanelButton>) {
+        let mut ui = self.ui();
+        if b != Some(PanelButton::MacroNew) {
+            ui.new_armed = false;
+        }
+        if b != Some(PanelButton::EndSession) {
+            ui.end_armed = false;
+        }
+        if let Some(w) = ui.writer.as_mut() {
+            if b != Some(PanelButton::Delete) {
+                w.delete_armed = false;
+            }
+            if b != Some(PanelButton::Save) {
+                w.replace_armed = None;
+            }
+        }
+    }
+
+    /// Presses a button of a tab or of the bar.
+    fn press_tab(&self, b: TabButton, by: &str) {
+        self.disarm(None);
+        self.input_row(by, format!("press {}", b.label()));
+        let camera = (b == TabButton::SavePicture).then(|| self.parts.camera.latest()).flatten();
+        let pressed = lock(&self.apps).as_mut().map(|apps| apps.press(b, camera.as_ref()));
+        match pressed {
+            Some(Pressed::Switched) => self.left_tab(),
+            Some(Pressed::Tune(text)) => self.name_tune(text),
+            Some(Pressed::Done) | None => {}
+        }
+    }
+
+    /// Lets go of what the tab before held.
+    fn left_tab(&self) {
+        self.controls.release_all();
+        self.ui().focus = None;
+    }
+
+    /// Opens a recorded tune in the writer, which is on the device's tab.
+    fn name_tune(&self, text: String) {
+        {
+            let mut ui = self.ui();
+            if ui.writer.as_ref().is_some_and(Writer::unsaved) {
+                drop(ui);
+                if let Some(apps) = lock(&self.apps).as_mut() {
+                    apps.say("Save or cancel the open macro first");
+                }
+                return;
+            }
+            let mut writer = Writer { text, ..Writer::new(Kind::Sound) };
+            writer.check(&self.book());
+            ui.writer = Some(writer);
+        }
+        if let Some(apps) = lock(&self.apps).as_mut() {
+            apps.back_to_device();
+        }
+        self.left_tab();
+        self.ui().focus = Some(Field::Name);
+        self.set_note("your tune: name it and Save".to_owned());
     }
 
     fn ui(&self) -> MutexGuard<'_, Ui> {
@@ -476,6 +591,7 @@ impl Shared {
             macros,
             writer,
             end: lock(&self.end_hook).is_some().then_some(ui.end_armed),
+            tab: self.tab(),
         }
     }
 
@@ -532,23 +648,7 @@ impl Shared {
     fn press_as(&self, b: PanelButton, by: &str, hold: bool) {
         let b = self.fitting(b);
         // A first click on Delete, Save, New or End session waits for a second one; any other press forgets it.
-        {
-            let mut ui = self.ui();
-            if b != PanelButton::MacroNew {
-                ui.new_armed = false;
-            }
-            if b != PanelButton::EndSession {
-                ui.end_armed = false;
-            }
-            if let Some(w) = ui.writer.as_mut() {
-                if b != PanelButton::Delete {
-                    w.delete_armed = false;
-                }
-                if b != PanelButton::Save {
-                    w.replace_armed = None;
-                }
-            }
-        }
+        self.disarm(Some(b));
         match b {
             PanelButton::Field(f) => {
                 self.input_row(by, format!("focus {}", f.label()));
@@ -570,7 +670,10 @@ impl Shared {
                 _ => self.step(b, by),
             },
             PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
-            PanelButton::Stop => self.controls.stop(),
+            PanelButton::Stop => {
+                self.controls.stop();
+                self.hush();
+            }
             PanelButton::GoHome => self.controls.go_home(),
             PanelButton::EndSession => self.end_session(),
             PanelButton::MacroNew => {
@@ -742,7 +845,7 @@ impl Shared {
                     w.ok = false;
                 }
             }
-            Kind::Sound => self.play_samples(&name, saved_notes(&text)),
+            Kind::Sound => self.play_samples(&name, saved_sound(&text)),
         }
     }
 
@@ -998,6 +1101,14 @@ impl Shared {
         true
     }
 
+    /// Types on another tab than the device's.
+    fn write_on_tab(&self, text: &str) {
+        self.input_row("model", format!("type {} characters on the {} tab", text.chars().count(), self.tab().map_or("", Tab::label)));
+        if let Some(apps) = lock(&self.apps).as_mut() {
+            apps.write(text);
+        }
+    }
+
     fn release(&self, b: PanelButton, by: &str) {
         let b = self.fitting(b);
         let turns = self.turns(b);
@@ -1050,6 +1161,10 @@ fn paint(s: &Shared) {
         let age = camera.as_ref().map(|f| u64::try_from(now.saturating_duration_since(f.captured).as_millis()).unwrap_or(u64::MAX));
         let state = s.state(age);
         s.panel.draw(&mut buf, camera.as_ref(), &state);
+        if let Some(apps) = lock(&s.apps).as_mut() {
+            apps.check();
+            apps.draw(&mut Canvas::new(&mut buf, w));
+        }
         let seen = s.controls.acknowledged().unwrap_or(0);
         s.frames.push_seen(Frame::Rgba { width: w, height: h, stride: w as usize * 4, pixels: &buf }, now, seen);
         if let Some(tap) = s.frame_tap.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
@@ -1074,15 +1189,48 @@ fn paint(s: &Shared) {
 pub struct PanelInput {
     shared: Arc<Shared>,
     pointer: (u32, u32),
+    /// The left button is down.
+    down: bool,
     /// The move or tilt button the mouse holds down.
     mouse: Option<PanelButton>,
     /// Keys down that hold a move.
     keys: Vec<u16>,
 }
 
+impl PanelInput {
+    /// A key on another tab than the device's, but Esc and the arrows, which do the same on each.
+    fn tab_key(&self, vk: u16, down: bool) {
+        let letter;
+        let typed = match vk {
+            VK_ENTER => "\n",
+            VK_BACKSPACE => "\u{8}",
+            VK_SPACE => " ",
+            _ => {
+                let Some(c) = char::from_u32(u32::from(vk)).filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) else { return };
+                if self.shared.tab() == Some(Tab::Piano) {
+                    if lock(&self.shared.apps).as_mut().is_some_and(|apps| apps.letter(c, down)) {
+                        self.shared.controls.action();
+                    }
+                    return;
+                }
+                letter = c.to_string();
+                &letter
+            }
+        };
+        if down {
+            self.shared.write_on_tab(typed);
+        }
+    }
+}
+
 impl InputSink for PanelInput {
     fn pointer(&mut self, x: u32, y: u32) -> Result<(), InputError> {
         self.pointer = (x, y);
+        if self.down
+            && let Some(apps) = lock(&self.shared.apps).as_mut()
+        {
+            apps.pointer_move((x, y));
+        }
         Ok(())
     }
 
@@ -1090,7 +1238,20 @@ impl InputSink for PanelInput {
         if button != Button::Left {
             return Ok(());
         }
+        self.down = down;
         if down {
+            if let Some(b) = self.shared.tab_button(self.pointer) {
+                if let Some(held) = self.mouse.take() {
+                    self.shared.release(held, "model");
+                }
+                if matches!(b, TabButton::Open(_) | TabButton::SaveTune) {
+                    for held in std::mem::take(&mut self.keys).into_iter().filter_map(key_action) {
+                        self.shared.release(held, "model");
+                    }
+                }
+                self.shared.press_tab(b, "model");
+                return Ok(());
+            }
             let state = self.shared.state(None);
             let Some(b) = self.shared.panel.hit(self.pointer.0, self.pointer.1, &state) else {
                 {
@@ -1098,7 +1259,9 @@ impl InputSink for PanelInput {
                     ui.focus = None;
                     ui.end_armed = false;
                 }
-                self.shared.input_row("model", format!("click at {},{} (no button)", self.pointer.0, self.pointer.1));
+                let on_page = lock(&self.shared.apps).as_mut().is_some_and(|apps| apps.pointer_down(self.pointer));
+                let what = if on_page { "on the page" } else { "no button" };
+                self.shared.input_row("model", format!("click at {},{} ({what})", self.pointer.0, self.pointer.1));
                 return Ok(());
             };
             let keeps_focus = matches!(
@@ -1123,8 +1286,13 @@ impl InputSink for PanelInput {
             if matches!(b, PanelButton::Move(_) | PanelButton::TiltUp | PanelButton::TiltDown) {
                 self.mouse = Some(b);
             }
-        } else if let Some(held) = self.mouse.take() {
-            self.shared.release(held, "model");
+        } else {
+            if let Some(held) = self.mouse.take() {
+                self.shared.release(held, "model");
+            }
+            if let Some(apps) = lock(&self.shared.apps).as_mut() {
+                apps.pointer_up();
+            }
         }
         Ok(())
     }
@@ -1146,6 +1314,10 @@ impl InputSink for PanelInput {
             }
             return Ok(());
         }
+        if self.shared.other_tab().is_some() && !key_holds(vk) && vk != VK_ESCAPE {
+            self.tab_key(vk, down);
+            return Ok(());
+        }
         let Some(b) = key_action(vk) else {
             return Ok(());
         };
@@ -1164,6 +1336,10 @@ impl InputSink for PanelInput {
     }
 
     fn text(&mut self, text: &str) -> Result<(), InputError> {
+        if self.shared.other_tab().is_some() {
+            self.shared.write_on_tab(text);
+            return Ok(());
+        }
         if self.shared.type_into(text, "model") {
             return Ok(());
         }
