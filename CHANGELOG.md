@@ -33,6 +33,9 @@ Each release also calls out every change to permissions, data retention, network
 - The panel for a pan-tilt camera (`skydive-roborock --pan-tilt`, `droid-runner`) has Tilt up and Tilt
   down in place of Forward and Back, which it always refused, and no GO HOME. Its up and down arrow keys
   tilt, and its help line and the model's guide name what a camera can do.
+- A held turn or tilt button (or arrow key) of a pan-tilt camera turns it smoothly until it is let go, with
+  one `camera/move-ptz` and one `camera/stop-ptz`. It used to repeat 30° steps with a pause after each, and
+  tilted once. A press shorter than 150 ms is still one step.
 
 ### Fixed
 

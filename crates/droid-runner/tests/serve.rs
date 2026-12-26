@@ -322,6 +322,30 @@ fn an_arrow_key_tilts_a_camera_once_however_long_it_is_held() {
 }
 
 #[test]
+fn a_held_button_turns_a_camera_once_until_it_is_let_go() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.turns_on();
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    for (n, key) in [(1, Key::ARROW_LEFT), (2, Key::ARROW_UP)] {
+        assert!(rig.model.key(key, true) && rig.model.key(key, true));
+        until("the turn", || rig.device.count("turn") == n);
+        assert_eq!(rig.device.count("stop"), n - 1, "it goes on while the key is down");
+        assert!(rig.model.key(key, false));
+        until("the stop", || rig.device.count("stop") == n);
+    }
+    assert_eq!((rig.moves(), rig.device.count("tilt")), (0, 0), "no step");
+    // A turn that is held when a person takes over is stopped.
+    assert!(rig.model.key(Key::ARROW_RIGHT, true));
+    until("the third turn", || rig.device.count("turn") == 3);
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("its stop", || rig.device.count("stop") >= 3);
+}
+
+#[test]
 fn a_camera_saved_as_away_from_its_dock_is_not() {
     let mut rig = Rig::working(&Plan::default());
     rig.drives();

@@ -1174,9 +1174,17 @@ fn start_portos(
     let dyn_messenger: Arc<dyn skydive_roborock::portos::Messenger> = messenger.clone();
     if settings.pan_tilt {
         log.say("state", "pan-tilt run: starting the camera; a turn pans it, and nothing drives ...");
+        let turns_on = match messenger.camera_controls() {
+            Ok([_, turns_on]) => turns_on,
+            Err(e) if is_sign_in_error(&e) => return Err(e.into()),
+            Err(e) => {
+                log.warn("bounds", &format!("cannot read what the camera can do ({e}); a held button turns it in steps"));
+                [false; 4]
+            }
+        };
         let rig = PortOsRig::start_pan_tilt(dyn_messenger, Box::new(path), &opts)
             .map_err(|e| signed_out(Some(&messenger)).unwrap_or_else(|| e.into()))?;
-        return Ok((rig, messenger));
+        return Ok((rig.turning_on(turns_on), messenger));
     }
     if settings.stationary {
         log.say("state", "stationary run: starting the robot's camera only; remote control stays off, so it does not move ...");

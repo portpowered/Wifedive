@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use droid_devices::Direction;
 use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
@@ -481,6 +482,21 @@ impl Shared {
         }
     }
 
+    /// The way `b` turns this device for as long as it is held, if it does: a pan-tilt camera's.
+    fn turns(&self, b: PanelButton) -> Option<Direction> {
+        b.way().filter(|way| self.parts.robot.turns_on(*way))
+    }
+
+    /// One step of a button that moves the device.
+    fn step(&self, b: PanelButton, by: &str) {
+        match b {
+            PanelButton::Move(m) => self.controls.click(m),
+            PanelButton::TiltUp => _ = self.run_line(&format!("U{TILT_DEG}"), by),
+            PanelButton::TiltDown => _ = self.run_line(&format!("D{TILT_DEG}"), by),
+            _ => {}
+        }
+    }
+
     /// A press; a move button stays held when `hold` (a click's step is one step).
     fn press_as(&self, b: PanelButton, by: &str, hold: bool) {
         let b = self.fitting(b);
@@ -514,10 +530,11 @@ impl Shared {
         }
         self.input_row(by, format!("press {}", self.press_label(b)));
         match b {
-            PanelButton::Move(m) if hold => self.controls.press(m),
-            PanelButton::Move(m) => self.controls.click(m),
-            PanelButton::TiltUp => _ = self.run_line(&format!("U{TILT_DEG}"), by),
-            PanelButton::TiltDown => _ = self.run_line(&format!("D{TILT_DEG}"), by),
+            PanelButton::Move(_) | PanelButton::TiltUp | PanelButton::TiltDown => match (b, self.turns(b)) {
+                (_, Some(way)) if hold => self.controls.press_turn(way),
+                (PanelButton::Move(m), None) if hold => self.controls.press(m),
+                _ => self.step(b, by),
+            },
             PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => self.controls.stop(),
             PanelButton::GoHome => self.controls.go_home(),
@@ -934,9 +951,17 @@ impl Shared {
     }
 
     fn release(&self, b: PanelButton, by: &str) {
-        if let PanelButton::Move(m) = self.fitting(b) {
-            self.input_row(by, format!("release {}", b.label()));
-            self.controls.release(m);
+        let b = self.fitting(b);
+        let turns = self.turns(b);
+        if turns.is_none() && !matches!(b, PanelButton::Move(_)) {
+            return;
+        }
+        self.input_row(by, format!("release {}", b.label()));
+        match (turns, b) {
+            // A tap is one step.
+            (Some(way), _) if self.controls.release_turn(way) => self.step(b, by),
+            (None, PanelButton::Move(m)) => self.controls.release(m),
+            _ => {}
         }
     }
 
@@ -1001,8 +1026,8 @@ fn paint(s: &Shared) {
 pub struct PanelInput {
     shared: Arc<Shared>,
     pointer: (u32, u32),
-    /// The move button the mouse holds down.
-    mouse: Option<Motion>,
+    /// The move or tilt button the mouse holds down.
+    mouse: Option<PanelButton>,
     /// Keys down that hold a move.
     keys: Vec<u16>,
 }
@@ -1040,14 +1065,14 @@ impl InputSink for PanelInput {
                 self.shared.ui().focus = None;
             }
             if let Some(held) = self.mouse.take() {
-                self.shared.release(PanelButton::Move(held), "model");
+                self.shared.release(held, "model");
             }
             self.shared.press(b, "model");
-            if let PanelButton::Move(m) = b {
-                self.mouse = Some(m);
+            if matches!(b, PanelButton::Move(_) | PanelButton::TiltUp | PanelButton::TiltDown) {
+                self.mouse = Some(b);
             }
-        } else if let Some(m) = self.mouse.take() {
-            self.shared.release(PanelButton::Move(m), "model");
+        } else if let Some(held) = self.mouse.take() {
+            self.shared.release(held, "model");
         }
         Ok(())
     }
@@ -1128,8 +1153,8 @@ pub fn controls_guide(steps: Steps, pan_tilts: bool) -> String {
     let turn = steps.turn_deg.round();
     let head = if pan_tilts {
         format!(
-            "Buttons: Tilt up/down {TILT_DEG} deg, Turn left/right {turn} deg, Turn around, STOP; arrow keys do the same. Click MOVE, \
-type, Enter: L45/R90 turn deg, U20/D20 tilt deg, W2 wait s, @name macro, \u{266a}name sound; 12 tokens. NOTES: C5 E5 G5 /fast. "
+            "Buttons: Tilt up/down {TILT_DEG} deg, Turn left/right {turn} deg, Turn around, STOP; arrow keys do the same. \
+Hold one to turn smoothly until you let go. Click MOVE, type, Enter: L45/R90 turn deg, U20/D20 tilt deg, W2 wait s, @name macro, \u{266a}name sound; 12 tokens. NOTES: C5 E5 G5 /fast. "
         )
     } else {
         format!(

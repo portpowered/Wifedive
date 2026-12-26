@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use skydive_sim::{Bounds, Pose};
 
+use crate::pantilt::Direction;
+
 /// What the model is told first in a stationary run.
 pub const STATIONARY_GUIDE: &str = "This run is stationary: the robot stays where it is, and every move and sound is refused. Look through the camera and say what you see. ";
 
@@ -149,6 +151,30 @@ pub trait Robot: Send + Sync {
     fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
         let _ = (seq, degrees);
         Err(RobotError::OutOfRange("this robot cannot tilt: U and D are for a pan-tilt camera".into()))
+    }
+    /// Whether this can turn `way` until it is told to stop ([`start_turn`](Robot::start_turn)). Where
+    /// it cannot, a held button repeats steps.
+    fn turns_on(&self, way: Direction) -> bool {
+        let _ = way;
+        false
+    }
+    /// Starts turning `way` and returns once it turns. It goes on, without a pause, until
+    /// [`stop_turn`](Robot::stop_turn), [`stop`](Robot::stop) or the end of its range.
+    ///
+    /// # Errors
+    /// [`RobotError::OutOfRange`] for anything that cannot; otherwise as [`Robot::send_move`].
+    fn start_turn(&self, seq: u64, way: Direction) -> Result<(), RobotError> {
+        let _ = (seq, way);
+        Err(RobotError::OutOfRange("this robot cannot turn until it is stopped".into()))
+    }
+    /// [`stop`](Robot::stop) for a turn `way` that [`start_turn`](Robot::start_turn) began: how far it
+    /// went, when that is reported.
+    ///
+    /// # Errors
+    /// As [`Robot::stop`].
+    fn stop_turn(&self, seq: u64, way: Direction) -> Result<Moved, RobotError> {
+        let _ = way;
+        self.stop().map(|()| Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: 0.0, pose: None })
     }
     /// What the model is told about this robot before the panel guide, when it is not a robot
     /// that drives (a stationary run, a pan-tilt camera).
