@@ -195,7 +195,7 @@ fn a_device_handed_back_carries_on_with_an_open_task_only() {
     let rig = Rig::working(&Plan::default());
     hand_over(&rig);
     until("the model to carry on", || {
-        rig.told("carry on with the tasks below. Whatever you were asked aloud until now is off.\nTask 1: find the ball")
+        rig.told("carry on with the tasks below. Whatever else you were asked until now is off.\nTask 1: find the ball")
     });
     assert!(rig.told("What you are asked aloud meanwhile is not for later"));
     assert!(!rig.told("also what you were asked while they had it"));
@@ -219,7 +219,7 @@ fn a_hand_back_without_a_call_is_told_to_the_next_one() {
     assert!(!rig.told("handed the device back"), "nobody is there to hear it");
     rig.model.unavailable(false);
     rig.pass_until("the next call to hear it", || rig.told("handed the device back"));
-    assert!(rig.model.told().iter().any(|t| t.contains("Whatever you were asked aloud until now is off.\nTask 1: find the ball")));
+    assert!(rig.model.told().iter().any(|t| t.contains("Whatever else you were asked until now is off.\nTask 1: find the ball")));
     rig.pass(SECOND * 5);
     assert_eq!(rig.model.told().iter().filter(|t| t.contains("handed the device back")).count(), 1, "once");
 }
@@ -680,6 +680,21 @@ fn a_run_left_paused_ends_quietly_and_leaves_the_robot_where_the_person_put_it()
         assert_eq!(rig.device.count(command), 0, "nothing gets in the way of the person who drives: {command}");
     }
     assert!(rig.saved().unwrap().state.away_from_dock, "the next run knows");
+}
+
+#[test]
+fn a_task_called_off_without_a_call_is_told_to_the_next_one() {
+    let rig = Rig::working(&Plan::default());
+    rig.model.unavailable(true);
+    rig.model.drop_call("scripted");
+    until("the call to end", || !rig.model.in_call());
+    rig.port_os.call_off("t1");
+    rig.pass(MINUTE);
+    assert!(!rig.told("was called off"), "nobody is there to hear it");
+    rig.model.unavailable(false);
+    rig.pass_until("the next call to hear it", || rig.told("Task 1 was called off"));
+    rig.pass(SECOND * 5);
+    assert_eq!(rig.model.told().iter().filter(|t| t.contains("Task 1 was called off")).count(), 1, "once");
 }
 
 #[test]

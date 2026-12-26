@@ -105,7 +105,7 @@ const LULL: Duration = FINISHED_AFTER;
 const TAKEN_OVER: &str = "A person has taken over the device. Wait until they hand it back. What you are asked aloud meanwhile is not for \
      later: do not do it then.";
 const HANDED_BACK: &str = "The person has handed the device back. It may be somewhere else now: look around, then carry \
-     on with the tasks below. Whatever you were asked aloud until now is off.";
+     on with the tasks below. Whatever else you were asked until now is off.";
 const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
      were asked while they had it.";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
@@ -239,7 +239,7 @@ struct Run<'a> {
     /// What the call is told about the runs before this one, and the tasks its first message has.
     background: String,
     told: Vec<usize>,
-    /// Tasks among those that were called off before the call opened.
+    /// Tasks that were called off while there was no call to say so.
     called_off: Vec<usize>,
     /// The device moves for a call that is still being made, since then.
     early: Option<Instant>,
@@ -476,9 +476,6 @@ impl<'a> Run<'a> {
         let called_off = self.tasks.listed(&tasks);
         for task in called_off {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
-            if self.call.calling() && self.told.contains(&task.number) {
-                self.called_off.push(task.number);
-            }
             self.tell_called_off(task.number);
             if let Some(live) = &self.live {
                 live.app.controls().stop();
@@ -522,7 +519,9 @@ impl<'a> Run<'a> {
     }
 
     fn tell_called_off(&mut self, number: usize) {
-        self.tell(&format!("Task {number} was called off. Stop working on it."));
+        if !self.tell(&format!("Task {number} was called off. Stop working on it.")) {
+            self.called_off.push(number);
+        }
     }
 
     /// Leaves remote control: the person's took over from ours, and the next move enters it anew.
@@ -662,7 +661,7 @@ impl<'a> Run<'a> {
                 self.active_at = now;
                 self.early = None;
                 self.hold(Hold::NoModel, false);
-                // What happened while the call was being made.
+                // What happened while there was no call.
                 for number in std::mem::take(&mut self.called_off) {
                     self.tell_called_off(number);
                 }
@@ -728,7 +727,6 @@ impl<'a> Run<'a> {
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
             };
-            self.called_off.clear();
             self.hold(Hold::NoModel, false);
             self.call.start(setup, now);
         }
