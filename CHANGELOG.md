@@ -31,6 +31,10 @@ Each release also calls out every change to permissions, data retention, network
 - A droid has tabs for a piano and for notes, as the desktop panel does. It can save a tune it recorded as a
   macro, and its notebook is there in its next session, on any device. A page takes 1,000 lines of 4,000
   points at most, on the desktop too.
+- A Me tab, for a droid and on the desktop panel, where the agent sees what it is told and changes its name,
+  standing instructions, behaviour and effort, from its next session on. A droid's are saved by Port OS, which
+  its owner can turn off; on the desktop they are in the session's folder, in `memories/me.json`. A droid
+  without a name picks it there, not on the MOVE line.
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 
 ### Changed

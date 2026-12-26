@@ -31,6 +31,8 @@ fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
 #[serde(rename_all = "camelCase")]
 struct RawConfig {
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     standing_instructions: Option<String>,
     session_expires_at: String,
     #[serde(default)]
@@ -79,6 +81,8 @@ pub struct RunEnv {
     /// When the first of the run's keys runs out.
     pub run_expires_at: OffsetDateTime,
     pub session_expires_at: OffsetDateTime,
+    /// The agent's name; empty when it has none of its own.
+    pub name: String,
     pub standing_instructions: String,
     /// What the owner put in place of the built-in instructions.
     pub replaced: Replaced,
@@ -177,6 +181,7 @@ impl RunEnv {
             endpoint_id,
             run_expires_at: time("RUN_EXPIRES_AT", &need("RUN_EXPIRES_AT")?)?,
             session_expires_at: time("RUN_CONFIG", &config.session_expires_at)?,
+            name: config.name.trim().to_owned(),
             standing_instructions: config.standing_instructions.unwrap_or_default(),
             replaced: Replaced {
                 camera: written(config.camera_instructions),
@@ -287,7 +292,7 @@ mod tests {
     fn a_whole_environment_is_read_and_shows_no_secret() {
         let env = read(&variables(), false).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!((env.run_number, env.session.as_str(), env.ask_for_name), (31, "port1/principals/p/agent-sessions/4f0d", true));
-        assert_eq!(env.standing_instructions, "Be kind.");
+        assert_eq!((env.name.as_str(), env.standing_instructions.as_str()), ("", "Be kind."));
         assert_eq!(env.replaced, Replaced::default(), "the built-in ones, unless the owner replaced them");
         assert_eq!(env.effort, None);
         assert_eq!(env.session_expires_at - env.run_expires_at, time::Duration::hours(12));
@@ -304,10 +309,10 @@ mod tests {
             vars.insert("RUN_CONFIG", format!(r#"{{"sessionExpiresAt":"2026-12-25T18:05:00Z",{more}}}"#));
             read(&vars, false)
         };
-        let env = with(r#""cameraInstructions":" You are an owl. ","vacuumInstructions":"","behaviorInstructions":"Hoot.","effort":"LOW""#)
+        let env = with(r#""name":"Rover","cameraInstructions":" You are an owl. ","vacuumInstructions":"","behaviorInstructions":"Hoot.","effort":"LOW""#)
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(env.replaced, Replaced { camera: Some("You are an owl.".into()), vacuum: None, behavior: Some("Hoot.".into()) });
-        assert_eq!(env.effort, Some(Effort::Low));
+        assert_eq!((env.name.as_str(), env.effort), ("Rover", Some(Effort::Low)));
         for effort in ["MINIMAL", "TURBO"] {
             let error = with(&format!(r#""effort":"{effort}""#)).err().unwrap_or_else(|| unreachable!("{effort} was taken"));
             assert!(error.variable == "RUN_CONFIG" && !error.to_string().contains(effort), "{error}");

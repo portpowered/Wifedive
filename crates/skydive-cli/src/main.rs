@@ -616,22 +616,21 @@ struct CallEnd {
 fn io_failure(e: std::io::Error) -> Failure {
     Failure::failed(e.to_string())
 }
+/// The text of `--instructions`, read from its file if it names one.
+fn own_instructions(args: &RunArgs) -> Result<Option<String>, Failure> {
+    let Some(text) = args.instructions.as_deref() else { return Ok(None) };
+    Ok(Some(match text.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
+        None => text.to_owned(),
+    }))
+}
+
 fn connect(
     args: &RunArgs,
     mut builder: skydive::ConfigBuilder,
-    default_instructions: &str,
+    instructions: String,
     session: Option<&mut Session>,
 ) -> Result<skydive::Call, Failure> {
-    let mut instructions = match args.instructions.as_deref() {
-        Some(text) => match text.strip_prefix('@') {
-            Some(path) => std::fs::read_to_string(path).map_err(|e| Failure::usage(format!("cannot read {path}: {e}")))?,
-            None => text.to_owned(),
-        },
-        None => default_instructions.to_owned(),
-    };
-    if args.application == Some(apps::Tab::RingCamera) && args.instructions.is_some() {
-        instructions.push_str("\nRing controls when asked to move: tap to step, click Sweep L 2s or Sweep R 2s once to pan, or hold an arrow key and release to stop. Wait for completion. Never repeat an uncertain turn.");
-    }
     builder = builder.instructions(instructions);
     if let Some(path) = &args.codex_auth {
         builder = builder.credentials(Credentials::CodexFile(path.clone()));
@@ -660,7 +659,8 @@ fn call(
     stop: &Stop,
     session: Option<&mut Session>,
 ) -> Result<CallEnd, Failure> {
-    let mut call = connect(args, builder, default_instructions, session)?;
+    let instructions = own_instructions(args)?.unwrap_or_else(|| default_instructions.to_owned());
+    let mut call = connect(args, builder, instructions, session)?;
     // An unreadable store was told at the start.
     let told = |notice: Option<skydive::StoreNotice>| notice.filter(|n| *n != skydive::StoreNotice::Unreadable);
     let mut notice = told(call.notice());

@@ -749,25 +749,6 @@ fn a_bad_macros_file_is_named_on_the_panel() {
 }
 
 #[test]
-fn a_line_about_a_task_clears_the_error_of_a_refused_one() {
-    let (rig, app, _surface, _timeline) = rig_and_app();
-    app.on_line(|line| match line {
-        "done 1" => Some(Ok("task 1 is done".into())),
-        "done 9" => Some(Err("there is no task 9".into())),
-        _ => None,
-    });
-    app.run_line("W3 W3 W3");
-    let error = app.state().status.last_error;
-    assert!(error.as_deref().is_some_and(|e| e.contains("9.0 s of moves and waits, at most 6.0 s")), "{error:?}");
-    app.run_line("done 9");
-    assert_eq!(app.state().status.last_error, error, "one that is not taken either clears nothing");
-    app.run_line("done 1");
-    assert_eq!(app.state().status.last_error, None);
-    app.stop();
-    rig.stop();
-}
-
-#[test]
 fn the_view_sees_the_frames_the_call_encodes() {
     let rig = SimRig::start(World::demo(), Bounds::default()).unwrap_or_else(|e| unreachable!("rig: {e}"));
     until("the first camera picture over WebRTC", || rig.camera.frames_received() > 0);

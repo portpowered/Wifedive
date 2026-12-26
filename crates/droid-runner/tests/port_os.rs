@@ -73,6 +73,30 @@ fn each_refusal_says_whether_to_stop_or_to_try_again() {
     assert!(HttpControlPlane::new("http://api.example.test", "run-1", "report").is_err(), "a token goes over HTTPS only");
 }
 
+#[test]
+fn an_agent_reads_and_saves_what_it_is_told_over_http() {
+    let script = ScriptedPortOs::new();
+    let server = server(&script);
+    let control = HttpControlPlane::new(&server.url(), "run-1", "report").unwrap();
+    let read = control.profile().unwrap();
+    assert_eq!((read.settings.instructions.as_str(), read.self_editing, read.saves_left), ("Be kind to the cat.", true, 20));
+
+    let mut mine = read.settings.clone();
+    mine.name = "Rover".into();
+    let saved = control.save_profile(&read.etag, &mine).unwrap();
+    assert_eq!((&saved.settings, saved.saves_left), (&mine, 19));
+    assert_eq!(script.saved_settings().as_ref(), Some(&mine));
+    assert_eq!(control.save_profile(&read.etag, &mine), Err(RunCallError::Rejected(412)), "of an older version");
+    script.owner_saves(|p| p.self_editing = false);
+    let now = control.profile().unwrap();
+    assert_eq!(control.save_profile(&now.etag, &mine), Err(RunCallError::Rejected(403)));
+
+    script.forget_profiles();
+    assert_eq!(control.profile(), Err(RunCallError::Rejected(404)), "a Port OS from before these calls");
+    let stranger = HttpControlPlane::new(&server.url(), "run-1", "device").unwrap();
+    assert_eq!(stranger.profile(), Err(RunCallError::Replaced));
+}
+
 fn driver(server: &FakePortOs, token: &str, log: CommandLog) -> PortOsDriver {
     let service = DeviceClientSection { api_url: server.url(), auth_url: server.url(), ..DeviceClientSection::default() };
     let controller = BlockingController::from_access_token(token.into(), &service).unwrap();

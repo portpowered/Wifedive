@@ -1097,7 +1097,8 @@ manual control. Ring turns at a fixed rate. See the [100 CLI checks and live dev
 #### Agent and media settings
 
 `--effort minimal|low|medium|high|xhigh` (aliases `--thinking` and `--reasoning-effort`) requests
-the effort in the Skydive connection. The default is `xhigh`. This request
+the effort in the Skydive connection. The default is what the Me tab saved
+in the session, or else `xhigh`. This request
 does not guarantee the service's internal compute budget. Use `--timings`
 to compare outcomes on the same task, scene and network.
 
@@ -1111,7 +1112,7 @@ Live camera audio continues on other tabs and goes to the model throughout
 an agent call. This path never opens the Mac microphone.
 
 The bottom tabs and Tab key switch between the selected device and local
-applications. Start directly with `--application piano`, `clicker` or `notes`
+applications. Start directly with `--application piano`, `clicker`, `notes` or `me`
 to use only local tools. The piano uses the labeled keys or
 `A W S E D F T G Y H U J K` and plays through `afplay` on Mac.
 From Ring or Roborock, Piano defaults to the live camera speaker when
@@ -1134,6 +1135,17 @@ removes the top stroke, picture or text line you click. **Clear** empties
 the current page and **Delete page** removes it, each after a second click.
 One empty page always remains. **Undo** restores the last edit before you
 navigate away or close. Original images remain in the shared library.
+
+**Me** shows what the agent is told, and changes it from the next start of
+the session on: its name, standing instructions, how it behaves and how hard
+it thinks. **Next session** is what is saved, **This session** what it runs
+with. Click where to type, type, and click **Save** twice: the first click
+says what will change. How the panel works, and the rule to stop when a
+person says stop, are not changed there. The agent is told to change
+something only when a person clearly asks. The texts are saved in
+`memories/me.json`. `--instructions` takes the place of the built-in texts
+for one run, and `--effort` that of the saved effort. The name, the standing
+instructions and a behavior of its own are still added.
 
 Use `--session-id NAME` (alias of `--session`) or `--new`. Reuse the same
 name to reopen the board, counter, pictures, clips and agent store. Supply

@@ -1,5 +1,4 @@
-//! The agent's tasks, what the model is told about people, and the name it picks: typed on the MOVE
-//! line, because the panel has no other place for text that every run shows.
+//! The agent's tasks, and what the model is told about people.
 
 use portos_cloud::agent_runs::{AgentTask, TaskStatus};
 
@@ -7,8 +6,6 @@ use super::folder::SavedTask;
 
 /// The most tasks of earlier runs a save goes on carrying, the newest ones.
 const SETTLED_MAX: usize = 100;
-/// The longest name an agent may give itself.
-const NAME_MAX: usize = 30;
 
 /// A task as the run knows it. The model is told `number`: short, and the same for the whole run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,24 +106,6 @@ impl Tasks {
     }
 }
 
-/// Reads a line the model entered: `None` when it is not a name, else the name it picked or what is
-/// wrong with it.
-pub fn read_name(line: &str, may_pick: bool) -> Option<Result<String, String>> {
-    let line = line.trim();
-    let (word, name) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    if !word.eq_ignore_ascii_case("name") {
-        return None;
-    }
-    if !may_pick {
-        return Some(Err("you have a name already".into()));
-    }
-    let name = name.trim();
-    let fits = (1..=NAME_MAX).contains(&name.chars().count())
-        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
-        && name.chars().any(char::is_alphabetic);
-    Some(if fits { Ok(name.to_owned()) } else { Err(format!("a name is up to {NAME_MAX} letters, digits and spaces")) })
-}
-
 /// How the model is told to behave, after the guide to its device.
 #[must_use]
 pub fn behavior(speaks: bool, hears: bool) -> String {
@@ -161,8 +140,8 @@ pub const END_WHEN_ASKED: &str = "If you are asked to end the session or to swit
                                   Never do that unasked: being told to stop is not a reason.";
 
 /// What a model without a name is told.
-pub const PICK_A_NAME: &str = "You have no name yet: pick a short friendly one now. To take it, click the MOVE line, type it as \
-                               `name Rover` and press Enter.";
+pub const PICK_A_NAME: &str = "You have no name yet: pick a short friendly one now. To take it, open the Me tab, click Name, type it and \
+                               click Save twice.";
 
 #[cfg(test)]
 mod tests {
@@ -228,17 +207,5 @@ mod tests {
         assert_eq!(tasks.open().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
         assert_eq!(tasks.next().unwrap().id, "b", "the new call is told about it");
         assert_eq!(tasks.saved().len(), 2);
-    }
-
-    #[test]
-    fn other_lines_are_moves_and_a_name_is_checked() {
-        for line in ["F1 L90", "@dance", "", "forward", "done 1", "names"] {
-            assert_eq!(read_name(line, true), None, "{line}");
-        }
-        assert_eq!(read_name(" Name  Mr Dusty ", true), Some(Ok("Mr Dusty".into())));
-        for bad in ["name", "name <b>", "name 12", &format!("name {}", "x".repeat(31))] {
-            assert!(read_name(bad, true).unwrap().is_err(), "{bad}");
-        }
-        assert!(read_name("name Rover", false).unwrap().is_err());
     }
 }

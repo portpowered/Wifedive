@@ -16,7 +16,7 @@ use droid_devices::Direction;
 use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
-use crate::apps::{Apps, Found, Pressed, Tab, TabButton};
+use crate::apps::{Apps, Given, Pressed, Tab, TabButton};
 use crate::controls::{Controls, Resolver};
 use crate::gestures::gestures;
 use crate::keys::{key_action, key_holds};
@@ -119,9 +119,6 @@ fn step_token(m: Motion, steps: Steps) -> String {
 type Recording = Arc<Mutex<Option<Vec<String>>>>;
 /// Sees each panel picture as it is handed to the call: width, height, RGBA rows.
 type FrameTap = Box<dyn FnMut(u32, u32, &[u8]) + Send>;
-/// Takes a line entered into MOVE that is not about moving: `None` when it is one after all, else
-/// what to tell the model.
-type LineHook = Arc<dyn Fn(&str) -> Option<Result<String, String>> + Send + Sync>;
 /// Called when End session was clicked twice.
 type EndHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -147,7 +144,6 @@ struct Shared {
     halted: AtomicBool,
     painted: AtomicU64,
     frame_tap: Mutex<Option<FrameTap>>,
-    line_hook: Mutex<Option<LineHook>>,
     end_hook: Mutex<Option<EndHook>>,
     /// The tabs, where the host offers them.
     apps: Mutex<Option<Apps>>,
@@ -229,7 +225,6 @@ impl App {
             halted: AtomicBool::new(false),
             painted: AtomicU64::new(0),
             frame_tap: Mutex::new(None),
-            line_hook: Mutex::new(None),
             end_hook: Mutex::new(None),
             apps: Mutex::new(None),
         });
@@ -307,12 +302,6 @@ impl App {
         *self.shared.frame_tap.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(tap));
     }
 
-    /// Offers every line entered into MOVE to `hook` first: it may take the line and say how that
-    /// went, which the panel shows, or answer `None` to have it driven as a move line.
-    pub fn on_line(&self, hook: impl Fn(&str) -> Option<Result<String, String>> + Send + Sync + 'static) {
-        *lock(&self.shared.line_hook) = Some(Arc::new(hook));
-    }
-
     /// Shows the End session button, and calls `hook` when it was clicked twice in a row. Without a hook
     /// there is no such button.
     pub fn on_end(&self, hook: impl Fn() + Send + Sync + 'static) {
@@ -324,10 +313,10 @@ impl App {
         self.shared.ui().end_armed = false;
     }
 
-    /// Gives the panel its tabs: the device, the piano, and the notebook in `found`.
-    pub fn offer_apps(&self, found: Found) {
+    /// Gives the panel its tabs: the device, the piano, the notebook, and what the droid is told.
+    pub fn offer_apps(&self, given: Given) {
         let s = &self.shared;
-        *lock(&s.apps) = Some(Apps::new(s.panel, !self.pan_tilts(), Arc::clone(&s.parts.speaker), found));
+        *lock(&s.apps) = Some(Apps::new(s.panel, !self.pan_tilts(), Arc::clone(&s.parts.speaker), given));
     }
 
     /// Ends every sound of the piano and lets go of its keys.
@@ -994,21 +983,6 @@ impl Shared {
 
     fn run_line(&self, text: &str, by: &str) -> bool {
         self.input_row(by, format!("line {text}"));
-        let hook = lock(&self.line_hook).clone();
-        if let Some(taken) = hook.and_then(|hook| hook(text)) {
-            return match taken {
-                Ok(told) => {
-                    self.controls.forget_refused();
-                    self.set_note(told);
-                    true
-                }
-                Err(why) => {
-                    self.refused(by, "line", &why);
-                    self.set_note(why);
-                    false
-                }
-            };
-        }
         // A line of one `@name` (or `@name*0.5`) is a macro played on its own (spec 3.6): it may
         // queue up to the macro's own cap, not a line's 6 s.
         if let Some((name, scale)) = self.lone_macro(text) {
@@ -1162,7 +1136,9 @@ fn paint(s: &Shared) {
         let state = s.state(age);
         s.panel.draw(&mut buf, camera.as_ref(), &state);
         if let Some(apps) = lock(&s.apps).as_mut() {
-            apps.check();
+            if let Some(what) = apps.check() {
+                s.timeline.row("me", json!({ "what": what }));
+            }
             apps.draw(&mut Canvas::new(&mut buf, w));
         }
         let seen = s.controls.acknowledged().unwrap_or(0);
@@ -1210,6 +1186,9 @@ impl PanelInput {
                 if self.shared.tab() == Some(Tab::Piano) {
                     if lock(&self.shared.apps).as_mut().is_some_and(|apps| apps.letter(c, down)) {
                         self.shared.controls.action();
+                        if down {
+                            self.shared.input_row("model", format!("piano letter {c}"));
+                        }
                     }
                     return;
                 }

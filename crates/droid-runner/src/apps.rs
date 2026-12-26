@@ -1,5 +1,6 @@
-//! The tabs a droid has besides its device: a piano and a notebook, made of the parts the desktop panel
-//! uses too ([`droid_apps`]). What moves the device stays where it is on every tab, and so does STOP.
+//! The tabs a droid has besides its device: a piano, a notebook, and what it is told, which it may change
+//! for its next session. They are made of the parts the desktop panel uses too ([`droid_apps`]). What moves
+//! the device stays where it is on every tab, and so does STOP.
 //!
 //! [`Apps`] is what the tabs hold. The panel draws it over its own picture, and `app` passes it the
 //! clicks and keys. It writes only to a folder on this computer: the run copies the notebook to the
@@ -13,6 +14,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, MUTED, Point, RED, Rect, contains};
+use droid_apps::me::{self, Me, Profile, Refused, Running, Stored};
 use droid_apps::mixer::{FRAME, Mixer};
 use droid_apps::notebook::{Album, Notebook};
 use droid_apps::notes::{Edit, Layout, Notes};
@@ -27,6 +29,7 @@ pub const MAX_PAGES: usize = 50;
 pub const MAX_PICTURES: usize = 100;
 /// How wide a picture is kept, at most.
 const PICTURE_W: u32 = 480;
+const NOT_STORED: &str = "Not saved yet: your notes are kept for this session only";
 const BUSY: &str = "The speaker is busy or cannot be reached";
 /// The bar of tabs and Save picture, in design pixels; the rest is in the panel's own, for a panel of
 /// 1024x576 or more.
@@ -42,11 +45,15 @@ const NOTES: Layout = Layout {
     no_pictures: "No picture yet: Save picture, right",
 };
 
+/// The page of the Me tab.
+const ME: Rect = (8, 8, 648, 516);
+
 /// What a droid is told about its tabs, whatever its owner wrote about the device.
 pub const TABS_GUIDE: &str = "The panel has tabs, bottom right; what moves the device, End session and STOP work on each. \
 Piano: press and hold a key, or type A W S E D F T G Y H U J K (C4 to C5); Record, Play and Save as macro. \
 Notes: your own notebook, kept for your next sessions. Type, Draw, Erase, turn pages; Save picture keeps what the camera shows, \
-Insert image puts it on the page. The first tab has the moves, macros and typed notes.";
+Insert image puts it on the page. Me: your name, your instructions, how you behave and how hard you think, from your next session on. \
+Change something there only when a person clearly asks you to, and then say aloud what you changed. The first tab has the moves, macros and typed notes.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -56,6 +63,8 @@ pub enum Tab {
     Drive,
     Piano,
     Notes,
+    /// What the droid is told.
+    Me,
 }
 
 impl Tab {
@@ -66,6 +75,7 @@ impl Tab {
             Tab::Drive => "Drive",
             Tab::Piano => "Piano",
             Tab::Notes => "Notes",
+            Tab::Me => "Me",
         }
     }
 
@@ -85,6 +95,7 @@ pub enum TabButton {
     SaveTune,
     SavePicture,
     Edit(Edit),
+    Me(me::Edit),
 }
 
 impl TabButton {
@@ -99,6 +110,7 @@ impl TabButton {
             TabButton::SaveTune => "Save as macro".to_owned(),
             TabButton::SavePicture => "Save picture".to_owned(),
             TabButton::Edit(edit) => format!("notes {edit:?}"),
+            TabButton::Me(edit) => format!("me {edit:?}"),
         }
     }
 }
@@ -117,6 +129,92 @@ pub enum Pressed {
 /// why there is none in this run, in words for the droid.
 pub type Found = (Result<Notebook, String>, PathBuf);
 
+/// Where what the droid is told in its next session is kept. Calls may take long.
+pub trait ProfileStore: Send + Sync {
+    /// # Errors
+    /// Why it cannot be read.
+    fn read(&self) -> Result<Stored, Refused>;
+    /// Saves `profile` and answers with what is saved then.
+    ///
+    /// # Errors
+    /// Why it was not saved.
+    fn save(&self, profile: &Profile) -> Result<Stored, Refused>;
+}
+
+/// What the tabs begin with.
+pub struct Given {
+    pub notebook: Found,
+    /// What this session runs with.
+    pub running: Running,
+    pub store: Arc<dyn ProfileStore>,
+}
+
+/// The Me tab, and its calls to the store, each on a thread of its own.
+struct Myself {
+    page: Me,
+    store: Arc<dyn ProfileStore>,
+    answers: (Sender<Answer>, Receiver<Answer>),
+    /// It is being read or saved.
+    calling: bool,
+    message: String,
+}
+
+enum Answer {
+    Read(Result<Stored, Refused>),
+    Saved(Result<Stored, Refused>),
+}
+
+impl Myself {
+    fn new(running: Running, store: Arc<dyn ProfileStore>) -> Myself {
+        Myself { page: Me::new(ME, running), store, answers: channel(), calling: false, message: String::new() }
+    }
+
+    /// Reads what is saved: the owner may have changed it since the last time.
+    fn read(&mut self) {
+        if !self.calling {
+            let store = Arc::clone(&self.store);
+            self.call(move || Answer::Read(store.read()));
+        }
+    }
+
+    fn press(&mut self, edit: me::Edit) {
+        self.message.clear();
+        if edit == me::Edit::Save && self.calling {
+            self.message = "Reading what is saved. Wait a moment".into();
+        } else if let Some(profile) = self.page.edit(edit, &mut self.message) {
+            let store = Arc::clone(&self.store);
+            self.call(move || Answer::Saved(store.save(&profile)));
+        }
+    }
+
+    fn call(&mut self, call: impl FnOnce() -> Answer + Send + 'static) {
+        self.calling = true;
+        let answers = self.answers.0.clone();
+        let started = std::thread::Builder::new().name("droid-profile".into()).spawn(move || _ = answers.send(call()));
+        if let Err(e) = started {
+            self.calling = false;
+            self.page.stored(Err(Refused::Failed(e.to_string())), &mut self.message);
+        }
+    }
+
+    /// Takes the answer to a call, if it is there; what came of it, for the timeline.
+    fn check(&mut self) -> Option<String> {
+        let answer = self.answers.1.try_recv().ok()?;
+        self.calling = false;
+        Some(match answer {
+            Answer::Read(answer) => {
+                let known = answer.is_ok();
+                self.page.read(answer, &mut self.message);
+                if known { "read what is saved".to_owned() } else { self.message.clone() }
+            }
+            Answer::Saved(answer) => {
+                self.page.stored(answer, &mut self.message);
+                self.message.clone()
+            }
+        })
+    }
+}
+
 struct Desk {
     notes: Notes,
     book: Notebook,
@@ -131,6 +229,7 @@ pub struct Apps {
     piano: Piano,
     out: Out,
     desk: Result<Desk, String>,
+    me: Myself,
     /// The notebook has changed since it was last asked for.
     changed: bool,
     /// The last write of the notebook to the agent's folder failed.
@@ -140,7 +239,8 @@ pub struct Apps {
 
 impl Apps {
     #[must_use]
-    pub fn new(panel: Panel, drives: bool, speaker: Arc<dyn Speaker>, (book, dir): Found) -> Apps {
+    pub fn new(panel: Panel, drives: bool, speaker: Arc<dyn Speaker>, given: Given) -> Apps {
+        let Given { notebook: (book, dir), running, store } = given;
         let device = if drives { Tab::Drive } else { Tab::Camera };
         let desk = book.and_then(|book| match Album::open(&dir, &book) {
             Ok(album) => Ok(Desk { notes: Notes::new(NOTES).at_most(MAX_PAGES), book, album, dir }),
@@ -148,10 +248,11 @@ impl Apps {
         });
         Apps {
             panel,
-            tabs: Tabs::new(vec![device, Tab::Piano, Tab::Notes], device),
+            tabs: Tabs::new(vec![device, Tab::Piano, Tab::Notes, Tab::Me], device),
             piano: Piano::default(),
             out: Out::new(speaker),
             desk,
+            me: Myself::new(running, store),
             changed: false,
             unsaved: false,
             message: String::new(),
@@ -169,6 +270,10 @@ impl Apps {
         match self.open() {
             Tab::Camera | Tab::Drive => {}
             Tab::Piano => self.draw_piano(canvas, &mut hits),
+            Tab::Me => {
+                let drawn = self.me.page.draw(canvas, &self.me.message);
+                hits.extend(drawn.into_iter().map(|(r, edit)| (r, TabButton::Me(edit))));
+            }
             Tab::Notes => match &self.desk {
                 Err(why) => canvas.text((8, 16), 1, MUTED, why),
                 Ok(desk) => {
@@ -202,14 +307,16 @@ impl Apps {
         canvas.text((8, 470), 2, MUTED, &self.message);
     }
 
-    /// Says so if a sound broke off since the last time.
-    pub fn check(&mut self) {
+    /// Says so if a sound broke off since the last time. Answers with what came of reading or saving what
+    /// the droid is told, for the timeline.
+    pub fn check(&mut self) -> Option<String> {
         if self.out.mixer.failed() {
             self.message = "The speaker stopped taking sound".into();
         }
         if let Some(why) = self.out.refusals.try_iter().last() {
             self.message = why;
         }
+        self.me.check()
     }
 
     /// The button under `p`, as the panel is drawn now.
@@ -226,6 +333,10 @@ impl Apps {
         match button {
             TabButton::Open(tab) => {
                 self.let_go();
+                if tab == Tab::Me {
+                    self.me.message.clear();
+                    self.me.read();
+                }
                 if self.tabs.switch(tab) {
                     return Pressed::Switched;
                 }
@@ -261,6 +372,7 @@ impl Apps {
                     self.wrote(changed);
                 }
             }
+            TabButton::Me(edit) => self.me.press(edit),
         }
         Pressed::Done
     }
@@ -312,6 +424,10 @@ impl Apps {
 
     /// The pointer went down at `p`, on no button; whether something there takes it.
     pub fn pointer_down(&mut self, p: Point) -> bool {
+        if self.tabs.open() == Tab::Me {
+            self.me.message.clear();
+            return self.me.page.pointer_down(p);
+        }
         let Ok(desk) = &mut self.desk else { return false };
         if self.tabs.open() != Tab::Notes || !contains(NOTES.page, p) {
             return false;
@@ -347,7 +463,8 @@ impl Apps {
         true
     }
 
-    /// Types `text` on the open tab: keys on the piano, one after the other, or words in the notebook.
+    /// Types `text` on the open tab: keys on the piano, one after the other, or words in the notebook
+    /// or on the Me tab.
     /// `\u{8}` takes a letter back.
     pub fn write(&mut self, text: &str) {
         self.message.clear();
@@ -359,13 +476,21 @@ impl Apps {
                     self.tell(played);
                 }
             }
+            Tab::Me => {
+                self.me.message.clear();
+                for (words, back) in parts(text) {
+                    self.me.page.write(words, &mut self.me.message);
+                    if back {
+                        self.me.page.backspace(&mut self.me.message);
+                    }
+                }
+            }
             Tab::Notes => {
                 let Ok(desk) = &mut self.desk else { return };
                 let mut written = Ok(());
-                for part in text.split_inclusive('\u{8}') {
-                    let words = part.trim_end_matches('\u{8}');
+                for (words, back) in parts(text) {
                     written = written.and(desk.notes.write(words, &mut desk.book, &mut desk.album, &mut self.message));
-                    if part.len() > words.len() {
+                    if back {
                         desk.notes.backspace(&mut desk.book);
                     }
                 }
@@ -410,10 +535,17 @@ impl Apps {
         self.unsaved = !ok;
         if !ok {
             self.changed = true;
-            self.message = "Not saved yet: your notes are kept for this session only".into();
+            self.message = NOT_STORED.into();
+        } else if self.message == NOT_STORED {
+            self.message.clear();
         }
         first
     }
+}
+
+/// What is typed, in pieces: words, and whether a letter is taken back after them.
+fn parts(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    text.split_inclusive('\u{8}').map(|part| part.strip_suffix('\u{8}').map_or((part, false), |words| (words, true)))
 }
 
 /// Where the piano sounds.
@@ -492,11 +624,29 @@ impl Line for Through {
     }
 }
 
+/// A store that has nothing, for a panel that is only drawn.
+struct NoStore;
+
+impl ProfileStore for NoStore {
+    fn read(&self) -> Result<Stored, Refused> {
+        Err(Refused::Failed("there is no store".into()))
+    }
+    fn save(&self, _: &Profile) -> Result<Stored, Refused> {
+        self.read()
+    }
+}
+
+/// What tabs begin with when there is nothing yet: an empty notebook with its pictures in `dir`, and no store.
+#[must_use]
+pub fn nothing(dir: PathBuf) -> Given {
+    Given { notebook: (Ok(Notebook::default()), dir), running: Running::default(), store: Arc::new(NoStore) }
+}
+
 /// Where the middle of `button` is on a panel whose open tab shows it, for tests and scripts.
 #[must_use]
 pub fn place(panel: Panel, tab: Tab, button: TabButton) -> Option<Point> {
     let drives = tab != Tab::Camera;
-    let mut apps = Apps::new(panel, drives, Arc::new(droid_devices::SilentSpeaker), (Ok(Notebook::default()), PathBuf::new()));
+    let mut apps = Apps::new(panel, drives, Arc::new(droid_devices::SilentSpeaker), nothing(PathBuf::new()));
     apps.tabs.switch(tab);
     let mut pixels = vec![0; panel.width() as usize * panel.height() as usize * 4];
     let hits = apps.draw(&mut Canvas::new(&mut pixels, panel.width()));
@@ -515,7 +665,7 @@ mod tests {
     use crate::panel::writer::WriterView;
 
     fn apps(dir: &std::path::Path, speaker: Arc<dyn Speaker>) -> Apps {
-        Apps::new(Panel::new(1024, 576), true, speaker, (Ok(Notebook::default()), dir.to_owned()))
+        Apps::new(Panel::new(1024, 576), true, speaker, nothing(dir.to_owned()))
     }
 
     fn picture() -> CameraFrame {
@@ -532,7 +682,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let panel = Panel::new(1024, 576);
         for writer in [None, Some(WriterView::default())] {
-            for tab in [Tab::Drive, Tab::Piano, Tab::Notes] {
+            for tab in [Tab::Drive, Tab::Piano, Tab::Notes, Tab::Me] {
                 let mut apps = apps(dir.path(), Arc::new(SilentSpeaker));
                 apps.press(TabButton::Open(tab), None);
                 let mut pixels = vec![0; 1024 * 576 * 4];
@@ -578,11 +728,12 @@ mod tests {
         assert!(apps.stored(false) && apps.changes().is_some());
         assert!(!apps.stored(false), "said once");
         assert!(!apps.stored(true));
+        assert_eq!(apps.message, "", "it is saved now");
     }
 
     #[test]
     fn without_a_notebook_the_other_tabs_still_work() {
-        let found = (Err("no".to_owned()), PathBuf::new());
+        let found = Given { notebook: (Err("no".to_owned()), PathBuf::new()), ..nothing(PathBuf::new()) };
         let mut apps = Apps::new(Panel::new(1024, 576), false, Arc::new(SilentSpeaker), found);
         for tab in [Tab::Notes, Tab::Piano, Tab::Camera] {
             assert_eq!(apps.press(TabButton::Open(tab), None), Pressed::Switched);

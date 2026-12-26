@@ -1,6 +1,7 @@
 //! One Skydive surface, session and media journal shared across application tabs.
 mod device;
 mod input;
+mod me;
 mod memory;
 mod panel;
 mod ring;
@@ -34,6 +35,8 @@ pub enum Tab {
     Clicker,
     #[value(alias = "blackboard")]
     Notes,
+    /// What the agent is told, to change for its next session.
+    Me,
 }
 impl Tab {
     fn label(self) -> &'static str {
@@ -44,6 +47,7 @@ impl Tab {
             Self::Piano => "Piano",
             Self::Clicker => "Clicker",
             Self::Notes => "Notes",
+            Self::Me => "Me",
         }
     }
 }
@@ -91,6 +95,7 @@ fn start_agent(
     tx: input::Input,
     has_audio: bool,
     samples: skydive::Samples,
+    running: &droid_apps::me::Running,
 ) -> Result<Option<skydive::Call>, Failure> {
     Ok(if args.no_agent {
         None
@@ -99,15 +104,10 @@ fn start_agent(
         if has_audio {
             builder = builder.audio_in(samples);
         }
-        Some(connect(
-            args,
-            builder,
-            "Use the active panel and its bottom tabs. Save image stores the panel for Notes. Only operate devices or record when requested. \
-            On Ring, a tap moves one step. For a smooth horizontal pan or sweep, click Sweep L 2s or Sweep R 2s once. \
-            For a sustained hold, hold the matching arrow key for the requested duration, then release. STOP interrupts. \
-            Watch for completion before another turn. Never repeat uncertain moves. Use Happy, Sad or Curious for expressions.",
-            Some(session),
-        )?)
+        if let Some(effort) = me::effort(args, running) {
+            builder = builder.effort(effort);
+        }
+        Some(connect(args, builder, me::told(running), Some(session))?)
     })
 }
 fn drain_audio(
@@ -368,18 +368,19 @@ fn run_session(
         memory.voice = Some(track);
         progress.recording = Some(path);
     }
+    memory.running = me::started(memory.running, args)?;
     let mut panel = Panel::new(memory, device, tab);
     panel.head = head;
     let (mic, samples) = skydive::audio_in(48000);
     let (surface, frames) = skydive::surface(skydive::Size::new(W, H));
     panel.draw();
-    let call = start_agent(args, session, surface, tx.clone(), audio.is_some(), samples)?;
+    let call = start_agent(args, session, surface, tx.clone(), audio.is_some(), samples, &panel.memory.running)?;
     if args.record {
         panel.memory.record().map_err(io_failure)?;
     }
     let mut snapshot = args.snapshot;
     if call.is_some() {
-        timing.write(json!({"reasoning_effort":args.effort.map_or("xhigh",skydive::Effort::as_str)}))?;
+        timing.write(json!({"reasoning_effort":me::effort(args, &panel.memory.running).map_or("xhigh",skydive::Effort::as_str)}))?;
     }
     let mut last = None;
     let mut reaction_ms = None;

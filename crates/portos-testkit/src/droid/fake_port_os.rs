@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use droid_devices::rtc::SimStreamer;
 use droid_devices::{Bounds, LocalSim, MoveCmd, Robot, World};
-use portos_cloud::agent_runs::{ControlPlane, Report, RunCallError};
+use portos_cloud::agent_runs::{AgentProfile, AgentSettings, ControlPlane, Report, RunCallError};
 use serde_json::{Value, json};
 
 use super::{ScriptedPortOs, lock};
@@ -107,6 +107,7 @@ struct Request {
     method: String,
     path: String,
     token: String,
+    if_match: String,
     body: Value,
 }
 
@@ -144,6 +145,11 @@ impl Shared {
                     Err(e) => refusal(&e),
                 }
             }
+            ("GET", ["internal", "agent-runs", _, "agent"]) => saved(self.script.profile()),
+            ("POST", ["internal", "agent-runs", _, "agent"]) => match serde_json::from_value::<AgentSettings>(request.body.clone()) {
+                Err(_) => failed(400, "BAD_REQUEST"),
+                Ok(settings) => saved(self.script.save_profile(&request.if_match, &settings)),
+            },
             ("GET", ["endpoints"]) => (200, json!({"results": [{"interfaces": [{"name": "remote-control", "configuration": {}}]}]})),
             ("POST", ["message-requests"]) => self.message(&request.body["message"]),
             ("GET", ["message-requests", _, "hold"]) => self.hold(stream),
@@ -213,6 +219,13 @@ fn failed(status: u16, code: &str) -> (u16, Value) {
     (status, json!({"family": "TEST", "code": code, "message": "scripted"}))
 }
 
+fn saved(answer: Result<AgentProfile, RunCallError>) -> (u16, Value) {
+    match answer {
+        Ok(profile) => (200, serde_json::to_value(profile).unwrap_or_default()),
+        Err(e) => refusal(&e),
+    }
+}
+
 fn refusal(e: &RunCallError) -> (u16, Value) {
     match e {
         RunCallError::Replaced => failed(401, "UNAUTHORIZED"),
@@ -255,6 +268,7 @@ fn read(stream: &mut TcpStream) -> Option<Request> {
         method: first.next()?.to_owned(),
         path: first.next()?.to_owned(),
         token: header("authorization").and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned)).unwrap_or_default(),
+        if_match: header("if-match").unwrap_or_default(),
         body: serde_json::from_slice(&body).unwrap_or_default(),
     })
 }

@@ -4,8 +4,10 @@
 //! - `POST {api}/internal/agent-runs/{runId}/reports` with `{status, exit?}` answers
 //!   `{desiredState, tasks, viewerOffers, leaseUntil}`.
 //! - `POST {api}/internal/agent-runs/{runId}/viewer-answers` with `{viewerId, answerSdp}` answers 204.
+//! - `GET {api}/internal/agent-runs/{runId}/agent` answers what is saved about the agent for its next
+//!   session, and `POST` with `If-Match` changes it ([`AgentProfile`]).
 //!
-//! Both take the run's own report token as a Bearer token; it is good for nothing else and is never
+//! All take the run's own report token as a Bearer token; it is good for nothing else and is never
 //! refreshed.
 
 use std::time::Duration;
@@ -123,6 +125,34 @@ pub struct Directions {
     pub lease_until: Option<String>,
 }
 
+/// What the agent may change about itself, for its next session. A field that is missing has its default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettings {
+    pub name: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior_instructions: Option<String>,
+    /// `LOW`, `MEDIUM`, `HIGH` or `XHIGH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// What is saved about the agent for its next session. The run keeps what it started with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProfile {
+    #[serde(flatten)]
+    pub settings: AgentSettings,
+    /// Whether the owner lets the agent change it.
+    pub self_editing: bool,
+    /// How many more changes this run may save.
+    pub saves_left: u32,
+    /// The version, for [`ControlPlane::save_profile`].
+    pub etag: String,
+}
+
 /// Why a run's call failed. Never the token or SDP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunCallError {
@@ -132,7 +162,7 @@ pub enum RunCallError {
     SessionEnded,
     /// The viewer has left.
     ViewerGone,
-    /// Port OS did not understand the call; the same call would fail again.
+    /// Port OS did not take the call; the same call would fail again.
     Rejected(u16),
     /// No usable answer: call again.
     Unavailable(String),
@@ -165,6 +195,21 @@ pub trait ControlPlane: Send + Sync {
     /// # Errors
     /// See [`RunCallError`].
     fn answer_viewer(&self, viewer_id: &str, answer_sdp: &str) -> Result<(), RunCallError>;
+
+    /// Reads what is saved about the agent for its next session. `Rejected(404)`: Port OS does not have
+    /// this call.
+    ///
+    /// # Errors
+    /// See [`RunCallError`].
+    fn profile(&self) -> Result<AgentProfile, RunCallError>;
+
+    /// Replaces it, if it is still version `etag`, and answers with what is saved then. `Rejected(403)`: the
+    /// owner does not allow it; `Rejected(412)`: it has changed since; `Rejected(429)`: the run may save no
+    /// more. After [`RunCallError::Unavailable`] it may have been saved.
+    ///
+    /// # Errors
+    /// See [`RunCallError`].
+    fn save_profile(&self, etag: &str, settings: &AgentSettings) -> Result<AgentProfile, RunCallError>;
 }
 
 /// [`ControlPlane`] over HTTPS.
@@ -208,18 +253,27 @@ impl HttpControlPlane {
     }
 
     fn post(&self, call: &str, body: &serde_json::Value) -> Result<Vec<u8>, RunCallError> {
+        self.send(self.request(reqwest::Method::POST, call).body(body.to_string()), &[])
+    }
+
+    fn request(&self, method: reqwest::Method, call: &str) -> reqwest::RequestBuilder {
         let mut url = self.base.clone();
         if let Ok(mut path) = url.path_segments_mut() {
             path.push(call);
         }
-        let request =
-            self.http.post(url).bearer_auth(&self.token).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
+        self.http.request(method, url).bearer_auth(&self.token).header(reqwest::header::CONTENT_TYPE, "application/json")
+    }
+
+    /// Sends a call and reads its answer. The statuses in `own` mean something to this call only and are
+    /// passed on as [`RunCallError::Rejected`].
+    fn send(&self, request: reqwest::RequestBuilder, own: &[u16]) -> Result<Vec<u8>, RunCallError> {
         // `without_url`: the address names the run.
         let unavailable = |e: reqwest::Error| RunCallError::Unavailable(e.without_url().to_string());
         self.runtime.block_on(async {
             let mut response = request.send().await.map_err(unavailable)?;
             match response.status().as_u16() {
                 200..=299 => {}
+                status if own.contains(&status) => return Err(RunCallError::Rejected(status)),
                 401 => return Err(RunCallError::Replaced),
                 404 => return Err(RunCallError::ViewerGone),
                 409 => return Err(RunCallError::SessionEnded),
@@ -252,4 +306,18 @@ impl ControlPlane for HttpControlPlane {
     fn answer_viewer(&self, viewer_id: &str, answer_sdp: &str) -> Result<(), RunCallError> {
         self.post("viewer-answers", &json!({ "viewerId": viewer_id, "answerSdp": answer_sdp })).map(drop)
     }
+
+    fn profile(&self) -> Result<AgentProfile, RunCallError> {
+        read_profile(&self.send(self.request(reqwest::Method::GET, "agent"), &[404])?)
+    }
+
+    fn save_profile(&self, etag: &str, settings: &AgentSettings) -> Result<AgentProfile, RunCallError> {
+        let body = serde_json::to_string(settings).map_err(|e| RunCallError::Unavailable(e.to_string()))?;
+        let request = self.request(reqwest::Method::POST, "agent").header(reqwest::header::IF_MATCH, etag).body(body);
+        read_profile(&self.send(request, &[404, 429])?)
+    }
+}
+
+fn read_profile(answer: &[u8]) -> Result<AgentProfile, RunCallError> {
+    serde_json::from_slice(answer).map_err(|_| RunCallError::Unavailable("what is saved about the agent is not readable".into()))
 }

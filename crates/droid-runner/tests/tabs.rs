@@ -4,6 +4,7 @@
 
 mod support;
 
+use droid_apps::me;
 use droid_apps::notes::{Edit, Tool};
 use droid_model::Key;
 use droid_runner::apps::{Tab, TabButton, place};
@@ -62,7 +63,7 @@ fn falls_silent(rig: &Rig) {
 fn a_droid_is_told_of_its_tabs_and_stops_the_robot_from_each() {
     let rig = Rig::working(&Plan::default());
     assert!(rig.model.told()[0].contains("The panel has tabs"));
-    for tab in [Tab::Piano, Tab::Notes, Tab::Drive] {
+    for tab in [Tab::Piano, Tab::Notes, Tab::Me, Tab::Drive] {
         for esc in [false, true] {
             opens(&rig, tab);
             let (moves, stops) = (rig.moves(), rig.device.count("stop"));
@@ -268,4 +269,110 @@ fn single_keys_are_typed_on_the_page() {
         assert!(rig.model.key(key, true) && rig.model.key(key, false));
     }
     rig.pass_until("the notebook to be written", || has(&rig, "H1"));
+}
+
+/// Clicks a button of the Me tab.
+fn changes(rig: &Rig, edit: me::Edit) {
+    clicks(rig, Tab::Me, TabButton::Me(edit));
+}
+
+/// What came of the calls the Me tab made, in order.
+fn answers(rig: &Rig) -> Vec<String> {
+    let trace = rig.recorded("traces");
+    trace.iter().filter(|r| r["kind"] == "me").map(|r| r["what"].as_str().unwrap().to_owned()).collect()
+}
+
+/// Waits until the page has the answer to its last call, after `before` others.
+fn answered(rig: &Rig, before: usize) -> String {
+    rig.pass_until("the answer to be in the trace", || answers(rig).len() > before);
+    answers(rig).pop().unwrap()
+}
+
+/// Opens the Me tab and waits until it knows what is saved.
+fn reads_itself(rig: &Rig) {
+    let before = answers(rig).len();
+    opens(rig, Tab::Me);
+    assert_eq!(answered(rig, before), "read what is saved");
+}
+
+/// Clicks Save twice, and says what came of it.
+fn saves(rig: &Rig) -> String {
+    let before = answers(rig).len();
+    changes(rig, me::Edit::Save);
+    changes(rig, me::Edit::Save);
+    answered(rig, before)
+}
+
+fn saved_name(rig: &Rig) -> String {
+    rig.port_os.saved_settings().unwrap().name
+}
+
+#[test]
+fn a_droid_names_itself_and_is_told_from_the_next_session_on() {
+    let mut rig = Rig::working(&Plan::default());
+    let first = rig.model.told()[0].clone();
+    assert!(first.contains("You have no name yet") && !first.contains("Your name is"), "{first}");
+    reads_itself(&rig);
+    changes(&rig, me::Edit::Name);
+    types(&rig, "Rover");
+    changes(&rig, me::Edit::Think(me::Effort::Low));
+    changes(&rig, me::Edit::Save);
+    assert_eq!(saved_name(&rig), "Droid", "one click only asks");
+    let before = answers(&rig).len();
+    changes(&rig, me::Edit::Save);
+    assert_eq!(answered(&rig, before), "Saved for your next session. Saves left: 19");
+    assert_eq!(saved_name(&rig), "Rover");
+    assert_eq!(rig.port_os.saved_settings().unwrap().effort.as_deref(), Some("LOW"));
+    rig.pass_until("the change to be noted", || rig.wrote(EventKind::AgentMessage, "changed its thinking effort"));
+
+    // A new call in this run: it has a name now, and thinks as before.
+    rig.model.drop_call("lost");
+    rig.pass_until("another call", || rig.model.calls() == 2);
+    let again = rig.model.told()[0].clone();
+    assert!(again.contains("Your name is Rover.") && !again.contains("You have no name yet"), "{again}");
+    assert_eq!(rig.model.effort(), None);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+
+    let rig = Rig::working(&Plan { name: "Rover", ..Plan::default() });
+    let told = &rig.model.told()[0];
+    assert!(told.contains("Your name is Rover.\n\nThe owner's standing instructions:\nBe kind to the cat."), "{told}");
+    assert!(!told.contains("You have no name yet"), "{told}");
+}
+
+#[test]
+fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
+    let rig = Rig::working(&Plan { name: "Rover", ..Plan::default() });
+    reads_itself(&rig);
+    types(&rig, " Sing.");
+    rig.port_os.owner_saves(|p| p.settings.name = "Pip".into());
+    assert_eq!(saves(&rig), "Not saved: changed meanwhile: name. Look, then Save again");
+    assert_eq!((saved_name(&rig).as_str(), rig.port_os.saved_settings().unwrap().instructions.as_str()), ("Pip", "Be kind to the cat."));
+    assert!(saves(&rig).starts_with("Saved for your next session"));
+    assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Be kind to the cat. Sing.");
+    assert_eq!(saved_name(&rig), "Pip", "the owner's change is kept");
+
+    rig.port_os.owner_saves(|p| p.self_editing = false);
+    reads_itself(&rig);
+    let calls = rig.port_os.profile_calls();
+    types(&rig, " Dance.");
+    changes(&rig, me::Edit::Save);
+    changes(&rig, me::Edit::Save);
+    rig.pass(support::SECOND);
+    assert_eq!(rig.port_os.profile_calls(), calls, "it does not even ask");
+}
+
+#[test]
+fn a_run_that_port_os_does_not_answer_keeps_its_notes_to_itself() {
+    let rig = Rig::working(&Plan::default());
+    opens(&rig, Tab::Notes);
+    types(&rig, "before");
+    rig.pass_until("the notebook to be written", || has(&rig, "before"));
+    rig.port_os.failing(Some(RunCallError::Unavailable("scripted".into())));
+    rig.pass(support::SECOND * 6);
+    types(&rig, " after");
+    rig.pass(support::SECOND * 25);
+    assert!(!has(&rig, "after"), "another run may have the notebook");
+    rig.port_os.failing(None);
+    rig.pass_until("the notebook to be written", || has(&rig, "before after"));
 }

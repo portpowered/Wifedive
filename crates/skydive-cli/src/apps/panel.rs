@@ -3,6 +3,7 @@ mod console;
 use super::{Action, Device, Failure, H, Memory, Point, Tab, W, io_failure};
 use console::{Control, Studio};
 use droid_apps::canvas::{BG, CARD, Canvas, Color, MINT, MUTED, RED, Rect, WHITE, contains};
+use droid_apps::me::{self, Me, Refused, Stored};
 use droid_apps::notes::{Edit, Layout, Notes};
 use droid_apps::piano::{self, Instrument, Piano};
 use droid_apps::tabs::Tabs;
@@ -22,6 +23,7 @@ enum Command {
     Note(usize),
     Count(i64),
     Notes(Edit),
+    Me(me::Edit),
 }
 pub struct Panel {
     pub memory: Memory,
@@ -38,6 +40,7 @@ pub struct Panel {
     arrow: Option<(Key, bool)>,
     pub agent_status: &'static str,
     notes: Notes,
+    me: Me,
     piano: Piano,
     voices: Voices,
     studio: Studio,
@@ -54,13 +57,23 @@ const NOTES_LAYOUT: Layout = Layout {
     no_pictures: "Use Save image in any tab",
 };
 
+/// Where the page of the Me tab is.
+const ME: Rect = (24, 76, 912, 496);
+
+/// What the Me tab shows as saved. Nobody else changes it, and every save is allowed.
+fn stored(memory: &Memory) -> Stored {
+    Stored { profile: memory.profile.clone(), allowed: true, left: None }
+}
+
 impl Panel {
     pub fn new(memory: Memory, device: Device, tab: Tab) -> Self {
+        let mut me = Me::new(ME, memory.running.clone());
+        me.read(Ok(stored(&memory)), &mut String::new());
         Self {
             memory,
             head: super::ring::Head::simulation(),
             device,
-            tabs: Tabs::new(vec![Tab::Piano, Tab::Clicker, Tab::Notes], tab),
+            tabs: Tabs::new(vec![Tab::Piano, Tab::Clicker, Tab::Notes, Tab::Me], tab),
             pixels: vec![0; (W * H * 4) as usize],
             hits: vec![],
             pointer: (0, 0),
@@ -69,6 +82,7 @@ impl Panel {
             arrow: None,
             agent_status: "",
             notes: Notes::new(NOTES_LAYOUT),
+            me,
             piano: Piano::default(),
             voices: Voices::default(),
             studio: Studio::default(),
@@ -113,6 +127,10 @@ impl Panel {
         self.button((776, 14, 160, 44), if recording { "Stop rec" } else { "Record" }, Command::Record, recording);
         match self.tab() {
             Tab::Notes => self.draw_notes(),
+            Tab::Me => {
+                let buttons = self.me.draw(&mut Canvas::new(&mut self.pixels, W), &self.message);
+                self.hits.extend(buttons.into_iter().map(|(r, edit)| (r, Command::Me(edit))));
+            }
             Tab::RingCamera => {
                 self.video(frame.as_ref(), (0, 62, 624, 331));
                 self.console();
@@ -141,7 +159,7 @@ impl Panel {
         } else {
             &self.message
         };
-        if self.tab() != Tab::Notes {
+        if !matches!(self.tab(), Tab::Notes | Tab::Me) {
             font::draw_text(&mut self.pixels, W, 24, 548, 2, MUTED, hint);
         }
         let bar = self.tabs.draw(&mut Canvas::new(&mut self.pixels, W), (24, 582, W - 48, 46), Tab::label);
@@ -305,12 +323,15 @@ impl Panel {
                 self.voices.stop();
                 self.notes.pointer_up();
                 self.notes.cancel_confirm();
+                self.me.cancel_confirm();
                 self.studio.cancel_confirm();
             }
             Action::Button(true) => {
                 if let Some(&(_, command)) = self.hits.iter().rev().find(|(r, _)| contains(*r, self.pointer)) {
                     self.command(command)?;
                     self.draw();
+                } else if self.tab() == Tab::Me {
+                    self.moves += u64::from(self.me.pointer_down(self.pointer));
                 } else if self.tab() == Tab::Notes {
                     let m = &mut self.memory;
                     let changed = self.notes.pointer_down(self.pointer, &mut m.board.notebook, &mut m.album, &mut self.message);
@@ -345,6 +366,11 @@ impl Panel {
                 self.moves += 1;
                 self.memory.save().map_err(io_failure)?;
             }
+            Action::Key(Key::BACKSPACE) if self.tab() == Tab::Me => {
+                self.moves += 1;
+                self.message.clear();
+                self.me.backspace(&mut self.message);
+            }
             Action::Key(Key::ENTER) => self.type_text("\n")?,
             Action::Key(k) => {
                 // Virtual keys such as End (0x23) and arrows are not printable ASCII.
@@ -362,6 +388,10 @@ impl Panel {
             self.message.clear();
             self.notes.write(t, &mut self.memory.board.notebook, &mut self.memory.album, &mut self.message).map_err(io_failure)?;
             self.memory.save().map_err(io_failure)?;
+        } else if self.tab() == Tab::Me {
+            self.moves += 1;
+            self.message.clear();
+            self.me.write(t, &mut self.message);
         } else if self.tab() == Tab::RingCamera {
             self.enter(t);
         } else if self.tab() == Tab::Piano {
@@ -378,6 +408,9 @@ impl Panel {
         self.message.clear();
         if !matches!(cmd, Command::Notes(_)) {
             self.notes.cancel_confirm();
+        }
+        if !matches!(cmd, Command::Me(_)) {
+            self.me.cancel_confirm();
         }
         if !matches!(cmd, Command::Ring(_)) {
             self.studio.cancel_confirm();
@@ -426,6 +459,13 @@ impl Panel {
             }
             Command::Note(n) => {
                 self.play_key(|piano, out| piano.pointer_down(n, out));
+                return Ok(());
+            }
+            Command::Me(edit) => {
+                if let Some(profile) = self.me.edit(edit, &mut self.message) {
+                    let answer = m.save_profile(profile).map(|()| stored(m)).map_err(|e| Refused::Failed(e.message().to_owned()));
+                    self.me.stored(answer, &mut self.message);
+                }
                 return Ok(());
             }
             Command::Notes(edit) => {
