@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
+use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, Direction, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
 
 /// How long going home waits for a start of remote control to be answered: it may take 45 s.
 const SETTLE: Duration = Duration::from_secs(45);
@@ -96,6 +96,7 @@ pub struct DeviceSlot {
     keep_alive: Option<Duration>,
     stationary: bool,
     pan_tilts: bool,
+    turns_on: [bool; 4],
     first_note: Option<&'static str>,
 }
 
@@ -112,6 +113,7 @@ impl DeviceSlot {
             keep_alive: robot.keep_alive(),
             stationary: robot.stationary(),
             pan_tilts: robot.pan_tilts(),
+            turns_on: Direction::ALL.map(|way| robot.turns_on(way)),
             first_note: robot.first_note(),
             state: Mutex::new(State {
                 parts: Some(parts),
@@ -274,6 +276,36 @@ impl DeviceSlot {
         Ok(())
     }
 
+    /// Halts the robot with `halt`, whatever is held, also while the camera is being opened again and
+    /// when it is on its way home. One that nothing of ours can be moving gets none (`None`): a docked
+    /// vacuum is left alone, and so is a person who drives.
+    fn halting<T>(&self, halt: impl FnOnce(&dyn Robot) -> Result<T, RobotError>) -> Result<Option<T>, RobotError> {
+        let (robot, motions) = {
+            let mut state = self.state();
+            state.stops += 1;
+            if state.homeward.is_some_and(|since| since.elapsed() >= HOME_WITHIN) {
+                state.homeward = None;
+                state.may_move = false;
+            }
+            // The end of a run leaves a device alone that is on its way home, unless a person has it.
+            let goes_home = state.homeward.is_some() && state.holds.contains(&Hold::Ending) && !state.holds.contains(&Hold::TakenOver);
+            if !state.may_move || state.leaving || goes_home {
+                return Ok(None);
+            }
+            if state.homeward.take().is_some() {
+                // It stands somewhere on the way.
+                state.away |= self.can_leave();
+            }
+            (Arc::clone(&state.last_robot), state.motions)
+        };
+        let halted = halt(robot.as_ref())?;
+        let mut state = self.state();
+        if state.motions == motions {
+            state.may_move = false;
+        }
+        Ok(Some(halted))
+    }
+
     /// Sends something that moves the device.
     fn sending<T>(&self, send: impl FnOnce() -> Result<T, RobotError>) -> Result<T, RobotError> {
         self.state().moving();
@@ -422,34 +454,23 @@ impl Robot for DeviceSlot {
         self.sending(|| robot.tilt(seq, degrees))
     }
 
-    /// Sent whatever is held, also while the camera is being opened again and to a device on its
-    /// way home. One that nothing of ours can be moving gets none: a docked vacuum is left alone, and
-    /// so is a person who drives.
+    fn turns_on(&self, way: Direction) -> bool {
+        Direction::ALL.iter().zip(self.turns_on).any(|(d, on)| on && *d == way)
+    }
+
+    fn start_turn(&self, seq: u64, way: Direction) -> Result<(), RobotError> {
+        let robot = self.driving()?;
+        self.sending(|| robot.start_turn(seq, way))
+    }
+
+    fn stop_turn(&self, seq: u64, way: Direction) -> Result<Moved, RobotError> {
+        let still = Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: 0.0, pose: None };
+        Ok(self.halting(|robot| robot.stop_turn(seq, way))?.unwrap_or(still))
+    }
+
+    /// See [`DeviceSlot::halting`].
     fn stop(&self) -> Result<(), RobotError> {
-        let (robot, motions) = {
-            let mut state = self.state();
-            state.stops += 1;
-            if state.homeward.is_some_and(|since| since.elapsed() >= HOME_WITHIN) {
-                state.homeward = None;
-                state.may_move = false;
-            }
-            // The end of a run leaves a device alone that is on its way home, unless a person has it.
-            let goes_home = state.homeward.is_some() && state.holds.contains(&Hold::Ending) && !state.holds.contains(&Hold::TakenOver);
-            if !state.may_move || state.leaving || goes_home {
-                return Ok(());
-            }
-            if state.homeward.take().is_some() {
-                // It stands somewhere on the way.
-                state.away |= self.can_leave();
-            }
-            (Arc::clone(&state.last_robot), state.motions)
-        };
-        robot.stop()?;
-        let mut state = self.state();
-        if state.motions == motions {
-            state.may_move = false;
-        }
-        Ok(())
+        self.halting(|robot| robot.stop()).map(|_| ())
     }
 
     fn go_home(&self) -> Result<(), RobotError> {

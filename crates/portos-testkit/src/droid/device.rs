@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use droid_devices::{
-    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, LocalSim, MicGate, MicPump, MicSink, MoveCmd, Moved, OpenDevice,
-    OpenError, Parts, Robot, RobotError, Speaker, World,
+    Bounds, Camera, CameraFrame, CommandLog, CommandOutcome, DeviceDriver, Direction, LocalSim, MicGate, MicPump, MicSink, MoveCmd, Moved,
+    OpenDevice, OpenError, Parts, Robot, RobotError, Speaker, World,
 };
 
 use skydive_rtc::AudioChunk;
@@ -50,6 +50,7 @@ struct Script {
     no_speaker: Option<RobotError>,
     refused_sounds: usize,
     stays: bool,
+    turns_on: bool,
     /// The microphone of the device as it was last opened, once somebody listens.
     microphone: Option<Sender<AudioChunk>>,
     log: Option<CommandLog>,
@@ -108,7 +109,7 @@ impl ScriptedDevice {
         lock(&self.0.script).fault = fault;
     }
 
-    /// The commands sent to the robot, in order: `start`, `move`, `tilt`, `stop`, `home`, `end`; and `close`, which stops the
+    /// The commands sent to the robot, in order: `start`, `move`, `tilt`, `turn`, `stop`, `home`, `end`; and `close`, which stops the
     /// robot and ends remote control.
     #[must_use]
     pub fn sent(&self) -> Vec<&'static str> {
@@ -140,6 +141,12 @@ impl ScriptedDevice {
     /// Whether it is a device that drives (as it is at first), or a pan-tilt camera.
     pub fn drives(&self, on: bool) {
         lock(&self.0.script).stays = !on;
+    }
+
+    /// A pan-tilt camera that turns until it is stopped, not only in steps.
+    pub fn turns_on(&self) {
+        let mut script = lock(&self.0.script);
+        (script.stays, script.turns_on) = (true, true);
     }
 
     /// The open device's microphone hears `pcm`; whether anybody listens to it.
@@ -289,6 +296,12 @@ impl Robot for Controls {
             return self.0.sim.tilt(seq, degrees);
         }
         self.send("tilt", |_| Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: degrees, pose: None }))
+    }
+    fn turns_on(&self, _way: Direction) -> bool {
+        lock(&self.0.script).turns_on
+    }
+    fn start_turn(&self, _seq: u64, _way: Direction) -> Result<(), RobotError> {
+        self.send("turn", |_| Ok(()))
     }
     fn docked(&self) -> Result<Option<bool>, RobotError> {
         self.0.sim.docked()

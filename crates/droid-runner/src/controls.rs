@@ -5,6 +5,10 @@
 //! replies; a second click during the same step is dropped and counted, so clicks never queue up.
 //! A press takes over a queued line or macro.
 //!
+//! **A pan-tilt camera's hold** is one turn, not steps: a button held for [`TAP`] starts it
+//! ([`Robot::start_turn`]) and its release stops it, so the camera moves without a pause in between. A
+//! shorter press is a tap: the caller takes one step. Anything newer ends the turn first.
+//!
 //! **The queue:** a move line ([`Controls::run_line`]) or a macro ([`Controls::run_macro`]) is
 //! queued and sent move by move, each 150 ms before the last ends ([`LEAD`]: a newer move takes
 //! over, so the robot does not stop between them), or in `move-batch`es when the robot offers
@@ -38,6 +42,8 @@ use skydive_sim::Bounds;
 
 use crate::line::{Item, Limits, LineError, MAX_EXPANDED, MAX_TOKENS, compile_token, parse_line, too_long_expanded};
 use crate::moves::{Motion, Steps, step_with, steps_sent};
+use droid_devices::Direction;
+
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
 /// The most driving (move and wait time) a line may queue, in milliseconds.
@@ -50,6 +56,8 @@ pub const NESTED_MACRO_CAP_MS: u32 = 120_000;
 pub const IDLE_DROP: Duration = Duration::from_secs(10);
 /// How early a chained move is sent before the one running ends.
 pub const LEAD: Duration = Duration::from_millis(150);
+/// A press let go within this is a tap (one step); held longer, it turns a pan-tilt camera until it is let go.
+pub const TAP: Duration = Duration::from_millis(150);
 /// How often a robot going home is asked whether it is docked.
 const DOCK_POLL: Duration = Duration::from_millis(500);
 /// How deep macros may nest.
@@ -128,6 +136,8 @@ pub struct ControlStatus {
     pub last_error: Option<String>,
     /// The drive button held down.
     pub held: Option<Motion>,
+    /// The way a held button turns a pan-tilt camera, from the press to the release.
+    pub turning: Option<Direction>,
     /// Driving still ahead, in milliseconds: what is queued, the move being sent, and the rest of
     /// the move or wait running.
     pub queued_ms: u32,
@@ -148,6 +158,8 @@ pub struct MoveRecord {
     /// The button step sizes in force when the move was sent; for a button's step, what it covered
     /// (shorter than set when one robot move could not cover the step).
     pub steps: Steps,
+    /// A pan-tilt camera's turn, from a button held to its release.
+    pub held: bool,
     /// What asked for the move: the button's label, or the line's tokens (`macro` for a macro).
     pub what: String,
     /// The press (or line) that asked for this move; for a hold's later steps, when the previous
@@ -223,6 +235,28 @@ enum Phase {
     Stopped,
 }
 
+/// A button held down that has not turned the camera yet.
+struct Wanted {
+    way: Direction,
+    pressed: Instant,
+    /// When it is no tap any more, on the controls' clock.
+    due: Duration,
+}
+
+/// A turn sent to a pan-tilt camera, until a stop for it has been answered.
+struct Turn {
+    seq: u64,
+    way: Direction,
+    pressed: Instant,
+    sent: Instant,
+    /// The camera said that it turns, or its answer is lost for good. A stop sent before may have come too early.
+    answered: bool,
+    /// Its stop has been asked for.
+    ending: bool,
+    /// The degrees the stops so far reported.
+    turned: f64,
+}
+
 struct State {
     status: ControlStatus,
     /// The error of the last refused line or macro: `last_error` while nothing else has gone wrong.
@@ -260,6 +294,10 @@ struct State {
     next_dock_poll: Duration,
     /// The held button whose hold has gone past its first step: its release stops the robot.
     repeated: Option<Motion>,
+    /// A held button that is to turn a pan-tilt camera.
+    wanted: Option<Wanted>,
+    /// The turn a pan-tilt camera makes.
+    turn: Option<Turn>,
     /// When the last move, step, batch or keep-alive went to the robot, on the controls' clock.
     last_sent: Duration,
 }
@@ -324,6 +362,11 @@ impl State {
         self.pending = None;
         self.status.held = None;
         self.repeated = None;
+        self.wanted = None;
+        self.status.turning = None;
+        if let Some(turn) = &mut self.turn {
+            turn.ending = true;
+        }
         self.generation += 1;
         self.in_flight_ms = 0;
         self.driving_until = now;
@@ -333,6 +376,38 @@ impl State {
             self.status.last_done = Some(seq);
         }
         self.status.queued_ms = 0;
+    }
+
+    /// Drops everything that has not been sent.
+    fn forget_wants(&mut self) {
+        self.pending = None;
+        self.status.held = None;
+        self.wanted = None;
+        self.status.turning = None;
+        self.queue.clear();
+        self.status.queued_ms = 0;
+    }
+
+    /// The turn of a button that has been held for [`TAP`], once a turn before it is over.
+    fn due_turn(&mut self, now: Duration) -> Option<Job> {
+        if self.turn.is_some() || self.wanted.as_ref().is_none_or(|w| now < w.due) {
+            return None;
+        }
+        self.activity += 1;
+        self.last_sent = now;
+        Some(Job::Turn(self.generation, self.activity))
+    }
+
+    /// Lets go of a button that turns a camera, and asks for the stop of a turn it has started. The
+    /// caller wakes the threads.
+    fn end_turn(&mut self, now: Duration) {
+        self.wanted = None;
+        self.status.turning = None;
+        if self.turn.as_ref().is_some_and(|turn| !turn.ending) {
+            self.clear(now);
+            self.halt = Halt::Stop;
+            self.halt_pending = Some(Halt::Stop);
+        }
     }
 }
 
@@ -385,6 +460,8 @@ impl Controls {
                 failed_halt: None,
                 next_dock_poll: now,
                 repeated: None,
+                wanted: None,
+                turn: None,
                 last_sent: now,
             }),
             wake: Condvar::new(),
@@ -505,6 +582,7 @@ impl Controls {
             }
             return;
         }
+        state.end_turn(now);
         state.queue.clear();
         state.status.going_home = false;
         state.status.queued_ms = state.ahead_ms(now);
@@ -549,10 +627,51 @@ impl Controls {
         self.press_as(m, false);
     }
 
-    /// Releases whatever is held and drops a pending click: no new step is sent (the running one
-    /// still finishes; a queued line is left alone).
-    pub fn release_all(&self) {
+    /// Presses a button that turns a pan-tilt camera `way` ([`Robot::turns_on`]): held for [`TAP`], it
+    /// turns the camera until [`Controls::release_turn`]. Like [`Controls::press`] it takes over a queued
+    /// line or macro, and pressing it again does nothing.
+    pub fn press_turn(&self, way: Direction) {
+        let now = self.shared.clock.now();
         let mut state = self.shared.lock();
+        state.last_action = now;
+        if state.phase != Phase::Running || state.status.turning == Some(way) {
+            return;
+        }
+        state.end_turn(now);
+        state.queue.clear();
+        state.status.held = None;
+        state.repeated = None;
+        state.status.going_home = false;
+        state.status.queued_ms = state.ahead_ms(now);
+        state.status.turning = Some(way);
+        state.wanted = Some(Wanted { way, pressed: Instant::now(), due: now + TAP });
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+
+    /// Releases the button of [`Controls::press_turn`]: the camera stops where it is. True when it had
+    /// not begun to turn: a tap, for which the caller takes one step.
+    #[must_use]
+    pub fn release_turn(&self, way: Direction) -> bool {
+        let now = self.shared.clock.now();
+        let mut state = self.shared.lock();
+        if state.status.turning != Some(way) {
+            return false;
+        }
+        let tap = state.wanted.is_some();
+        state.end_turn(now);
+        drop(state);
+        self.shared.wake.notify_all();
+        tap
+    }
+
+    /// Releases whatever is held and drops a pending click: no new step is sent (the running one
+    /// still finishes; a queued line is left alone), and a camera turned by a held button stops.
+    pub fn release_all(&self) {
+        let now = self.shared.clock.now();
+        let mut state = self.shared.lock();
+        state.end_turn(now);
+        self.shared.wake.notify_all();
         state.status.held = None;
         state.pending = None;
     }
@@ -701,7 +820,7 @@ impl Controls {
             state.status.going_home = false;
             state.halting = Some(Halt::Stop);
         }
-        let result = self.shared.robot.stop();
+        let result = halt_robot(&self.shared);
         {
             let mut state = self.shared.lock();
             state.halting = None;
@@ -771,6 +890,8 @@ impl Controls {
             state.pending = None;
             state.status.held = None;
             state.queue.clear();
+            // Unlike a move, a turn would not end by itself.
+            state.end_turn(self.shared.clock.now());
         }
         self.shared.wake.notify_all();
         let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -807,6 +928,7 @@ impl Drop for Controls {
 /// Adds a line's or macro's entries: it takes over a held button and abandons a trip home.
 fn enqueue(state: &mut State, entries: Vec<Queued>, now: Duration) {
     state.forget_refused();
+    state.end_turn(now);
     state.queue.extend(entries);
     state.last_action = now;
     state.pending = None;
@@ -908,6 +1030,8 @@ fn entries(steps: impl Iterator<Item = (String, Step)>, batch: Option<BatchLimit
 enum Job {
     /// A button's step (button, when pressed), under the halt generation and activity given.
     Step(Motion, Instant, u64, u64),
+    /// The turn of the button held ([`State::wanted`]), under the halt generation and activity given.
+    Turn(u64, u64),
     /// A queued entry, sent under the halt generation and activity given.
     Send(Queued, u64, u64),
     /// Ask a robot going home whether it is docked.
@@ -932,6 +1056,7 @@ fn run(shared: &Arc<Shared>) {
     while let Some(job) = next_job(shared) {
         match job {
             Job::Step(motion, pressed, generation, activity) => send_step(shared, motion, pressed, generation, activity),
+            Job::Turn(generation, activity) => send_turn(shared, generation, activity),
             Job::Send(queued, generation, activity) => send_entry(shared, queued, generation, activity),
             Job::KeepAlive => {
                 let zero = MoveCmd { velocity: 0.0, omega: 0.0, duration_ms: keep_alive_ms(&Limits::from(&shared.bounds)) };
@@ -965,7 +1090,8 @@ fn next_job(shared: &Shared) -> Option<Job> {
         }
         let now = shared.clock.now();
         // A chained move that ran out is done.
-        if now >= state.driving_until
+        if state.turn.is_none()
+            && now >= state.driving_until
             && let Some(seq) = state.status.running.take()
         {
             state.status.last_done = Some(seq);
@@ -985,12 +1111,10 @@ fn next_job(shared: &Shared) -> Option<Job> {
             state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
             continue;
         }
-        if state.phase != Phase::Running && (state.pending.is_some() || state.status.held.is_some() || !state.queue.is_empty()) {
+        let wants = state.pending.is_some() || state.status.held.is_some() || state.wanted.is_some() || !state.queue.is_empty();
+        if state.phase != Phase::Running && wants {
             // The run is ending: no step and no queued entry goes out any more.
-            state.pending = None;
-            state.status.held = None;
-            state.queue.clear();
-            state.status.queued_ms = 0;
+            state.forget_wants();
             continue;
         }
         let first = state.pending.take();
@@ -1004,13 +1128,22 @@ fn next_job(shared: &Shared) -> Option<Job> {
             state.last_sent = now;
             return Some(Job::Step(motion, pressed, state.generation, state.activity));
         }
+        if let Some(job) = state.due_turn(now) {
+            return Some(job);
+        }
+        if state.turn.is_some() || state.wanted.is_some() {
+            // The camera turns until something ends it, or a held button may still be a tap.
+            let left = state.wanted.as_ref().map(|w| w.due.saturating_sub(now));
+            state = wait(shared, state, left);
+            continue;
+        }
         if state.queue.iter().any(|q| q.from_line) && now.saturating_sub(state.last_action) >= IDLE_DROP {
             state.queue.retain(|q| !q.from_line);
             state.status.last_error = Some("dropped the rest of the line: no action for 10 s".into());
             tracing::info!("the model made no action for 10 s: the rest of the line is dropped");
             continue;
         }
-        let wait = if let Some(front) = state.queue.front() {
+        let left = if let Some(front) = state.queue.front() {
             if let Entry::Wait(ms) = front.entry {
                 state.hold_until = now.max(state.driving_until) + Duration::from_millis(u64::from(ms));
                 state.queue.pop_front();
@@ -1050,13 +1183,18 @@ fn next_job(shared: &Shared) -> Option<Job> {
         } else {
             None
         };
-        state = match wait {
-            Some(d) => {
-                let real = shared.clock.block_for(d);
-                shared.wake.wait_timeout(state, real).unwrap_or_else(PoisonError::into_inner).0
-            }
-            None => shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
-        };
+        state = wait(shared, state, left);
+    }
+}
+
+/// Waits until woken, or for `left` of the controls' clock.
+fn wait<'a>(shared: &'a Shared, state: MutexGuard<'a, State>, left: Option<Duration>) -> MutexGuard<'a, State> {
+    match left {
+        Some(d) => {
+            let real = shared.clock.block_for(d);
+            shared.wake.wait_timeout(state, real).unwrap_or_else(PoisonError::into_inner).0
+        }
+        None => shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
     }
 }
 
@@ -1077,6 +1215,8 @@ fn enter_again(shared: &Shared) -> bool {
             let mut state = shared.lock();
             state.status.last_error = Some(format!("remote control: {e}"));
             state.status.held = None;
+            state.wanted = None;
+            state.status.turning = None;
             state.queue.clear();
             state.in_flight_ms = 0;
             false
@@ -1108,8 +1248,16 @@ fn halter(shared: &Shared) {
 /// Sends `halt` (the caller set `halting`), then lets the worker go on.
 fn do_halt(shared: &Shared, halt: Halt) {
     let (result, what) = match halt {
-        Halt::Stop => (shared.robot.stop(), "stop"),
-        Halt::Home => (shared.robot.go_home(), "go home"),
+        Halt::Stop => (halt_robot(shared), "stop"),
+        Halt::Home => {
+            // Going home ends whatever a robot does; a camera refuses it and would go on turning.
+            if shared.lock().turn.is_some()
+                && let Err(e) = halt_robot(shared)
+            {
+                tracing::warn!(error = %e, "the camera's turn was not stopped");
+            }
+            (shared.robot.go_home(), "go home")
+        }
     };
     let mut state = shared.lock();
     state.halting = None;
@@ -1120,6 +1268,131 @@ fn do_halt(shared: &Shared, halt: Halt) {
     }
     drop(state);
     shared.wake.notify_all();
+}
+
+/// Stops the robot, and with it the turn a camera makes, which is then over and recorded. One that
+/// has not been answered yet is not: this stop may have come before it, and its answer asks for another.
+fn halt_robot(shared: &Shared) -> Result<(), RobotError> {
+    let turn = shared.lock().turn.as_ref().map(|t| (t.seq, t.way, t.answered));
+    let Some((seq, way, answered)) = turn else { return shared.robot.stop() };
+    // A second stop does no harm, and without one the camera goes on to the end of its range.
+    let stopped = shared.robot.stop_turn(seq, way).or_else(|e| {
+        tracing::warn!(seq, error = %e, "the camera's stop failed: sent again");
+        shared.robot.stop_turn(seq, way)
+    });
+    let over = {
+        let mut state = shared.lock();
+        if let (Some(turn), Ok(moved)) = (&mut state.turn, &stopped) {
+            turn.turned += if way.pans() { moved.turned_deg } else { moved.tilted_deg };
+        }
+        state.turn.take_if(|turn| answered && turn.seq == seq)
+    };
+    if let Some(turn) = over {
+        let (turned_deg, tilted_deg) = if way.pans() { (turn.turned, 0.0) } else { (0.0, turn.turned) };
+        record_turn(shared, &turn, stopped.clone().map(|moved| Moved { turned_deg, tilted_deg, ..moved }));
+    }
+    stopped.map(|_| ())
+}
+
+/// Notes a turn that is over. A pan counts as a button step as long as it went, so that REC keeps it.
+fn record_turn(shared: &Shared, turn: &Turn, result: Result<Moved, RobotError>) {
+    let mut steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+    let motion = match (turn.way, &result) {
+        (Direction::Left, Ok(moved)) if moved.turned_deg >= 1.0 => Some(Motion::TurnLeft),
+        (Direction::Right, Ok(moved)) if moved.turned_deg <= -1.0 => Some(Motion::TurnRight),
+        _ => None,
+    };
+    if let (Some(_), Ok(moved)) = (motion, &result) {
+        steps.turn_deg = moved.turned_deg.abs().round();
+    }
+    let what = format!("{} (held)", turn_label(turn.way));
+    shared.record(&MoveRecord {
+        seq: turn.seq,
+        motion,
+        steps,
+        held: true,
+        what,
+        pressed: turn.pressed,
+        sent: turn.sent,
+        done: Instant::now(),
+        result,
+    });
+}
+
+/// The label of the button that turns a camera `way`.
+fn turn_label(way: Direction) -> &'static str {
+    match way {
+        Direction::Up => "Tilt up",
+        Direction::Down => "Tilt down",
+        Direction::Left => Motion::TurnLeft.label(),
+        Direction::Right => Motion::TurnRight.label(),
+    }
+}
+
+/// Starts the turn of a held button. A release that came while it was on its way stops it again.
+fn send_turn(shared: &Shared, generation: u64, activity: u64) {
+    if !enter_again(shared) {
+        put_back(&mut shared.lock(), activity);
+        return;
+    }
+    let (seq, way) = {
+        let now = shared.clock.now();
+        let mut state = shared.lock();
+        // Let go, stopped or pressed anew before this went out: it is not sent.
+        let wanted = if state.generation == generation { state.wanted.take_if(|w| now >= w.due) } else { None };
+        let Some(Wanted { way, pressed, .. }) = wanted else {
+            put_back(&mut state, activity);
+            return;
+        };
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        state.status.running = Some(seq);
+        state.turn = Some(Turn { seq, way, pressed, sent: Instant::now(), answered: false, ending: false, turned: 0.0 });
+        (seq, way)
+    };
+    let started = shared.robot.start_turn(seq, way);
+    let failed = {
+        let mut state = shared.lock();
+        let halted = halted_since(&mut state, generation, activity);
+        match started {
+            Ok(()) => {
+                if let Some(turn) = &mut state.turn {
+                    turn.answered = true;
+                }
+                if !halted {
+                    state.status.last_error = None;
+                }
+                None
+            }
+            Err(e) => {
+                tracing::warn!(seq, ?way, error = %e, "the camera did not say that it turns");
+                state.status.last_error = Some(e.to_string());
+                if answered(&e) {
+                    state.status.last_done = Some(seq);
+                }
+                if !halted {
+                    state.status.running = None;
+                    state.status.turning = None;
+                }
+                if matches!(e, RobotError::OutcomeUnknown(_)) {
+                    // It may turn all the same, and nothing else would stop it: a camera refuses to go
+                    // home. The turn is over, and recorded, once that stop is answered.
+                    state.halt = Halt::Stop;
+                    state.halt_pending = Some(Halt::Stop);
+                    if let Some(turn) = &mut state.turn {
+                        (turn.answered, turn.ending) = (true, true);
+                    }
+                    None
+                } else {
+                    state.turn.take().map(|turn| (turn, e))
+                }
+            }
+        }
+    };
+    shared.wake.notify_all();
+    if let Some((turn, e)) = failed {
+        record_turn(shared, &turn, Err(e));
+    }
 }
 
 /// After the reply of a send started under `generation` and `activity`: if a stop or go home
@@ -1174,7 +1447,17 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         if halted_since(&mut state, generation, activity) {
             drop(state);
             shared.wake.notify_all();
-            shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
+            shared.record(&MoveRecord {
+                seq,
+                motion: Some(motion),
+                steps,
+                held: false,
+                what: motion.label().to_owned(),
+                pressed,
+                sent,
+                done,
+                result,
+            });
             return;
         }
         state.status.running = None;
@@ -1194,7 +1477,17 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
             }
         }
     }
-    shared.record(&MoveRecord { seq, motion: Some(motion), steps, what: motion.label().to_owned(), pressed, sent, done, result });
+    shared.record(&MoveRecord {
+        seq,
+        motion: Some(motion),
+        steps,
+        held: false,
+        what: motion.label().to_owned(),
+        pressed,
+        sent,
+        done,
+        result,
+    });
 }
 
 /// Whether the robot itself refused, rather than something on the way to it.
@@ -1315,7 +1608,17 @@ fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generat
         }
     }
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
-    shared.record(&MoveRecord { seq, motion: None, steps, what: label.to_owned(), pressed: asked, sent, done: Instant::now(), result });
+    shared.record(&MoveRecord {
+        seq,
+        motion: None,
+        steps,
+        held: false,
+        what: label.to_owned(),
+        pressed: asked,
+        sent,
+        done: Instant::now(),
+        result,
+    });
 }
 
 /// A move or batch on its way to the robot.
@@ -1384,7 +1687,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
     let (distance_m, turned_deg) = moves.iter().map(asked_for).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     let result = result.map(|()| Moved { seq, distance_m, turned_deg, tilted_deg: 0.0, pose: None });
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
-    shared.record(&MoveRecord { seq, motion: None, steps, what: label, pressed: asked, sent, done, result });
+    shared.record(&MoveRecord { seq, motion: None, steps, held: false, what: label, pressed: asked, sent, done, result });
 }
 
 #[cfg(test)]
@@ -1738,6 +2041,234 @@ mod tests {
         assert!(r.pressed <= r.sent && r.sent <= r.done);
         assert_eq!(r.result, ok(1));
         assert_eq!(rig.stop_and_drain(), Vec::<u64>::new());
+    }
+
+    // ---- A pan-tilt camera's held turns.
+
+    /// A camera that turns until it is stopped, and logs what it is told. A turn is answered when the
+    /// test says, if it asked for that.
+    #[derive(Default)]
+    struct Turning {
+        log: Mutex<Vec<String>>,
+        answers: Mutex<Option<Receiver<Result<(), RobotError>>>>,
+        /// The next stop's reply is lost.
+        stop_fails: AtomicBool,
+    }
+
+    impl Turning {
+        fn note(&self, what: String) {
+            self.log.lock().unwrap_or_else(PoisonError::into_inner).push(what);
+        }
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        }
+    }
+
+    impl Robot for Turning {
+        fn bounds(&self) -> Bounds {
+            Bounds::default()
+        }
+        fn start_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn move_and_wait(&self, seq: u64, _m: MoveCmd) -> Result<Moved, RobotError> {
+            self.note("step".into());
+            ok(seq)
+        }
+        fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {
+            self.move_and_wait(seq, m).map(|_| ())
+        }
+        fn stop(&self) -> Result<(), RobotError> {
+            self.note("stop".into());
+            Ok(())
+        }
+        fn turns_on(&self, _way: Direction) -> bool {
+            true
+        }
+        fn start_turn(&self, _seq: u64, way: Direction) -> Result<(), RobotError> {
+            self.note(format!("turn {way:?}"));
+            match self.answers.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                Some(answers) => answers.recv_timeout(DEADLINE).unwrap_or(Ok(())),
+                None => Ok(()),
+            }
+        }
+        fn stop_turn(&self, seq: u64, way: Direction) -> Result<Moved, RobotError> {
+            self.note(format!("stop {way:?}"));
+            if self.stop_fails.swap(false, Ordering::AcqRel) {
+                return Err(RobotError::OutcomeUnknown("no reply".into()));
+            }
+            let turned_deg = if way == Direction::Left { 47.2 } else { -12.0 };
+            Ok(Moved { seq, distance_m: 0.0, turned_deg, tilted_deg: 0.0, pose: None })
+        }
+        fn go_home(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+        fn end_session(&self) -> Result<(), RobotError> {
+            Ok(())
+        }
+    }
+
+    /// Controls of a [`Turning`] camera, and the moves they record.
+    fn turning(answers: Option<Receiver<Result<(), RobotError>>>) -> (Controls, Arc<Turning>, Receiver<MoveRecord>) {
+        let camera = Arc::new(Turning { answers: Mutex::new(answers), ..Turning::default() });
+        let controls = Controls::start(Arc::clone(&camera) as Arc<dyn Robot>);
+        let (tx, records) = channel();
+        controls.on_move(move |r| {
+            let _ = tx.send(r);
+        });
+        (controls, camera, records)
+    }
+
+    fn eventually(what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_hold_is_one_turn_from_the_press_to_the_release() {
+        let (controls, camera, records) = turning(None);
+        controls.press_turn(Direction::Left);
+        controls.press_turn(Direction::Left); // key repeat: nothing more
+        assert_eq!(controls.status().turning, Some(Direction::Left));
+        eventually("the turn", || camera.log() == ["turn Left"]);
+        eventually("its answer", || controls.shared.lock().turn.as_ref().is_some_and(|t| t.answered));
+        assert_eq!((controls.status().running, controls.acknowledged()), (Some(1), None), "it goes on");
+        assert!(!controls.release_turn(Direction::Left), "no tap");
+        let r = records.recv_timeout(DEADLINE).unwrap();
+        assert_eq!((r.seq, r.motion, r.what.as_str(), r.steps.turn_deg), (1, Some(Motion::TurnLeft), "Turn left (held)", 47.0));
+        assert_eq!(r.result.unwrap().turned_deg, 47.2);
+        assert_eq!((controls.status().running, controls.acknowledged()), (None, Some(1)));
+        controls.shutdown();
+        assert_eq!(camera.log(), ["turn Left", "stop Left"]);
+    }
+
+    #[test]
+    fn a_tap_is_left_to_the_caller_and_turns_nothing() {
+        let robot = Arc::new(Turning::default());
+        let clock = Arc::new(VirtualClock::default());
+        clock.manual.store(true, Ordering::Relaxed);
+        let controls = Controls::start_with_clock(Arc::clone(&robot) as Arc<dyn Robot>, Arc::clone(&clock) as Arc<dyn Clock>);
+        controls.press_turn(Direction::Up);
+        clock.advance(TAP.saturating_sub(Duration::from_millis(1)));
+        assert!(controls.release_turn(Direction::Up), "a tap");
+        assert!(!controls.release_turn(Direction::Up), "once");
+        assert_eq!(controls.status().turning, None);
+        clock.advance(TAP);
+        controls.shutdown();
+        assert_eq!(robot.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_release_that_overtakes_the_start_stops_the_camera_again() {
+        let (answer, answers) = channel();
+        let (controls, camera, records) = turning(Some(answers));
+        controls.press_turn(Direction::Left);
+        eventually("the turn", || camera.log() == ["turn Left"]);
+        assert!(!controls.release_turn(Direction::Left));
+        eventually("the first stop", || camera.log().len() == 2);
+        assert!(records.try_recv().is_err(), "the turn has not been answered: it is not over");
+        answer.send(Ok(())).unwrap();
+        records.recv_timeout(DEADLINE).unwrap();
+        controls.shutdown();
+        assert_eq!(camera.log(), ["turn Left", "stop Left", "stop Left"]);
+    }
+
+    #[test]
+    fn a_turn_whose_answer_is_lost_is_stopped() {
+        let (answer, answers) = channel();
+        let (controls, camera, records) = turning(Some(answers));
+        controls.press_turn(Direction::Left);
+        camera.stop_fails.store(true, Ordering::Release);
+        answer.send(Err(RobotError::OutcomeUnknown("no reply".into()))).unwrap();
+        records.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(camera.log(), ["turn Left", "stop Left", "stop Left"], "the first stop failed");
+        let status = controls.status();
+        assert_eq!((status.turning, status.running), (None, None), "the hold is over");
+        assert!(status.last_error.is_some_and(|e| e.contains("no reply")));
+        assert!(!controls.release_turn(Direction::Left));
+    }
+
+    #[test]
+    fn a_turn_whose_answer_is_lost_is_stopped_also_after_go_home() {
+        let (answer, answers) = channel();
+        let (controls, camera, _records) = turning(Some(answers));
+        controls.press_turn(Direction::Left);
+        eventually("the turn", || camera.log() == ["turn Left"]);
+        controls.go_home();
+        eventually("the first stop", || camera.log().len() == 2);
+        answer.send(Err(RobotError::OutcomeUnknown("no reply".into()))).unwrap();
+        eventually("another stop", || camera.log() == ["turn Left", "stop Left", "stop Left"]);
+    }
+
+    #[test]
+    fn a_stop_that_fails_is_sent_again() {
+        let (controls, camera, records) = turning(None);
+        camera.stop_fails.store(true, Ordering::Release);
+        controls.press_turn(Direction::Left);
+        eventually("its answer", || controls.shared.lock().turn.as_ref().is_some_and(|t| t.answered));
+        assert!(!controls.release_turn(Direction::Left));
+        assert!(records.recv_timeout(DEADLINE).unwrap().result.is_ok());
+        assert_eq!(camera.log(), ["turn Left", "stop Left", "stop Left"]);
+    }
+
+    #[test]
+    fn a_button_pressed_anew_before_its_turn_went_out_starts_over() {
+        let (controls, camera, _records) = turning(None);
+        // The worker decided on a turn, and meanwhile the button was let go and pressed again.
+        let (generation, activity) = {
+            let mut state = controls.shared.lock();
+            state.activity += 1;
+            state.wanted = Some(Wanted { way: Direction::Left, pressed: Instant::now(), due: Duration::MAX });
+            (state.generation, state.activity)
+        };
+        send_turn(&controls.shared, generation, activity);
+        assert_eq!(camera.log(), Vec::<String>::new());
+        assert!(controls.shared.lock().wanted.is_some(), "the new press waits for its own time");
+    }
+
+    #[test]
+    fn whatever_comes_next_stops_the_turn_first() {
+        let (controls, camera, _records) = turning(None);
+        let turn = |way: Direction| {
+            let before = camera.log().len();
+            controls.press_turn(way);
+            eventually("the turn", || camera.log().last() == Some(&format!("turn {way:?}")) && camera.log().len() > before);
+        };
+        let logged = |want: &[&str]| {
+            eventually("what comes next", || camera.log().ends_with(&want.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()));
+        };
+        turn(Direction::Left);
+        turn(Direction::Right);
+        logged(&["turn Left", "stop Left", "turn Right"]);
+        controls.click(Motion::TurnLeft);
+        logged(&["turn Right", "stop Right", "step"]);
+        turn(Direction::Left);
+        controls.run_line("L30").unwrap();
+        logged(&["turn Left", "stop Left", "step"]);
+        turn(Direction::Left);
+        controls.stop();
+        logged(&["turn Left", "stop Left"]);
+        turn(Direction::Left);
+        controls.release_all();
+        logged(&["turn Left", "stop Left"]);
+        turn(Direction::Left);
+        controls.go_home();
+        logged(&["turn Left", "stop Left"]);
+        turn(Direction::Left);
+        assert_eq!(controls.stop_for_good(), Ok(true));
+        logged(&["turn Left", "stop Left"]);
+    }
+
+    #[test]
+    fn controls_that_shut_down_do_not_leave_the_camera_turning() {
+        let (controls, camera, _records) = turning(None);
+        controls.press_turn(Direction::Right);
+        eventually("the turn", || camera.log() == ["turn Right"]);
+        controls.shutdown();
+        assert_eq!(camera.log().last().map(String::as_str), Some("stop Right"));
     }
 
     // ---- The queue: lines, macros, Stop and Go home, against a recording robot on a virtual clock.

@@ -2,7 +2,8 @@
 //!
 //! The panel and the model keep their move grammar: a turn pans the camera by the same angle
 //! (`L45` pans 45° left, `R90` 90° right) through `camera/step-ptz`, and STOP sends
-//! `camera/stop-ptz`. The move line's `U20` and `D20` tilt it. Driving (`F`, `B`, a speed) and
+//! `camera/stop-ptz`. The move line's `U20` and `D20` tilt it. A button held down turns it without a
+//! pause, through `camera/move-ptz` and, on release, `camera/stop-ptz`. Driving (`F`, `B`, a speed) and
 //! GO HOME are refused with a reason the model can read: the camera cannot move from its spot. Every message names the run's own RTC
 //! session, as Port OS asks.
 
@@ -23,6 +24,8 @@ play on your speaker. ";
 
 /// How long a `step-ptz` may take to answer: the camera turns at most 360° a step.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a `move-ptz` may take to say that the camera turns.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a `stop-ptz` may take to answer.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// The smallest and largest pan or tilt Port OS takes in one step, in degrees.
@@ -39,6 +42,15 @@ pub enum Direction {
 }
 
 impl Direction {
+    /// Every direction, in the order [`PanTiltCamera::turning_on`] takes them.
+    pub const ALL: [Direction; 4] = [Direction::Up, Direction::Down, Direction::Left, Direction::Right];
+
+    /// Whether this is a pan (left, right), not a tilt.
+    #[must_use]
+    pub fn pans(self) -> bool {
+        matches!(self, Direction::Left | Direction::Right)
+    }
+
     fn wire(self) -> &'static str {
         match self {
             Direction::Left => "LEFT",
@@ -91,6 +103,8 @@ pub struct PanTiltCamera {
     messenger: Arc<dyn Messenger>,
     session_id: String,
     bounds: Bounds,
+    /// Which of [`Direction::ALL`] it turns until stopped.
+    turns_on: [bool; 4],
 }
 
 impl PanTiltCamera {
@@ -98,7 +112,19 @@ impl PanTiltCamera {
     /// lay out the panel's steps and the move line's turns, as for a robot.
     #[must_use]
     pub fn new(messenger: Arc<dyn Messenger>, session_id: impl Into<String>, bounds: Bounds) -> PanTiltCamera {
-        PanTiltCamera { messenger, session_id: session_id.into(), bounds }
+        PanTiltCamera { messenger, session_id: session_id.into(), bounds, turns_on: [false; 4] }
+    }
+
+    /// The camera also turns in these of [`Direction::ALL`] until it is stopped (`move-ptz`).
+    #[must_use]
+    pub fn turning_on(self, turns_on: [bool; 4]) -> PanTiltCamera {
+        PanTiltCamera { turns_on, ..self }
+    }
+
+    /// `stop-ptz` on both axes: its reply.
+    fn halt(&self) -> Result<Value, RobotError> {
+        let body = json!({ "sessionId": self.session_id });
+        self.messenger.send("camera", "stop-ptz", body, STOP_TIMEOUT).map_err(robot_error)
     }
 
     /// One `step-ptz` of `degrees` `way`, answered once the camera has moved: the signed angle
@@ -139,8 +165,24 @@ impl Robot for PanTiltCamera {
     }
     /// `camera/stop-ptz` on both axes.
     fn stop(&self) -> Result<(), RobotError> {
-        let body = json!({ "sessionId": self.session_id });
-        self.messenger.send("camera", "stop-ptz", body, STOP_TIMEOUT).map(|_| ()).map_err(robot_error)
+        self.halt().map(|_| ())
+    }
+    fn turns_on(&self, way: Direction) -> bool {
+        Direction::ALL.iter().zip(self.turns_on).any(|(d, on)| on && *d == way)
+    }
+    /// `camera/move-ptz` without a length: it answers once the camera turns. Port OS stops it at the
+    /// end of its range, whatever becomes of us.
+    fn start_turn(&self, seq: u64, way: Direction) -> Result<(), RobotError> {
+        tracing::debug!(seq, ?way, "the camera turns until it is stopped");
+        let body = json!({ "direction": way.wire(), "sessionId": self.session_id });
+        self.messenger.send("camera", "move-ptz", body, START_TIMEOUT).map(|_| ()).map_err(robot_error)
+    }
+    /// `camera/stop-ptz` on both axes. A camera that had already come to the end of its range
+    /// reports no degrees.
+    fn stop_turn(&self, seq: u64, way: Direction) -> Result<Moved, RobotError> {
+        let degrees = moved(way, 0.0, &self.halt()?);
+        let (turned_deg, tilted_deg) = if way.pans() { (degrees, 0.0) } else { (0.0, degrees) };
+        Ok(Moved { seq, distance_m: 0.0, turned_deg, tilted_deg, pose: None })
     }
     /// Tilts and waits for the camera's `ptz-position` reply.
     fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
@@ -168,6 +210,8 @@ impl Robot for PanTiltCamera {
 
 #[cfg(test)]
 mod tests {
+    use portos_cloud::controller::{ControllerError, HoldCancel, HoldEnd, Sent};
+
     use super::*;
 
     fn turn(omega: f64, duration_ms: u32) -> MoveCmd {
@@ -203,6 +247,38 @@ mod tests {
         assert_eq!(tilt_of(-15.04).unwrap(), (Direction::Down, 15.0));
         let tiny = tilt_of(0.5).unwrap_err();
         assert!(matches!(&tiny, RobotError::OutOfRange(why) if why.contains("tilt")), "{tiny:?}");
+    }
+
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<(String, Value)>>);
+
+    impl Messenger for Told {
+        fn send(&self, interface: &str, message: &str, body: Value, _timeout: Duration) -> Result<Value, ControllerError> {
+            self.0.lock().unwrap().push((format!("{interface}/{message}"), body));
+            Ok(json!({ "body": { "movedDegrees": 12.0 } }))
+        }
+        fn send_request(&self, _: &str, _: &str, _: Value, _: Duration) -> Result<Sent, ControllerError> {
+            unreachable!("no session is opened")
+        }
+        fn hold(&self, _: &str, _: &HoldCancel) -> Result<HoldEnd, ControllerError> {
+            unreachable!("nothing is held")
+        }
+    }
+
+    #[test]
+    fn a_held_turn_is_one_move_and_one_stop() {
+        let sent = Arc::new(Told::default());
+        let camera = PanTiltCamera::new(Arc::clone(&sent) as Arc<dyn Messenger>, "s1", Bounds::default());
+        assert!(!Direction::ALL.iter().any(|way| camera.turns_on(*way)), "steps only, unless it is told otherwise");
+        let camera = camera.turning_on([false, true, true, false]);
+        assert_eq!(Direction::ALL.map(|way| camera.turns_on(way)), [false, true, true, false]);
+        camera.start_turn(1, Direction::Down).unwrap();
+        let stopped = camera.stop_turn(1, Direction::Down).unwrap();
+        assert_eq!((stopped.turned_deg, stopped.tilted_deg), (0.0, -12.0));
+        assert_eq!(camera.stop_turn(2, Direction::Left).unwrap().turned_deg, 12.0);
+        let sent = sent.0.lock().unwrap();
+        assert_eq!(sent[0], ("camera/move-ptz".into(), json!({ "direction": "DOWN", "sessionId": "s1" })));
+        assert_eq!(sent[1], ("camera/stop-ptz".into(), json!({ "sessionId": "s1" })));
     }
 
     #[test]

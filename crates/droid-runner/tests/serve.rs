@@ -214,9 +214,10 @@ fn a_task_the_first_message_had_is_done_once_the_model_rests() {
     let rig = Rig::at_once("say hello", "name Rover", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
-    until("the save to be written", || rig.saved().is_some());
-    let tasks = rig.saved().unwrap().state.tasks;
-    assert_eq!(tasks.iter().map(|t| t.status).collect::<Vec<_>>(), [TaskStatus::Done]);
+    // An earlier save, for the name, has the task still open, and a slow folder gets the next one later.
+    rig.pass_until("a save with the task done", || {
+        rig.saved().is_some_and(|save| save.state.tasks.iter().map(|t| t.status).eq([TaskStatus::Done]))
+    });
 }
 
 #[test]
@@ -399,6 +400,34 @@ fn an_arrow_key_tilts_a_camera_once_however_long_it_is_held() {
     rig.types("U5");
     until("the last tilt", || rig.device.count("tilt") >= 3);
     assert_eq!((rig.device.count("tilt"), rig.moves()), (3, 0));
+}
+
+#[test]
+fn a_held_button_turns_a_camera_once_until_it_is_let_go() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.turns_on();
+        rig.port_os.ask("t1", "look at the door");
+    });
+    rig.ready();
+    until("the task", || rig.told("look at the door"));
+    for (n, key) in [(1, Key::ARROW_LEFT), (2, Key::ARROW_UP)] {
+        assert!(rig.model.key(key, true) && rig.model.key(key, true));
+        until("the turn", || rig.device.count("turn") == n);
+        assert_eq!(rig.device.count("stop"), n - 1, "it goes on while the key is down");
+        assert!(rig.model.key(key, false));
+        until("the stop", || rig.device.count("stop") == n);
+    }
+    assert_eq!((rig.moves(), rig.device.count("tilt")), (0, 0), "no step");
+    // A tap is one step.
+    rig.clicks(PanelButton::TiltUp);
+    until("the step", || rig.device.count("tilt") == 1);
+    assert_eq!((rig.device.count("turn"), rig.device.count("stop")), (2, 2));
+    // A turn that is held when a person takes over is stopped.
+    assert!(rig.model.key(Key::ARROW_RIGHT, true));
+    until("the third turn", || rig.device.count("turn") == 3);
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    until("its stop", || rig.device.count("stop") >= 3);
 }
 
 #[test]

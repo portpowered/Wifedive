@@ -387,7 +387,10 @@ skydive-roborock --robot portos --endpoint <ring-id> --pan-tilt --camera-session
   but the panel's turns pan the camera by their angle (`L45` pans 45° left) through
   `camera/step-ptz` in the run's own RTC session, Tilt up, Tilt down, the up and down arrow keys
   (20° a press) and `U20`/`D20` on the move line tilt it, and STOP
-  sends `camera/stop-ptz`. A step reports what the camera did: at the end of its range it moves
+  sends `camera/stop-ptz`. A turn or tilt button, or an arrow key, held for more than 150 ms turns
+  the camera without a pause until it is let go: one `camera/move-ptz`, then `camera/stop-ptz`. If
+  that stop is lost, the camera goes on to the end of its range. A
+  camera that does not offer `move-ptz` and `stop-ptz` repeats turn steps instead, and tilts once. A step reports what the camera did: at the end of its range it moves
   less than asked, and the timeline's `turned_deg`/`tilted_deg` say so. The panel has no Forward,
   Back or GO HOME, and a move line that drives is refused with a reason the model reads ("this camera cannot drive"). Sounds play on the
   camera's speaker over the same session (a camera has no `media-player`, so a session whose
