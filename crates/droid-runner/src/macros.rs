@@ -496,16 +496,22 @@ impl Book {
         self.ordered(|_| true)
     }
 
-    /// The page `page` (from 0, clamped to the last) of what `filter` shows.
+    /// Every name `filter` shows, in row order.
     #[must_use]
-    pub fn page(&self, filter: Filter, page: usize) -> Page {
+    pub fn filtered(&self, filter: Filter) -> Vec<String> {
         let pinned = |m: &Macro| self.is_pinned(&m.name);
-        let names = self.ordered(|m| match filter {
+        self.ordered(|m| match filter {
             Filter::All => !m.is_letter() || pinned(m),
             Filter::Moves => m.kind == Kind::Moves && !m.is_letter(),
             Filter::Sounds => m.kind == Kind::Sound,
             Filter::Letters => m.is_letter(),
-        });
+        })
+    }
+
+    /// The page `page` (from 0, clamped to the last) of what `filter` shows.
+    #[must_use]
+    pub fn page(&self, filter: Filter, page: usize) -> Page {
+        let names = self.filtered(filter);
         let total = names.len();
         let pages = total.div_ceil(PAGE_SIZE).max(1);
         let page = page.min(pages - 1);
