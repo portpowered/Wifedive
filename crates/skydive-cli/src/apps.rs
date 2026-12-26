@@ -162,7 +162,7 @@ fn apply_actions(panel: &mut Panel, rx: &mpsc::Receiver<Action>, timing: &Timing
         panel.action(action)?;
         if let Some(mut event) = event {
             event["client_action_us"] = json!(t.elapsed().as_micros());
-            event["tab"] = json!(panel.tab.label());
+            event["tab"] = json!(panel.tab().label());
             event["direction"] = json!(panel.pressed_direction().map(|d| ring::DIRECTIONS[d]));
             event["holding"] = json!(panel.head.holding());
             timing.event(|| event);

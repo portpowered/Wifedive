@@ -1119,6 +1119,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "droid-apps"
+version = "0.9.0"
+dependencies = [
+ "droid-devices",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "droid-devices"
 version = "0.9.0"
 dependencies = [
@@ -1152,6 +1164,7 @@ version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "droid-apps",
  "droid-devices",
  "droid-model",
  "flate2",
@@ -4588,10 +4601,10 @@ name = "skydive-cli"
 version = "0.9.0"
 dependencies = [
  "clap",
+ "droid-apps",
  "minifb",
  "objc2",
  "objc2-app-kit",
- "png",
  "portos-cloud",
  "portos-computer-use",
  "portos-config",

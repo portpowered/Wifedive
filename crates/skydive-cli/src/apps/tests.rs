@@ -29,7 +29,7 @@ fn tabs_share_saved_images_and_recordings_across_restarts() {
     gesture(&mut panel, (870, 35), None);
     assert!(panel.memory.clip.is_none());
     gesture(&mut panel, (800, 605), None);
-    assert_eq!(panel.tab, Tab::Notes);
+    assert_eq!(panel.tab(), Tab::Notes);
     panel.action(Action::Text("first picture".into())).unwrap();
     gesture(&mut panel, (765, 505), None);
     gesture(&mut panel, (65, 120), Some((400, 260)));
@@ -39,10 +39,10 @@ fn tabs_share_saved_images_and_recordings_across_restarts() {
     drop(panel);
     let m = Memory::open(root.path()).unwrap();
     assert_eq!(m.board.count, 1);
-    assert_eq!(m.board.page.text, "first picture");
-    assert_eq!(m.board.page.pins, [(0, (389, 250))]);
-    assert_eq!(m.board.page.lines, [[(160, 170), (330, 230)]]);
-    assert_eq!(m.thumbnails.len(), 1);
+    assert_eq!(m.board.notebook.page.text, "first picture");
+    assert_eq!(m.board.notebook.page.pins, [(0, (389, 250))]);
+    assert_eq!(m.board.notebook.page.lines, [[(160, 170), (330, 230)]]);
+    assert_eq!(m.album.shown.len(), 1);
     assert_eq!(m.board.clips.len(), 1);
     assert!(path.join("00000000.png").is_file());
     assert_eq!(std::fs::read(path.join("audio.s16le")).unwrap(), [1, 0, 254, 255]);
@@ -132,7 +132,7 @@ fn navigating_a_restored_note_does_not_insert_punctuation() {
     for key in [skydive::Key::from_vk(0x23), skydive::Key::ARROW_RIGHT, skydive::Key::ENTER] {
         panel.action(Action::Key(key)).unwrap();
     }
-    assert_eq!(panel.memory.board.page.text, "Photo\n");
+    assert_eq!(panel.memory.board.notebook.page.text, "Photo\n");
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn no_implicit_tap_after_leave_lost_focus_or_tab_change() {
         assert!(!p.head.active());
     }
     p.draw();
-    assert_eq!(p.tab, Tab::Piano);
+    assert_eq!(p.tab(), Tab::Piano);
     let count = p.pictures;
     p.draw();
     assert!(p.pictures > count, "incoming camera observed even on Piano");
@@ -369,7 +369,7 @@ fn piano_recording_preserves_independent_key_releases_and_reopens_for_edit() {
     let root = tempfile::tempdir().unwrap();
     let mut p = simulated_panel(&root.path().join("a"));
     tap(&mut p, 359, 602);
-    assert_eq!(p.tab, Tab::Piano);
+    assert_eq!(p.tab(), Tab::Piano);
     tap(&mut p, 187, 510);
     let a = skydive::Key::letter('A').unwrap();
     let b = skydive::Key::letter('S').unwrap();
@@ -378,7 +378,7 @@ fn piano_recording_preserves_independent_key_releases_and_reopens_for_edit() {
     }
     tap(&mut p, 173, 500);
     tap(&mut p, 634, 512);
-    assert_eq!(p.tab, Tab::RingCamera);
+    assert_eq!(p.tab(), Tab::RingCamera);
     p.action(Action::Text("keys1".into())).unwrap();
     tap(&mut p, 300, 515);
     let line = &p.memory.board.macros["keys1"];
@@ -417,55 +417,55 @@ fn notes_pages_move_erase_undo_and_delete_survive_reopening() {
     gesture(&mut p, (70, 180), Some((310, 220)));
     tap(&mut p, 230, 500);
     tap(&mut p, 190, 200);
-    assert_eq!(p.memory.board.page.lines, Vec::<Vec<Point>>::new());
+    assert_eq!(p.memory.board.notebook.page.lines, Vec::<Vec<Point>>::new());
     tap(&mut p, 60, 116);
-    assert_eq!(p.memory.board.page.text, "keep");
+    assert_eq!(p.memory.board.notebook.page.text, "keep");
     tap(&mut p, 550, 220);
-    assert_eq!(p.memory.board.page.pins, Vec::<(usize, Point)>::new());
+    assert_eq!(p.memory.board.notebook.page.pins, Vec::<(usize, Point)>::new());
     tap(&mut p, 320, 500);
     tap(&mut p, 321, 549);
     p.action(Action::Text("second".into())).unwrap();
     tap(&mut p, 800, 500);
     tap(&mut p, 400, 500);
-    assert_eq!(p.memory.board.page.text, "second");
+    assert_eq!(p.memory.board.notebook.page.text, "second");
     tap(&mut p, 400, 500);
-    assert_eq!(p.memory.board.page.text, "");
+    assert_eq!(p.memory.board.notebook.page.text, "");
     tap(&mut p, 320, 500);
     drop(p);
     let mut p = open();
-    assert_eq!(p.memory.board.page_index, 1);
-    assert_eq!(p.memory.board.page.text, "second");
+    assert_eq!(p.memory.board.notebook.page_index, 1);
+    assert_eq!(p.memory.board.notebook.page.text, "second");
     tap(&mut p, 45, 548);
-    assert_eq!(p.memory.board.page.pins, [(0, (524, 200))]);
+    assert_eq!(p.memory.board.notebook.page.pins, [(0, (524, 200))]);
     tap(&mut p, 245, 548);
     for _ in 0..2 {
         tap(&mut p, 456, 548);
     }
-    assert_eq!(p.memory.board.page.text, "keep");
+    assert_eq!(p.memory.board.notebook.page.text, "keep");
     tap(&mut p, 320, 500);
-    assert_eq!(p.memory.board.page.text, "second");
+    assert_eq!(p.memory.board.notebook.page.text, "second");
     for _ in 0..2 {
         tap(&mut p, 456, 548);
     }
     drop(p);
     let mut p = open();
-    assert!(p.memory.board.other_pages.is_empty());
-    assert_eq!(p.memory.board.page.text, "keep");
+    assert_eq!(p.memory.board.notebook.other_pages.len(), 0);
+    assert_eq!(p.memory.board.notebook.page.text, "keep");
     tap(&mut p, 230, 500);
     tap(&mut p, 550, 220);
     let m = open().memory;
-    assert_eq!(m.board.page.pins, Vec::<(usize, Point)>::new());
-    assert!(m.dir.join(&m.board.pictures[0]).is_file());
+    assert_eq!(m.board.notebook.page.pins, Vec::<(usize, Point)>::new());
+    assert!(m.dir.join(&m.board.notebook.pictures[0]).is_file());
 }
 
 #[test]
 fn typing_flows_to_a_new_page_without_overwriting_the_next_one() {
     let root = tempfile::tempdir().unwrap();
     let mut m = Memory::open(root.path()).unwrap();
-    m.board.other_pages.push(memory::Page { text: "last".into(), ..Default::default() });
+    m.board.notebook.other_pages.push(droid_apps::notebook::Page { text: "last".into(), ..Default::default() });
     let mut p = Panel::new(m, Device::Local, Tab::Notes);
     p.action(Action::Text(format!("{}end", "x".repeat(73 * 20)))).unwrap();
-    let b = Memory::open(root.path()).unwrap().board;
+    let b = Memory::open(root.path()).unwrap().board.notebook;
     assert_eq!((b.page_index, b.page.text.as_str()), (1, "end"));
     assert_eq!(b.other_pages[0].text.lines().count(), 20);
     assert_eq!(b.other_pages[1].text, "last");
@@ -567,7 +567,7 @@ fn live_stationary_roborock_piano_route() {
 
 fn check_piano_output(p: &mut Panel) {
     tap(p, 359, 605);
-    assert_eq!(p.tab, Tab::Piano);
+    assert_eq!(p.tab(), Tab::Piano);
     assert_eq!(p.piano_route(), 1);
     let before = p.device.camera().unwrap().rtc().outgoing_audio();
     tap(p, 78, 400);

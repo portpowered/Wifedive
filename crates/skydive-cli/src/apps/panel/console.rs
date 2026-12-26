@@ -1,6 +1,6 @@
 //! Ring adapter for the Roborock controls, editor and library.
 mod draw;
-use super::{Command, NOTES, Panel, Point, Rect, Tab, contains, io_failure};
+use super::{Command, Instrument, Panel, Piano, Point, Rect, Tab, Voices, contains, io_failure, piano};
 use crate::apps::{
     Device, Failure,
     ring::{
@@ -169,10 +169,6 @@ pub(super) struct Studio {
     visible: Vec<String>,
     capture: Option<Capture>,
     route: Option<usize>,
-    performance: Vec<String>,
-    pub(super) mouse_note: Option<usize>,
-    held: [Option<(Instant, Option<usize>)>; 13],
-    listening: Option<Instant>,
 }
 impl Studio {
     pub(super) fn cancel_confirm(&mut self) {
@@ -193,6 +189,40 @@ impl Studio {
     fn record(&mut self, txt: &str, audio: bool, at: Instant) {
         if let Some(c) = &mut self.capture {
             c.add(txt, audio, at);
+        }
+    }
+}
+/// What the piano sounds through: this computer, the camera, or both.
+pub(super) struct Sounding<'a> {
+    memory: &'a crate::apps::Memory,
+    device: &'a Device,
+    lane: &'a mut Lane,
+    voices: &'a mut Voices,
+    /// 0 is this computer, 1 the camera and 2 both.
+    route: usize,
+}
+impl Instrument for Sounding<'_> {
+    type Error = Failure;
+    fn sound(&mut self, n: usize, held: bool) -> Result<(), Failure> {
+        let a = book::sound(self.memory, &piano::note(n, held), false)?;
+        if self.route > 0 && !Lane::ready(self.device) {
+            return Err(Failure::failed("Camera speaker unavailable"));
+        }
+        if self.route != 1 {
+            self.voices.local(&a.samples, self.memory, &format!("note-{n}")).map_err(io_failure)?;
+        }
+        if self.route > 0 {
+            self.lane.submit(self.device, self.memory, a, held.then_some(n))?;
+        }
+        Ok(())
+    }
+    fn release(&mut self, n: usize) {
+        self.lane.release(n);
+        #[cfg(all(target_os = "macos", not(test)))]
+        for (name, _, _, released) in &mut self.voices.players {
+            if *name == format!("note-{n}") {
+                *released = true;
+            }
         }
     }
 }
@@ -264,7 +294,7 @@ impl Panel {
     }
     pub(super) fn release(&mut self, cancel: bool) {
         self.arrow = None;
-        if cancel && self.tab == Tab::Piano && !self.head.announcing {
+        if cancel && self.tab() == Tab::Piano && !self.head.announcing {
             self.head.speaker.stop();
         }
         let Some(p) = self.studio.press.take() else { return };
@@ -611,73 +641,29 @@ impl Panel {
         }
         Ok(())
     }
-    pub(super) fn keys_up(&mut self) {
-        for n in 0..NOTES.len() {
-            self.key_up(n);
-        }
-        self.studio.mouse_note = None;
+    /// Hands the piano what it sounds through.
+    pub(super) fn with_piano<T>(&mut self, act: impl FnOnce(&mut Piano, &mut Sounding<'_>) -> T) -> T {
+        let route = self.piano_route();
+        let Self { piano, memory, head, device, voices, .. } = self;
+        act(piano, &mut Sounding { memory, device, lane: &mut head.speaker, voices, route })
     }
-    pub(super) fn key_up(&mut self, n: usize) {
-        if let Some((start, index)) = self.studio.held[n].take() {
-            self.head.speaker.release(n);
-            #[cfg(all(target_os = "macos", not(test)))]
-            for (name, _, _, released) in &mut self.voices.players {
-                if *name == format!("note-{n}") {
-                    *released = true;
-                }
-            }
-            if let Some(i) = index
-                && let Some(e) = self.studio.performance.get_mut(i)
-            {
-                let t = e.split(':').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-                let duration = ms(start.elapsed()).clamp(120, 4000).min(10000 - t);
-                e.push(':');
-                e.push_str(&duration.to_string());
-            }
+    pub(super) fn play_key(&mut self, act: impl FnOnce(&mut Piano, &mut Sounding<'_>) -> Result<bool, Failure>) {
+        match self.with_piano(act) {
+            Ok(false) => {}
+            Ok(true) => self.message = "Performance full".into(),
+            Err(e) => self.message = e.0.message,
         }
+    }
+    pub(super) fn keys_up(&mut self) {
+        self.with_piano(|piano, out| piano.release_all(out));
     }
     pub(in crate::apps) fn piano_route(&self) -> usize {
         self.studio.route.unwrap_or_else(|| usize::from(self.device.camera().is_some() && Lane::ready(&self.device)))
-    }
-    pub(super) fn key(&mut self, n: usize, held: bool) -> Result<(), Failure> {
-        if held && self.studio.held[n].is_some() {
-            return Ok(());
-        }
-        let now = Instant::now();
-        let note = if held { format!("{}:16", NOTES[n]) } else { NOTES[n].to_string() };
-        let a = book::sound(&self.memory, &note, false)?;
-        let route = self.piano_route();
-        if route > 0 && !Lane::ready(&self.device) {
-            return Err(Failure::failed("Camera speaker unavailable"));
-        }
-        if route != 1 {
-            self.voices.local(&a.samples, &self.memory, &format!("note-{n}")).map_err(io_failure)?;
-        }
-        if route > 0 {
-            self.head.speaker.submit(&self.device, &self.memory, a, held.then_some(n))?;
-        }
-        self.voices.tone = Some((n, now));
-        let mut index = None;
-        if let Some(at) = self.studio.listening {
-            let t = ms(now.saturating_duration_since(at));
-            if t > 9750 || self.studio.performance.len() >= 64 {
-                self.studio.listening = None;
-                self.message = "Performance full".into();
-            } else {
-                index = Some(self.studio.performance.len());
-                self.studio.performance.push(format!("{t}:{}", NOTES[n]));
-            }
-        }
-        if held {
-            self.studio.held[n] = Some((now, index));
-        }
-        Ok(())
     }
     fn piano_command(&mut self, c: Control) -> Result<(), Failure> {
         use Control as C;
         self.keys_up();
         let route = self.piano_route();
-        let s = &mut self.studio;
         match c {
             C::Route(i) => {
                 if self.head.announcing || matches!(self.device, Device::Ring(_)) && !self.head.started {
@@ -691,29 +677,23 @@ impl Panel {
                 }
                 self.head.speaker.stop();
                 self.voices.stop();
-                s.route = Some(i);
+                self.studio.route = Some(i);
             }
             C::Performance => {
-                if s.listening.take().is_none() {
-                    s.performance.clear();
-                    s.listening = Some(Instant::now());
-                }
+                self.piano.record();
             }
             C::Replay | C::Export => {
-                if s.performance.is_empty() {
-                    return Err(Failure::usage("record keys first"));
-                }
-                s.listening = None;
-                let line = format!("keys {}", s.performance.join(" "));
+                let tune = self.piano.tune().ok_or_else(|| Failure::usage("record keys first"))?;
+                let line = format!("keys {tune}");
                 if c == C::Export {
-                    if !self.tabs.contains(&Tab::RingCamera) {
+                    if !self.tabs.has(Tab::RingCamera) {
                         return Err(Failure::usage("open Piano from Ring to save a macro"));
                     }
                     self.check_open(c)?;
                     self.studio.open(&format!("|{line}"));
                     self.studio.draft.dirty = true;
                     self.studio.draft.focus = 2;
-                    self.tab = Tab::RingCamera;
+                    self.tabs.switch(Tab::RingCamera);
                     self.message = "Name this performance and click Save".into();
                 } else {
                     let audio = book::sound(&self.memory, &line, false)?;

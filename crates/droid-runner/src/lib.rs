@@ -9,7 +9,6 @@
 pub mod app;
 pub mod controls;
 pub mod exit;
-pub mod font;
 pub mod keys;
 pub mod letters;
 pub mod line;
@@ -25,6 +24,7 @@ pub mod timeline;
 pub mod viewers;
 
 pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
+pub use droid_apps::font;
 pub use droid_devices::{Bounds, LocalSim, MoveCmd, Parts, Robot, Steps, World, moves, robot};
 pub use keys::{key_action, key_holds};
 pub use panel::{Panel, PanelButton, PanelState, status_line};

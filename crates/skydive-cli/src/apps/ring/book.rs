@@ -95,7 +95,7 @@ impl Library {
         }
         self.version = 1;
         let data = serde_json::to_vec(self).map_err(|e| Failure::failed(e.to_string()))?;
-        super::super::memory::write(path, &data).map_err(io_failure)?;
+        droid_apps::files::write(path, &data).map_err(io_failure)?;
         self.original = Some(data);
         Ok(())
     }
@@ -199,35 +199,10 @@ pub fn pcm(text: &str) -> Result<Vec<i16>, Failure> {
         "pet curious" => include_bytes!("../../../assets/curious.s16le"),
         "pop" => include_bytes!("../../../assets/pop.s16le"),
         "chirp" => include_bytes!("../../../assets/chirp.s16le"),
-        _ if text.starts_with("keys ") => return performance(&text[5..]),
+        _ if text.starts_with("keys ") => return droid_apps::piano::render(&text[5..]).map_err(Failure::usage),
         _ => return sounds::saved_notes(text).map_err(Failure::usage),
     };
     Ok(bytes.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect())
-}
-
-fn performance(text: &str) -> Result<Vec<i16>, Failure> {
-    let mut mix = vec![];
-    let mut count = 0;
-    for event in text.split_whitespace() {
-        count += 1;
-        let (at, key) = event.split_once(':').ok_or_else(|| Failure::usage("use keys milliseconds:key"))?;
-        let at = number(at, 0, 9750)? as usize * 48;
-        let (key, duration) = key.split_once(':').unwrap_or((key, "250"));
-        let duration = number(duration, 120, 4000)?;
-        if count > 64 || !super::super::panel::NOTES.contains(&key) {
-            return Err(Failure::usage("use up to 64 piano keys"));
-        }
-        let voice = sounds::saved_notes(&format!("{key}:{}", f64::from(duration) / 250.)).map_err(Failure::usage)?;
-        mix.resize(mix.len().max(at + voice.len()), 0);
-        for (dst, value) in mix[at..].iter_mut().zip(voice) {
-            *dst += i32::from(value);
-        }
-    }
-    if mix.is_empty() {
-        return Err(Failure::usage("empty performance"));
-    }
-    let peak = mix.iter().copied().map(i32::abs).max().unwrap_or_default().max(26_000);
-    Ok(mix.into_iter().map(|v| i16::try_from(i64::from(v) * 26_000 / i64::from(peak)).unwrap_or_default()).collect())
 }
 
 fn number(s: &str, min: u32, max: u32) -> Result<u32, Failure> {
