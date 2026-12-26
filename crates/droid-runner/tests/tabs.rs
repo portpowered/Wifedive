@@ -325,6 +325,17 @@ fn a_droid_names_itself_and_is_told_from_the_next_session_on() {
     assert_eq!(rig.port_os.saved_settings().unwrap().effort.as_deref(), Some("LOW"));
     rig.pass_until("the change to be noted", || rig.wrote(EventKind::AgentMessage, "changed its thinking effort"));
 
+    // It thinks better of it, with the same clicks.
+    opens(&rig, Tab::Notes);
+    reads_itself(&rig);
+    changes(&rig, me::Edit::Name);
+    types(&rig, "Max");
+    saves(&rig);
+    assert_eq!(saved_name(&rig), "Max");
+    changes(&rig, me::Edit::Name);
+    types(&rig, "Rover");
+    saves(&rig);
+
     // A new call in this run: it has a name now, and thinks as before.
     rig.model.drop_call("lost");
     rig.pass_until("another call", || rig.model.calls() == 2);

@@ -207,8 +207,6 @@ pub struct Me {
     saving: Option<Profile>,
     /// The saves that nobody answered: one of them may have been taken.
     unknown: Vec<Profile>,
-    /// Name was clicked before anything could be typed.
-    early: bool,
 }
 
 impl Me {
@@ -229,7 +227,6 @@ impl Me {
             confirm: false,
             saving: None,
             unknown: Vec::new(),
-            early: false,
         }
     }
 
@@ -256,9 +253,9 @@ impl Me {
         match answer {
             _ if self.saving.is_some() => {}
             Ok(now) => {
-                let News { lost, .. } = self.take(now);
-                if !lost.is_empty() {
-                    *message = replaced(&lost);
+                let News { theirs, lost } = self.take(now);
+                if lost {
+                    *message = replaced(&theirs);
                 } else if message == NOT_READ {
                     message.clear();
                 }
@@ -294,8 +291,8 @@ impl Me {
         let saved = self.saved.as_ref();
         *message = if refused && saved.is_some_and(|s| !s.allowed) {
             format!("Not saved: {}", why(&Refused::NotAllowed))
-        } else if refused && !lost.is_empty() {
-            replaced(&lost)
+        } else if refused && lost {
+            replaced(&theirs)
         } else if refused && self.unsaved() && theirs.is_empty() {
             "Not saved yet. Save again".into()
         } else if refused && self.unsaved() {
@@ -316,10 +313,10 @@ impl Me {
         let before = own.unwrap_or_else(|| self.saved.as_ref().map_or_else(|| draft.clone(), |s| s.profile.clone()));
         let theirs = now.profile.differs(&before);
         let (mine, apart) = (draft.differs(&before), draft.differs(&now.profile));
-        let lost = theirs.iter().copied().filter(|field| mine.contains(field) && apart.contains(field)).collect();
+        let lost = theirs.iter().any(|field| mine.contains(field) && apart.contains(field));
         let Profile { name, instructions, behavior, effort } = &now.profile;
-        // A field that nobody else changed keeps the draft, and one that the draft left alone is `now`'s.
-        let takes = |field| theirs.contains(&field) || !mine.contains(&field);
+        let first = self.saved.is_none();
+        let takes = |field| first || theirs.contains(&field);
         if takes(NAME) {
             if self.draft.name != *name {
                 self.next_name();
@@ -440,25 +437,22 @@ impl Me {
             }
             Edit::DeleteLine => self.delete_line(message),
             Edit::Name | Edit::Think(_) | Edit::BuiltIn | Edit::Save | Edit::UndoAll => {
-                let closed = self.closed();
+                // What is saved can be shown again also when it cannot be changed.
+                let closed = self.closed().filter(|why| !(*why == NOT_ALLOWED && edit == Edit::UndoAll));
                 // The name may be clicked before the answer is there that it can be typed.
-                if closed.is_none() || (self.saved.is_none() && edit == Edit::Name) {
+                if self.view == View::Now && (closed.is_none() || (self.saved.is_none() && edit == Edit::Name)) {
                     self.view = View::Next;
-                    self.settle();
+                    self.open(self.part);
                 }
                 if let Some(why) = closed {
                     why.clone_into(message);
                     if self.saved.is_none() && edit == Edit::Name {
                         self.focus = Focus::WholeName;
-                        self.early = true;
                     }
                     return None;
                 }
                 match edit {
-                    Edit::Name => {
-                        let first = std::mem::take(&mut self.early) || self.focus != Focus::WholeName;
-                        self.focus = if first { Focus::WholeName } else { Focus::Name };
-                    }
+                    Edit::Name => self.focus = Focus::WholeName,
                     Edit::Think(effort) => self.draft.effort = Some(effort),
                     Edit::BuiltIn => {
                         self.draft.behavior = None;
@@ -696,8 +690,8 @@ impl Me {
 /// What somebody else changed since the last look.
 struct News {
     theirs: Vec<&'static str>,
-    /// Those of them that the draft had changed too, in another way.
-    lost: Vec<&'static str>,
+    /// Whether the draft had changed one of them too, in another way.
+    lost: bool,
 }
 
 fn replaced(fields: &[&str]) -> String {
@@ -953,7 +947,8 @@ mod tests {
             d.me.stored(Ok(stored(saved)), &mut d.said);
             d.me.read(Ok(stored(named("Rex"))), &mut d.said);
             if clicks {
-                d.click(Edit::Read(Part::Instructions));
+                d.click(Edit::Name);
+                d.click(Edit::Think(Effort::High));
                 d.click(Edit::Name);
             }
             d.types("Max");
@@ -963,7 +958,8 @@ mod tests {
             d.me.stored(Err(Refused::Changed(Box::new(stored(named("Pip"))))), &mut d.said);
             assert_eq!(d.me.draft.name, "Pip");
             if clicks {
-                d.click(Edit::Read(Part::Instructions));
+                d.click(Edit::Name);
+                d.click(Edit::Think(Effort::High));
                 d.click(Edit::Name);
             }
             d.types("Max");
@@ -998,6 +994,31 @@ mod tests {
             }
             assert_eq!(d.saves().instructions, "Be kind to the cat.\nHum. Sing. Dance.");
         }
+    }
+
+    #[test]
+    fn a_change_from_this_sessions_view_goes_on_at_the_end_of_the_next_ones_text() {
+        let mut d = Desk::new();
+        let longer = Profile { instructions: format!("{} Never go into the nursery.", rover().instructions), ..rover() };
+        d.me.read(Ok(stored(longer.clone())), &mut d.said);
+        d.click(Edit::Show(View::Now));
+        d.click(Edit::Think(Effort::Low));
+        d.types(" Sing.");
+        assert_eq!(d.me.text(), format!("{} Sing.", longer.instructions));
+        // What it cannot save any more, it can still put away.
+        d.me.read(Ok(Stored { allowed: false, ..stored(longer.clone()) }), &mut d.said);
+        d.click(Edit::UndoAll);
+        assert_eq!((d.me.text(), d.me.unsaved()), (longer.instructions.as_str(), false));
+    }
+
+    #[test]
+    fn an_emptied_text_stays_empty_while_what_is_saved_is_read() {
+        let mut d = Desk::new();
+        d.click(Edit::Read(Part::Behavior));
+        d.takes_back("Answer people.".len());
+        d.me.read(Ok(stored(rover())), &mut d.said);
+        d.types("Sing.");
+        assert_eq!(d.me.text(), "Sing.");
     }
 
     #[test]
@@ -1065,7 +1086,7 @@ mod tests {
             d.me.saved = known;
             d.types("x");
             assert_eq!(d.said, why);
-            for edit in [Edit::Name, Edit::Think(Effort::Low), Edit::Save, Edit::UndoAll, Edit::DeleteLine] {
+            for edit in [Edit::Name, Edit::Think(Effort::Low), Edit::Save, Edit::DeleteLine] {
                 assert_eq!(d.click(edit), None);
                 assert_eq!(d.said, why, "{edit:?}");
             }
@@ -1077,10 +1098,8 @@ mod tests {
     fn texts_and_the_name_end_at_their_limits() {
         let mut d = Desk::new();
         d.click(Edit::Name);
-        d.click(Edit::Name);
         d.types(&"\u{e9}".repeat(80));
         assert_eq!((d.me.draft.name.chars().count(), d.said.as_str()), (NAME_MAX, "Full: at most 64 letters"));
-        assert!(d.me.draft.name.starts_with("Rover"), "a second click goes on with the name there is");
         d.click(Edit::UndoAll);
         d.click(Edit::Name);
         d.takes_back(1);
