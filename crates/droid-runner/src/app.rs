@@ -1400,8 +1400,9 @@ Esc is STOP. STOP when unsure."
     )
 }
 
-/// The macros there are now: the pinned ones by name, and how many others. Long pinned names are cut
-/// from the end, so that the note is at most `room` bytes where it can be.
+/// The macros there are now: the pinned ones by name, how many others, and the built-in gestures by
+/// name, pinned or not. The gestures are left out, and then long pinned names cut from the end, so that
+/// the note is at most `room` bytes where it can be.
 #[must_use]
 pub fn macros_note(book: &Book, room: usize) -> String {
     let pinned: Vec<&str> = book.pinned().iter().map(String::as_str).collect();
@@ -1414,10 +1415,19 @@ pub fn macros_note(book: &Book, room: usize) -> String {
         let more = if cut > 0 { format!(" +{cut}") } else { String::new() };
         let note = format!("Pinned macros: {names}{more}; {others} more and {letters} letters.");
         if note.len() <= room || shown == 0 {
-            return note;
+            let with_gestures = format!("{note}{}", gestures_note(book));
+            return if with_gestures.len() <= room { with_gestures } else { note };
         }
         shown -= 1;
     }
+}
+
+/// How each built-in gesture is played, or nothing when the book has none. One that a saved macro
+/// replaced is not named.
+fn gestures_note(book: &Book) -> String {
+    let names: Vec<String> =
+        book.filtered(Filter::Moves).into_iter().filter(|n| book.get(n).is_some_and(|m| m.builtin)).map(|n| format!("@{n}")).collect();
+    if names.is_empty() { String::new() } else { format!(" Ready-made gestures for the MOVE line: {}.", names.join(", ")) }
 }
 
 #[cfg(test)]
@@ -1445,6 +1455,28 @@ mod tests {
         let g = panel_guide(&Book::new(Vec::new()), Steps::default(), true);
         assert!(g.contains("Tilt up/down 20 deg, Turn left/right 30 deg") && g.contains("U20/D20"), "{g}");
         assert!(!["Forward", "vacuum", "GO HOME", "F0.6"].iter().any(|w| g.contains(w)), "{g}");
+    }
+
+    #[test]
+    fn a_droid_is_told_of_the_gestures_whatever_it_has_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("macros.json");
+        // The most and longest pins, and a macro of its own in the place of a gesture.
+        let names: Vec<String> = (0..8).map(|i| format!("a-long-name-of-{i}")).collect();
+        let own = names.iter().map(String::as_str).chain(["shake"]);
+        let macros: Vec<_> = own.map(|n| json!({ "name": n, "kind": "moves", "text": "L5 R5" })).collect();
+        std::fs::write(&path, json!({ "version": 1, "pinned": names, "macros": macros }).to_string()).unwrap();
+        let limits = Limits::from(&droid_devices::Bounds::default());
+        for pan_tilts in [true, false] {
+            let (book, problems) = Book::load(builtins(&limits, pan_tilts), Some(&path), None);
+            assert!(problems.is_empty(), "{problems:?}");
+            let note = macros_note(&book, 300);
+            assert!(note.len() <= 300 && note.contains("a-long-name-of-7;"), "{} characters: {note}", note.len());
+            assert!(note.contains("@nod"), "{note}");
+            assert_eq!(note.contains("@thinking"), pan_tilts, "{note}");
+            assert!(!note.contains("@shake") && !note.contains("@A,"), "{note}");
+            assert!(!macros_note(&book, 250).contains("@nod"), "no room: the pins come first");
+        }
     }
 
     #[test]

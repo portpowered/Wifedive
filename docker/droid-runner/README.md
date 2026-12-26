@@ -205,7 +205,7 @@ voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
 A call to the model starts with these parts, in this order:
 
 1. How its device works: a text for cameras or one for vacuums.
-2. The pinned macros, by name.
+2. The pinned macros and the ready-made gestures such as nod, by name.
 3. How it behaves. The built-in text depends on whether the run hears and speaks.
 4. To stop when somebody says stop, if it hears.
 5. Which tabs the panel has.

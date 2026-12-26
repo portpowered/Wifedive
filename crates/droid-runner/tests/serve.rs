@@ -411,7 +411,10 @@ fn a_camera_knows_how_to_nod() {
     rig.ready();
     until("the task", || rig.told("nod if you agree"));
     let first = &rig.model.told()[0];
-    assert!(first.contains("Pinned macros: happy, sad, alarm, nod, shake;"), "{first}");
+    assert!(
+        first.contains("Pinned macros: happy, sad, alarm, nod, shake;") && first.contains("MOVE line: @nod, @shake, @confused"),
+        "{first}"
+    );
     rig.types("@nod");
     until("up and down", || rig.device.count("tilt") == 2);
     assert_eq!(rig.moves(), 0);
