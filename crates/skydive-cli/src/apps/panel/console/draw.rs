@@ -292,7 +292,7 @@ impl Panel {
             );
         }
         self.cell((627, 75, 172, 37), "Stop audio", C::Stop, STOP_FILL, false);
-        let rec = self.studio.listening.is_some();
+        let rec = self.piano.recording();
         self.cell(
             (64, 492, 260, 40),
             if rec { "End performance" } else { "Record performance" },
@@ -302,6 +302,6 @@ impl Panel {
         );
         self.cell((336, 492, 165, 40), "Replay", C::Replay, CARD, false);
         self.cell((514, 492, 260, 40), "Save as macro", C::Export, CARD, false);
-        self.text(786, 505, 2, MUTED, &format!("{} keys", self.studio.performance.len()));
+        self.text(786, 505, 2, MUTED, &format!("{} keys", self.piano.len()));
     }
 }

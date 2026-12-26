@@ -13,13 +13,13 @@ name = "wifedive"
 path = "src/main.rs"
 
 [dependencies]
+droid-apps = { path = "../droid-apps" }
 skydive-roborock = { path = "../skydive-roborock" }
 skydive-rtc = { path = "../skydive-rtc" }
 portos-cloud.workspace = true
 portos-config.workspace = true
 uuid.workspace = true
 serde.workspace = true
-png = "0.18"
 tempfile.workspace = true
 minifb = { version = "0.28", optional = true }
 skydive = { path = "../skydive" }

@@ -1,29 +1,16 @@
 //! Controls and hit regions are emitted together for the local and remote views.
 mod console;
-mod notes;
 use super::{Action, Device, Failure, H, Memory, Point, Tab, W, io_failure};
 use console::{Control, Studio};
-use notes::{Edit, Editor};
+use droid_apps::canvas::{BG, CARD, Canvas, Color, MINT, MUTED, RED, Rect, WHITE, contains};
+use droid_apps::notes::{Edit, Layout, Notes};
+use droid_apps::piano::{self, Instrument, Piano};
+use droid_apps::tabs::Tabs;
 use skydive::Key;
 use skydive_roborock::font;
 use std::io;
 use std::time::{Duration, Instant};
-type Color = [u8; 4];
-type Rect = (u32, u32, u32, u32);
-const BG: Color = [16, 23, 32, 255];
-const CARD: Color = [34, 46, 60, 255];
-const WHITE: Color = [235, 242, 245, 255];
-const MUTED: Color = [151, 176, 194, 255];
-const MINT: Color = [114, 235, 191, 255];
-const RED: Color = [255, 122, 114, 255];
-pub(super) const NOTES: [&str; 13] = ["C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5"];
-const PIANO_KEYS: &str = "awsedftgyhujk";
 const LIGHTS: [&str; 6] = ["On", "Off", "25%", "50%", "75%", "100%"];
-const IMAGE: (u32, u32) = (240, 160);
-fn contains((x, y, w, h): Rect, (a, b): Point) -> bool {
-    a >= x && a < x.saturating_add(w) && b >= y && b < y.saturating_add(h)
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
     Tab(Tab),
@@ -34,50 +21,40 @@ enum Command {
     Light(usize),
     Note(usize),
     Count(i64),
-    Prev,
-    Next,
     Notes(Edit),
 }
 pub struct Panel {
     pub memory: Memory,
     pub head: super::ring::Head,
-    pub tab: Tab,
+    pub tabs: Tabs<Tab>,
     pub device: Device,
     pub pixels: Vec<u8>,
     pub moves: u64,
     pub pictures: u64,
-    tabs: Vec<Tab>,
     hits: Vec<(Rect, Command)>,
     pointer: Point,
     cursors: [Point; 2],
     owner: Option<bool>,
     arrow: Option<(Key, bool)>,
     pub agent_status: &'static str,
-    drag: Option<Drag>,
-    editor: Editor,
+    notes: Notes,
+    piano: Piano,
     voices: Voices,
     studio: Studio,
     light: Option<usize>,
     pub message: String,
     last_frame: Option<Instant>,
 }
-enum Drag {
-    Pin(usize, Point),
-    Ink,
-}
+const NOTES_LAYOUT: Layout =
+    Layout { page: (24, 80, 912, 386), tools: (24, 480), pictures: (458, 480), pages: (24, 531), hint: ((542, 542), 394) };
 
 impl Panel {
     pub fn new(memory: Memory, device: Device, tab: Tab) -> Self {
-        let mut tabs = vec![Tab::Piano, Tab::Clicker, Tab::Notes];
-        if !tabs.contains(&tab) {
-            tabs.insert(0, tab);
-        }
         Self {
             memory,
             head: super::ring::Head::simulation(),
             device,
-            tab,
-            tabs,
+            tabs: Tabs::new(vec![Tab::Piano, Tab::Clicker, Tab::Notes], tab),
             pixels: vec![0; (W * H * 4) as usize],
             hits: vec![],
             pointer: (0, 0),
@@ -85,8 +62,8 @@ impl Panel {
             owner: None,
             arrow: None,
             agent_status: "",
-            drag: None,
-            editor: Editor::default(),
+            notes: Notes::new(NOTES_LAYOUT),
+            piano: Piano::default(),
             voices: Voices::default(),
             studio: Studio::default(),
             light: None,
@@ -96,27 +73,19 @@ impl Panel {
             message: String::new(),
         }
     }
-    fn rect(&mut self, (x, y, w, h): Rect, c: Color) {
-        let right = W.min(x.saturating_add(w));
-        if x >= right {
-            return;
-        }
-        for row in y..H.min(y.saturating_add(h)) {
-            let span = &mut self.pixels[((row * W + x) * 4) as usize..((row * W + right) * 4) as usize];
-            for p in span.as_chunks_mut::<4>().0 {
-                p.copy_from_slice(&c);
-            }
-        }
+    pub fn tab(&self) -> Tab {
+        self.tabs.open()
+    }
+    fn rect(&mut self, r: Rect, c: Color) {
+        Canvas::new(&mut self.pixels, W).fill(r, c);
     }
     fn text(&mut self, x: u32, y: u32, scale: u32, color: Color, text: &str) {
         font::draw_text(&mut self.pixels, W, x, y, scale, color, text);
     }
     fn button(&mut self, r: Rect, label: &str, cmd: Command, active: bool) {
         self.hits.push((r, cmd));
-        let (x, y, w, h) = r;
-        let accent = if matches!(cmd, Command::Record | Command::Notes(Edit::Clear | Edit::DeletePage)) { RED } else { MINT };
-        self.rect(r, if active { accent } else { CARD });
-        self.text(x + w.saturating_sub(font::text_width(label, 2)) / 2, y + (h - 14) / 2, 2, if active { BG } else { WHITE }, label);
+        let accent = if cmd == Command::Record { RED } else { MINT };
+        Canvas::new(&mut self.pixels, W).button(r, label, active.then_some(accent));
     }
     pub fn draw(&mut self) {
         #[cfg(all(target_os = "macos", not(test)))]
@@ -125,8 +94,9 @@ impl Panel {
         let frame = self.observe();
         self.rect((0, 0, W, H), BG);
         self.text(24, 24, 3, MINT, "Wifedive");
-        self.text(208, 28, 2, MUTED, self.tab.label());
-        if matches!(self.device, Device::Sim(_) | Device::TestHead(_)) || (self.tab == Tab::Lights && matches!(self.device, Device::Local))
+        self.text(208, 28, 2, MUTED, self.tab().label());
+        if matches!(self.device, Device::Sim(_) | Device::TestHead(_))
+            || (self.tab() == Tab::Lights && matches!(self.device, Device::Local))
         {
             self.text(410, 28, 2, RED, "SIMULATION");
         } else if matches!(self.device, Device::Ring(_) | Device::Robot(_)) {
@@ -135,8 +105,8 @@ impl Panel {
         let recording = self.memory.clip.is_some();
         self.button((620, 14, 144, 44), "Save image", Command::Snap, false);
         self.button((776, 14, 160, 44), if recording { "Stop rec" } else { "Record" }, Command::Record, recording);
-        match self.tab {
-            Tab::Notes => self.notes(),
+        match self.tab() {
+            Tab::Notes => self.draw_notes(),
             Tab::RingCamera => {
                 self.video(frame.as_ref(), (0, 62, 624, 331));
                 self.console();
@@ -157,34 +127,29 @@ impl Panel {
                 self.button((625, 310, 155, 88), "Reset", Command::Count(0), false);
             }
         }
-        if self.tab == Tab::RingCamera && !self.agent_status.is_empty() {
+        if self.tab() == Tab::RingCamera && !self.agent_status.is_empty() {
             self.text(410, 48, 1, MINT, self.agent_status);
         }
-        let hint = if self.tab == Tab::RingCamera && self.message.is_empty() {
+        let hint = if self.tab() == Tab::RingCamera && self.message.is_empty() {
             "Tap to step. Hold a direction or arrow key to pan. Release to stop."
         } else {
             &self.message
         };
-        if self.tab == Tab::Notes {
-            self.notes_toolbar();
-        } else {
+        if self.tab() != Tab::Notes {
             font::draw_text(&mut self.pixels, W, 24, 548, 2, MUTED, hint);
         }
-        let width = (W - 40) / small(self.tabs.len());
-        for i in 0..self.tabs.len() {
-            let tab = self.tabs[i];
-            self.button((24 + small(i) * width, 582, width - 8, 46), tab.label(), Command::Tab(tab), tab == self.tab);
-        }
+        let bar = self.tabs.draw(&mut Canvas::new(&mut self.pixels, W), (24, 582, W - 48, 46), Tab::label);
+        self.hits.extend(bar.into_iter().map(|(r, tab)| (r, Command::Tab(tab))));
     }
     pub fn snapshot(&mut self, tab: Tab) -> Result<(), Failure> {
-        let active = self.tab;
+        let active = self.tab();
         if active == tab {
             return self.memory.snap(&self.pixels).map_err(io_failure);
         }
-        self.tab = tab;
+        self.tabs.switch(tab);
         self.draw();
         self.memory.snap(&self.pixels).map_err(io_failure)?;
-        self.tab = active;
+        self.tabs.switch(active);
         self.draw();
         Ok(())
     }
@@ -206,7 +171,8 @@ impl Panel {
         if let Some(frame) = frame {
             let w = width.min(height * frame.width / frame.height);
             let h = w * frame.height / frame.width;
-            blit(&mut self.pixels, (x + (width - w) / 2, y + (height - h) / 2, w, h), &frame.rgba, frame.width, frame.height);
+            let at = (x + (width - w) / 2, y + (height - h) / 2, w, h);
+            Canvas::new(&mut self.pixels, W).picture(at, &frame.rgba, (frame.width, frame.height));
             if frame.captured.elapsed() > Duration::from_secs(2) {
                 self.text(44, 94, 3, RED, "STALE");
             }
@@ -223,49 +189,13 @@ impl Panel {
     fn piano(&mut self) {
         self.piano_controls();
         self.text(65, 130, 2, MUTED, "Play with the mouse or A W S E D F T G Y H U J K");
-        for (i, n) in [0, 2, 4, 5, 7, 9, 11, 12].into_iter().enumerate() {
-            self.piano_key(n, (64 + 104 * small(i), 170, 100, 310), WHITE, BG);
-        }
-        for (i, n) in [(1, 1), (2, 3), (4, 6), (5, 8), (6, 10)] {
-            self.piano_key(n, (32 + 104 * i, 170, 60, 175), CARD, WHITE);
-        }
+        let keys = self.piano.draw(&mut Canvas::new(&mut self.pixels, W), (64, 170, 828, 310));
+        self.hits.extend(keys.into_iter().map(|(r, n)| (r, Command::Note(n))));
     }
-    fn piano_key(&mut self, n: usize, r: Rect, bg: Color, fg: Color) {
-        self.hits.push((r, Command::Note(n)));
-        self.rect(r, if self.voices.tone.is_some_and(|(id, t)| id == n && t.elapsed() < Duration::from_millis(450)) { MINT } else { bg });
-        self.text(r.0 + (r.2 - font::text_width(NOTES[n], 2)) / 2, r.1 + r.3 - 36, 2, fg, NOTES[n]);
-    }
-    fn notes(&mut self) {
-        self.rect((24, 80, 912, 386), [25, 37, 47, 255]);
-        for y in (96..460).step_by(24) {
-            for x in (40..926).step_by(24) {
-                self.rect((x, y, 2, 2), [47, 64, 77, 255]);
-            }
-        }
-        for (i, label) in self.memory.board.page.text.lines().take(20).enumerate() {
-            font::draw_text(&mut self.pixels, W, 40, 92 + small(i) * 18, 2, WHITE, label);
-        }
-        for &(id, (x, y)) in &self.memory.board.page.pins {
-            if let Some(image) = self.memory.thumbnails.get(&id) {
-                blit(&mut self.pixels, (x, y, IMAGE.0, IMAGE.1), image, W, H);
-            }
-        }
-        for stroke in &self.memory.board.page.lines {
-            let mut prev = None;
-            for &(x, y) in stroke {
-                let (a, b) = prev.unwrap_or((x, y));
-                let steps = x.abs_diff(a).max(y.abs_diff(b)).clamp(1, W);
-                for t in 0..=steps {
-                    let fx = (x.min(W) * t + a.min(W) * (steps - t)) / steps;
-                    let fy = (y.min(H) * t + b.min(H) * (steps - t)) / steps;
-                    if fx < W - 1 && fy < H {
-                        let off = ((fy * W + fx) * 4) as usize;
-                        self.pixels[off..off + 8].copy_from_slice(&[114, 235, 191, 255, 114, 235, 191, 255]);
-                    }
-                }
-                prev = Some((x, y));
-            }
-        }
+    fn draw_notes(&mut self) {
+        let mut canvas = Canvas::new(&mut self.pixels, W);
+        let buttons = self.notes.draw(&mut canvas, &self.memory.board.notebook, &self.memory.album, &self.message);
+        self.hits.extend(buttons.into_iter().map(|(r, edit)| (r, Command::Notes(edit))));
     }
     pub fn recover_controller(&mut self, err: &Failure) {
         self.owner = None;
@@ -310,20 +240,20 @@ impl Panel {
         let (local, action) = if let Action::Local(a) = action { (true, *a) } else { (false, action) };
         #[cfg(not(feature = "viewer"))]
         let local = false;
-        if self.tab == Tab::RingCamera && self.arrow_action(&action, local) {
+        if self.tab() == Tab::RingCamera && self.arrow_action(&action, local) {
             return Ok(());
         }
-        if self.tab == Tab::Piano {
+        if self.tab() == Tab::Piano {
             if local && matches!(action, Action::Text(_)) {
                 return Ok(());
             }
             if let Action::Key(k) | Action::Release(k) = action
-                && let Some(n) = char::from_u32(u32::from(k.vk())).and_then(|c| PIANO_KEYS.find(c.to_ascii_lowercase()))
+                && let Some(n) = char::from_u32(u32::from(k.vk())).and_then(piano::key)
             {
                 if matches!(action, Action::Release(_)) {
-                    self.key_up(n);
-                } else if let Err(e) = self.key(n, true) {
-                    self.message = e.0.message;
+                    self.with_piano(|piano, out| piano.release(n, out));
+                } else {
+                    self.play_key(|piano, out| piano.play(n, true, out));
                 }
                 return Ok(());
             }
@@ -338,7 +268,7 @@ impl Panel {
             && self.hits.iter().any(|(r, c)| *c == Command::Ring(Control::Stop) && contains(*r, *cursor))
         {
             self.owner = None;
-            self.drag = None;
+            self.notes.pointer_up();
             self.command(Command::Ring(Control::Stop))?;
             self.draw();
             return Ok(());
@@ -367,24 +297,27 @@ impl Panel {
                 self.keys_up();
                 self.release(true);
                 self.voices.stop();
-                self.drag = None;
-                self.editor.confirm = None;
+                self.notes.pointer_up();
+                self.notes.cancel_confirm();
                 self.studio.cancel_confirm();
             }
             Action::Button(true) => {
                 if let Some(&(_, command)) = self.hits.iter().rev().find(|(r, _)| contains(*r, self.pointer)) {
                     self.command(command)?;
                     self.draw();
-                } else if self.tab == Tab::Notes && contains((24, 80, 912, 386), self.pointer) {
-                    self.touch_page()?;
+                } else if self.tab() == Tab::Notes {
+                    let m = &mut self.memory;
+                    let changed = self.notes.pointer_down(self.pointer, &mut m.board.notebook, &mut m.album, &mut self.message);
+                    if changed.map_err(io_failure)? {
+                        self.moves += 1;
+                        m.save().map_err(io_failure)?;
+                    }
                 }
             }
             Action::Button(false) => {
                 self.release(false);
-                if let Some(n) = self.studio.mouse_note.take() {
-                    self.key_up(n);
-                }
-                if self.drag.take().is_some() {
+                self.with_piano(|piano, out| piano.pointer_up(out));
+                if self.notes.pointer_up() {
                     self.moves += 1;
                     self.memory.save().map_err(io_failure)?;
                 }
@@ -392,31 +325,17 @@ impl Panel {
             Action::Pointer(p) => {
                 self.pointer = p;
                 self.leave_button(p);
-                match self.drag {
-                    Some(Drag::Pin(i, (dx, dy))) => {
-                        if let Some(pin) = self.memory.board.page.pins.get_mut(i) {
-                            pin.1 = (p.0.saturating_sub(dx).clamp(24, 696), p.1.saturating_sub(dy).clamp(80, 306));
-                        }
-                    }
-                    Some(Drag::Ink) => {
-                        if let Some(line) = self.memory.board.page.lines.last_mut() {
-                            line.push((p.0.clamp(24, 934), p.1.clamp(80, 465)));
-                        }
-                    }
-                    None => {}
-                }
+                self.notes.pointer_move(p, &mut self.memory.board.notebook, &self.memory.album);
             }
             Action::Key(Key::TAB) => {
-                let i = self.tabs.iter().position(|t| *t == self.tab).unwrap_or_default();
-                self.command(Command::Tab(self.tabs[(i + 1) % self.tabs.len()]))?;
+                self.command(Command::Tab(self.tabs.next()))?;
                 self.draw();
             }
-            Action::Key(Key::BACKSPACE) if self.tab == Tab::RingCamera => {
+            Action::Key(Key::BACKSPACE) if self.tab() == Tab::RingCamera => {
                 self.studio.backspace();
             }
-            Action::Key(Key::BACKSPACE) if self.tab == Tab::Notes => {
-                self.editor.typing(&self.memory.board.page);
-                self.memory.board.page.text.pop();
+            Action::Key(Key::BACKSPACE) if self.tab() == Tab::Notes => {
+                self.notes.backspace(&mut self.memory.board.notebook);
                 self.moves += 1;
                 self.memory.save().map_err(io_failure)?;
             }
@@ -432,18 +351,17 @@ impl Panel {
         Ok(())
     }
     fn type_text(&mut self, t: &str) -> Result<(), Failure> {
-        if self.tab == Tab::Notes {
+        if self.tab() == Tab::Notes {
             self.moves += 1;
-            self.write_notes(t)?;
+            self.message.clear();
+            self.notes.write(t, &mut self.memory.board.notebook, &mut self.memory.album).map_err(io_failure)?;
             self.memory.save().map_err(io_failure)?;
-        } else if self.tab == Tab::RingCamera {
+        } else if self.tab() == Tab::RingCamera {
             self.enter(t);
-        } else if self.tab == Tab::Piano {
+        } else if self.tab() == Tab::Piano {
             for c in t.chars().take(24) {
-                if let Some(n) = PIANO_KEYS.find(c.to_ascii_lowercase())
-                    && let Err(e) = self.key(n, false)
-                {
-                    self.message = e.0.message;
+                if let Some(n) = piano::key(c) {
+                    self.play_key(|piano, out| piano.play(n, false, out));
                 }
             }
         }
@@ -453,27 +371,28 @@ impl Panel {
         self.moves += 1;
         self.message.clear();
         if !matches!(cmd, Command::Notes(_)) {
-            self.editor.confirm = None;
+            self.notes.cancel_confirm();
         }
         if !matches!(cmd, Command::Ring(_)) {
             self.studio.cancel_confirm();
         }
+        let tab = self.tab();
         let m = &mut self.memory;
         match cmd {
             Command::Tab(tab) => {
                 self.keys_up();
-                self.drag = None;
-                if self.tab != tab {
+                self.notes.pointer_up();
+                if self.tab() != tab {
                     self.release(true);
                     self.head.stop();
                     self.voices.stop();
-                    self.tab = tab;
+                    self.tabs.switch(tab);
                 }
                 return Ok(());
             }
             Command::Snap => {
                 m.snap(&self.pixels).map_err(io_failure)?;
-                self.message = format!("Image {} saved. Open Notes to insert it.", m.board.pictures.len());
+                self.message = format!("Image {} saved. Open Notes to insert it.", m.board.notebook.pictures.len());
             }
             Command::Record => {
                 m.record().map_err(io_failure)?;
@@ -486,7 +405,7 @@ impl Panel {
                 self.control(control);
                 return Ok(());
             }
-            Command::Drive(i) if self.tab == Tab::RingCamera => {
+            Command::Drive(i) if tab == Tab::RingCamera => {
                 self.press(i);
                 return Ok(());
             }
@@ -500,21 +419,14 @@ impl Panel {
                 self.message = format!("Requested {}", LIGHTS[i]);
             }
             Command::Note(n) => {
-                self.studio.mouse_note = Some(n);
-                if let Err(e) = self.key(n, true) {
-                    self.message = e.0.message;
-                }
+                self.play_key(|piano, out| piano.pointer_down(n, out));
                 return Ok(());
             }
-            Command::Prev => {
-                m.selected = m.selected.saturating_sub(1);
-                m.load_images().map_err(io_failure)?;
+            Command::Notes(edit) => {
+                if !self.notes.edit(edit, &mut m.board.notebook, &mut m.album, &mut self.message).map_err(io_failure)? {
+                    return Ok(());
+                }
             }
-            Command::Next => {
-                m.selected = (m.selected + 1).min(m.board.pictures.len().saturating_sub(1));
-                m.load_images().map_err(io_failure)?;
-            }
-            Command::Notes(edit) => return self.edit_page(edit),
         }
         m.save().map_err(io_failure)
     }
@@ -524,20 +436,9 @@ fn small(i: usize) -> u32 {
     u32::try_from(i).unwrap_or_default()
 }
 
-fn blit(out: &mut [u8], (x, y, w, h): Rect, source: &[u8], sw: u32, sh: u32) {
-    for j in 0..h.min(H.saturating_sub(y)) {
-        for i in 0..w.min(W.saturating_sub(x)) {
-            let dst = (((y + j) * W + x + i) * 4) as usize;
-            let src = ((j * sh / h * sw + i * sw / w) * 4) as usize;
-            out[dst..dst + 4].copy_from_slice(&source[src..src + 4]);
-        }
-    }
-}
-
 // A chord has at most eight simultaneous voices. Reap the players on shutdown.
 #[derive(Default)]
 struct Voices {
-    tone: Option<(usize, Instant)>,
     #[cfg(all(target_os = "macos", not(test)))]
     players: Vec<(String, std::process::Child, Instant, bool)>,
 }
@@ -555,8 +456,8 @@ impl Voices {
             }
         });
     }
+    #[cfg_attr(any(not(target_os = "macos"), test), allow(clippy::unused_self))]
     fn stop(&mut self) {
-        self.tone = None;
         #[cfg(all(target_os = "macos", not(test)))]
         for (_, mut player, _, _) in self.players.drain(..) {
             let _ = player.kill();
@@ -566,7 +467,7 @@ impl Voices {
     #[cfg_attr(any(not(target_os = "macos"), test), allow(clippy::unused_self))]
     fn local(&mut self, samples: &[i16], memory: &Memory, name: &str) -> io::Result<()> {
         let path = memory.dir.join(format!("{name}.wav"));
-        super::memory::write(&path, &skydive_roborock::portos::wav(samples))?;
+        droid_apps::files::write(&path, &skydive_roborock::portos::wav(samples))?;
         #[cfg(all(target_os = "macos", not(test)))]
         {
             self.reap();

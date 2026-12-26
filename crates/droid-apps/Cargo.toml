@@ -1,0 +1,24 @@
+[package]
+name = "droid-apps"
+description = "The tabs an agent uses beside its device, shared by the desktop panel and the droid runner: the tab bar, a piano with its sound mixer, and a notebook."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The camera whose speaker the mixer plays through.
+droid-devices = { path = "../droid-devices" }
+# Notebook pictures and pages. All already in Cargo.lock (skydive-cli).
+png = "0.18"
+serde.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

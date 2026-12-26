@@ -10,6 +10,8 @@
 
 pub mod writer;
 
+use droid_devices::Direction;
+
 use crate::controls::ControlStatus;
 use crate::font::{ADVANCE, GLYPH_H, draw_text, text_width};
 use crate::macros::{Filter, Kind};
@@ -182,6 +184,18 @@ pub enum PanelButton {
 }
 
 impl PanelButton {
+    /// The way this button turns a pan-tilt camera.
+    #[must_use]
+    pub fn way(self) -> Option<Direction> {
+        Some(match self {
+            PanelButton::Move(Motion::TurnLeft) => Direction::Left,
+            PanelButton::Move(Motion::TurnRight) => Direction::Right,
+            PanelButton::TiltUp => Direction::Up,
+            PanelButton::TiltDown => Direction::Down,
+            _ => return None,
+        })
+    }
+
     /// Every button that may be drawn: the right-hand columns row by row, the macro row, the rows
     /// under the camera, then the writer's.
     pub const ALL: [PanelButton; 42] = [
@@ -586,6 +600,7 @@ impl Panel {
         let writer = state.writer.as_ref();
         let (fill, label) = match b {
             PanelButton::Move(m) if state.status.held == Some(m) => (PRESSED_FILL, PRESSED_LABEL),
+            b if state.status.turning.is_some_and(|way| b.way() == Some(way)) => (PRESSED_FILL, PRESSED_LABEL),
             PanelButton::Move(_) | PanelButton::TiltUp | PanelButton::TiltDown => (MOVE_FILL, LABEL),
             PanelButton::Macro(i) => match macro_button(i) {
                 Some(m) if state.sound_playing.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&m.name)) => (PRESSED_FILL, PRESSED_LABEL),

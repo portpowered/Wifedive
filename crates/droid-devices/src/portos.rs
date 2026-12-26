@@ -1154,6 +1154,8 @@ pub struct PortOsRig {
     /// The speaker. A camera-only rig never hands it to the panel.
     pub speaker: Arc<PortOsSpeaker>,
     mode: RigMode,
+    /// The ways a pan-tilt camera turns until it is stopped, as [`PanTiltCamera::turning_on`] takes them.
+    turns_on: [bool; 4],
     messenger: Arc<dyn Messenger>,
 }
 
@@ -1164,7 +1166,7 @@ enum RigMode {
     Robot,
     /// Nothing: the camera only.
     Stationary,
-    /// The camera's pan, through `camera/step-ptz`.
+    /// The camera's pan and tilt, through `camera/step-ptz` and `camera/move-ptz`.
     PanTilt,
 }
 
@@ -1199,7 +1201,7 @@ impl PortOsRig {
             (Ok(()), Ok(camera)) => {
                 let camera = Arc::new(camera);
                 let speaker = Arc::new(PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))));
-                Ok(PortOsRig { robot, camera, speaker, mode: RigMode::Robot, messenger })
+                Ok(PortOsRig { robot, camera, speaker, mode: RigMode::Robot, turns_on: [false; 4], messenger })
             }
             (Err(e), camera) => {
                 if let Ok(camera) = camera {
@@ -1260,6 +1262,14 @@ impl PortOsRig {
         PortOsRig::camera_only(messenger, path, opts, RigMode::PanTilt)
     }
 
+    /// A pan-tilt rig whose camera turns these ways (up, down, left, right) while a button is held,
+    /// as [`EndpointMessenger::camera_controls`] says in its second row.
+    #[must_use]
+    pub fn turning_on(mut self, turns_on: [bool; 4]) -> PortOsRig {
+        self.turns_on = turns_on;
+        self
+    }
+
     fn camera_only(
         messenger: Arc<dyn Messenger>,
         path: Box<dyn PacketPath>,
@@ -1272,7 +1282,7 @@ impl PortOsRig {
             RigMode::PanTilt => PortOsSpeaker::camera_only(Arc::clone(&messenger), Arc::clone(&camera)),
             _ => PortOsSpeaker::new(Arc::clone(&messenger), Some(Arc::clone(&camera))),
         });
-        Ok(PortOsRig { robot, camera, speaker, mode, messenger })
+        Ok(PortOsRig { robot, camera, speaker, mode, turns_on: [false; 4], messenger })
     }
 
     /// Whether this rig opened the camera only (stationary or pan-tilt): remote control is never
@@ -1292,7 +1302,8 @@ impl PortOsRig {
             RigMode::Robot => (Arc::clone(&self.robot) as Arc<dyn Robot>, speaker),
             RigMode::Stationary => (Arc::new(StationaryRobot::new(self.robot.bounds())), Arc::new(SilentSpeaker)),
             RigMode::PanTilt => {
-                (Arc::new(PanTiltCamera::new(Arc::clone(&self.messenger), self.camera.session_id(), self.robot.bounds())), speaker)
+                let camera = PanTiltCamera::new(Arc::clone(&self.messenger), self.camera.session_id(), self.robot.bounds());
+                (Arc::new(camera.turning_on(self.turns_on)), speaker)
             }
         };
         Parts { robot, camera: Arc::clone(&self.camera) as Arc<dyn Camera>, speaker }

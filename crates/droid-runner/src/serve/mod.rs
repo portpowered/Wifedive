@@ -769,7 +769,7 @@ impl<'a> Run<'a> {
     fn driving(&self) -> bool {
         self.live.as_ref().is_some_and(|live| {
             let status = live.app.controls().status();
-            status.running.is_some() || status.queued_ms > 0 || status.held.is_some()
+            status.running.is_some() || status.queued_ms > 0 || status.held.is_some() || status.turning.is_some()
         })
     }
 

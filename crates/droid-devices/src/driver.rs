@@ -116,8 +116,9 @@ impl Messenger for LoggedMessenger {
 pub enum DeviceKind {
     /// Drives, and goes back to a dock.
     Vacuum(RemoteControl),
-    /// Stays where it is and turns its camera.
-    PanTilt,
+    /// Stays where it is and turns its camera. Which ways (up, down, left, right) it turns until it
+    /// is stopped; the others only in steps.
+    PanTilt([bool; 4]),
     /// Only looks.
     Fixed,
 }
@@ -131,8 +132,9 @@ impl DeviceKind {
         if let Some(remote_control) = messenger.read_remote_control()? {
             return Ok(DeviceKind::Vacuum(remote_control));
         }
-        let turns = messenger.camera_controls()?.iter().flatten().any(|way| *way);
-        Ok(if turns { DeviceKind::PanTilt } else { DeviceKind::Fixed })
+        let [steps, turns_on] = messenger.camera_controls()?;
+        let turns = steps.iter().chain(&turns_on).any(|way| *way);
+        Ok(if turns { DeviceKind::PanTilt(turns_on) } else { DeviceKind::Fixed })
     }
 }
 
@@ -192,7 +194,7 @@ impl DeviceDriver for PortOsDriver {
         let options = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
         let opened = match kind {
             DeviceKind::Vacuum(remote_control) => PortOsRig::start_docked(messenger, remote_control, path, &options),
-            DeviceKind::PanTilt => PortOsRig::start_pan_tilt(messenger, path, &options),
+            DeviceKind::PanTilt(turns_on) => PortOsRig::start_pan_tilt(messenger, path, &options).map(|rig| rig.turning_on(turns_on)),
             DeviceKind::Fixed => PortOsRig::start_stationary(messenger, path, &options),
         };
         let refused = refused.lock().unwrap_or_else(PoisonError::into_inner).take();
