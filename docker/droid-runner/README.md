@@ -87,13 +87,17 @@ also while the person had the device, is off.
 
 Nothing else keeps the agent from moving: it may move without being asked, also a robot off its dock.
 
+The panel has an End session button. The agent is told to click it, twice, when it is asked to end the session
+or to switch itself off, and not to do so unasked. It may finish what it is saying first, for up to 20 seconds.
+Its tasks then count as done. The button does nothing while a person has the device.
+
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.
 
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|
 | `STANDBY` | 0 | Nothing to do for 10 minutes | yes |
-| `USER_STOPPED` | 0 | The session was ended | yes, unless the report was answered with 409 |
+| `USER_STOPPED` | 0 | The session was ended, by a person or by the agent (the message says which) | yes, unless the report was answered with 409 |
 | `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes |
 | `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
 | `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |
@@ -185,8 +189,9 @@ A call to the model starts with these parts, in this order:
 2. The pinned macros, by name.
 3. How it behaves. The built-in text depends on whether the run hears and speaks.
 4. To stop when somebody says stop, if it hears.
-5. The question for a name, if it has none.
-6. `standingInstructions`, what happened in earlier runs, and the open tasks.
+5. To click End session when it is asked to end the session, and not unasked.
+6. The question for a name, if it has none.
+7. `standingInstructions`, what happened in earlier runs, and the open tasks.
 
 `droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
 run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:

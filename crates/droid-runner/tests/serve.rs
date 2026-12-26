@@ -61,6 +61,42 @@ fn the_robot_moves_and_speaks_without_a_task() {
 }
 
 #[test]
+fn an_agent_that_clicks_end_session_twice_ends_it_and_the_robot_goes_home() {
+    let mut rig = Rig::working(&Plan::default());
+    assert!(rig.model.told()[0].contains("If you are asked to end the session"));
+    rig.drives_far();
+    rig.clicks(PanelButton::EndSession);
+    // Anything else in between, and the next click is a first one again.
+    rig.clicks(PanelButton::Stop);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND * 3);
+    assert!(!rig.over() && rig.port_os.status() == Some(RunStatus::Running), "one click ends nothing");
+
+    rig.clicks(PanelButton::EndSession);
+    let exit = rig.ends(ExitReason::UserStopped);
+    assert_eq!(exit.message, "The agent ended the session. It is on its way back to its dock");
+    until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
+    assert!(rig.wrote(EventKind::StatusChanged, "The run ended: The agent ended the session"));
+}
+
+#[test]
+fn an_agent_does_not_end_the_session_of_a_person_who_has_taken_over() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND * 3);
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.pass(SECOND * 3);
+    assert!(!rig.over(), "nor once the device is handed back");
+    rig.port_os.want(DesiredState::Ended);
+    assert!(!rig.ends(ExitReason::UserStopped).message.contains("The agent"));
+}
+
+#[test]
 fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     let mut rig = Rig::working(&Plan::default());
     rig.model.remember("the ball is red");

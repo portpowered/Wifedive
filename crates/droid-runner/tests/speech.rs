@@ -26,6 +26,34 @@ fn what_the_model_writes_is_said_once_in_order_and_noted() {
 }
 
 #[test]
+fn an_agent_that_ends_the_session_says_goodbye_first() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Good night. Sleep well.");
+    until("the voice to be at work", || rig.voice.asked() == ["Good night."]);
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND * 5);
+    assert!(!rig.over(), "it has not said it yet");
+    rig.voice.stick(false);
+    until("both sentences", || rig.said(&["Good night.", "Sleep well."]));
+    rig.ends(ExitReason::UserStopped);
+}
+
+#[test]
+fn an_agent_that_cannot_get_its_goodbye_out_ends_the_session_all_the_same() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Good night.");
+    until("the voice to be at work", || rig.voice.asked() == ["Good night."]);
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND * 21);
+    rig.ends(ExitReason::UserStopped);
+    assert!(rig.said(&[]));
+}
+
+#[test]
 fn speech_waits_for_another_sound() {
     let rig = Rig::working(&Plan::default());
     assert!(rig.model.enter(middle(PanelButton::Field(Field::Notes)), "C5 E5 G5"));

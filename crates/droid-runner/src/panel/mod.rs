@@ -1,5 +1,5 @@
 //! The screen the model sees, drawn in software into RGBA8: the camera picture top left; on the
-//! right the drive buttons (the steps, STOP, GO HOME; a pan-tilt camera has the tilts in place of
+//! right the drive buttons (the steps, End session where the host can, STOP, GO HOME; a pan-tilt camera has the tilts in place of
 //! forward and back, and no GO HOME) and the macro row (New, Edit, Rec, the
 //! filters, eight macro buttons a page and the page buttons); under the camera the MOVE and NOTES
 //! lines with their Go and Play buttons, or the writer while a macro is open; then the status
@@ -145,6 +145,8 @@ pub enum PanelButton {
     Stop,
     /// Clears the queue and sends the robot to its dock.
     GoHome,
+    /// Ends the session: a second click does it. Shown only where the host can end one.
+    EndSession,
     /// Runs the MOVE line.
     Go,
     /// Plays the NOTES line.
@@ -182,7 +184,7 @@ pub enum PanelButton {
 impl PanelButton {
     /// Every button that may be drawn: the right-hand columns row by row, the macro row, the rows
     /// under the camera, then the writer's.
-    pub const ALL: [PanelButton; 41] = [
+    pub const ALL: [PanelButton; 42] = [
         PanelButton::Move(Motion::Forward),
         PanelButton::Move(Motion::Back),
         PanelButton::TiltUp,
@@ -190,6 +192,7 @@ impl PanelButton {
         PanelButton::Move(Motion::TurnLeft),
         PanelButton::Move(Motion::TurnRight),
         PanelButton::Move(Motion::TurnAround),
+        PanelButton::EndSession,
         PanelButton::Stop,
         PanelButton::GoHome,
         PanelButton::MacroNew,
@@ -238,6 +241,7 @@ impl PanelButton {
             PanelButton::Sound(s) => s.label(),
             PanelButton::Stop => "STOP",
             PanelButton::GoHome => "GO HOME",
+            PanelButton::EndSession => "End session",
             PanelButton::Go => "Go",
             PanelButton::Play => "Play",
             PanelButton::Field(_) | PanelButton::Macro(_) => "",
@@ -267,6 +271,7 @@ impl PanelButton {
             PanelButton::Move(Motion::TurnLeft) => cell(1, 0),
             PanelButton::Move(Motion::TurnRight) => cell(1, 1),
             PanelButton::Move(Motion::TurnAround) => cell(2, 0),
+            PanelButton::EndSession => cell(2, 1),
             PanelButton::Stop => cell(3, 0),
             PanelButton::GoHome => cell(3, 1),
             PanelButton::MacroNew => (MACRO_HEAD_X[0], MACRO_HEAD_Y, MACRO_HEAD_W, MACRO_HEAD_H),
@@ -348,6 +353,8 @@ pub struct PanelState {
     pub macros: MacroRow,
     /// The writer, while a macro is open in it (it takes the place of MOVE and NOTES).
     pub writer: Option<WriterView>,
+    /// The End session button: `None` when it is not shown, else whether it was clicked once.
+    pub end: Option<bool>,
 }
 
 impl PanelState {
@@ -374,6 +381,7 @@ impl PanelState {
             PanelButton::Sound(_) => false,
             PanelButton::Move(Motion::Forward | Motion::Back) | PanelButton::GoHome => !self.status.pan_tilts,
             PanelButton::TiltUp | PanelButton::TiltDown => self.status.pan_tilts,
+            PanelButton::EndSession => self.end.is_some(),
             PanelButton::Macro(i) => i < self.macros.buttons.len(),
             PanelButton::Field(f) => f.in_writer() == open,
             PanelButton::Go | PanelButton::Play => !open,
@@ -386,12 +394,13 @@ impl PanelState {
     }
 
     /// The label drawn on `b`: the macro's for a macro button, "Click again to delete" for an
-    /// armed Delete, `*Pin` for a pinned macro.
+    /// armed Delete ("Click again to end" for End session), `*Pin` for a pinned macro.
     #[must_use]
     pub fn label(&self, b: PanelButton) -> String {
         match b {
             PanelButton::Macro(i) => self.macros.buttons.get(i).map_or_else(String::new, MacroButton::label),
             PanelButton::Delete if self.writer.as_ref().is_some_and(|w| w.delete == Some(true)) => "Click again to delete".to_owned(),
+            PanelButton::EndSession if self.end == Some(true) => "Click again to end".to_owned(),
             PanelButton::Pin if self.writer.as_ref().is_some_and(|w| w.pinned) => "*Pin".to_owned(),
             b => b.label().to_owned(),
         }
@@ -592,6 +601,7 @@ impl Panel {
             PanelButton::Filter(f) if state.macros.filter == f => (PRESSED_FILL, PRESSED_LABEL),
             PanelButton::Tab(k) if writer.is_some_and(|w| w.kind == k) => (PRESSED_FILL, PRESSED_LABEL),
             PanelButton::Pin if writer.is_some_and(|w| w.pinned) => (PRESSED_FILL, PRESSED_LABEL),
+            PanelButton::EndSession if state.end == Some(true) => (STOP_FILL, LABEL),
             PanelButton::Delete => (STOP_FILL, LABEL),
             _ => (ROW_BUTTON_FILL, LABEL),
         };
@@ -818,7 +828,8 @@ mod tests {
     fn every_button_is_hit_at_its_centre_and_is_big_enough() {
         for panel in [Panel::default(), Panel::new(1920, 1080), Panel::new(1280, 800)] {
             let camera = PanelState { status: ControlStatus { pan_tilts: true, ..ControlStatus::default() }, ..closed() };
-            for state in [closed(), camera, open(None), open(Some(false))] {
+            let ends = PanelState { end: Some(false), ..closed() };
+            for state in [closed(), camera, ends, open(None), open(Some(false))] {
                 for b in state.visible() {
                     let r = panel.button_rect(b);
                     let (dw, dh) = (r.2 * DESIGN_W / panel.width(), r.3 * DESIGN_H / panel.height());
@@ -852,6 +863,11 @@ mod tests {
         assert!(!new.visible().contains(&PanelButton::Delete));
         assert!(open(Some(false)).visible().contains(&PanelButton::Delete));
         assert_eq!(open(Some(true)).label(PanelButton::Delete), "Click again to delete");
+        assert!(!shown.contains(&PanelButton::EndSession), "only where the host can end a session");
+        let ends = |clicked| PanelState { end: Some(clicked), ..closed.clone() };
+        assert!(ends(false).visible().contains(&PanelButton::EndSession));
+        assert_eq!(ends(false).label(PanelButton::EndSession), "End session");
+        assert_eq!(ends(true).label(PanelButton::EndSession), "Click again to end");
         assert_eq!(closed.label(PanelButton::Macro(0)), "*\u{266a}happy");
         assert_eq!(closed.label(PanelButton::Macro(7)), "~wiggle");
     }
@@ -891,7 +907,7 @@ mod tests {
     #[test]
     fn buttons_do_not_overlap_and_stay_in_their_places() {
         let panel = Panel::default();
-        for state in [closed(), open(Some(true))] {
+        for state in [closed(), PanelState { end: Some(true), ..closed() }, open(Some(true))] {
             let rects: Vec<_> = state.visible().iter().map(|b| (*b, panel.button_rect(*b))).collect();
             for (i, (a, ra)) in rects.iter().enumerate() {
                 for (b, rb) in &rects[i + 1..] {
@@ -932,7 +948,7 @@ mod tests {
     fn labels_are_drawn_inside_their_buttons() {
         let panel = Panel::default();
         let mut out = Vec::new();
-        for state in [closed(), open(Some(true))] {
+        for state in [closed(), PanelState { end: Some(false), ..closed() }, PanelState { end: Some(true), ..closed() }, open(Some(true))] {
             panel.draw(&mut out, None, &state);
             assert_eq!(out.len(), 1280 * 720 * 4);
             for b in state.visible().into_iter().filter(|b| !matches!(b, PanelButton::Field(_))) {

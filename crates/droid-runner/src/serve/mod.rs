@@ -90,6 +90,8 @@ const EVENTS_EVERY: Duration = Duration::from_secs(10);
 const SAVE_EVERY: Duration = Duration::from_mins(5);
 /// How long a save waits for a quiet moment.
 const SAVE_PATIENCE: Duration = Duration::from_mins(1);
+/// How long an agent that ends the session may go on speaking first.
+const LAST_WORDS: Duration = Duration::from_secs(20);
 /// How long before the session's end the agent is told to finish, and gets no more tasks.
 const WARN_BEFORE: Duration = Duration::from_mins(5);
 /// How long before the session's end the run goes home: enough to dock, save and say so.
@@ -108,6 +110,8 @@ const HANDED_BACK: &str = "The person has handed the device back. It may be some
      on with the tasks below. Whatever else you were asked until now is off.";
 const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
      were asked while they had it.";
+/// What the panel shows once the agent has ended the session.
+const ENDING: &str = "the session is ending";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
 
 /// What a run touches.
@@ -235,6 +239,10 @@ struct Run<'a> {
     /// Names the model picked.
     named: (Sender<String>, Receiver<String>),
     name: Option<String>,
+    /// The agent clicked End session.
+    asked_to_end: (Sender<()>, Receiver<()>),
+    /// The session is ending because of that, since then.
+    ending: Option<Duration>,
     away: bool,
     /// What the call is told about the runs before this one, and the tasks its first message has.
     background: String,
@@ -291,6 +299,8 @@ impl<'a> Run<'a> {
             tasks: Tasks::default(),
             named: channel(),
             name: None,
+            asked_to_end: channel(),
+            ending: None,
             away: false,
             background: String::new(),
             told: Vec::new(),
@@ -380,6 +390,7 @@ impl<'a> Run<'a> {
         self.hear_agent(now);
         self.hand_out_tasks(now);
         self.finish_tasks(now);
+        self.end_when_asked(now)?;
         self.show_note();
         self.check_time(now)?;
         self.stop_again(now);
@@ -640,6 +651,8 @@ impl<'a> Run<'a> {
                 told
             }))
         });
+        let asked_to_end = self.asked_to_end.0.clone();
+        app.on_end(move || _ = asked_to_end.send(()));
         let speech = self.voice.clone().and_then(|voice| {
             Speech::start(voice, Arc::clone(slot), self.journal.clone(), self.time.clone())
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
@@ -782,6 +795,7 @@ impl<'a> Run<'a> {
     fn hand_out_tasks(&mut self, now: Duration) {
         while !self.paused
             && !self.closing
+            && self.ending.is_none()
             && self.call.open()
             && let Some(task) = self.tasks.next()
         {
@@ -810,6 +824,10 @@ impl<'a> Run<'a> {
         if now.saturating_sub(self.active_at.max(self.held_at)) < FINISHED_AFTER {
             return;
         }
+        self.settle_tasks(now);
+    }
+
+    fn settle_tasks(&mut self, now: Duration) {
         let finished = self.tasks.finished();
         for task in finished {
             self.journal.note(EventKind::TaskChanged, "The agent finished with a task", Some(&task.id));
@@ -817,11 +835,34 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Shows on the panel what holds the device, or else the task at hand.
+    /// Ends the session once the agent has clicked End session and has said its last words. Not while a
+    /// person has the device: the session is theirs then.
+    fn end_when_asked(&mut self, now: Duration) -> Result<(), End> {
+        let asked = self.asked_to_end.1.try_iter().count() > 0;
+        if self.paused {
+            self.ending = None;
+            return Ok(());
+        }
+        if asked && self.ending.is_none() {
+            self.ending = Some(now);
+        }
+        let Some(since) = self.ending else { return Ok(()) };
+        let speaking = self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet());
+        if speaking && now.saturating_sub(since) < LAST_WORDS {
+            return Ok(());
+        }
+        // It is through with what it was told to do, or it would not have ended the session.
+        self.settle_tasks(now);
+        // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
+        Err(End::new(ExitReason::UserStopped, "The agent ended the session"))
+    }
+
+    /// Shows on the panel what holds the device, or else that the session is ending or the task at hand.
     fn show_note(&mut self) {
         let Some(live) = &self.live else { return };
         let task = self.tasks.open().last().map(tasks::Task::line);
-        let note = live.slot.held().map(|h| h.why().to_owned()).or(task);
+        let ending = self.ending.map(|_| ENDING.to_owned());
+        let note = live.slot.held().map(|h| h.why().to_owned()).or(ending).or(task);
         if note != self.note {
             live.app.set_note(note.clone());
             self.note = note;
