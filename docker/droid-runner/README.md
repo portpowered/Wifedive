@@ -30,6 +30,20 @@ hosts give a container, on a network that leads nowhere.
 The same run is a Rust test, `cargo test -p droid-runner --test binary`. Each failure, and a whole day
 on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 
+## Release
+
+```sh
+scripts/droid-runner-release.sh          # build and test
+scripts/droid-runner-release.sh --push   # and upload, then print the digest to deploy
+```
+
+It builds the checked-out commit on the machine it runs on, runs the test above, and only then uploads.
+A Claude cloud session can do all of it in about ten minutes, so do not use Cloud Build for a
+release: it charges for each minute and starts from nothing every time. The session's environment must
+allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signed in (in Port OS's
+`infrastructure/README.md`, "Claude key identity"). Deploying the digest is described there too, under
+`agent_runner_image`.
+
 ## Environment
 
 | Variable | What |
