@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+use droid_apps::me::Profile;
 use portos_cloud::controller::ControllerError;
 use portos_testkit::skydive::{FakeSkydive, Script};
 use serde_json::Value;
@@ -28,7 +29,7 @@ fn tabs_share_saved_images_and_recordings_across_restarts() {
     clip.audio(&[1, -2], Instant::now()).unwrap();
     gesture(&mut panel, (870, 35), None);
     assert!(panel.memory.clip.is_none());
-    gesture(&mut panel, (800, 605), None);
+    gesture(&mut panel, (590, 605), None);
     assert_eq!(panel.tab(), Tab::Notes);
     panel.action(Action::Text("first picture".into())).unwrap();
     gesture(&mut panel, (765, 505), None);
@@ -47,6 +48,91 @@ fn tabs_share_saved_images_and_recordings_across_restarts() {
     assert!(path.join("00000000.png").is_file());
     assert_eq!(std::fs::read(path.join("audio.s16le")).unwrap(), [1, 0, 254, 255]);
     assert!(std::fs::read_to_string(path.join("timeline.jsonl")).unwrap().contains("end_ms"));
+}
+
+fn click(panel: &mut Panel, at: Point) {
+    panel.draw();
+    gesture(panel, at, None);
+}
+
+fn write(panel: &mut Panel, text: &str) {
+    panel.action(Action::Text(text.into())).unwrap();
+}
+
+fn run_args(more: &[&str]) -> Box<RunArgs> {
+    use clap::Parser;
+    let cli = crate::Cli::parse_from(["wifedive", "run"].iter().chain(more));
+    let crate::Command::Run(args) = cli.command else { panic!("not a run") };
+    args
+}
+
+/// Where the buttons of the Me tab are.
+const NAME: Point = (500, 90);
+const BEHAVIOR: Point = (250, 178);
+const LOW: Point = (150, 130);
+const SAVE: Point = (70, 525);
+
+#[test]
+fn an_agent_changes_what_it_is_told_from_the_next_start_on() {
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Piano);
+    click(&mut p, (850, 605));
+    assert_eq!(p.tab(), Tab::Me);
+    write(&mut p, "Hum while you look.");
+    click(&mut p, NAME);
+    write(&mut p, "Roverr");
+    p.action(Action::Key(skydive::Key::BACKSPACE)).unwrap();
+    click(&mut p, LOW);
+    click(&mut p, SAVE);
+    assert_eq!(p.message, "From the next session: new name, instructions, thinking. Save again to do it");
+    assert_eq!(p.memory.profile, Profile::default(), "the first click only asks");
+    click(&mut p, SAVE);
+    assert_eq!(p.message, "Saved for your next session");
+    assert!(!me::told(&p.memory.running).contains("Rover"), "this session keeps what it has");
+    drop(p);
+
+    let m = Memory::open(root.path()).unwrap();
+    let told = me::told(&m.running);
+    assert!(told.contains("\n\nYour name is Rover.\n\nThe owner's standing instructions:\nHum while you look.\n\n"), "{told}");
+    assert!(told.contains("Only operate devices") && told.ends_with("Never repeat uncertain moves."), "{told}");
+    let args = |more: &[&str]| run_args(&[&["--application", "piano", "--new"], more].concat());
+    assert_eq!(me::effort(&args(&[]), &m.running), Some(skydive::Effort::Low));
+    assert_eq!(me::effort(&args(&["--effort", "high"]), &m.running), Some(skydive::Effort::High), "the command line wins");
+    let running = me::started(m.running, &args(&["--instructions", "Play a tune."])).unwrap();
+    let told = me::told(&running);
+    assert!(told.starts_with("Play a tune.\n\nYour name is Rover."), "its own text takes the place of the built-in ones: {told}");
+
+    // What it adds to the built-in behavior in such a run goes with that into the next.
+    let mut m = Memory::open(root.path()).unwrap();
+    m.running = running;
+    let mut p = Panel::new(m, Device::Local, Tab::Me);
+    click(&mut p, BEHAVIOR);
+    write(&mut p, " Whistle.");
+    click(&mut p, SAVE);
+    click(&mut p, SAVE);
+    let told = me::told(&Memory::open(root.path()).unwrap().running);
+    assert!(told.contains("Only operate devices or record when requested.") && told.contains("expressions. Whistle.\n\n"), "{told}");
+}
+
+#[test]
+fn what_could_not_be_saved_about_the_agent_stays_in_its_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Me);
+    click(&mut p, NAME);
+    write(&mut p, "Rover");
+    let saved = root.path().join("memories");
+    std::fs::rename(&saved, root.path().join("away")).unwrap();
+    click(&mut p, SAVE);
+    click(&mut p, SAVE);
+    assert!(p.message.starts_with("Not saved: "), "{}", p.message);
+    std::fs::rename(root.path().join("away"), &saved).unwrap();
+    click(&mut p, SAVE);
+    // A click elsewhere is not the second one.
+    click(&mut p, LOW);
+    click(&mut p, SAVE);
+    assert_eq!(p.memory.profile.name, "");
+    click(&mut p, SAVE);
+    assert_eq!(Memory::open(root.path()).unwrap().profile.name, "Rover");
 }
 
 #[test]

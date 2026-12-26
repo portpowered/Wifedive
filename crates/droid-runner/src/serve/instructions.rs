@@ -128,7 +128,7 @@ mod tests {
                     && text.contains(OBEY_STOP)
                     && text.contains(TABS_GUIDE)
                     && text.contains(END_WHEN_ASKED)
-                    && text.contains("`name Rover`"),
+                    && text.contains("You have no name yet"),
                 "{text}"
             );
             assert!(!text.contains("BUILT IN.") && !text.contains(&behavior(true, true)), "{text}");

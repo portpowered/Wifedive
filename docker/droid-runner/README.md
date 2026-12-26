@@ -40,7 +40,7 @@ on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"standingInstructions", "sessionExpiresAt", "askForName"}`, and what the owner [replaced](#what-the-agent-is-told) |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName"}`, and what the owner [replaced](#what-the-agent-is-told) |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -92,16 +92,18 @@ or to switch itself off, and not to do so unasked. It may finish what it is sayi
 Its tasks then count as done. The button does nothing while a person has the device.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
-are a piano and a notebook, the same ones as in the desktop panel (`crates/droid-apps`):
+are a piano, a notebook and what the agent is told, the same ones as in the desktop panel (`crates/droid-apps`):
 
 - **Piano:** a key sounds while it is held, for up to 4 seconds. A recorded tune can be saved as a macro. A
   camera takes the sound as it comes; a robot takes whole sounds only, so there a key is a short note.
 - **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
+- **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
+  and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
 
 What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
 move, a key, or a line being drawn. STOP and a person taking over also end the piano's sound on a camera; a
 robot plays a sound it was sent to its end, a tune for up to 10 seconds. What is typed on
-Notes or Piano goes there; only Esc and the arrow keys do the same on each tab.
+Notes, Piano or Me goes there; only Esc and the arrow keys do the same on each tab.
 
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.
@@ -136,7 +138,7 @@ recordings/{session}/{run}-{piece}.mp4                             what the mode
 
 A save without `state.json` is not a save. `runner.json` holds `formatVersion` (1),
 `conversationCrc32c` (of `conversation.gz`, big-endian in base64), `lastEvent`, `tasks`
-(`{id, status, note}`), `proposedName` and `awayFromDock`. The next run uses the newest save that is
+(`{id, status, note}`) and `awayFromDock`. The next run uses the newest save that is
 whole and that its model takes, tells the agent what happened after it, and says in its log of events
 when memory was lost.
 
@@ -211,7 +213,7 @@ A call to the model starts with these parts, in this order:
 5. Which tabs the panel has.
 6. To click End session when it is asked to end the session, and not unasked.
 7. The question for a name, if it has none.
-8. `standingInstructions`, what happened in earlier runs, and the open tasks.
+8. Its `name` and `standingInstructions`, what happened in earlier runs, and the open tasks.
 
 `droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
 run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:
@@ -222,6 +224,24 @@ a replaced behaviour a run that does not hear or speak still says so.
 What makes the runner stop the device does not depend on these texts. Only a spoken stop does, through
 part 4: see
 [when it stops the device](#when-it-stops-the-device-and-when-it-ends).
+
+## Changing itself
+
+The Me tab reads what is saved about the agent each time it is opened, and saves a change with a second click on
+Save. Both go to Port OS with the run's report token (`GET` and `POST /internal/agent-runs/{runId}/agent`),
+never to the device. A change counts from the agent's next session: the one that is open keeps what it started
+with, also when another run carries it on.
+
+- The agent can change its name (64 letters), standing instructions (8,000), behaviour (4,000, or back to the
+  built-in text) and effort. The texts for the device and the rule about stopping are shown or added, and
+  cannot be changed there.
+- It is told to change something only when a person clearly asks, and to say aloud what it changed.
+- Port OS refuses a save when the owner has turned self-editing off, and after 20 saves in one run. A draft
+  that was not saved stays, but for a field that the owner changed in between: the owner's text takes its place,
+  the tab says so, and the agent can put its change in again.
+- The log of events says the new name and which texts were changed, not the texts.
+
+An agent with no name yet is asked to pick one, and saves it here.
 
 ## What the agent hears
 
@@ -243,5 +263,3 @@ counts as done once the model has done nothing for 15 seconds while it was free 
 it, and the next run is not given it again. One that is still open when the run ends is.
 The model remembers the others from its conversation, and is told that they are off. A long pause in the middle
 of a task ends it too, though the model goes on with it.
-
-A model with no name yet picks one and types it on the panel's MOVE line: `name Rover`.

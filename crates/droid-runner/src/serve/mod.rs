@@ -24,6 +24,7 @@ pub mod instructions;
 pub mod journal;
 mod keeper;
 pub mod pocket;
+pub mod profile;
 pub mod real;
 mod recording;
 pub mod records;
@@ -42,6 +43,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use droid_apps::me;
 use droid_devices::{DeviceDriver, Robot as _};
 use droid_model::{CallSetup, Effort, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
@@ -56,14 +58,15 @@ use self::hearing::Hearing;
 use self::instructions::{Facts, opening};
 use self::journal::Journal;
 use self::keeper::Keeper;
+use self::profile::Saved;
 use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
-use self::tasks::{Tasks, read_name};
+use self::tasks::{OBEY_STOP, Tasks, behavior};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
-use crate::apps::Found;
+use crate::apps::{Found, Given};
 use crate::panel::Panel;
 use crate::viewers::Viewers;
 
@@ -239,9 +242,8 @@ struct Run<'a> {
     /// Viewers whose offer was taken up.
     greeted: HashSet<String>,
     tasks: Tasks,
-    /// Names the model picked.
-    named: (Sender<String>, Receiver<String>),
-    name: Option<String>,
+    /// What the agent changes about itself for its next session.
+    saved: Arc<Saved>,
     /// The agent clicked End session.
     asked_to_end: (Sender<()>, Receiver<()>),
     /// The session is ending because of that, since then.
@@ -284,6 +286,7 @@ impl<'a> Run<'a> {
         let Deps { control, model, driver, voice, journal, time, stop, work, records } = deps;
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
+        let saved = Arc::new(Saved::new(Arc::clone(&control), journal.clone()));
         Run {
             env,
             camera: CameraWatch::new(driver, now),
@@ -304,8 +307,7 @@ impl<'a> Run<'a> {
             viewers: Arc::new(Viewers::new(env.relay.clone())),
             greeted: HashSet::new(),
             tasks: Tasks::default(),
-            named: channel(),
-            name: None,
+            saved,
             asked_to_end: channel(),
             ending: None,
             away: false,
@@ -370,7 +372,6 @@ impl<'a> Run<'a> {
         }
         if let Some(Save { state, .. }) = found.save {
             self.away = state.away_from_dock;
-            self.name = state.proposed_name;
             self.tasks = Tasks::after(state.tasks);
             self.background.push_str(
                 "\n\nYou have done this before. Time has passed and things may have been moved. Whatever you were asked then, in messages \
@@ -415,7 +416,6 @@ impl<'a> Run<'a> {
         }
         self.watch_camera(now)?;
         self.watch_call(now)?;
-        self.hear_agent(now);
         self.hear_end(now);
         self.hand_out_tasks(now);
         self.finish_tasks(now);
@@ -681,26 +681,36 @@ impl<'a> Run<'a> {
             .map_err(|e| End::now(ExitReason::InternalError, format!("The panel could not be started: {e}")))?;
         let viewers = Arc::clone(&self.viewers);
         app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
-        let (named, may_pick_name) = (self.named.0.clone(), self.env.ask_for_name);
-        app.on_line(move |line| {
-            Some(read_name(line, may_pick_name)?.map(|name| {
-                let told = format!("your name is {name}");
-                let _ = named.send(name);
-                told
-            }))
-        });
         let asked_to_end = self.asked_to_end.0.clone();
         app.on_end(move || _ = asked_to_end.send(()));
-        if let Some(found) = self.notebook.take() {
-            app.offer_apps(found);
-        }
         let speech = self.voice.clone().and_then(|voice| {
             Speech::start(voice, Arc::clone(slot), self.journal.clone(), self.time.clone())
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
+        if let Some(notebook) = self.notebook.take() {
+            let running = self.running(&app, speech.is_some());
+            app.offer_apps(Given { notebook, running, store: Arc::clone(&self.saved) as _ });
+        }
         self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot), speech });
         Ok(())
+    }
+
+    /// What this session was started with, for the agent to read.
+    fn running(&self, app: &App, speaks: bool) -> me::Running {
+        let env = self.env;
+        let hears = self.hearing.on();
+        me::Running {
+            profile: me::Profile {
+                name: env.name.clone(),
+                instructions: env.standing_instructions.clone(),
+                behavior: env.replaced.behavior.clone(),
+                effort: env.effort.and_then(|e| me::Effort::named(e.as_str())),
+            },
+            device: env.replaced.device(app.pan_tilts()).unwrap_or_else(|| app.device_guide()),
+            behavior: behavior(speaks, hears),
+            always: if hears { OBEY_STOP.into() } else { String::new() },
+        }
     }
 
     fn watch_call(&mut self, now: Duration) -> Result<(), End> {
@@ -752,18 +762,19 @@ impl<'a> Run<'a> {
             && let Some(live) = &self.live
         {
             let open: Vec<_> = self.tasks.open().cloned().collect();
+            let named = self.saved.named();
             let mut instructions = opening(Facts {
                 device: self.env.replaced.device(live.app.pan_tilts()).unwrap_or_else(|| live.app.device_guide()),
                 behavior: self.env.replaced.behavior.as_deref(),
                 book: &live.app.book(),
                 speaks: live.speech.is_some(),
                 hears: self.hearing.on(),
-                may_pick_name: self.env.ask_for_name && self.name.is_none(),
+                may_pick_name: self.env.ask_for_name && named.is_none(),
             });
-            if !self.env.standing_instructions.trim().is_empty() {
-                instructions.push_str("\n\nThe owner's standing instructions:\n");
-                instructions.push_str(self.env.standing_instructions.trim());
-            }
+            // One without a name goes by the one it picks at once.
+            let name = if self.env.name.is_empty() { named.unwrap_or_default() } else { self.env.name.clone() };
+            let own = me::Profile { name, instructions: self.env.standing_instructions.clone(), ..me::Profile::default() };
+            instructions.push_str(&own.told());
             instructions.push_str(&self.background);
             for task in &open {
                 instructions.push_str("\n\n");
@@ -847,16 +858,6 @@ impl<'a> Run<'a> {
                 return;
             }
             self.started(task.number, now);
-        }
-    }
-
-    /// Notes the name the agent typed.
-    fn hear_agent(&mut self, now: Duration) {
-        while let Ok(name) = self.named.1.try_recv() {
-            self.active_at = now;
-            self.journal.note(EventKind::AgentMessage, format!("The agent picked the name {name}"), None);
-            self.name = Some(name);
-            self.due.save_wanted.get_or_insert(now);
         }
     }
 
@@ -1013,7 +1014,6 @@ impl<'a> Run<'a> {
         let state = SavedState {
             last_event: self.journal.last(),
             tasks: self.tasks.saved(),
-            proposed_name: self.name.clone(),
             away_from_dock: self.live.as_ref().map_or(self.away, |l| l.slot.away()),
             ..SavedState::default()
         };

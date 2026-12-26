@@ -1,6 +1,7 @@
 //! Only local application data lives here. Never manufacture server memory updates.
 use super::{H, W};
 use droid_apps::files;
+use droid_apps::me::{Profile, Running};
 use droid_apps::notebook::{Album, Notebook};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,6 +27,10 @@ pub struct Board {
 pub struct Memory {
     pub dir: PathBuf,
     pub board: Board,
+    /// What the agent is told from the next start on.
+    pub profile: Profile,
+    /// What it is told in this run.
+    pub running: Running,
     pub library: super::ring::book::Library,
     pub voice: Option<super::voice::Voice>,
     pub clip: Option<Clip>,
@@ -48,7 +53,9 @@ impl Memory {
             Err(e) => return Err(e),
         };
         let album = Album::open(&dir, &board.notebook)?;
-        Ok(Self { dir, board, library: super::ring::book::Library::default(), voice: None, clip: None, album })
+        let profile = super::me::open(&dir)?;
+        let running = super::me::running(profile.clone());
+        Ok(Self { dir, board, profile, running, library: super::ring::book::Library::default(), voice: None, clip: None, album })
     }
     pub fn save(&self) -> io::Result<()> {
         files::write(&self.dir.join("board.json"), &serde_json::to_vec(&self.board)?)

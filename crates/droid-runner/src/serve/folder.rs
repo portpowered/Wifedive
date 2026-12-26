@@ -73,9 +73,6 @@ pub struct SavedState {
     /// The last event of this run the save covers.
     pub last_event: u64,
     pub tasks: Vec<SavedTask>,
-    /// The name the agent picked for itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proposed_name: Option<String>,
     /// The device was driven and not sent back to its dock.
     #[serde(default)]
     pub away_from_dock: bool,

@@ -28,7 +28,6 @@ fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is
     }
     rig.drives();
     until("the robot to leave its dock", || rig.device.sim().docked() == Ok(Some(false)));
-    rig.types("name Rover");
     until("the robot to arrive", || !rig.device.sim().moving());
     rig.pass_until("the save", || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done)));
     rig.port_os.want(DesiredState::Ended);
@@ -39,7 +38,6 @@ fn a_task_is_done_reported_and_saved_and_the_robot_goes_home_when_the_session_is
     until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
 
     let saved = rig.saved().unwrap().state;
-    assert_eq!(saved.proposed_name.as_deref(), Some("Rover"));
     assert_eq!((saved.tasks[0].id.as_str(), saved.tasks[0].status), ("t1", TaskStatus::Done));
     assert!(!saved.away_from_dock);
     assert!(rig.wrote(EventKind::TaskChanged, "The agent finished with a task"));
@@ -146,7 +144,7 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.model.remember("the ball is red");
     rig.port_os.ask("t2", "say hello");
     rig.pass_until("the second task", || rig.told("Task 2: say hello"));
-    rig.types("name Rover");
+    rig.types("W1");
     rig.pass(SECOND * 30);
     rig.pass(MINUTE * 9);
     assert!(!rig.over(), "nine minutes are not ten");
@@ -166,7 +164,6 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     let first = &rig.model.told()[0];
     assert!(first.contains("Task 1: find the cat") && !first.contains("Task 2"), "only what was not done yet: {first}");
     assert!(first.contains(ALL_OFF) && first.contains("The run ended: Quiet for 10 minutes"), "{first}");
-    assert!(!first.contains("no name yet"), "{first}");
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
     let saved = rig.saved().unwrap();
@@ -211,10 +208,9 @@ fn a_model_that_acts_as_its_call_opens_drives() {
 
 #[test]
 fn a_task_the_first_message_had_is_done_once_the_model_rests() {
-    let rig = Rig::at_once("say hello", "name Rover", |_| {});
+    let rig = Rig::at_once("say hello", "W1", |_| {});
     rig.pass_until("the call to open", || rig.port_os.status() == Some(RunStatus::Running));
     rig.pass(MINUTE);
-    // An earlier save, for the name, has the task still open, and a slow folder gets the next one later.
     rig.pass_until("a save with the task done", || {
         rig.saved().is_some_and(|save| save.state.tasks.iter().map(|t| t.status).eq([TaskStatus::Done]))
     });
@@ -311,7 +307,7 @@ fn a_task_stays_open_while_the_model_works_on_it_or_cannot() {
     let done = || rig.saved().is_some_and(|s| s.state.tasks.iter().any(|t| t.status == TaskStatus::Done));
     for _ in 0..4 {
         rig.pass(SECOND * 10);
-        rig.types("name Rover"); // anything it does
+        rig.types("W1"); // anything it does
     }
     assert!(!done(), "it is at work");
 
@@ -352,7 +348,7 @@ fn the_owners_texts_and_effort_replace_the_built_in_ones() {
     let (first, printed) = (&rig.model.told()[0], Defaults::new());
     assert!(first.starts_with("You are an owl.") && first.contains("\n\nHoot.") && !first.contains("mouse"), "{first}");
     assert!(!first.contains(&printed.camera_instructions) && !first.contains(&printed.behavior_instructions), "{first}");
-    assert!(first.contains("`name Rover`") && first.contains("Be kind to the cat."), "what is always added: {first}");
+    assert!(first.contains("You have no name yet") && first.contains("Be kind to the cat."), "what is always added: {first}");
     assert_eq!(rig.model.effort(), Some(Effort::Low));
 }
 
@@ -621,8 +617,8 @@ fn a_robot_that_did_not_take_the_stop_is_stopped_again() {
 fn a_save_that_hangs_does_not_keep_the_robot_from_being_stopped() {
     let mut rig = Rig::working(&Plan::default());
     rig.model.stick(Some(Stuck::Export));
-    rig.types("name Rover");
-    rig.pass(SECOND * 5);
+    // The task counts as done, which is to be saved.
+    rig.pass(SECOND * 20);
     rig.drives();
     rig.port_os.want(DesiredState::Paused);
     rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
@@ -631,7 +627,7 @@ fn a_save_that_hangs_does_not_keep_the_robot_from_being_stopped() {
     rig.model.stick(None);
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
-    assert_eq!(rig.saved().unwrap().state.proposed_name.as_deref(), Some("Rover"));
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done);
 }
 
 #[test]

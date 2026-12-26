@@ -119,6 +119,8 @@ pub struct Rig {
 /// What differs from one test's run to another's.
 pub struct Plan {
     pub number: u64,
+    /// The agent's name, if it has one.
+    pub name: &'static str,
     /// The keys run out this long from now.
     pub keys: Duration,
     /// The session ends this long from now.
@@ -135,6 +137,7 @@ impl Default for Plan {
     fn default() -> Plan {
         Plan {
             number: 1,
+            name: "",
             keys: Duration::from_hours(25),
             session: Duration::from_hours(24),
             speaks: true,
@@ -162,10 +165,11 @@ impl Rig {
             endpoint_id: "port1/endpoints/9c1e".into(),
             run_expires_at: now + plan.keys,
             session_expires_at: now + plan.session,
+            name: plan.name.into(),
             standing_instructions: "Be kind to the cat.".into(),
             replaced: plan.replaced.clone(),
             effort: plan.effort,
-            ask_for_name: true,
+            ask_for_name: plan.name.is_empty(),
             api_url: String::new(),
             model_runtime: "SCRIPTED".into(),
             model_url: String::new(),

@@ -2,7 +2,8 @@
 //!
 //! The desktop panel (`skydive-cli`) and the droid runner show the same tabs. What they share is
 //! here: drawing ([`canvas`], [`font`]), the tab bar ([`tabs`]), the [`piano`] with the [`mixer`]
-//! that plays it through a camera's speaker, and the [`notes`] page over a [`notebook`].
+//! that plays it through a camera's speaker, the [`notes`] page over a [`notebook`], and the page
+//! where an agent changes what it is told ([`me`]).
 //!
 //! A page draws into the area it is given and answers with the regions that can be clicked, each
 //! with its own command. The program keeps the window, the device, the pointer and the files, and
@@ -13,6 +14,7 @@
 pub mod canvas;
 pub mod files;
 pub mod font;
+pub mod me;
 pub mod mixer;
 pub mod notebook;
 pub mod notes;
