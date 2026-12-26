@@ -268,12 +268,18 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
   same sound. A saved sound macro may hold up to 64 notes and 10 s.
 - **Macros** are saved move lines and sounds, one button each on the macro row, eight a page
   (`<` and `>` with "page 1 of 3 · 21 macros" between them). Filters: All, Moves, Sounds,
-  Letters. Pinned macros come first (`*`), in the order pinned, then the rest A to Z; `~` marks
-  moves and `♪` a sound. Built in: the sounds happy, sad and alarm (pinned) and twinkle, and the
+  Letters. Pinned macros come first (`*`), in the order pinned, then the saved ones A to Z,
+  then the built-in ones A to Z; `~` marks
+  moves and `♪` a sound. Built in: the sounds happy, sad and alarm (pinned), curious and twinkle,
+  the gestures below, and the
   letters A to Z, 0 to 9 and `gap` (each a continuous drive 0.6 m tall that ends at the next
   letter's start; shown only under Letters; generated into `assets/letters.json`). Click a macro
   to play it, or type `@name` (`@name*0.5` at half size) or `♪name` in the MOVE line. Keys 1 to 3
   play happy, sad and alarm.
+- **Gestures** are built-in move macros that end where they began: `nod` and `shake` (pinned),
+  `hello`, `excited`, `confused`, `look-around`, and `thinking` on a camera. A pan-tilt camera nods
+  with its head (`U20 D20`); a vacuum has no head and drives 10 cm forward and back, twice. A macro
+  already saved under one of these names, or in `--macros`, is kept and takes the gesture's place.
 - **The writer** takes the place of MOVE and NOTES. New opens it on an empty draft; Edit, then a
   macro, opens that macro (a built-in or shared one opens as a copy to save under a new name);
   Rec records the steps, lines and macros played until Rec is clicked again, then opens them as

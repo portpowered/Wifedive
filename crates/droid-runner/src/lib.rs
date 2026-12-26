@@ -9,6 +9,7 @@
 pub mod app;
 pub mod controls;
 pub mod exit;
+pub mod gestures;
 pub mod keys;
 pub mod letters;
 pub mod line;

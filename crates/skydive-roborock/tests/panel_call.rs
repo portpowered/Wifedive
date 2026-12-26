@@ -453,13 +453,16 @@ fn filters_and_pages() {
     nine_macros(&app);
     let row = app.state().macros;
     assert_eq!(row.filter, Filter::All);
-    assert_eq!(row.page_label, "page 1 of 2 · 13 macros");
-    assert_eq!(shown(&app), ["happy", "sad", "alarm", "m1", "m2", "m3", "m4", "m5"], "pins first, then A to Z");
+    assert_eq!(row.page_label, "page 1 of 3 · 20 macros");
+    let first = ["happy", "sad", "alarm", "nod", "shake", "m1", "m2", "m3"];
+    assert_eq!(shown(&app), first, "pins first, then the saved ones A to Z");
     click(&mut input, &app, PanelButton::PageNext);
-    assert_eq!(shown(&app), ["m6", "m7", "m8", "m9", "twinkle"]);
-    assert_eq!(app.state().macros.page_label, "page 2 of 2 · 13 macros");
+    assert_eq!(shown(&app), ["m4", "m5", "m6", "m7", "m8", "m9", "confused", "curious"]);
     click(&mut input, &app, PanelButton::PageNext);
-    assert_eq!(app.state().macros.page_label, "page 2 of 2 · 13 macros", "the last page stays");
+    assert_eq!(shown(&app), ["excited", "hello", "look-around", "twinkle"]);
+    assert_eq!(app.state().macros.page_label, "page 3 of 3 · 20 macros");
+    click(&mut input, &app, PanelButton::PageNext);
+    assert_eq!(app.state().macros.page_label, "page 3 of 3 · 20 macros", "the last page stays");
     click(&mut input, &app, PanelButton::Filter(Filter::Letters));
     let row = app.state().macros;
     assert_eq!(row.page_label, "page 1 of 5 · 37 macros", "a filter goes back to page 1");
@@ -467,9 +470,9 @@ fn filters_and_pages() {
     click(&mut input, &app, PanelButton::PagePrev);
     assert_eq!(app.state().macros.page_label, "page 1 of 5 · 37 macros");
     click(&mut input, &app, PanelButton::Filter(Filter::Sounds));
-    assert_eq!(shown(&app), ["happy", "sad", "alarm", "twinkle"]);
+    assert_eq!(shown(&app), ["happy", "sad", "alarm", "curious", "twinkle"]);
     click(&mut input, &app, PanelButton::Filter(Filter::Moves));
-    assert_eq!(app.state().macros.page_label, "page 1 of 2 · 9 macros");
+    assert_eq!(app.state().macros.page_label, "page 1 of 2 · 15 macros");
     app.stop();
     rig.stop();
 }
@@ -488,9 +491,9 @@ fn pin_moves_a_macro_to_page_one() {
     assert_eq!(app.state().label(PanelButton::Pin), "*Pin");
     click(&mut input, &app, PanelButton::Cancel);
     click(&mut input, &app, PanelButton::Filter(Filter::All));
-    assert_eq!(shown(&app), ["happy", "sad", "alarm", "m9", "m1", "m2", "m3", "m4"], "pinned in the order pinned");
-    assert!(app.state().macros.buttons[3].pinned);
-    assert_eq!(app.state().macros.page_label, "page 1 of 2 · 13 macros");
+    assert_eq!(shown(&app), ["happy", "sad", "alarm", "nod", "shake", "m9", "m1", "m2"], "pinned in the order pinned");
+    assert!(app.state().macros.buttons[5].pinned);
+    assert_eq!(app.state().macros.page_label, "page 1 of 3 · 20 macros");
     // A draft is pinned once it is saved.
     click(&mut input, &app, PanelButton::MacroNew);
     type_into(&mut input, &app, Field::Text, "F0.1");
@@ -498,7 +501,7 @@ fn pin_moves_a_macro_to_page_one() {
     click(&mut input, &app, PanelButton::Pin);
     assert!(writer(&app).pinned);
     click(&mut input, &app, PanelButton::Save);
-    assert_eq!(shown(&app)[4], "aa");
+    assert_eq!(shown(&app)[6], "aa");
     app.stop();
     rig.stop();
 }
@@ -599,15 +602,15 @@ fn the_guide_names_pinned_macros_and_the_count() {
     let (rig, app, _surface, _timeline) = rig_and_app();
     let guide = app.guide();
     assert!(guide.len() < 600, "{} characters: {guide}", guide.len());
-    assert!(guide.contains("Pinned macros: happy, sad, alarm; 1 more and 37 letters"), "{guide}");
+    assert!(guide.contains("Pinned macros: happy, sad, alarm, nod, shake; 6 more and 37 letters"), "{guide}");
     assert!(guide.contains("New opens the writer"), "{guide}");
     nine_macros(&app);
-    for i in 1..=5 {
+    for i in 1..=3 {
         app.book().pin(&format!("m{i}"), true).unwrap_or_else(|e| unreachable!("{e}"));
     }
     let guide = app.guide();
     assert!(guide.len() < 600, "{} characters: {guide}", guide.len());
-    assert!(guide.contains("Pinned macros: happy, sad, alarm, m1, m2, m3, m4, m5; 5 more"), "{guide}");
+    assert!(guide.contains("Pinned macros: happy, sad, alarm, nod, shake, m1, m2, m3; 12 more"), "{guide}");
     app.stop();
     rig.stop();
 }
@@ -740,7 +743,7 @@ fn a_bad_macros_file_is_named_on_the_panel() {
     assert!(note.contains("macros.json") && note.contains("not valid JSON"), "{note}");
     let rows = timeline.rows("macros");
     assert!(rows.iter().any(|r| r.to_string().contains("not valid JSON")), "{rows:?}");
-    assert_eq!(app.book().names().len(), 4 + 37, "the built-ins only");
+    assert_eq!(app.book().names().len(), 5 + 6 + 37, "the built-ins only");
     app.stop();
     rig.stop();
 }

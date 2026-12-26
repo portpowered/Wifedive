@@ -360,6 +360,12 @@ pub fn outline(strokes: &[Stroke]) -> Vec<(f64, f64)> {
     out
 }
 
+/// Whether `macro_name` is a glyph's: A–Z, 0–9 or `gap`.
+#[must_use]
+pub fn is_glyph(macro_name: &str) -> bool {
+    GLYPHS.chars().any(|c| name(c) == macro_name)
+}
+
 /// The font as built-in move macros for a robot with these limits: A–Z, 0–9 and `gap`, each
 /// played from its move line.
 #[must_use]

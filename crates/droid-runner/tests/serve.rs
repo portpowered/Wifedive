@@ -403,6 +403,21 @@ fn an_arrow_key_tilts_a_camera_once_however_long_it_is_held() {
 }
 
 #[test]
+fn a_camera_knows_how_to_nod() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.drives(false);
+        rig.port_os.ask("t1", "nod if you agree");
+    });
+    rig.ready();
+    until("the task", || rig.told("nod if you agree"));
+    let first = &rig.model.told()[0];
+    assert!(first.contains("Pinned macros: happy, sad, alarm, nod, shake;"), "{first}");
+    rig.types("@nod");
+    until("up and down", || rig.device.count("tilt") == 2);
+    assert_eq!(rig.moves(), 0);
+}
+
+#[test]
 fn a_held_button_turns_a_camera_once_until_it_is_let_go() {
     let rig = Rig::start(&Plan::default(), |rig| {
         rig.device.turns_on();
