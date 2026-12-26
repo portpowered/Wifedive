@@ -158,6 +158,8 @@ struct Myself {
     /// It is being read or saved.
     calling: bool,
     message: String,
+    /// The message came while another tab was open.
+    unseen: bool,
 }
 
 enum Answer {
@@ -167,12 +169,15 @@ enum Answer {
 
 impl Myself {
     fn new(running: Running, store: Arc<dyn ProfileStore>) -> Myself {
-        Myself { page: Me::new(ME, running), store, answers: channel(), calling: false, message: String::new() }
+        Myself { page: Me::new(ME, running), store, answers: channel(), calling: false, message: String::new(), unseen: false }
     }
 
     /// Reads what is saved: the owner may have changed it since the last time.
     fn read(&mut self) {
         self.page.cancel_confirm();
+        if !std::mem::take(&mut self.unseen) {
+            self.message.clear();
+        }
         if !self.calling {
             let store = Arc::clone(&self.store);
             self.call(move || Answer::Read(store.read()));
@@ -199,18 +204,25 @@ impl Myself {
         }
     }
 
-    /// Takes the answer to a call, if it is there; what came of it, for the timeline.
-    fn check(&mut self) -> Option<String> {
+    /// Takes the answer to a call, if it is there; what came of it, for the timeline. `open` is whether the
+    /// tab is.
+    fn check(&mut self, open: bool) -> Option<String> {
         let answer = self.answers.1.try_recv().ok()?;
         self.calling = false;
+        self.unseen = !open;
         Some(match answer {
             Answer::Read(answer) => {
                 let known = answer.is_ok();
+                let before = self.message.clone();
                 if self.message == READING {
                     self.message.clear();
                 }
                 self.page.read(answer, &mut self.message);
-                if known && self.message.is_empty() { "read what is saved".to_owned() } else { self.message.clone() }
+                if known && (self.message.is_empty() || self.message == before) {
+                    "read what is saved".to_owned()
+                } else {
+                    self.message.clone()
+                }
             }
             Answer::Saved(answer) => {
                 self.page.stored(answer, &mut self.message);
@@ -321,7 +333,7 @@ impl Apps {
         if let Some(why) = self.out.refusals.try_iter().last() {
             self.message = why;
         }
-        self.me.check()
+        self.me.check(self.tabs.open() == Tab::Me)
     }
 
     /// The button under `p`, as the panel is drawn now.
@@ -339,7 +351,6 @@ impl Apps {
             TabButton::Open(tab) => {
                 self.let_go();
                 if tab == Tab::Me {
-                    self.me.message.clear();
                     self.me.read();
                 }
                 if self.tabs.switch(tab) {
@@ -753,7 +764,14 @@ mod tests {
         apps.press(TabButton::Open(Tab::Notes), None);
         assert!(draws(&mut apps) > 10 && apps.check().is_none());
         let_go.send(()).unwrap();
-        assert_eq!(answered(&mut apps), "Saved for your next session. Saves left: 0");
+        let saved = "Saved for your next session. Saves left: 0";
+        assert_eq!(answered(&mut apps), saved);
+        apps.press(TabButton::Open(Tab::Me), None);
+        let_go.send(()).unwrap();
+        assert_eq!((answered(&mut apps).as_str(), apps.me.message.as_str()), ("read what is saved", saved), "it is told on return");
+        apps.press(TabButton::Open(Tab::Drive), None);
+        apps.press(TabButton::Open(Tab::Me), None);
+        assert_eq!(apps.me.message, "", "once");
     }
 
     #[test]

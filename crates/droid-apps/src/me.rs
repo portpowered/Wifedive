@@ -203,7 +203,12 @@ pub struct Me {
     /// The first line that is shown.
     top: usize,
     confirm: bool,
-    saving: bool,
+    /// The save that is under way.
+    saving: Option<Profile>,
+    /// A save that nobody answered: it may have been taken.
+    unknown: Option<Profile>,
+    /// Name was clicked before anything could be typed.
+    early: bool,
 }
 
 impl Me {
@@ -222,7 +227,9 @@ impl Me {
             focus: Focus::Text,
             top: 0,
             confirm: false,
-            saving: false,
+            saving: None,
+            unknown: None,
+            early: false,
         }
     }
 
@@ -247,7 +254,7 @@ impl Me {
     /// which `message` says then. During a save the answer to that is what counts.
     pub fn read(&mut self, answer: Result<Stored, Refused>, message: &mut String) {
         match answer {
-            _ if self.saving => {}
+            _ if self.saving.is_some() => {}
             Ok(now) => {
                 let News { lost, .. } = self.take(now);
                 if !lost.is_empty() {
@@ -263,7 +270,7 @@ impl Me {
     /// Takes the answer to a save. After a refusal the draft stays, but for what somebody else changed
     /// meanwhile: that takes its place, so that nobody's change is written over unseen.
     pub fn stored(&mut self, answer: Result<Stored, Refused>, message: &mut String) {
-        self.saving = false;
+        let asked = self.saving.take();
         let (now, refused) = match answer {
             Ok(now) => (now, false),
             Err(Refused::Changed(now)) => (*now, true),
@@ -272,6 +279,9 @@ impl Me {
                     && let Some(saved) = &mut self.saved
                 {
                     saved.allowed = false;
+                }
+                if matches!(e, Refused::Failed(_)) {
+                    self.unknown = asked;
                 }
                 *message = format!("Not saved: {}", why(&e));
                 return;
@@ -283,6 +293,8 @@ impl Me {
             format!("Not saved: {}", why(&Refused::NotAllowed))
         } else if refused && !lost.is_empty() {
             replaced(&lost)
+        } else if refused && self.unsaved() && theirs.is_empty() {
+            "Not saved yet. Save again".into()
         } else if refused && self.unsaved() {
             format!("Not saved: changed meanwhile: {}. Look, then Save again", theirs.join(", "))
         } else {
@@ -295,7 +307,10 @@ impl Me {
     fn take(&mut self, now: Stored) -> News {
         self.confirm = false;
         let draft = self.clean();
-        let before = self.saved.as_ref().map_or_else(|| draft.clone(), |s| s.profile.clone());
+        let shown = self.text().to_owned();
+        // What it saved itself, without having heard so, is nobody else's change.
+        let own = self.unknown.take().filter(|asked| *asked == now.profile);
+        let before = own.unwrap_or_else(|| self.saved.as_ref().map_or_else(|| draft.clone(), |s| s.profile.clone()));
         let theirs = now.profile.differs(&before);
         let (mine, apart) = (draft.differs(&before), draft.differs(&now.profile));
         let lost = theirs.iter().copied().filter(|field| mine.contains(field) && apart.contains(field)).collect();
@@ -315,14 +330,20 @@ impl Me {
             self.draft.effort = *effort;
         }
         self.saved = Some(now);
-        self.settle();
+        if self.text() == shown {
+            self.settle();
+        } else {
+            // Another text: what is typed next goes to its end, as after opening it.
+            self.goes_to(usize::MAX);
+            self.follow();
+        }
         News { theirs, lost }
     }
 
     /// Why the draft cannot be changed now, if so.
     fn closed(&self) -> Option<&'static str> {
         match &self.saved {
-            _ if self.saving => Some(SAVING),
+            _ if self.saving.is_some() => Some(SAVING),
             None => Some(NOT_READ),
             Some(saved) if !saved.allowed => Some(NOT_ALLOWED),
             Some(_) => None,
@@ -416,11 +437,15 @@ impl Me {
                     why.clone_into(message);
                     if self.saved.is_none() && edit == Edit::Name {
                         self.focus = Focus::WholeName;
+                        self.early = true;
                     }
                     return None;
                 }
                 match edit {
-                    Edit::Name => self.focus = if self.focus == Focus::Text { Focus::WholeName } else { Focus::Name },
+                    Edit::Name => {
+                        let first = std::mem::take(&mut self.early) || self.focus == Focus::Text;
+                        self.focus = if first { Focus::WholeName } else { Focus::Name };
+                    }
                     Edit::Think(effort) => self.draft.effort = Some(effort),
                     Edit::BuiltIn => {
                         self.draft.behavior = None;
@@ -457,7 +482,7 @@ impl Me {
             self.confirm = true;
             *message = format!("From the next session: new {}. Save again to do it", changes.join(", "));
         } else {
-            self.saving = true;
+            self.saving = Some(draft.clone());
             *message = SAVING.into();
             return Some(draft);
         }
@@ -879,6 +904,48 @@ mod tests {
     }
 
     #[test]
+    fn what_is_typed_after_somebody_elses_change_goes_to_its_end() {
+        let theirs = Profile { instructions: format!("{} Never go into the nursery.", rover().instructions), ..rover() };
+        for (typed, refused) in [("", false), (" Sing.", false), (" Sing.", true)] {
+            let mut d = Desk::new();
+            d.types(typed);
+            if refused {
+                d.saves();
+                d.me.stored(Err(Refused::Changed(Box::new(stored(theirs.clone())))), &mut d.said);
+            } else {
+                d.me.read(Ok(stored(theirs.clone())), &mut d.said);
+            }
+            d.types(" Sing.");
+            assert_eq!(d.me.text(), format!("{} Sing.", theirs.instructions));
+        }
+        // A text that nobody changed keeps the place.
+        let mut d = Desk::new();
+        d.point(0, 2);
+        d.me.read(Ok(stored(Profile { name: "Pip".into(), ..rover() })), &mut d.said);
+        d.types(" very");
+        assert!(d.me.text().starts_with("Be very kind"));
+    }
+
+    #[test]
+    fn its_own_save_that_was_not_answered_is_not_somebody_elses_change() {
+        for refused in [false, true] {
+            let mut d = Desk::new();
+            d.types(" Sing.");
+            let first = d.saves();
+            d.me.stored(Err(Refused::Failed("no answer".into())), &mut d.said);
+            d.types(" Dance.");
+            if refused {
+                d.saves();
+                d.me.stored(Err(Refused::Changed(Box::new(stored(first)))), &mut d.said);
+                assert_eq!(d.said, "Not saved yet. Save again");
+            } else {
+                d.me.read(Ok(stored(first)), &mut d.said);
+            }
+            assert_eq!(d.saves().instructions, "Be kind to the cat.\nHum. Sing. Dance.");
+        }
+    }
+
+    #[test]
     fn a_button_of_the_next_session_can_be_clicked_while_this_one_is_shown() {
         for edit in [Edit::Name, Edit::Think(Effort::Low), Edit::Save, Edit::BuiltIn, Edit::UndoAll] {
             let mut d = Desk::new();
@@ -906,6 +973,13 @@ mod tests {
         assert_eq!(d.said, "");
         d.types("Rover");
         assert_eq!(d.saves(), Profile { name: "Rover".into(), ..Profile::default() });
+        // Or it is clicked once more, for the first click was refused.
+        d = Desk { me: Me::new(AREA, Running::default()), said: String::new() };
+        d.click(Edit::Name);
+        d.me.read(Ok(stored(Profile { name: "Droid".into(), ..Profile::default() })), &mut d.said);
+        d.click(Edit::Name);
+        d.types("Rover");
+        assert_eq!(d.me.draft.name, "Rover");
         // On the desktop there may be no name at all.
         d = Desk { me: Me::new(AREA, Running::default()), said: String::new() };
         d.me.read(Ok(stored(Profile::default())), &mut d.said);

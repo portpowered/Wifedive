@@ -355,7 +355,7 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
     // A draft of the same text, seen as the tab is opened again.
     types(&rig, " Dance.");
     changes(&rig, me::Edit::Save);
-    rig.port_os.owner_saves(|p| p.settings.instructions = "Never go into the nursery.".into());
+    rig.port_os.owner_saves(|p| p.settings.instructions = "Be kind to the cat. Never go into the nursery, please.".into());
     opens(&rig, Tab::Notes);
     let before = answers(&rig).len();
     opens(&rig, Tab::Me);
@@ -364,7 +364,7 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
     changes(&rig, me::Edit::Save);
     types(&rig, " Hum.");
     assert!(saves(&rig).starts_with("Saved for your next session"));
-    assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Never go into the nursery. Hum.");
+    assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Be kind to the cat. Never go into the nursery, please. Hum.");
 
     rig.port_os.owner_saves(|p| p.self_editing = false);
     reads_itself(&rig);

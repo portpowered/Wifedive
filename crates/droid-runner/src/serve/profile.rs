@@ -80,6 +80,7 @@ impl ProfileStore for Saved {
         let asked = settings(profile);
         match self.control.save_profile(&before.etag, &asked) {
             Ok(now) => {
+                *lock(&self.unknown) = None;
                 self.note(&before.settings, &now.settings);
                 Ok(stored(last.insert(now)))
             }
