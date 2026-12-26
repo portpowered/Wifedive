@@ -21,6 +21,7 @@ use super::device::DeviceSlot;
 use super::folder::EventKind;
 use super::journal::Journal;
 use super::time::RunTime;
+use crate::sounds::SAMPLE_RATE;
 
 /// The most texts that wait while another is said. Past that the oldest is dropped.
 const WAITING_MAX: usize = 3;
@@ -57,6 +58,10 @@ struct State {
     waiting: VecDeque<Text>,
     /// Rises with every hush: what was begun before the last one is not finished.
     hushed: u64,
+    /// A text has been taken from `waiting` and is being said.
+    saying: bool,
+    /// When the last sentence sent to the speaker is through.
+    sounds_until: Duration,
     closed: bool,
 }
 
@@ -107,12 +112,14 @@ impl Shared {
     /// The next text and the count of hushes it belongs to; `None` once closed.
     fn next(&self) -> Option<(Text, u64)> {
         let mut state = self.state();
+        state.saying = false;
         loop {
             if state.closed {
                 return None;
             }
             if let Some(text) = state.waiting.pop_front() {
                 if self.time.now().saturating_sub(text.written) < STALE {
+                    state.saying = true;
                     return Some((text, state.hushed));
                 }
                 tracing::info!("a text waited too long and was not said");
@@ -134,7 +141,10 @@ impl Shared {
                 return Ok(false);
             }
             match self.slot.play(sound) {
-                Ok(()) => return Ok(true),
+                Ok(()) => {
+                    self.state().sounds_until = self.time.now() + length(sound);
+                    return Ok(true);
+                }
                 Err(RobotError::SoundBusy) => self.time.sleep(BUSY_POLL),
                 Err(_) if self.slot.held().is_some() => return Ok(false),
                 Err(e) => return Err(e),
@@ -195,6 +205,11 @@ impl Shared {
     }
 }
 
+/// How long `sound` (48 kHz mono) plays.
+fn length(sound: &[i16]) -> Duration {
+    Duration::from_millis(u64::try_from(sound.len()).unwrap_or(u64::MAX).saturating_mul(1000) / u64::from(SAMPLE_RATE))
+}
+
 /// A run's speech, on a thread of its own until it is dropped.
 pub struct Speech {
     shared: Arc<Shared>,
@@ -219,6 +234,13 @@ impl Speech {
     pub fn writer(&self) -> Writes {
         let shared = Arc::clone(&self.shared);
         Box::new(move |text| shared.write(text))
+    }
+
+    /// Whether everything that was written has been said to its end, or thrown away.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        let state = self.shared.state();
+        state.waiting.is_empty() && !state.saying && self.shared.time.now() >= state.sounds_until
     }
 
     /// Throws away what is not playing yet.
