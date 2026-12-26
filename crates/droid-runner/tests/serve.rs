@@ -97,6 +97,50 @@ fn an_agent_does_not_end_the_session_of_a_person_who_has_taken_over() {
 }
 
 #[test]
+fn a_first_click_on_end_session_is_forgotten_at_the_hand_back() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.clicks(PanelButton::EndSession);
+    rig.port_os.want(DesiredState::Running);
+    rig.pass_until("the run to go on", || rig.port_os.status() == Some(RunStatus::Running));
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND * 3);
+    assert!(!rig.over(), "one click ends nothing");
+    rig.clicks(PanelButton::EndSession);
+    assert_eq!(rig.ends(ExitReason::UserStopped).message.split('.').next(), Some("The agent ended the session"));
+}
+
+/// The clicks may still wait to be read as the device is handed back.
+#[test]
+fn clicks_just_before_the_hand_back_do_not_end_the_session() {
+    for _ in 0..10 {
+        let mut rig = Rig::working(&Plan::default());
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+        rig.port_os.want(DesiredState::Running);
+        rig.skip(SECOND * 10);
+        let told = || rig.told("has handed the device back");
+        let deadline = Instant::now() + support::DEADLINE;
+        let mut while_paused = true;
+        while !told() {
+            assert!(Instant::now() < deadline, "the device is not handed back");
+            rig.clicks(PanelButton::EndSession);
+            rig.clicks(PanelButton::EndSession);
+            while_paused = !told();
+            std::thread::sleep(Duration::from_micros(300)); // a poll interval inside a deadline loop
+        }
+        // A pair that was still being clicked as the agent heard of it may count.
+        if while_paused {
+            rig.pass(SECOND * 3);
+            assert!(!rig.over(), "it was a person's then");
+        }
+        rig.port_os.want(DesiredState::Ended);
+        rig.ends(ExitReason::UserStopped);
+    }
+}
+
+#[test]
 fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     let mut rig = Rig::working(&Plan::default());
     rig.model.remember("the ball is red");

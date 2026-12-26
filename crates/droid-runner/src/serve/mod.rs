@@ -388,6 +388,7 @@ impl<'a> Run<'a> {
         self.watch_camera(now)?;
         self.watch_call(now)?;
         self.hear_agent(now);
+        self.hear_end(now);
         self.hand_out_tasks(now);
         self.finish_tasks(now);
         self.end_when_asked(now)?;
@@ -513,6 +514,8 @@ impl<'a> Run<'a> {
                 self.active_at = now;
                 self.hold(Hold::TakenOver, false);
                 self.tell_handed_back();
+                // Last: what was clicked before the agent heard of it was clicked while the person had it.
+                self.forget_clicks_to_end();
                 if self.status == RunStatus::Paused {
                     self.say_status(RunStatus::Running);
                 }
@@ -674,6 +677,9 @@ impl<'a> Run<'a> {
                 self.active_at = now;
                 self.early = None;
                 self.hold(Hold::NoModel, false);
+                if let Some(live) = &self.live {
+                    live.app.disarm_end();
+                }
                 // What happened while there was no call.
                 for number in std::mem::take(&mut self.called_off) {
                     self.tell_called_off(number);
@@ -835,17 +841,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Ends the session once the agent has clicked End session and has said its last words. Not while a
-    /// person has the device: the session is theirs then.
-    fn end_when_asked(&mut self, now: Duration) -> Result<(), End> {
+    /// Notes that the agent clicked End session. Not while a person has the device: the session is theirs
+    /// then.
+    fn hear_end(&mut self, now: Duration) {
         let asked = self.asked_to_end.1.try_iter().count() > 0;
         if self.paused {
             self.ending = None;
-            return Ok(());
+        } else if asked {
+            self.ending.get_or_insert(now);
         }
-        if asked && self.ending.is_none() {
-            self.ending = Some(now);
+    }
+
+    /// Clicks on End session from while a person had the device count for nothing.
+    fn forget_clicks_to_end(&mut self) {
+        if let Some(live) = &self.live {
+            live.app.disarm_end();
         }
+        self.asked_to_end.1.try_iter().for_each(drop);
+        self.ending = None;
+    }
+
+    /// Ends the session once the agent has clicked End session and has said its last words.
+    fn end_when_asked(&mut self, now: Duration) -> Result<(), End> {
         let Some(since) = self.ending else { return Ok(()) };
         let speaking = self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet());
         if speaking && now.saturating_sub(since) < LAST_WORDS {
@@ -879,7 +896,11 @@ impl<'a> Run<'a> {
             self.tell(CLOSING);
         }
         let keys_left = self.due.keys_end.saturating_sub(now);
-        if self.due.keys_end < self.due.session_ends && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL) {
+        // Not while the agent says its last words: another run would know nothing of the end.
+        if self.ending.is_none()
+            && self.due.keys_end < self.due.session_ends
+            && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL)
+        {
             return Err(End::new(ExitReason::Renew, "One of the run's keys is about to run out"));
         }
         if self.status == RunStatus::Starting {

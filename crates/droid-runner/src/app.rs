@@ -297,6 +297,11 @@ impl App {
         *lock(&self.shared.end_hook) = Some(Arc::new(hook));
     }
 
+    /// Forgets a first click on End session: the next one is a first one again.
+    pub fn disarm_end(&self) {
+        self.shared.ui().end_armed = false;
+    }
+
     /// Panels drawn so far.
     #[must_use]
     pub fn painted(&self) -> u64 {

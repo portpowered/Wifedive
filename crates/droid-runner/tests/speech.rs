@@ -53,6 +53,23 @@ fn an_agent_that_cannot_get_its_goodbye_out_ends_the_session_all_the_same() {
     assert!(rig.said(&[]));
 }
 
+/// Another run would carry on, and know nothing of the end.
+#[test]
+fn a_key_that_runs_out_during_the_goodbye_does_not_keep_the_session_open() {
+    let mut rig = Rig::working(&Plan { keys: SECOND * 300, ..Plan::default() });
+    rig.voice.stick(true);
+    // To just before the run is renewed at the latest, never at rest.
+    for _ in 0..175 {
+        rig.clicks(PanelButton::Stop);
+        rig.pass(SECOND);
+    }
+    rig.writes("Good night.");
+    until("the voice to be at work", || rig.voice.asked() == ["Good night."]);
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.ends(ExitReason::UserStopped);
+}
+
 #[test]
 fn speech_waits_for_another_sound() {
     let rig = Rig::working(&Plan::default());
