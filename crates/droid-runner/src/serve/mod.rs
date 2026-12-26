@@ -63,9 +63,12 @@ use self::tasks::{Tasks, read_name};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
+use crate::apps::Found;
 use crate::panel::Panel;
 use crate::viewers::Viewers;
 
+/// Where the notebook is worked on, in the run's own folder on this computer.
+const NOTEBOOK: &str = "notebook";
 /// The panel the model sees, a size it is sent unscaled.
 const PANEL: Size = Size::new(1024, 576);
 /// How often the run looks at everything.
@@ -260,6 +263,10 @@ struct Run<'a> {
     /// Port OS has answered a report. Until then another container may have been started for this run:
     /// this one leaves the device and the agent's folder alone.
     accepted: bool,
+    /// Port OS answers, and no other run may have the agent's folder now.
+    in_charge: bool,
+    /// The agent's notebook as it was found, until the panel has it.
+    notebook: Option<Found>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -311,6 +318,8 @@ impl<'a> Run<'a> {
             paused: false,
             back_untold: false,
             accepted: false,
+            in_charge: false,
+            notebook: None,
             closing: false,
             forgot: false,
             answered_at: now,
@@ -350,6 +359,7 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::warn!(run = save.run, error = %e, "the model cannot use a save"))
                 .is_ok(),
         });
+        self.open_notebook();
         let events = self.folder.events_after(found.save.as_ref());
         match (&found.save, found.damaged) {
             (None, true) => self.journal.note(EventKind::HistoryLost, "No saved memory could be read: the agent starts without it", None),
@@ -373,6 +383,24 @@ impl<'a> Run<'a> {
                 let _ = write!(self.background, "\n- {}: {}", event.occurred_at, event.summary);
             }
         }
+    }
+
+    fn open_notebook(&mut self) {
+        let local = self.memory.join(NOTEBOOK);
+        let book = match self.folder.notebook(&local) {
+            Ok((book, damaged)) => {
+                if damaged {
+                    self.journal.note(EventKind::Error, "The notebook was damaged: it was set aside and a new one begun", None);
+                }
+                Ok(book)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the notebook could not be read");
+                self.journal.note(EventKind::Error, "The notebook could not be read: there is none in this run", None);
+                Err("The notebook could not be read. It is safe, but not here today.".to_owned())
+            }
+        };
+        self.notebook = Some((book, local));
     }
 
     /// Looks at everything once.
@@ -426,6 +454,7 @@ impl<'a> Run<'a> {
                 return;
             }
             live.app.controls().stop();
+            live.app.hush();
             if let Some(speech) = &live.speech {
                 speech.hush();
             }
@@ -460,13 +489,18 @@ impl<'a> Run<'a> {
                     }
                     // Not `now`: reading the saves can have taken minutes.
                     self.answered_at = self.time.now();
+                    self.in_charge = true;
                     self.hold(Hold::Offline, false);
                     self.follow(directions, now)?;
                 }
                 Err(RunCallError::Replaced) => {
+                    self.in_charge = false;
                     return Err(End::now(ExitReason::InternalError, "Another run has taken this one's place"));
                 }
-                Err(RunCallError::SessionEnded) => return Err(End::now(ExitReason::UserStopped, "The session had ended")),
+                Err(RunCallError::SessionEnded) => {
+                    self.in_charge = false;
+                    return Err(End::now(ExitReason::UserStopped, "The session had ended"));
+                }
                 Err(e) => tracing::warn!(error = %e, "a report was not answered"),
             }
         }
@@ -475,6 +509,7 @@ impl<'a> Run<'a> {
             return Err(End::now(ExitReason::InternalError, "Port OS could not be reached for 2 minutes"));
         }
         if silent >= OFFLINE_AFTER {
+            self.in_charge = false;
             self.hold(Hold::Offline, true);
         }
         Ok(())
@@ -656,6 +691,9 @@ impl<'a> Run<'a> {
         });
         let asked_to_end = self.asked_to_end.0.clone();
         app.on_end(move || _ = asked_to_end.send(()));
+        if let Some(found) = self.notebook.take() {
+            app.offer_apps(found);
+        }
         let speech = self.voice.clone().and_then(|voice| {
             Speech::start(voice, Arc::clone(slot), self.journal.clone(), self.time.clone())
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
@@ -924,6 +962,7 @@ impl<'a> Run<'a> {
         if now >= self.due.events {
             self.due.events = now + EVENTS_EVERY;
             self.write_events();
+            self.save_notebook();
             self.records.write();
             // Closing a viewer's connection may take a moment too.
             let viewers = Arc::clone(&self.viewers);
@@ -943,6 +982,27 @@ impl<'a> Run<'a> {
         if self.accepted {
             self.keeper.events(&self.journal);
         }
+    }
+
+    /// Writes the notebook if it has changed, unless another run may have it by now: it is one file, and
+    /// that run's would be lost. One that cannot be written is tried again, and stays as it is
+    /// for this run.
+    fn save_notebook(&mut self) {
+        if !self.in_charge {
+            return;
+        }
+        let Some(app) = self.live.as_ref().map(|live| Arc::clone(&live.app)) else { return };
+        let Some(book) = app.notebook_changes() else { return };
+        let (local, journal) = (self.memory.join(NOTEBOOK), self.journal.clone());
+        self.keeper.run(move |folder| {
+            let saved = folder.save_notebook(&book, &local);
+            if let Err(e) = &saved {
+                tracing::warn!(error = %e, "the notebook could not be written");
+            }
+            if app.notebook_stored(saved.is_ok()) {
+                journal.note(EventKind::Error, "The notebook could not be saved", None);
+            }
+        });
     }
 
     /// Writes a save. One that fails is tried again when the next is due.

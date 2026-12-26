@@ -20,7 +20,9 @@ pub use driver::{CommandLog, CommandOutcome, DeviceDriver, DeviceKind, OpenDevic
 pub use gate::{MicGate, MicPump, MicSink};
 pub use moves::{Motion, Steps, step, step_with, steps_beyond};
 pub use pantilt::Direction;
-pub use robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Parts, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
+pub use robot::{
+    BatchLimits, Camera, CameraFrame, Line, MoveCmd, Moved, Parts, Robot, RobotError, SOUND_FRAME, SilentSpeaker, Speaker, StationaryRobot,
+};
 pub use sim::LocalSim;
 pub use skydive_sim::{Bounds, Pose, World};
 

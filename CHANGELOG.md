@@ -28,6 +28,9 @@ Each release also calls out every change to permissions, data retention, network
   hello, excited, confused and look-around, thinking on a camera, and the sound curious. Nod and shake start
   pinned, and a droid is told of every gesture by name, whatever it has pinned. A saved macro of the same name is kept,
   and saved macros are listed before the built-in ones.
+- A droid has tabs for a piano and for notes, as the desktop panel does. It can save a tune it recorded as a
+  macro, and its notebook is there in its next session, on any device. A page takes 1,000 lines of 4,000
+  points at most, on the desktop too.
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 
 ### Changed

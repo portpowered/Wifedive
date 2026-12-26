@@ -179,13 +179,41 @@ impl ScriptedModel {
         })
     }
 
+    /// Presses the button at the first of `path`, and keeps it down along the rest; whether there was a
+    /// call to do it.
+    #[must_use]
+    pub fn hold(&self, path: &[(u32, u32)]) -> bool {
+        self.act(|call| {
+            let input = &mut call.setup.input;
+            for (i, &(x, y)) in path.iter().enumerate() {
+                let _ = input.pointer(x, y);
+                if i == 0 {
+                    let _ = input.button(Button::Left, true);
+                }
+            }
+        })
+    }
+
+    /// Lets the button go; whether there was a call to do it.
+    #[must_use]
+    pub fn let_go(&self) -> bool {
+        self.act(|call| {
+            let _ = call.setup.input.button(Button::Left, false);
+        })
+    }
+
+    /// Types `text` where the focus is; whether there was a call to do it.
+    #[must_use]
+    pub fn text(&self, text: &str) -> bool {
+        self.act(|call| {
+            let _ = call.setup.input.text(text);
+        })
+    }
+
     /// Clicks the field at `field` and types `text`; whether there was a call to do it.
     #[must_use]
     pub fn type_in(&self, field: (u32, u32), text: &str) -> bool {
-        self.click(field)
-            && self.act(|call| {
-                let _ = call.setup.input.text(text);
-            })
+        self.click(field) && self.text(text)
     }
 
     /// Clicks the field at `field`, types `line` and presses Enter.

@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, Direction, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
+use droid_devices::{
+    BatchLimits, Bounds, Camera, CameraFrame, Direction, Line, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, SOUND_FRAME, Speaker,
+};
 
 /// How long going home waits for a start of remote control to be answered: it may take 45 s.
 const SETTLE: Duration = Duration::from_secs(45);
@@ -323,6 +325,10 @@ impl DeviceSlot {
         self.state().parts.as_ref().map(|p| Arc::clone(&p.robot)).ok_or_else(|| refused(Hold::Blind))
     }
 
+    fn speaker(&self) -> Option<Arc<dyn Speaker>> {
+        self.state().parts.as_ref().map(|p| Arc::clone(&p.speaker))
+    }
+
     /// The robot, when nothing holds it.
     fn free(&self) -> Result<Arc<dyn Robot>, RobotError> {
         match self.held() {
@@ -501,12 +507,29 @@ impl Camera for DeviceSlot {
     }
 }
 
+/// The line of the speaker in the slot, shut while the device is held.
+impl Line for DeviceSlot {
+    fn connected(&self) -> bool {
+        self.held().is_none() && self.speaker().is_some_and(|s| s.line().is_some_and(Line::connected))
+    }
+    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool {
+        self.held().is_none() && self.speaker().is_some_and(|s| s.line().is_some_and(|l| l.send(frame)))
+    }
+    fn sent(&self) -> u64 {
+        self.speaker().and_then(|s| s.line().map(Line::sent)).unwrap_or(0)
+    }
+}
+
 impl Speaker for DeviceSlot {
+    fn line(&self) -> Option<&dyn Line> {
+        self.speaker().is_some_and(|s| s.line().is_some()).then_some(self)
+    }
+
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
         if let Some(hold) = self.held() {
             return Err(refused(hold));
         }
-        let speaker = self.state().parts.as_ref().map(|p| Arc::clone(&p.speaker)).ok_or_else(|| refused(Hold::Blind))?;
+        let speaker = self.speaker().ok_or_else(|| refused(Hold::Blind))?;
         speaker.play(pcm)
     }
 }

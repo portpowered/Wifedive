@@ -27,7 +27,9 @@ use skydive_sim::{Bounds, Pose};
 use crate::SAMPLE_RATE;
 use crate::gate::MicGate;
 use crate::pantilt::PanTiltCamera;
-use crate::robot::{BatchLimits, Camera, CameraFrame, MoveCmd, Moved, Parts, Robot, RobotError, SilentSpeaker, Speaker, StationaryRobot};
+use crate::robot::{
+    BatchLimits, Camera, CameraFrame, Line, MoveCmd, Moved, Parts, Robot, RobotError, SOUND_FRAME, SilentSpeaker, Speaker, StationaryRobot,
+};
 use crate::rtc::RtcCamera;
 
 /// How long `start-session` may take (it drives a docked robot off its dock).
@@ -997,6 +999,18 @@ impl Camera for PortOsCamera {
     }
 }
 
+impl Line for PortOsCamera {
+    fn connected(&self) -> bool {
+        self.rtc.connected()
+    }
+    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool {
+        self.rtc.send_mixed_frame(frame)
+    }
+    fn sent(&self) -> u64 {
+        self.rtc.outgoing_audio()
+    }
+}
+
 /// The robot's speaker: a sound goes out over the camera session when the robot's answer took
 /// its audio, otherwise (or when the session cannot take it) as a WAV through
 /// `media-player/play-audio`. One sound at a time either way. A camera's speaker
@@ -1015,7 +1029,12 @@ struct Busy {
     until: Option<Instant>,
     /// How often in a row the robot said that it is busy.
     refusals: u32,
+    /// Until when the frames of a [`Line`] keep it.
+    streams: Option<Instant>,
 }
+
+/// A line whose last frame is this long ago has ended: the pauses between two notes are shorter.
+const STREAM_TAIL: Duration = Duration::from_millis(200);
 
 /// The robot takes no new sound for this long after one has ended.
 const PLAYED_TAIL: Duration = Duration::from_millis(600);
@@ -1039,8 +1058,31 @@ impl PortOsSpeaker {
     /// Whether the robot is (or may be) playing a sound.
     #[must_use]
     pub fn playing(&self) -> bool {
-        let until = self.busy.lock().unwrap_or_else(PoisonError::into_inner).until;
-        until.is_some_and(|u| u > Instant::now()) || self.camera.as_ref().is_some_and(|c| c.rtc.playing())
+        let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.streams.is_some_and(|u| u > Instant::now()) || self.plays_a_whole_sound(&busy)
+    }
+
+    fn plays_a_whole_sound(&self, busy: &Busy) -> bool {
+        busy.until.is_some_and(|u| u > Instant::now()) || self.camera.as_ref().is_some_and(|c| c.rtc.playing())
+    }
+}
+
+/// Not while a whole sound plays: both would go out over the same session.
+impl Line for PortOsSpeaker {
+    fn connected(&self) -> bool {
+        let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        !self.plays_a_whole_sound(&busy) && self.camera.as_ref().is_some_and(|c| c.connected())
+    }
+    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = !self.plays_a_whole_sound(&busy) && self.camera.as_ref().is_some_and(|c| c.send(frame));
+        if taken {
+            busy.streams = Some(Instant::now() + STREAM_TAIL);
+        }
+        taken
+    }
+    fn sent(&self) -> u64 {
+        self.camera.as_ref().map_or(0, |c| c.sent())
     }
 }
 
@@ -1053,12 +1095,16 @@ fn length(pcm: &[i16]) -> Duration {
 }
 
 impl Speaker for PortOsSpeaker {
+    fn line(&self) -> Option<&dyn Line> {
+        self.camera.as_ref().filter(|c| c.rtc.sends_audio()).map(|_| self as &dyn Line)
+    }
+
     fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
         let len = length(pcm);
         {
             let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
             let now = Instant::now();
-            if busy.until.is_some_and(|u| u > now) || self.camera.as_ref().is_some_and(|c| c.rtc.playing()) {
+            if busy.streams.is_some_and(|u| u > now) || self.plays_a_whole_sound(&busy) {
                 return Err(RobotError::SoundBusy);
             }
             if let Some(cam) = &self.camera
@@ -1089,7 +1135,7 @@ impl Speaker for PortOsSpeaker {
         let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
             Ok(_) => {
-                *busy = Busy { until: Some(Instant::now() + len + PLAYED_TAIL), refusals: 0 };
+                *busy = Busy { until: Some(Instant::now() + len + PLAYED_TAIL), refusals: 0, streams: None };
                 Ok(())
             }
             Err(e) => {
@@ -1103,7 +1149,7 @@ impl Speaker for PortOsSpeaker {
                     }
                     _ => (None, 0),
                 };
-                *busy = Busy { until: wait.map(|w| Instant::now() + w), refusals };
+                *busy = Busy { until: wait.map(|w| Instant::now() + w), refusals, streams: None };
                 Err(e)
             }
         }

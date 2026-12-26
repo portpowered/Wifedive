@@ -6,6 +6,7 @@
 //! history/{model}/00000031-000007/runner.json       tasks, name, last event, checksum
 //! history/{model}/00000031-000007/state.json        what the save is, for Port OS; written last
 //! events/{session}/00000031-1-40.jsonl              what happened, in order
+//! notebook/notebook.json and its pictures           what the agent wrote on its Notes tab
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
 //! logs/ and traces/                                 for finding out what went wrong (super::records)
 //! ```
@@ -15,7 +16,8 @@
 //! new files, and a save counts only once its `state.json` is there. Port OS deletes old saves,
 //! events and records; a run deletes nothing.
 //!
-//! What belongs to a device is the exception: it is kept for good, so its one file is replaced. The
+//! The notebook and what belongs to a device are the exception: they are kept for good, so their one file
+//! is replaced, and a picture that is no longer in the notebook is deleted. The
 //! new one is written whole under another name first (see [`crate::macros`]), so a run cut short
 //! leaves the old one or the new one, and a file that cannot be read is copied aside, not lost.
 
@@ -24,6 +26,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use droid_apps::notebook::{Notebook, readable};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -42,6 +45,10 @@ const RECENT_EVENTS: usize = 30;
 const CONVERSATION: &str = "conversation.gz";
 const RUNNER: &str = "runner.json";
 const STATE: &str = "state.json";
+const NOTEBOOK: &str = "notebook";
+const NOTEBOOK_FILE: &str = "notebook.json";
+/// How the name of a damaged notebook starts, before the number of the run that set it aside.
+const DAMAGED: &str = "damaged-";
 
 /// `state.json`: what Port OS says about a save (`AgentHistoryEntry`), and nothing else.
 #[derive(Debug, Serialize)]
@@ -269,6 +276,63 @@ impl Folder {
         MacroFiles { own: Some(dir.join("macros.json")), shared: None }
     }
 
+    /// The agent's notebook, with its pictures copied to `local`. One that is damaged is set aside and an
+    /// empty one taken; `true` then.
+    ///
+    /// # Errors
+    /// The folder cannot be read. There is to be no notebook in this run: writing an empty one would
+    /// replace what is there.
+    pub fn notebook(&self, local: &Path) -> io::Result<(Notebook, bool)> {
+        fs::create_dir_all(local)?;
+        let dir = self.root.join(NOTEBOOK);
+        let file = dir.join(NOTEBOOK_FILE);
+        let text = match fs::read(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Notebook::default(), false)),
+            Err(e) => return Err(e),
+        };
+        let Some(mut book) = serde_json::from_slice::<Notebook>(&text).ok().filter(|b| b.page_index < b.pages()) else {
+            fs::rename(&file, dir.join(format!("{DAMAGED}{:08}.json", self.run)))?;
+            return Ok((Notebook::default(), true));
+        };
+        for name in book.pictures.iter().filter(|name| is_picture(name)) {
+            match fs::read(dir.join(name)) {
+                Ok(bytes) => fs::write(local.join(name), bytes)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        book.tidy(|name, _| !readable(local, name));
+        Ok((book, false))
+    }
+
+    /// Writes the agent's notebook, whose pictures are in `local`, and deletes the pictures it no longer
+    /// has: not while there is a damaged notebook, which may have them.
+    ///
+    /// # Errors
+    /// A file could not be written. The notebook that was there stands.
+    pub fn save_notebook(&self, book: &Notebook, local: &Path) -> io::Result<()> {
+        let dir = self.root.join(NOTEBOOK);
+        fs::create_dir_all(&dir)?;
+        let there: Vec<(String, PathBuf)> = entries(&dir).collect();
+        for name in book.pictures.iter().filter(|name| there.iter().all(|(n, _)| n != *name)) {
+            write_new(&dir.join(name), &fs::read(local.join(name))?)?;
+        }
+        droid_apps::files::write(&dir.join(NOTEBOOK_FILE), &serde_json::to_vec(book)?)?;
+        if there.iter().any(|(name, _)| name.starts_with(DAMAGED)) {
+            return Ok(());
+        }
+        for (name, path) in there {
+            if is_picture(&name)
+                && !book.pictures.contains(&name)
+                && let Err(e) = fs::remove_file(path)
+            {
+                tracing::warn!(error = %e, "a picture of the notebook could not be deleted");
+            }
+        }
+        Ok(())
+    }
+
     /// Writes `events`, which follow each other, as one file.
     ///
     /// # Errors
@@ -295,6 +359,12 @@ impl Folder {
         fs::create_dir_all(&dir).map_err(io::Error::other)?;
         write_new(&dir.join(format!("{:08}-{part:04}.{ending}", self.run)), bytes)
     }
+}
+
+/// Whether `name` is a picture file's, and nothing that leads elsewhere.
+fn is_picture(name: &str) -> bool {
+    let path = Path::new(name);
+    path.extension() == Some("png".as_ref()) && path.file_name() == Some(name.as_ref())
 }
 
 /// The last part of an ID, which a folder is named after.
