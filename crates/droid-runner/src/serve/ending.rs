@@ -94,6 +94,10 @@ impl Run<'_> {
                 }
             })
         });
+        if let Some(live) = &self.live {
+            // A line that is being drawn belongs to the notebook too.
+            live.app.hush();
+        }
         if end.hurry {
             // At the same time: there is none to lose.
             self.save_notebook();
@@ -101,6 +105,10 @@ impl Run<'_> {
         }
         if !self.wait_for(HALT, halt.as_ref()) {
             tracing::warn!("the device has not answered the stop");
+        }
+        if end.hurry {
+            // What was typed meanwhile.
+            self.save_notebook();
         }
         if end.dock {
             self.dock(&mut exit);

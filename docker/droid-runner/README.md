@@ -99,7 +99,8 @@ are a piano and a notebook, the same ones as in the desktop panel (`crates/droid
 - **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
 
 What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
-move, a key, or a line being drawn. STOP and a person taking over also end the piano's sound. What is typed on
+move, a key, or a line being drawn. STOP and a person taking over also end the piano's sound on a camera; a
+robot plays a sound it was sent to its end, a tune for up to 10 seconds. What is typed on
 Notes or Piano goes there; only Esc and the arrow keys do the same on each tab.
 
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
@@ -147,6 +148,7 @@ The notebook is the agent's, whatever device it is on. A run copies it when it s
 within 10 seconds of a change and when it ends. A picture that is not in it any more is deleted. A notebook
 that is damaged is renamed to `notebook/damaged-{run}.json`, and from then on no picture is deleted, for it
 may be one of that notebook's. When a write fails, the droid is told on the tab and the run tries again.
+A run that Port OS does not answer, or that was replaced, writes no notebook: another run may have it.
 
 ## Finding out what went wrong
 

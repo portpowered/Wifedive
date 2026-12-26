@@ -4,12 +4,13 @@
 
 mod support;
 
+use droid_apps::notes::{Edit, Tool};
 use droid_model::Key;
 use droid_runner::apps::{Tab, TabButton, place};
 use droid_runner::panel::{Field, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use droid_runner::{Panel, moves::Motion};
-use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
+use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus};
 use support::{Plan, Rig, middle, until};
 
 fn at(tab: Tab, button: TabButton) -> (u32, u32) {
@@ -101,15 +102,21 @@ fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
     let played = sounds(&rig, 0);
     assert!(rig.model.key(a, true));
     sounds(&rig, played);
-    assert!(rig.model.let_go() && rig.model.key(a, false));
+    assert!(rig.model.let_go());
+    sounds(&rig, rig.device.streamed().len() + 48_000 / 2);
+    assert!(rig.model.key(a, false));
     falls_silent(&rig);
 
-    for end in ["stop", "tab", "person"] {
+    for end in ["stop", "tab", "camera", "person"] {
         let played = rig.device.streamed().len();
         assert!(rig.model.hold(&[key]));
         sounds(&rig, played);
         match end {
             "stop" => assert!(rig.model.key(Key::ESCAPE, true) && rig.model.key(Key::ESCAPE, false)),
+            "camera" => {
+                rig.device.freeze();
+                rig.pass_until("the camera to be missed", || rig.device.opened().0 > 1);
+            }
             "tab" => {
                 opens(&rig, Tab::Notes);
                 opens(&rig, Tab::Piano);
@@ -155,10 +162,10 @@ fn notes_are_there_in_the_next_run() {
     types(&rig, "The ball is red");
     clicks(&rig, Tab::Notes, TabButton::SavePicture);
     assert!(rig.model.click((390, 435)), "Insert image, which is there once there is a picture");
-    clicks(&rig, Tab::Notes, TabButton::Edit(droid_apps::notes::Edit::Tool(droid_apps::notes::Tool::Draw)));
+    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Draw)));
     assert!(rig.model.hold(&[(400, 200), (450, 220), (500, 300)]) && rig.model.let_go());
     rig.pass_until("the notebook to be written", || has(&rig, "The ball is red"));
-    clicks(&rig, Tab::Notes, TabButton::Edit(droid_apps::notes::Edit::Tool(droid_apps::notes::Tool::Text)));
+    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Text)));
     types(&rig, " and round");
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
@@ -209,4 +216,56 @@ fn a_notebook_that_cannot_be_written_is_tried_again() {
     rig.pass_until("the failure to be noted", || rig.wrote(EventKind::Error, "The notebook could not be saved"));
     std::fs::remove_file(&folder).unwrap();
     rig.pass_until("the notebook to be written", || has(&rig, "patience"));
+}
+
+#[test]
+fn a_robot_that_is_slow_to_take_a_sound_is_stopped_all_the_same() {
+    let mut rig = Rig::working(&Plan::default());
+    let slow = std::time::Duration::from_secs(4);
+    rig.device.slow_speaker(slow);
+    rig.drives();
+    opens(&rig, Tab::Piano);
+    let started = std::time::Instant::now();
+    clicks(&rig, Tab::Piano, TabButton::Key(0));
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the robot to be stopped", || rig.device.count("stop") > stops);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(started.elapsed() < slow, "nothing waited for the speaker");
+}
+
+#[test]
+fn a_run_that_was_replaced_leaves_the_notebook_to_the_next() {
+    let mut rig = Rig::working(&Plan::default());
+    opens(&rig, Tab::Notes);
+    types(&rig, "kept");
+    rig.pass_until("the notebook to be written", || has(&rig, "kept"));
+    let file = rig.path().join("notebook/notebook.json");
+    std::fs::write(&file, "the next run's").unwrap();
+    types(&rig, " and lost");
+    rig.port_os.failing(Some(RunCallError::Replaced));
+    rig.ends(ExitReason::InternalError);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the next run's");
+}
+
+#[test]
+fn a_hurried_end_keeps_the_line_that_is_being_drawn() {
+    let mut rig = Rig::working(&Plan::default());
+    opens(&rig, Tab::Notes);
+    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Draw)));
+    assert!(rig.model.hold(&[(100, 100), (200, 200)]));
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert_eq!(notebook(&rig).unwrap()["lines"][0].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn single_keys_are_typed_on_the_page() {
+    let rig = Rig::working(&Plan::default());
+    opens(&rig, Tab::Notes);
+    for key in [Key::letter('H').unwrap(), Key::digit(1).unwrap()] {
+        assert!(rig.model.key(key, true) && rig.model.key(key, false));
+    }
+    rig.pass_until("the notebook to be written", || has(&rig, "H1"));
 }

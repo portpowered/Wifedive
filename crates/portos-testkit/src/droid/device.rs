@@ -51,6 +51,8 @@ struct Script {
     /// What the speaker took frame by frame, on a device that streams.
     streamed: Option<Vec<i16>>,
     refused_sounds: usize,
+    /// How long the speaker takes to answer.
+    slow_speaker: Duration,
     stays: bool,
     turns_on: bool,
     /// The microphone of the device as it was last opened, once somebody listens.
@@ -127,6 +129,11 @@ impl ScriptedDevice {
     #[must_use]
     pub fn played(&self) -> Vec<Vec<i16>> {
         lock(&self.0.script).played.clone()
+    }
+
+    /// The speaker answers this much later than it is given a sound.
+    pub fn slow_speaker(&self, by: Duration) {
+        lock(&self.0.script).slow_speaker = by;
     }
 
     /// The speaker takes sound frame by frame too, as a camera's does.
@@ -355,6 +362,8 @@ impl Speaker for Controls {
                 return Err(e);
             }
         }
+        let answers_after = lock(&self.0.script).slow_speaker;
+        std::thread::sleep(answers_after);
         self.0.sim.play(pcm)?;
         lock(&self.0.script).played.push(pcm.to_vec());
         Ok(())

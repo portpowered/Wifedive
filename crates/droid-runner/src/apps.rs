@@ -8,6 +8,8 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, MUTED, Point, RED, Rect, contains};
@@ -25,6 +27,7 @@ pub const MAX_PAGES: usize = 50;
 pub const MAX_PICTURES: usize = 100;
 /// How wide a picture is kept, at most.
 const PICTURE_W: u32 = 480;
+const BUSY: &str = "The speaker is busy or cannot be reached";
 /// The bar of tabs and Save picture, in design pixels; the rest is in the panel's own, for a panel of
 /// 1024x576 or more.
 const BAR: Rect = (848, 594, 424, 48);
@@ -147,7 +150,7 @@ impl Apps {
             panel,
             tabs: Tabs::new(vec![device, Tab::Piano, Tab::Notes], device),
             piano: Piano::default(),
-            out: Out { mixer: Mixer::default(), speaker },
+            out: Out::new(speaker),
             desk,
             changed: false,
             unsaved: false,
@@ -203,6 +206,9 @@ impl Apps {
     pub fn check(&mut self) {
         if self.out.mixer.failed() {
             self.message = "The speaker stopped taking sound".into();
+        }
+        if let Some(why) = self.out.refusals.try_iter().last() {
+            self.message = why;
         }
     }
 
@@ -328,9 +334,9 @@ impl Apps {
         }
     }
 
-    /// Holds or lets go of the piano key that `letter` plays; whether it plays one now.
+    /// Holds or lets go of the piano key that `letter` plays; whether there is one.
     pub fn letter(&mut self, letter: char, down: bool) -> bool {
-        let Some(n) = piano::key(letter).filter(|_| self.open() == Tab::Piano) else { return false };
+        let Some(n) = piano::key(letter) else { return false };
         if down {
             self.message.clear();
             let played = self.piano.play(n, true, &mut self.out);
@@ -414,15 +420,44 @@ impl Apps {
 struct Out {
     mixer: Mixer,
     speaker: Arc<dyn Speaker>,
+    /// A whole sound is on its way to the speaker.
+    sending: Arc<AtomicBool>,
+    /// Why whole sounds were not played.
+    refused: Sender<String>,
+    refusals: Receiver<String>,
 }
 
 impl Out {
+    fn new(speaker: Arc<dyn Speaker>) -> Out {
+        let (refused, refusals) = channel();
+        Out { mixer: Mixer::default(), speaker, sending: Arc::default(), refused, refusals }
+    }
+
+    /// Plays a sound on a speaker that takes whole ones only. On a thread of its own: a robot can take
+    /// many seconds to answer, and nobody must wait for that.
+    fn send(&self, sound: Vec<i16>) -> Result<(), String> {
+        if self.sending.swap(true, Ordering::AcqRel) {
+            return Err(BUSY.to_owned());
+        }
+        let (speaker, sending, refused) = (Arc::clone(&self.speaker), Arc::clone(&self.sending), self.refused.clone());
+        let started = std::thread::Builder::new().name("droid-piano".into()).spawn(move || {
+            if let Err(e) = speaker.play(&sound) {
+                let _ = refused.send(e.to_string());
+            }
+            sending.store(false, Ordering::Release);
+        });
+        started.map(drop).map_err(|e| {
+            self.sending.store(false, Ordering::Release);
+            e.to_string()
+        })
+    }
+
     fn play(&mut self, sound: Vec<i16>, key: Option<usize>) -> Result<(), String> {
         let Some(line) = self.speaker.line() else {
-            return self.speaker.play(&sound).map_err(|e| e.to_string());
+            return self.send(sound);
         };
         if !line.connected() {
-            return Err("The speaker is busy or cannot be reached".into());
+            return Err(BUSY.to_owned());
         }
         // An earlier sound that broke off has nothing to do with this one.
         let _ = self.mixer.failed();
@@ -556,17 +591,29 @@ mod tests {
         }
     }
 
-    /// A speaker that takes whole sounds only.
+    /// A speaker that takes whole sounds only, and answers when the test lets it.
     #[derive(Default)]
-    struct Whole(Mutex<Vec<usize>>);
+    struct Whole {
+        played: Mutex<Vec<usize>>,
+        slow: Mutex<()>,
+    }
     impl Speaker for Whole {
         fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
-            let mut played = self.0.lock().unwrap();
+            drop(self.slow.lock().unwrap());
+            let mut played = self.played.lock().unwrap();
             if played.len() == 2 {
                 return Err(RobotError::SoundBusy);
             }
             played.push(pcm.len());
             Ok(())
+        }
+    }
+
+    fn sent(apps: &Apps) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while apps.out.sending.load(Ordering::Acquire) {
+            assert!(Instant::now() < end, "the sound is not taken");
+            std::thread::sleep(Duration::from_millis(1)); // a poll interval inside a deadline loop
         }
     }
 
@@ -579,14 +626,23 @@ mod tests {
         assert_eq!(apps.press(TabButton::SaveTune, None), Pressed::Done);
         assert!(apps.message.contains("Record"));
         apps.press(TabButton::Record, None);
+        // Nobody waits for the speaker's answer.
+        let slow = speaker.slow.lock().unwrap();
         apps.press(TabButton::Key(0), None);
         apps.pointer_up();
+        apps.press(TabButton::Key(1), None);
+        assert_eq!(apps.message, BUSY);
+        drop(slow);
+        sent(&apps);
         apps.press(TabButton::Record, None);
         apps.press(TabButton::Replay, None);
-        assert_eq!(speaker.0.lock().unwrap().len(), 2);
-        assert!(speaker.0.lock().unwrap()[0] < 48_000, "a note that ends by itself soon");
+        sent(&apps);
+        assert_eq!(speaker.played.lock().unwrap().len(), 2);
+        assert!(speaker.played.lock().unwrap()[0] < 48_000, "a note that ends by itself soon");
         apps.press(TabButton::Key(1), None);
-        assert!(!apps.message.is_empty(), "it is busy, and says so");
+        sent(&apps);
+        apps.check();
+        assert_eq!(apps.message, RobotError::SoundBusy.to_string());
         assert!(matches!(apps.press(TabButton::SaveTune, None), Pressed::Tune(text) if text.starts_with("keys ")));
     }
 }

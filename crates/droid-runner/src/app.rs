@@ -397,11 +397,11 @@ impl App {
             return;
         }
         let s = &self.shared;
-        s.hush();
         s.controls.release_all();
         if s.parts.robot.stationary() {
             s.controls.stop_for_good().ok();
             s.timeline.row("session", json!({ "what": "stationary: nothing to stop" }));
+            s.hush();
             return;
         }
         match s.controls.stop_for_good() {
@@ -412,6 +412,7 @@ impl App {
                 s.timeline.row("session", json!({ "what": "robot stop failed", "error": e.to_string() }));
             }
         }
+        s.hush();
     }
 
     /// Stops: halts the robot ([`App::halt`]: the queue cleared, `stop-session`), waits for a
@@ -1199,18 +1200,21 @@ pub struct PanelInput {
 impl PanelInput {
     /// A key on another tab than the device's, but Esc and the arrows, which do the same on each.
     fn tab_key(&self, vk: u16, down: bool) {
+        let letter;
         let typed = match vk {
             VK_ENTER => "\n",
             VK_BACKSPACE => "\u{8}",
             VK_SPACE => " ",
             _ => {
-                if let (Some(letter), Some(apps)) = (char::from_u32(u32::from(vk)), lock(&self.shared.apps).as_mut())
-                    && letter.is_ascii_uppercase()
-                    && apps.letter(letter, down)
-                {
-                    self.shared.controls.action();
+                let Some(c) = char::from_u32(u32::from(vk)).filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) else { return };
+                if self.shared.tab() == Some(Tab::Piano) {
+                    if lock(&self.shared.apps).as_mut().is_some_and(|apps| apps.letter(c, down)) {
+                        self.shared.controls.action();
+                    }
+                    return;
                 }
-                return;
+                letter = c.to_string();
+                &letter
             }
         };
         if down {
@@ -1239,6 +1243,11 @@ impl InputSink for PanelInput {
             if let Some(b) = self.shared.tab_button(self.pointer) {
                 if let Some(held) = self.mouse.take() {
                     self.shared.release(held, "model");
+                }
+                if matches!(b, TabButton::Open(_) | TabButton::SaveTune) {
+                    for held in std::mem::take(&mut self.keys).into_iter().filter_map(key_action) {
+                        self.shared.release(held, "model");
+                    }
                 }
                 self.shared.press_tab(b, "model");
                 return Ok(());

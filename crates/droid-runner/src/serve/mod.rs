@@ -263,6 +263,8 @@ struct Run<'a> {
     /// Port OS has answered a report. Until then another container may have been started for this run:
     /// this one leaves the device and the agent's folder alone.
     accepted: bool,
+    /// Port OS answers, and no other run may have the agent's folder now.
+    in_charge: bool,
     /// The agent's notebook as it was found, until the panel has it.
     notebook: Option<Found>,
     /// The agent gets no more tasks: the session is about to end.
@@ -316,6 +318,7 @@ impl<'a> Run<'a> {
             paused: false,
             back_untold: false,
             accepted: false,
+            in_charge: false,
             notebook: None,
             closing: false,
             forgot: false,
@@ -486,13 +489,18 @@ impl<'a> Run<'a> {
                     }
                     // Not `now`: reading the saves can have taken minutes.
                     self.answered_at = self.time.now();
+                    self.in_charge = true;
                     self.hold(Hold::Offline, false);
                     self.follow(directions, now)?;
                 }
                 Err(RunCallError::Replaced) => {
+                    self.in_charge = false;
                     return Err(End::now(ExitReason::InternalError, "Another run has taken this one's place"));
                 }
-                Err(RunCallError::SessionEnded) => return Err(End::now(ExitReason::UserStopped, "The session had ended")),
+                Err(RunCallError::SessionEnded) => {
+                    self.in_charge = false;
+                    return Err(End::now(ExitReason::UserStopped, "The session had ended"));
+                }
                 Err(e) => tracing::warn!(error = %e, "a report was not answered"),
             }
         }
@@ -501,6 +509,7 @@ impl<'a> Run<'a> {
             return Err(End::now(ExitReason::InternalError, "Port OS could not be reached for 2 minutes"));
         }
         if silent >= OFFLINE_AFTER {
+            self.in_charge = false;
             self.hold(Hold::Offline, true);
         }
         Ok(())
@@ -975,9 +984,13 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Writes the notebook if it has changed. One that cannot be written is tried again, and stays as it is
+    /// Writes the notebook if it has changed, unless another run may have it by now: it is one file, and
+    /// that run's would be lost. One that cannot be written is tried again, and stays as it is
     /// for this run.
     fn save_notebook(&mut self) {
+        if !self.in_charge {
+            return;
+        }
         let Some(app) = self.live.as_ref().map(|live| Arc::clone(&live.app)) else { return };
         let Some(book) = app.notebook_changes() else { return };
         let (local, journal) = (self.memory.join(NOTEBOOK), self.journal.clone());
