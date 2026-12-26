@@ -10,6 +10,7 @@ pub mod app;
 pub mod controls;
 pub mod exit;
 pub mod font;
+pub mod gestures;
 pub mod keys;
 pub mod letters;
 pub mod line;

@@ -24,6 +24,10 @@ Each release also calls out every change to permissions, data retention, network
   recording of what the model saw and heard in the agent's folder, for finding out what went wrong in a
   session. `RECORDING=off` keeps no recording.
 - A droid can end its session when it is asked to: its panel has an End session button, which takes two clicks.
+- The panel of a droid and of `skydive-roborock` has ready-made gestures from the Ring panel: nod, shake,
+  hello, excited, confused and look-around, thinking on a camera, and the sound curious. Nod and shake start
+  pinned, so the model is told of them by name. A saved macro of the same name is kept,
+  and saved macros are listed before the built-in ones.
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 
 ### Changed

@@ -13,6 +13,7 @@ use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
 use crate::controls::{Controls, Resolver};
+use crate::gestures::gestures;
 use crate::keys::{key_action, key_holds};
 use crate::letters::font;
 use crate::line::{Item, Limits, compile_token};
@@ -41,11 +42,12 @@ pub struct MacroFiles {
     pub shared: Option<PathBuf>,
 }
 
-/// The built-in macros for a robot with these limits: the sounds (happy, sad, alarm, twinkle)
-/// and the letter font (A to Z, 0 to 9, gap).
+/// The built-in macros for a robot with these limits: the sounds (happy, sad, alarm, twinkle), the
+/// gestures (nod, shake...) of a pan-tilt camera or a vacuum, and the letter font (A to Z, 0 to 9, gap).
 #[must_use]
-pub fn builtins(limits: &Limits) -> Vec<Macro> {
+pub fn builtins(limits: &Limits, pan_tilts: bool) -> Vec<Macro> {
     let mut all = builtin_sounds();
+    all.extend(gestures(pan_tilts));
     all.extend(font(limits));
     all
 }
@@ -168,7 +170,7 @@ impl App {
         timeline.row("session", json!({ "what": parts.robot.start_note() }));
         let controls = Controls::start(Arc::clone(&parts.robot));
         let limits = controls.limits();
-        let (mut book, problems) = Book::load(builtins(&limits), files.own.as_deref(), files.shared.as_deref());
+        let (mut book, problems) = Book::load(builtins(&limits, parts.robot.pan_tilts()), files.own.as_deref(), files.shared.as_deref());
         book.set_limits(limits);
         for p in &problems {
             timeline.row("macros", json!({ "problem": p }));

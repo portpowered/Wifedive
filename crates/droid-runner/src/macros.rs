@@ -2,7 +2,8 @@
 //!
 //! A macro keeps both what was written (`text`, a move line of any length or a note line) and what
 //! it compiles to (`moves`, `[velocity, omega, duration_ms]` as Port OS receives them; empty for a
-//! sound). Built-in macros (the letter font and the droid sounds) cannot be changed or deleted;
+//! sound). Built-in macros (the letter font, the droid sounds and the gestures) cannot be changed or
+//! deleted, but a gesture gives way to a macro of its name read from a file;
 //! macros read from `--macros <file>` are shared and read-only; the rest are the session's own.
 //!
 //! The session's macros live in `<session dir>/macros.json`
@@ -18,7 +19,8 @@
 //! panel. Snapshots are written in order: an older one never overwrites a newer one.
 //!
 //! Names are letters, digits and `-`, up to 16, and compared without case (`@p` plays `P`). The
-//! order never changes by itself: pinned macros first, in pin order, then the rest A to Z.
+//! order never changes by itself: pinned macros first, in pin order, then the saved ones A to Z, then
+//! the built-in ones A to Z.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +31,7 @@ use serde_json::Value;
 use skydive_sim::Bounds;
 
 use crate::controls::{MACRO_CAP_MS, NESTED_MACRO_CAP_MS, Resolver};
+use crate::gestures::gives_way;
 use crate::line::{Item, Limits, LineError, MAX_EXPANDED, compile_token, fit, too_long_expanded};
 use crate::robot::MoveCmd;
 
@@ -49,7 +52,7 @@ pub const MAX_NESTED_MS: u32 = NESTED_MACRO_CAP_MS;
 pub const MAX_DEPTH: usize = 4;
 pub use crate::sounds::{MAX_SAVED_NOTES, MAX_SOUND_MS};
 /// The pins a book starts with when no file says otherwise.
-pub const DEFAULT_PINS: [&str; 3] = ["happy", "sad", "alarm"];
+pub const DEFAULT_PINS: [&str; 5] = ["happy", "sad", "alarm", "nod", "shake"];
 /// The `version` of `macros.json` this code reads and writes.
 pub const FORMAT: u64 = 1;
 
@@ -120,7 +123,7 @@ impl Macro {
     /// A letter or digit of the shipped font: a built-in move macro.
     #[must_use]
     pub fn is_letter(&self) -> bool {
-        self.builtin && self.kind == Kind::Moves
+        self.builtin && self.kind == Kind::Moves && crate::letters::is_glyph(&self.name)
     }
 
     /// The compiled moves as robot moves.
@@ -341,8 +344,8 @@ fn backup_name(path: &Path) -> String {
 }
 
 impl Book {
-    /// A book of built-ins only, written nowhere. Happy, sad and alarm start pinned when they are
-    /// among the built-ins.
+    /// A book of built-ins only, written nowhere. The [`DEFAULT_PINS`] among the built-ins start
+    /// pinned.
     #[must_use]
     pub fn new(builtins: Vec<Macro>) -> Book {
         let builtins: Vec<Macro> = builtins.into_iter().map(Macro::built_in).collect();
@@ -371,7 +374,10 @@ impl Book {
                 Ok(file) => {
                     for m in file.macros {
                         match book.admit(&m) {
-                            Ok(()) => book.shared.push(Macro { builtin: false, ..m }),
+                            Ok(()) => {
+                                book.give_way(&m.name);
+                                book.shared.push(Macro { builtin: false, ..m });
+                            }
                             Err(e) => problems.push(format!("{}: skipped: {e}", ro.display())),
                         }
                     }
@@ -388,6 +394,7 @@ impl Book {
                         for m in file.macros {
                             let why = match book.admit(&m) {
                                 Ok(()) if book.own.len() < MAX_MACROS => {
+                                    book.give_way(&m.name);
                                     book.own.push(Macro { builtin: false, ..m });
                                     continue;
                                 }
@@ -426,13 +433,18 @@ impl Book {
         (book, problems)
     }
 
-    /// Whether `m` may join the book as read from a file: a good name, no built-in or earlier
-    /// macro of that name.
+    /// Drops the built-in gesture of this name, if there is one: a macro from a file takes its place.
+    fn give_way(&mut self, name: &str) {
+        self.builtins.retain(|b| !(same(&b.name, name) && gives_way(&b.name)));
+    }
+
+    /// Whether `m` may join the book as read from a file: a good name, no built-in (but for a
+    /// gesture, which gives way) or earlier macro of that name.
     fn admit(&self, m: &Macro) -> Result<(), MacroError> {
         if !is_name(&m.name) {
             return Err(MacroError::BadName(m.name.clone()));
         }
-        if self.builtins.iter().any(|b| same(&b.name, &m.name)) {
+        if self.builtins.iter().any(|b| same(&b.name, &m.name) && !gives_way(&b.name)) {
             return Err(MacroError::BuiltIn(m.name.clone()));
         }
         if self.shared.iter().any(|b| same(&b.name, &m.name)) {
@@ -478,7 +490,7 @@ impl Book {
         &self.pinned
     }
 
-    /// Every name, in row order: pinned first, then A to Z.
+    /// Every name, in row order: pinned first, then the saved ones and then the built-in ones, each A to Z.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.ordered(|_| true)
@@ -504,9 +516,10 @@ impl Book {
         let all: Vec<&Macro> = self.own.iter().chain(&self.shared).chain(&self.builtins).filter(|m| keep(m)).collect();
         let mut out: Vec<String> =
             self.pinned.iter().filter_map(|p| all.iter().find(|m| same(&m.name, p))).map(|m| m.name.clone()).collect();
-        let mut rest: Vec<&str> = all.iter().filter(|m| !self.is_pinned(&m.name)).map(|m| m.name.as_str()).collect();
-        rest.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-        out.extend(rest.into_iter().map(str::to_owned));
+        // The built-in ones last: a macro just saved is not hidden behind them.
+        let mut rest: Vec<&Macro> = all.into_iter().filter(|m| !self.is_pinned(&m.name)).collect();
+        rest.sort_by_cached_key(|m| (m.builtin, m.name.to_lowercase(), m.name.clone()));
+        out.extend(rest.into_iter().map(|m| m.name.clone()));
         out
     }
 
@@ -730,7 +743,7 @@ impl Resolver for Book {
         }
         // A built-in (a letter) plays the moves it was compiled to for this robot; the rest are
         // compiled from their text, so the macros they play are looked up when played.
-        let items: Vec<Item> = if m.builtin || m.text.trim().is_empty() {
+        let items: Vec<Item> = if m.is_letter() || m.text.trim().is_empty() {
             m.move_cmds().into_iter().map(Item::Move).collect()
         } else {
             let mut items = Vec::new();
@@ -1025,6 +1038,24 @@ pub(crate) mod tests {
         assert_eq!(b.delete("peek"), Err(MacroError::ReadOnly("peek".into())));
         assert_eq!(b.save(Macro::moves("peek", "F0.1", &[]), true), Err(MacroError::ReadOnly("peek".into())));
         assert_eq!(b.moves("peek", 1.0).map(|i| i.len()), Ok(2), "played from its text");
+    }
+
+    #[test]
+    fn a_saved_macro_keeps_its_name_when_a_gesture_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("macros.json");
+        std::fs::write(&path, r#"{"version":1,"pinned":["Nod"],"macros":[{"name":"Nod","kind":"moves","text":"R10 L10"}]}"#).unwrap();
+        let (mut b, problems) = Book::load(crate::gestures::gestures(true), Some(&path), None);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(b.get("nod").map(|m| m.text.as_str()), Some("R10 L10"));
+        assert_eq!(b.names().iter().filter(|n| same(n, "nod")).count(), 1);
+        assert_eq!(b.pinned(), ["Nod"], "the pins stay as they were saved");
+        b.save(moves(&b, "nod", "R20 L20"), true).unwrap();
+        assert_eq!(b.save(moves(&b, "shake", "R20 L20"), true), Err(MacroError::BuiltIn("shake".into())), "the others stay built in");
+        // The built-in nod is back once the droid's own is gone.
+        b.delete("nod").unwrap();
+        let (b, _) = Book::load(crate::gestures::gestures(true), Some(&path), None);
+        assert_eq!(b.moves("nod", 1.0), Ok(vec![Item::Tilt(20.0), Item::Tilt(-20.0)]));
     }
 
     #[test]
