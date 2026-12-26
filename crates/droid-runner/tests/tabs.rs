@@ -352,6 +352,20 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
     assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Be kind to the cat. Sing.");
     assert_eq!(saved_name(&rig), "Pip", "the owner's change is kept");
 
+    // A draft of the same text, seen as the tab is opened again.
+    types(&rig, " Dance.");
+    changes(&rig, me::Edit::Save);
+    rig.port_os.owner_saves(|p| p.settings.instructions = "Never go into the nursery.".into());
+    opens(&rig, Tab::Notes);
+    let before = answers(&rig).len();
+    opens(&rig, Tab::Me);
+    assert_eq!(answered(&rig, before), "Not saved: instructions changed meanwhile. That is shown now: put yours in again");
+    changes(&rig, me::Edit::Save);
+    changes(&rig, me::Edit::Save);
+    types(&rig, " Hum.");
+    assert!(saves(&rig).starts_with("Saved for your next session"));
+    assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Never go into the nursery. Hum.");
+
     rig.port_os.owner_saves(|p| p.self_editing = false);
     reads_itself(&rig);
     let calls = rig.port_os.profile_calls();

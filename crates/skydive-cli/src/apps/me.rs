@@ -47,7 +47,8 @@ pub fn started(mut running: Running, args: &RunArgs) -> Result<Running, Failure>
             own.push_str(RING_GUIDE);
         }
         running.device = own;
-        running.behavior = String::new();
+        // The built-in behavior is not told in this run. It is still there for the next.
+        running.profile.behavior.get_or_insert_default();
     }
     if let Some(effort) = args.effort {
         running.profile.effort = Effort::named(effort.as_str());

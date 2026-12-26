@@ -16,6 +16,8 @@ pub struct Saved {
     journal: Journal,
     /// What was read last, with its version. Held during a call, so that there is one at a time.
     last: Mutex<Option<AgentProfile>>,
+    /// A save that was not answered: what was saved before it, and what it asked for.
+    unknown: Mutex<Option<(AgentSettings, AgentSettings)>>,
     /// The name that was saved last in this run.
     named: Mutex<Option<String>>,
 }
@@ -27,7 +29,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Saved {
     #[must_use]
     pub fn new(control: Arc<dyn ControlPlane>, journal: Journal) -> Saved {
-        Saved { control, journal, last: Mutex::default(), named: Mutex::default() }
+        Saved { control, journal, last: Mutex::default(), unknown: Mutex::default(), named: Mutex::default() }
     }
 
     /// The name the agent has saved in this run.
@@ -38,6 +40,11 @@ impl Saved {
 
     fn fetch(&self, last: &mut Option<AgentProfile>) -> Result<Stored, Refused> {
         let now = self.control.profile().map_err(|e| refused(&e))?;
+        if let Some((before, asked)) = lock(&self.unknown).take()
+            && now.settings == asked
+        {
+            self.note(&before, &asked);
+        }
         Ok(stored(last.insert(now)))
     }
 
@@ -70,20 +77,19 @@ impl ProfileStore for Saved {
         let Some(before) = last.clone() else {
             return self.fetch(&mut last).and_then(|now| Err(Refused::Changed(Box::new(now))));
         };
-        match self.control.save_profile(&before.etag, &settings(profile)) {
+        let asked = settings(profile);
+        match self.control.save_profile(&before.etag, &asked) {
             Ok(now) => {
                 self.note(&before.settings, &now.settings);
                 Ok(stored(last.insert(now)))
             }
             Err(RunCallError::Rejected(412)) => {
                 let now = self.fetch(&mut last)?;
-                // An earlier save whose answer was lost.
-                if now.profile == *profile
-                    && let Some(now) = last.as_ref()
-                {
-                    self.note(&before.settings, &now.settings);
-                }
                 Err(Refused::Changed(Box::new(now)))
+            }
+            Err(e @ RunCallError::Unavailable(_)) => {
+                *lock(&self.unknown) = Some((before.settings, asked));
+                Err(refused(&e))
             }
             Err(e) => Err(refused(&e)),
         }
@@ -160,6 +166,19 @@ mod tests {
         let Err(Refused::Changed(now)) = saved.save(&profile) else { unreachable!("it was saved") };
         assert_eq!((now.profile.name.as_str(), saved.named()), ("Pip", None));
         assert!(saved.save(&profile).is_ok(), "having seen it, it may");
+    }
+
+    #[test]
+    fn a_save_whose_answer_was_lost_is_noted_once_it_is_seen() {
+        let (port_os, saved) = agent();
+        let profile = renamed(saved.read().unwrap(), "Rover");
+        port_os.failing(Some(RunCallError::Unavailable("lost".into())));
+        assert!(saved.save(&profile).is_err());
+        assert_eq!(saved.named(), None);
+        port_os.failing(None);
+        port_os.owner_saves(|p| p.settings = settings(&profile));
+        assert_eq!(saved.read().map(|now| now.profile), Ok(profile));
+        assert_eq!(saved.named().as_deref(), Some("Rover"));
     }
 
     #[test]

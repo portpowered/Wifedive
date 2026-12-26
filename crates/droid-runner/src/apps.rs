@@ -29,6 +29,7 @@ pub const MAX_PAGES: usize = 50;
 pub const MAX_PICTURES: usize = 100;
 /// How wide a picture is kept, at most.
 const PICTURE_W: u32 = 480;
+const READING: &str = "Reading what is saved. Wait a moment";
 const NOT_STORED: &str = "Not saved yet: your notes are kept for this session only";
 const BUSY: &str = "The speaker is busy or cannot be reached";
 /// The bar of tabs and Save picture, in design pixels; the rest is in the panel's own, for a panel of
@@ -171,6 +172,7 @@ impl Myself {
 
     /// Reads what is saved: the owner may have changed it since the last time.
     fn read(&mut self) {
+        self.page.cancel_confirm();
         if !self.calling {
             let store = Arc::clone(&self.store);
             self.call(move || Answer::Read(store.read()));
@@ -180,7 +182,7 @@ impl Myself {
     fn press(&mut self, edit: me::Edit) {
         self.message.clear();
         if edit == me::Edit::Save && self.calling {
-            self.message = "Reading what is saved. Wait a moment".into();
+            self.message = READING.into();
         } else if let Some(profile) = self.page.edit(edit, &mut self.message) {
             let store = Arc::clone(&self.store);
             self.call(move || Answer::Saved(store.save(&profile)));
@@ -204,8 +206,11 @@ impl Myself {
         Some(match answer {
             Answer::Read(answer) => {
                 let known = answer.is_ok();
+                if self.message == READING {
+                    self.message.clear();
+                }
                 self.page.read(answer, &mut self.message);
-                if known { "read what is saved".to_owned() } else { self.message.clone() }
+                if known && self.message.is_empty() { "read what is saved".to_owned() } else { self.message.clone() }
             }
             Answer::Saved(answer) => {
                 self.page.stored(answer, &mut self.message);
@@ -695,6 +700,60 @@ mod tests {
                 assert!(hits.iter().all(|((x, y, w, h), _)| x + w <= 1024 && y + h <= 576), "{tab:?}");
             }
         }
+    }
+
+    /// A Port OS that answers when it is let to.
+    struct Slow(Mutex<Receiver<()>>);
+
+    impl ProfileStore for Slow {
+        fn read(&self) -> Result<Stored, Refused> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(Stored { profile: Profile { name: "Droid".into(), ..Profile::default() }, allowed: true, left: Some(1) })
+        }
+        fn save(&self, profile: &Profile) -> Result<Stored, Refused> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(Stored { profile: profile.clone(), allowed: true, left: Some(0) })
+        }
+    }
+
+    #[test]
+    fn a_slow_port_os_does_not_hold_the_panel_up() {
+        let (let_go, held) = channel();
+        let given = Given { store: Arc::new(Slow(Mutex::new(held))), ..nothing(PathBuf::new()) };
+        let mut apps = Apps::new(Panel::new(1024, 576), true, Arc::new(SilentSpeaker), given);
+        let draws = |apps: &mut Apps| {
+            let mut pixels = vec![0; 1024 * 576 * 4];
+            apps.draw(&mut Canvas::new(&mut pixels, 1024)).len()
+        };
+        let answered = |apps: &mut Apps| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Some(what) = apps.check() {
+                    return what;
+                }
+                assert!(Instant::now() < deadline, "no answer");
+                std::thread::yield_now();
+            }
+        };
+        // Each call stays open while the panel goes on.
+        apps.press(TabButton::Open(Tab::Me), None);
+        assert!(draws(&mut apps) > 10 && apps.check().is_none());
+        apps.press(TabButton::Me(me::Edit::Save), None);
+        assert_eq!(apps.me.message, READING);
+        apps.press(TabButton::Open(Tab::Drive), None);
+        let_go.send(()).unwrap();
+        assert_eq!(answered(&mut apps), "read what is saved");
+
+        apps.press(TabButton::Open(Tab::Me), None);
+        let_go.send(()).unwrap();
+        answered(&mut apps);
+        apps.press(TabButton::Me(me::Edit::Think(me::Effort::Low)), None);
+        apps.press(TabButton::Me(me::Edit::Save), None);
+        apps.press(TabButton::Me(me::Edit::Save), None);
+        apps.press(TabButton::Open(Tab::Notes), None);
+        assert!(draws(&mut apps) > 10 && apps.check().is_none());
+        let_go.send(()).unwrap();
+        assert_eq!(answered(&mut apps), "Saved for your next session. Saves left: 0");
     }
 
     #[test]

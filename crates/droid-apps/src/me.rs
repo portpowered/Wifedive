@@ -29,6 +29,11 @@ const ROW_H: u32 = 42;
 const FOOT_H: u32 = ROW_H + 24;
 const NOT_READ: &str = "What is saved could not be read yet";
 const NOT_ALLOWED: &str = "Your owner does not let you change this";
+/// The fields, as the agent is told of them.
+const NAME: &str = "name";
+const INSTRUCTIONS: &str = "instructions";
+const BEHAVIOR: &str = "behavior";
+const THINKING: &str = "thinking";
 const SAVING: &str = "Saving. Wait a moment";
 
 /// How hard the model thinks before each step.
@@ -101,10 +106,10 @@ impl Profile {
     /// The fields in which it differs from `other`.
     fn differs(&self, other: &Profile) -> Vec<&'static str> {
         [
-            ("name", self.name != other.name),
-            ("instructions", self.instructions != other.instructions),
-            ("behavior", self.behavior != other.behavior),
-            ("thinking", self.effort != other.effort),
+            (NAME, self.name != other.name),
+            (INSTRUCTIONS, self.instructions != other.instructions),
+            (BEHAVIOR, self.behavior != other.behavior),
+            (THINKING, self.effort != other.effort),
         ]
         .into_iter()
         .filter_map(|(field, differs)| differs.then_some(field))
@@ -238,18 +243,25 @@ impl Me {
         Profile { name: self.draft.name.trim().to_owned(), behavior: own.map(str::to_owned), ..self.draft.clone() }
     }
 
-    /// Takes what was read. What is new in it goes into the draft where that left it alone. During a save
-    /// the answer to that is what counts.
+    /// Takes what was read. What is new in it goes into the draft, also over what the draft had there,
+    /// which `message` says then. During a save the answer to that is what counts.
     pub fn read(&mut self, answer: Result<Stored, Refused>, message: &mut String) {
         match answer {
             _ if self.saving => {}
-            Ok(now) => _ = self.take(now),
+            Ok(now) => {
+                let News { lost, .. } = self.take(now);
+                if !lost.is_empty() {
+                    *message = replaced(&lost);
+                } else if message == NOT_READ {
+                    message.clear();
+                }
+            }
             Err(e) => *message = format!("Could not read what is saved: {}", why(&e)),
         }
     }
 
-    /// Takes the answer to a save. After a refusal the draft stays, with what the owner changed meanwhile
-    /// where the draft left it alone.
+    /// Takes the answer to a save. After a refusal the draft stays, but for what somebody else changed
+    /// meanwhile: that takes its place, so that nobody's change is written over unseen.
     pub fn stored(&mut self, answer: Result<Stored, Refused>, message: &mut String) {
         self.saving = false;
         let (now, refused) = match answer {
@@ -265,10 +277,12 @@ impl Me {
                 return;
             }
         };
-        let theirs = self.take(now);
+        let News { theirs, lost } = self.take(now);
         let saved = self.saved.as_ref();
         *message = if refused && saved.is_some_and(|s| !s.allowed) {
             format!("Not saved: {}", why(&Refused::NotAllowed))
+        } else if refused && !lost.is_empty() {
+            replaced(&lost)
         } else if refused && self.unsaved() {
             format!("Not saved: changed meanwhile: {}. Look, then Save again", theirs.join(", "))
         } else {
@@ -277,28 +291,32 @@ impl Me {
         };
     }
 
-    /// Puts `now` in the place of what was saved, and into the draft where that left it alone. Returns the
-    /// fields that are new in it.
-    fn take(&mut self, now: Stored) -> Vec<&'static str> {
+    /// Puts `now` in the place of what was saved, and what is new in it into the draft.
+    fn take(&mut self, now: Stored) -> News {
+        self.confirm = false;
         let draft = self.clean();
         let before = self.saved.as_ref().map_or_else(|| draft.clone(), |s| s.profile.clone());
         let theirs = now.profile.differs(&before);
+        let (mine, apart) = (draft.differs(&before), draft.differs(&now.profile));
+        let lost = theirs.iter().copied().filter(|field| mine.contains(field) && apart.contains(field)).collect();
         let Profile { name, instructions, behavior, effort } = &now.profile;
-        if draft.name == before.name {
+        // A field that nobody else changed keeps the draft, and one that the draft left alone is `now`'s.
+        let takes = |field| theirs.contains(&field) || !mine.contains(&field);
+        if takes(NAME) {
             self.draft.name.clone_from(name);
         }
-        if draft.instructions == before.instructions {
+        if takes(INSTRUCTIONS) {
             self.draft.instructions.clone_from(instructions);
         }
-        if draft.behavior == before.behavior {
+        if takes(BEHAVIOR) {
             self.draft.behavior.clone_from(behavior);
         }
-        if draft.effort == before.effort {
+        if takes(THINKING) {
             self.draft.effort = *effort;
         }
         self.saved = Some(now);
-        self.goes_to(self.caret);
-        theirs
+        self.settle();
+        News { theirs, lost }
     }
 
     /// Why the draft cannot be changed now, if so.
@@ -344,6 +362,12 @@ impl Me {
         self.caret = self.text().floor_char_boundary(at);
     }
 
+    /// After the text that is shown has become another one: the caret and the first line are in it.
+    fn settle(&mut self) {
+        self.goes_to(self.caret);
+        self.top = self.top.min(self.lines().0.len() - 1);
+    }
+
     /// Where the text is, without the line under it that says what is always added.
     fn page(&self) -> Rect {
         let (x, y, w, h) = self.area;
@@ -382,11 +406,19 @@ impl Me {
             }
             Edit::DeleteLine => self.delete_line(message),
             Edit::Name | Edit::Think(_) | Edit::BuiltIn | Edit::Save | Edit::UndoAll => {
-                if let Some(why) = self.closed() {
+                let closed = self.closed();
+                // The name may be clicked before the answer is there that it can be typed.
+                if closed.is_none() || (self.saved.is_none() && edit == Edit::Name) {
+                    self.view = View::Next;
+                    self.settle();
+                }
+                if let Some(why) = closed {
                     why.clone_into(message);
+                    if self.saved.is_none() && edit == Edit::Name {
+                        self.focus = Focus::WholeName;
+                    }
                     return None;
                 }
-                self.view = View::Next;
                 match edit {
                     Edit::Name => self.focus = if self.focus == Focus::Text { Focus::WholeName } else { Focus::Name },
                     Edit::Think(effort) => self.draft.effort = Some(effort),
@@ -419,7 +451,7 @@ impl Me {
         let changes = self.saved.as_ref().map_or_else(Vec::new, |s| draft.differs(&s.profile));
         if changes.is_empty() {
             *message = "Nothing is changed".into();
-        } else if draft.name.is_empty() {
+        } else if draft.name.is_empty() && self.saved.as_ref().is_some_and(|s| !s.profile.name.is_empty()) {
             *message = "A name is needed".into();
         } else if !confirmed {
             self.confirm = true;
@@ -623,6 +655,17 @@ impl Me {
     }
 }
 
+/// What somebody else changed since the last look.
+struct News {
+    theirs: Vec<&'static str>,
+    /// Those of them that the draft had changed too, in another way.
+    lost: Vec<&'static str>,
+}
+
+fn replaced(fields: &[&str]) -> String {
+    format!("Not saved: {} changed meanwhile. That is shown now: put yours in again", fields.join(", "))
+}
+
 fn why(e: &Refused) -> &str {
     match e {
         Refused::NotAllowed => "your owner does not let you change this",
@@ -802,14 +845,72 @@ mod tests {
         d.click(Edit::Name);
         d.types("Rex");
         d.saves();
-        let theirs = Profile { name: "Pip".into(), instructions: "Sing.".into(), ..rover() };
+        let theirs = Profile { instructions: "Sing.".into(), ..rover() };
         d.me.stored(Err(Refused::Changed(Box::new(stored(theirs)))), &mut d.said);
-        assert_eq!(d.said, "Not saved: changed meanwhile: name, instructions. Look, then Save again");
+        assert_eq!(d.said, "Not saved: changed meanwhile: instructions. Look, then Save again");
         let again = d.saves();
         assert_eq!(again, Profile { name: "Rex".into(), instructions: "Sing.".into(), ..rover() });
         // The answer to the save before was lost, and it had been taken.
         d.me.stored(Err(Refused::Changed(Box::new(stored(again)))), &mut d.said);
         assert!(d.said.starts_with("Saved for your next session") && !d.me.unsaved(), "{}", d.said);
+    }
+
+    #[test]
+    fn a_draft_is_never_saved_over_what_somebody_else_wrote() {
+        let theirs = Profile { instructions: "Never go into the nursery.".into(), ..rover() };
+        for refused in [false, true] {
+            let mut d = Desk::new();
+            d.types(" Sing.");
+            d.click(Edit::Think(Effort::Low));
+            d.click(Edit::Save);
+            // Read again as the tab is opened, or in the answer to the save.
+            if refused {
+                d.click(Edit::Save);
+                d.me.stored(Err(Refused::Changed(Box::new(stored(theirs.clone())))), &mut d.said);
+            } else {
+                d.me.read(Ok(stored(theirs.clone())), &mut d.said);
+            }
+            assert_eq!(d.said, "Not saved: instructions changed meanwhile. That is shown now: put yours in again");
+            assert_eq!(d.me.text(), "Never go into the nursery.");
+            assert_eq!(d.click(Edit::Save), None, "the click before does not count any more");
+            assert_eq!(d.said, "From the next session: new thinking. Save again to do it");
+            assert_eq!(d.click(Edit::Save), Some(Profile { effort: Some(Effort::Low), ..theirs.clone() }));
+        }
+    }
+
+    #[test]
+    fn a_button_of_the_next_session_can_be_clicked_while_this_one_is_shown() {
+        for edit in [Edit::Name, Edit::Think(Effort::Low), Edit::Save, Edit::BuiltIn, Edit::UndoAll] {
+            let mut d = Desk::new();
+            d.click(Edit::DeleteLine);
+            d.click(Edit::DeleteLine);
+            d.types("\u{1f989}\u{1f989}");
+            d.click(Edit::Show(View::Now));
+            // The button for the built-in text is not drawn there.
+            d.me.edit(edit, &mut d.said);
+            d.draw();
+            d.types("x");
+            d.takes_back(2);
+            d.click(Edit::DeleteLine);
+            d.draw();
+        }
+    }
+
+    #[test]
+    fn a_name_can_be_clicked_before_what_is_saved_is_known() {
+        let running = Running::default();
+        let mut d = Desk { me: Me::new(AREA, running), said: String::new() };
+        d.click(Edit::Name);
+        assert_eq!(d.said, NOT_READ);
+        d.me.read(Ok(stored(Profile { name: "Droid".into(), ..Profile::default() })), &mut d.said);
+        assert_eq!(d.said, "");
+        d.types("Rover");
+        assert_eq!(d.saves(), Profile { name: "Rover".into(), ..Profile::default() });
+        // On the desktop there may be no name at all.
+        d = Desk { me: Me::new(AREA, Running::default()), said: String::new() };
+        d.me.read(Ok(stored(Profile::default())), &mut d.said);
+        d.types("Hum.");
+        assert_eq!(d.saves().instructions, "Hum.");
     }
 
     #[test]

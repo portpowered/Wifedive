@@ -68,6 +68,7 @@ fn run_args(more: &[&str]) -> Box<RunArgs> {
 
 /// Where the buttons of the Me tab are.
 const NAME: Point = (500, 90);
+const BEHAVIOR: Point = (250, 178);
 const LOW: Point = (150, 130);
 const SAVE: Point = (70, 525);
 
@@ -100,6 +101,17 @@ fn an_agent_changes_what_it_is_told_from_the_next_start_on() {
     let running = me::started(m.running, &args(&["--instructions", "Play a tune."])).unwrap();
     let told = me::told(&running);
     assert!(told.starts_with("Play a tune.\n\nYour name is Rover."), "its own text takes the place of the built-in ones: {told}");
+
+    // What it adds to the built-in behavior in such a run goes with that into the next.
+    let mut m = Memory::open(root.path()).unwrap();
+    m.running = running;
+    let mut p = Panel::new(m, Device::Local, Tab::Me);
+    click(&mut p, BEHAVIOR);
+    write(&mut p, " Whistle.");
+    click(&mut p, SAVE);
+    click(&mut p, SAVE);
+    let told = me::told(&Memory::open(root.path()).unwrap().running);
+    assert!(told.contains("Only operate devices or record when requested.") && told.contains("expressions. Whistle.\n\n"), "{told}");
 }
 
 #[test]

@@ -236,8 +236,9 @@ with, also when another run carries it on.
   built-in text) and effort. The texts for the device and the rule about stopping are shown or added, and
   cannot be changed there.
 - It is told to change something only when a person clearly asks, and to say aloud what it changed.
-- Port OS refuses a save when the owner has turned self-editing off, and after 20 saves in one run. When the
-  owner saved something in between, the tab shows that and asks to save again. A draft that was not saved stays.
+- Port OS refuses a save when the owner has turned self-editing off, and after 20 saves in one run. A draft
+  that was not saved stays, but for a field that the owner changed in between: the owner's text takes its place,
+  the tab says so, and the agent can put its change in again.
 - The log of events says the new name and which texts were changed, not the texts.
 
 An agent with no name yet is asked to pick one, and saves it here.
