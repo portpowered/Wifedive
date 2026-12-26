@@ -123,7 +123,6 @@ impl Piano {
             self.release(n, instrument);
         }
         self.pointed = None;
-        self.lit = None;
     }
 
     #[must_use]

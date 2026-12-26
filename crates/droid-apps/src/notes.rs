@@ -212,7 +212,8 @@ impl Notes {
     /// # Errors
     /// A picture cannot be read.
     pub fn edit(&mut self, edit: Edit, book: &mut Notebook, album: &mut Album, message: &mut String) -> io::Result<bool> {
-        self.typing = false;
+        // Choosing a picture changes nothing on the page, so typing goes on after it.
+        self.typing &= matches!(edit, Edit::PreviousPicture | Edit::NextPicture);
         if self.confirm.take() != Some(edit) && matches!(edit, Edit::Clear | Edit::DeletePage) {
             self.confirm = Some(edit);
             *message = if edit == Edit::Clear { "Clear page? Click Clear again" } else { "Click Delete page again to confirm" }.into();
@@ -276,7 +277,8 @@ impl Notes {
         }
     }
 
-    /// The pointer goes down at `p`, not on a button. `true` when the notebook changed.
+    /// The pointer goes down at `p`, not on a button. `true` when the notebook changed and is to be
+    /// saved now; a stroke or a dragged picture is to be saved at [`Notes::pointer_up`].
     ///
     /// # Errors
     /// A picture cannot be read.
@@ -464,6 +466,25 @@ mod tests {
             self.notes.pointer_move(to, &mut self.book, &self.album);
             self.notes.pointer_up() || changed
         }
+    }
+
+    #[test]
+    fn choosing_a_picture_does_not_split_what_undo_takes_back() {
+        let mut d = Desk::new();
+        for _ in 0..2 {
+            d.album.add(&mut d.book, &[9; 16], (2, 2)).unwrap();
+        }
+        d.notes.write("one", &mut d.book, &mut d.album).unwrap();
+        d.edit(Edit::PreviousPicture);
+        d.notes.write("two", &mut d.book, &mut d.album).unwrap();
+        assert_eq!(d.book.page.text, "onetwo");
+        d.edit(Edit::Undo);
+        assert_eq!(d.book.page.text, "");
+        d.notes.write("one", &mut d.book, &mut d.album).unwrap();
+        d.edit(Edit::Tool(Tool::Text));
+        d.notes.write("two", &mut d.book, &mut d.album).unwrap();
+        d.edit(Edit::Undo);
+        assert_eq!(d.book.page.text, "one", "another button does");
     }
 
     #[test]
