@@ -62,6 +62,8 @@ struct Ui {
     writer: Option<Writer>,
     /// New was clicked once over an unsaved draft.
     new_armed: bool,
+    /// End session was clicked once.
+    end_armed: bool,
 }
 
 impl Ui {
@@ -107,6 +109,8 @@ type FrameTap = Box<dyn FnMut(u32, u32, &[u8]) + Send>;
 /// Takes a line entered into MOVE that is not about moving: `None` when it is one after all, else
 /// what to tell the model.
 type LineHook = Arc<dyn Fn(&str) -> Option<Result<String, String>> + Send + Sync>;
+/// Called when End session was clicked twice.
+type EndHook = Arc<dyn Fn() + Send + Sync>;
 
 struct Shared {
     parts: Parts,
@@ -131,6 +135,7 @@ struct Shared {
     painted: AtomicU64,
     frame_tap: Mutex<Option<FrameTap>>,
     line_hook: Mutex<Option<LineHook>>,
+    end_hook: Mutex<Option<EndHook>>,
 }
 
 /// The running controller.
@@ -204,6 +209,7 @@ impl App {
             painted: AtomicU64::new(0),
             frame_tap: Mutex::new(None),
             line_hook: Mutex::new(None),
+            end_hook: Mutex::new(None),
         });
         let painter = {
             let shared = Arc::clone(&shared);
@@ -283,6 +289,17 @@ impl App {
     /// went, which the panel shows, or answer `None` to have it driven as a move line.
     pub fn on_line(&self, hook: impl Fn(&str) -> Option<Result<String, String>> + Send + Sync + 'static) {
         *lock(&self.shared.line_hook) = Some(Arc::new(hook));
+    }
+
+    /// Shows the End session button, and calls `hook` when it was clicked twice in a row. Without a hook
+    /// there is no such button.
+    pub fn on_end(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.shared.end_hook) = Some(Arc::new(hook));
+    }
+
+    /// Forgets a first click on End session: the next one is a first one again.
+    pub fn disarm_end(&self) {
+        self.shared.ui().end_armed = false;
     }
 
     /// Panels drawn so far.
@@ -444,6 +461,7 @@ impl Shared {
             focus: ui.focus,
             macros,
             writer,
+            end: lock(&self.end_hook).is_some().then_some(ui.end_armed),
         }
     }
 
@@ -484,11 +502,14 @@ impl Shared {
     /// A press; a move button stays held when `hold` (a click's step is one step).
     fn press_as(&self, b: PanelButton, by: &str, hold: bool) {
         let b = self.fitting(b);
-        // A first click on Delete, Save or New waits for a second one; any other press forgets it.
+        // A first click on Delete, Save, New or End session waits for a second one; any other press forgets it.
         {
             let mut ui = self.ui();
             if b != PanelButton::MacroNew {
                 ui.new_armed = false;
+            }
+            if b != PanelButton::EndSession {
+                ui.end_armed = false;
             }
             if let Some(w) = ui.writer.as_mut() {
                 if b != PanelButton::Delete {
@@ -521,6 +542,7 @@ impl Shared {
             PanelButton::Sound(s) => self.play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => self.controls.stop(),
             PanelButton::GoHome => self.controls.go_home(),
+            PanelButton::EndSession => self.end_session(),
             PanelButton::MacroNew => {
                 let mut ui = self.ui();
                 // An unsaved draft is dropped only on a second click.
@@ -575,6 +597,19 @@ impl Shared {
             PanelButton::Delete => self.delete_writer(),
             PanelButton::Pin => self.pin_writer(),
             PanelButton::Go | PanelButton::Play | PanelButton::Field(_) => {}
+        }
+    }
+
+    /// End session: the first click asks, the second tells the host.
+    fn end_session(&self) {
+        let Some(hook) = lock(&self.end_hook).clone() else { return };
+        let confirmed = {
+            let mut ui = self.ui();
+            ui.end_armed = !ui.end_armed;
+            !ui.end_armed
+        };
+        if confirmed {
+            hook();
         }
     }
 
@@ -1020,7 +1055,11 @@ impl InputSink for PanelInput {
         if down {
             let state = self.shared.state(None);
             let Some(b) = self.shared.panel.hit(self.pointer.0, self.pointer.1, &state) else {
-                self.shared.ui().focus = None;
+                {
+                    let mut ui = self.shared.ui();
+                    ui.focus = None;
+                    ui.end_armed = false;
+                }
                 self.shared.input_row("model", format!("click at {},{} (no button)", self.pointer.0, self.pointer.1));
                 return Ok(());
             };
