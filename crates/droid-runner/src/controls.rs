@@ -249,7 +249,7 @@ struct Turn {
     way: Direction,
     pressed: Instant,
     sent: Instant,
-    /// The camera said that it turns. A stop sent before may have come too early.
+    /// The camera said that it turns, or its answer is lost for good. A stop sent before may have come too early.
     answered: bool,
     /// Its stop has been asked for.
     ending: bool,
@@ -1215,6 +1215,7 @@ fn enter_again(shared: &Shared) -> bool {
             let mut state = shared.lock();
             state.status.last_error = Some(format!("remote control: {e}"));
             state.status.held = None;
+            state.wanted = None;
             state.status.turning = None;
             state.queue.clear();
             state.in_flight_ms = 0;
@@ -1374,11 +1375,17 @@ fn send_turn(shared: &Shared, generation: u64, activity: u64) {
                     state.status.turning = None;
                 }
                 if matches!(e, RobotError::OutcomeUnknown(_)) {
-                    // It may turn all the same, and nothing else would stop it: a camera refuses to go home.
+                    // It may turn all the same, and nothing else would stop it: a camera refuses to go
+                    // home. The turn is over, and recorded, once that stop is answered.
                     state.halt = Halt::Stop;
                     state.halt_pending = Some(Halt::Stop);
+                    if let Some(turn) = &mut state.turn {
+                        (turn.answered, turn.ending) = (true, true);
+                    }
+                    None
+                } else {
+                    state.turn.take().map(|turn| (turn, e))
                 }
-                state.turn.take().map(|turn| (turn, e))
             }
         }
     };
@@ -2174,10 +2181,13 @@ mod tests {
         let (answer, answers) = channel();
         let (controls, camera, records) = turning(Some(answers));
         controls.press_turn(Direction::Left);
+        camera.stop_fails.store(true, Ordering::Release);
         answer.send(Err(RobotError::OutcomeUnknown("no reply".into()))).unwrap();
-        assert!(records.recv_timeout(DEADLINE).unwrap().result.is_err());
-        eventually("the stop", || camera.log() == ["turn Left", "stop"]);
-        assert_eq!(controls.status().turning, None, "the hold is over");
+        records.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(camera.log(), ["turn Left", "stop Left", "stop Left"], "the first stop failed");
+        let status = controls.status();
+        assert_eq!((status.turning, status.running), (None, None), "the hold is over");
+        assert!(status.last_error.is_some_and(|e| e.contains("no reply")));
         assert!(!controls.release_turn(Direction::Left));
     }
 
@@ -2190,7 +2200,7 @@ mod tests {
         controls.go_home();
         eventually("the first stop", || camera.log().len() == 2);
         answer.send(Err(RobotError::OutcomeUnknown("no reply".into()))).unwrap();
-        eventually("another stop", || camera.log() == ["turn Left", "stop Left", "stop"]);
+        eventually("another stop", || camera.log() == ["turn Left", "stop Left", "stop Left"]);
     }
 
     #[test]
