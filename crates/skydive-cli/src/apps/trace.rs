@@ -94,7 +94,7 @@ impl Timings {
         let t = status.timing;
         self.event(||json!({"network_ms":t.network_ms,"server_inference_estimate_ms":t.model_ms,
             "client_render_us":render.as_micros(),"action_ms":t.action_ms,"reaction_ms":t.reaction_ms,"samples":t.samples,"actions":status.actions,
-            "tab":panel.tab.label(),"device_frames":panel.pictures,"frame_age_ms":panel.frame_age_ms(),
+            "tab":panel.tab().label(),"device_frames":panel.pictures,"frame_age_ms":panel.frame_age_ms(),
             "audio_samples":audio.samples,"peak":audio.peak,"mic_age_ms":audio.last.map(|t|t.elapsed().as_millis()),
             "mic_dropped":dropped,"audio_sent":sent,
             "speaker_packets":panel.device.camera().map(|c|c.rtc().outgoing_audio())}));
