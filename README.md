@@ -11,7 +11,7 @@ Use [wifedive](https://portoperatingsystem.com/products/wifedive/) to finish ~20
 
 For the standalone CLI on macOS, Linux and Windows, see the
 [Wifedive quickstart](docs/guides/wifedive-quickstart.md). It covers Ring,
-Roborock, lights, Piano, Clicker, Notes and Mac window control.
+Roborock, lights, MIDI, Clicker, Notes and Mac window control.
 
 ## How to install
 

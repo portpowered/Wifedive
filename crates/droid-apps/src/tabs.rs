@@ -25,7 +25,7 @@ impl<T: Copy + PartialEq> Tabs<T> {
     }
 
     #[must_use]
-    pub fn has(&self, tab: T) -> bool {
+    fn has(&self, tab: T) -> bool {
         self.list.contains(&tab)
     }
 
@@ -65,8 +65,8 @@ mod tests {
 
     #[test]
     fn tabs_switch_and_go_round() {
-        let mut tabs = Tabs::new(vec!["piano", "notes"], "camera");
-        assert_eq!((tabs.open(), tabs.next()), ("camera", "piano"));
+        let mut tabs = Tabs::new(vec!["midi", "notes"], "camera");
+        assert_eq!((tabs.open(), tabs.next()), ("camera", "midi"));
         assert!(tabs.switch("notes") && !tabs.switch("notes"));
         assert!(!tabs.switch("lights"), "a tab the program does not offer");
         assert_eq!((tabs.open(), tabs.next()), ("notes", "camera"));

@@ -1,6 +1,6 @@
 [package]
 name = "droid-apps"
-description = "The tabs an agent uses beside its device, shared by the desktop panel and the droid runner: macros, a MIDI controller, a piano, a notebook and what it is told; and the bench that runs one of them alone."
+description = "The tabs an agent uses beside its device, shared by the desktop panel and the droid runner: macros, a MIDI controller, a notebook and what it is told; and the bench that runs one of them alone."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

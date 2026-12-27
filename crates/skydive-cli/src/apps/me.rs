@@ -12,7 +12,9 @@ const FILE: &str = "me.json";
 const GUIDE: &str = "Use the active panel and its bottom tabs. Save image stores the panel for Notes. \
     On Ring, a tap moves one step. For a smooth horizontal pan or sweep, click Sweep L 2s or Sweep R 2s once. \
     For a sustained hold, hold the matching arrow key for the requested duration, then release. STOP interrupts. \
-    Watch for completion before another turn. Me has your name, your instructions, how you behave and how hard you think, \
+    Watch for completion before another turn. \
+    MIDI has drum pads, sounds, keys and a pattern of 16 steps: click a pad, then the steps it plays at, then PLAY. For a melody click REC, \
+    then type A W S E D F T G Y H U J K. The music ends when you open another tab. Me has your name, your instructions, how you behave and how hard you think, \
     from your next session on. Change something there only when a person clearly asks you to, and then say what you changed.";
 /// For a Ring camera run with its own `--instructions`, which take the place of the guide.
 const RING_GUIDE: &str = "\nRing controls when asked to move: tap to step, click Sweep L 2s or Sweep R 2s once to pan, or hold an arrow \

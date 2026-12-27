@@ -1,16 +1,20 @@
 //! Controls and hit regions are emitted together for the local and remote views.
 mod console;
+mod midi;
 use super::{Action, Device, Failure, H, Memory, Point, Tab, W, io_failure};
 use console::{Control, Studio};
+use droid_apps::Input;
 use droid_apps::canvas::{BG, CARD, Canvas, Color, MINT, MUTED, RED, Rect, WHITE, contains};
 use droid_apps::me::{self, Me, Refused, Stored};
 use droid_apps::notes::{Edit, Layout, Notes};
-use droid_apps::piano::{self, Instrument, Piano};
 use droid_apps::tabs::Tabs;
+use midi::{Music, Players};
 use skydive::Key;
 use skydive_roborock::font;
-use std::io;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+/// Why the music ends when the speaker of the camera fails.
+pub const BROKE_OFF: &str = "the camera's speaker broke off";
 const LIGHTS: [&str; 6] = ["On", "Off", "25%", "50%", "75%", "100%"];
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
@@ -20,7 +24,7 @@ enum Command {
     Drive(usize),
     Ring(Control),
     Light(usize),
-    Note(usize),
+    Midi,
     Count(i64),
     Notes(Edit),
     Me(me::Edit),
@@ -41,8 +45,9 @@ pub struct Panel {
     pub agent_status: &'static str,
     notes: Notes,
     me: Me,
-    piano: Piano,
-    voices: Voices,
+    music: Music,
+    /// What sounds on this computer.
+    players: Arc<Players>,
     studio: Studio,
     light: Option<usize>,
     pub message: String,
@@ -69,11 +74,14 @@ impl Panel {
     pub fn new(memory: Memory, device: Device, tab: Tab) -> Self {
         let mut me = Me::new(ME, memory.running.clone());
         me.read(Ok(stored(&memory)), &mut String::new());
-        Self {
+        let players = Arc::new(Players::default());
+        let mut panel = Self {
+            music: Music::new(&memory, Arc::clone(&players)),
+            players,
             memory,
             head: super::ring::Head::simulation(),
             device,
-            tabs: Tabs::new(vec![Tab::Piano, Tab::Clicker, Tab::Notes, Tab::Me], tab),
+            tabs: Tabs::new(vec![Tab::Midi, Tab::Clicker, Tab::Notes, Tab::Me], tab),
             pixels: vec![0; (W * H * 4) as usize],
             hits: vec![],
             pointer: (0, 0),
@@ -83,15 +91,17 @@ impl Panel {
             agent_status: "",
             notes: Notes::new(NOTES_LAYOUT),
             me,
-            piano: Piano::default(),
-            voices: Voices::default(),
             studio: Studio::default(),
             light: None,
             moves: 0,
             pictures: 0,
             last_frame: None,
             message: String::new(),
+        };
+        if tab == Tab::Midi {
+            panel.open_midi();
         }
+        panel
     }
     pub fn tab(&self) -> Tab {
         self.tabs.open()
@@ -108,8 +118,7 @@ impl Panel {
         Canvas::new(&mut self.pixels, W).button(r, label, active.then_some(accent));
     }
     pub fn draw(&mut self) {
-        #[cfg(all(target_os = "macos", not(test)))]
-        self.voices.reap();
+        self.players.reap();
         self.hits.clear();
         let frame = self.observe();
         self.rect((0, 0, W, H), BG);
@@ -136,7 +145,7 @@ impl Panel {
                 self.console();
             }
             Tab::Roborock => self.camera(frame.as_ref()),
-            Tab::Piano => self.piano(),
+            Tab::Midi => self.draw_midi(),
             Tab::Lights => {
                 self.text(86, 190, 3, WHITE, "Power and brightness");
                 for (i, label) in LIGHTS.iter().enumerate() {
@@ -159,7 +168,7 @@ impl Panel {
         } else {
             &self.message
         };
-        if !matches!(self.tab(), Tab::Notes | Tab::Me) {
+        if !matches!(self.tab(), Tab::Midi | Tab::Notes | Tab::Me) {
             font::draw_text(&mut self.pixels, W, 24, 548, 2, MUTED, hint);
         }
         let bar = self.tabs.draw(&mut Canvas::new(&mut self.pixels, W), (24, 582, W - 48, 46), Tab::label);
@@ -210,12 +219,6 @@ impl Panel {
             self.button((764, 100 + small(i) * 82, 172, 64), label, Command::Drive(i), label == "Stop");
         }
     }
-    fn piano(&mut self) {
-        self.piano_controls();
-        self.text(65, 130, 2, MUTED, "Play with the mouse or A W S E D F T G Y H U J K");
-        let keys = self.piano.draw(&mut Canvas::new(&mut self.pixels, W), (64, 170, 828, 310));
-        self.hits.extend(keys.into_iter().map(|(r, n)| (r, Command::Note(n))));
-    }
     fn draw_notes(&mut self) {
         let mut canvas = Canvas::new(&mut self.pixels, W);
         let buttons = self.notes.draw(&mut canvas, &self.memory.board.notebook, &self.memory.album, &self.message);
@@ -233,6 +236,17 @@ impl Panel {
             self.message = format!("Stopped: {}", err.message().chars().take(64).collect::<String>());
         }
         eprintln!("Controller: {}", self.message);
+    }
+    /// One turn: what sounds next, and what moves next once the panel is `ready` for that.
+    pub fn turn(&mut self, ready: bool) -> Result<(), Failure> {
+        self.midi_tick();
+        // A turn that begins during the startup cue must not lose most of
+        // its hold while the speaker drains. Keep scripted macros serialized.
+        if ready || self.pictures > 0 && (self.pressed_direction().is_some() || self.head.holding()) {
+            self.gesture_tick();
+            self.head.tick(&mut self.device, &self.memory)?;
+        }
+        Ok(())
     }
     pub fn frame_age_ms(&self) -> Option<u128> {
         self.last_frame.map(|t| t.elapsed().as_millis())
@@ -267,18 +281,17 @@ impl Panel {
         if self.tab() == Tab::RingCamera && self.arrow_action(&action, local) {
             return Ok(());
         }
-        if self.tab() == Tab::Piano {
+        if !matches!(action, Action::Pointer(_)) {
+            self.acted();
+        }
+        if self.tab() == Tab::Midi {
             if local && matches!(action, Action::Text(_)) {
                 return Ok(());
             }
             if let Action::Key(k) | Action::Release(k) = action
-                && let Some(n) = char::from_u32(u32::from(k.vk())).and_then(piano::key)
+                && let Some(letter) = char::from_u32(u32::from(k.vk())).filter(char::is_ascii_uppercase)
             {
-                if matches!(action, Action::Release(_)) {
-                    self.with_piano(|piano, out| piano.release(n, out));
-                } else {
-                    self.play_key(|piano, out| piano.play(n, true, out));
-                }
+                self.midi(Input::Key(letter, matches!(action, Action::Key(_))));
                 return Ok(());
             }
         } else if local && matches!(action, Action::Key(_)) {
@@ -318,9 +331,9 @@ impl Panel {
             Action::Local(_) => {}
             Action::Release(_) => {}
             Action::Cancel => {
-                self.keys_up();
+                self.stop_music("the input was interrupted");
                 self.release(true);
-                self.voices.stop();
+                self.players.stop();
                 self.notes.pointer_up();
                 self.notes.cancel_confirm();
                 self.me.cancel_confirm();
@@ -343,7 +356,7 @@ impl Panel {
             }
             Action::Button(false) => {
                 self.release(false);
-                self.with_piano(|piano, out| piano.pointer_up(out));
+                self.midi(Input::Up);
                 if self.notes.pointer_up() {
                     self.moves += 1;
                     self.memory.save().map_err(io_failure)?;
@@ -394,12 +407,8 @@ impl Panel {
             self.me.write(t, &mut self.message);
         } else if self.tab() == Tab::RingCamera {
             self.enter(t);
-        } else if self.tab() == Tab::Piano {
-            for c in t.chars().take(24) {
-                if let Some(n) = piano::key(c) {
-                    self.play_key(|piano, out| piano.play(n, false, out));
-                }
-            }
+        } else if self.tab() == Tab::Midi {
+            self.midi(Input::Text(t));
         }
         Ok(())
     }
@@ -419,13 +428,17 @@ impl Panel {
         let m = &mut self.memory;
         match cmd {
             Command::Tab(tab) => {
-                self.keys_up();
+                self.midi(Input::Close);
                 self.notes.pointer_up();
                 if self.tab() != tab {
+                    self.stop_music("another tab was opened");
                     self.release(true);
                     self.head.stop();
-                    self.voices.stop();
+                    self.players.stop();
                     self.tabs.switch(tab);
+                    if tab == Tab::Midi {
+                        self.open_midi();
+                    }
                 }
                 return Ok(());
             }
@@ -457,8 +470,8 @@ impl Panel {
                 self.light = Some(i);
                 self.message = format!("Requested {}", LIGHTS[i]);
             }
-            Command::Note(n) => {
-                self.play_key(|piano, out| piano.pointer_down(n, out));
+            Command::Midi => {
+                self.midi_down(self.pointer);
                 return Ok(());
             }
             Command::Me(edit) => {
@@ -480,59 +493,4 @@ impl Panel {
 
 fn small(i: usize) -> u32 {
     u32::try_from(i).unwrap_or_default()
-}
-
-// A chord has at most eight simultaneous voices. Reap the players on shutdown.
-#[derive(Default)]
-struct Voices {
-    #[cfg(all(target_os = "macos", not(test)))]
-    players: Vec<(String, std::process::Child, Instant, bool)>,
-}
-
-impl Voices {
-    #[cfg(all(target_os = "macos", not(test)))]
-    fn reap(&mut self) {
-        self.players.retain_mut(|(_, c, start, released)| {
-            if *released && start.elapsed() >= Duration::from_millis(140) {
-                let _ = c.kill();
-                let _ = c.wait();
-                false
-            } else {
-                matches!(c.try_wait(), Ok(None))
-            }
-        });
-    }
-    #[cfg_attr(any(not(target_os = "macos"), test), allow(clippy::unused_self))]
-    fn stop(&mut self) {
-        #[cfg(all(target_os = "macos", not(test)))]
-        for (_, mut player, _, _) in self.players.drain(..) {
-            let _ = player.kill();
-            let _ = player.wait();
-        }
-    }
-    #[cfg_attr(any(not(target_os = "macos"), test), allow(clippy::unused_self))]
-    fn local(&mut self, samples: &[i16], memory: &Memory, name: &str) -> io::Result<()> {
-        let path = memory.dir.join(format!("{name}.wav"));
-        droid_apps::files::write(&path, &skydive_roborock::portos::wav(samples))?;
-        #[cfg(all(target_os = "macos", not(test)))]
-        {
-            self.reap();
-            if self.players.len() < 8 {
-                self.players.push((
-                    name.to_owned(),
-                    std::process::Command::new("/usr/bin/afplay").arg(path).spawn()?,
-                    Instant::now(),
-                    false,
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(all(target_os = "macos", not(test)))]
-impl Drop for Voices {
-    fn drop(&mut self) {
-        self.stop();
-    }
 }

@@ -11,7 +11,9 @@ mod state;
 mod tests;
 mod view;
 
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -37,13 +39,13 @@ use crate::player::{BUSY, Player};
 /// How far ahead sounds are planned: a tick may come so much later than the one before it, less [`SOON`].
 const AHEAD: Duration = Duration::from_millis(250);
 pub(crate) const TEMPO: RangeInclusive<u32> = 40..=200;
-/// How long a key sounds at most, as on the piano, and how long on a speaker that cannot end it.
+/// How long a key sounds at most, and how long on a speaker that cannot end it.
 const LONGEST_NOTE: u32 = 4000;
 const SHORT_NOTE: u32 = 250;
 /// The most keys of one text.
 const MAX_TYPED: usize = 16;
 const BEAT: u64 = 4;
-/// The letters of the piano, which play the upper octave.
+/// The letters that play the upper octave, laid out as its keys are.
 const LETTERS: &str = "awsedftgyhujk";
 /// What the sounds are let go by, besides the places of the pads: the keys by their note, and the pattern. The voice
 /// has its own in [`song`].
@@ -208,6 +210,13 @@ impl Midi {
         self.changed |= !ok;
         self.unsaved = self.changed;
         first
+    }
+
+    /// The names of the sounds on the pads.
+    #[must_use]
+    pub fn sounds(&self) -> Vec<&str> {
+        let pads = self.state.pads.iter();
+        pads.filter_map(|pad| if let Plays::Sound(name) = &pad.plays { Some(name.as_str()) } else { None }).collect()
     }
 
     /// What plays by itself: the pattern, or else pads that are held.
@@ -433,9 +442,14 @@ impl Midi {
         }
     }
 
+    /// Whether a pad moves, on a panel that has no moves for pads at all.
+    fn is_still(&self, pad: usize) -> bool {
+        matches!(self.state.pads[pad].plays, Plays::Moves(_)) && self.book().filtered(Filter::Moves).is_empty()
+    }
+
     /// Sounds at `at`. A speaker that takes whole sounds only is given it now.
     fn sound(&mut self, sound: Vec<i16>, key: Option<usize>, at: Instant, host: &Host) -> Result<Begun, String> {
-        if host.sound.mixes() {
+        if host.sound.mixes() || key.is_some() && host.sound.holds() {
             return host.sound.press(sound, key, at).map_err(|_| BUSY.to_owned());
         }
         self.player.play(sound, host).unwrap_or(Ok(())).map(|()| Begun::now())
@@ -484,7 +498,9 @@ impl Midi {
             return;
         }
         if self.missing(pad) {
-            return host.report.note(format!("{} is missing on this device", self.pad_name(pad)));
+            let why =
+                if self.is_still(pad) { "moves nothing: the pads of this panel only play sounds" } else { "is missing on this device" };
+            return host.report.note(format!("{} {why}", self.pad_name(pad)));
         }
         let moves = matches!(self.state.pads[pad].plays, Plays::Moves(_));
         // A speaker that takes one whole sound at a time cannot keep a beat.
@@ -530,8 +546,8 @@ impl Midi {
             return;
         }
         let since = host.sound.now();
-        // A speaker that takes whole sounds only cannot end one.
-        let ms = if host.sound.mixes() { LONGEST_NOTE } else { SHORT_NOTE };
+        // Most speakers that take whole sounds only cannot end one.
+        let ms = if host.sound.holds() { LONGEST_NOTE } else { SHORT_NOTE };
         let played = self.sound(self.note_sound(note, ms, self.strength), Some(KEYS + usize::from(note)), since, host);
         if played.is_ok() {
             let live = self.playing.is_some();
@@ -702,14 +718,22 @@ impl Midi {
             // As many bars as such a speaker takes at once.
             let bar = f64::from(self.steps_ms(STEPS));
             let bars = whole((f64::from(MAX_SOUND_MS) / bar).floor()).max(1);
-            let hits = (0..bars * STEPS as u64).flat_map(|step| self.hits(in_bar(step) + 1).into_iter().map(move |hit| (step, hit)));
+            let hits = (0..STEPS as u64).flat_map(|step| self.hits(in_bar(step) + 1).into_iter().map(move |hit| (step, hit)));
             let begin = self.due(start, host);
-            let parts: Vec<_> = hits
+            // Each pad is made once: a sound of 10 s on every step is over 1 GB otherwise.
+            let mut pads = HashMap::new();
+            let bar: Vec<(u64, Rc<[i16]>)> = hits
                 .filter(|(_, hit)| self.moves_of(*hit).is_none())
-                .filter_map(|(step, hit)| Some((self.due(start + step, host).saturating_duration_since(begin), self.hit_sound(hit)?)))
+                .filter_map(|(step, hit)| {
+                    let make = || self.hit_sound(hit).map(Rc::from);
+                    let sound = if let Hit::Pad { pad, .. } = hit { pads.entry(pad).or_insert_with(make).clone() } else { make() };
+                    Some((step, sound?))
+                })
                 .collect();
+            let steps = (0..bars).flat_map(|n| bar.iter().map(move |(step, sound)| (n * STEPS as u64 + step, Rc::clone(sound))));
+            let parts: Vec<_> = steps.map(|(step, sound)| (self.due(start + step, host).saturating_duration_since(begin), sound)).collect();
             if !parts.is_empty()
-                && let Err(why) = self.sound(song(parts), None, begin, host)
+                && let Err(why) = self.sound(song(parts), Some(PATTERN), begin, host)
             {
                 return host.report.note(why);
             }
@@ -820,7 +844,7 @@ fn in_bar(step: u64) -> usize {
 }
 
 /// Sounds, each with when it begins, as one that a speaker takes whole.
-fn song(parts: Vec<(Duration, Vec<i16>)>) -> Vec<i16> {
+fn song(parts: Vec<(Duration, impl AsRef<[i16]>)>) -> Vec<i16> {
     let samples = |t: Duration| usize::try_from(t.as_micros() * u128::from(SAMPLE_RATE) / 1_000_000).unwrap_or(usize::MAX);
     let mut song = tune::mixed(parts.into_iter().map(|(at, sound)| (samples(at), sound)));
     if ms(length(&song)) > MAX_SOUND_MS {

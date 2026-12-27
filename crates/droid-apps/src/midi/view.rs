@@ -231,7 +231,11 @@ impl Midi {
         }
         let (sign, name) = self.on_pad(pad);
         let (first, rest) = halves(&name);
-        let rest = if missing { "missing".into() } else { rest };
+        let rest = match missing {
+            true if self.is_still(pad) => "no move".into(),
+            true => "missing".into(),
+            false => rest,
+        };
         c.label((x, y + 6, w, 14), 2, ink, &format!("{} {sign}", pad % (PADS / 2) + 1));
         c.label((x, y + 26, w, 14), 2, ink, &first);
         c.label((x, y + 44, w, 14), 2, ink, &rest);

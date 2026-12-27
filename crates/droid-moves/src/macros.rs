@@ -24,7 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,6 +78,39 @@ impl Kind {
     }
 }
 
+type Made = Result<Vec<i16>, String>;
+
+/// A sound that is made when it is first needed, and kept: 48 kHz mono.
+#[derive(Clone, Debug)]
+pub struct Samples(Arc<LazyLock<Made, Box<dyn FnOnce() -> Made + Send>>>);
+
+impl Samples {
+    #[must_use]
+    pub fn new(make: impl FnOnce() -> Made + Send + 'static) -> Samples {
+        Samples(Arc::new(LazyLock::new(Box::new(make))))
+    }
+
+    /// The sound. This waits until it is made.
+    ///
+    /// # Errors
+    /// Why there is none.
+    pub fn get(&self) -> Result<&[i16], String> {
+        LazyLock::force(&self.0).as_deref().map_err(Clone::clone)
+    }
+
+    /// Whether it was needed before.
+    #[must_use]
+    pub fn is_made(&self) -> bool {
+        LazyLock::get(&self.0).is_some()
+    }
+}
+
+impl PartialEq for Samples {
+    fn eq(&self, other: &Samples) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One macro, as `macros.json` holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Macro {
@@ -89,6 +122,9 @@ pub struct Macro {
     /// expanded when it was saved); empty for a sound.
     #[serde(default)]
     pub moves: Vec<[f64; 3]>,
+    /// A sound that is there as samples, not as text. Never in a file.
+    #[serde(skip)]
+    pub samples: Option<Samples>,
     /// Shipped with the app: it cannot be changed or deleted. Never in a file.
     #[serde(skip)]
     pub builtin: bool,
@@ -103,6 +139,7 @@ impl Macro {
             kind: Kind::Moves,
             text: text.to_owned(),
             moves: moves.iter().map(|m| [m.velocity, m.omega, f64::from(m.duration_ms)]).collect(),
+            samples: None,
             builtin: false,
         }
     }
@@ -110,7 +147,13 @@ impl Macro {
     /// A sound macro from its note line.
     #[must_use]
     pub fn sound(name: &str, text: &str) -> Macro {
-        Macro { name: name.to_owned(), kind: Kind::Sound, text: text.to_owned(), moves: Vec::new(), builtin: false }
+        Macro { name: name.to_owned(), kind: Kind::Sound, text: text.to_owned(), moves: Vec::new(), samples: None, builtin: false }
+    }
+
+    /// A sound macro from its samples, for a program that writes its sounds down in its own way.
+    #[must_use]
+    pub fn recorded(name: &str, samples: Samples) -> Macro {
+        Macro { samples: Some(samples), ..Macro::sound(name, "") }
     }
 
     /// The same macro, marked built in.
@@ -790,6 +833,9 @@ impl Resolver for Book {
         let m = self.get(name).ok_or_else(|| format!("{name} is missing"))?;
         if m.kind != Kind::Sound {
             return Err(format!("{} is a move macro: play it with @{}", m.name, m.name));
+        }
+        if let Some(samples) = &m.samples {
+            return samples.get().map(<[i16]>::to_vec);
         }
         sound_samples(&m.text).map_err(|e| format!("{}: {e}", m.name))
     }

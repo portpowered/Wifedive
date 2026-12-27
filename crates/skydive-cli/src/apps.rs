@@ -31,7 +31,8 @@ pub enum Tab {
     RingCamera,
     Roborock,
     Lights,
-    Piano,
+    #[value(alias = "piano")]
+    Midi,
     Clicker,
     #[value(alias = "blackboard")]
     Notes,
@@ -44,7 +45,7 @@ impl Tab {
             Self::RingCamera => "Ring camera",
             Self::Roborock => "Roborock",
             Self::Lights => "Lights",
-            Self::Piano => "Piano",
+            Self::Midi => "MIDI",
             Self::Clicker => "Clicker",
             Self::Notes => "Notes",
             Self::Me => "Me",
@@ -413,10 +414,11 @@ fn run_session(
                     panel.head.announcing = initiating;
                 }
             }
-            if initiating && (!panel.head.announcing || !panel.head.speaker.busy()) {
+            if initiating && (!panel.head.announcing || !panel.head.speaker.announces()) {
                 let state = if !panel.head.announcing {
                     "cancelled"
                 } else if panel.head.speaker.failed() {
+                    panel.stop_music(panel::BROKE_OFF);
                     "failed"
                 } else {
                     "drained"
@@ -428,18 +430,13 @@ fn run_session(
         }
         apply_actions(&mut panel, &rx, timing)?;
         progress.moves = panel.moves;
-        // A turn that begins during the startup cue must not lose most of
-        // its hold while the speaker drains. Keep scripted macros serialized.
-        if panel.pictures > 0 && (!initiating || panel.pressed_direction().is_some() || panel.head.holding()) {
-            panel.gesture_tick();
-            if let Err(e) = panel.head.tick(&mut panel.device, &panel.memory) {
-                timing.error("controller", &e);
-                if (args.view || call.is_some()) && args.ring_macro.is_none() && args.follow.is_none() {
-                    panel.recover_controller(&e);
-                } else {
-                    loop_result = Err(e);
-                    break;
-                }
+        if let Err(e) = panel.turn(panel.pictures > 0 && !initiating) {
+            timing.error("controller", &e);
+            if (args.view || call.is_some()) && args.ring_macro.is_none() && args.follow.is_none() {
+                panel.recover_controller(&e);
+            } else {
+                loop_result = Err(e);
+                break;
             }
         }
         let draw = Instant::now();
@@ -479,6 +476,7 @@ fn run_session(
         std::thread::sleep(super::DRAW_EVERY.saturating_sub(started.elapsed()));
     }
     drop(rx);
+    panel.stop_music("the run ended");
     let interrupted = panel.head.begin_finish(false);
     // Only record input during the run, never during shutdown or homing.
     panel.memory.voice = None;

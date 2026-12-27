@@ -66,7 +66,7 @@ the session was unlocked.
 | 006, 079, 085 · Notes and resume | A live agent moved the camera left 15°, took a picture and moved it to (564, 110). The return reported 15° right. In the second process it opened Notes immediately and appended PANOK based on the existing text. The picture checksum and pin were unchanged. The store contained 287 items. The calls sent 1,898 and 1,094 microphone packets to Skydive with zero dropped input samples. |
 | 046 · Right hold | A 700 ms agent press crossed the automatic hold threshold. The axis Stop round trip was 184 ms. Ring reported a 12° pan, then a 14° correction. The timed response arrived later and was counted once. |
 | 063–064 · Combo authoring and replay | The agent used New, Combo, Preview, Pin and Save to create `wink` with two 200 ms turns and Pop. The first run reported 9° each way. After restart the agent replayed the pinned entry. The turns measured 9° and 17°, then Home corrected 10°. |
-| 068, 075 · Piano | The agent selected Ring, recorded one key, and saved the sound. The draft held one 120 ms event. The WebRTC writer counted six additional 20 ms packets. |
+| 068, 075 · Piano (since replaced by the MIDI tab) | The agent selected Ring, recorded one key, and saved the sound. The draft held one 120 ms event. The WebRTC writer counted six additional 20 ms packets. |
 | 078 · Recorded motion | The saved snapshot and clip showed a 41-pixel horizontal excursion. The final image was displaced 7 pixels horizontally and 0 vertically in the 624 × 331 camera area. The final position estimate was 2° from the origin. |
 | 101–102, 104, 106 · Announcements | Headless and agent calls sent 26 startup packets and 19 shutdown packets on the same RTC session. An isolated headless resume interrupted with SIGINT also drained the farewell. |
 | 110 · Mute | The agent disabled both controls. Termination skipped the cue. Another session using the same temporary device library opened the Mac viewer and received camera video and microphone audio with zero outgoing speaker packets. |
@@ -88,22 +88,22 @@ CLI. A fresh read recovered. A failed or uncertain move is never replayed.
 
 To run the opt-in movement test on a camera with enough clear travel to the
 right, set `RING_ID` to the full endpoint ID first. The test uses real pan,
-estimated Home and one Piano key. It does not connect to a model.
+estimated Home and one key of the MIDI tab. It does not connect to a model.
 
 ```sh
 WIFEDIVE_TEST_RING_ID="$RING_ID" cargo test --release -p skydive-cli \
-  --features viewer,mac-computer --bin wifedive live_hold_release_home_and_piano_route \
+  --features viewer,mac-computer --bin wifedive live_hold_release_home_and_midi_output \
   -- --ignored --nocapture
 ```
 
 The equivalent stationary Roborock check opens the camera without starting
-remote control. The physical docked robot negotiated two-way audio, Piano
-selected Roborock and one key wrote 12 packets. The test also switches back
+remote control. The physical docked robot negotiated two-way audio, the piano that the
+MIDI tab replaces selected Roborock and one key wrote 12 packets. The test also switches back
 to local output.
 
 ```sh
 WIFEDIVE_TEST_ROBOROCK_ID="$ROBOT_ID" cargo test --release -p skydive-cli \
-  --features viewer,mac-computer --bin wifedive live_stationary_roborock_piano_route \
+  --features viewer,mac-computer --bin wifedive live_stationary_roborock_midi_output \
   -- --ignored --nocapture
 ```
 

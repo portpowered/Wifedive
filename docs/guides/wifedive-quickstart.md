@@ -86,7 +86,7 @@ Timings turn on automatically. Use the WAV sample offsets in
 `memories/timings.jsonl` to line up speech with button presses, pan
 receipts and errors. See [recording details](cli.md).
 
-## Macros and piano
+## Macros and MIDI
 
 Run a preset or save and run a named movement and sound. Use `--simulate`
 in place of `--endpoint-id "$RING_ID"` to rehearse without a live camera.
@@ -109,10 +109,12 @@ locally. **Try Ring** sends it to the camera. **Save** keeps it.
   delete mode. A built-in is hidden for this session. **Restore** brings
   back hidden presets. Reassign a cue or edit a dependent macro first.
 
-Open **Piano** from Ring or Roborock to play through the connected speaker
-when available. On macOS choose **Local** for the Mac or **Both** for both
-outputs. Local playback uses macOS `afplay`. A standalone Piano run opens
-without a camera.
+Open **MIDI** from Ring or Roborock to play drums, sound macros and keys through
+the connected speaker when available. Click a pad, then the steps it plays at,
+then **PLAY**. On macOS choose **Local** for the Mac or **Both** for both
+outputs: there a pattern plays once, up to 10 s. Local playback uses macOS
+`afplay`. A standalone MIDI run opens without a camera. See the
+[MIDI tab](cli.md#agent-and-media-settings).
 
 ## Reopen a session and organize Notes
 
@@ -138,7 +140,7 @@ board keeps its original in the session library.
 ## More applications
 
 ```sh
-wifedive run --application piano --session-id room --view --no-agent
+wifedive run --application midi --session-id room --view --no-agent
 wifedive run --application clicker --session-id room --view --no-agent
 wifedive run --application roborock --simulate --session-id robot --view --no-agent
 wifedive run --application lights --endpoint-id "$LIGHT_ID" --session-id lamp --view --no-agent
