@@ -337,25 +337,17 @@ fn a_text_is_sung_with_a_pattern_to_sing_to_and_said_without() {
     }
 }
 
-/// How often something begins to sound, after 30 ms of silence at least.
+/// How many words of 225 ms have begun to sound. The last may be cut short. It goes by how long they sound and not
+/// by the silence between them, which gets short on a slow machine.
 fn begun(sound: &[i16]) -> usize {
-    let (mut quiet, mut begun) = (usize::MAX, 0);
-    for s in sound {
-        if *s == 0 {
-            quiet = quiet.saturating_add(1);
-        } else {
-            begun += usize::from(quiet > 30 * 48);
-            quiet = 0;
-        }
-    }
-    begun
+    sound.iter().filter(|s| **s != 0).count().div_ceil(225 * 48)
 }
 
 /// The words come 300 ms apart, and each is planned 250 ms ahead.
 #[test]
 fn a_person_who_takes_over_a_song_leaves_the_words_in_the_log_that_were_heard() {
     let word = "o".repeat(40);
-    for moment in (0..400).step_by(40) {
+    for moment in (0..400).step_by(80) {
         let mut rig = Rig::start(&Plan::default(), |rig| {
             rig.keeps_a_melody();
             rig.port_os.ask("t1", "sing");

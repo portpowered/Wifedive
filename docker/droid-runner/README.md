@@ -226,7 +226,8 @@ AVX2.
   meanwhile, as beside speech. Turning SING off, the end of the pattern, STOP, a person who takes over, a task that is
   called off and a click on Voice above the tabs end the song. Without a pattern that plays, or keys in it, the text is said. A text that a
   word could not be made of is not sung, and one in a script without spaces, such as Chinese, is said. The log of events
-  has the words that began to sound.
+  has the words that began to sound. A long text on few notes holds back what is written after it, which is left out
+  after 30 seconds.
 
 Measured on one CPU (Xeon) with the container test's mocks: a short sentence is ready in about a quarter
 of a second, and the picture stays at 30 frames a second meanwhile, with single gaps of up to 80 ms. The

@@ -119,9 +119,9 @@ const HANDED_BACK: &str = "The person has handed the device back. It may be some
      on with the tasks below. Whatever else you were asked until now is off.";
 const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
      were asked while they had it.";
-/// What the panel shows once the agent has ended the session.
 /// How the event about the music that played at the end begins: a line of its own, for a run without a MIDI tab to leave out.
 const PLAYED: &str = "Music played until the run ended: ";
+/// What the panel shows once the agent has ended the session.
 const ENDING: &str = "the session is ending";
 const CALLED_OFF: &str = "the task was called off";
 const MOVES_ON: &str = "the session moves to a new container";
