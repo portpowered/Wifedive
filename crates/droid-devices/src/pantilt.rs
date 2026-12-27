@@ -32,16 +32,21 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_DEGREES: f64 = 1.0;
 const MAX_DEGREES: f64 = 360.0;
 
-/// How long after a step the camera is sent the next one. It answers a step after about 0.2 s, while it
+/// How long after a step the camera is sent the next one. It answers a step after [`ANSWER`], while it
 /// still turns, and a step that comes then is answered as done and ignored. Measured on a Ring in
 /// December 2026: with 0.25 s between ups and downs the picture ended two steps off, with 1 s and with 1.9 s
 /// where it began; between 0.25 and 1 s nothing was tried. Its answer cannot show a lost step: it counts
 /// the steps that were sent.
 pub const STEP_TIME: Duration = Duration::from_secs(1);
+/// How long a camera takes to answer a step.
+const ANSWER: Duration = Duration::from_millis(200);
+/// How long it still turns after its answer. A step that is slow to reach it is answered late, and its turn
+/// ends late too.
+pub const STILL_TURNS: Duration = STEP_TIME.saturating_sub(ANSWER);
 /// One step of a Ring. Port OS makes a larger turn of the nearest number of them.
 const STEP_DEGREES: f64 = 15.4;
 /// What each further step of a larger turn adds: Port OS sends it 0.7 s after the answer to the last one.
-const FURTHER_STEP: Duration = Duration::from_millis(900);
+const FURTHER_STEP: Duration = Duration::from_millis(700).saturating_add(ANSWER);
 
 /// How long the camera turns for `degrees` of pan or tilt, in milliseconds: nothing else is sent to it before.
 #[must_use]

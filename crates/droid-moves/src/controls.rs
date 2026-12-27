@@ -43,7 +43,7 @@ use skydive_sim::Bounds;
 use crate::line::{Item, Limits, LineError, MAX_EXPANDED, MAX_TOKENS, compile_token, parse_line, too_long_expanded};
 use crate::moves::{Motion, Steps, step_with, steps_sent};
 use droid_devices::Direction;
-use droid_devices::pantilt::{self, STEP_TIME};
+use droid_devices::pantilt::{self, STILL_TURNS};
 
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
@@ -393,14 +393,22 @@ impl Shared {
         Ok(steps)
     }
 
-    /// Notes that a pan-tilt camera is sent a step that takes `ms`, at `sent_at`, and answers when it is over.
-    /// For any other robot that is now.
-    fn turns_until(&self, sent_at: Duration, ms: u32) -> Duration {
+    /// Notes that a pan-tilt camera turns until `until` at least, and answers when its turn is over. For any
+    /// other robot that is now.
+    fn turns_until(&self, until: Duration) -> Duration {
         let mut state = self.lock();
         if self.robot.pan_tilts() {
-            state.turning_until = sent_at + Duration::from_millis(u64::from(ms));
+            state.turning_until = state.turning_until.max(until);
         }
         state.turning_until
+    }
+
+    /// Sends a step that takes `ms` with `send`. Answers when the turn of a pan-tilt camera is over: a step
+    /// that reached it late is not over at the time planned for it.
+    fn step<T>(&self, ms: u32, send: impl FnOnce() -> T) -> (T, Duration) {
+        self.turns_until(self.clock.now() + Duration::from_millis(u64::from(ms)));
+        let result = send();
+        (result, self.turns_until(self.clock.now() + STILL_TURNS))
     }
 
     fn record(&self, record: &MoveRecord) {
@@ -447,8 +455,7 @@ impl State {
         self.in_flight_ms = 0;
         self.driving_until = now;
         self.hold_until = now;
-        // A camera makes no further step of a larger turn, and finishes the one it is in.
-        self.turning_until = self.turning_until.min(now + STEP_TIME);
+        // Not `turning_until`: Port OS sends the camera the rest of a larger turn's steps after a stop too.
         self.last_action = now;
         if let Some(seq) = self.status.running.take() {
             self.status.last_done = Some(seq);
@@ -456,15 +463,20 @@ impl State {
         self.status.queued_ms = 0;
     }
 
+    /// A macro is held and has begun: what is queued is its pass.
+    fn repeats(&self) -> bool {
+        self.hold.as_ref().is_some_and(|held| held.passes > 0)
+    }
+
     /// What counts toward the most a new line or macro may queue. It ends a hold, whose last pass is no
     /// driving of its own: it only goes first.
     fn ahead_of_new(&self, now: Duration) -> u32 {
-        if self.hold.is_some() { 0 } else { self.ahead_ms(now) }
+        if self.repeats() { 0 } else { self.ahead_ms(now) }
     }
 
     /// Ends a hold whose step was cut short: from there its passes would not come back to where they began.
     fn check_range(&mut self, asked: f64, turned: f64) {
-        if self.hold.is_some() && pantilt::at_the_end(asked, turned) {
+        if self.repeats() && pantilt::at_the_end(asked, turned) {
             self.queue.clear();
             self.end_hold("the camera is at the end of its range");
         }
@@ -1692,13 +1704,11 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         seq
     };
     let sent = Instant::now();
-    let sent_at = shared.clock.now();
     let configured = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     let cmd = step_with(motion, &shared.step_bounds, configured);
     let steps = steps_sent(motion, &cmd, configured);
     let cmd = if shared.robot.pan_tilts() { pantilt::paced(cmd) } else { cmd };
-    let until = shared.turns_until(sent_at, cmd.duration_ms);
-    let result = shared.robot.move_and_wait(seq, cmd);
+    let (result, until) = shared.step(cmd.duration_ms, || shared.robot.move_and_wait(seq, cmd));
     let done = Instant::now();
     {
         let now = shared.clock.now();
@@ -1773,7 +1783,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
             if let Err(e) = played {
                 state.status.last_error = Some(format!("{label}: {e}"));
                 // One that comes too soon after another is left out, on its own or in a hold.
-                if !matches!(e, RobotError::SoundBusy) {
+                if state.repeats() && !matches!(e, RobotError::SoundBusy) {
                     state.end_hold(&e.to_string());
                 }
             }
@@ -1822,8 +1832,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
         let one = *one;
         // A camera's answer says how far it turned.
         let result = if shared.robot.pan_tilts() {
-            shared.turns_until(send.sent_at, one.duration_ms);
-            shared.robot.move_and_wait(seq, one).map(Some)
+            shared.step(one.duration_ms, || shared.robot.move_and_wait(seq, one)).0.map(Some)
         } else {
             shared.robot.send_move(seq, one).map(|()| None)
         };
@@ -1863,8 +1872,7 @@ fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generat
         seq
     };
     let sent = Instant::now();
-    let until = shared.turns_until(shared.clock.now(), pantilt::turn_ms(degrees));
-    let result = shared.robot.tilt(seq, degrees);
+    let (result, until) = shared.step(pantilt::turn_ms(degrees), || shared.robot.tilt(seq, degrees));
     if let Err(e) = &result {
         tracing::warn!(seq, what = %label, error = %e, "tilt failed");
     }
@@ -1955,7 +1963,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<Option<Moved>, RobotEr
             tracing::debug!(seq, what = %label, ok = result.is_ok(), "the reply of a move already taken over");
             // One that has not begun waits for this very answer.
             if let Err(e) = &result
-                && state.hold.as_ref().is_some_and(|held| held.passes > 0)
+                && state.repeats()
             {
                 state.end_hold(&e.to_string());
             }
@@ -1965,7 +1973,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<Option<Moved>, RobotEr
             if let Some(prev) = state.status.running.replace(seq) {
                 state.status.last_done = Some(prev);
             }
-            state.driving_until = sent_at + Duration::from_millis(u64::from(ms));
+            state.driving_until = (sent_at + Duration::from_millis(u64::from(ms))).max(state.turning_until);
             state.status.last_error = None;
             if let Some(moved) = moved {
                 state.check_range(turned_deg, moved.turned_deg);

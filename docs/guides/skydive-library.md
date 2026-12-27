@@ -279,8 +279,10 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
 - **Hold** repeats a macro: switch it on and click the macro, which then begins again every 2 s, or, when
   it takes longer, at the next beat after it is over. A second click lets it go: it finishes the pass it is in.
   Keeping a macro's button pressed repeats it too, until the button comes up. One macro is held at a time, and
-  another takes over once the pass is over. STOP, any other move, an error of the device's, the end of a camera's
-  range, the end of the run and five minutes without a click or a key end a hold too. A command that
+  another takes over once the pass is over. A move line or another macro that is played ends the hold too, and
+  begins when the pass it is in is over; STOP and the move buttons drop the rest of the pass. An error of the
+  device's, the end of a camera's range, the end of the run and five minutes without a click or a key also end a
+  hold. A command that
   may or may not have worked is not sent again. A macro that is missing, takes over 60 s or cannot be
   done by the device is refused with the reason. **ACTIVE**, below the macros (above the tabs of a droid, on each
   of them), shows what repeats; a click there ends it, and it then says how often it ran and why it ended.
@@ -317,7 +319,8 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
   dropped.
 - A pan-tilt camera gets its next step when the last one has had time to finish: it answers while it
   still turns, and ignores a step that comes then. That is 1 s after a step was sent, and 0.9 s more for each
-  further 15 degrees of a turn (`U20` 1 s, `L45` 2.8 s). Its lines are never dropped for want of an action.
+  further 15 degrees of a turn (`U20` 1 s, `L45` 2.8 s), and at least 0.8 s after the step was answered. A STOP
+  does not end a larger turn: the next step waits for all of it. Its lines are never dropped for want of an action.
 
 A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <button> <ms>`,
 `wait <ms>`, `line <tokens>`, `stop` and `home`.

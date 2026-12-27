@@ -533,6 +533,7 @@ impl<'a> Run<'a> {
             self.tell_called_off(task.number);
             if let Some(live) = &self.live {
                 live.app.controls().stop_because("the task was called off");
+                live.app.hush();
             }
         }
         match desired_state {

@@ -129,13 +129,24 @@ fn a_macro_repeats_while_its_button_is_kept_pressed() {
     b.run_ms(3000);
     assert_eq!((b.moves().len(), fill(&b, "macro nod")), (5, MACRO_FILL));
 
+    // STOP forgets a button that is about to repeat, and one that does.
+    for pressed in [100, 300] {
+        b.press("macro nod");
+        b.run_ms(pressed);
+        b.input(Input::Stop);
+        let sent = b.moves().len();
+        b.run_ms(3000);
+        assert_eq!(b.moves().len(), sent, "pressed for {pressed} ms");
+        b.release();
+    }
+
     // A sound is repeated when it is over, and on its own as long as it lasts.
     let begun = b.host.clock.now().as_millis();
     b.press("macro happy");
     b.run_ms(4000);
     b.input(Input::Close);
     let lasts = length(&b.app.book().sound("happy").unwrap());
-    let (at, what) = sent(&b)[5].clone();
+    let (at, what) = sent(&b).into_iter().find(|(at, _)| *at >= begun).unwrap();
     assert_eq!(what, format!("\u{266a}happy W{}", lasts.as_secs_f64()));
     assert!((0..=20).contains(&(at - begun - lasts.as_millis())), "{at} {begun} {lasts:?}");
     let sofar = b.moves().len();

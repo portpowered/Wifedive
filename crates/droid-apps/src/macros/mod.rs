@@ -660,7 +660,8 @@ impl App for Macros {
                 self.focus = None;
             }
             Input::Stop => {
-                self.pressed = None;
+                // It may have begun to repeat since the controls were stopped.
+                self.let_go(host);
                 self.disarm();
             }
             Input::Open => self.disarm(),

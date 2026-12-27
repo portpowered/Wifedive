@@ -2,6 +2,7 @@
 //! vacuum, on a clock that moves only as far as the test lets it.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
 
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,10 @@ struct Device {
     /// When each command came, in milliseconds.
     sent: Mutex<Vec<u128>>,
     head: Mutex<Head>,
+    /// How long the next command takes to reach the camera.
+    late: Mutex<Duration>,
+    /// Holds the next larger turn after its first step, until the test lets it go on.
+    halfway: Mutex<Option<Receiver<()>>>,
     /// The n-th command (1-based) has this answer.
     fails: Option<(usize, RobotError)>,
 }
@@ -78,15 +83,19 @@ impl Device {
     /// Makes the steps of one command as Port OS sends them, and says how many the camera counts.
     fn steps(&self, degrees: f64, axis: impl Fn(&mut Head) -> &mut i32) -> Result<f64, RobotError> {
         self.answer()?;
-        let mut head = self.head.lock().unwrap();
+        self.clock.advance(std::mem::take(&mut *self.late.lock().unwrap()));
         #[allow(clippy::cast_possible_truncation)]
         let count = (degrees.abs() / 15.4).round().max(1.0) as i32;
         let mut counted = 0.0;
         for step in 0..count {
             if step > 0 {
+                if let Some(go_on) = self.halfway.lock().unwrap().take() {
+                    go_on.recv_timeout(DEADLINE).unwrap();
+                }
                 self.clock.advance(Duration::from_millis(700));
             }
             let now = self.clock.now();
+            let mut head = self.head.lock().unwrap();
             if head.top == Some(head.tilt) && degrees > 0.0 {
                 break;
             }
@@ -168,7 +177,15 @@ struct Rig {
 fn rig_of(camera: bool, top: Option<i32>, fails: Option<(usize, RobotError)>) -> Rig {
     let clock = Arc::new(TestClock::default());
     let head = Mutex::new(Head { top, ..Head::default() });
-    let device = Arc::new(Device { clock: Arc::clone(&clock), camera, sent: Mutex::default(), head, fails });
+    let device = Arc::new(Device {
+        clock: Arc::clone(&clock),
+        camera,
+        sent: Mutex::default(),
+        head,
+        late: Mutex::default(),
+        halfway: Mutex::default(),
+        fails,
+    });
     let controls = Controls::start_with_clock(Arc::clone(&device) as Arc<dyn Robot>, Arc::clone(&clock) as Arc<dyn Clock>);
     let news: Arc<Mutex<Vec<HoldNews>>> = Arc::default();
     let told = Arc::clone(&news);
@@ -273,6 +290,52 @@ fn stop_ends_a_line_while_it_waits_for_the_camera() {
     rig.run_to(10_000);
     assert_eq!(rig.sent(), [0, 1000], "the step after a stop waits as well: the camera still turns");
     assert_eq!(rig.head(), (0, 0));
+}
+
+#[test]
+fn a_step_that_reaches_the_camera_late_is_waited_for() {
+    for late in [300, 900] {
+        let rig = camera();
+        *rig.device.late.lock().unwrap() = Duration::from_millis(late);
+        rig.controls.run_line("U20 D20 U20 D20").unwrap();
+        rig.run_to(20_000);
+        let late = u128::from(late);
+        assert_eq!(rig.sent(), [0, 1000 + late, 2000 + late, 3000 + late]);
+        assert_eq!(rig.head(), (0, 0), "{late} ms late");
+    }
+}
+
+#[test]
+fn a_stop_inside_a_larger_turn_does_not_hurry_the_next_step() {
+    let rig = camera();
+    let (go_on, halfway) = channel();
+    *rig.device.halfway.lock().unwrap() = Some(halfway);
+    rig.controls.run_line("L45").unwrap();
+    rig.until("the first step of three", |rig| rig.head() == (1, 0));
+    rig.controls.stop();
+    rig.controls.run_line("R15").unwrap();
+    go_on.send(()).unwrap();
+    rig.run_to(20_000);
+    assert_eq!((rig.sent(), rig.head()), (vec![0, 2800], (2, 0)), "Port OS makes all three, and then the fourth is made");
+}
+
+#[test]
+fn a_hold_that_waits_behind_a_line_changes_nothing_for_it() {
+    // What is queued still counts.
+    let vacuum = rig_of(false, None, None);
+    vacuum.controls.run_line("F0.6 W3").unwrap();
+    vacuum.hold("nod", "F0.1 B0.1");
+    let refused = vacuum.controls.run_line("F0.6").unwrap_err().to_string();
+    assert!(refused.contains("queue full"), "{refused}");
+    assert_eq!(vacuum.controls.status().holding.unwrap().name, "nod", "a refused line ends no hold");
+
+    // The first step comes to the end of the range.
+    let rig = rig_of(true, Some(0), None);
+    rig.controls.run_line("U20 R15").unwrap();
+    rig.hold("sway", "R15 L15");
+    rig.run_to(2500);
+    assert_eq!((rig.sent().len(), rig.head()), (3, (-2, 0)), "the rest of the line, and then the first pass");
+    assert_eq!(rig.controls.status().holding.unwrap().passes, 1);
 }
 
 #[test]
