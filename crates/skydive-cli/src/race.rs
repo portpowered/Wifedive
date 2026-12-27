@@ -4,7 +4,7 @@
 //! the picture showing the target being handed to the call to the click landing on it.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key, Size};
 
@@ -111,10 +111,11 @@ const fn xorshift(state: &mut u64) -> u64 {
     *state
 }
 
-/// Now, in milliseconds since the Unix epoch.
+/// Now, in milliseconds since the Unix epoch: only for the report, to set beside the server's
+/// stamps. Nothing waits on it.
 #[must_use]
 pub fn wall_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+    skydive::sessions::wall_now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
 /// The race's state.
