@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use portos_cloud::agent_runs::{Exit, RunStatus};
 
 use droid_devices::Robot as _;
+use droid_sound::Delivery;
+use serde_json::json;
 
 use super::device::Hold;
 use super::folder::EventKind;
@@ -125,6 +127,7 @@ impl Run<'_> {
         }
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
         self.write_events();
+        self.note_sound();
         self.records.write();
         if end.hurry {
             // The film so far. The last moments are written at the very end, if there is time.
@@ -141,6 +144,14 @@ impl Run<'_> {
             self.report(&exit);
         }
         exit
+    }
+
+    /// Notes in the trace how the sound went out, and nothing of what it was.
+    fn note_sound(&self) {
+        let Some(live) = &self.live else { return };
+        let Delivery { frames, late_frames, longest_stall } = live.slot.delivery();
+        let stall = u64::try_from(longest_stall.as_millis()).unwrap_or(u64::MAX);
+        self.records.trace().row("speaker", json!({ "frames": frames, "late_frames": late_frames, "longest_stall_ms": stall }));
     }
 
     /// Sends the device to its dock, unless it is there or a person who has taken over keeps it.

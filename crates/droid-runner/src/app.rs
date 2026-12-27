@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use droid_apps::canvas::Canvas;
 use droid_apps::notebook::Notebook;
-use droid_apps::piano::saved_sound;
 use droid_devices::Direction;
+use droid_sound::Voices;
+use droid_sound::tune::saved_sound;
 use serde_json::json;
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
@@ -313,10 +314,11 @@ impl App {
         self.shared.ui().end_armed = false;
     }
 
-    /// Gives the panel its tabs: the device, the piano, the notebook, and what the droid is told.
-    pub fn offer_apps(&self, given: Given) {
+    /// Gives the panel its tabs: the device, the piano, the notebook, and what the droid is told. The piano
+    /// sounds on `speaker`, the one of the panel's parts.
+    pub fn offer_apps(&self, speaker: Arc<dyn Voices>, given: Given) {
         let s = &self.shared;
-        *lock(&s.apps) = Some(Apps::new(s.panel, !self.pan_tilts(), Arc::clone(&s.parts.speaker), given));
+        *lock(&s.apps) = Some(Apps::new(s.panel, !self.pan_tilts(), speaker, given));
     }
 
     /// Ends every sound of the piano and lets go of its keys.

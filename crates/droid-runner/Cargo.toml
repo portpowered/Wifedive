@@ -13,8 +13,9 @@ name = "droid-runner"
 path = "src/bin/droid-runner.rs"
 
 [dependencies]
-# The font, the sounds and the tabs that the desktop panel has too.
+# The font and the tabs that the desktop panel has too, and what they, speech and macros sound through.
 droid-apps = { path = "../droid-apps" }
+droid-sound = { path = "../droid-sound" }
 droid-devices = { path = "../droid-devices" }
 droid-model = { path = "../droid-model" }
 skydive = { path = "../skydive" }

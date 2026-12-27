@@ -21,6 +21,8 @@ const VIDEO_BITRATE: u32 = 1_500_000;
 const VIDEO_MAX_FPS: f32 = 30.0;
 /// The Opus bitrate: voice.
 const AUDIO_BITRATE: i32 = 32_000;
+/// The same for a camera's or robot's speaker: speech, effects and instruments, also at the same time.
+const SPEAKER_BITRATE: i32 = 96_000;
 /// The longest Opus packet (120 ms at 48 kHz).
 const MAX_DECODED: usize = 5760;
 /// A pause in the outgoing audio longer than this moves its RTP clock to the wall clock.
@@ -222,7 +224,7 @@ impl AudioOut {
         let mut out = Self::new(tx)?;
         let codec = |e: opus::Error| RtcError::Codec(format!("Opus speaker encoder: {e}"));
         out.encoder.set_application(opus::Application::Audio).map_err(codec)?;
-        out.encoder.set_bitrate(opus::Bitrate::Bits(64_000)).map_err(codec)?;
+        out.encoder.set_bitrate(opus::Bitrate::Bits(SPEAKER_BITRATE)).map_err(codec)?;
         Ok(out)
     }
 
@@ -409,7 +411,9 @@ mod tests {
             let pcm: Vec<_> = data.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect();
             let (tx, _) = std::sync::mpsc::sync_channel(1);
             let before = snr(opus_encoder().unwrap(), &pcm);
-            let after = snr(AudioOut::for_speaker(tx).unwrap().encoder, &pcm);
+            let mut speaker = AudioOut::for_speaker(tx).unwrap().encoder;
+            assert_eq!(speaker.get_bitrate().unwrap(), opus::Bitrate::Bits(96_000));
+            let after = snr(speaker, &pcm);
             eprintln!("{name} Opus round trip: voice {before:.1} dB, speaker {after:.1} dB");
             assert!(after > before, "speaker encoding regressed for {name}");
         }
@@ -432,5 +436,19 @@ mod tests {
         let later = out.rtp_time(t0 + std::time::Duration::from_secs(1));
         assert_eq!(later, 48_000);
         assert_eq!(out.rtp_time(t0 + std::time::Duration::from_secs(1)), 48_960);
+    }
+
+    /// A mixer hands its frames over 80 ms ahead, several at once after a stall, and stops between sounds.
+    #[test]
+    fn audio_rtp_time_counts_on_through_frames_sent_ahead() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = AudioOut::new(tx).unwrap();
+        let t0 = Instant::now();
+        let mut at = |ms| out.rtp_time(t0 + std::time::Duration::from_millis(ms)) / AUDIO_FRAME as u64;
+        assert_eq!([0, 0, 0, 0, 20, 100, 100, 100, 100].map(&mut at), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // A new sound 100 ms after the last frame has played follows on; after a real pause its first frame
+        // has the time it is sent at, and the rest is ahead again.
+        assert_eq!([280, 280].map(&mut at), [9, 10]);
+        assert_eq!([5000, 5000, 5000, 5000, 5020].map(&mut at), [250, 251, 252, 253, 254]);
     }
 }

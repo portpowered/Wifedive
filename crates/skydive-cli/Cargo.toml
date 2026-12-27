@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 droid-apps = { path = "../droid-apps" }
+droid-sound = { path = "../droid-sound" }
 skydive-roborock = { path = "../skydive-roborock" }
 skydive-rtc = { path = "../skydive-rtc" }
 portos-cloud.workspace = true

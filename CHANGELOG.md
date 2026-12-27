@@ -16,6 +16,9 @@ Each release also calls out every change to permissions, data retention, network
   when that one does not answer (`--stun`). It is not part of a release yet.
 - A droid speaks: what its model writes on the picture is said aloud on the device's speaker, with
   Kyutai's Pocket TTS inside the container. `VOICE_FOLDER=off` keeps it silent.
+- A droid speaks while its piano, a tune or a sound macro plays on a camera, and those are quieter
+  meanwhile. The sound to a camera rides out short stalls, holds up to 24 keys at once, and is sent at
+  96 kbit/s instead of 64.
 - A droid hears: the sound of its device's microphone, a camera's or a robot's, goes to the model, also
   while the droid speaks. `MICROPHONE=off` turns that off.
 - `droid-runner instructions` prints what a droid is told by default, and `RUN_CONFIG` can replace those

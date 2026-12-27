@@ -1,12 +1,16 @@
 //! What the model writes is said aloud: with a tone for a voice, a scripted model and a simulated
 //! robot. No voice model, no robot and no account.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::cast_precision_loss)]
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use droid_devices::RobotError;
-use droid_runner::panel::{Field, PanelButton};
+use droid_model::Key;
+use droid_runner::apps::{Tab, TabButton, place};
+use droid_runner::panel::{Field, Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
 use portos_testkit::droid::ToneVoice;
@@ -78,6 +82,96 @@ fn speech_waits_for_another_sound() {
     rig.writes("Hello.");
     until("the words after the notes", || rig.device.played().len() == 2);
     assert_eq!(rig.device.played()[1], ToneVoice::tone("Hello."));
+}
+
+/// How loud a tone of `hz` is in each 50 ms of `sound`.
+fn loudness(sound: &[i16], hz: f64) -> Vec<f64> {
+    let window = |w: &[i16]| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, &x) in w.iter().enumerate() {
+            let (sin, cos) = (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin_cos();
+            (re, im) = (re + f64::from(x) * cos, im + f64::from(x) * sin);
+        }
+        2.0 * f64::hypot(re, im) / w.len() as f64
+    };
+    sound.as_chunks::<2400>().0.iter().map(|w| window(w)).collect()
+}
+
+/// The tone that is said ([`ToneVoice`]), and the E4 of the piano.
+const SAID_HZ: f64 = 480.0;
+const E4_HZ: f64 = 329.63;
+const LOUD: f64 = 2500.0;
+
+/// Holds E4 on the piano of a device that takes sound as it comes, until it sounds.
+fn holds_a_key(rig: &Rig) {
+    rig.device.stream();
+    let on_piano = |button| place(Panel::new(1024, 576), Tab::Piano, button).unwrap();
+    assert!(rig.model.click(place(Panel::new(1024, 576), Tab::Drive, TabButton::Open(Tab::Piano)).unwrap()));
+    assert!(rig.model.hold(&[on_piano(TabButton::Key(4))]));
+    until("the key to sound", || loudness(&rig.device.streamed(), E4_HZ).len() > 3);
+}
+
+/// Waits until nothing more is played; all that was.
+fn all_of_it(rig: &Rig) -> Vec<i16> {
+    let deadline = Instant::now() + support::DEADLINE;
+    let mut last = (rig.device.streamed().len(), Instant::now());
+    while last.1.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "it never ends");
+        let now = rig.device.streamed().len();
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+    }
+    rig.device.streamed()
+}
+
+#[test]
+fn a_sentence_is_said_while_the_piano_plays_which_is_quieter_meanwhile() {
+    let mut rig = Rig::working(&Plan::default());
+    holds_a_key(&rig);
+    // 200 ms each.
+    rig.writes("I am playing the piano for you right now. Can you hear the two of us at one time??");
+    until("both sentences", || loudness(&rig.device.streamed(), SAID_HZ).iter().filter(|&&l| l > LOUD).count() >= 7);
+    let before = rig.device.streamed().len();
+    until("the key to go on", || rig.device.streamed().len() > before + 24_000);
+    assert!(rig.model.key(Key::ESCAPE, true) && rig.model.key(Key::ESCAPE, false));
+    let heard = all_of_it(&rig);
+    assert!(rig.device.played().is_empty(), "nothing goes past the mixer");
+
+    let (said, key) = (loudness(&heard, SAID_HZ), loudness(&heard, E4_HZ));
+    assert!(said.iter().all(|&l| l < 6500.0), "one sentence after the other: {said:?}");
+    let speech: Vec<usize> = (0..said.len()).filter(|&i| said[i] > LOUD).collect();
+    assert!((7..=10).contains(&speech.len()), "{said:?}");
+    // Once the key is all the way down.
+    let (alone, beside) = (key[1], key[speech[2]]);
+    assert!((0.4..0.65).contains(&(beside / alone)), "{beside} beside speech, {alone} alone");
+    let after = key[speech[speech.len() - 1] + 3];
+    assert!((0.85..1.15).contains(&(after / alone)), "{after} after speech, {alone} alone");
+
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    let speaker: Vec<_> = rig.recorded("traces").into_iter().filter(|row| row["kind"] == "speaker").collect();
+    assert_eq!(speaker.len(), 1, "how the sound went out is noted once: {speaker:?}");
+    assert_eq!(speaker[0]["frames"], heard.len() / 960);
+    assert!(speaker[0]["late_frames"].is_u64() && speaker[0]["longest_stall_ms"].as_u64() > Some(0));
+}
+
+#[test]
+fn a_person_who_takes_over_ends_the_piano_and_not_the_sentence() {
+    let rig = Rig::working(&Plan::default());
+    holds_a_key(&rig);
+    let sentence =
+        "This is one long sentence, and it is said to its end, whatever happens to the piano and whoever has the droid in the meantime.";
+    rig.writes(sentence);
+    until("the sentence to begin", || loudness(&rig.device.streamed(), SAID_HZ).iter().any(|&l| l > LOUD));
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    let heard = all_of_it(&rig);
+    let said = loudness(&heard, SAID_HZ).iter().filter(|&&l| l > LOUD).count();
+    let long = sentence.len() / 10;
+    assert!((long - 1..=long + 1).contains(&said), "{said} of {long}");
+    assert!(heard.len() < 48_000 * 7 / 2, "the key is let go well before it would end by itself");
 }
 
 #[test]

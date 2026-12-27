@@ -301,7 +301,8 @@ pub trait Speaker: Send + Sync {
     }
 }
 
-/// A speaker that takes sound frame by frame, at the pace it plays.
+/// A speaker that takes sound frame by frame, at the pace it plays. A few frames ahead of time are fine: they
+/// play one after the other.
 pub trait Line: Send + Sync {
     /// Whether it takes a frame now.
     fn connected(&self) -> bool;

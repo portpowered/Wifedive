@@ -1,6 +1,7 @@
 //! The camera's speaker: the shared mixer, or a clock that stands for a simulated speaker.
 use super::{Device, Failure, Memory, book::Audio, io_failure};
-use droid_apps::{files, mixer::Mixer};
+use droid_apps::files;
+use droid_sound::Mixer;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]

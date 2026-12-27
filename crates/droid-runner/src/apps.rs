@@ -11,16 +11,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, MUTED, Point, RED, Rect, contains};
 use droid_apps::me::{self, Me, Profile, Refused, Running, Stored};
-use droid_apps::mixer::{FRAME, Mixer};
 use droid_apps::notebook::{Album, Notebook};
 use droid_apps::notes::{Edit, Layout, Notes};
 use droid_apps::piano::{self, Instrument, Piano};
 use droid_apps::tabs::Tabs;
-use droid_devices::{CameraFrame, Line, Speaker};
+use droid_devices::{CameraFrame, SilentSpeaker};
+use droid_sound::{Voices, tune};
 
 use crate::panel::Panel;
 
@@ -105,7 +104,7 @@ impl TabButton {
     pub fn label(self) -> String {
         match self {
             TabButton::Open(tab) => format!("{} tab", tab.label()),
-            TabButton::Key(n) => format!("key {}", piano::NOTES[n]),
+            TabButton::Key(n) => format!("key {}", tune::NOTES[n]),
             TabButton::Record => "Record".to_owned(),
             TabButton::Replay => "Play tune".to_owned(),
             TabButton::SaveTune => "Save as macro".to_owned(),
@@ -256,7 +255,7 @@ pub struct Apps {
 
 impl Apps {
     #[must_use]
-    pub fn new(panel: Panel, drives: bool, speaker: Arc<dyn Speaker>, given: Given) -> Apps {
+    pub fn new(panel: Panel, drives: bool, speaker: Arc<dyn Voices>, given: Given) -> Apps {
         let Given { notebook: (book, dir), running, store } = given;
         let device = if drives { Tab::Drive } else { Tab::Camera };
         let desk = book.and_then(|book| match Album::open(&dir, &book) {
@@ -327,7 +326,7 @@ impl Apps {
     /// Says so if a sound broke off since the last time. Answers with what came of reading or saving what
     /// the droid is told, for the timeline.
     pub fn check(&mut self) -> Option<String> {
-        if self.out.mixer.failed() {
+        if self.out.speaker.broke_off() {
             self.message = "The speaker stopped taking sound".into();
         }
         if let Some(why) = self.out.refusals.try_iter().last() {
@@ -372,9 +371,9 @@ impl Apps {
                     return Pressed::Done;
                 };
                 if button == TabButton::SaveTune {
-                    return Pressed::Tune(format!("{}{tune}", piano::TUNE));
+                    return Pressed::Tune(format!("{}{tune}", tune::TUNE));
                 }
-                if let Err(why) = piano::render(&tune).and_then(|sound| self.out.play(sound, None)) {
+                if let Err(why) = tune::render(&tune).and_then(|sound| self.out.play(sound, None)) {
                     self.message = why;
                 }
             }
@@ -524,7 +523,7 @@ impl Apps {
     /// Lets go of everything and ends every sound of the piano.
     pub fn hush(&mut self) {
         self.let_go();
-        self.out.mixer.stop();
+        self.out.speaker.hush();
     }
 
     /// Opens the device's tab.
@@ -566,8 +565,7 @@ fn parts(text: &str) -> impl Iterator<Item = (&str, bool)> {
 
 /// Where the piano sounds.
 struct Out {
-    mixer: Mixer,
-    speaker: Arc<dyn Speaker>,
+    speaker: Arc<dyn Voices>,
     /// A whole sound is on its way to the speaker.
     sending: Arc<AtomicBool>,
     /// Why whole sounds were not played.
@@ -576,9 +574,9 @@ struct Out {
 }
 
 impl Out {
-    fn new(speaker: Arc<dyn Speaker>) -> Out {
+    fn new(speaker: Arc<dyn Voices>) -> Out {
         let (refused, refusals) = channel();
-        Out { mixer: Mixer::default(), speaker, sending: Arc::default(), refused, refusals }
+        Out { speaker, sending: Arc::default(), refused, refusals }
     }
 
     /// Plays a sound on a speaker that takes whole ones only. On a thread of its own: a robot can take
@@ -601,15 +599,10 @@ impl Out {
     }
 
     fn play(&mut self, sound: Vec<i16>, key: Option<usize>) -> Result<(), String> {
-        let Some(line) = self.speaker.line() else {
+        if !self.speaker.mixes() {
             return self.send(sound);
-        };
-        if !line.connected() {
-            return Err(BUSY.to_owned());
         }
-        // An earlier sound that broke off has nothing to do with this one.
-        let _ = self.mixer.failed();
-        self.mixer.play(&Arc::new(Through(Arc::clone(&self.speaker))), sound, Duration::ZERO, key).map_err(str::to_owned)
+        self.speaker.press(sound, key).map_err(|_| BUSY.to_owned())
     }
 }
 
@@ -617,26 +610,11 @@ impl Instrument for Out {
     type Error = String;
     /// A speaker that only takes whole sounds gets a short note: it could not be ended.
     fn sound(&mut self, n: usize, held: bool) -> Result<(), String> {
-        let held = held && self.speaker.line().is_some();
-        self.play(piano::saved_sound(&piano::note(n, held))?, held.then_some(n))
+        let held = held && self.speaker.mixes();
+        self.play(tune::saved_sound(&tune::note(n, held))?, held.then_some(n))
     }
     fn release(&mut self, n: usize) {
-        self.mixer.release(n);
-    }
-}
-
-/// The speaker's line, whichever it has at the moment.
-struct Through(Arc<dyn Speaker>);
-
-impl Line for Through {
-    fn connected(&self) -> bool {
-        self.0.line().is_some_and(Line::connected)
-    }
-    fn send(&self, frame: &[i16; FRAME]) -> bool {
-        self.0.line().is_some_and(|l| l.send(frame))
-    }
-    fn sent(&self) -> u64 {
-        self.0.line().map_or(0, Line::sent)
+        self.speaker.release(n);
     }
 }
 
@@ -658,11 +636,16 @@ pub fn nothing(dir: PathBuf) -> Given {
     Given { notebook: (Ok(Notebook::default()), dir), running: Running::default(), store: Arc::new(NoStore) }
 }
 
+/// A speaker for a panel that is only drawn.
+fn silent() -> Arc<dyn Voices> {
+    Arc::new(droid_sound::Desk::new(Arc::new(SilentSpeaker)))
+}
+
 /// Where the middle of `button` is on a panel whose open tab shows it, for tests and scripts.
 #[must_use]
 pub fn place(panel: Panel, tab: Tab, button: TabButton) -> Option<Point> {
     let drives = tab != Tab::Camera;
-    let mut apps = Apps::new(panel, drives, Arc::new(droid_devices::SilentSpeaker), nothing(PathBuf::new()));
+    let mut apps = Apps::new(panel, drives, silent(), nothing(PathBuf::new()));
     apps.tabs.switch(tab);
     let mut pixels = vec![0; panel.width() as usize * panel.height() as usize * 4];
     let hits = apps.draw(&mut Canvas::new(&mut pixels, panel.width()));
@@ -672,15 +655,15 @@ pub fn place(panel: Panel, tab: Tab, button: TabButton) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
-    use droid_devices::{RobotError, SilentSpeaker};
+    use droid_devices::{RobotError, Speaker};
 
     use super::*;
     use crate::panel::PanelState;
     use crate::panel::writer::WriterView;
 
-    fn apps(dir: &std::path::Path, speaker: Arc<dyn Speaker>) -> Apps {
+    fn apps(dir: &std::path::Path, speaker: Arc<dyn Voices>) -> Apps {
         Apps::new(Panel::new(1024, 576), true, speaker, nothing(dir.to_owned()))
     }
 
@@ -699,7 +682,7 @@ mod tests {
         let panel = Panel::new(1024, 576);
         for writer in [None, Some(WriterView::default())] {
             for tab in [Tab::Drive, Tab::Piano, Tab::Notes, Tab::Me] {
-                let mut apps = apps(dir.path(), Arc::new(SilentSpeaker));
+                let mut apps = apps(dir.path(), silent());
                 apps.press(TabButton::Open(tab), None);
                 let mut pixels = vec![0; 1024 * 576 * 4];
                 let hits = apps.draw(&mut Canvas::new(&mut pixels, 1024));
@@ -731,7 +714,7 @@ mod tests {
     fn a_slow_port_os_does_not_hold_the_panel_up() {
         let (let_go, held) = channel();
         let given = Given { store: Arc::new(Slow(Mutex::new(held))), ..nothing(PathBuf::new()) };
-        let mut apps = Apps::new(Panel::new(1024, 576), true, Arc::new(SilentSpeaker), given);
+        let mut apps = Apps::new(Panel::new(1024, 576), true, silent(), given);
         let draws = |apps: &mut Apps| {
             let mut pixels = vec![0; 1024 * 576 * 4];
             apps.draw(&mut Canvas::new(&mut pixels, 1024)).len()
@@ -777,7 +760,7 @@ mod tests {
     #[test]
     fn a_full_notebook_forgets_the_pictures_that_are_on_no_page() {
         let dir = tempfile::tempdir().unwrap();
-        let mut apps = apps(dir.path(), Arc::new(SilentSpeaker));
+        let mut apps = apps(dir.path(), silent());
         let camera = picture();
         apps.press(TabButton::Open(Tab::Notes), None);
         apps.press(TabButton::SavePicture, Some(&camera));
@@ -798,7 +781,7 @@ mod tests {
     #[test]
     fn a_notebook_that_could_not_be_stored_is_asked_for_again() {
         let dir = tempfile::tempdir().unwrap();
-        let mut apps = apps(dir.path(), Arc::new(SilentSpeaker));
+        let mut apps = apps(dir.path(), silent());
         apps.press(TabButton::Open(Tab::Notes), None);
         apps.write("milk\u{8}\u{8}nt");
         assert_eq!(apps.changes().unwrap().page.text, "mint");
@@ -811,7 +794,7 @@ mod tests {
     #[test]
     fn without_a_notebook_the_other_tabs_still_work() {
         let found = Given { notebook: (Err("no".to_owned()), PathBuf::new()), ..nothing(PathBuf::new()) };
-        let mut apps = Apps::new(Panel::new(1024, 576), false, Arc::new(SilentSpeaker), found);
+        let mut apps = Apps::new(Panel::new(1024, 576), false, silent(), found);
         for tab in [Tab::Notes, Tab::Piano, Tab::Camera] {
             assert_eq!(apps.press(TabButton::Open(tab), None), Pressed::Switched);
             apps.write("a");
@@ -849,7 +832,7 @@ mod tests {
     fn a_speaker_that_takes_whole_sounds_gets_short_notes_and_the_whole_tune() {
         let dir = tempfile::tempdir().unwrap();
         let speaker = Arc::new(Whole::default());
-        let mut apps = apps(dir.path(), Arc::clone(&speaker) as Arc<dyn Speaker>);
+        let mut apps = apps(dir.path(), Arc::new(droid_sound::Desk::new(Arc::clone(&speaker) as Arc<dyn Speaker>)));
         apps.press(TabButton::Open(Tab::Piano), None);
         assert_eq!(apps.press(TabButton::SaveTune, None), Pressed::Done);
         assert!(apps.message.contains("Record"));

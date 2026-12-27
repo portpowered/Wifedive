@@ -1,0 +1,677 @@
+//! Overlapping sounds on one speaker that takes a stream of 20 ms frames. No sound from the
+//! microphone enters it.
+//!
+//! Every frame has its time: the first plays at once, and each one 20 ms after the one before it.
+//! The mixer hands frames over [`LEAD`] ahead of that, so a computer that is busy for a moment loses
+//! nothing: the next turn sends what is missing. A longer stall empties the lead. Then the rest of
+//! the sound plays later than planned, from a new start, and the [`Delivery`] counts it. No turn ever
+//! sends more than the lead (4 frames), whatever it missed.
+
+use std::ops::Add;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub use droid_devices::{Line, SOUND_FRAME as FRAME};
+
+use crate::sounds::SAMPLE_RATE;
+
+/// The most sounds at the same time. One more takes the place of the oldest.
+pub const MAX_VOICES: usize = 24;
+const PERIOD: Duration = Duration::from_millis(20);
+/// How far ahead of its time a frame is handed over: 4 frames.
+pub const LEAD: Duration = Duration::from_millis(80);
+/// Fade when a key is let go or a sound makes room for another, in samples (10 ms).
+const RELEASE: usize = 480;
+/// The shortest a key sounds, in samples (120 ms).
+const SHORTEST: usize = 5760;
+/// How long everything else takes to go down to half its loudness when speech begins, and to come
+/// back after it, in samples (50 ms).
+const DUCK: i64 = 2400;
+
+/// How a mixer's frames went out. Nothing of what they sound like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// Frames of 20 ms that were handed over.
+    pub frames: u64,
+    /// Frames whose time had passed when they were handed over: the lead was used up.
+    pub late_frames: u64,
+    /// The longest time between two turns of the sender while something sounded; about 20 ms when all is well.
+    pub longest_stall: Duration,
+}
+
+impl Add for Delivery {
+    type Output = Delivery;
+    fn add(self, other: Delivery) -> Delivery {
+        Delivery {
+            frames: self.frames + other.frames,
+            late_frames: self.late_frames + other.late_frames,
+            longest_stall: self.longest_stall.max(other.longest_stall),
+        }
+    }
+}
+
+/// What a voice is to the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The piano: keys and tunes, any number at once, ended by [`Mixer::hush`].
+    Music,
+    /// A whole sound: one at a time, to its end.
+    Sound,
+    /// Speech: as a whole sound, and what else plays is at half its loudness meanwhile.
+    Speech,
+}
+
+struct Voice {
+    kind: Kind,
+    key: Option<usize>,
+    samples: Vec<i16>,
+    cursor: usize,
+    start: Instant,
+    /// It fades out to make room, and no longer counts.
+    leaving: bool,
+}
+
+impl Voice {
+    fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
+        Voice { kind, key: None, samples, cursor: 0, start, leaving: false }
+    }
+
+    fn left(&self) -> usize {
+        self.samples.len() - self.cursor
+    }
+
+    /// Ends it at sample `end` with a fade.
+    fn fade_out(&mut self, end: usize) {
+        self.samples.truncate(end);
+        for (i, x) in self.samples.iter_mut().rev().take(RELEASE).enumerate() {
+            *x = i16::try_from(i32::from(*x) * i32::try_from(i).unwrap_or(0) / 480).unwrap_or_default();
+        }
+    }
+
+    fn leave(&mut self) {
+        self.key = None;
+        self.leaving = true;
+        // One that is as good as over ends as it would have.
+        if self.left() > RELEASE {
+            self.fade_out(self.cursor + RELEASE);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Mix {
+    voices: Vec<Voice>,
+    /// When the next frame plays, or would have.
+    next: Option<Instant>,
+    /// The sender's last turn, while a stream goes on.
+    turn: Option<Instant>,
+    expected: u64,
+    flush: u8,
+    level: i32,
+    /// How far everything but speech is turned down: none at 0, half at [`DUCK`].
+    duck: i64,
+    tail: Option<Instant>,
+    failed: bool,
+    closed: bool,
+    delivery: Delivery,
+}
+
+impl Mix {
+    /// The frame that plays at `at`; `None` when nothing does.
+    fn frame(&mut self, at: Instant) -> Option<[i16; FRAME]> {
+        let mut sum = [0_i32; FRAME];
+        let mut speech = [0_i32; FRAME];
+        let (mut ready, mut speaking) = (false, false);
+        self.voices.retain_mut(|v| {
+            if v.start > at {
+                return true;
+            }
+            ready = true;
+            speaking |= v.kind == Kind::Speech;
+            let n = FRAME.min(v.left());
+            let into = if v.kind == Kind::Speech { &mut speech } else { &mut sum };
+            for (total, &x) in into.iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
+                *total += i32::from(x);
+            }
+            v.cursor += n;
+            v.left() > 0
+        });
+        if ready {
+            // Flush the Opus lookahead and bridge brief gaps between notes. Without
+            // this the receiver can conceal a missing packet by repeating the tail.
+            self.flush = 6;
+        } else if self.flush > 0 {
+            self.flush -= 1;
+        } else {
+            self.level = 0;
+            self.duck = 0;
+            return None;
+        }
+        for (total, &said) in sum.iter_mut().zip(&speech) {
+            self.duck = if speaking { (self.duck + 1).min(DUCK) } else { (self.duck - 1).max(0) };
+            let others = i64::from(*total) * (2 * DUCK - self.duck) / (2 * DUCK);
+            *total = i32::try_from(others).unwrap_or_default() + said;
+        }
+        Some(limit(&sum, &mut self.level))
+    }
+
+    /// Hands over the frames up to [`LEAD`] from `now`; `false` when one was not taken.
+    fn send(&mut self, line: &dyn Line, now: Instant) -> bool {
+        if let Some(turn) = self.turn {
+            self.delivery.longest_stall = self.delivery.longest_stall.max(now.saturating_duration_since(turn));
+        }
+        let mut next = self.next.unwrap_or(now);
+        if next < now {
+            if self.turn.is_some() {
+                let behind = (now - next).as_nanos().div_ceil(PERIOD.as_nanos());
+                self.delivery.late_frames += u64::try_from(behind).unwrap_or_default();
+            }
+            next = now;
+        }
+        while next < now + LEAD {
+            let Some(frame) = self.frame(next) else { break };
+            if !line.send(&frame) {
+                return false;
+            }
+            self.expected += 1;
+            self.delivery.frames += 1;
+            self.tail = Some(now + Duration::from_millis(100));
+            next += PERIOD;
+        }
+        self.next = Some(next);
+        self.turn = (self.flush > 0).then_some(now);
+        true
+    }
+
+    fn pump(&mut self, line: &dyn Line, now: Instant) {
+        let cut = !self.voices.is_empty() && !line.connected();
+        let mut broke = cut || !self.send(line, now);
+        if let Some(t) = self.tail
+            && now >= t
+        {
+            if line.sent() >= self.expected {
+                self.tail = None;
+            } else if now >= t + Duration::from_millis(350) {
+                broke = true;
+            }
+        }
+        if broke {
+            self.failed = true;
+            // A dropped frame must not poison every later cue's drain target.
+            self.expected = line.sent();
+            self.voices.clear();
+            self.flush = 0;
+            self.duck = 0;
+            self.tail = None;
+            (self.next, self.turn) = (None, None);
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.voices.is_empty() && self.flush == 0 && self.tail.is_none()
+    }
+
+    /// Before a sound is added.
+    fn wake(&mut self, line: &dyn Line) {
+        if self.idle() {
+            // The line may have been opened again since the last sound.
+            self.expected = line.sent();
+        }
+    }
+
+    /// Adds a voice, in the place of the oldest when there are [`MAX_VOICES`]. What is said is never cut.
+    fn add(&mut self, voice: Voice) {
+        if self.voices.iter().filter(|v| !v.leaving).count() >= MAX_VOICES
+            && let Some(oldest) = self.voices.iter().position(|v| !v.leaving && v.kind != Kind::Speech)
+        {
+            if self.voices[oldest].cursor == 0 {
+                self.voices.remove(oldest);
+            } else {
+                self.voices[oldest].leave();
+            }
+        }
+        self.voices.push(voice);
+    }
+
+    /// Plays a whole sound; how long from `now` until it is through. `None` while another of its kind
+    /// plays. One that is through within a lead and a period is followed without a gap: a sound can come that
+    /// much later than it was asked for, and the next one, asked for a sound's length after it, must not
+    /// be refused for that.
+    fn whole(&mut self, kind: Kind, samples: &[i16], now: Instant) -> Option<Duration> {
+        let ahead = self.next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now));
+        let mut voice = Voice::new(kind, Vec::new(), now);
+        if let Some(i) = self.voices.iter().position(|v| v.kind == kind && !v.leaving) {
+            if ahead + length(&self.voices[i].samples[self.voices[i].cursor..]) > LEAD + PERIOD {
+                return None;
+            }
+            voice = self.voices.remove(i);
+            voice.samples.drain(..voice.cursor);
+            voice.cursor = 0;
+        }
+        voice.samples.extend_from_slice(samples);
+        // The sender may take one more period to notice.
+        let through = ahead + PERIOD + length(&voice.samples);
+        self.add(voice);
+        Some(through)
+    }
+
+    fn release(&mut self, key: usize) {
+        for v in self.voices.iter_mut().filter(|v| v.key == Some(key)) {
+            v.key = None;
+            v.fade_out((v.cursor + RELEASE).max(SHORTEST));
+        }
+    }
+}
+
+/// How long `pcm` (48 kHz mono) plays.
+#[must_use]
+pub fn length(pcm: &[i16]) -> Duration {
+    Duration::from_millis(u64::try_from(pcm.len()).unwrap_or(u64::MAX).saturating_mul(1000) / u64::from(SAMPLE_RATE))
+}
+
+// Sum in a wide accumulator before applying gain. Look one frame ahead
+// for peaks, then release gently instead of hard-clipping overlapping keys.
+fn limit(sum: &[i32; FRAME], level: &mut i32) -> [i16; FRAME] {
+    const CEILING: i32 = 26_000;
+    let peak = sum.iter().map(|v| v.abs()).max().unwrap_or_default().max(CEILING);
+    let previous = (*level).max(peak);
+    *level = peak.max(previous - (previous - CEILING) / 6 - 1);
+    let mut out = [0; FRAME];
+    for (i, (&sample, dest)) in sum.iter().zip(&mut out).enumerate() {
+        let t = i32::try_from(i + 1).unwrap_or(960);
+        let gain = previous + (*level - previous) * t / 960;
+        *dest = i16::try_from(i64::from(sample) * i64::from(CEILING) / i64::from(gain)).unwrap_or_default();
+    }
+    out
+}
+
+/// Plays sounds over each other on a [`Line`]. Its thread starts with the first sound and ends
+/// when the mixer is dropped.
+#[derive(Default)]
+pub struct Mixer {
+    inner: Arc<Mutex<Mix>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Mixer {
+    fn state(&self) -> MutexGuard<'_, Mix> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a sound plays, waits, or has not reached the speaker yet.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        !self.state().idle()
+    }
+
+    /// Ends every sound. What has been handed over already, no more than [`LEAD`] and a period, still
+    /// plays.
+    pub fn stop(&self) {
+        self.state().voices.clear();
+    }
+
+    /// Ends every sound but whole ones and speech, as [`Mixer::stop`] does.
+    pub(crate) fn hush(&self) {
+        self.state().voices.retain(|v| v.kind != Kind::Music);
+    }
+
+    /// Whether the line broke off since the last call.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        std::mem::take(&mut self.state().failed)
+    }
+
+    /// How the frames went out so far.
+    #[must_use]
+    pub fn delivery(&self) -> Delivery {
+        self.state().delivery
+    }
+
+    /// Fades out the sounds of `key`.
+    pub fn release(&self, key: usize) {
+        self.state().release(key);
+    }
+
+    /// Plays `samples` (48 kHz mono) on `line` after `delay`, for `key` when a held key may end
+    /// it. Every sound of a mixer goes to the line of the first one. When [`MAX_VOICES`] play, the
+    /// oldest fades out.
+    ///
+    /// # Errors
+    /// The line broke off and nobody asked [`Mixer::failed`] about it yet.
+    pub fn play<L: Line + 'static>(
+        &self,
+        line: &Arc<L>,
+        samples: Vec<i16>,
+        delay: Duration,
+        key: Option<usize>,
+    ) -> Result<(), &'static str> {
+        self.work(line);
+        let mut state = self.state();
+        if state.failed {
+            return Err("Camera speaker interrupted");
+        }
+        state.wake(line.as_ref());
+        state.add(Voice { key, ..Voice::new(Kind::Music, samples, Instant::now() + delay) });
+        Ok(())
+    }
+
+    /// Plays a whole sound of `kind` at once; how long until it is through, or `None` while another of
+    /// that kind plays.
+    pub(crate) fn whole<L: Line + 'static>(&self, line: &Arc<L>, kind: Kind, samples: &[i16]) -> Option<Duration> {
+        self.work(line);
+        let mut state = self.state();
+        state.wake(line.as_ref());
+        state.whole(kind, samples, Instant::now())
+    }
+
+    /// Starts the thread, once.
+    fn work<L: Line + 'static>(&self, line: &Arc<L>) {
+        self.worker.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| {
+            let (shared, line) = (Arc::clone(&self.inner), Arc::clone(line));
+            std::thread::spawn(move || run(&shared, line.as_ref()))
+        });
+    }
+}
+
+fn run(shared: &Mutex<Mix>, line: &dyn Line) {
+    loop {
+        let now = Instant::now();
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                break;
+            }
+            state.pump(line, now);
+        }
+        // Not the frames' clock: a turn sends whatever is due by then.
+        std::thread::sleep(PERIOD.saturating_sub(now.elapsed()));
+    }
+}
+
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        self.state().closed = true;
+        if let Some(t) = self.worker.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    #[test]
+    fn mixes_only_due_voices_and_clears_the_last_block() {
+        let mut mix = Mix::default();
+        let now = Instant::now();
+        for start in [now, now, now + Duration::from_millis(20)] {
+            mix.voices.push(Voice::new(Kind::Music, vec![500; 480], start));
+        }
+        let frame = mix.frame(now).unwrap();
+        assert_eq!((frame[0], frame[480]), (1000, 0));
+        assert_eq!(mix.frame(now + Duration::from_millis(20)).unwrap()[0], 500);
+        assert!(mix.voices.is_empty());
+    }
+
+    #[test]
+    fn overlapping_voices_keep_headroom_and_drain_before_idle() {
+        let mut mix = Mix::default();
+        let start = Instant::now();
+        for value in [25_000, 25_000, -25_000, 24_000] {
+            mix.voices.push(Voice::new(Kind::Music, vec![value; 960], start));
+        }
+        let block = mix.frame(start).unwrap();
+        assert!(block.iter().all(|&v| (25_999..=26_000).contains(&v)));
+        for _ in 0..6 {
+            assert_eq!(mix.frame(start).unwrap(), [0; 960]);
+        }
+        assert!(mix.frame(start).is_none());
+    }
+
+    #[derive(Default)]
+    struct Wire {
+        cut: AtomicBool,
+        frames: AtomicU64,
+        loudest: AtomicU64,
+    }
+    impl Line for Wire {
+        fn connected(&self) -> bool {
+            !self.cut.load(Ordering::Acquire)
+        }
+        fn send(&self, frame: &[i16; FRAME]) -> bool {
+            self.frames.fetch_add(1, Ordering::AcqRel);
+            let peak = frame.iter().map(|x| x.unsigned_abs()).max().unwrap_or_default();
+            self.loudest.fetch_max(u64::from(peak), Ordering::AcqRel);
+            true
+        }
+        fn sent(&self) -> u64 {
+            self.frames.load(Ordering::Acquire)
+        }
+    }
+
+    fn until(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn keys_sound_together_until_released_and_a_cut_line_is_told_once() {
+        let (wire, mixer) = (Arc::new(Wire::default()), Mixer::default());
+        for key in 0..2 {
+            mixer.play(&wire, vec![1000; 48_000 * 60], Duration::ZERO, Some(key)).unwrap();
+        }
+        until("both keys sound", || wire.loudest.load(Ordering::Acquire) == 2000);
+        mixer.release(0);
+        mixer.release(1);
+        until("released keys end", || !mixer.busy());
+        assert!(!mixer.failed());
+
+        wire.cut.store(true, Ordering::Release);
+        mixer.play(&wire, vec![1000; 48_000], Duration::ZERO, None).unwrap();
+        until("a cut line ends the sound", || !mixer.busy());
+        assert!(mixer.play(&wire, vec![1; 9], Duration::ZERO, None).is_err());
+        assert!(mixer.failed() && !mixer.failed());
+        for _ in 0..=MAX_VOICES {
+            mixer.play(&wire, vec![1; 9], Duration::from_secs(60), None).unwrap();
+        }
+        assert_eq!(mixer.state().voices.len(), MAX_VOICES, "the oldest made room");
+        mixer.stop();
+        until("stopped", || !mixer.busy());
+    }
+
+    /// A line that keeps what it is given, and a mix whose clock the test moves.
+    #[derive(Default)]
+    struct Tape(Mutex<Vec<i16>>);
+    impl Line for Tape {
+        fn connected(&self) -> bool {
+            true
+        }
+        fn send(&self, frame: &[i16; FRAME]) -> bool {
+            self.0.lock().unwrap().extend(frame);
+            true
+        }
+        fn sent(&self) -> u64 {
+            (self.0.lock().unwrap().len() / FRAME) as u64
+        }
+    }
+
+    struct Bench {
+        mix: Mix,
+        tape: Tape,
+        start: Instant,
+        /// Milliseconds since the start.
+        at: u64,
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            Bench { mix: Mix::default(), tape: Tape::default(), start: Instant::now(), at: 0 }
+        }
+        fn now(&self) -> Instant {
+            self.start + Duration::from_millis(self.at)
+        }
+        fn music(&mut self, value: i16, len: usize) {
+            let voice = Voice::new(Kind::Music, vec![value; len], self.now());
+            self.mix.add(voice);
+        }
+        fn whole(&mut self, kind: Kind, value: i16, len: usize) -> Option<Duration> {
+            let now = self.now();
+            self.mix.whole(kind, &vec![value; len], now)
+        }
+        /// A turn of the sender, `after` milliseconds from the one before.
+        fn turn(&mut self, after: u64) {
+            self.at += after;
+            let now = self.now();
+            self.mix.pump(&self.tape, now);
+        }
+        fn turns(&mut self, n: usize) {
+            for _ in 0..n {
+                self.turn(20);
+            }
+        }
+        fn frames(&self) -> u64 {
+            self.tape.sent()
+        }
+        fn heard(&self) -> Vec<i16> {
+            self.tape.0.lock().unwrap().clone()
+        }
+    }
+
+    const SECOND: usize = SAMPLE_RATE as usize;
+
+    #[test]
+    fn a_stall_no_longer_than_the_lead_loses_no_time_and_no_frame_is_late() {
+        let mut b = Bench::new();
+        b.music(100, 10 * SECOND);
+        b.turn(0);
+        assert_eq!(b.frames(), 4, "the lead");
+        for stall in [20, 21, 40, 39, 60, 80, 20, 80, 80, 20] {
+            let before = b.frames();
+            b.turn(stall);
+            assert_eq!(b.frames(), b.at.div_ceil(20) + 4, "after a stall of {stall} ms");
+            assert!(b.frames() - before <= 4);
+        }
+        let Delivery { frames, late_frames, longest_stall } = b.mix.delivery;
+        assert_eq!((frames, late_frames, longest_stall), (b.frames(), 0, Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn a_longer_stall_is_counted_and_the_stream_goes_on_from_there() {
+        let mut b = Bench::new();
+        b.music(100, 10 * SECOND);
+        b.turn(0);
+        b.turn(170);
+        assert_eq!(b.frames(), 8, "no more than the lead at once");
+        assert_eq!((b.mix.delivery.late_frames, b.mix.delivery.longest_stall), (5, Duration::from_millis(170)));
+        b.turns(10);
+        assert_eq!((b.frames(), b.mix.delivery.late_frames), (18, 5), "in time from the new start");
+        assert!(b.heard().iter().all(|&x| x == 100), "nothing is left out");
+    }
+
+    #[test]
+    fn a_pause_is_no_stall_and_the_next_sound_comes_at_once() {
+        let mut b = Bench::new();
+        b.music(100, FRAME);
+        b.turn(0);
+        b.turns(20);
+        assert_eq!(b.frames(), 7, "the sound, and six frames to flush the codec");
+        assert!(b.mix.idle());
+        b.turn(5000);
+        b.music(100, FRAME);
+        b.turn(0);
+        assert_eq!(b.frames(), 11);
+        assert_eq!(b.mix.delivery.late_frames, 0);
+        assert!(b.mix.delivery.longest_stall <= PERIOD);
+
+        // One that comes before the last frame has played follows it: the lead does not grow.
+        let mut b = Bench::new();
+        b.music(100, FRAME);
+        b.turn(0);
+        while b.mix.flush > 0 {
+            b.turn(20);
+        }
+        let frames = b.frames();
+        b.music(100, SECOND);
+        b.turn(1);
+        assert!(b.frames() <= frames + 1, "{} frames after {frames}", b.frames());
+        assert_eq!(b.mix.delivery.late_frames, 0);
+    }
+
+    #[test]
+    fn one_voice_too_many_fades_the_oldest_out() {
+        let mut b = Bench::new();
+        assert!(b.whole(Kind::Speech, 0, 10 * SECOND).is_some());
+        b.music(1000, 10 * SECOND);
+        for _ in 2..MAX_VOICES {
+            b.music(0, 10 * SECOND);
+        }
+        b.turn(0);
+        b.turns(5);
+        let before = b.heard().len();
+        b.music(0, 10 * SECOND);
+        b.turns(2);
+        let heard = b.heard();
+        assert_eq!(heard[before - 1], 500, "beside speech");
+        assert!(heard[before..].windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] <= 2), "it fades");
+        assert_eq!(heard[before + RELEASE..].iter().max(), Some(&0));
+        assert_eq!(b.mix.voices.len(), MAX_VOICES);
+        assert!(b.mix.voices.iter().any(|v| v.kind == Kind::Speech), "what is said is not cut");
+    }
+
+    #[test]
+    fn everything_else_goes_down_to_half_while_something_is_said() {
+        let mut b = Bench::new();
+        b.music(10_000, 10 * SECOND);
+        b.turn(0);
+        b.turns(4);
+        let before = b.heard().len();
+        assert_eq!(b.heard()[before - 1], 10_000);
+        assert!(b.whole(Kind::Speech, 0, SECOND / 2).is_some());
+        b.turns(50);
+        let heard = b.heard();
+        assert_eq!(heard[before + 2400], 5000);
+        assert_eq!(heard[before + SECOND / 2 - 1], 5000);
+        assert_eq!(heard[before + SECOND / 2 + 2400], 10_000);
+        assert!(heard.windows(2).all(|w| w[0].abs_diff(w[1]) <= 3), "no step");
+    }
+
+    #[test]
+    fn a_whole_sound_waits_for_its_own_kind_only_and_follows_without_a_gap() {
+        let mut b = Bench::new();
+        let long = SECOND / 2;
+        assert_eq!(b.whole(Kind::Speech, 1000, long), Some(Duration::from_millis(520)));
+        assert!(b.whole(Kind::Sound, 10, long).is_some());
+        assert!(b.whole(Kind::Speech, 1, long).is_none() && b.whole(Kind::Sound, 1, long).is_none());
+        b.turn(0);
+        while b.at < 400 {
+            assert!(b.whole(Kind::Speech, 1, long).is_none(), "after {} ms", b.at);
+            b.turn(20);
+        }
+        let through = b.whole(Kind::Speech, 2000, long).unwrap();
+        assert!((Duration::from_millis(1000)..=Duration::from_millis(1040)).contains(&(through + Duration::from_millis(b.at))));
+        b.turns(60);
+        let heard = b.heard();
+        let second = heard.iter().position(|&x| x >= 2000).unwrap();
+        assert_eq!(second, long, "one after the other, and nothing between");
+        assert!(heard[..second].iter().all(|&x| x < 1100), "not over each other");
+    }
+
+    #[test]
+    fn hush_ends_the_piano_and_nothing_else() {
+        let mixer = Mixer::default();
+        let now = Instant::now();
+        for kind in [Kind::Music, Kind::Sound, Kind::Speech] {
+            mixer.state().add(Voice::new(kind, vec![1; 9], now));
+        }
+        mixer.hush();
+        assert_eq!(mixer.state().voices.iter().map(|v| v.kind).collect::<Vec<_>>(), [Kind::Sound, Kind::Speech]);
+        mixer.stop();
+        assert!(mixer.state().voices.is_empty());
+    }
+}

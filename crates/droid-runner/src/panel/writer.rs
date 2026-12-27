@@ -6,7 +6,7 @@
 //! [`Writer`] is the open macro and what its last check found; the app turns clicks into calls on
 //! it and on the macro book. [`WriterView`] is what the panel draws.
 
-use droid_apps::piano;
+use droid_sound::tune;
 use skydive_sim::trail;
 
 use super::{ADVANCE, BORDER, Canvas, ERROR_TEXT, FIELD_FILL, GLYPH_H, OUTLINE, PanelButton, ROW_LABEL, SMALL_SCALE, narrow, text_width};
@@ -161,7 +161,7 @@ impl Writer {
             },
             Kind::Sound if text.is_empty() => ("type notes like C5 E5 G5 /fast or droid happy 1.5".to_owned(), false, Preview::Empty),
             // Its keys overlap, which the piano roll cannot show.
-            Kind::Sound if text.starts_with(piano::TUNE) => match piano::saved_sound(text) {
+            Kind::Sound if text.starts_with(tune::TUNE) => match tune::saved_sound(text) {
                 Ok(sound) => (tune_summary(text, sound.len()), true, Preview::Empty),
                 Err(e) => (e, false, Preview::Empty),
             },
