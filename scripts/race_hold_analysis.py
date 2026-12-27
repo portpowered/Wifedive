@@ -1,51 +1,124 @@
-"""python hold_analysis.py OUT.json RUN_DIR...   each RUN_DIR has report.json and state.json"""
-import json, sys, statistics as st, random
+#!/usr/bin/env python3
+"""Compare the arms of the click race's timing test (`wifedive run --race --hold-test`).
+
+    python scripts/race_hold_analysis.py ROWS.json CALL_DIR...
+
+Each CALL_DIR holds one call's `report.json` (from `--report`) and `state.json` (from its saved
+session). For every hit it finds the server's command, counts the server steps (reasoning items) up
+to the next command, and prints each arm's share of one-step hits. Ranges are 95 %, from resampling
+whole calls. ROWS.json gets one row a hit. It reads local files only.
+"""
+
+import json
+import random
+import statistics
+import sys
 from pathlib import Path
-rows, skipped = [], 0
-for d in map(Path, sys.argv[2:]):
-    rep, state = json.loads((d/'report.json').read_text()), json.loads((d/'state.json').read_text())
-    items = state['items'] if 'items' in state else state['state']['items']
-    t = lambda k: sorted(i['created']*1000 for i in items if i['kind'] == k)
-    raw, res, rsn = t('command'), t('command_result'), t('reasoning')
-    cmd = [c for i, c in enumerate(raw) if i == 0 or c - raw[i-1] > 1]  # a move and its click share a stamp
-    hits = rep['held']['hits']
-    # this clock minus the server's: the shift that lines the hits up best with the commands
-    near = lambda x: min((x-c for c in cmd), key=abs)
-    off = min((hits[len(hits)//2]['pointer_at']-c for c in cmd), key=lambda o: st.mean(min(abs(near(h['pointer_at']-o)), 200) for h in hits))
-    off += st.median(near(h['pointer_at']-off) for h in hits)
+
+RESAMPLES = 2000
+# A command further than this from the pointer's landing is not the hit's own.
+MATCH_MS = 150
+
+
+def median(values):
+    values = [v for v in values if v is not None]
+    return round(statistics.median(values), 1) if values else None
+
+
+def one_step_share(rows):
+    return 100 * sum(r["steps"] == 1 for r in rows) / len(rows) if rows else float("nan")
+
+
+def nearest(x, points):
+    return min(points, key=lambda p: abs(x - p))
+
+
+def clock_offset(hits, commands):
+    """This computer's clock minus the server's: the shift that lines the hits up best."""
+
+    def misfit(offset):
+        gaps = (abs(h["pointer_at"] - offset - nearest(h["pointer_at"] - offset, commands)) for h in hits)
+        return statistics.mean(min(g, 200) for g in gaps)
+
+    offset = min((hits[len(hits) // 2]["pointer_at"] - c for c in commands), key=misfit)
+    return offset + statistics.median(h["pointer_at"] - offset - nearest(h["pointer_at"] - offset, commands) for h in hits)
+
+
+def call_rows(folder):
+    """The call's hits as rows, and how many had no command of their own or no next command."""
+    hits = json.loads((folder / "report.json").read_text())["held"]["hits"]
+    items = json.loads((folder / "state.json").read_text())["items"]
+
+    def stamps(kind):
+        return sorted(i["created"] * 1000 for i in items if i["kind"] == kind)
+
+    stamped, results, reasoning = stamps("command"), stamps("command_result"), stamps("reasoning")
+    # Commands of one batch share a stamp.
+    commands = [c for i, c in enumerate(stamped) if i == 0 or c - stamped[i - 1] > 1]
+    if not hits or not commands:
+        return [], len(hits)
+    offset = clock_offset(hits, commands)
+    rows, unmatched = [], 0
     for h in hits:
-        i = min(range(len(cmd)), key=lambda i: abs(h['pointer_at']-off-cmd[i]))
-        if i+1 >= len(cmd) or abs(h['pointer_at']-off-cmd[i]) > 150: skipped += 1; continue
-        c, n = cmd[i], cmd[i+1]
-        rs = [r for r in rsn if c+.1 < r <= n+.01]; rr = [r for r in res if c <= r <= n]
-        rows.append(dict(run=d.name, held=h['held'], ms=h['hold_ms'], steps=len(rs), cycle=n-c, first_reason=rs[0]-c if rs else None,
-            deliver=h['pointer_at']-off-c, sent=h['sent_at'] and h['sent_at']-h['hit_at'], shown=h['shown_at'] and h['shown_at']-h['hit_at'],
-            sent_after_cmd=h['sent_at'] and h['sent_at']-off-c, done_after_cmd=h['done_at'] and h['done_at']-off-c,
-            res_first=rr[0]-c if rr else None, res_last=rr[-1]-c if rr else None, n_res=len(rr), seq=len(rows)))
-Path(sys.argv[1]).write_text(json.dumps(rows))
-med = lambda v: round(st.median(v), 1) if v else None
-runs = sorted({r['run'] for r in rows}); arms = sorted({(r['held'], round(r['ms'])) for r in rows})
-pick = lambda a, rs: [r for r in rs if (r['held'], round(r['ms'])) == a]
-share = lambda v: sum(r['steps']==1 for r in v)/len(v) if v else float('nan')
-v_by = {b: {x: [r for r in pick(b, rows) if r['run']==x] for x in runs} for b in arms}
-print('hits', len(rows), 'unmatched', skipped, 'steps', {k: sum(r['steps']==k for r in rows) for k in range(5)})
-for a in arms:
-    v = pick(a, rows); one = [r for r in v if r['steps']==1]; two = [r for r in v if r['steps']==2]
-    boots = []
-    for _ in range(2000):
-        boots.append(share([r for x in random.choices(runs, k=len(runs)) for r in v_by[a][x]]))
-    boots.sort()
-    print(a, 'n', len(v), 'one-step', round(100*share(v),1), '%% range %.0f-%.0f' % (100*boots[50], 100*boots[1949]), 'cycle med', med([r['cycle'] for r in v]),
-        'one', med([r['cycle'] for r in one]), 'two', med([r['cycle'] for r in two]), 'first step', med([r['first_reason'] for r in two]),
-        'sent after hit', med([r['sent'] for r in v if r['sent'] is not None]), 'results at', med([r['res_first'] for r in v if r['res_first'] is not None]), med([r['res_last'] for r in v if r['res_last'] is not None]),
-        'per run', [round(100*share(v_by[a][x])) for x in runs])
-base = [r for r in pick(arms[0], rows) if r['res_last'] is not None]
-for lo, hi in ((0,15),(15,30),(30,60),(60,999)):
-    v = [r for r in base if lo <= r['res_last'] < hi]
-    print('hold nothing, last result', lo, hi, 'n', len(v), 'one-step', round(100*share(v),1), 'command delivery', med([r['deliver'] for r in v]), 'click done->result stamp', med([r['res_last']-r['done_after_cmd'] for r in v if r['done_after_cmd'] is not None]))
-share_of = lambda a, rs: share([r for x in rs for r in v_by[a][x]])
-for a in arms[1:]:
-    d = sorted(share_of(a, rs) - share_of(arms[0], rs) for rs in (random.choices(runs, k=len(runs)) for _ in range(4000)))
-    c = sorted(st.median([r['cycle'] for x in rs for r in v_by[a][x]]) - st.median([r['cycle'] for x in rs for r in v_by[arms[0]][x]]) for rs in (random.choices(runs, k=len(runs)) for _ in range(2000)))
-    print(a, 'against', arms[0], 'one-step points %.1f (%.1f to %.1f)' % (100*(share_of(a, runs)-share_of(arms[0], runs)), 100*d[100], 100*d[3899]),
-        'median cycle ms %.1f (%.1f to %.1f)' % (st.median([r['cycle'] for r in pick(a, rows)])-st.median([r['cycle'] for r in pick(arms[0], rows)]), c[50], c[1949]))
+        at = h["pointer_at"] - offset
+        start = nearest(at, commands)
+        end = next((c for c in commands if c > start), None)
+        if end is None or abs(at - start) > MATCH_MS:
+            unmatched += 1
+            continue
+        steps = [r - start for r in reasoning if start + 0.1 < r <= end + 0.01]
+        answers = [r - start for r in results if start <= r <= end]
+        rows.append(
+            {
+                "call": folder.name,
+                "arm": f"{h['held']} {h['hold_ms']:.0f} ms",
+                "hold_ms": h["hold_ms"],
+                "steps": len(steps),
+                "cycle": end - start,
+                "first_step": steps[0] if steps else None,
+                "sent_after_hit": h["sent_at"] - h["hit_at"] if h["sent_at"] else None,
+                "last_result": answers[-1] if answers else None,
+            }
+        )
+    return rows, unmatched
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    rows, unmatched = [], 0
+    for folder in map(Path, argv[1:]):
+        more, missed = call_rows(folder)
+        rows += more
+        unmatched += missed
+    Path(argv[0]).write_text(json.dumps(rows))
+    calls = sorted({r["call"] for r in rows})
+    arms = sorted({r["arm"] for r in rows}, key=lambda a: next((r["hold_ms"], a) for r in rows if r["arm"] == a))
+    cells = {(a, c): [r for r in rows if r["arm"] == a and r["call"] == c] for a in arms for c in calls}
+    rng = random.Random(1)
+    draws = [rng.choices(calls, k=len(calls)) for _ in range(RESAMPLES)]
+
+    def pooled(arm, of=calls):
+        return [r for c in of for r in cells[arm, c]]
+
+    def spread(measure):
+        values = sorted(measure(d) for d in draws)
+        return f"{values[RESAMPLES // 40]:.1f} to {values[-1 - RESAMPLES // 40]:.1f}"
+
+    print(f"{len(rows)} hits in {len(calls)} calls, {unmatched} unmatched")
+    for arm in arms:
+        mine = pooled(arm)
+        ends = {k: median(r["cycle"] for r in mine if r["steps"] == k) for k in (1, 2)}
+        print(
+            f"{arm}: n {len(mine)}, one-step {one_step_share(mine):.1f} % ({spread(lambda d, a=arm: one_step_share(pooled(a, d)))}),"
+            f" between commands {median(r['cycle'] for r in mine)} ms (one step {ends[1]}, two {ends[2]}),"
+            f" picture sent {median(r['sent_after_hit'] for r in mine)} ms after the hit"
+        )
+    for arm in arms[1:]:
+        change = one_step_share(pooled(arm)) - one_step_share(pooled(arms[0]))
+        across = spread(lambda d, a=arm: one_step_share(pooled(a, d)) - one_step_share(pooled(arms[0], d)))
+        print(f"{arm} against {arms[0]}: {change:+.1f} points of one-step hits ({across})")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
