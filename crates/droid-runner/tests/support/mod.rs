@@ -257,8 +257,13 @@ impl Rig {
     /// Puts a melody on the MIDI tab, before the run: a note on each beat of 0.3 s, and so quiet that nothing is
     /// heard but what is sung to it.
     pub fn keeps_a_melody(&self) {
-        let hits = [(1, 60), (5, 64), (9, 67), (13, 64)];
-        let hits = hits.map(|(step, note)| serde_json::json!({ "step": step, "note": note, "steps": 3, "strength": 100 }));
+        self.keeps_keys(&[(1, 60), (5, 64), (9, 67), (13, 64)], 3);
+    }
+
+    /// The same with these keys, each a step and a note, for so many steps of 75 ms.
+    pub fn keeps_keys(&self, keys: &[(usize, u8)], steps: usize) {
+        let hit = |(step, note): &(usize, u8)| serde_json::json!({ "step": step, "note": note, "steps": steps, "strength": 100 });
+        let hits: Vec<_> = keys.iter().map(hit).collect();
         let state = serde_json::json!({
             "version": 1, "tempo": 200, "swing": 0, "master": 0, "pads": [], "patterns": [{ "name": "A", "hits": hits }],
         });
