@@ -107,6 +107,8 @@ const LEAVE_BEFORE: Duration = Duration::from_mins(1);
 /// looking.
 const RENEW_BEFORE: Duration = Duration::from_mins(10);
 const RENEW_LATEST: Duration = Duration::from_mins(2);
+/// How long before then a macro that is held is waited for no longer: its pass takes a minute at most.
+const RENEW_NOW: Duration = Duration::from_mins(1);
 /// What counts as a quiet moment: not before the tasks at hand count as done, or the next run is handed
 /// them again.
 const LULL: Duration = FINISHED_AFTER;
@@ -255,6 +257,8 @@ struct Run<'a> {
     told: Vec<usize>,
     /// Tasks that were called off while there was no call to say so.
     called_off: Vec<usize>,
+    /// The macro that was held when the run let go of it to end.
+    let_go: Option<String>,
     /// The device moves for a call that is still being made, since then.
     early: Option<Instant>,
     /// Remote control is being left, for the device to be handed back.
@@ -315,6 +319,7 @@ impl<'a> Run<'a> {
             background: String::new(),
             told: Vec::new(),
             called_off: Vec::new(),
+            let_go: None,
             early: None,
             returning: None,
             status: RunStatus::Starting,
@@ -454,7 +459,8 @@ impl<'a> Run<'a> {
             if !on {
                 return;
             }
-            live.app.controls().stop();
+            let why = hold.why();
+            live.app.controls().stop_because(why.split_once(':').map_or(why, |(what, _)| what));
             live.app.hush();
             if let Some(speech) = &live.speech {
                 speech.hush();
@@ -526,7 +532,7 @@ impl<'a> Run<'a> {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
             self.tell_called_off(task.number);
             if let Some(live) = &self.live {
-                live.app.controls().stop();
+                live.app.controls().stop_because("the task was called off");
             }
         }
         match desired_state {
@@ -681,6 +687,7 @@ impl<'a> Run<'a> {
         let app = App::start_with(slot.parts(), self.frames.clone(), panel, Arc::clone(self.records.trace()), &macros)
             .map_err(|e| End::now(ExitReason::InternalError, format!("The panel could not be started: {e}")))?;
         let viewers = Arc::clone(&self.viewers);
+        app.controls().on_hold(self.journal.holds());
         app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
         let asked_to_end = self.asked_to_end.0.clone();
         app.on_end(move || _ = asked_to_end.send(()));
@@ -821,8 +828,17 @@ impl<'a> Run<'a> {
     fn driving(&self) -> bool {
         self.live.as_ref().is_some_and(|live| {
             let status = live.app.controls().status();
-            status.running.is_some() || status.queued_ms > 0 || status.held.is_some() || status.turning.is_some()
+            status.running.is_some()
+                || status.queued_ms > 0
+                || status.held.is_some()
+                || status.turning.is_some()
+                || status.holding.is_some()
         })
+    }
+
+    /// The macro that is held.
+    fn held(&self) -> Option<String> {
+        self.live.as_ref()?.app.controls().status().holding.map(|held| held.name)
     }
 
     /// Says something to the model, if it is there.
@@ -943,6 +959,13 @@ impl<'a> Run<'a> {
             && self.due.keys_end < self.due.session_ends
             && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL)
         {
+            if keys_left > RENEW_NOW
+                && let (Some(name), Some(live)) = (self.held(), &self.live)
+            {
+                live.app.controls().release_hold("the session moves to a new container");
+                self.let_go = Some(name);
+                return Ok(());
+            }
             return Err(End::new(ExitReason::Renew, "One of the run's keys is about to run out"));
         }
         if self.status == RunStatus::Starting {

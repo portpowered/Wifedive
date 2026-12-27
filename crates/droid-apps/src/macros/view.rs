@@ -1,8 +1,8 @@
-//! What of the tab can be clicked, and how it is drawn: the macro row right of the camera (New, Edit
-//! and Rec, the filters, eight macros a page and the page buttons), and under the camera the MOVE and
+//! What of the tab can be clicked, and how it is drawn: the macro row right of the camera (Hold, New,
+//! Edit and Rec, the filters, eight macros a page and the page buttons), and under the camera the MOVE and
 //! NOTES lines with Go and Play, or the writer while a macro is open.
 
-use droid_moves::macros::{Filter, Kind, PAGE_SIZE};
+use droid_moves::macros::{Filter, Kind, Macro, PAGE_SIZE};
 
 use super::{Field, Macros, writer};
 use crate::canvas::{Canvas, Color, Hits, Rect};
@@ -31,6 +31,8 @@ const FIELD_TEXT: Color = [230, 230, 160, 255];
 /// A button or a text field of the tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    /// While it is on, a click on a macro repeats it, and a second one lets it go.
+    Hold,
     /// Opens the writer on a new macro.
     New,
     /// The next macro clicked opens in the writer instead of playing.
@@ -63,13 +65,14 @@ impl Button {
     /// Its rectangle in design pixels.
     pub(super) fn design_rect(self) -> Rect {
         match self {
-            Button::New => (960, 214, 100, 36),
-            Button::Edit => (1066, 214, 100, 36),
-            Button::Rec => (1172, 214, 100, 36),
+            Button::Hold => (924, 214, 84, 36),
+            Button::New => (1012, 214, 84, 36),
+            Button::Edit => (1100, 214, 84, 36),
+            Button::Rec => (1188, 214, 84, 36),
             Button::Filter(f) => (COLUMN_X[0] + 106 * small(Filter::ALL.iter().position(|x| *x == f).unwrap_or(0)), 258, 100, 34),
             Button::Macro(i) => (COLUMN_X[i % 2], GRID_Y + small(i / 2) * ROW_STEP, 208, 44),
-            Button::PagePrev => (COLUMN_X[0], 504, 80, 38),
-            Button::PageNext => (1192, 504, 80, 38),
+            Button::PagePrev => (COLUMN_X[0], 498, 80, 36),
+            Button::PageNext => (1192, 498, 80, 36),
             Button::Field(Field::Move) => (90, 478, 620, 44),
             Button::Field(Field::Notes) => (90, 530, 620, 44),
             Button::Go => (718, 478, 114, 44),
@@ -96,6 +99,7 @@ impl Button {
     /// The words on it when nothing has changed them. A macro has its name, and a field what is typed.
     pub(super) fn label(self) -> &'static str {
         match self {
+            Button::Hold => "Hold",
             Button::New => "New",
             Button::Edit => "Edit",
             Button::Rec => "Rec",
@@ -141,7 +145,9 @@ impl Macros {
         let s = self.scale;
         let lit = |on: bool| on.then_some((PRESSED_FILL, PRESSED_LABEL));
         let recording = self.recording().is_some().then_some((STOP_FILL, LABEL));
-        for (button, colors) in [(Button::New, None), (Button::Edit, lit(self.edit)), (Button::Rec, recording)] {
+        for (button, colors) in
+            [(Button::Hold, lit(self.hold)), (Button::New, None), (Button::Edit, lit(self.edit)), (Button::Rec, recording)]
+        {
             self.paint_button(c, hits, button, button.label(), colors);
         }
         let (_, y, _, h) = Button::New.rect(s);
@@ -152,16 +158,19 @@ impl Macros {
         let book = self.book();
         let page = book.page(self.filter, self.page);
         let sounding = self.sounding.as_ref().map(|(name, _)| name);
+        let is = |name: Option<&String>, m: &Macro| name.is_some_and(|name| name.eq_ignore_ascii_case(&m.name));
         for (i, m) in page.items.iter().filter_map(|name| book.get(name)).take(PAGE_SIZE).enumerate() {
             let colors = match m.kind {
-                _ if sounding.is_some_and(|name| name.eq_ignore_ascii_case(&m.name)) => (PRESSED_FILL, PRESSED_LABEL),
+                _ if is(sounding, m) || is(self.held.as_ref(), m) => (PRESSED_FILL, PRESSED_LABEL),
                 Kind::Sound if sounding.is_some() => (GREYED_FILL, GREYED_LABEL),
                 Kind::Sound => (SOUND_FILL, LABEL),
                 Kind::Moves => (MACRO_FILL, LABEL),
             };
             // `*~wiggle`: `*` when pinned, `~` for moves or a note for a sound.
             let kind = if m.kind == Kind::Moves { '~' } else { '\u{266a}' };
-            let label = format!("{}{kind}{}", if book.is_pinned(&m.name) { "*" } else { "" }, m.name);
+            // And a square on the one that repeats, as on the tabs' strip: a click stops it.
+            let held = if is(self.held.as_ref(), m) { " \u{25a0}" } else { "" };
+            let label = format!("{}{kind}{}{held}", if book.is_pinned(&m.name) { "*" } else { "" }, m.name);
             self.paint_button(c, hits, Button::Macro(i), &label, Some(colors));
         }
         let (px, py, pw, ph) = Button::PagePrev.rect(s);

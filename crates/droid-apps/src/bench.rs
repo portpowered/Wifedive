@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use droid_devices::{Bounds, Camera, CameraFrame};
-use droid_moves::Clock;
+use droid_moves::controls::Holding;
 use droid_moves::line::{Item, Limits, parse_line};
+use droid_moves::{Clock, ControlStatus};
 use droid_sound::Tape;
 use serde_json::Value;
 
@@ -34,8 +35,17 @@ struct Shared {
     tape: Arc<Tape>,
     camera: Mutex<Option<CameraFrame>>,
     moves: Mutex<Vec<(Duration, String)>>,
+    held: Mutex<Option<Held>>,
     notes: Mutex<Vec<String>>,
     rows: Mutex<Vec<(String, Value)>>,
+}
+
+/// A macro held, and when it is played next.
+struct Held {
+    shown: Holding,
+    words: String,
+    every: Duration,
+    due: Duration,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -51,6 +61,7 @@ impl<A: App> Bench<A> {
             tape: Arc::clone(&tape),
             camera: Mutex::new(Some(camera)),
             moves: Mutex::default(),
+            held: Mutex::default(),
             notes: Mutex::default(),
             rows: Mutex::default(),
         });
@@ -129,6 +140,7 @@ impl<A: App> Bench<A> {
     pub fn run_ms(&mut self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
             self.app.tick(&self.host);
+            self.shared.repeat();
             self.tape.turn();
         }
     }
@@ -144,7 +156,8 @@ impl<A: App> Bench<A> {
         self.tape.heard()
     }
 
-    /// What was sent to the queue of moves: the lines as they are, and macros by name.
+    /// What was sent to the queue of moves: the lines as they are, and macros by name, a held one each
+    /// time it is repeated.
     #[must_use]
     pub fn moves(&self) -> Vec<String> {
         lock(&self.shared.moves).iter().map(|(_, what)| what.clone()).collect()
@@ -198,19 +211,53 @@ impl Camera for Shared {
     }
 }
 
-/// A queue that is never full, for a robot with the default limits.
+impl Shared {
+    fn send(&self, what: String) {
+        lock(&self.moves).push((self.tape.now(), what));
+    }
+
+    /// Plays the macro held, when it is time.
+    fn repeat(&self) {
+        if let Some(held) = lock(&self.held).as_mut().filter(|held| held.due <= self.tape.now()) {
+            held.due += held.every;
+            held.shown.passes += 1;
+            self.send(held.words.clone());
+        }
+    }
+}
+
+/// A queue that is never full and takes no time, for a robot with the default limits.
 impl Moves for Shared {
     fn line(&self, text: &str) -> Result<(), String> {
         parse_line(text, &Limits::from(&Bounds::default())).map_err(|e| e.to_string())?;
-        lock(&self.moves).push((self.tape.now(), text.to_owned()));
+        *lock(&self.held) = None;
+        self.send(text.to_owned());
         Ok(())
     }
 
     fn play(&self, items: Vec<Item>, _cap_ms: u32) -> Result<(), String> {
-        let words: Vec<String> = items.iter().map(word).collect();
-        lock(&self.moves).push((self.tape.now(), words.join(" ")));
+        *lock(&self.held) = None;
+        self.send(words(&items));
         Ok(())
     }
+
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
+        let shown = Holding { name: name.to_owned(), passes: 0, releasing: false };
+        *lock(&self.held) = Some(Held { shown, words: words(&items), every, due: self.tape.now() });
+        Ok(())
+    }
+
+    fn release(&self) {
+        *lock(&self.held) = None;
+    }
+
+    fn status(&self) -> ControlStatus {
+        ControlStatus { holding: lock(&self.held).as_ref().map(|held| held.shown.clone()), ..ControlStatus::default() }
+    }
+}
+
+fn words(items: &[Item]) -> String {
+    items.iter().map(word).collect::<Vec<_>>().join(" ")
 }
 
 fn word(item: &Item) -> String {

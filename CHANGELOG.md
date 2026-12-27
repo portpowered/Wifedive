@@ -41,6 +41,12 @@ Each release also calls out every change to permissions, data retention, network
   its owner can turn off; on the desktop they are in the session's folder, in `memories/me.json`. A droid
   without a name picks it there, not on the MOVE line.
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
+- A macro can be held, on the panel of a droid and of `skydive-roborock`: with Hold on, a click repeats it every
+  2 s and a second one lets it go; keeping its button pressed repeats it too, until it comes up. What repeats shows
+  above the tabs, on each of them, and a click there ends it; then it says why it ended. Another move, STOP, an
+  error, the end of a camera's range, a person who takes over and five minutes without a click or a key end it.
+  For a droid's run it is work, with one line at its start and one at its end in the agent's log, and the next run
+  is told of it.
 
 ### Changed
 
@@ -56,6 +62,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- A pan-tilt camera ends where it began after nodding. It answers a step while it still turns and ignores one
+  that comes meanwhile, so a line lost some: each step now goes out a second after the one before it, and later
+  after a turn of several steps. A line for a camera may take a minute, not 6 s, and is not dropped after 10 s
+  without a click; the lengths shown count its turns. `shake` on a camera is `L15 R30 L15`: a Ring turns in steps
+  of 15 degrees, and stayed one off.
 - A camera and a Skydive call connect from a container whose only address is link-local
   (169.254.0.0/16), as some hosts give it. They failed with `the packet path has no ICE candidate` and
   `ICE bad candidate: invalid ip`.

@@ -158,6 +158,7 @@ impl App {
         let pan_tilts = parts.robot.pan_tilts();
         let (mut book, problems) = Book::load(builtins(&limits, pan_tilts), files.own.as_deref(), files.shared.as_deref());
         book.set_limits(limits);
+        book.set_pan_tilts(pan_tilts);
         for p in &problems {
             timeline.row("macros", json!({ "problem": p }));
         }
@@ -362,11 +363,11 @@ impl App {
         self.shared.click(b, "script");
     }
 
-    /// Where the button of that name on the open tab is, if it is there.
+    /// Where the button of that name is, on the open tab or on the strip, if it is there.
     #[must_use]
     pub fn place(&self, name: &str) -> Option<Rect> {
         let hits = self.shared.apps().draw(&mut Canvas::new(&mut [], 0));
-        hits.into_iter().find(|(_, b)| matches!(b, Under::Button(n) if n == name)).map(|(r, _)| r)
+        hits.into_iter().find(|(_, b)| !matches!(b, Under::Tab(_)) && b.name() == name).map(|(r, _)| r)
     }
 
     /// Runs a move line, as if typed into MOVE (a bad token shows on the status line).
@@ -612,9 +613,9 @@ impl PanelInput {
         let s = Arc::clone(&self.shared);
         s.end_armed.store(false, Ordering::Release);
         let name = match &what {
-            Under::Tab(tab) => format!("{} tab", tab.label()),
             // The buttons of the device's tab need no more than their names.
             Under::Button(name) => s.apps().beside().map_or_else(|| name.clone(), |tab| format!("{} {name}", tab.label())),
+            other => other.name(),
         };
         s.trace.input(format!("press {name}"));
         let switched = match what {
@@ -623,6 +624,10 @@ impl PanelInput {
                 let mut apps = s.apps();
                 apps.input(Input::Down(self.pointer));
                 apps.name_tune()
+            }
+            Under::Active(what) => {
+                s.apps().end(what);
+                false
             }
         };
         if switched {

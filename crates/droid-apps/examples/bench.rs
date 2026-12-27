@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let limits = Limits::from(&Bounds::default());
             let mut book = Book::new(builtins(&limits, true));
             book.set_limits(limits);
+            book.set_pan_tilts(true);
             run(Macros::new(PANEL, true, Arc::new(Mutex::new(book))), &script, &out)
         }
         // Its pictures are kept in the folder too.

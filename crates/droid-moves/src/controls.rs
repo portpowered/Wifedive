@@ -43,6 +43,7 @@ use skydive_sim::Bounds;
 use crate::line::{Item, Limits, LineError, MAX_EXPANDED, MAX_TOKENS, compile_token, parse_line, too_long_expanded};
 use crate::moves::{Motion, Steps, step_with, steps_sent};
 use droid_devices::Direction;
+use droid_devices::pantilt::{self, STEP_TIME};
 
 use crate::robot::{BatchLimits, MoveCmd, Moved, Robot, RobotError, Speaker};
 
@@ -58,12 +59,18 @@ pub const IDLE_DROP: Duration = Duration::from_secs(10);
 pub const LEAD: Duration = Duration::from_millis(150);
 /// A press let go within this is a tap (one step); held longer, it turns a pan-tilt camera until it is let go.
 pub const TAP: Duration = Duration::from_millis(150);
+/// A hold ends after this long without an action of the model.
+const HELD_IDLE: Duration = Duration::from_mins(5);
+/// How late a hold's pass may begin and still count for its beat: one as long as the beat ends just after it.
+const LATE: Duration = Duration::from_millis(200);
 /// How often a robot going home is asked whether it is docked.
 const DOCK_POLL: Duration = Duration::from_millis(500);
 /// How deep macros may nest.
 const MAX_DEPTH: usize = 4;
 /// Why a line or macro is refused once the run is ending.
 const ENDING: &str = "the run is ending: nothing new is driven";
+/// Why a hold ended that a move of the model's took over.
+const ANOTHER_MOVE: &str = "another move";
 
 /// A monotonic clock, so tests can run the queue's timing without waiting.
 pub trait Clock: Send + Sync {
@@ -147,6 +154,27 @@ pub struct ControlStatus {
     pub stationary: bool,
     /// A pan-tilt camera: it turns and tilts, and nothing drives.
     pub pan_tilts: bool,
+    /// The macro that is held.
+    pub holding: Option<Holding>,
+    /// Which hold ended last and why, until the next one.
+    pub hold_ended: Option<String>,
+}
+
+/// A macro repeated until it is released ([`Controls::hold`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holding {
+    pub name: String,
+    /// How many times it has begun.
+    pub passes: u32,
+    /// It has been released, and only finishes the pass it is in.
+    pub releasing: bool,
+}
+
+/// The first pass of a hold, or its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldNews {
+    Started { name: String, every: Duration },
+    Ended { name: String, passes: u32, why: String },
 }
 
 /// One move, for the latency timeline.
@@ -175,6 +203,7 @@ pub struct MoveRecord {
 }
 
 type Hook = Box<dyn Fn(MoveRecord) + Send>;
+type HoldHook = Box<dyn Fn(HoldNews) + Send>;
 
 /// One step of a line or macro, once its macros and sounds are looked up.
 #[derive(Clone, Debug)]
@@ -202,7 +231,8 @@ impl Entry {
         match self {
             Entry::Moves(moves) => moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add),
             Entry::Wait(ms) => *ms,
-            Entry::Sound(_) | Entry::Tilt(_) => 0,
+            Entry::Sound(_) => 0,
+            Entry::Tilt(degrees) => pantilt::turn_ms(*degrees),
         }
     }
 }
@@ -216,6 +246,18 @@ struct Queued {
     from_line: bool,
     /// When the line or macro was asked for.
     asked: Instant,
+}
+
+/// A macro that is repeated until something ends it.
+struct Held {
+    name: String,
+    pass: Vec<Queued>,
+    every: Duration,
+    /// When the next pass is due, on the controls' clock, from the first one on.
+    beat: Option<Duration>,
+    passes: u32,
+    /// Why it ends once its pass is over.
+    ending: Option<String>,
 }
 
 /// What a stop or go home asked for, repeated after a send that overlapped it.
@@ -300,6 +342,15 @@ struct State {
     turn: Option<Turn>,
     /// When the last move, step, batch or keep-alive went to the robot, on the controls' clock.
     last_sent: Duration,
+    /// A pan-tilt camera still makes the last step sent to it, and would ignore another.
+    turning_until: Duration,
+    /// Batches whose reply has not come: a hold's next pass waits for it.
+    unanswered: u32,
+    hold: Option<Held>,
+    /// Takes over from `hold` once its pass is over.
+    next_hold: Option<Held>,
+    /// Called under the lock, so a hold's start and end come in order.
+    on_hold: Option<HoldHook>,
 }
 
 struct Shared {
@@ -325,6 +376,31 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The steps of `items`, each as long as the robot needs for it.
+    fn look_up(&self, items: Vec<Item>, budget: &mut Budget) -> Result<Vec<Step>, String> {
+        let resolver = Arc::clone(&self.resolver.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut steps = Vec::new();
+        expand(items, resolver.as_ref(), 0, budget, &mut steps)?;
+        if self.robot.pan_tilts() {
+            for step in &mut steps {
+                if let Step::Move(m) = step {
+                    *m = pantilt::paced(*m);
+                }
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Notes that a pan-tilt camera is sent a step that takes `ms`, at `sent_at`, and answers when it is over.
+    /// For any other robot that is now.
+    fn turns_until(&self, sent_at: Duration, ms: u32) -> Duration {
+        let mut state = self.lock();
+        if self.robot.pan_tilts() {
+            state.turning_until = sent_at + Duration::from_millis(u64::from(ms));
+        }
+        state.turning_until
     }
 
     fn record(&self, record: &MoveRecord) {
@@ -371,11 +447,74 @@ impl State {
         self.in_flight_ms = 0;
         self.driving_until = now;
         self.hold_until = now;
+        // A camera makes no further step of a larger turn, and finishes the one it is in.
+        self.turning_until = self.turning_until.min(now + STEP_TIME);
         self.last_action = now;
         if let Some(seq) = self.status.running.take() {
             self.status.last_done = Some(seq);
         }
         self.status.queued_ms = 0;
+    }
+
+    /// What counts toward the most a new line or macro may queue. It ends a hold, whose last pass is no
+    /// driving of its own: it only goes first.
+    fn ahead_of_new(&self, now: Duration) -> u32 {
+        if self.hold.is_some() { 0 } else { self.ahead_ms(now) }
+    }
+
+    /// Ends a hold whose step was cut short: from there its passes would not come back to where they began.
+    fn check_range(&mut self, asked: f64, turned: f64) {
+        if self.hold.is_some() && pantilt::at_the_end(asked, turned) {
+            self.queue.clear();
+            self.end_hold("the camera is at the end of its range");
+        }
+    }
+
+    /// Ends the hold, and one that waits for it, now: what is left of its pass stays queued.
+    fn end_hold(&mut self, why: &str) {
+        self.next_hold = None;
+        let Some(Held { name, passes, .. }) = self.hold.take().filter(|held| held.passes > 0) else { return };
+        tracing::info!(name, passes, why, "the hold ended");
+        self.status.hold_ended = Some(format!("{name} ended after {passes} time{}: {why}", if passes == 1 { "" } else { "s" }));
+        if let Some(hook) = &self.on_hold {
+            hook(HoldNews::Ended { name, passes, why: why.to_owned() });
+        }
+    }
+
+    /// Once nothing of a hold's last pass is left: queues the next one when it is due, or ends the
+    /// hold. Answers how long to wait first, if there is something to wait for.
+    fn next_pass(&mut self, now: Duration) -> Option<Duration> {
+        let free = self.driving_until.max(self.hold_until).max(self.turning_until);
+        if now < free {
+            return Some(free.saturating_sub(now));
+        }
+        let idle = now.saturating_sub(self.last_action) >= HELD_IDLE;
+        let held = self.hold.as_mut()?;
+        if let Some(why) = held.ending.take().or_else(|| idle.then(|| "no click or key for 5 minutes".to_owned())) {
+            let next = self.next_hold.take();
+            self.end_hold(&why);
+            if next.is_some() {
+                self.status.hold_ended = None;
+            }
+            self.hold = next;
+            return None;
+        }
+        let beat = held.beat.get_or_insert(now);
+        while *beat + LATE < now {
+            *beat += held.every;
+        }
+        if now < *beat {
+            return Some(beat.saturating_sub(now));
+        }
+        *beat += held.every;
+        held.passes += 1;
+        self.queue.extend(held.pass.iter().cloned().map(|entry| Queued { asked: Instant::now(), ..entry }));
+        if held.passes == 1
+            && let Some(hook) = &self.on_hold
+        {
+            hook(HoldNews::Started { name: held.name.clone(), every: held.every });
+        }
+        None
     }
 
     /// Drops everything that has not been sent.
@@ -463,6 +602,11 @@ impl Controls {
                 wanted: None,
                 turn: None,
                 last_sent: now,
+                turning_until: now,
+                unanswered: 0,
+                hold: None,
+                next_hold: None,
+                on_hold: None,
             }),
             wake: Condvar::new(),
             hooks: Mutex::new(Vec::new()),
@@ -582,6 +726,7 @@ impl Controls {
             }
             return;
         }
+        state.end_hold(ANOTHER_MOVE);
         state.end_turn(now);
         state.queue.clear();
         state.status.going_home = false;
@@ -637,6 +782,7 @@ impl Controls {
         if state.phase != Phase::Running || state.status.turning == Some(way) {
             return;
         }
+        state.end_hold(ANOTHER_MOVE);
         state.end_turn(now);
         state.queue.clear();
         state.status.held = None;
@@ -680,7 +826,8 @@ impl Controls {
     ///
     /// # Errors
     /// The first bad token, an unknown macro or sound, or the token that would take the queue past
-    /// 6 s ("queue full"). A refused line queues nothing; the error also shows as `last_error`.
+    /// 6 s, or a minute on a pan-tilt camera, which drives nowhere ("queue full"). A refused line
+    /// queues nothing; the error also shows as `last_error`.
     pub fn run_line(&self, text: &str) -> Result<(), LineError> {
         let result = self.queue_line(text);
         if let Err(e) = &result {
@@ -696,14 +843,14 @@ impl Controls {
         }
         let limits = self.limits();
         parse_line(text, &limits)?;
-        let resolver = Arc::clone(&self.shared.resolver.lock().unwrap_or_else(PoisonError::into_inner));
+        let pan_tilts = self.shared.robot.pan_tilts();
+        let cap_ms = if pan_tilts { MACRO_CAP_MS } else { QUEUE_CAP_MS };
         let mut budget = Budget::default();
         let mut tokens = Vec::new();
         for (index, tok) in text.split_whitespace().enumerate().take(MAX_TOKENS) {
             let refuse = |reason: String| LineError { index, token: tok.to_owned(), reason };
             let items = compile_token(tok, &limits).map_err(refuse)?;
-            let mut steps = Vec::new();
-            expand(items, resolver.as_ref(), 0, &mut budget, &mut steps).map_err(refuse)?;
+            let steps = self.shared.look_up(items, &mut budget).map_err(refuse)?;
             tokens.push((index, tok, steps));
         }
         let asked = Instant::now();
@@ -714,19 +861,20 @@ impl Controls {
         if state.phase != Phase::Running {
             return Err(ending());
         }
-        let mut total = state.ahead_ms(now);
+        let mut total = state.ahead_of_new(now);
         for (index, tok, steps) in &tokens {
             total = total.saturating_add(steps_ms(steps));
-            if total > QUEUE_CAP_MS {
+            if total > cap_ms {
                 return Err(LineError {
                     index: *index,
                     token: (*tok).to_owned(),
-                    reason: format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(QUEUE_CAP_MS)),
+                    reason: format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(cap_ms)),
                 });
             }
         }
         let labelled = tokens.into_iter().flat_map(|(_, tok, steps)| steps.into_iter().map(move |s| (tok.to_owned(), s)));
-        let entries = entries(labelled, self.shared.batch, true, asked);
+        // Nothing drives off when a model goes quiet over a camera's line, so it is never dropped.
+        let entries = entries(labelled, self.shared.batch, !pan_tilts, asked);
         enqueue(&mut state, entries, now);
         drop(state);
         self.shared.wake.notify_all();
@@ -760,16 +908,14 @@ impl Controls {
             self.shared.lock().status.last_error = Some(ENDING.into());
             return Err(ENDING.into());
         }
-        let resolver = Arc::clone(&self.shared.resolver.lock().unwrap_or_else(PoisonError::into_inner));
-        let (mut steps, mut budget) = (Vec::new(), Budget::default());
-        let result = expand(items, resolver.as_ref(), 0, &mut budget, &mut steps).and_then(|()| {
+        let result = self.shared.look_up(items, &mut Budget::default()).and_then(|steps| {
             let now = self.shared.clock.now();
             let mut state = self.shared.lock();
             // The run may have ended while the macro was being looked up.
             if state.phase != Phase::Running {
                 return Err(ENDING.to_owned());
             }
-            let total = state.ahead_ms(now).saturating_add(steps_ms(&steps));
+            let total = state.ahead_of_new(now).saturating_add(steps_ms(&steps));
             if total > cap_ms {
                 return Err(format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(cap_ms)));
             }
@@ -784,13 +930,93 @@ impl Controls {
         result
     }
 
+    /// Holds macro `name`: repeats `items` (already looked up, at their scale), a pass every `every`, until
+    /// something ends it: [`Controls::release_hold`], a stop, any other move, an error of the robot's, the end
+    /// of a camera's range, the end of the run, or five minutes without an [`action`](Self::action). The next
+    /// pass begins only when the last one is over; one that takes longer than `every` leaves beats out.
+    /// Another hold takes over once the pass running is over.
+    ///
+    /// # Errors
+    /// The run is ending or stationary, an unknown macro or sound, more than 60 s, or a move this robot
+    /// cannot make. The error also shows as `last_error`.
+    pub fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
+        let steps = self.shared.look_up(items, &mut Budget::default()).and_then(|steps| self.can_hold(steps));
+        let now = self.shared.clock.now();
+        let mut state = self.shared.lock();
+        let steps = match steps {
+            Ok(steps) if state.phase == Phase::Running => steps,
+            refused => {
+                let why = refused.err().unwrap_or_else(|| ENDING.to_owned());
+                state.refuse(why.clone());
+                return Err(why);
+            }
+        };
+        let pass = entries(steps.into_iter().map(|s| (name.to_owned(), s)), self.shared.batch, false, Instant::now());
+        let new = Held { name: name.to_owned(), pass, every, beat: None, passes: 0, ending: None };
+        take_over(&mut state, now);
+        state.status.hold_ended = None;
+        match &mut state.hold {
+            Some(held) if held.passes > 0 => {
+                held.ending = Some("another hold was started".into());
+                state.next_hold = Some(new);
+            }
+            _ => state.hold = Some(new),
+        }
+        drop(state);
+        self.shared.wake.notify_all();
+        Ok(())
+    }
+
+    /// Whether this robot can make every one of `steps`, before the first pass begins.
+    fn can_hold(&self, steps: Vec<Step>) -> Result<Vec<Step>, String> {
+        let ms = steps_ms(&steps);
+        if self.shared.robot.stationary() {
+            return Err("this run is stationary: nothing moves".into());
+        }
+        if ms > MACRO_CAP_MS {
+            return Err(format!("too long to hold: {} s, at most {} s", secs(ms), secs(MACRO_CAP_MS)));
+        }
+        for step in &steps {
+            match step {
+                Step::Move(m) if self.shared.robot.pan_tilts() => pantilt::pan_of(*m).map(|_| ()).map_err(|e| e.to_string())?,
+                Step::Tilt(_) if !self.shared.robot.pan_tilts() => return Err("this robot does not tilt".into()),
+                _ => {}
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Lets go of the hold: the pass it is in finishes, and no other begins. `why` is told when it ends.
+    pub fn release_hold(&self, why: &str) {
+        let mut state = self.shared.lock();
+        state.next_hold = None;
+        match &mut state.hold {
+            Some(held) if held.passes > 0 => held.ending = Some(why.to_owned()),
+            _ => state.hold = None,
+        }
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+
+    /// Calls `f` when a hold's first pass begins and when the hold ends. It is called under the controls'
+    /// lock: it must not call them.
+    pub fn on_hold(&self, f: impl Fn(HoldNews) + Send + 'static) {
+        self.shared.lock().on_hold = Some(Box::new(f));
+    }
+
     /// STOP: clears the queue, then halts the robot at once (`stop-session`, from the halt
     /// thread), without waiting for a running move's reply; it returns without waiting for the
     /// network. The robot stays in remote control.
     pub fn stop(&self) {
+        self.stop_because("STOP");
+    }
+
+    /// [`Controls::stop`], with why a hold that it ends has ended.
+    pub fn stop_because(&self, why: &str) {
         let now = self.shared.clock.now();
         {
             let mut state = self.shared.lock();
+            state.end_hold(why);
             state.clear(now);
             state.halt = Halt::Stop;
             state.status.going_home = false;
@@ -811,6 +1037,7 @@ impl Controls {
         let now = self.shared.clock.now();
         {
             let mut state = self.shared.lock();
+            state.end_hold("the run is ending");
             state.clear(now);
             state.phase = state.phase.max(Phase::Ending);
             if state.needs_session && state.failed_halt != Some(Halt::Home) {
@@ -842,6 +1069,7 @@ impl Controls {
             if state.phase != Phase::Running {
                 return;
             }
+            state.end_hold(ANOTHER_MOVE);
             state.clear(now);
             state.halt = Halt::Home;
             state.status.going_home = true;
@@ -859,6 +1087,11 @@ impl Controls {
         let state = self.shared.lock();
         let mut status = state.status.clone();
         status.queued_ms = state.ahead_ms(now);
+        status.holding = state.next_hold.as_ref().or(state.hold.as_ref()).map(|held| Holding {
+            name: held.name.clone(),
+            passes: held.passes,
+            releasing: held.ending.is_some(),
+        });
         status
     }
 
@@ -887,6 +1120,7 @@ impl Controls {
         {
             let mut state = self.shared.lock();
             state.phase = Phase::Stopped;
+            state.end_hold("the run is ending");
             state.pending = None;
             state.status.held = None;
             state.queue.clear();
@@ -925,16 +1159,22 @@ impl Drop for Controls {
     }
 }
 
-/// Adds a line's or macro's entries: it takes over a held button and abandons a trip home.
+/// Adds a line's or macro's entries, after what is left of a hold's pass.
 fn enqueue(state: &mut State, entries: Vec<Queued>, now: Duration) {
+    state.end_hold(ANOTHER_MOVE);
+    take_over(state, now);
+    state.queue.extend(entries);
+    state.status.queued_ms = state.ahead_ms(now);
+}
+
+/// A line, macro or hold takes over a held button and abandons a trip home.
+fn take_over(state: &mut State, now: Duration) {
     state.forget_refused();
     state.end_turn(now);
-    state.queue.extend(entries);
     state.last_action = now;
     state.pending = None;
     state.status.held = None;
     state.status.going_home = false;
-    state.status.queued_ms = state.ahead_ms(now);
 }
 
 /// What one line or macro may still expand to: items left, and the sounds already looked up (a
@@ -986,7 +1226,8 @@ fn steps_ms(steps: &[Step]) -> u32 {
         .map(|s| match s {
             Step::Move(m) => m.duration_ms,
             Step::Wait(ms) => *ms,
-            Step::Sound(_) | Step::Tilt(_) => 0,
+            Step::Sound(_) => 0,
+            Step::Tilt(degrees) => pantilt::turn_ms(*degrees),
         })
         .fold(0, u32::saturating_add)
 }
@@ -1082,6 +1323,7 @@ fn run(shared: &Arc<Shared>) {
 }
 
 /// Waits until there is a job, or `None` once shutting down.
+#[allow(clippy::too_many_lines)] // one decision, read top to bottom
 fn next_job(shared: &Shared) -> Option<Job> {
     let mut state = shared.lock();
     loop {
@@ -1117,6 +1359,11 @@ fn next_job(shared: &Shared) -> Option<Job> {
             state.forget_wants();
             continue;
         }
+        if (state.pending.is_some() || state.status.held.is_some() || state.wanted.is_some()) && now < state.turning_until {
+            let left = state.turning_until.saturating_sub(now);
+            state = wait(shared, state, Some(left));
+            continue;
+        }
         let first = state.pending.take();
         if first.is_none()
             && let Some(m) = state.status.held
@@ -1149,7 +1396,7 @@ fn next_job(shared: &Shared) -> Option<Job> {
                 state.queue.pop_front();
                 continue;
             }
-            let due = state.driving_until.saturating_sub(LEAD).max(state.hold_until);
+            let due = state.driving_until.saturating_sub(LEAD).max(state.hold_until).max(state.turning_until);
             if now >= due {
                 if let Some(queued) = state.queue.pop_front() {
                     state.in_flight_ms = queued.entry.ms();
@@ -1162,6 +1409,14 @@ fn next_job(shared: &Shared) -> Option<Job> {
                 continue;
             }
             Some(due.saturating_sub(now))
+        } else if state.hold.is_some() && state.unanswered > 0 {
+            None
+        } else if state.hold.is_some() {
+            let left = state.next_pass(now);
+            if left.is_none() {
+                continue;
+            }
+            left
         } else if state.status.going_home && state.poll_dock {
             if now >= state.next_dock_poll {
                 state.next_dock_poll = now + DOCK_POLL;
@@ -1214,6 +1469,7 @@ fn enter_again(shared: &Shared) -> bool {
             tracing::warn!(error = %e, "remote control did not start again");
             let mut state = shared.lock();
             state.status.last_error = Some(format!("remote control: {e}"));
+            state.end_hold(&format!("remote control: {e}"));
             state.status.held = None;
             state.wanted = None;
             state.status.turning = None;
@@ -1436,9 +1692,12 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         seq
     };
     let sent = Instant::now();
+    let sent_at = shared.clock.now();
     let configured = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     let cmd = step_with(motion, &shared.step_bounds, configured);
     let steps = steps_sent(motion, &cmd, configured);
+    let cmd = if shared.robot.pan_tilts() { pantilt::paced(cmd) } else { cmd };
+    let until = shared.turns_until(sent_at, cmd.duration_ms);
     let result = shared.robot.move_and_wait(seq, cmd);
     let done = Instant::now();
     {
@@ -1464,7 +1723,12 @@ fn send_step(shared: &Shared, motion: Motion, pressed: Instant, generation: u64,
         state.driving_until = state.driving_until.min(now);
         match &result {
             Ok(_) => {
-                state.status.last_done = Some(seq);
+                if now < until {
+                    state.status.running = Some(seq);
+                    state.driving_until = until;
+                } else {
+                    state.status.last_done = Some(seq);
+                }
                 state.status.last_error = None;
             }
             Err(e) => {
@@ -1508,6 +1772,10 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
             state.in_flight_ms = 0;
             if let Err(e) = played {
                 state.status.last_error = Some(format!("{label}: {e}"));
+                // One that comes too soon after another is left out, on its own or in a hold.
+                if !matches!(e, RobotError::SoundBusy) {
+                    state.end_hold(&e.to_string());
+                }
             }
             return;
         }
@@ -1540,6 +1808,7 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
             // The batch's reply comes after it has run: the next is timed by its plan.
             let now = shared.clock.now();
             state.in_flight_ms = 0;
+            state.unanswered += 1;
             if let Some(prev) = state.status.running.replace(seq) {
                 state.status.last_done = Some(prev);
             }
@@ -1550,7 +1819,14 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
     };
     let send = Outgoing { seq, generation, activity, label, asked, sent: Instant::now(), sent_at: shared.clock.now(), moves };
     if let [one] = send.moves.as_slice() {
-        let result = shared.robot.send_move(seq, *one);
+        let one = *one;
+        // A camera's answer says how far it turned.
+        let result = if shared.robot.pan_tilts() {
+            shared.turns_until(send.sent_at, one.duration_ms);
+            shared.robot.move_and_wait(seq, one).map(Some)
+        } else {
+            shared.robot.send_move(seq, one).map(|()| None)
+        };
         finish(shared, send, result);
         return;
     }
@@ -1558,11 +1834,13 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
     // Not joined: a batch answers only after it has run, and nothing waits for it.
     let spawned = std::thread::Builder::new().name("skydive-batch".into()).spawn(move || {
         let result = for_sender.robot.send_batch(send.seq, &send.moves);
-        finish(&for_sender, send, result);
+        finish(&for_sender, send, result.map(|()| None));
     });
     if let Err(e) = spawned {
         tracing::error!(error = %e, "could not start a batch thread");
         let mut state = shared.lock();
+        state.unanswered -= 1;
+        state.end_hold(&format!("controls unavailable: {e}"));
         state.status.last_error = Some(format!("controls unavailable: {e}"));
         state.status.running = None;
         state.queue.clear();
@@ -1571,13 +1849,13 @@ fn send_entry(shared: &Arc<Shared>, queued: Queued, generation: u64, activity: u
     }
 }
 
-/// A tilt, sent unless a stop or go home came first, and recorded as a move. Like a sound it
-/// takes no time in the queue: the next entry waits for its answer.
+/// A tilt, sent unless a stop or go home came first, and recorded as a move. It runs for as long as
+/// the camera turns, which goes on after its answer.
 fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generation: u64) {
     let seq = {
         let mut state = shared.lock();
-        state.in_flight_ms = 0;
         if state.generation != generation {
+            state.in_flight_ms = 0;
             return;
         }
         let seq = state.next_seq;
@@ -1585,26 +1863,33 @@ fn send_tilt(shared: &Shared, label: &str, degrees: f64, asked: Instant, generat
         seq
     };
     let sent = Instant::now();
+    let until = shared.turns_until(shared.clock.now(), pantilt::turn_ms(degrees));
     let result = shared.robot.tilt(seq, degrees);
     if let Err(e) = &result {
         tracing::warn!(seq, what = %label, error = %e, "tilt failed");
     }
     {
         let mut state = shared.lock();
-        if state.generation == generation {
-            if result.is_ok() {
-                // The camera takes its steps in turn: a pan before this one is over too.
-                state.status.running = None;
-                state.driving_until = state.driving_until.min(shared.clock.now());
+        state.in_flight_ms = 0;
+        let stopped = state.generation != generation;
+        match &result {
+            Ok(moved) if !stopped => {
+                state.status.running = Some(seq);
+                state.driving_until = until;
+                state.status.last_error = None;
+                state.check_range(degrees, moved.tilted_deg);
             }
-            state.status.last_error = result.as_ref().err().map(|e| format!("{label}: {e}"));
-            if result.is_err() {
-                state.queue.clear();
+            Ok(_) => state.status.last_done = Some(seq),
+            Err(e) => {
+                if !stopped {
+                    state.status.last_error = Some(format!("{label}: {e}"));
+                    state.queue.clear();
+                    state.end_hold(&e.to_string());
+                }
+                if answered(e) {
+                    state.status.last_done = Some(seq);
+                }
             }
-        }
-        // A move that still runs is done after this one.
-        if state.status.running.is_none() && result.as_ref().err().is_none_or(answered) {
-            state.status.last_done = Some(seq);
         }
     }
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1643,33 +1928,54 @@ struct Outgoing {
 /// the robot starts it after about the same delay each time, so the next move, sent [`LEAD`]
 /// before the planned end (or at once if the reply came later), reaches the robot just before
 /// this one ends.
-fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
+///
+/// `result` holds how far the robot went, where it says so.
+fn finish(shared: &Shared, send: Outgoing, result: Result<Option<Moved>, RobotError>) {
     let Outgoing { seq, generation, activity, label, asked, sent, sent_at, moves } = send;
     let batch = moves.len() > 1;
     let done = Instant::now();
     let now = shared.clock.now();
     let ms = moves.iter().map(|m| m.duration_ms).fold(0, u32::saturating_add);
+    let asked_for = |m: &MoveCmd| {
+        let secs = f64::from(m.duration_ms) / 1000.0;
+        (m.velocity.abs() * secs, (m.omega * secs).to_degrees())
+    };
+    let (distance_m, turned_deg) = moves.iter().map(asked_for).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     let mut state = shared.lock();
-    if !batch {
+    if batch {
+        state.unanswered -= 1;
+    } else {
         state.in_flight_ms = 0;
     }
     let superseded = state.activity != activity;
     match &result {
         _ if halted_since(&mut state, generation, activity) => {}
-        // A later send took over: only its reply counts.
-        _ if superseded => tracing::debug!(seq, what = %label, ok = result.is_ok(), "the reply of a move already taken over"),
-        Ok(()) if batch => state.status.last_error = None,
-        Ok(()) => {
+        // A later send took over: only its reply counts. But no hold repeats a move that failed.
+        _ if superseded => {
+            tracing::debug!(seq, what = %label, ok = result.is_ok(), "the reply of a move already taken over");
+            // One that has not begun waits for this very answer.
+            if let Err(e) = &result
+                && state.hold.as_ref().is_some_and(|held| held.passes > 0)
+            {
+                state.end_hold(&e.to_string());
+            }
+        }
+        Ok(_) if batch => state.status.last_error = None,
+        Ok(moved) => {
             if let Some(prev) = state.status.running.replace(seq) {
                 state.status.last_done = Some(prev);
             }
             state.driving_until = sent_at + Duration::from_millis(u64::from(ms));
             state.status.last_error = None;
+            if let Some(moved) = moved {
+                state.check_range(turned_deg, moved.turned_deg);
+            }
         }
         Err(e) => {
             tracing::warn!(seq, what = %label, error = %e, "move failed");
             state.status.last_error = Some(format!("{label}: {e}"));
             state.queue.clear();
+            state.end_hold(&e.to_string());
             state.driving_until = state.driving_until.min(now);
             if state.status.running == Some(seq) {
                 state.status.running = None;
@@ -1680,12 +1986,7 @@ fn finish(shared: &Shared, send: Outgoing, result: Result<(), RobotError>) {
     state.status.queued_ms = state.ahead_ms(now);
     drop(state);
     shared.wake.notify_all();
-    let asked_for = |m: &MoveCmd| {
-        let secs = f64::from(m.duration_ms) / 1000.0;
-        (m.velocity.abs() * secs, (m.omega * secs).to_degrees())
-    };
-    let (distance_m, turned_deg) = moves.iter().map(asked_for).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    let result = result.map(|()| Moved { seq, distance_m, turned_deg, tilted_deg: 0.0, pose: None });
+    let result = result.map(|moved| moved.unwrap_or(Moved { seq, distance_m, turned_deg, tilted_deg: 0.0, pose: None }));
     let steps = *shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
     shared.record(&MoveRecord { seq, motion: None, steps, held: false, what: label, pressed: asked, sent, done, result });
 }

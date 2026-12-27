@@ -3,10 +3,11 @@
 //! sees goes through its [`Host`], so that a test can stand in for all of it (see [`crate::bench`]).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use droid_devices::Camera;
 use droid_moves::line::Item;
-use droid_moves::{Clock, Controls};
+use droid_moves::{Clock, ControlStatus, Controls};
 use droid_sound::Voices;
 use serde_json::Value;
 
@@ -69,6 +70,18 @@ pub trait Moves: Send + Sync {
     /// # Errors
     /// As [`Moves::line`].
     fn play(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String>;
+
+    /// Repeats a macro, a pass every `every`, until [`Moves::release`] or another move.
+    ///
+    /// # Errors
+    /// As [`Moves::line`].
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String>;
+
+    /// Lets go of the macro held: the pass it is in finishes.
+    fn release(&self);
+
+    /// What the device does.
+    fn status(&self) -> ControlStatus;
 }
 
 impl Moves for Controls {
@@ -78,6 +91,18 @@ impl Moves for Controls {
 
     fn play(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String> {
         self.run_macro_within(items, cap_ms)
+    }
+
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
+        Controls::hold(self, name, items, every)
+    }
+
+    fn release(&self) {
+        self.release_hold("released");
+    }
+
+    fn status(&self) -> ControlStatus {
+        Controls::status(self)
     }
 }
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use droid_moves::Resolver as _;
+use droid_moves::controls::TAP;
 use droid_moves::line::{Item, compile_token};
 use droid_moves::macros::{Book, Filter, Kind, MAX_MOVES_MS, MAX_NAME, Macro, MacroError, Snapshot};
 use droid_moves::sounds::{SAMPLE_RATE, notes};
@@ -26,6 +27,9 @@ pub use self::view::Button;
 
 /// The most characters the MOVE and NOTES lines hold.
 const LINE_MAX: usize = 200;
+
+/// How often a macro that is held begins again.
+const HOLD_EVERY: Duration = Duration::from_secs(2);
 
 /// A text line of the tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +79,16 @@ enum Asks {
     Notes(String),
 }
 
+/// A macro whose button is down, and played once.
+struct Pressed {
+    name: String,
+    /// When it is no click any more.
+    due: Duration,
+    /// It is repeated until the button comes up.
+    held: bool,
+}
+
+#[allow(clippy::struct_excessive_bools)] // switches that go on and off apart
 pub struct Macros {
     scale: Scale,
     pan_tilts: bool,
@@ -85,6 +99,11 @@ pub struct Macros {
     filter: Filter,
     page: usize,
     edit: bool,
+    /// The Hold switch.
+    hold: bool,
+    /// The macro that is repeated.
+    held: Option<String>,
+    pressed: Option<Pressed>,
     writer: Option<Writer>,
     /// New was clicked once over an unsaved draft.
     new_armed: bool,
@@ -109,6 +128,9 @@ impl Macros {
             filter: Filter::default(),
             page: 0,
             edit: false,
+            hold: false,
+            held: None,
+            pressed: None,
             writer: None,
             new_armed: false,
             recording: Recording::default(),
@@ -163,12 +185,12 @@ impl Macros {
         match kind {
             None => host.report.note(format!("{name} is missing")),
             Some(Kind::Sound) => {
-                self.record(&format!("\u{266a}{name}"));
+                self.record(&self.token(name));
                 let sound = self.book().sound(name);
                 self.sound(Asks::Macro(name.to_owned()), sound, host);
             }
             Some(Kind::Moves) => {
-                self.record(&format!("@{name}"));
+                self.record(&self.token(name));
                 // The queue shows why it refuses one.
                 let _ = self.queue(name, 1.0, host);
             }
@@ -250,6 +272,7 @@ impl Macros {
             self.focus = None;
         }
         match b {
+            Button::Hold => self.hold = !self.hold,
             Button::New => self.new_draft(host),
             Button::Edit => self.edit = !self.edit,
             Button::Rec => self.toggle_rec(host),
@@ -298,11 +321,22 @@ impl Macros {
         self.new_armed = false;
     }
 
-    /// Plays a macro, or in edit mode opens it in the writer.
+    /// Plays a macro, repeats it or lets it go; in edit mode opens it in the writer.
     fn clicked(&mut self, i: usize, host: &Host) {
         let Some(name) = self.at(i) else { return };
         if !std::mem::take(&mut self.edit) {
-            return self.play(&name, host);
+            if self.held.as_ref() == Some(&name) {
+                host.moves.release();
+            } else if self.hold {
+                self.record(&self.token(&name));
+                self.repeat(&name, host);
+            } else {
+                // A sound is repeated once it is over; moves wait for each other.
+                let sounds = self.book().sound(&name).map_or(Duration::ZERO, |sound| length(&sound));
+                self.pressed = Some(Pressed { name: name.clone(), due: host.clock.now() + TAP.max(sounds), held: false });
+                self.play(&name, host);
+            }
+            return;
         }
         let book = self.book();
         let opened = book.get(&name).map(|m| Writer::open(m, book.is_own(&name), &book));
@@ -310,6 +344,29 @@ impl Macros {
         if opened.is_some() {
             self.writer = opened;
             self.focus = Some(Field::Text);
+        }
+    }
+
+    /// The move-line token that plays macro `name`.
+    fn token(&self, name: &str) -> String {
+        let sound = self.book().get(name).is_some_and(|m| m.kind == Kind::Sound);
+        format!("{}{name}", if sound { '\u{266a}' } else { '@' })
+    }
+
+    /// Repeats macro `name` until it is let go; `false` when that is refused, which the queue shows.
+    fn repeat(&mut self, name: &str, host: &Host) -> bool {
+        let sound = self.book().sound(name);
+        let items = match sound {
+            Ok(sound) => vec![Item::Sound(name.to_owned()), Item::Wait(u32::try_from(length(&sound).as_millis()).unwrap_or(u32::MAX))],
+            Err(_) => vec![Item::Macro { name: name.to_owned(), scale: 1.0 }],
+        };
+        host.moves.hold(name, items, HOLD_EVERY).is_ok()
+    }
+
+    /// The button of a macro came up.
+    fn let_go(&mut self, host: &Host) {
+        if self.pressed.take().is_some_and(|pressed| pressed.held) {
+            host.moves.release();
         }
     }
 
@@ -517,8 +574,7 @@ impl Macros {
 
     /// Gives a sound to the speaker.
     fn sound(&mut self, what: Asks, sound: Result<Vec<i16>, String>, host: &Host) {
-        let samples = sound.as_ref().map_or(0, Vec::len);
-        let length = Duration::from_millis(u64::try_from(samples).unwrap_or(0) * 1000 / u64::from(SAMPLE_RATE));
+        let length = sound.as_ref().map_or(Duration::ZERO, |sound| length(sound));
         let asked = Asked { what, length };
         match sound.map_or_else(|why| Some(Err(why)), |sound| self.player.play(sound, host)) {
             Some(answer) => self.answered(asked, answer, host),
@@ -555,6 +611,16 @@ impl Macros {
     }
 }
 
+/// The macro that is repeated, until it is let go or something else ends it.
+fn held(host: &Host) -> Option<String> {
+    host.moves.status().holding.filter(|held| !held.releasing).map(|held| held.name)
+}
+
+/// How long a sound lasts.
+fn length(sound: &[i16]) -> Duration {
+    Duration::from_millis(u64::try_from(sound.len()).unwrap_or(0) * 1000 / u64::from(SAMPLE_RATE))
+}
+
 /// Writes the macros file after a change; the change holds for this run when that fails.
 fn write(snapshot: Option<Snapshot>, what: &str, host: &Host) {
     if let Some(Err(e)) = snapshot.map(Snapshot::write) {
@@ -565,7 +631,8 @@ fn write(snapshot: Option<Snapshot>, what: &str, host: &Host) {
 
 impl App for Macros {
     fn guide(&self) -> &'static str {
-        "The first tab has the moves, macros and typed notes."
+        "The first tab has the moves, macros and typed notes. With Hold on there, a click on a macro repeats it until \
+         you click it again."
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<String> {
@@ -586,13 +653,20 @@ impl App for Macros {
             },
             Input::Text(text) => self.write(text, host),
             Input::Key(c, true) => self.write(c.encode_utf8(&mut [0; 4]), host),
+            Input::Up => self.let_go(host),
             Input::Close => {
+                self.let_go(host);
                 self.disarm();
                 self.focus = None;
             }
-            Input::Open | Input::Stop => self.disarm(),
-            Input::Key(_, false) | Input::Drag(_) | Input::Up => {}
+            Input::Stop => {
+                self.pressed = None;
+                self.disarm();
+            }
+            Input::Open => self.disarm(),
+            Input::Key(_, false) | Input::Drag(_) => {}
         }
+        self.held = held(host);
     }
 
     fn tick(&mut self, host: &Host) {
@@ -604,5 +678,12 @@ impl App for Macros {
         if self.sounding.as_ref().is_some_and(|(_, until)| *until <= host.clock.now()) {
             self.sounding = None;
         }
+        if let Some(mut pressed) = self.pressed.take_if(|p| !p.held && p.due <= host.clock.now())
+            && self.repeat(&pressed.name, host)
+        {
+            pressed.held = true;
+            self.pressed = Some(pressed);
+        }
+        self.held = held(host);
     }
 }
