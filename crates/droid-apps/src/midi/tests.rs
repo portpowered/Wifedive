@@ -2,6 +2,8 @@ use droid_devices::moves::Motion;
 use droid_devices::{Bounds, MoveCmd, Moved, Robot, RobotError, Speaker};
 use droid_moves::line::Limits;
 use droid_moves::{Controls, builtins};
+use droid_sound::mixer::LEAD;
+use droid_sound::sing::Word;
 
 use super::*;
 use crate::bench::Bench;
@@ -582,11 +584,11 @@ fn a_speaker_that_takes_whole_sounds_gets_the_pattern_as_a_song() {
 
 #[test]
 fn every_button_is_large_enough_and_on_top_where_it_is_clicked() {
-    let mut b = midi();
+    let mut b = singer();
     b.click("BANK A");
     b.click("6 ~look-around");
     let hits = b.app.draw(&mut Canvas::new(&mut [], 0));
-    assert_eq!(hits.len(), 7 + 8 + 16 + 16 + 2 + 25);
+    assert_eq!(hits.len(), 8 + 8 + 16 + 16 + 2 + 25);
     for ((x, y, w, h), name) in &hits {
         assert!(*w >= 24 && *h >= 32 && x + w <= 669 && y + h <= 523, "{name}");
         assert_eq!(b.names().iter().filter(|n| *n == name).count(), 1, "{name}");
@@ -594,4 +596,279 @@ fn every_button_is_large_enough_and_on_top_where_it_is_clicked() {
         let top = under((cx, cy), |c| b.app.draw(c)).unwrap();
         assert_eq!(top, *name);
     }
+}
+
+/// A droid with a voice, whose pattern plays C4, E4 and G4, each three steps long on its beat. The music itself is
+/// turned all the way down, so that only the voice is heard.
+fn singer() -> Bench<Midi> {
+    let mut state = State::default();
+    state.master = 0;
+    for (step, note) in [(1, 60), (5, 64), (9, 67)] {
+        state.patterns[0].put(Hit::Note { step, note, steps: 3, strength: 100 });
+    }
+    // The lower note of a chord is not sung.
+    state.patterns[0].put(Hit::Note { step: 5, note: 60, steps: 4, strength: 100 });
+    let mut b = Bench::new(PANEL, Midi::new(PANEL, Arc::new(Mutex::new(book())), Ok(state)).with_voice(true));
+    b.run_ms(20);
+    b
+}
+
+/// Words of a voice that buzzes at 120 Hz.
+fn words(count: usize) -> Vec<Word> {
+    let said: Vec<i16> = (0..200 * MS).map(|i| if i % 400 < 40 { 8000 } else { -800 }).collect();
+    vec![Word::new(&said); count]
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // places in a sound of seconds
+fn a_line_is_sung_from_the_next_bar_on_a_word_a_note_and_round_again() {
+    let mut b = singer();
+    b.click("SING");
+    assert!(!b.app.begin_song(), "nothing plays: it is spoken");
+    b.click("PLAY");
+    b.run_ms(400);
+    assert!(b.app.begin_song() && b.app.singing());
+    b.run_ms(1000);
+    b.app.sing(words(5));
+    b.run_ms(4300);
+    assert!(b.app.singing());
+    b.run_ms(1000);
+    assert!(!b.app.singing() && b.app.playing().is_some(), "it is through, and the music goes on");
+    assert_eq!(b.app.sung(), 5);
+    let sound = b.sound();
+    let found = onsets(&sound, 0);
+    assert_onsets(&found, &[0.0, 600.0, 1200.0, 2400.0, 3000.0]);
+    // PLAY was clicked at 20 ms, the first bar began 100 ms later, and a sound is on the tape 80 ms before it is heard.
+    assert!((found[0] - 2520.0).abs() < 85.0, "{found:?}");
+    for (begin, note) in found.iter().zip([48, 52, 55, 48, 52]) {
+        let word = &sound[(begin * 48.0) as usize..][..450 * MS];
+        assert!(word[440 * MS..].iter().any(|s| *s != 0), "as long as the note");
+        assert!(silent(&sound[(begin * 48.0) as usize + 451 * MS..][..100 * MS]));
+        // An octave below the keys.
+        let wave = 48_000.0 / (440.0 * (f64::from(note - 69) / 12.0).exp2());
+        let middle = &word[150 * MS..350 * MS];
+        let unlike =
+            |wave: f64| -> i64 { middle.iter().zip(&middle[wave.round() as usize..]).map(|(a, b)| i64::from(a.abs_diff(*b))).sum() };
+        assert!([0.5, 0.94, 1.06, 1.5].iter().all(|other| unlike(wave) * 2 < unlike(wave * other)), "not on {note}");
+    }
+}
+
+#[test]
+fn a_song_ends_when_it_is_told_to_or_has_no_music_and_the_next_one_begins_anew() {
+    let mut b = singer();
+    for ends in ["SING", "PLAY", "RELEASE ALL", "STOP", "PATTERN"] {
+        if !b.app.sing {
+            b.click("SING");
+        }
+        b.app.pattern = 0;
+        b.click("PLAY");
+        assert!(b.app.begin_song());
+        b.app.sing(words(30));
+        b.run_ms(2700);
+        assert!(b.app.singing() && b.app.sung() > 0);
+        match ends {
+            "STOP" => b.input(Input::Stop),
+            _ => b.click(ends),
+        }
+        b.run_ms(20);
+        assert!(!b.app.singing(), "{ends}");
+        let ended = end(&b);
+        b.app.sing(words(30));
+        b.run_ms(3000);
+        assert!(silent(&b.sound()[ended + 30 * MS..]), "{ends}");
+        if b.app.playing().is_some() {
+            b.click("PLAY");
+        }
+    }
+}
+
+/// How little a sound is like itself a wave of `note` later: 0 for that note alone.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // a sound of seconds
+fn unlike(sound: &[i16], note: i32) -> f64 {
+    let wave = 48_000.0 / (440.0 * (f64::from(note - 69) / 12.0).exp2());
+    let sum = |values: &mut dyn Iterator<Item = u32>| values.map(f64::from).sum::<f64>().max(1.0);
+    sum(&mut sound.iter().zip(&sound[wave.round() as usize..]).map(|(a, b)| u32::from(a.abs_diff(*b))))
+        / sum(&mut sound.iter().map(|s| u32::from(s.unsigned_abs())))
+}
+
+#[test]
+fn a_line_stays_with_the_beat_when_that_changes_and_never_sings_two_words_at_once() {
+    // Two bars of a voice that holds each note until the next. A knob turns while its first word sounds.
+    for (knob, times) in [("TEMPO +", 12), ("TEMPO -", 6), ("SWING +", 10), ("RATE -", 2)] {
+        let mut state = State::default();
+        for (step, note) in [(1, 60), (10, 67)] {
+            state.patterns[0].put(Hit::Note { step, note, steps: 16, strength: 100 });
+        }
+        state.master = 0;
+        let mut b = Bench::new(PANEL, Midi::new(PANEL, Arc::new(Mutex::new(book())), Ok(state)).with_voice(true));
+        b.run_ms(20);
+        for button in ["SING", "PLAY"] {
+            b.click(button);
+        }
+        assert!(b.app.begin_song());
+        b.app.sing(words(4));
+        while b.app.sung() == 0 {
+            b.run_ms(20);
+        }
+        b.run_ms(400);
+        for _ in 0..times {
+            b.click(knob);
+        }
+        // From 150 ms after the beginning of each of the next words on: its own note and no other.
+        for bar_note in [55, 48, 55] {
+            let low = b.app.position.unwrap() < 9;
+            while (b.app.position.unwrap() < 9) == low {
+                b.run_ms(20);
+            }
+            b.run_ms(300);
+            let sound = b.sound();
+            let now = sound.len() - 80 * MS;
+            let found = unlike(&sound[now - 150 * MS..now], bar_note);
+            assert!(found < 0.2, "{knob}: {found} from {bar_note}");
+        }
+        assert_eq!((b.app.singing(), b.app.sung()), (true, 4), "{knob}");
+        b.run_ms(3000);
+        assert!(!b.app.singing() && b.app.playing().is_some(), "{knob}");
+    }
+}
+
+#[test]
+fn a_word_that_was_planned_and_not_sung_does_not_count() {
+    // A person who takes over has the speaker hushed first, and then what plays ended.
+    for taken_over in [false, true] {
+        for after in (2000..3600).step_by(20) {
+            let mut b = singer();
+            b.click("SING");
+            b.click("PLAY");
+            assert!(b.app.begin_song());
+            b.app.sing(words(30));
+            b.run_ms(after);
+            if taken_over {
+                b.host.sound.hush();
+                b.app.end(Some("a person has taken over"), &b.host);
+            } else {
+                b.click("SING");
+            }
+            b.run_ms(600);
+            assert_eq!(onsets(&b.sound(), 0).len(), b.app.sung(), "after {after} ms, {taken_over}");
+        }
+    }
+}
+
+#[test]
+fn a_pad_that_repeats_is_recorded_as_it_sounds_while_a_line_is_sung_and_cut_off() {
+    for taken_over in [false, true] {
+        for after in (2100..2400).step_by(20) {
+            let mut b = singer();
+            for button in ["SING", "3 Hat", "RATE -", "RATE -", "REC", "HOLD", "PLAY", "3 Hat"] {
+                b.click(button);
+            }
+            assert!(b.app.begin_song());
+            b.app.sing(words(30));
+            b.run_ms(after);
+            // One each step, from the first on, up to what is on its way to the speaker.
+            let sounded = whole((b.app.place(b.host.sound.now() + LEAD) - 1e-6).ceil());
+            if taken_over {
+                b.host.sound.hush();
+                b.app.end(Some("a person has taken over"), &b.host);
+            } else {
+                b.click("SING");
+                b.click("3 Hat");
+            }
+            let hats = b.app.state.patterns[0].hits.iter().filter(|h| matches!(h, Hit::Pad { .. })).count();
+            assert_eq!(hats as u64, sounded, "after {after} ms, {taken_over}");
+        }
+    }
+}
+
+/// A tape that takes some sounds of keys and pads and some words, and refuses the next.
+struct Refusing {
+    tape: Arc<dyn droid_sound::Voices>,
+    left: Mutex<(usize, usize)>,
+}
+
+impl Speaker for Refusing {
+    fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
+        self.tape.play(pcm)
+    }
+}
+
+impl droid_sound::Voices for Refusing {
+    fn mixes(&self) -> bool {
+        true
+    }
+    fn connected(&self) -> bool {
+        true
+    }
+    fn say(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
+        self.tape.say(pcm)
+    }
+    fn now(&self) -> Instant {
+        self.tape.now()
+    }
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError> {
+        let left = &mut self.left.lock().unwrap().0;
+        *left = left.checked_sub(1).ok_or(RobotError::SoundBusy)?;
+        self.tape.press(sound, key, at)
+    }
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError> {
+        let left = &mut self.left.lock().unwrap().1;
+        *left = left.checked_sub(1).ok_or(RobotError::SoundBusy)?;
+        self.tape.sing(word, key, at)
+    }
+    fn release(&self, key: usize) {
+        self.tape.release(key);
+    }
+    fn hush(&self) {
+        self.tape.hush();
+    }
+    fn broke_off(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn what_the_speaker_refuses_is_neither_counted_nor_recorded() {
+    for takes in 0..4 {
+        let mut b = singer();
+        b.host.sound = Arc::new(Refusing { tape: Arc::clone(&b.host.sound), left: Mutex::new((usize::MAX, takes)) });
+        b.click("SING");
+        b.click("PLAY");
+        assert!(b.app.begin_song());
+        b.app.sing(words(30));
+        b.run_ms(6000);
+        assert!(!b.app.singing() && b.app.playing().is_none(), "the music ends with the first refusal");
+        // The word before it may be planned still, and is not heard then.
+        let heard = onsets(&b.sound(), 0).len();
+        assert_eq!((b.app.sung(), heard <= takes), (heard, true), "{takes} taken");
+
+        // The same for a pad that repeats: a hat each step of 150 ms.
+        let mut b = midi();
+        b.click("3 Hat");
+        b.run_ms(1000);
+        for button in ["RATE -", "RATE -", "REC", "HOLD", "PLAY"] {
+            b.click(button);
+        }
+        let before = b.sound().len();
+        b.host.sound = Arc::new(Refusing { tape: Arc::clone(&b.host.sound), left: Mutex::new((takes, 0)) });
+        b.click("3 Hat");
+        b.run_ms(3000);
+        assert!(b.app.playing().is_none());
+        let hats = b.app.state.patterns[0].hits.iter().filter(|h| matches!(h, Hit::Pad { .. })).count();
+        assert_eq!(hats, onsets(&b.sound(), before).len(), "{takes} taken");
+    }
+}
+
+#[test]
+fn only_a_droid_with_a_voice_and_a_speaker_that_mixes_can_sing() {
+    let mut b = midi();
+    b.run_ms(20);
+    assert!(!b.names().contains(&"SING".to_owned()) && !b.app.guide().contains("sing"));
+    let mut b = singer();
+    assert!(b.names().contains(&"SING".to_owned()) && b.app.guide().contains("PLAY and SING"));
+    b.click("PLAY");
+    assert!(!b.app.begin_song(), "SING is off");
+    b.host.sound = Arc::new(droid_sound::Desk::new(Arc::new(Whole::default())));
+    b.run_ms(20);
+    assert!(!b.names().contains(&"SING".to_owned()));
 }

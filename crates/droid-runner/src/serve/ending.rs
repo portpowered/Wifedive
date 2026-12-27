@@ -127,8 +127,12 @@ impl Run<'_> {
             tracing::warn!("the last save is not written yet");
         }
         // The next run is told of what comes after the save, and no more.
+        let [held, music] = held.unwrap_or_default();
         let held = held.map_or_else(String::new, |held| format!(". Until then {held}"));
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}{held}", exit.message), None);
+        if let Some(music) = music {
+            self.journal.note(EventKind::StatusChanged, music, None);
+        }
         self.write_events();
         self.note_sound();
         self.records.write();

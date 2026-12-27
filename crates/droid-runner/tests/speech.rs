@@ -257,9 +257,17 @@ fn a_voice_that_fails_is_noted_once_and_tried_again() {
     rig.writes("Three.");
     until("the speaker to be back", || rig.said(&["Two.", "Three."]));
     rig.drives();
+    // The panel says so for a while, and then what the task is again.
+    rig.voice.broken(Some("the voice crashed"));
+    rig.writes("Four.");
+    let shown =
+        || rig.recorded("traces").into_iter().filter(|row| row["kind"] == "note").map(|row| row["text"].clone()).collect::<Vec<_>>();
+    rig.pass_until("the reason and then the task", || {
+        shown().ends_with(&["Not said: the voice crashed".into(), "Task 1: find the ball".into()])
+    });
     let errors = || rig.events().iter().filter(|e| e.summary.contains("could not speak")).count();
     rig.pass_until("the events", || rig.wrote(EventKind::AgentMessage, "Said aloud: Three."));
-    assert_eq!(errors(), 2, "one for each time it began to fail");
+    assert_eq!(errors(), 3, "one for each time it began to fail");
 }
 
 #[test]
@@ -278,4 +286,96 @@ fn a_droid_with_no_voice_is_told_so() {
     let rig = Rig::working(&Plan { speaks: false, ..Plan::default() });
     assert!(rig.model.told()[0].contains("You cannot speak"));
     assert!(!rig.model.write("Hello."), "nobody listens");
+}
+
+#[test]
+fn a_text_is_sung_with_a_pattern_to_sing_to_and_said_without() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.keeps_a_melody();
+        rig.port_os.ask("t1", "sing");
+    });
+    rig.ready();
+    until("the task", || rig.told("sing"));
+    assert!(rig.model.told()[0].contains("To sing:"));
+    let asked = |n: usize| rig.voice.asked().into_iter().skip(n).collect::<Vec<_>>();
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "SING");
+    rig.writes("No music yet.");
+    until("the sentence", || asked(0) == ["No music yet."]);
+    rig.pass_until("the sentence to be over", || rig.wrote(EventKind::AgentMessage, "Said aloud: No music yet."));
+    rig.clicks_on(Tab::Midi, "PLAY");
+
+    // A line that a word is missing of is not sung, and the music goes on.
+    rig.voice.broken(Some("the voice crashed"));
+    rig.writes("La la la.");
+    rig.pass_until("the failure", || rig.wrote(EventKind::Error, "could not speak: the voice crashed"));
+    assert_eq!(asked(1), ["La"]);
+    rig.voice.broken(None);
+
+    let line = format!("{} ", "o".repeat(40)).repeat(7);
+    for end in ["stop", "called off", "person"] {
+        let before = rig.voice.asked().len();
+        rig.writes(&line);
+        until("the words", || asked(before).len() == 7);
+        let heard = || rig.device.streamed().iter().filter(|s| **s != 0).count();
+        let silent = heard();
+        until("the voice", || heard() > silent);
+        match end {
+            "stop" => assert!(rig.model.key(Key::ESCAPE, true) && rig.model.key(Key::ESCAPE, false)),
+            "called off" => {
+                rig.port_os.call_off("t1");
+                rig.pass_until("the task to be called off", || rig.told("was called off"));
+            }
+            _ => {
+                rig.port_os.want(DesiredState::Paused);
+                rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+            }
+        }
+        let all = all_of_it(&rig).iter().filter(|s| **s != 0).count() - silent;
+        assert!(all < 48 * 230 * 5, "it is not sung to its end: {} ms", all / 48);
+        rig.clicks_on(Tab::Midi, "PLAY");
+    }
+}
+
+/// How often something begins to sound, after 30 ms of silence at least.
+fn begun(sound: &[i16]) -> usize {
+    let (mut quiet, mut begun) = (usize::MAX, 0);
+    for s in sound {
+        if *s == 0 {
+            quiet = quiet.saturating_add(1);
+        } else {
+            begun += usize::from(quiet > 30 * 48);
+            quiet = 0;
+        }
+    }
+    begun
+}
+
+/// The words come 600 ms apart, and each is planned 250 ms ahead. They are short, so that a machine that stalls does
+/// not run them together.
+#[test]
+fn a_person_who_takes_over_a_song_leaves_the_words_in_the_log_that_were_heard() {
+    let word = "o".repeat(40);
+    for moment in [0, 200, 340, 400, 460] {
+        let mut rig = Rig::start(&Plan::default(), |rig| {
+            rig.keeps_keys(&[(1, 60), (9, 64)], 2);
+            rig.port_os.ask("t1", "sing");
+        });
+        rig.ready();
+        rig.opens(Tab::Midi);
+        rig.clicks_on(Tab::Midi, "SING");
+        rig.clicks_on(Tab::Midi, "PLAY");
+        rig.writes(&format!("{word} ").repeat(30));
+        until("the voice", || begun(&rig.device.streamed()) > 0);
+        // Not by the stream, which rests between the words.
+        let from = Instant::now();
+        until("the moment", || from.elapsed() >= Duration::from_millis(moment));
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass_until("the words in the log", || rig.wrote(EventKind::AgentMessage, "Said aloud: "));
+        let heard = begun(&all_of_it(&rig));
+        let logged: usize = rig.events().iter().map(|e| e.summary.matches(&word).count()).sum();
+        assert_eq!(logged, heard, "after {moment} ms");
+        rig.port_os.want(DesiredState::Ended);
+        rig.ends(ExitReason::UserStopped);
+    }
 }

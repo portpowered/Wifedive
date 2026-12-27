@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, Point, Rect, under};
 use droid_apps::font::ADVANCE;
-use droid_apps::look::{GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, ROW_LABEL, Scale};
+use droid_apps::look::{GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, ROW_LABEL, SOUND_FILL, Scale};
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, ProfileStore, Running, wrap};
 use droid_apps::midi::{self, Midi, State};
@@ -20,6 +20,7 @@ use droid_apps::tabs::Tabs;
 use droid_apps::{App, Host, Input};
 use droid_moves::ControlStatus;
 use droid_sound::Voices;
+use droid_sound::sing::Word;
 
 /// The bar of tabs, in design pixels.
 pub const BAR: Rect = (848, 594, 424, 48);
@@ -37,6 +38,8 @@ pub enum Active {
     Hold,
     /// The pattern, or the pads that are held.
     Music,
+    /// The line that is sung.
+    Voice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +76,8 @@ impl Tab {
 pub struct Given {
     pub midi: Option<midi::Found>,
     pub notebook: Option<Found>,
+    /// Whether the droid has a voice, to sing with.
+    pub voice: bool,
     /// What this session runs with.
     pub running: Running,
     pub store: Arc<dyn ProfileStore>,
@@ -105,6 +110,7 @@ impl Under {
             Under::Button(name) => name.clone(),
             Under::Active(Active::Hold) => "release the hold".to_owned(),
             Under::Active(Active::Music) => "end the music".to_owned(),
+            Under::Active(Active::Voice) => "end the song".to_owned(),
         }
     }
 }
@@ -183,10 +189,12 @@ impl Apps {
         self.host.sound = sound;
         self.tabs = tabs(self.tabs.open() == Tab::Camera, given.midi.is_some(), given.notebook.is_some());
         self.set.others = Some(Others {
-            midi: given.midi.map(|found| Midi::new(self.scale, self.set.macros.shared(), found)),
+            midi: given.midi.map(|found| Midi::new(self.scale, self.set.macros.shared(), found).with_voice(given.voice)),
             notes: given.notebook.map(|found| NotesApp::new(self.scale, found)),
             me: MeApp::new(given.running, given.store),
         });
+        // The guide depends on what the speaker can do.
+        self.tick();
     }
 
     /// What the droid is told about its tabs, whatever its owner wrote about the device.
@@ -223,7 +231,8 @@ impl Apps {
     /// What goes on by itself: its name, and whether it is already about to end.
     fn active(&self, status: &ControlStatus) -> Vec<(Active, String, bool)> {
         let held = status.holding.iter().map(|held| (Active::Hold, held.name.clone(), held.releasing));
-        held.chain(self.playing().map(|name| (Active::Music, name, false))).collect()
+        let music = self.playing().map(|name| (Active::Music, name, false));
+        held.chain(music).chain(self.singing().then(|| (Active::Voice, "Voice".to_owned(), false))).collect()
     }
 
     /// The music that plays by itself.
@@ -232,11 +241,39 @@ impl Apps {
         self.set.midi()?.playing()
     }
 
-    /// Ends it.
+    /// Whether what the droid writes now is to be sung. Then the line has begun, and [`Apps::sing`] brings its words.
+    pub fn begin_song(&mut self) -> bool {
+        self.set.midi_mut().is_some_and(Midi::begin_song)
+    }
+
+    /// Sings the line that has begun, if it has not ended.
+    pub fn sing(&mut self, words: Vec<Word>) {
+        if let Some(midi) = self.set.midi_mut() {
+            midi.sing(words);
+        }
+    }
+
+    #[must_use]
+    pub fn singing(&self) -> bool {
+        self.set.midi().is_some_and(Midi::singing)
+    }
+
+    /// How many words of the last line were sung.
+    #[must_use]
+    pub fn sung(&self) -> usize {
+        self.set.midi().map_or(0, Midi::sung)
+    }
+
+    /// Ends what goes on by itself.
     pub fn end(&mut self, what: Active) {
         match what {
             Active::Hold => self.host.moves.release(),
             Active::Music => self.end_music(None),
+            Active::Voice => {
+                if let Some(midi) = self.set.midi_mut() {
+                    midi.end_song(&self.host);
+                }
+            }
         }
     }
 
@@ -269,7 +306,12 @@ impl Apps {
             let (label, fill, ink) = if ending {
                 (format!("{name} ends"), GREYED_FILL, GREYED_LABEL)
             } else {
-                (format!("{name} \u{25a0}"), if what == Active::Hold { MACRO_FILL } else { HOME_FILL }, LABEL)
+                let fill = match what {
+                    Active::Hold => MACRO_FILL,
+                    Active::Music => HOME_FILL,
+                    Active::Voice => SOUND_FILL,
+                };
+                (format!("{name} \u{25a0}"), fill, LABEL)
             };
             s.button(canvas, r, &label, (fill, ink));
             hits.push((r, Under::Active(what)));
@@ -388,6 +430,7 @@ mod tests {
             Given {
                 midi: Some(Ok(State::default())),
                 notebook: Some(notebook),
+                voice: true,
                 running: Running::default(),
                 store: Arc::new(Drawer::default()),
             },
@@ -412,6 +455,8 @@ MIDI: drums, sounds and moves on pads, keys, and a pattern of 16 steps, which pl
 click a pad, then the steps it plays at, then the next pad; PLAY starts and stops it. For a melody: REC while it stands, then \
 type A W S E D F T G Y H U J K; each fills the next step. To nod to it: HOLD, then the pad ~nod; click the pad again to let go. \
 The encoders have - and +: SOUND puts something else on the pad clicked last, also your macros. It is all kept for next time. \
+To sing: click a key, then LENGTH + twice, type a melody as above, then PLAY and SING. What you write is sung to it from \
+the next bar on, a word a note. \
 Notes: your own notebook, kept for your next sessions. Type, Draw, Erase, turn pages; Save picture keeps what the camera shows, \
 Insert image puts it on the page. Me: your name, your instructions, how you behave and how hard you think, from your next session on. \
 Change something there only when a person clearly asks you to, and then say aloud what you changed. The first tab has the moves, macros and typed notes. \
@@ -448,19 +493,30 @@ With Hold on there, a click on a macro repeats it until you click it again."
     }
 
     #[test]
-    fn music_plays_on_beside_the_hold_on_any_tab_and_a_click_ends_it() {
+    fn music_and_a_song_go_on_beside_the_hold_on_any_tab_and_a_click_ends_each() {
         let mut apps = apps(true);
+        let tune = br#"{ "version": 1, "tempo": 100, "swing": 0, "master": 80, "pads": [],
+            "patterns": [{ "name": "A", "hits": [{ "step": 1, "note": 60, "steps": 4, "strength": 100 }] }] }"#;
+        let macros = apps.set.macros.shared();
+        apps.set.others.as_mut().unwrap().midi = Some(Midi::new(apps.scale, macros, Ok(State::read(tune).unwrap())).with_voice(true));
+        apps.tick();
         apps.switch(Tab::Midi);
         click(&mut apps, "PLAY");
+        click(&mut apps, "SING");
+        assert!(apps.begin_song());
         let nod = Item::Macro { name: "nod".into(), scale: 1.0 };
         apps.host.moves.hold("nod", vec![nod], Duration::from_secs(2), None).unwrap();
         apps.switch(Tab::Camera);
         apps.tick();
         let hits = apps.draw(&mut Canvas::new(&mut [], 0));
         let strip: Vec<_> = hits.iter().filter(|(_, what)| matches!(what, Under::Active(_))).collect();
-        assert!(
-            matches!(strip[..], [((x, _, w, _), Under::Active(Active::Hold)), ((next, ..), Under::Active(Active::Music))] if x + w < *next)
-        );
+        let [(hold, Under::Active(Active::Hold)), (music, Under::Active(Active::Music)), (voice, Under::Active(Active::Voice))] = strip[..]
+        else {
+            panic!("{strip:?}")
+        };
+        assert!(hold.0 + hold.2 < music.0 && music.0 + music.2 < voice.0 && voice.0 + voice.2 <= 1024 && voice.2 >= 100, "{strip:?}");
+        apps.end(Active::Voice);
+        assert!(!apps.singing() && apps.playing().is_some());
         apps.end(Active::Music);
         assert_eq!(apps.playing(), None);
         apps.switch(Tab::Midi);

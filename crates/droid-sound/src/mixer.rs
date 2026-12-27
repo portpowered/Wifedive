@@ -8,6 +8,7 @@
 //! sends more than the lead (4 frames), whatever it missed.
 
 use std::ops::Add;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -65,6 +66,37 @@ pub(crate) enum Kind {
     Sound,
     /// Speech: as a whole sound, and what else plays is at half its loudness meanwhile.
     Speech,
+    /// A sung word: as music, and what else plays is quieter as beside speech.
+    Sung,
+}
+
+impl Kind {
+    fn is_voice(self) -> bool {
+        matches!(self, Kind::Speech | Kind::Sung)
+    }
+}
+
+/// Whether a sound that was taken for later has begun. One that is ended or forgotten before that never does.
+#[derive(Clone, Debug, Default)]
+pub struct Begun(Arc<AtomicBool>);
+
+impl Begun {
+    /// Of a sound that begins at once.
+    #[must_use]
+    pub fn now() -> Begun {
+        let begun = Begun::default();
+        begun.begin();
+        begun
+    }
+
+    fn begin(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) struct Voice {
@@ -73,13 +105,23 @@ pub(crate) struct Voice {
     samples: Vec<i16>,
     cursor: usize,
     start: Instant,
+    begun: Begun,
     /// It fades out to make room, and no longer counts.
     leaving: bool,
 }
 
 impl Voice {
     pub(crate) fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
-        Voice { kind, key: None, samples, cursor: 0, start, leaving: false }
+        Voice { kind, key: None, samples, cursor: 0, start, begun: Begun::default(), leaving: false }
+    }
+
+    /// Ends when `key` is let go.
+    pub(crate) fn held_by(self, key: Option<usize>) -> Voice {
+        Voice { key, ..self }
+    }
+
+    pub(crate) fn begun(&self) -> Begun {
+        self.begun.clone()
     }
 
     fn left(&self) -> usize {
@@ -136,9 +178,10 @@ impl Mix {
             if from >= FRAME {
                 return true;
             }
-            speaking |= v.kind == Kind::Speech;
+            v.begun.begin();
+            speaking |= v.kind.is_voice();
             let n = (FRAME - from).min(v.left());
-            let into = if v.kind == Kind::Speech { &mut speech } else { &mut sum };
+            let into = if v.kind.is_voice() { &mut speech } else { &mut sum };
             for (total, &x) in into[from..].iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
                 *total += i32::from(x);
             }
@@ -228,7 +271,7 @@ impl Mix {
         }
     }
 
-    /// Adds a voice, in the place of the oldest key or tune when there are [`MAX_VOICES`].
+    /// Adds a voice, in the place of the oldest key or tune when there are [`MAX_VOICES`]. A sung word stays, as speech does.
     pub(crate) fn add(&mut self, voice: Voice) {
         if self.voices.iter().filter(|v| !v.leaving).count() >= MAX_VOICES
             && let Some(oldest) = self.voices.iter().position(|v| !v.leaving && v.kind == Kind::Music)
@@ -266,17 +309,15 @@ impl Mix {
 
     /// Ends every sound but whole ones and speech.
     pub(crate) fn hush(&mut self) {
-        self.voices.retain(|v| v.kind != Kind::Music);
+        self.voices.retain(|v| !matches!(v.kind, Kind::Music | Kind::Sung));
     }
 
-    pub(crate) fn release(&mut self, key: usize, now: Instant) -> usize {
-        let before = self.voices.len();
+    pub(crate) fn release(&mut self, key: usize, now: Instant) {
         self.voices.retain(|v| v.key != Some(key) || v.cursor > 0 || v.start <= now);
         for v in self.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.key = None;
             v.fade_out((v.cursor + RELEASE).max(SHORTEST));
         }
-        before - self.voices.len()
     }
 }
 
@@ -344,9 +385,9 @@ impl Mixer {
         self.state().delivery
     }
 
-    /// Fades out the sounds of `key`, and forgets those that are to begin later: how many these were.
-    pub fn release(&self, key: usize) -> usize {
-        self.state().release(key, Instant::now())
+    /// Fades out the sounds of `key`, and forgets those that are to begin later.
+    pub fn release(&self, key: usize) {
+        self.state().release(key, Instant::now());
     }
 
     /// Plays `samples` (48 kHz mono) on `line` after `delay`, for `key` when a held key may end
@@ -376,13 +417,18 @@ impl Mixer {
         at: Instant,
         key: Option<usize>,
     ) -> Result<(), &'static str> {
+        self.add(line, Voice::new(Kind::Music, samples, at).held_by(key))
+    }
+
+    /// Plays a voice when it is due.
+    pub(crate) fn add<L: Line + 'static>(&self, line: &Arc<L>, voice: Voice) -> Result<(), &'static str> {
         self.work(line);
         let mut state = self.state();
         if state.failed {
             return Err("Camera speaker interrupted");
         }
         state.wake(line.as_ref());
-        state.add(Voice { key, ..Voice::new(Kind::Music, samples, at) });
+        state.add(voice);
         Ok(())
     }
 
@@ -669,6 +715,10 @@ mod tests {
         assert_eq!(heard[before + 2400], 5000);
         assert_eq!(heard[before + SECOND / 2 - 1], 5000);
         assert_eq!(heard[before + SECOND / 2 + 2400], 10_000);
+        let word = Voice::new(Kind::Sung, vec![1000; SECOND / 2], b.now());
+        b.mix.add(word);
+        b.turns(20);
+        assert_eq!(b.heard().last(), Some(&6000), "and while something is sung");
         assert!(heard.windows(2).all(|w| w[0].abs_diff(w[1]) <= 3), "no step");
     }
 
@@ -697,7 +747,7 @@ mod tests {
     fn hush_ends_the_piano_and_nothing_else() {
         let mixer = Mixer::default();
         let now = Instant::now();
-        for kind in [Kind::Music, Kind::Sound, Kind::Speech] {
+        for kind in [Kind::Music, Kind::Sound, Kind::Speech, Kind::Sung] {
             mixer.state().add(Voice::new(kind, vec![1; 9], now));
         }
         mixer.hush();

@@ -3,6 +3,7 @@
 *.ico binary
 *.woff2 binary
 *.webm binary
+*.wav binary
 # The agents' VRM models (about 15 MB each) are in Git LFS. Only the release
 # packages need them; see assets/agents/NOTICE.md.
 assets/agents/**/*.vrm filter=lfs diff=lfs merge=lfs -text

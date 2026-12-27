@@ -16,11 +16,12 @@ use droid_apps::notebook::Notebook;
 use droid_apps::{Host, Input, Report};
 use droid_devices::Direction;
 use droid_moves::builtins;
+use droid_sound::sing::Word;
 use droid_sound::{Desk, Voices};
 use serde_json::{Value, json};
 use skydive::{Button, Frame, Frames, InputError, InputSink, Key};
 
-use crate::apps::{Apps, Given, Tab, Under};
+use crate::apps::{Active, Apps, Given, Tab, Under};
 use crate::controls::{Controls, Resolver, SystemClock};
 use crate::keys::{key_action, key_holds};
 use crate::macros::{Book, Filter};
@@ -328,6 +329,30 @@ impl App {
     #[must_use]
     pub fn playing(&self) -> Option<String> {
         self.shared.apps().playing()
+    }
+
+    /// Whether what the droid writes now is to be sung. Then the line has begun, and [`App::sing`] brings its words.
+    #[must_use]
+    pub fn begin_song(&self) -> bool {
+        self.shared.apps().begin_song()
+    }
+
+    /// Sings the line that has begun, if it has not ended.
+    pub fn sing(&self, words: Vec<Word>) {
+        self.shared.apps().sing(words);
+    }
+
+    /// Whether a line is made or sung.
+    #[must_use]
+    pub fn singing(&self) -> bool {
+        self.shared.apps().singing()
+    }
+
+    /// Ends the line; how many words of it were sung.
+    pub fn end_song(&self) -> usize {
+        let mut apps = self.shared.apps();
+        apps.end(Active::Voice);
+        apps.sung()
     }
 
     /// The pads and patterns of the MIDI tab, if they have changed since the last time.

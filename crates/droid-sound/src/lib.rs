@@ -1,7 +1,7 @@
 //! A droid's sound, for the droid runner and the desktop panel (`skydive-cli`).
 //!
 //! [`sounds`] and [`tune`] make samples from text: droid sounds, notes, and a tune recorded on the
-//! piano. The [`kit`] has drums. The [`mixer`] plays samples over each other on a speaker that takes sound frame by frame,
+//! piano. The [`kit`] has drums, and [`sing`] puts a spoken word on a note. The [`mixer`] plays samples over each other on a speaker that takes sound frame by frame,
 //! on a schedule a little ahead of real time. The [`desk`] is the one holder of a device's speaker in
 //! the droid runner: speech, sounds and piano keys all go through it, so that they can sound together.
 //!
@@ -13,6 +13,7 @@
 pub mod desk;
 pub mod kit;
 pub mod mixer;
+pub mod sing;
 pub mod sounds;
 pub mod tape;
 pub mod tune;

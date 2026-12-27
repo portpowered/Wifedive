@@ -401,7 +401,7 @@ fn note_midi(tok: &str) -> Option<u8> {
 }
 
 /// The frequency of a (fractional) MIDI pitch, equal temperament from A4 = 440 Hz.
-fn midi_hz(midi: f64) -> f64 {
+pub(crate) fn midi_hz(midi: f64) -> f64 {
     440.0 * det_exp2((midi - 69.0) / 12.0)
 }
 
@@ -495,7 +495,7 @@ pub(crate) fn sample(x: f64) -> i16 {
 }
 
 #[allow(clippy::cast_possible_truncation)]
-fn to_i16(x: f64) -> i16 {
+pub(crate) fn to_i16(x: f64) -> i16 {
     x.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }
 

@@ -12,7 +12,7 @@ use droid_devices::{Line, RobotError, SOUND_FRAME, Speaker};
 
 #[cfg(doc)]
 use crate::mixer::SOON;
-use crate::mixer::{Delivery, Kind, Mixer, length};
+use crate::mixer::{Begun, Delivery, Kind, Mixer, Voice, length};
 
 /// A speaker that several things can sound on. [`Speaker::play`] plays a whole sound, one at a time.
 pub trait Voices: Speaker {
@@ -37,16 +37,22 @@ pub trait Voices: Speaker {
 
     /// Plays a sound of music over whatever plays, for `key` when letting go of that ends it. It begins at
     /// the sample that is due `at`, or with the next frame when that is [`SOON`] or less away: the frames
-    /// before are on their way to the speaker already.
+    /// before are on their way to the speaker already. The answer tells when it has begun.
     ///
     /// # Errors
     /// [`RobotError::SoundBusy`]: the speaker does not mix, or its line is down.
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError>;
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError>;
 
-    /// Lets go of `key`, and forgets what was to begin for it later: how many sounds that was.
-    fn release(&self, key: usize) -> usize;
+    /// [`Voices::press`] for a sung word: the music is quieter beside it, as beside speech.
+    ///
+    /// # Errors
+    /// As [`Voices::press`].
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError>;
 
-    /// Ends all music, also what was to begin later. Whole sounds and speech play to their end.
+    /// Lets go of `key`, and forgets what was to begin for it later.
+    fn release(&self, key: usize);
+
+    /// Ends all music and singing, also what was to begin later. Whole sounds and speech play to their end.
     fn hush(&self);
 
     /// Whether the line broke off since the last call.
@@ -78,6 +84,16 @@ impl Desk {
         // A robot may take it another way.
         self.line.0.play(pcm).map(|()| length(pcm))
     }
+
+    fn add(&self, voice: Voice) -> Result<Begun, RobotError> {
+        if !self.line.connected() {
+            return Err(RobotError::SoundBusy);
+        }
+        // An earlier sound that broke off has nothing to do with this one.
+        let _ = self.mixer.failed();
+        let begun = voice.begun();
+        self.mixer.add(&self.line, voice).map(|()| begun).map_err(|_| RobotError::SoundBusy)
+    }
 }
 
 impl Speaker for Desk {
@@ -99,17 +115,16 @@ impl Voices for Desk {
         self.whole(Kind::Speech, pcm)
     }
 
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError> {
-        if !self.line.connected() {
-            return Err(RobotError::SoundBusy);
-        }
-        // An earlier sound that broke off has nothing to do with this one.
-        let _ = self.mixer.failed();
-        self.mixer.play_at(&self.line, sound, at, key).map_err(|_| RobotError::SoundBusy)
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError> {
+        self.add(Voice::new(Kind::Music, sound, at).held_by(key))
     }
 
-    fn release(&self, key: usize) -> usize {
-        self.mixer.release(key)
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError> {
+        self.add(Voice::new(Kind::Sung, word, at).held_by(Some(key)))
+    }
+
+    fn release(&self, key: usize) {
+        self.mixer.release(key);
     }
 
     fn hush(&self) {
@@ -198,7 +213,7 @@ mod tests {
         speaker.busy.store(true, Ordering::Release);
         assert_eq!(desk.say(&[1; 9]), Err(RobotError::SoundBusy));
         assert_eq!(desk.play(&[1; 9]), Err(RobotError::SoundBusy));
-        assert_eq!(desk.press(vec![1; 9], None, Instant::now()), Err(RobotError::SoundBusy));
+        assert_eq!(desk.press(vec![1; 9], None, Instant::now()).unwrap_err(), RobotError::SoundBusy);
         assert_eq!(desk.delivery(), Delivery::default());
     }
 
@@ -222,7 +237,7 @@ mod tests {
         // The line is down, but the speaker may take a sound another way.
         assert_eq!(desk.say(&[7; 9]), Ok(Duration::ZERO));
         assert_eq!(*speaker.played.lock().unwrap(), [[7; 9]]);
-        assert_eq!(desk.press(vec![1; 9], None, Instant::now()), Err(RobotError::SoundBusy));
+        assert_eq!(desk.press(vec![1; 9], None, Instant::now()).unwrap_err(), RobotError::SoundBusy);
 
         speaker.down.store(false, Ordering::Release);
         let before = speaker.sent();
