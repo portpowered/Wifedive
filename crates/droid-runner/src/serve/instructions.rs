@@ -8,7 +8,6 @@ use serde::Serialize;
 use super::tasks::{END_WHEN_ASKED, OBEY_STOP, PICK_A_NAME, behavior};
 use crate::Steps;
 use crate::app::{device_guide, macros_note};
-use crate::apps::TABS_GUIDE;
 use crate::macros::Book;
 
 /// The most the note about macros takes, in bytes.
@@ -66,6 +65,8 @@ pub struct Facts<'a> {
     /// The owner's text in place of the built-in behaviour.
     pub behavior: Option<&'a str>,
     pub book: &'a Book,
+    /// What is said of the tabs.
+    pub tabs: String,
     pub speaks: bool,
     pub hears: bool,
     pub may_pick_name: bool,
@@ -91,7 +92,7 @@ pub fn opening(facts: Facts<'_>) -> String {
     if facts.hears {
         parts.push(OBEY_STOP.into());
     }
-    parts.push(TABS_GUIDE.into());
+    parts.push(facts.tabs);
     parts.push(END_WHEN_ASKED.into());
     if facts.may_pick_name {
         parts.push(PICK_A_NAME.into());
@@ -109,6 +110,7 @@ mod tests {
             device: replaced.device(camera).unwrap_or_else(|| "BUILT IN.".into()),
             behavior: replaced.behavior.as_deref(),
             book: &book,
+            tabs: "TABS.".into(),
             speaks: hears_and_speaks,
             hears: hears_and_speaks,
             may_pick_name: true,
@@ -126,7 +128,7 @@ mod tests {
             assert!(
                 text.contains("BE NICE.")
                     && text.contains(OBEY_STOP)
-                    && text.contains(TABS_GUIDE)
+                    && text.contains("TABS.")
                     && text.contains(END_WHEN_ASKED)
                     && text.contains("You have no name yet"),
                 "{text}"

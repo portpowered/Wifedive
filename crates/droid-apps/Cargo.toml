@@ -1,6 +1,6 @@
 [package]
 name = "droid-apps"
-description = "The tabs an agent uses beside its device, shared by the desktop panel and the droid runner: the tab bar, a piano and a notebook."
+description = "The tabs an agent uses beside its device, shared by the desktop panel and the droid runner: macros, a piano, a notebook and what it is told; and the bench that runs one of them alone."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,16 +9,20 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# The notes and tunes of the piano.
+# The camera an app may look at.
+droid-devices = { path = "../droid-devices" }
+# The macros, and the queue that an app sends moves to.
+droid-moves = { path = "../droid-moves" }
 droid-sound = { path = "../droid-sound" }
+# The path in the preview of a macro.
+skydive-sim = { path = "../skydive-sim" }
 # Notebook pictures and pages. All already in Cargo.lock (skydive-cli).
 png = "0.18"
 serde.workspace = true
+# The rows an app writes in the trace.
+serde_json.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

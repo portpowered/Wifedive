@@ -1,0 +1,252 @@
+//! One app alone, for tests and scripts: a clock that only [`Bench::run_ms`] moves, a speaker that is a
+//! tape, a list for the moves, and the app's buttons by name. Nothing here waits, so a run is always the
+//! same.
+//!
+//! `cargo run -p droid-apps --example bench` plays a script on it and writes what came out to files.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use droid_devices::{Bounds, Camera, CameraFrame};
+use droid_moves::Clock;
+use droid_moves::line::{Item, Limits, parse_line};
+use droid_sound::Tape;
+use serde_json::Value;
+
+use crate::app::{App, Host, Input, Moves, Report};
+use crate::canvas::{BG, Canvas, Hits, Point, Rect};
+use crate::look::Scale;
+use crate::me::{Profile, ProfileStore, Refused, Stored};
+
+/// How long a turn of the speaker is.
+const TURN_MS: u64 = 20;
+
+pub struct Bench<A> {
+    pub app: A,
+    pub host: Host,
+    panel: Scale,
+    tape: Arc<Tape>,
+    shared: Arc<Shared>,
+}
+
+/// What the app did, and what it sees.
+struct Shared {
+    tape: Arc<Tape>,
+    camera: Mutex<Option<CameraFrame>>,
+    moves: Mutex<Vec<(Duration, String)>>,
+    notes: Mutex<Vec<String>>,
+    rows: Mutex<Vec<(String, Value)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<A: App> Bench<A> {
+    /// `app` open on a panel of this size, with a camera that shows a grey picture.
+    pub fn new(panel: Scale, app: A) -> Bench<A> {
+        let tape = Arc::new(Tape::default());
+        let camera = CameraFrame { rgba: Arc::new([90, 90, 90, 255].repeat(320 * 180)), width: 320, height: 180, captured: Instant::now() };
+        let shared = Arc::new(Shared {
+            tape: Arc::clone(&tape),
+            camera: Mutex::new(Some(camera)),
+            moves: Mutex::default(),
+            notes: Mutex::default(),
+            rows: Mutex::default(),
+        });
+        let host = Host {
+            clock: Arc::clone(&shared) as Arc<dyn Clock>,
+            sound: Arc::clone(&tape) as _,
+            moves: Arc::clone(&shared) as _,
+            camera: Arc::clone(&shared) as _,
+            report: Arc::clone(&shared) as _,
+        };
+        let mut bench = Bench { app, host, panel, tape, shared };
+        bench.input(Input::Open);
+        bench
+    }
+
+    pub fn input(&mut self, input: Input<'_>) {
+        self.app.input(input, &self.host);
+    }
+
+    /// Where the button of that name is, if it is shown.
+    #[must_use]
+    pub fn place(&self, name: &str) -> Option<Rect> {
+        self.buttons().into_iter().rev().find(|(_, n)| n == name).map(|(r, _)| r)
+    }
+
+    /// The names of the buttons.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.buttons().into_iter().map(|(_, name)| name).collect()
+    }
+
+    fn buttons(&self) -> Hits<String> {
+        self.app.draw(&mut Canvas::new(&mut [], 0))
+    }
+
+    /// Holds the button of that name until [`Bench::release`].
+    ///
+    /// # Panics
+    /// There is no such button.
+    #[track_caller]
+    pub fn press(&mut self, name: &str) {
+        let place = self.place(name);
+        assert!(place.is_some(), "no button {name:?} among {:?}", self.names());
+        self.input(Input::Down(spot(place.unwrap_or_default())));
+    }
+
+    pub fn release(&mut self) {
+        self.input(Input::Up);
+    }
+
+    /// Clicks the button of that name.
+    ///
+    /// # Panics
+    /// There is no such button.
+    #[track_caller]
+    pub fn click(&mut self, name: &str) {
+        self.press(name);
+        self.release();
+    }
+
+    pub fn text(&mut self, text: &str) {
+        self.input(Input::Text(text));
+    }
+
+    /// Clicks a line and types into it.
+    ///
+    /// # Panics
+    /// There is no such line.
+    #[track_caller]
+    pub fn text_in(&mut self, name: &str, text: &str) {
+        self.click(name);
+        self.text(text);
+    }
+
+    /// Lets `ms` pass, in turns of 20 ms.
+    pub fn run_ms(&mut self, ms: u64) {
+        for _ in 0..ms.div_ceil(TURN_MS) {
+            self.app.tick(&self.host);
+            self.tape.turn();
+        }
+    }
+
+    /// What the camera shows from now on.
+    pub fn sees(&self, picture: Option<CameraFrame>) {
+        *lock(&self.shared.camera) = picture;
+    }
+
+    /// All that sounded so far, 48 kHz mono.
+    #[must_use]
+    pub fn sound(&self) -> Vec<i16> {
+        self.tape.heard()
+    }
+
+    /// What was sent to the queue of moves: the lines as they are, and macros by name.
+    #[must_use]
+    pub fn moves(&self) -> Vec<String> {
+        lock(&self.shared.moves).iter().map(|(_, what)| what.clone()).collect()
+    }
+
+    /// The same, each with when it was sent.
+    #[must_use]
+    pub fn timed_moves(&self) -> Vec<(Duration, String)> {
+        lock(&self.shared.moves).clone()
+    }
+
+    /// The last line under the status line; empty without one.
+    #[must_use]
+    pub fn note(&self) -> String {
+        lock(&self.shared.notes).last().cloned().unwrap_or_default()
+    }
+
+    /// The rows of that kind in the trace.
+    #[must_use]
+    pub fn rows(&self, kind: &str) -> Vec<Value> {
+        lock(&self.shared.rows).iter().filter(|(k, _)| k == kind).map(|(_, what)| what.clone()).collect()
+    }
+
+    /// The tab as it is drawn now, RGBA8.
+    #[must_use]
+    pub fn picture(&self) -> Vec<u8> {
+        let mut pixels = BG.repeat(self.panel.width as usize * self.panel.height as usize);
+        self.app.draw(&mut Canvas::new(&mut pixels, self.panel.width));
+        pixels
+    }
+}
+
+/// Where a button is clicked: low, since the black keys of a piano lie over the middle of the white ones.
+#[must_use]
+pub fn spot((x, y, w, h): Rect) -> Point {
+    (x + w / 2, y + h - h / 8 - 1)
+}
+
+impl Clock for Shared {
+    fn now(&self) -> Duration {
+        self.tape.now()
+    }
+    fn block_for(&self, _: Duration) -> Duration {
+        Duration::ZERO
+    }
+}
+
+impl Camera for Shared {
+    fn latest(&self) -> Option<CameraFrame> {
+        lock(&self.camera).clone()
+    }
+}
+
+/// A queue that is never full, for a robot with the default limits.
+impl Moves for Shared {
+    fn line(&self, text: &str) -> Result<(), String> {
+        parse_line(text, &Limits::from(&Bounds::default())).map_err(|e| e.to_string())?;
+        lock(&self.moves).push((self.tape.now(), text.to_owned()));
+        Ok(())
+    }
+
+    fn play(&self, items: Vec<Item>, _cap_ms: u32) -> Result<(), String> {
+        let words: Vec<String> = items.iter().map(word).collect();
+        lock(&self.moves).push((self.tape.now(), words.join(" ")));
+        Ok(())
+    }
+}
+
+fn word(item: &Item) -> String {
+    let secs = |ms: u32| f64::from(ms) / 1000.0;
+    match item {
+        Item::Move(m) => format!("M{},{},{}", m.velocity, m.omega, secs(m.duration_ms)),
+        Item::Wait(ms) => format!("W{}", secs(*ms)),
+        Item::Macro { name, scale } if (scale - 1.0).abs() < f64::EPSILON => name.clone(),
+        Item::Macro { name, scale } => format!("{name}*{scale}"),
+        Item::Sound(name) => format!("\u{266a}{name}"),
+        Item::Tilt(deg) => format!("{}{}", if *deg < 0.0 { 'D' } else { 'U' }, deg.abs()),
+    }
+}
+
+impl Report for Shared {
+    fn note(&self, line: String) {
+        lock(&self.notes).push(line);
+    }
+    fn input(&self, what: String) {
+        self.row("input", what.into());
+    }
+    fn row(&self, kind: &str, what: Value) {
+        lock(&self.rows).push((kind.to_owned(), what));
+    }
+}
+
+/// Keeps what the droid is told, for a [`crate::me::MeApp`] on the bench.
+#[derive(Default)]
+pub struct Drawer(pub Mutex<Profile>);
+
+impl ProfileStore for Drawer {
+    fn read(&self) -> Result<Stored, Refused> {
+        Ok(Stored { profile: lock(&self.0).clone(), allowed: true, left: None })
+    }
+    fn save(&self, profile: &Profile) -> Result<Stored, Refused> {
+        lock(&self.0).clone_from(profile);
+        self.read()
+    }
+}

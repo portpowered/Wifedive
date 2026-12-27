@@ -16,7 +16,8 @@ pub use droid_devices::{Line, SOUND_FRAME as FRAME};
 
 use crate::sounds::SAMPLE_RATE;
 
-/// The most sounds at the same time. One more takes the place of the oldest.
+/// The most sounds at the same time. One more takes the place of the oldest key or tune: whole sounds and
+/// speech play to their end.
 pub const MAX_VOICES: usize = 24;
 const PERIOD: Duration = Duration::from_millis(20);
 /// How far ahead of its time a frame is handed over: 4 frames.
@@ -34,7 +35,8 @@ const DUCK: i64 = 2400;
 pub struct Delivery {
     /// Frames of 20 ms that were handed over.
     pub frames: u64,
-    /// Frames whose time had passed when they were handed over: the lead was used up.
+    /// Periods of 20 ms that passed without their frame because the lead was used up: how long it was silent.
+    /// The frames themselves are not lost, they play that much later.
     pub late_frames: u64,
     /// The longest time between two turns of the sender while something sounded; about 20 ms when all is well.
     pub longest_stall: Duration,
@@ -62,9 +64,9 @@ pub(crate) enum Kind {
     Speech,
 }
 
-struct Voice {
+pub(crate) struct Voice {
     kind: Kind,
-    key: Option<usize>,
+    pub(crate) key: Option<usize>,
     samples: Vec<i16>,
     cursor: usize,
     start: Instant,
@@ -73,7 +75,7 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
+    pub(crate) fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
         Voice { kind, key: None, samples, cursor: 0, start, leaving: false }
     }
 
@@ -100,7 +102,7 @@ impl Voice {
 }
 
 #[derive(Default)]
-struct Mix {
+pub(crate) struct Mix {
     voices: Vec<Voice>,
     /// When the next frame plays, or would have.
     next: Option<Instant>,
@@ -119,7 +121,7 @@ struct Mix {
 
 impl Mix {
     /// The frame that plays at `at`; `None` when nothing does.
-    fn frame(&mut self, at: Instant) -> Option<[i16; FRAME]> {
+    pub(crate) fn frame(&mut self, at: Instant) -> Option<[i16; FRAME]> {
         let mut sum = [0_i32; FRAME];
         let mut speech = [0_i32; FRAME];
         let (mut ready, mut speaking) = (false, false);
@@ -220,10 +222,10 @@ impl Mix {
         }
     }
 
-    /// Adds a voice, in the place of the oldest when there are [`MAX_VOICES`]. What is said is never cut.
-    fn add(&mut self, voice: Voice) {
+    /// Adds a voice, in the place of the oldest key or tune when there are [`MAX_VOICES`].
+    pub(crate) fn add(&mut self, voice: Voice) {
         if self.voices.iter().filter(|v| !v.leaving).count() >= MAX_VOICES
-            && let Some(oldest) = self.voices.iter().position(|v| !v.leaving && v.kind != Kind::Speech)
+            && let Some(oldest) = self.voices.iter().position(|v| !v.leaving && v.kind == Kind::Music)
         {
             if self.voices[oldest].cursor == 0 {
                 self.voices.remove(oldest);
@@ -238,7 +240,7 @@ impl Mix {
     /// plays. One that is through within a lead and a period is followed without a gap: a sound can come that
     /// much later than it was asked for, and the next one, asked for a sound's length after it, must not
     /// be refused for that.
-    fn whole(&mut self, kind: Kind, samples: &[i16], now: Instant) -> Option<Duration> {
+    pub(crate) fn whole(&mut self, kind: Kind, samples: &[i16], now: Instant) -> Option<Duration> {
         let ahead = self.next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now));
         let mut voice = Voice::new(kind, Vec::new(), now);
         if let Some(i) = self.voices.iter().position(|v| v.kind == kind && !v.leaving) {
@@ -256,7 +258,12 @@ impl Mix {
         Some(through)
     }
 
-    fn release(&mut self, key: usize) {
+    /// Ends every sound but whole ones and speech.
+    pub(crate) fn hush(&mut self) {
+        self.voices.retain(|v| v.kind != Kind::Music);
+    }
+
+    pub(crate) fn release(&mut self, key: usize) {
         for v in self.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.key = None;
             v.fade_out((v.cursor + RELEASE).max(SHORTEST));
@@ -313,7 +320,7 @@ impl Mixer {
 
     /// Ends every sound but whole ones and speech, as [`Mixer::stop`] does.
     pub(crate) fn hush(&self) {
-        self.state().voices.retain(|v| v.kind != Kind::Music);
+        self.state().hush();
     }
 
     /// Whether the line broke off since the last call.
@@ -335,7 +342,7 @@ impl Mixer {
 
     /// Plays `samples` (48 kHz mono) on `line` after `delay`, for `key` when a held key may end
     /// it. Every sound of a mixer goes to the line of the first one. When [`MAX_VOICES`] play, the
-    /// oldest fades out.
+    /// oldest key or tune fades out.
     ///
     /// # Errors
     /// The line broke off and nobody asked [`Mixer::failed`] about it yet.
@@ -520,7 +527,7 @@ mod tests {
             let voice = Voice::new(Kind::Music, vec![value; len], self.now());
             self.mix.add(voice);
         }
-        fn whole(&mut self, kind: Kind, value: i16, len: usize) -> Option<Duration> {
+        pub(crate) fn whole(&mut self, kind: Kind, value: i16, len: usize) -> Option<Duration> {
             let now = self.now();
             self.mix.whole(kind, &vec![value; len], now)
         }
@@ -604,11 +611,12 @@ mod tests {
     }
 
     #[test]
-    fn one_voice_too_many_fades_the_oldest_out() {
+    fn one_voice_too_many_fades_the_oldest_key_out() {
         let mut b = Bench::new();
         assert!(b.whole(Kind::Speech, 0, 10 * SECOND).is_some());
+        assert!(b.whole(Kind::Sound, 0, 10 * SECOND).is_some());
         b.music(1000, 10 * SECOND);
-        for _ in 2..MAX_VOICES {
+        for _ in 3..MAX_VOICES {
             b.music(0, 10 * SECOND);
         }
         b.turn(0);
@@ -621,7 +629,7 @@ mod tests {
         assert!(heard[before..].windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] <= 2), "it fades");
         assert_eq!(heard[before + RELEASE..].iter().max(), Some(&0));
         assert_eq!(b.mix.voices.len(), MAX_VOICES);
-        assert!(b.mix.voices.iter().any(|v| v.kind == Kind::Speech), "what is said is not cut");
+        assert_eq!(b.mix.voices[..2].iter().map(|v| v.kind).collect::<Vec<_>>(), [Kind::Speech, Kind::Sound], "these play to their end");
     }
 
     #[test]

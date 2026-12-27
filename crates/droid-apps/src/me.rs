@@ -6,10 +6,14 @@
 //! then stores the draft ([`Me::edit`] answers with it) and tells the page how that went
 //! ([`Me::stored`]). A draft that was not stored stays.
 
+mod app;
+
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::{BG, Canvas, Color, Hits, MINT, MUTED, Point, Rect, WHITE, contains};
 use crate::{font, small};
+
+pub use self::app::{MeApp, ProfileStore};
 
 /// The most letters of each text.
 pub const NAME_MAX: usize = 64;
@@ -179,6 +183,28 @@ pub enum Edit {
     Save,
     UndoAll,
     DeleteLine,
+}
+
+impl Edit {
+    /// The words on the button.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Edit::Show(View::Next) => "Next session",
+            Edit::Show(View::Now) => "This session",
+            Edit::Name => "Name",
+            Edit::Think(effort) => effort.label(),
+            Edit::Read(Part::Instructions) => "Instructions",
+            Edit::Read(Part::Behavior) => "Behavior",
+            Edit::Read(Part::Device) => "Device",
+            Edit::BuiltIn => "Built-in",
+            Edit::Back => "<",
+            Edit::Forth => ">",
+            Edit::Save => "Save",
+            Edit::UndoAll => "Undo all",
+            Edit::DeleteLine => "Delete line",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -604,9 +630,9 @@ impl Me {
         self.draw_top(&mut bar);
         self.draw_text(bar.canvas);
         let foot = y + h.saturating_sub(FOOT_H) + 4;
-        bar.button((x, foot, 100, BUTTON_H), "Save", Edit::Save, self.unsaved());
-        bar.button((x + 108, foot, 116, BUTTON_H), "Undo all", Edit::UndoAll, false);
-        bar.button((x + 232, foot, 148, BUTTON_H), "Delete line", Edit::DeleteLine, false);
+        bar.button((x, foot, 100, BUTTON_H), Edit::Save, self.unsaved());
+        bar.button((x + 108, foot, 116, BUTTON_H), Edit::UndoAll, false);
+        bar.button((x + 232, foot, 148, BUTTON_H), Edit::DeleteLine, false);
         let (lines, fit) = self.lines();
         let shown = format!("Lines {}-{} of {}", self.top + 1, (self.top + fit).min(lines.len()), lines.len());
         bar.canvas.text((x + 392, foot + 11), 2, MUTED, &shown);
@@ -619,8 +645,8 @@ impl Me {
         let (x, y, w, _) = self.area;
         let now = self.view == View::Now;
         let profile = if now { &self.running.profile } else { &self.draft };
-        bar.button((x, y, 164, BUTTON_H), "Next session", Edit::Show(View::Next), !now);
-        bar.button((x + 172, y, 164, BUTTON_H), "This session", Edit::Show(View::Now), now);
+        bar.button((x, y, 164, BUTTON_H), Edit::Show(View::Next), !now);
+        bar.button((x + 172, y, 164, BUTTON_H), Edit::Show(View::Now), now);
         let name = (x + 344, y, w.saturating_sub(344), BUTTON_H);
         let focus = if now { Focus::Text } else { self.focus };
         let (paper, ink) = if focus == Focus::WholeName { (MINT, BG) } else { (PAPER, WHITE) };
@@ -637,20 +663,18 @@ impl Me {
         bar.canvas.text((x, y + 11), 2, MUTED, "Thinking");
         for (i, effort) in Effort::ALL.into_iter().enumerate() {
             let lit = profile.effort.unwrap_or(Effort::Xhigh) == effort;
-            bar.button((x + 104 + small(i) * 136, y, 132, BUTTON_H), effort.label(), Edit::Think(effort), lit);
+            bar.button((x + 104 + small(i) * 136, y, 132, BUTTON_H), Edit::Think(effort), lit);
         }
 
         let y = y + ROW_H;
-        for (left, width, label, part) in
-            [(0, 160, "Instructions", Part::Instructions), (168, 116, "Behavior", Part::Behavior), (292, 96, "Device", Part::Device)]
-        {
-            bar.button((x + left, y, width, BUTTON_H), label, Edit::Read(part), self.part == part);
+        for (left, width, part) in [(0, 160, Part::Instructions), (168, 116, Part::Behavior), (292, 96, Part::Device)] {
+            bar.button((x + left, y, width, BUTTON_H), Edit::Read(part), self.part == part);
         }
         if self.part == Part::Behavior && !now {
-            bar.button((x + 396, y, 116, BUTTON_H), "Built-in", Edit::BuiltIn, self.draft.behavior.is_none());
+            bar.button((x + 396, y, 116, BUTTON_H), Edit::BuiltIn, self.draft.behavior.is_none());
         }
-        bar.button((x + w.saturating_sub(92), y, 42, BUTTON_H), "<", Edit::Back, false);
-        bar.button((x + w.saturating_sub(42), y, 42, BUTTON_H), ">", Edit::Forth, false);
+        bar.button((x + w.saturating_sub(92), y, 42, BUTTON_H), Edit::Back, false);
+        bar.button((x + w.saturating_sub(42), y, 42, BUTTON_H), Edit::Forth, false);
     }
 
     fn draw_text(&self, canvas: &mut Canvas<'_>) {
@@ -715,8 +739,8 @@ struct Bar<'c, 'p> {
 }
 
 impl Bar<'_, '_> {
-    fn button(&mut self, r: Rect, label: &str, edit: Edit, lit: bool) {
-        self.canvas.button(r, label, lit.then_some(MINT));
+    fn button(&mut self, r: Rect, edit: Edit, lit: bool) {
+        self.canvas.button(r, edit.label(), lit.then_some(MINT));
         self.hits.push((r, edit));
     }
 }

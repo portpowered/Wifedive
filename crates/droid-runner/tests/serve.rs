@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_devices::{OpenError, Robot, RobotError};
 use droid_model::{Effort, Key, ModelError};
-use droid_runner::panel::{Field, PanelButton};
+use droid_runner::apps::Tab;
+use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
 use droid_runner::serve::instructions::{Defaults, Replaced};
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus, TaskStatus};
@@ -219,10 +220,10 @@ fn a_task_the_first_message_had_is_done_once_the_model_rests() {
 #[test]
 fn a_macro_saved_in_one_run_is_there_in_the_next() {
     let mut rig = Rig::working(&Plan::default());
-    rig.clicks(PanelButton::MacroNew);
-    rig.types_in(Field::Name, "tour");
-    rig.types_in(Field::Text, "F0.6 B0.6");
-    rig.clicks(PanelButton::Save);
+    rig.clicks_on(Tab::Drive, "New");
+    rig.types_in("name", "tour");
+    rig.types_in("text", "F0.6 B0.6");
+    rig.clicks_on(Tab::Drive, "Save");
     let file = rig.path().join("devices/9c1e/macros.json");
     until("the macro to be saved", || file.exists());
     rig.stop.stop();

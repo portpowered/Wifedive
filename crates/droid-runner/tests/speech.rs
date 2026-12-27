@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use droid_devices::RobotError;
 use droid_model::Key;
-use droid_runner::apps::{Tab, TabButton, place};
-use droid_runner::panel::{Field, Panel, PanelButton};
+use droid_runner::apps::Tab;
+use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
 use portos_testkit::droid::ToneVoice;
-use support::{Plan, Rig, SECOND, middle, until};
+use support::{Plan, Rig, SECOND, place, until};
 
 #[test]
 fn what_the_model_writes_is_said_once_in_order_and_noted() {
@@ -77,7 +77,7 @@ fn a_key_that_runs_out_during_the_goodbye_does_not_keep_the_session_open() {
 #[test]
 fn speech_waits_for_another_sound() {
     let rig = Rig::working(&Plan::default());
-    assert!(rig.model.enter(middle(PanelButton::Field(Field::Notes)), "C5 E5 G5"));
+    assert!(rig.model.enter(place(Tab::Drive, "NOTES"), "C5 E5 G5"));
     until("the notes", || rig.device.played().len() == 1);
     rig.writes("Hello.");
     until("the words after the notes", || rig.device.played().len() == 2);
@@ -105,9 +105,8 @@ const LOUD: f64 = 2500.0;
 /// Holds E4 on the piano of a device that takes sound as it comes, until it sounds.
 fn holds_a_key(rig: &Rig) {
     rig.device.stream();
-    let on_piano = |button| place(Panel::new(1024, 576), Tab::Piano, button).unwrap();
-    assert!(rig.model.click(place(Panel::new(1024, 576), Tab::Drive, TabButton::Open(Tab::Piano)).unwrap()));
-    assert!(rig.model.hold(&[on_piano(TabButton::Key(4))]));
+    rig.opens(Tab::Piano);
+    assert!(rig.model.hold(&[place(Tab::Piano, "E4")]));
     until("the key to sound", || loudness(&rig.device.streamed(), E4_HZ).len() > 3);
 }
 

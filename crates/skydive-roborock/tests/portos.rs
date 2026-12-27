@@ -977,7 +977,7 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
     until("the tilt's refusal", || timeline.rows("move").len() > before);
     assert!(timeline.rows("move")[before]["error"].as_str().is_some_and(|e| e.contains("stationary")), "a tilt is refused too");
     app.click(PanelButton::Sound(Sound::Happy));
-    assert!(app.state().note.is_some_and(|n| n.contains("stationary run")), "the sound is refused on the panel");
+    until("the sound's refusal on the panel", || app.state().note.is_some_and(|n| n.contains("stationary run")));
     app.controls().go_home();
     until("go home's refusal", || app.controls().status().last_error.is_some_and(|e| e.starts_with("go home: stationary")));
 
@@ -989,6 +989,31 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
     drop(rig);
     assert_eq!(fake.names(), ["rtc-session/initiate-session-with-offer", "rtc-session/disconnect-session"]);
     assert_eq!(robot.heard_samples(), 0, "no sound went over the session either");
+}
+
+#[test]
+fn a_sound_clicked_just_before_the_end_is_still_played() {
+    struct Slow(AtomicU64);
+    impl Speaker for Slow {
+        fn play(&self, _pcm: &[i16]) -> Result<(), RobotError> {
+            std::thread::sleep(Duration::from_millis(300)); // how long this robot takes to answer
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let robot = FakeRoborock::new();
+    let rig = PortOsRig::start_stationary(robot.messenger() as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    let speaker = Arc::new(Slow(AtomicU64::new(0)));
+    let mut parts = rig.parts();
+    parts.speaker = Arc::clone(&speaker) as _;
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(parts, frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+    app.click(PanelButton::Sound(Sound::Happy));
+    app.stop();
+    assert_eq!(speaker.0.load(Ordering::Relaxed), 1);
+    let rows = timeline.rows("sound");
+    assert!(rows.len() == 1 && rows[0]["ok"] == true, "{rows:?}");
 }
 
 #[test]
