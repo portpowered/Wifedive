@@ -138,6 +138,10 @@ struct RunArgs {
     /// `--race`: write the run's measurements here as JSON (every reaction, and every engine stage).
     #[arg(long, value_name = "FILE", requires = "race")]
     report: Option<PathBuf>,
+    /// `--race`, for measuring only: after each hit hold back the new picture or the click's result
+    /// for a time drawn at random (the seed fixes the order), and report every hit's times.
+    #[arg(long, value_name = "SEED", requires = "report", hide = true)]
+    hold_test: Option<u64>,
     /// This computer's desktop (Windows, and Linux under X11, for now). On Linux the model drives
     /// the real mouse and keyboard only inside `--display-grant`, and stops whenever you use your own
     /// keyboard or mouse. On Windows only with `--no-agent` for now.
@@ -417,7 +421,11 @@ fn run_race(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     if args.no_agent {
         return Err(Failure::usage("--race has no scripted player: it measures the model"));
     }
-    let shared: race::Shared = Arc::new(std::sync::Mutex::new(Race::new(size, RACE_SEED)));
+    let mut race = Race::new(size, RACE_SEED);
+    if let Some(seed) = args.hold_test {
+        race.hold_test(seed);
+    }
+    let shared: race::Shared = Arc::new(std::sync::Mutex::new(race));
     let (surface, frames) = skydive::surface(size);
     let picture = surface.picture_size();
     let done = Arc::new(AtomicBool::new(false));
@@ -433,7 +441,13 @@ fn run_race(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
             }
         })
     };
-    let builder = Config::builder().surface(surface).input(RaceInput::new(Arc::clone(&shared), frames));
+    let mut builder = Config::builder().surface(surface).input(RaceInput::new(Arc::clone(&shared), frames.clone()));
+    if args.hold_test.is_some() {
+        let shared = Arc::clone(&shared);
+        builder = builder.on_sent(move |_, _| {
+            shared.lock().unwrap_or_else(PoisonError::into_inner).picture_sent(frames.sent_seen(), race::wall_ms());
+        });
+    }
     let result = call(args, builder, race::INSTRUCTIONS, stop, session);
     done.store(true, Ordering::Release);
     let _ = drawer.join();
@@ -487,6 +501,11 @@ fn race_report(args: &RunArgs, r: &Race, picture: skydive::Size, end: &CallEnd) 
         "hits": r.hits,
         "misses": r.misses,
         "reaction_ms": spread,
+        "held": args.hold_test.map(|seed| serde_json::json!({"seed": seed, "hits": r.held_hits().iter().map(|h| {
+            let (held, wait) = h.hold.named();
+            serde_json::json!({"held": held, "hold_ms": ms(wait), "pointer_at": h.pointer_at, "hit_at": h.hit_at,
+                "shown_at": h.shown_at, "sent_at": h.sent_at, "done_at": h.done_at})
+        }).collect::<Vec<_>>()})),
         "reactions": r.reactions.iter().map(|x| serde_json::json!([ms(x.shown_at), ms(x.took)])).collect::<Vec<_>>(),
         "timing": timing,
         "stages": stages,
