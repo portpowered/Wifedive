@@ -5,7 +5,7 @@
 //! droid runner and on the [`bench`], where a test looks at it alone. To add a tab, write an app here
 //! and put it in the runner's list of tabs. No app knows another one, the runner, a model or the network.
 //!
-//! The desktop panel (`skydive-cli`) draws the pages of the [`piano`], the [`notes`] and [`me`] without
+//! The desktop panel (`skydive-cli`) has a [`piano`] in the place of the MIDI tab, and draws its page and those of the [`notes`] and [`me`] without
 //! the app around them, and keeps the pointer, the speaker and the files itself. A page draws into the
 //! area it is given and answers with the regions that can be clicked, each with its own command. What
 //! both share is the drawing ([`canvas`], [`font`], [`look`]) and the tab bar ([`tabs`]).
@@ -19,6 +19,7 @@ pub mod font;
 pub mod look;
 pub mod macros;
 pub mod me;
+pub mod midi;
 pub mod notebook;
 pub mod notes;
 pub mod piano;

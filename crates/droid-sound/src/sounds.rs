@@ -8,7 +8,7 @@ pub use droid_devices::SAMPLE_RATE;
 /// Peak amplitude as a fraction of full scale.
 const AMPLITUDE: f64 = 0.7;
 /// Fade in and out, in samples (10 ms).
-const FADE: u32 = SAMPLE_RATE / 100;
+pub(crate) const FADE: u32 = SAMPLE_RATE / 100;
 
 /// A droid sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -353,10 +353,10 @@ fn midi(m: u32) -> u8 {
 }
 
 /// A small deterministic random number generator (`SplitMix64`).
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub(crate) fn new(seed: u64) -> Rng {
         Rng(seed)
     }
 
@@ -369,7 +369,7 @@ impl Rng {
     }
 
     /// A number in `0..n`.
-    fn below(&mut self, n: u32) -> u32 {
+    pub(crate) fn below(&mut self, n: u32) -> u32 {
         u32::try_from(self.next() % u64::from(n.max(1))).unwrap_or(0)
     }
 }
@@ -406,7 +406,7 @@ fn midi_hz(midi: f64) -> f64 {
 }
 
 /// `2^x` with plain arithmetic only, so every computer gives the same bits.
-fn det_exp2(x: f64) -> f64 {
+pub(crate) fn det_exp2(x: f64) -> f64 {
     let whole = x.floor();
     let f = (x - whole) * std::f64::consts::LN_2;
     // e^f for f in [0, ln 2): the series to f^14 is exact to well below a sample's step.
@@ -431,7 +431,7 @@ fn det_exp2(x: f64) -> f64 {
 }
 
 /// `sin(x)` with plain arithmetic only, so every computer gives the same bits.
-fn det_sin(x: f64) -> f64 {
+pub(crate) fn det_sin(x: f64) -> f64 {
     use std::f64::consts::{FRAC_PI_2, PI};
     let mut x = x - TAU * (x / TAU).round();
     if x > FRAC_PI_2 {
@@ -490,7 +490,7 @@ fn scale(s: i16, gain: f64) -> i16 {
 }
 
 /// A value in `-1..=1` at [`AMPLITUDE`].
-fn sample(x: f64) -> i16 {
+pub(crate) fn sample(x: f64) -> i16 {
     to_i16(x * AMPLITUDE * f64::from(i16::MAX))
 }
 

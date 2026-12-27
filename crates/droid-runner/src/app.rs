@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use droid_apps::canvas::{Canvas, Rect};
 use droid_apps::macros::Macros;
+use droid_apps::midi::State;
 use droid_apps::notebook::Notebook;
 use droid_apps::{Host, Input, Report};
 use droid_devices::Direction;
@@ -33,6 +34,8 @@ use crate::timeline::Timeline;
 const PAINT_EVERY: Duration = Duration::from_millis(33);
 /// How long the end waits for the speaker to take a sound that was clicked just before it. A container has 8 s to leave.
 const LAST_SOUND: Duration = Duration::from_secs(2);
+/// Why the music ends then.
+const ENDING: &str = "the run is ending";
 const VK_BACKSPACE: u16 = 0x08;
 const VK_ENTER: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
@@ -304,7 +307,7 @@ impl App {
         self.shared.end_armed.store(false, Ordering::Release);
     }
 
-    /// Gives the panel its other tabs: the piano, the notebook, and what the droid is told. All of them
+    /// Gives the panel its other tabs: MIDI, the notebook, and what the droid is told. All of them
     /// sound on `speaker`, the one of the panel's parts.
     pub fn offer_apps(&self, speaker: Arc<dyn Voices>, given: Given) {
         self.shared.apps().offer(speaker, given);
@@ -316,9 +319,27 @@ impl App {
         self.shared.apps().guide()
     }
 
-    /// Ends every sound of the piano and lets go of its keys.
-    pub fn hush(&self) {
-        self.shared.apps().stop();
+    /// Ends all music, and lets go of the keys; `why` is shown to the droid.
+    pub fn hush(&self, why: &str) {
+        self.shared.apps().stop(why);
+    }
+
+    /// The music that plays by itself, if any.
+    #[must_use]
+    pub fn playing(&self) -> Option<String> {
+        self.shared.apps().playing()
+    }
+
+    /// The pads and patterns of the MIDI tab, if they have changed since the last time.
+    #[must_use]
+    pub fn midi_changes(&self) -> Option<State> {
+        self.shared.apps().midi_changes()
+    }
+
+    /// Whether they could be written, as for the notebook.
+    #[must_use]
+    pub fn midi_stored(&self, ok: bool) -> bool {
+        self.shared.apps().midi_stored(ok)
     }
 
     /// The notebook, if it has changed since the last time.
@@ -388,7 +409,7 @@ impl App {
         if s.parts.robot.stationary() {
             s.controls.stop_for_good().ok();
             s.timeline.row("session", json!({ "what": "stationary: nothing to stop" }));
-            s.apps().stop();
+            s.apps().stop(ENDING);
             return;
         }
         match s.controls.stop_for_good() {
@@ -399,7 +420,7 @@ impl App {
                 s.timeline.row("session", json!({ "what": "robot stop failed", "error": e.to_string() }));
             }
         }
-        s.apps().stop();
+        s.apps().stop(ENDING);
     }
 
     /// Stops: halts the robot ([`App::halt`]: the queue cleared, `stop-session`), waits for a
@@ -509,7 +530,7 @@ impl Shared {
             PanelButton::Sound(s) => self.apps().play_macro(&s.label().to_ascii_lowercase()),
             PanelButton::Stop => {
                 self.controls.stop();
-                self.apps().stop();
+                self.apps().stop("STOP");
             }
             PanelButton::GoHome => self.controls.go_home(),
             PanelButton::EndSession => self.end_session(),
@@ -621,9 +642,8 @@ impl PanelInput {
         let switched = match what {
             Under::Tab(tab) => s.apps().switch(tab),
             Under::Button(_) => {
-                let mut apps = s.apps();
-                apps.input(Input::Down(self.pointer));
-                apps.name_tune()
+                s.apps().input(Input::Down(self.pointer));
+                false
             }
             Under::Active(what) => {
                 s.apps().end(what);

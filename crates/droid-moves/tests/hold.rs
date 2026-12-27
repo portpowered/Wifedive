@@ -356,6 +356,20 @@ fn a_hold_repeats_on_its_beat_and_its_release_finishes_the_pass() {
 }
 
 #[test]
+fn a_hold_begins_after_a_wait_and_takes_a_new_beat_without_a_new_start() {
+    let rig = camera();
+    let nod = |wait: u64, every| rig.controls.hold_after(Some(Duration::from_millis(wait)), "nod", rig.items("U20 D20"), every);
+    nod(700, EVERY).unwrap();
+    rig.run_to(3000);
+    nod(1700, EVERY * 2).unwrap();
+    rig.run_to(10_000);
+    let begun: Vec<u128> = rig.sent().chunks(2).map(|pass| pass[0]).collect();
+    assert_eq!(begun, [700, 2700, 4700, 8700]);
+    assert_eq!(rig.controls.status().holding.unwrap().passes, 4);
+    assert_eq!(rig.news.lock().unwrap().len(), 1, "it is one hold");
+}
+
+#[test]
 fn a_pass_that_is_too_slow_leaves_beats_out_and_none_is_made_up() {
     let rig = camera();
     rig.hold("bow", "U20 D20 L15 R15 L15");

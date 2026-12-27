@@ -37,7 +37,7 @@ pub fn saved_sound(text: &str) -> Result<Vec<i16>, String> {
 /// # Errors
 /// What is wrong with the text.
 pub fn render(tune: &str) -> Result<Vec<i16>, String> {
-    let mut mix: Vec<i32> = vec![];
+    let mut parts = vec![];
     for (i, event) in tune.split_whitespace().enumerate() {
         let (at, key) = event.split_once(':').ok_or("use keys milliseconds:key")?;
         let at = within(at, 0..=LAST_START)? as usize * 48;
@@ -46,17 +46,25 @@ pub fn render(tune: &str) -> Result<Vec<i16>, String> {
         if i >= MAX_KEYS || !NOTES.contains(&key) {
             return Err("use up to 64 piano keys".into());
         }
-        let voice = saved_notes(&format!("{key}:{}", f64::from(duration) / 250.))?;
+        parts.push((at, saved_notes(&format!("{key}:{}", f64::from(duration) / 250.))?));
+    }
+    if parts.is_empty() {
+        return Err("empty performance".into());
+    }
+    Ok(mixed(parts))
+}
+
+/// Sounds over each other as one, each with the sample it begins at. No louder than the mixer makes it.
+pub fn mixed(parts: impl IntoIterator<Item = (usize, Vec<i16>)>) -> Vec<i16> {
+    let mut mix: Vec<i32> = vec![];
+    for (at, voice) in parts {
         mix.resize(mix.len().max(at + voice.len()), 0);
         for (sum, value) in mix[at..].iter_mut().zip(voice) {
             *sum += i32::from(value);
         }
     }
-    if mix.is_empty() {
-        return Err("empty performance".into());
-    }
     let peak = mix.iter().map(|v| v.abs()).max().unwrap_or_default().max(26_000);
-    Ok(mix.into_iter().map(|v| i16::try_from(i64::from(v) * 26_000 / i64::from(peak)).unwrap_or_default()).collect())
+    mix.into_iter().map(|v| i16::try_from(i64::from(v) * 26_000 / i64::from(peak)).unwrap_or_default()).collect()
 }
 
 fn within(text: &str, range: std::ops::RangeInclusive<u32>) -> Result<u32, String> {

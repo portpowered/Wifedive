@@ -71,17 +71,21 @@ pub trait Moves: Send + Sync {
     /// As [`Moves::line`].
     fn play(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String>;
 
-    /// Repeats a macro, a pass every `every`, until [`Moves::release`] or another move.
+    /// Repeats a macro, a pass every `every`, until [`Moves::release`] or another move. The first is after
+    /// `wait`; without one, once the device is free. For the macro that is held this only changes the beat.
     ///
     /// # Errors
     /// As [`Moves::line`].
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String>;
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<(), String>;
 
     /// Lets go of the macro held: the pass it is in finishes.
     fn release(&self);
 
     /// What the device does.
     fn status(&self) -> ControlStatus;
+
+    /// How long ago the droid last clicked or pressed a key, anywhere on the panel.
+    fn idle(&self) -> Duration;
 }
 
 impl Moves for Controls {
@@ -93,8 +97,8 @@ impl Moves for Controls {
         self.run_macro_within(items, cap_ms)
     }
 
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
-        Controls::hold(self, name, items, every)
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<(), String> {
+        self.hold_after(wait, name, items, every)
     }
 
     fn release(&self) {
@@ -103,6 +107,10 @@ impl Moves for Controls {
 
     fn status(&self) -> ControlStatus {
         Controls::status(self)
+    }
+
+    fn idle(&self) -> Duration {
+        Controls::idle(self)
     }
 }
 

@@ -16,7 +16,7 @@ Each release also calls out every change to permissions, data retention, network
   when that one does not answer (`--stun`). It is not part of a release yet.
 - A droid speaks: what its model writes on the picture is said aloud on the device's speaker, with
   Kyutai's Pocket TTS inside the container. `VOICE_FOLDER=off` keeps it silent.
-- A droid speaks while its piano, a tune or a sound macro plays on a camera, and those are quieter
+- A droid speaks while its music or a sound macro plays on a camera, and those are quieter
   meanwhile. The sound to a camera rides out short stalls, holds up to 24 keys at once, and is sent at
   96 kbit/s instead of 64. The desktop panel (`wifedive`) sends its sound to a camera the same way: a key that
   is let go and STOP are heard up to about 80 ms later than before, and one key more than 24 ends the oldest
@@ -33,9 +33,14 @@ Each release also calls out every change to permissions, data retention, network
   hello, excited, confused and look-around, thinking on a camera, and the sound curious. Nod and shake start
   pinned, and a droid is told of every gesture by name, whatever it has pinned. A saved macro of the same name is kept,
   and saved macros are listed before the built-in ones.
-- A droid has tabs for a piano and for notes, as the desktop panel does. It can save a tune it recorded as a
-  macro, and its notebook is there in its next session, on any device. A page takes 1,000 lines of 4,000
-  points at most, on the desktop too.
+- A droid has a tab for notes, as the desktop panel does, and its notebook is there in its next session, on any
+  device. A page takes 1,000 lines of 4,000 points at most, on the desktop too.
+- A droid has a MIDI tab: 16 pads that play drums, its saved sounds and its moves, eight patterns of 16 steps, a
+  recorder, encoders for tempo, swing, pitch and more, and two octaves of keys. A pattern and the pads that are
+  held play on, on the beat, while the droid uses another tab, speaks, or nods to them; they show above the tabs,
+  where a click ends them, and end as a held macro does. On a speaker that takes whole sounds only, a pattern plays
+  once, as a song of 10 s at most. The pads and patterns are there in its next session, on any device: they are
+  kept in the agent's folder, in `apps/midi/state.json`.
 - A Me tab, for a droid and on the desktop panel, where the agent sees what it is told and changes its name,
   standing instructions, behaviour and effort, from its next session on. A droid's are saved by Port OS, which
   its owner can turn off; on the desktop they are in the session's folder, in `memories/me.json`. A droid
@@ -97,6 +102,8 @@ Each release also calls out every change to permissions, data retention, network
   pictures, unless `MICROPHONE=off`.
 - `droid-runner` records the pictures the model is sent and that sound to the agent's folder, unless
   `RECORDING=off`, and logs neither. It deletes no recording: whoever keeps the folder does.
+- A droid's pads and patterns are kept in the agent's folder until whoever keeps the folder deletes them, like its
+  notebook.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What
   was said is in the log of what happened.
 - Anybody a droid's device can hear can direct the droid, unless `MICROPHONE=off`, and a droid may move

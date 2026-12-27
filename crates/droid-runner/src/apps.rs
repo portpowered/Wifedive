@@ -1,4 +1,4 @@
-//! The tabs of a droid's panel: the device's, with its macros, and beside it a piano, a notebook, and
+//! The tabs of a droid's panel: the device's, with its macros, and beside it a MIDI controller, a notebook, and
 //! what it is told, which it may change for its next session. Each is an app of [`droid_apps`]. What
 //! moves the device stays where it is on every tab, and so does STOP. So does the strip over the tabs: what
 //! goes on by itself, which a click ends, or why that ended last.
@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, Point, Rect, under};
 use droid_apps::font::ADVANCE;
-use droid_apps::look::{GREYED_FILL, GREYED_LABEL, LABEL, MACRO_FILL, ROW_LABEL, Scale};
+use droid_apps::look::{GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, ROW_LABEL, Scale};
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, ProfileStore, Running, wrap};
+use droid_apps::midi::{self, Midi, State};
 use droid_apps::notebook::Notebook;
 use droid_apps::notes::{Found, NotesApp};
-use droid_apps::piano::PianoApp;
 use droid_apps::tabs::Tabs;
 use droid_apps::{App, Host, Input};
 use droid_moves::ControlStatus;
@@ -35,6 +35,8 @@ const ACTIVE_GAP: u32 = 8;
 pub enum Active {
     /// The macro that is held.
     Hold,
+    /// The pattern, or the pads that are held.
+    Music,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,7 +45,7 @@ pub enum Tab {
     Camera,
     /// The device, one that drives.
     Drive,
-    Piano,
+    Midi,
     Notes,
     /// What the droid is told.
     Me,
@@ -55,7 +57,7 @@ impl Tab {
         match self {
             Tab::Camera => "Camera",
             Tab::Drive => "Drive",
-            Tab::Piano => "Piano",
+            Tab::Midi => "MIDI",
             Tab::Notes => "Notes",
             Tab::Me => "Me",
         }
@@ -69,6 +71,7 @@ impl Tab {
 
 /// What the tabs beside the device's begin with.
 pub struct Given {
+    pub midi: midi::Found,
     pub notebook: Found,
     /// What this session runs with.
     pub running: Running,
@@ -79,7 +82,7 @@ pub struct Given {
 #[must_use]
 pub fn tabs(pan_tilts: bool) -> Tabs<Tab> {
     let device = if pan_tilts { Tab::Camera } else { Tab::Drive };
-    Tabs::new(vec![device, Tab::Piano, Tab::Notes, Tab::Me], device)
+    Tabs::new(vec![device, Tab::Midi, Tab::Notes, Tab::Me], device)
 }
 
 /// What is under the pointer.
@@ -100,6 +103,7 @@ impl Under {
             Under::Tab(tab) => format!("{} tab", tab.label()),
             Under::Button(name) => name.clone(),
             Under::Active(Active::Hold) => "release the hold".to_owned(),
+            Under::Active(Active::Music) => "end the music".to_owned(),
         }
     }
 }
@@ -118,7 +122,7 @@ struct Set {
 }
 
 struct Others {
-    piano: PianoApp,
+    midi: Midi,
     notes: NotesApp,
     me: MeApp,
 }
@@ -126,7 +130,7 @@ struct Others {
 impl Set {
     fn of(&self, tab: Tab) -> &dyn App {
         match (tab, &self.others) {
-            (Tab::Piano, Some(others)) => &others.piano,
+            (Tab::Midi, Some(others)) => &others.midi,
             (Tab::Notes, Some(others)) => &others.notes,
             (Tab::Me, Some(others)) => &others.me,
             _ => &self.macros,
@@ -135,7 +139,7 @@ impl Set {
 
     fn of_mut(&mut self, tab: Tab) -> &mut dyn App {
         match (tab, &mut self.others) {
-            (Tab::Piano, Some(others)) => &mut others.piano,
+            (Tab::Midi, Some(others)) => &mut others.midi,
             (Tab::Notes, Some(others)) => &mut others.notes,
             (Tab::Me, Some(others)) => &mut others.me,
             _ => &mut self.macros,
@@ -145,8 +149,8 @@ impl Set {
     /// Every app, the device's last.
     fn all(&mut self) -> Vec<&mut dyn App> {
         let mut all: Vec<&mut dyn App> = Vec::new();
-        if let Some(Others { piano, notes, me }) = &mut self.others {
-            all = vec![piano, notes, me];
+        if let Some(Others { midi, notes, me }) = &mut self.others {
+            all = vec![midi, notes, me];
         }
         all.push(&mut self.macros);
         all
@@ -163,7 +167,7 @@ impl Apps {
     pub fn offer(&mut self, sound: Arc<dyn Voices>, given: Given) {
         self.host.sound = sound;
         self.set.others = Some(Others {
-            piano: PianoApp::default(),
+            midi: Midi::new(self.scale, self.set.macros.shared(), given.midi),
             notes: NotesApp::new(self.scale, given.notebook),
             me: MeApp::new(given.running, given.store),
         });
@@ -172,7 +176,7 @@ impl Apps {
     /// What the droid is told about its tabs, whatever its owner wrote about the device.
     pub fn guide(&mut self) -> String {
         let intro = "The panel has tabs, bottom right; what moves the device, End session and STOP work on each, and so does \
-                     ACTIVE above them: what repeats, until you click it there.";
+                     ACTIVE above them: what repeats or plays, until you click it there.";
         let guides: Vec<_> = std::iter::once(intro).chain(self.set.all().into_iter().map(|app| app.guide())).collect();
         guides.join(" ")
     }
@@ -201,23 +205,38 @@ impl Apps {
     }
 
     /// What goes on by itself: its name, and whether it is already about to end.
-    fn active(status: &ControlStatus) -> Vec<(Active, &str, bool)> {
-        status.holding.iter().map(|held| (Active::Hold, held.name.as_str(), held.releasing)).collect()
+    fn active(&self, status: &ControlStatus) -> Vec<(Active, String, bool)> {
+        let held = status.holding.iter().map(|held| (Active::Hold, held.name.clone(), held.releasing));
+        held.chain(self.playing().map(|name| (Active::Music, name, false))).collect()
+    }
+
+    /// The music that plays by itself.
+    #[must_use]
+    pub fn playing(&self) -> Option<String> {
+        self.set.others.as_ref()?.midi.playing()
     }
 
     /// Ends it.
     pub fn end(&mut self, what: Active) {
         match what {
             Active::Hold => self.host.moves.release(),
+            Active::Music => self.end_music(None),
+        }
+    }
+
+    fn end_music(&mut self, why: Option<&str>) {
+        if let Some(others) = &mut self.set.others {
+            others.midi.end(why, &self.host);
         }
     }
 
     fn draw_strip(&self, canvas: &mut Canvas<'_>, hits: &mut Hits<Under>) {
         let (s, status) = (self.scale, self.host.moves.status());
         let (x, y, w, _) = s.rect(STRIP);
-        let active = Self::active(&status);
+        let active = self.active(&status);
         if active.is_empty() {
-            let why = status.hold_ended.unwrap_or_default();
+            let music = self.set.others.as_ref().and_then(|others| others.midi.ended());
+            let why = [status.hold_ended.as_deref(), music].into_iter().flatten().collect::<Vec<_>>().join(". ");
             let lines = wrap(&why, (w / (ADVANCE * s.small_text())) as usize);
             for ((from, to), at) in lines.into_iter().zip([0, 18, 36]) {
                 canvas.text((x, y + s.y(at)), s.small_text(), ROW_LABEL, why[from..to].trim_end());
@@ -231,8 +250,11 @@ impl Apps {
         for (what, name, ending) in active {
             let r = s.rect((at, top, width, height));
             // The square says that a click stops it, as on the macro itself.
-            let (label, fill, ink) =
-                if ending { (format!("{name} ends"), GREYED_FILL, GREYED_LABEL) } else { (format!("{name} \u{25a0}"), MACRO_FILL, LABEL) };
+            let (label, fill, ink) = if ending {
+                (format!("{name} ends"), GREYED_FILL, GREYED_LABEL)
+            } else {
+                (format!("{name} \u{25a0}"), if what == Active::Hold { MACRO_FILL } else { HOME_FILL }, LABEL)
+            };
             s.button(canvas, r, &label, (fill, ink));
             hits.push((r, Under::Active(what)));
             at += width + ACTIVE_GAP;
@@ -267,8 +289,9 @@ impl Apps {
         }
     }
 
-    /// Lets go of what every tab holds, and ends what it plays.
-    pub fn stop(&mut self) {
+    /// Lets go of what every tab holds, and ends what it plays; `why` is shown then.
+    pub fn stop(&mut self, why: &str) {
+        self.end_music(Some(why));
         for app in self.set.all() {
             app.input(Input::Stop, &self.host);
         }
@@ -277,21 +300,6 @@ impl Apps {
     /// Waits for the last sound of the device's tab to be taken.
     pub fn finish(&mut self, limit: Duration) {
         self.set.macros.finish(limit, &self.host);
-    }
-
-    /// Opens a tune that is to be saved as a macro in the writer, which is on the device's tab. `true` when
-    /// that is open then.
-    pub fn name_tune(&mut self) -> bool {
-        let Some(piano) = self.set.others.as_mut().map(|o| &mut o.piano) else { return false };
-        let Some(tune) = piano.take_tune() else { return false };
-        if !self.set.macros.open_tune(tune) {
-            piano.say("Save or cancel the open macro first");
-            return false;
-        }
-        self.tabs.switch(Tab::Camera);
-        self.tabs.switch(Tab::Drive);
-        self.host.report.note("your tune: name it and Save".to_owned());
-        true
     }
 
     /// Whether typed text goes into a line of the device's tab.
@@ -315,6 +323,16 @@ impl Apps {
     /// Why it was refused.
     pub fn run_line(&mut self, text: &str, by: &str) -> Result<(), String> {
         self.set.macros.run_line(text, by, &self.host)
+    }
+
+    /// The pads and patterns, if they have changed since the last time.
+    pub fn midi_changes(&mut self) -> Option<State> {
+        self.set.others.as_mut()?.midi.changes()
+    }
+
+    /// They were written to the agent's folder, or not. `true` for the first failure in a row.
+    pub fn midi_stored(&mut self, ok: bool) -> bool {
+        self.set.others.as_mut().is_some_and(|others| others.midi.stored(ok))
     }
 
     /// The notebook, if it has changed since the last time.
@@ -349,16 +367,15 @@ mod tests {
         let mut apps = Apps::new(scale, pan_tilts, host, macros());
         assert_eq!(apps.open(), None, "no tabs until they are offered");
         let notebook = (Ok(Notebook::default()), PathBuf::new());
-        apps.offer(sound, Given { notebook, running: Running::default(), store: Arc::new(Drawer::default()) });
+        apps.offer(sound, Given { midi: Ok(State::default()), notebook, running: Running::default(), store: Arc::new(Drawer::default()) });
         apps
     }
 
-    fn click(apps: &mut Apps, name: &str) -> bool {
+    fn click(apps: &mut Apps, name: &str) {
         let hits = apps.draw(&mut Canvas::new(&mut [], 0));
         let ((x, y, w, h), _) = hits.into_iter().find(|(_, b)| *b == Under::Button(name.into())).unwrap();
         apps.input(Input::Down((x + w / 2, y + h - 2)));
         apps.input(Input::Up);
-        apps.name_tune()
     }
 
     #[test]
@@ -366,8 +383,11 @@ mod tests {
         assert_eq!(
             apps(true).guide(),
             "The panel has tabs, bottom right; what moves the device, End session and STOP work on each, \
-and so does ACTIVE above them: what repeats, until you click it there. \
-Piano: press and hold a key, or type A W S E D F T G Y H U J K (C4 to C5); Record, Play and Save as macro. \
+and so does ACTIVE above them: what repeats or plays, until you click it there. \
+MIDI: drums, sounds and moves on pads, keys, and a pattern of 16 steps, which play on while you do something else. For a beat: \
+click a pad, then the steps it plays at, then the next pad; PLAY starts and stops it. For a melody: REC while it stands, then \
+type A W S E D F T G Y H U J K; each fills the next step. To nod to it: HOLD, then the pad ~nod; click the pad again to let go. \
+The encoders have - and +: SOUND puts something else on the pad clicked last, also your macros. It is all kept for next time. \
 Notes: your own notebook, kept for your next sessions. Type, Draw, Erase, turn pages; Save picture keeps what the camera shows, \
 Insert image puts it on the page. Me: your name, your instructions, how you behave and how hard you think, from your next session on. \
 Change something there only when a person clearly asks you to, and then say aloud what you changed. The first tab has the moves, macros and typed notes. \
@@ -380,14 +400,14 @@ With Hold on there, a click on a macro repeats it until you click it again."
         let panel = Panel::new(1024, 576);
         let meets = |(ax, ay, aw, ah): Rect, (bx, by, bw, bh): Rect| ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
         for (pan_tilts, writes) in [(false, false), (true, false), (true, true)] {
-            for tab in [tabs(pan_tilts).open(), Tab::Piano, Tab::Notes, Tab::Me] {
+            for tab in [tabs(pan_tilts).open(), Tab::Midi, Tab::Notes, Tab::Me] {
                 let mut apps = apps(pan_tilts);
                 if writes {
                     click(&mut apps, "New");
                 }
                 apps.switch(tab);
                 let nod = Item::Macro { name: "nod".into(), scale: 1.0 };
-                apps.host.moves.hold("nod", vec![nod], Duration::from_secs(2)).unwrap();
+                apps.host.moves.hold("nod", vec![nod], Duration::from_secs(2), None).unwrap();
                 let hits = apps.draw(&mut Canvas::new(&mut [], 0));
                 let status = ControlStatus { pan_tilts, ..ControlStatus::default() };
                 let state = PanelState { tab: Some(tab), end: Some(false), status, ..PanelState::default() };
@@ -404,17 +424,24 @@ With Hold on there, a click on a macro repeats it until you click it again."
     }
 
     #[test]
-    fn a_recorded_tune_is_named_in_the_writer_unless_a_draft_is_open_there() {
-        let mut apps = apps(false);
-        apps.switch(Tab::Piano);
-        assert!(!click(&mut apps, "Save as macro"), "there is none");
-        click(&mut apps, "Record");
-        apps.input(Input::Text("adg"));
-        assert!(click(&mut apps, "Save as macro"));
-        assert_eq!(apps.open(), Some(Tab::Drive));
-        assert!(apps.typing(), "the name is typed next");
-        apps.switch(Tab::Piano);
-        assert!(!click(&mut apps, "Save as macro"), "the first is not saved yet");
-        assert_eq!(apps.open(), Some(Tab::Piano));
+    fn music_plays_on_beside_the_hold_on_any_tab_and_a_click_ends_it() {
+        let mut apps = apps(true);
+        apps.switch(Tab::Midi);
+        click(&mut apps, "PLAY");
+        let nod = Item::Macro { name: "nod".into(), scale: 1.0 };
+        apps.host.moves.hold("nod", vec![nod], Duration::from_secs(2), None).unwrap();
+        apps.switch(Tab::Camera);
+        apps.tick();
+        let hits = apps.draw(&mut Canvas::new(&mut [], 0));
+        let strip: Vec<_> = hits.iter().filter(|(_, what)| matches!(what, Under::Active(_))).collect();
+        assert!(
+            matches!(strip[..], [((x, _, w, _), Under::Active(Active::Hold)), ((next, ..), Under::Active(Active::Music))] if x + w < *next)
+        );
+        apps.end(Active::Music);
+        assert_eq!(apps.playing(), None);
+        apps.switch(Tab::Midi);
+        click(&mut apps, "PLAY");
+        apps.stop("a person has taken over");
+        assert_eq!(apps.set.others.unwrap().midi.ended(), Some("Pattern A ended: a person has taken over"));
     }
 }

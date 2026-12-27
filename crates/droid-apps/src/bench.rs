@@ -36,6 +36,8 @@ struct Shared {
     camera: Mutex<Option<CameraFrame>>,
     moves: Mutex<Vec<(Duration, String)>>,
     held: Mutex<Option<Held>>,
+    /// The last click or key.
+    acted: Mutex<Duration>,
     notes: Mutex<Vec<String>>,
     rows: Mutex<Vec<(String, Value)>>,
 }
@@ -62,6 +64,7 @@ impl<A: App> Bench<A> {
             camera: Mutex::new(Some(camera)),
             moves: Mutex::default(),
             held: Mutex::default(),
+            acted: Mutex::default(),
             notes: Mutex::default(),
             rows: Mutex::default(),
         });
@@ -78,6 +81,7 @@ impl<A: App> Bench<A> {
     }
 
     pub fn input(&mut self, input: Input<'_>) {
+        *lock(&self.shared.acted) = self.tape.time();
         self.app.input(input, &self.host);
     }
 
@@ -139,10 +143,17 @@ impl<A: App> Bench<A> {
     /// Lets `ms` pass, in turns of 20 ms.
     pub fn run_ms(&mut self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
-            self.app.tick(&self.host);
-            self.shared.repeat();
-            self.tape.turn();
+            self.turn(true);
         }
+    }
+
+    /// Lets 20 ms pass. An app that is busy elsewhere is not ticked in each.
+    pub fn turn(&mut self, tick: bool) {
+        if tick {
+            self.app.tick(&self.host);
+        }
+        self.shared.repeat();
+        self.tape.turn();
     }
 
     /// What the camera shows from now on.
@@ -150,7 +161,7 @@ impl<A: App> Bench<A> {
         *lock(&self.shared.camera) = picture;
     }
 
-    /// All that sounded so far, 48 kHz mono.
+    /// All that was handed to the speaker so far, 48 kHz mono: what sounds until now, and 80 ms more.
     #[must_use]
     pub fn sound(&self) -> Vec<i16> {
         self.tape.heard()
@@ -198,7 +209,7 @@ pub fn spot((x, y, w, h): Rect) -> Point {
 
 impl Clock for Shared {
     fn now(&self) -> Duration {
-        self.tape.now()
+        self.tape.time()
     }
     fn block_for(&self, _: Duration) -> Duration {
         Duration::ZERO
@@ -213,12 +224,12 @@ impl Camera for Shared {
 
 impl Shared {
     fn send(&self, what: String) {
-        lock(&self.moves).push((self.tape.now(), what));
+        lock(&self.moves).push((self.tape.time(), what));
     }
 
     /// Plays the macro held, when it is time.
     fn repeat(&self) {
-        if let Some(held) = lock(&self.held).as_mut().filter(|held| held.due <= self.tape.now()) {
+        if let Some(held) = lock(&self.held).as_mut().filter(|held| held.due <= self.tape.time()) {
             held.due += held.every;
             held.shown.passes += 1;
             self.send(held.words.clone());
@@ -241,9 +252,9 @@ impl Moves for Shared {
         Ok(())
     }
 
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<(), String> {
         let shown = Holding { name: name.to_owned(), passes: 0, releasing: false };
-        *lock(&self.held) = Some(Held { shown, words: words(&items), every, due: self.tape.now() });
+        *lock(&self.held) = Some(Held { shown, words: words(&items), every, due: self.tape.time() + wait.unwrap_or_default() });
         Ok(())
     }
 
@@ -253,6 +264,10 @@ impl Moves for Shared {
 
     fn status(&self) -> ControlStatus {
         ControlStatus { holding: lock(&self.held).as_ref().map(|held| held.shown.clone()), ..ControlStatus::default() }
+    }
+
+    fn idle(&self) -> Duration {
+        self.tape.time().saturating_sub(*lock(&self.acted))
     }
 }
 

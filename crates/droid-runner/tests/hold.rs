@@ -60,7 +60,7 @@ fn a_hold_is_work_until_it_is_let_go_on_any_tab_and_two_lines_in_the_log() {
     rig.pass(MINUTE * 12);
     assert!(!rig.over(), "it is not quiet for 10 minutes");
     until("the second pass", || tilts(&rig) >= 3);
-    rig.opens(Tab::Piano);
+    rig.opens(Tab::Midi);
     assert!(rig.model.click(spot(Panel::new(1024, 576).scale().rect(ACTIVE))));
     rig.pass_until("the end", || told(&rig).len() == 2);
     let sent = tilts(&rig);
@@ -77,7 +77,10 @@ fn a_hold_is_work_until_it_is_let_go_on_any_tab_and_two_lines_in_the_log() {
 #[test]
 fn a_change_of_container_waits_for_the_pass_and_the_next_run_is_told() {
     let mut rig = camera(&Plan { keys: MINUTE * 14, ..Plan::default() });
+    rig.device.stream();
     holds(&rig, "nod");
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "PLAY");
     rig.pass(MINUTE * 11 + SECOND * 50);
     assert!(!rig.over(), "a hold is no quiet moment");
     while !rig.over() {
@@ -92,7 +95,7 @@ fn a_change_of_container_waits_for_the_pass_and_the_next_run_is_told() {
     let mut rig = rig.next(|rig| rig.port_os.ask("t1", "keep nodding"));
     rig.ready();
     let first = rig.model.told()[0].clone();
-    assert!(first.contains("about to run out. Until then nod was being repeated"), "{first}");
+    assert!(first.contains("about to run out. Until then nod was being repeated and Pattern A was playing"), "{first}");
     rig.port_os.want(DesiredState::Ended);
     rig.ends(ExitReason::UserStopped);
 }

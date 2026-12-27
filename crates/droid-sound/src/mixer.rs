@@ -22,6 +22,9 @@ pub const MAX_VOICES: usize = 24;
 const PERIOD: Duration = Duration::from_millis(20);
 /// How far ahead of its time a frame is handed over: 4 frames.
 pub const LEAD: Duration = Duration::from_millis(80);
+/// A sound that begins this far ahead, or further, begins exactly when it is due: every frame up to there may
+/// have been handed over by now.
+pub const SOON: Duration = Duration::from_millis(100);
 /// Fade when a key is let go or a sound makes room for another, in samples (10 ms).
 const RELEASE: usize = 480;
 /// The shortest a key sounds, in samples (120 ms).
@@ -56,7 +59,7 @@ impl Add for Delivery {
 /// What a voice is to the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// The piano: keys and tunes, any number at once, ended by [`Mixer::hush`].
+    /// Music: keys, tunes and drums, any number at once, ended by [`Mixer::hush`].
     Music,
     /// A whole sound: one at a time, to its end.
     Sound,
@@ -126,14 +129,17 @@ impl Mix {
         let mut speech = [0_i32; FRAME];
         let (mut ready, mut speaking) = (false, false);
         self.voices.retain_mut(|v| {
-            if v.start > at {
+            let wait = v.start.saturating_duration_since(at);
+            // One that begins soon is waited for with silence: the frames before it keep the time.
+            ready |= wait <= SOON;
+            let from = usize::try_from((wait.as_nanos() * u128::from(SAMPLE_RATE) + 500_000_000) / 1_000_000_000).unwrap_or(FRAME);
+            if from >= FRAME {
                 return true;
             }
-            ready = true;
             speaking |= v.kind == Kind::Speech;
-            let n = FRAME.min(v.left());
+            let n = (FRAME - from).min(v.left());
             let into = if v.kind == Kind::Speech { &mut speech } else { &mut sum };
-            for (total, &x) in into.iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
+            for (total, &x) in into[from..].iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
                 *total += i32::from(x);
             }
             v.cursor += n;
@@ -263,7 +269,8 @@ impl Mix {
         self.voices.retain(|v| v.kind != Kind::Music);
     }
 
-    pub(crate) fn release(&mut self, key: usize) {
+    pub(crate) fn release(&mut self, key: usize, now: Instant) {
+        self.voices.retain(|v| v.key != Some(key) || v.cursor > 0 || v.start <= now);
         for v in self.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.key = None;
             v.fade_out((v.cursor + RELEASE).max(SHORTEST));
@@ -335,9 +342,9 @@ impl Mixer {
         self.state().delivery
     }
 
-    /// Fades out the sounds of `key`.
+    /// Fades out the sounds of `key`, and forgets those that are to begin later.
     pub fn release(&self, key: usize) {
-        self.state().release(key);
+        self.state().release(key, Instant::now());
     }
 
     /// Plays `samples` (48 kHz mono) on `line` after `delay`, for `key` when a held key may end
@@ -353,13 +360,27 @@ impl Mixer {
         delay: Duration,
         key: Option<usize>,
     ) -> Result<(), &'static str> {
+        self.play_at(line, samples, Instant::now() + delay, key)
+    }
+
+    /// [`Mixer::play`], beginning at the sample that is due `at`.
+    ///
+    /// # Errors
+    /// As [`Mixer::play`].
+    pub fn play_at<L: Line + 'static>(
+        &self,
+        line: &Arc<L>,
+        samples: Vec<i16>,
+        at: Instant,
+        key: Option<usize>,
+    ) -> Result<(), &'static str> {
         self.work(line);
         let mut state = self.state();
         if state.failed {
             return Err("Camera speaker interrupted");
         }
         state.wake(line.as_ref());
-        state.add(Voice { key, ..Voice::new(Kind::Music, samples, Instant::now() + delay) });
+        state.add(Voice { key, ..Voice::new(Kind::Music, samples, at) });
         Ok(())
     }
 
