@@ -31,6 +31,8 @@ use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
+/// How long the end waits for the speaker to take a sound that was clicked just before it.
+const LAST_SOUND: Duration = Duration::from_secs(5);
 const VK_BACKSPACE: u16 = 0x08;
 const VK_ENTER: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
@@ -408,6 +410,7 @@ impl App {
         }
         self.halt();
         let s = &self.shared;
+        s.apps().finish(LAST_SOUND);
         s.controls.shutdown();
         if s.parts.robot.stationary() {
             s.timeline.row("session", json!({ "what": "stationary: remote control was never started" }));

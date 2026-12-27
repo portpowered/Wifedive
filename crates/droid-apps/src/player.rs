@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use crate::app::Host;
 
@@ -52,5 +53,11 @@ impl Player {
         let answer = self.answers.1.try_recv().ok()?;
         self.asking = false;
         Some(answer)
+    }
+
+    /// Waits for the answer to a sound that is still being asked for.
+    pub fn last_answer(&mut self, limit: Duration) -> Option<Answer> {
+        std::mem::take(&mut self.asking)
+            .then(|| self.answers.1.recv_timeout(limit).unwrap_or_else(|_| Err("no answer before the end".to_owned())))
     }
 }

@@ -992,6 +992,31 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
 }
 
 #[test]
+fn a_sound_clicked_just_before_the_end_is_still_played() {
+    struct Slow(AtomicU64);
+    impl Speaker for Slow {
+        fn play(&self, _pcm: &[i16]) -> Result<(), RobotError> {
+            std::thread::sleep(Duration::from_millis(300)); // how long this robot takes to answer
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let robot = FakeRoborock::new();
+    let rig = PortOsRig::start_stationary(robot.messenger() as Arc<dyn Messenger>, loopback(), &CameraOptions::default()).unwrap();
+    let speaker = Arc::new(Slow(AtomicU64::new(0)));
+    let mut parts = rig.parts();
+    parts.speaker = Arc::clone(&speaker) as _;
+    let timeline = Arc::new(Timeline::memory());
+    let (_surface, frames) = skydive::surface(skydive::Size::new(1024, 576));
+    let app = App::start(parts, frames, Panel::new(1024, 576), Arc::clone(&timeline)).unwrap();
+    app.click(PanelButton::Sound(Sound::Happy));
+    app.stop();
+    assert_eq!(speaker.0.load(Ordering::Relaxed), 1);
+    let rows = timeline.rows("sound");
+    assert!(rows.len() == 1 && rows[0]["ok"] == true, "{rows:?}");
+}
+
+#[test]
 fn bounded_ring_motion_and_stop_are_bound_to_the_same_live_offer() {
     let robot = FakeRoborock::new();
     let fake = robot.messenger();

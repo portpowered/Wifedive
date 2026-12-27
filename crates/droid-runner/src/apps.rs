@@ -5,6 +5,7 @@
 //! The pointer and the keys go to the tab that is open; every app is ticked.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, Point, Rect, under};
 use droid_apps::look::Scale;
@@ -200,6 +201,11 @@ impl Apps {
         for app in self.set.all() {
             app.input(Input::Stop, &self.host);
         }
+    }
+
+    /// Waits for the last sound of the device's tab to be taken.
+    pub fn finish(&mut self, limit: Duration) {
+        self.set.macros.finish(limit, &self.host);
     }
 
     /// Opens a tune that is to be saved as a macro in the writer, which is on the device's tab. `true` when

@@ -526,6 +526,16 @@ impl Macros {
         }
     }
 
+    /// Waits for a sound that the speaker is still being asked for: the program may end after this, and the
+    /// sound would be lost.
+    pub fn finish(&mut self, limit: Duration, host: &Host) {
+        if let Some(answer) = self.player.last_answer(limit)
+            && let Some(asked) = self.asked.take()
+        {
+            self.answered(asked, answer, host);
+        }
+    }
+
     /// The speaker took a sound, or did not.
     fn answered(&mut self, asked: Asked, answer: Result<(), String>, host: &Host) {
         let ok = answer.is_ok();

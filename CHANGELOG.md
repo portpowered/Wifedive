@@ -20,7 +20,7 @@ Each release also calls out every change to permissions, data retention, network
   meanwhile. The sound to a camera rides out short stalls, holds up to 24 keys at once, and is sent at
   96 kbit/s instead of 64. The desktop panel (`wifedive`) sends its sound to a camera the same way: a key that
   is let go and STOP are heard up to about 80 ms later than before, and one key more than 24 ends the oldest
-  one, where it was refused.
+  one, where it was refused. `skydive-roborock` streams the sounds of its panel to a robot that takes a stream.
 - A droid hears: the sound of its device's microphone, a camera's or a robot's, goes to the model, also
   while the droid speaks. `MICROPHONE=off` turns that off.
 - `droid-runner instructions` prints what a droid is told by default, and `RUN_CONFIG` can replace those

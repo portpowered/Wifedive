@@ -22,7 +22,7 @@ pub trait App {
 
     fn input(&mut self, input: Input<'_>, host: &Host);
 
-    /// Called about every 20 to 30 ms, whichever tab is open. What is to sound at a certain time is
+    /// Called about every 20 to 40 ms, whichever tab is open. What is to sound at a certain time is
     /// planned here, ahead of [`Host::clock`].
     fn tick(&mut self, _host: &Host) {}
 }
