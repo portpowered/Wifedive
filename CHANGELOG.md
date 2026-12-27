@@ -83,6 +83,9 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- `wifedive` in the Linux package (`portos-*-linux-amd64.tar.gz` and the `.deb`) encodes the pictures it sends the
+  model about three times faster, as the separate Skydive bundle does: 0.9.0's package was built without NASM,
+  so its H.264 encoder had no x86 assembly.
 - A pan-tilt camera ends where it began after nodding. It answers a step while it still turns and ignores one
   that comes meanwhile, so a line lost some: each step now goes out a second after the one before it, and later
   after a turn of several steps. A line for a camera may take a minute, not 6 s, and is not dropped after 10 s

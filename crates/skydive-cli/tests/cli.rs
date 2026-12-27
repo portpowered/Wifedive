@@ -370,3 +370,34 @@ fn application_run_persists_media_and_reopens_the_same_session() {
     assert_eq!(runs.lines().count(), 2);
     assert!(runs.contains(v["clips"][0].as_str().unwrap()));
 }
+
+/// The race's timing test needs a report to write to, and a call with it opens, ends and reports.
+#[test]
+fn the_race_timing_test_reports_its_seed_and_hits() {
+    let out = run(&["run", "--race", "--hold-test", "4"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    let fake = FakeSkydive::start(Script::input_text());
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("race.json");
+    ok(&run(&[
+        "run",
+        "--race",
+        "--hold-test",
+        "4",
+        "--report",
+        report.to_str().unwrap(),
+        "--seconds",
+        "3",
+        "--test-server",
+        &fake.endpoint(),
+    ]));
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert_eq!(report["held"], serde_json::json!({"seed": 4, "hits": []}));
+}
+
+/// Only the race's timing test takes picture holds.
+#[test]
+fn picture_holds_need_the_timing_test() {
+    let out = run(&["run", "--race", "--hold-picture-ms", "0,5"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
