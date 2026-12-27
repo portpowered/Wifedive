@@ -97,16 +97,16 @@ fn loudness(sound: &[i16], hz: f64) -> Vec<f64> {
     sound.as_chunks::<2400>().0.iter().map(|w| window(w)).collect()
 }
 
-/// The tone that is said ([`ToneVoice`]), and the E4 of the piano.
+/// The tone that is said ([`ToneVoice`]), and the E4 of the keys.
 const SAID_HZ: f64 = 480.0;
 const E4_HZ: f64 = 329.63;
 const LOUD: f64 = 2500.0;
 
-/// Holds E4 on the piano of a device that takes sound as it comes, until it sounds.
+/// Holds E4 on the MIDI tab of a device that takes sound as it comes, until it sounds.
 fn holds_a_key(rig: &Rig) {
     rig.device.stream();
-    rig.opens(Tab::Piano);
-    assert!(rig.model.hold(&[place(Tab::Piano, "E4")]));
+    rig.opens(Tab::Midi);
+    assert!(rig.model.hold(&[place(Tab::Midi, "E4")]));
     until("the key to sound", || loudness(&rig.device.streamed(), E4_HZ).len() > 3);
 }
 
@@ -126,7 +126,7 @@ fn all_of_it(rig: &Rig) -> Vec<i16> {
 }
 
 #[test]
-fn a_sentence_is_said_while_the_piano_plays_which_is_quieter_meanwhile() {
+fn a_sentence_is_said_while_music_plays_which_is_quieter_meanwhile() {
     let mut rig = Rig::working(&Plan::default());
     holds_a_key(&rig);
     // 200 ms each.
@@ -157,7 +157,7 @@ fn a_sentence_is_said_while_the_piano_plays_which_is_quieter_meanwhile() {
 }
 
 #[test]
-fn a_person_who_takes_over_ends_the_piano_and_not_the_sentence() {
+fn a_person_who_takes_over_ends_the_music_and_not_the_sentence() {
     let rig = Rig::working(&Plan::default());
     holds_a_key(&rig);
     let sentence =

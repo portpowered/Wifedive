@@ -1,16 +1,18 @@
 //! One app alone, for tests and scripts: a clock that only [`Bench::run_ms`] moves, a speaker that is a
 //! tape, a list for the moves, and the app's buttons by name. Nothing here waits, so a run is always the
-//! same.
+//! same. [`Bench::queue_for`] puts the droid's own queue of moves in place of the list: what other moves, GO
+//! HOME or five quiet minutes do to an app shows only there.
 //!
 //! `cargo run -p droid-apps --example bench` plays a script on it and writes what came out to files.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use droid_devices::{Bounds, Camera, CameraFrame};
+use droid_devices::{Bounds, Camera, CameraFrame, Robot};
 use droid_moves::controls::Holding;
 use droid_moves::line::{Item, Limits, parse_line};
-use droid_moves::{Clock, ControlStatus};
+use droid_moves::{Clock, ControlStatus, Controls, Resolver};
 use droid_sound::Tape;
 use serde_json::Value;
 
@@ -21,6 +23,8 @@ use crate::me::{Profile, ProfileStore, Refused, Stored};
 
 /// How long a turn of the speaker is.
 const TURN_MS: u64 = 20;
+/// How long the queue's thread may take for one turn, in real time.
+const STUCK: Duration = Duration::from_secs(20);
 
 pub struct Bench<A> {
     pub app: A,
@@ -28,6 +32,7 @@ pub struct Bench<A> {
     panel: Scale,
     tape: Arc<Tape>,
     shared: Arc<Shared>,
+    queue: Option<Arc<Controls>>,
 }
 
 /// What the app did, and what it sees.
@@ -36,6 +41,11 @@ struct Shared {
     camera: Mutex<Option<CameraFrame>>,
     moves: Mutex<Vec<(Duration, String)>>,
     held: Mutex<Option<Held>>,
+    /// The last click or key.
+    acted: Mutex<Duration>,
+    holds: AtomicU64,
+    /// How often the queue's thread has done all that was due, and waited.
+    looks: AtomicU64,
     notes: Mutex<Vec<String>>,
     rows: Mutex<Vec<(String, Value)>>,
 }
@@ -62,6 +72,9 @@ impl<A: App> Bench<A> {
             camera: Mutex::new(Some(camera)),
             moves: Mutex::default(),
             held: Mutex::default(),
+            acted: Mutex::default(),
+            holds: AtomicU64::default(),
+            looks: AtomicU64::default(),
             notes: Mutex::default(),
             rows: Mutex::default(),
         });
@@ -72,12 +85,40 @@ impl<A: App> Bench<A> {
             camera: Arc::clone(&shared) as _,
             report: Arc::clone(&shared) as _,
         };
-        let mut bench = Bench { app, host, panel, tape, shared };
+        let mut bench = Bench { app, host, panel, tape, shared, queue: None };
         bench.input(Input::Open);
         bench
     }
 
+    /// Sends the app's moves to `robot` from now on, through the queue that a droid has, which looks up
+    /// macros in `book`. The queue goes by the bench's clock; its other buttons are on what this answers.
+    /// [`Bench::moves`] stays empty then: `robot` hears them.
+    pub fn queue_for(&mut self, robot: Arc<dyn Robot>, book: Arc<dyn Resolver>) -> Arc<Controls> {
+        let queue = Arc::new(Controls::start_with_clock(robot, Arc::clone(&self.host.clock)));
+        queue.set_resolver(book);
+        self.host.moves = Arc::clone(&queue) as _;
+        self.queue = Some(Arc::clone(&queue));
+        queue
+    }
+
+    /// Waits until the queue has sent all that is due by now.
+    fn settle(&self) {
+        let Some(queue) = &self.queue else { return };
+        let looks = || self.shared.looks.load(Ordering::Acquire);
+        // The first look may have begun before the last thing that it was to see.
+        let (enough, deadline) = (looks() + 2, Instant::now() + STUCK);
+        let rests = |status: ControlStatus| status.running.is_none() && status.queued_ms == 0 && status.holding.is_none();
+        while looks() < enough && !rests(queue.status()) {
+            assert!(Instant::now() < deadline, "the queue is stuck: {:?}", queue.status());
+            std::thread::yield_now();
+        }
+    }
+
     pub fn input(&mut self, input: Input<'_>) {
+        *lock(&self.shared.acted) = self.tape.time();
+        if let Some(queue) = &self.queue {
+            queue.action();
+        }
         self.app.input(input, &self.host);
     }
 
@@ -139,10 +180,21 @@ impl<A: App> Bench<A> {
     /// Lets `ms` pass, in turns of 20 ms.
     pub fn run_ms(&mut self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
-            self.app.tick(&self.host);
-            self.shared.repeat();
-            self.tape.turn();
+            self.turn(true);
         }
+    }
+
+    /// Lets 20 ms pass. An app that is busy elsewhere is not ticked in each.
+    ///
+    /// # Panics
+    /// The queue of [`Bench::queue_for`] is stuck.
+    pub fn turn(&mut self, tick: bool) {
+        if tick {
+            self.app.tick(&self.host);
+        }
+        self.shared.repeat();
+        self.settle();
+        self.tape.turn();
     }
 
     /// What the camera shows from now on.
@@ -150,7 +202,7 @@ impl<A: App> Bench<A> {
         *lock(&self.shared.camera) = picture;
     }
 
-    /// All that sounded so far, 48 kHz mono.
+    /// All that was handed to the speaker so far, 48 kHz mono: what sounds until now, and 80 ms more.
     #[must_use]
     pub fn sound(&self) -> Vec<i16> {
         self.tape.heard()
@@ -198,9 +250,11 @@ pub fn spot((x, y, w, h): Rect) -> Point {
 
 impl Clock for Shared {
     fn now(&self) -> Duration {
-        self.tape.now()
+        self.tape.time()
     }
     fn block_for(&self, _: Duration) -> Duration {
+        self.looks.fetch_add(1, Ordering::Release);
+        // Looks again at once: Windows makes any other wait 15 ms, in every turn.
         Duration::ZERO
     }
 }
@@ -213,12 +267,12 @@ impl Camera for Shared {
 
 impl Shared {
     fn send(&self, what: String) {
-        lock(&self.moves).push((self.tape.now(), what));
+        lock(&self.moves).push((self.tape.time(), what));
     }
 
     /// Plays the macro held, when it is time.
     fn repeat(&self) {
-        if let Some(held) = lock(&self.held).as_mut().filter(|held| held.due <= self.tape.now()) {
+        if let Some(held) = lock(&self.held).as_mut().filter(|held| held.due <= self.tape.time()) {
             held.due += held.every;
             held.shown.passes += 1;
             self.send(held.words.clone());
@@ -241,10 +295,19 @@ impl Moves for Shared {
         Ok(())
     }
 
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
-        let shown = Holding { name: name.to_owned(), passes: 0, releasing: false };
-        *lock(&self.held) = Some(Held { shown, words: words(&items), every, due: self.tape.now() });
-        Ok(())
+    fn play_if_free(&self, items: Vec<Item>, cap_ms: u32) -> Result<bool, String> {
+        let free = lock(&self.held).is_none();
+        if free {
+            self.play(items, cap_ms)?;
+        }
+        Ok(free)
+    }
+
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<u64, String> {
+        let id = self.holds.fetch_add(1, Ordering::Relaxed) + 1;
+        let shown = Holding { id, name: name.to_owned(), passes: 0, releasing: false };
+        *lock(&self.held) = Some(Held { shown, words: words(&items), every, due: self.tape.time() + wait.unwrap_or_default() });
+        Ok(id)
     }
 
     fn release(&self) {
@@ -253,6 +316,10 @@ impl Moves for Shared {
 
     fn status(&self) -> ControlStatus {
         ControlStatus { holding: lock(&self.held).as_ref().map(|held| held.shown.clone()), ..ControlStatus::default() }
+    }
+
+    fn idle(&self) -> Duration {
+        self.tape.time().saturating_sub(*lock(&self.acted))
     }
 }
 

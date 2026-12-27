@@ -75,7 +75,7 @@ impl Run<'_> {
         self.told_to_stop();
         self.say_status(RunStatus::Stopping);
         let mut exit = end.exit.clone();
-        let held = self.held().or(self.let_go.take());
+        let held = self.let_go.take().or_else(|| self.held());
         let halt = self.live.as_ref().and_then(|live| {
             live.slot.hold(Hold::Ending, true);
             if let Some(speech) = &live.speech {
@@ -99,11 +99,11 @@ impl Run<'_> {
         });
         if let Some(live) = &self.live {
             // A line that is being drawn belongs to the notebook too.
-            live.app.hush();
+            live.app.hush("the run is ending");
         }
         if end.hurry {
             // At the same time: there is none to lose.
-            self.save_notebook();
+            self.save_tabs();
             self.save();
         }
         if !self.wait_for(HALT, halt.as_ref()) {
@@ -111,7 +111,7 @@ impl Run<'_> {
         }
         if end.hurry {
             // What was typed meanwhile.
-            self.save_notebook();
+            self.save_tabs();
         }
         if end.dock {
             self.dock(&mut exit);
@@ -120,14 +120,14 @@ impl Run<'_> {
             // An ended call has written down all it remembers.
             self.call.end();
             self.wait(HANG_UP, |run| run.call.ended());
-            self.save_notebook();
+            self.save_tabs();
             self.save();
         }
         if !self.wait(SAVE, |run| run.keeper.idle()) {
             tracing::warn!("the last save is not written yet");
         }
         // The next run is told of what comes after the save, and no more.
-        let held = held.map_or_else(String::new, |name| format!(". Until then {name} was being repeated"));
+        let held = held.map_or_else(String::new, |held| format!(". Until then {held}"));
         self.journal.note(EventKind::StatusChanged, format!("The run ended: {}{held}", exit.message), None);
         self.write_events();
         self.note_sound();

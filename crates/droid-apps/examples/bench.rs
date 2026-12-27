@@ -5,7 +5,7 @@
 //! cargo run -p droid-apps --example bench -- --app notes --script file --out dir
 //! ```
 //!
-//! The apps are `macros`, `notes`, `me` and `piano`. A script has one of these on each line; `#` begins a
+//! The apps are `macros`, `notes`, `me` and `midi`. A script has one of these on each line; `#` begins a
 //! comment, and a button goes by the words on it (`click Save picture`, `click macro nod`):
 //!
 //! ```text
@@ -24,16 +24,16 @@ use droid_apps::canvas::Point;
 use droid_apps::look::Scale;
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, Profile, Running};
+use droid_apps::midi::{Midi, State};
 use droid_apps::notebook::Notebook;
 use droid_apps::notes::NotesApp;
-use droid_apps::piano::PianoApp;
 use droid_apps::{App, Input, files};
 use droid_devices::{Bounds, portos::wav};
 use droid_moves::line::Limits;
 use droid_moves::{builtins, macros::Book};
 
 const PANEL: Scale = Scale { width: 1024, height: 576 };
-const USAGE: &str = "usage: bench --app macros|notes|me|piano --script FILE --out DIR";
+const USAGE: &str = "usage: bench --app macros|notes|me|midi --script FILE --out DIR";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,13 +42,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let out = PathBuf::from(arg("--out")?);
     std::fs::create_dir_all(&out)?;
     match arg("--app")?.as_str() {
-        "macros" => {
-            let limits = Limits::from(&Bounds::default());
-            let mut book = Book::new(builtins(&limits, true));
-            book.set_limits(limits);
-            book.set_pan_tilts(true);
-            run(Macros::new(PANEL, true, Arc::new(Mutex::new(book))), &script, &out)
-        }
+        "macros" => run(Macros::new(PANEL, true, book()), &script, &out),
+        "midi" => run(Midi::new(PANEL, book(), Ok(State::default())), &script, &out),
         // Its pictures are kept in the folder too.
         "notes" => run(NotesApp::new(PANEL, (Ok(Notebook::default()), out.clone())), &script, &out),
         "me" => {
@@ -56,9 +51,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             let running = Running { profile: profile.clone(), ..Running::default() };
             run(MeApp::new(running, Arc::new(Drawer(Mutex::new(profile)))), &script, &out)
         }
-        "piano" => run(PianoApp::default(), &script, &out),
         _ => Err(USAGE.into()),
     }
+}
+
+/// The macros of a camera.
+fn book() -> Arc<Mutex<Book>> {
+    let limits = Limits::from(&Bounds::default());
+    let mut book = Book::new(builtins(&limits, true));
+    book.set_limits(limits);
+    book.set_pan_tilts(true);
+    Arc::new(Mutex::new(book))
 }
 
 fn run(app: impl App, script: &str, out: &Path) -> Result<(), Box<dyn Error>> {

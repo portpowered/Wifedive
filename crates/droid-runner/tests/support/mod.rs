@@ -11,10 +11,13 @@ use droid_apps::bench::{Bench, Drawer, spot};
 use droid_apps::canvas::Canvas;
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, Running};
+use droid_apps::midi::{Midi, State};
 use droid_apps::notebook::Notebook;
 use droid_apps::notes::NotesApp;
-use droid_apps::piano::PianoApp;
+use droid_devices::Bounds;
 use droid_model::{Effort, Stop};
+use droid_moves::builtins;
+use droid_moves::line::Limits;
 use droid_runner::apps::{BAR, Tab, tabs};
 use droid_runner::controls::Clock;
 use droid_runner::log::{Log, LogFormat};
@@ -478,7 +481,10 @@ pub fn place(tab: Tab, name: &str) -> (u32, u32) {
                 bench.place(name)
             })
         }
-        Tab::Piano => Bench::new(scale, PianoApp::default()).place(name),
+        Tab::Midi => {
+            let book = Book::new(builtins(&Limits::from(&Bounds::default()), true));
+            Bench::new(scale, Midi::new(scale, Arc::new(Mutex::new(book)), Ok(State::default()))).place(name)
+        }
         Tab::Notes => Bench::new(scale, NotesApp::new(scale, (Ok(Notebook::default()), PathBuf::new()))).place(name),
         Tab::Me => Bench::new(scale, MeApp::new(Running::default(), Arc::new(Drawer::default()))).place(name),
     };

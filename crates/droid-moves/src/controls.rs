@@ -59,8 +59,10 @@ pub const IDLE_DROP: Duration = Duration::from_secs(10);
 pub const LEAD: Duration = Duration::from_millis(150);
 /// A press let go within this is a tap (one step); held longer, it turns a pan-tilt camera until it is let go.
 pub const TAP: Duration = Duration::from_millis(150);
-/// A hold ends after this long without an action of the model.
-const HELD_IDLE: Duration = Duration::from_mins(5);
+/// What goes on by itself ends after this long without an action of the model.
+pub const HELD_IDLE: Duration = Duration::from_mins(5);
+/// Why, then.
+pub const IDLE: &str = "no click or key for 5 minutes";
 /// How late a hold's pass may begin and still count for its beat: one as long as the beat ends just after it.
 const LATE: Duration = Duration::from_millis(200);
 /// How often a robot going home is asked whether it is docked.
@@ -163,6 +165,8 @@ pub struct ControlStatus {
 /// A macro repeated until it is released ([`Controls::hold`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Holding {
+    /// What [`Controls::hold`] answered to whoever asked for it last.
+    pub id: u64,
     pub name: String,
     /// How many times it has begun.
     pub passes: u32,
@@ -250,6 +254,7 @@ struct Queued {
 
 /// A macro that is repeated until something ends it.
 struct Held {
+    id: u64,
     name: String,
     pass: Vec<Queued>,
     every: Duration,
@@ -349,6 +354,8 @@ struct State {
     hold: Option<Held>,
     /// Takes over from `hold` once its pass is over.
     next_hold: Option<Held>,
+    /// The id of the last hold.
+    holds: u64,
     /// Called under the lock, so a hold's start and end come in order.
     on_hold: Option<HoldHook>,
 }
@@ -440,6 +447,17 @@ impl State {
         queued.saturating_add(self.in_flight_ms).saturating_add(rest)
     }
 
+    /// Nothing moves, is about to, or has moved without an answer yet, and the robot was not sent home.
+    fn is_free(&self, now: Duration) -> bool {
+        let status = &self.status;
+        let buttons = self.pending.is_some() || status.held.is_some() || self.wanted.is_some() || self.turn.is_some();
+        let halts = self.halt_pending.is_some() || self.halting.is_some();
+        let moves = status.running.is_some() || !self.queue.is_empty() || self.unanswered > 0;
+        let turns = now < self.turning_until;
+        let holds = self.hold.is_some() || self.next_hold.is_some();
+        !(buttons || halts || moves || turns || holds || status.going_home || self.needs_session) && self.ahead_ms(now) == 0
+    }
+
     /// Forgets the queue and whatever runs: the robot is halted (or about to be).
     fn clear(&mut self, now: Duration) {
         self.queue.clear();
@@ -502,7 +520,7 @@ impl State {
         }
         let idle = now.saturating_sub(self.last_action) >= HELD_IDLE;
         let held = self.hold.as_mut()?;
-        if let Some(why) = held.ending.take().or_else(|| idle.then(|| "no click or key for 5 minutes".to_owned())) {
+        if let Some(why) = held.ending.take().or_else(|| idle.then(|| IDLE.to_owned())) {
             let next = self.next_hold.take();
             self.end_hold(&why);
             if next.is_some() {
@@ -618,6 +636,7 @@ impl Controls {
                 unanswered: 0,
                 hold: None,
                 next_hold: None,
+                holds: 0,
                 on_hold: None,
             }),
             wake: Condvar::new(),
@@ -716,6 +735,12 @@ impl Controls {
     pub fn action(&self) {
         let now = self.shared.clock.now();
         self.shared.lock().last_action = now;
+    }
+
+    /// How long ago that was.
+    #[must_use]
+    pub fn idle(&self) -> Duration {
+        self.shared.clock.now().saturating_sub(self.shared.lock().last_action)
     }
 
     /// Presses drive button `m`: one step now (or right after the running step), then more while
@@ -916,6 +941,21 @@ impl Controls {
     /// An unknown macro or sound inside it, or more than `cap_ms` queued ("queue full"). The error
     /// also shows as `last_error`.
     pub fn run_macro_within(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String> {
+        self.queue_macro(items, cap_ms, false).map(drop)
+    }
+
+    /// Queues a macro's items as [`Controls::run_macro_within`] does, but only if the robot is free: it takes
+    /// over no move, no hold, no button held and no trip home, nor does it leave the dock. `false` when it is
+    /// not free. For what goes on by itself: this is no action of the model's.
+    ///
+    /// # Errors
+    /// As [`Controls::run_macro_within`].
+    pub fn run_if_free(&self, items: Vec<Item>, cap_ms: u32) -> Result<bool, String> {
+        self.queue_macro(items, cap_ms, true)
+    }
+
+    /// Whether the items were queued: always, unless they are to be only `if_free`.
+    fn queue_macro(&self, items: Vec<Item>, cap_ms: u32, if_free: bool) -> Result<bool, String> {
         if self.shared.lock().phase != Phase::Running {
             self.shared.lock().status.last_error = Some(ENDING.into());
             return Err(ENDING.into());
@@ -927,16 +967,23 @@ impl Controls {
             if state.phase != Phase::Running {
                 return Err(ENDING.to_owned());
             }
+            if if_free && !state.is_free(now) {
+                return Ok(false);
+            }
             let total = state.ahead_of_new(now).saturating_add(steps_ms(&steps));
             if total > cap_ms {
                 return Err(format!("queue full: {} s of moves and waits, at most {} s", secs(total), secs(cap_ms)));
             }
             let entries = entries(steps.into_iter().map(|s| ("macro".to_owned(), s)), self.shared.batch, false, Instant::now());
-            enqueue(&mut state, entries, now);
-            Ok(())
+            if if_free {
+                state.queue.extend(entries);
+            } else {
+                enqueue(&mut state, entries, now);
+            }
+            Ok(true)
         });
         match &result {
-            Ok(()) => self.shared.wake.notify_all(),
+            Ok(_) => self.shared.wake.notify_all(),
             Err(e) => self.shared.lock().refuse(e.clone()),
         }
         result
@@ -946,12 +993,21 @@ impl Controls {
     /// something ends it: [`Controls::release_hold`], a stop, any other move, an error of the robot's, the end
     /// of a camera's range, the end of the run, or five minutes without an [`action`](Self::action). The next
     /// pass begins only when the last one is over; one that takes longer than `every` leaves beats out.
-    /// Another hold takes over once the pass running is over.
+    /// Another hold takes over once the pass running is over. Answers with the hold's id ([`Holding::id`]).
     ///
     /// # Errors
     /// The run is ending or stationary, an unknown macro or sound, more than 60 s, or a move this robot
     /// cannot make. The error also shows as `last_error`.
-    pub fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<(), String> {
+    pub fn hold(&self, name: &str, items: Vec<Item>, every: Duration) -> Result<u64, String> {
+        self.hold_after(None, name, items, every)
+    }
+
+    /// [`Controls::hold`], the first pass after `wait`, or some passes later while the robot is not free. The
+    /// macro that is held already goes on and only takes the new beat, and an id that is new too.
+    ///
+    /// # Errors
+    /// As [`Controls::hold`].
+    pub fn hold_after(&self, wait: Option<Duration>, name: &str, items: Vec<Item>, every: Duration) -> Result<u64, String> {
         let steps = self.shared.look_up(items, &mut Budget::default()).and_then(|steps| self.can_hold(steps));
         let now = self.shared.clock.now();
         let mut state = self.shared.lock();
@@ -964,7 +1020,20 @@ impl Controls {
             }
         };
         let pass = entries(steps.into_iter().map(|s| (name.to_owned(), s)), self.shared.batch, false, Instant::now());
-        let new = Held { name: name.to_owned(), pass, every, beat: None, passes: 0, ending: None };
+        let beat = wait.map(|wait| now + wait);
+        state.holds += 1;
+        let id = state.holds;
+        if state.next_hold.is_none()
+            && let Some(held) = &mut state.hold
+            && held.name == name
+            && held.ending.is_none()
+        {
+            (held.id, held.every, held.beat) = (id, every, beat.or(held.beat));
+            drop(state);
+            self.shared.wake.notify_all();
+            return Ok(id);
+        }
+        let new = Held { id, name: name.to_owned(), pass, every, beat, passes: 0, ending: None };
         take_over(&mut state, now);
         state.status.hold_ended = None;
         match &mut state.hold {
@@ -976,7 +1045,7 @@ impl Controls {
         }
         drop(state);
         self.shared.wake.notify_all();
-        Ok(())
+        Ok(id)
     }
 
     /// Whether this robot can make every one of `steps`, before the first pass begins.
@@ -1100,6 +1169,7 @@ impl Controls {
         let mut status = state.status.clone();
         status.queued_ms = state.ahead_ms(now);
         status.holding = state.next_hold.as_ref().or(state.hold.as_ref()).map(|held| Holding {
+            id: held.id,
             name: held.name.clone(),
             passes: held.passes,
             releasing: held.ending.is_some(),

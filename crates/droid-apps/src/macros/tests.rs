@@ -378,7 +378,6 @@ fn new_over_an_unsaved_draft_asks_first() {
     b.click("Preview");
     b.click("New");
     assert_eq!(writer(&b).text, "F0.1", "anything in between forgets the first click");
-    assert!(!b.app.open_tune("keys 0:C4".into()), "nor does a tune take its place");
 }
 
 #[test]

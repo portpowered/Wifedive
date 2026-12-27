@@ -209,7 +209,7 @@ impl DeviceSlot {
         state.open.as_ref().map_or(state.delivered, |open| state.delivered + open.desk.delivery())
     }
 
-    /// Turns a hold on or off; whether that changed anything. One that comes on ends what the piano plays;
+    /// Turns a hold on or off; whether that changed anything. One that comes on ends all music;
     /// a sentence or a sound that has started plays to its end.
     pub fn hold(&self, hold: Hold, on: bool) -> bool {
         let mut state = self.state();
@@ -569,20 +569,18 @@ impl Voices for DeviceSlot {
         self.free_desk()?.say(pcm)
     }
 
-    fn press(&self, sound: Vec<i16>, key: Option<usize>) -> Result<(), RobotError> {
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError> {
         // Locked to the end: a hold that comes on after this look finds the key, and ends it.
         let state = self.state();
         match (state.holds.iter().max(), &state.open) {
             (Some(hold), _) => Err(refused(*hold)),
             (None, None) => Err(refused(Hold::Blind)),
-            (None, Some(open)) => open.desk.press(sound, key),
+            (None, Some(open)) => open.desk.press(sound, key, at),
         }
     }
 
-    fn release(&self, key: usize) {
-        if let Some(desk) = self.desk() {
-            desk.release(key);
-        }
+    fn release(&self, key: usize) -> usize {
+        self.desk().map_or(0, |desk| desk.release(key))
     }
 
     fn hush(&self) {

@@ -167,18 +167,6 @@ impl Macros {
         }
     }
 
-    /// Opens a tune in the writer, to be named. `false` when there is a draft that is not saved.
-    pub fn open_tune(&mut self, text: String) -> bool {
-        if self.writer.as_ref().is_some_and(Writer::unsaved) {
-            return false;
-        }
-        let mut writer = Writer { text, ..Writer::new(Kind::Sound) };
-        writer.check(&self.book());
-        self.writer = Some(writer);
-        self.focus = Some(Field::Name);
-        true
-    }
-
     /// Plays macro `name`: a sound at once, moves after what is queued.
     pub fn play(&mut self, name: &str, host: &Host) {
         let kind = self.book().get(name).map(|m| m.kind);
@@ -212,6 +200,12 @@ impl Macros {
             Err(why) => host.report.row("refused", json!({ "by": by, "what": what, "why": why })),
         }
         ran
+    }
+
+    /// The macros, for another tab that plays them.
+    #[must_use]
+    pub fn shared(&self) -> Arc<Mutex<Book>> {
+        Arc::clone(&self.book)
     }
 
     fn book(&self) -> MutexGuard<'_, Book> {
@@ -360,7 +354,7 @@ impl Macros {
             Ok(sound) => vec![Item::Sound(name.to_owned()), Item::Wait(u32::try_from(length(&sound).as_millis()).unwrap_or(u32::MAX))],
             Err(_) => vec![Item::Macro { name: name.to_owned(), scale: 1.0 }],
         };
-        host.moves.hold(name, items, HOLD_EVERY).is_ok()
+        host.moves.hold(name, items, HOLD_EVERY, None).is_ok()
     }
 
     /// The button of a macro came up.

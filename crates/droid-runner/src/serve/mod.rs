@@ -43,8 +43,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use droid_apps::me;
 use droid_apps::notes::Found;
+use droid_apps::{me, midi};
 use droid_devices::{DeviceDriver, Robot as _};
 use droid_model::{CallSetup, Effort, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
@@ -121,6 +121,8 @@ const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever 
      were asked while they had it.";
 /// What the panel shows once the agent has ended the session.
 const ENDING: &str = "the session is ending";
+const CALLED_OFF: &str = "the task was called off";
+const MOVES_ON: &str = "the session moves to a new container";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
 
 /// What a run touches.
@@ -257,7 +259,7 @@ struct Run<'a> {
     told: Vec<usize>,
     /// Tasks that were called off while there was no call to say so.
     called_off: Vec<usize>,
-    /// The macro that was held when the run let go of it to end.
+    /// What was going on by itself when the run let go of it to end.
     let_go: Option<String>,
     /// The device moves for a call that is still being made, since then.
     early: Option<Instant>,
@@ -272,8 +274,8 @@ struct Run<'a> {
     accepted: bool,
     /// Port OS answers, and no other run may have the agent's folder now.
     in_charge: bool,
-    /// The agent's notebook as it was found, until the panel has it.
-    notebook: Option<Found>,
+    /// The agent's pads and its notebook as they were found, until the panel has them.
+    kept: Option<(midi::Found, Found)>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -327,7 +329,7 @@ impl<'a> Run<'a> {
             back_untold: false,
             accepted: false,
             in_charge: false,
-            notebook: None,
+            kept: None,
             closing: false,
             forgot: false,
             answered_at: now,
@@ -367,7 +369,7 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::warn!(run = save.run, error = %e, "the model cannot use a save"))
                 .is_ok(),
         });
-        self.open_notebook();
+        self.open_tabs();
         let events = self.folder.events_after(found.save.as_ref());
         match (&found.save, found.damaged) {
             (None, true) => self.journal.note(EventKind::HistoryLost, "No saved memory could be read: the agent starts without it", None),
@@ -392,7 +394,20 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn open_notebook(&mut self) {
+    fn open_tabs(&mut self) {
+        let pads = match self.folder.midi() {
+            Ok((pads, damaged)) => {
+                if damaged {
+                    self.journal.note(EventKind::Error, "The pads and patterns were damaged: they were set aside and new ones begun", None);
+                }
+                Ok(pads)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the pads and patterns could not be read");
+                self.journal.note(EventKind::Error, "The pads and patterns could not be read: changes are not saved in this run", None);
+                Err("Your pads and patterns could not be read. They are safe, but nothing here is saved in this session.".to_owned())
+            }
+        };
         let local = self.memory.join(NOTEBOOK);
         let book = match self.folder.notebook(&local) {
             Ok((book, damaged)) => {
@@ -407,7 +422,7 @@ impl<'a> Run<'a> {
                 Err("The notebook could not be read. It is safe, but not here today.".to_owned())
             }
         };
-        self.notebook = Some((book, local));
+        self.kept = Some((pads, (book, local)));
     }
 
     /// Looks at everything once.
@@ -460,8 +475,9 @@ impl<'a> Run<'a> {
                 return;
             }
             let why = hold.why();
-            live.app.controls().stop_because(why.split_once(':').map_or(why, |(what, _)| what));
-            live.app.hush();
+            let short = why.split_once(':').map_or(why, |(what, _)| what);
+            live.app.controls().stop_because(short);
+            live.app.hush(short);
             if let Some(speech) = &live.speech {
                 speech.hush();
             }
@@ -532,8 +548,8 @@ impl<'a> Run<'a> {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
             self.tell_called_off(task.number);
             if let Some(live) = &self.live {
-                live.app.controls().stop_because("the task was called off");
-                live.app.hush();
+                live.app.controls().stop_because(CALLED_OFF);
+                live.app.hush(CALLED_OFF);
             }
         }
         match desired_state {
@@ -697,9 +713,9 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
-        if let Some(notebook) = self.notebook.take() {
+        if let Some((midi, notebook)) = self.kept.take() {
             let running = self.running(&app, speech.is_some());
-            app.offer_apps(Arc::clone(slot) as _, Given { notebook, running, store: Arc::clone(&self.saved) as _ });
+            app.offer_apps(Arc::clone(slot) as _, Given { midi, notebook, running, store: Arc::clone(&self.saved) as _ });
         }
         self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot), speech });
         Ok(())
@@ -834,12 +850,17 @@ impl<'a> Run<'a> {
                 || status.held.is_some()
                 || status.turning.is_some()
                 || status.holding.is_some()
+                || live.app.playing().is_some()
         })
     }
 
-    /// The macro that is held.
+    /// What goes on by itself, in words for the next run.
     fn held(&self) -> Option<String> {
-        self.live.as_ref()?.app.controls().status().holding.map(|held| held.name)
+        let app = &self.live.as_ref()?.app;
+        let held = app.controls().status().holding.map(|held| format!("{} was being repeated", held.name));
+        let music = app.playing().map(|name| format!("{name} was playing"));
+        let both: Vec<_> = held.into_iter().chain(music).collect();
+        (!both.is_empty()).then(|| both.join(" and "))
     }
 
     /// Says something to the model, if it is there.
@@ -961,10 +982,12 @@ impl<'a> Run<'a> {
             && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL)
         {
             if keys_left > RENEW_NOW
-                && let (Some(name), Some(live)) = (self.held(), &self.live)
+                && let (Some(held), Some(live)) = (self.held(), &self.live)
             {
-                live.app.controls().release_hold("the session moves to a new container");
-                self.let_go = Some(name);
+                live.app.controls().release_hold(MOVES_ON);
+                live.app.hush(MOVES_ON);
+                // The music has ended by the next look, while the hold may still finish its pass.
+                self.let_go.get_or_insert(held);
                 return Ok(());
             }
             return Err(End::new(ExitReason::Renew, "One of the run's keys is about to run out"));
@@ -990,7 +1013,7 @@ impl<'a> Run<'a> {
         if now >= self.due.events {
             self.due.events = now + EVENTS_EVERY;
             self.write_events();
-            self.save_notebook();
+            self.save_tabs();
             self.records.write();
             // Closing a viewer's connection may take a moment too.
             let viewers = Arc::clone(&self.viewers);
@@ -1012,14 +1035,26 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Writes the notebook if it has changed, unless another run may have it by now: it is one file, and
-    /// that run's would be lost. One that cannot be written is tried again, and stays as it is
+    /// Writes the pads and the notebook if they have changed, unless another run may have them by now: each
+    /// is one file, and that run's would be lost. One that cannot be written is tried again, and stays as it is
     /// for this run.
-    fn save_notebook(&mut self) {
+    fn save_tabs(&mut self) {
         if !self.in_charge {
             return;
         }
         let Some(app) = self.live.as_ref().map(|live| Arc::clone(&live.app)) else { return };
+        if let Some(pads) = app.midi_changes() {
+            let (app, journal) = (Arc::clone(&app), self.journal.clone());
+            self.keeper.run(move |folder| {
+                let saved = folder.save_midi(&pads);
+                if let Err(e) = &saved {
+                    tracing::warn!(error = %e, "the pads and patterns could not be written");
+                }
+                if app.midi_stored(saved.is_ok()) {
+                    journal.note(EventKind::Error, "The pads and patterns could not be saved", None);
+                }
+            });
+        }
         let Some(book) = app.notebook_changes() else { return };
         let (local, journal) = (self.memory.join(NOTEBOOK), self.journal.clone());
         self.keeper.run(move |folder| {

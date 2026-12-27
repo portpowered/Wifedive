@@ -6,6 +6,7 @@
 //! history/{model}/00000031-000007/runner.json       tasks, name, last event, checksum
 //! history/{model}/00000031-000007/state.json        what the save is, for Port OS; written last
 //! events/{session}/00000031-1-40.jsonl              what happened, in order
+//! apps/midi/state.json                               the pads and patterns of its MIDI tab
 //! notebook/notebook.json and its pictures           what the agent wrote on its Notes tab
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
 //! logs/ and traces/                                 for finding out what went wrong (super::records)
@@ -16,7 +17,7 @@
 //! new files, and a save counts only once its `state.json` is there. Port OS deletes old saves,
 //! events and records; a run deletes nothing.
 //!
-//! The notebook and what belongs to a device are the exception: they are kept for good, so their one file
+//! What a tab keeps and what belongs to a device are the exception: they are kept for good, so their one file
 //! is replaced, and a picture that is no longer in the notebook is deleted. The
 //! new one is written whole under another name first (see [`crate::macros`]), so a run cut short
 //! leaves the old one or the new one, and a file that cannot be read is copied aside, not lost.
@@ -26,6 +27,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use droid_apps::midi::{State as Pads, Unread};
 use droid_apps::notebook::{Notebook, readable};
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -45,9 +47,10 @@ const RECENT_EVENTS: usize = 30;
 const CONVERSATION: &str = "conversation.gz";
 const RUNNER: &str = "runner.json";
 const STATE: &str = "state.json";
+const MIDI: &str = "apps/midi";
 const NOTEBOOK: &str = "notebook";
 const NOTEBOOK_FILE: &str = "notebook.json";
-/// How the name of a damaged notebook starts, before the number of the run that set it aside.
+/// How the name of a damaged file of a tab starts, before the number of the run that set it aside.
 const DAMAGED: &str = "damaged-";
 
 /// `state.json`: what Port OS says about a save (`AgentHistoryEntry`), and nothing else.
@@ -273,6 +276,40 @@ impl Folder {
         MacroFiles { own: Some(dir.join("macros.json")), shared: None }
     }
 
+    fn set_aside(&self, file: &Path) -> io::Result<()> {
+        fs::rename(file, file.with_file_name(format!("{DAMAGED}{:08}.json", self.run)))
+    }
+
+    /// The pads and patterns of the MIDI tab. A damaged file is set aside and the kit taken that every droid
+    /// begins with; `true` then.
+    ///
+    /// # Errors
+    /// The folder cannot be read, or a newer version wrote the file. Nothing is to be written in this run: it
+    /// would replace what is there.
+    pub fn midi(&self) -> io::Result<(Pads, bool)> {
+        let file = self.root.join(MIDI).join(STATE);
+        let text = match fs::read(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Pads::default(), false)),
+            Err(e) => return Err(e),
+        };
+        match Pads::read(&text) {
+            Ok(pads) => Ok((pads, false)),
+            Err(Unread::Newer) => Err(io::Error::other("a newer version wrote it")),
+            Err(Unread::Damaged) => self.set_aside(&file).map(|()| (Pads::default(), true)),
+        }
+    }
+
+    /// Writes them.
+    ///
+    /// # Errors
+    /// The file could not be written. The one that was there stands.
+    pub fn save_midi(&self, pads: &Pads) -> io::Result<()> {
+        let dir = self.root.join(MIDI);
+        fs::create_dir_all(&dir)?;
+        droid_apps::files::write(&dir.join(STATE), &pads.write())
+    }
+
     /// The agent's notebook, with its pictures copied to `local`. One that is damaged is set aside and an
     /// empty one taken; `true` then.
     ///
@@ -289,7 +326,7 @@ impl Folder {
             Err(e) => return Err(e),
         };
         let Some(mut book) = serde_json::from_slice::<Notebook>(&text).ok().filter(|b| b.page_index < b.pages()) else {
-            fs::rename(&file, dir.join(format!("{DAMAGED}{:08}.json", self.run)))?;
+            self.set_aside(&file)?;
             return Ok((Notebook::default(), true));
         };
         for name in book.pictures.iter().filter(|name| is_picture(name)) {

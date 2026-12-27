@@ -1,15 +1,11 @@
 //! A piano of 13 keys, C4 to C5: keys held together, and one tune recorded, played again or kept.
 
-mod app;
-
 use std::time::{Duration, Instant};
 
 use droid_sound::tune::{HELD, LAST_START, MAX_KEYS, MAX_TUNE, NOTES};
 
 use crate::canvas::{BG, CARD, Canvas, Color, Hits, MINT, Rect, WHITE};
 use crate::{font, small};
-
-pub use self::app::PianoApp;
 
 /// The letter that plays each key.
 const LETTERS: &str = "awsedftgyhujk";

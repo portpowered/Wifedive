@@ -4,10 +4,13 @@
 
 mod support;
 
+use std::path::PathBuf;
+
+use droid_apps::bench::spot;
 use droid_model::Key;
-use droid_runner::apps::Tab;
+use droid_runner::apps::{ACTIVE, Tab};
 use droid_runner::moves::Motion;
-use droid_runner::panel::PanelButton;
+use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus};
 use support::{Plan, Rig, middle, place, until};
@@ -25,13 +28,13 @@ fn has(rig: &Rig, words: &str) -> bool {
     notebook(rig).is_some_and(|b| b.to_string().contains(words))
 }
 
-/// Waits until the piano has started, and says how much of it was played by then.
+/// Waits until the music has started, and says how much of it was played by then.
 fn sounds(rig: &Rig, after: usize) -> usize {
-    until("the piano to sound", || rig.device.streamed().len() > after);
+    until("the music to sound", || rig.device.streamed().len() > after);
     rig.device.streamed().len()
 }
 
-/// Waits until the piano is silent: well before a held note would end by itself.
+/// Waits until the music is silent: well before a held note would end by itself.
 fn falls_silent(rig: &Rig) {
     let since = std::time::Instant::now();
     let mut last = (rig.device.streamed().len(), since);
@@ -49,7 +52,7 @@ fn falls_silent(rig: &Rig) {
 fn a_droid_is_told_of_its_tabs_and_stops_the_robot_from_each() {
     let rig = Rig::working(&Plan::default());
     assert!(rig.model.told()[0].contains("The panel has tabs"));
-    for tab in [Tab::Piano, Tab::Notes, Tab::Me, Tab::Drive] {
+    for tab in [Tab::Midi, Tab::Notes, Tab::Me, Tab::Drive] {
         for esc in [false, true] {
             rig.opens(tab);
             let (moves, stops) = (rig.moves(), rig.device.count("stop"));
@@ -78,12 +81,12 @@ fn opening_another_tab_lets_go_of_the_move_that_is_held() {
 }
 
 #[test]
-fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
+fn a_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
     let rig = Rig::working(&Plan::default());
     rig.device.stream();
-    rig.opens(Tab::Piano);
+    rig.opens(Tab::Midi);
     let a = Key::letter('A').unwrap();
-    let key = place(Tab::Piano, "E4");
+    let key = place(Tab::Midi, "E4");
 
     assert!(rig.model.hold(&[key]));
     let played = sounds(&rig, 0);
@@ -106,7 +109,7 @@ fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
             }
             "tab" => {
                 rig.opens(Tab::Notes);
-                rig.opens(Tab::Piano);
+                rig.opens(Tab::Midi);
             }
             _ => {
                 rig.port_os.want(DesiredState::Paused);
@@ -118,28 +121,80 @@ fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
     }
 }
 
+fn pads(rig: &Rig) -> PathBuf {
+    rig.path().join("apps/midi/state.json")
+}
+
+/// Whether the file of the MIDI tab has something at that step.
+fn has_step(rig: &Rig, step: usize) -> bool {
+    std::fs::read_to_string(pads(rig)).is_ok_and(|text| {
+        let kept: serde_json::Value = serde_json::from_str(&text).unwrap();
+        kept["patterns"][0]["hits"].as_array().unwrap().iter().any(|hit| hit["step"] == step)
+    })
+}
+
 #[test]
-fn a_recorded_tune_is_a_macro_in_the_next_run() {
+fn a_pattern_plays_on_any_tab_until_it_is_ended_and_is_there_in_the_next_run() {
     let mut rig = Rig::working(&Plan::default());
-    rig.opens(Tab::Piano);
-    rig.clicks_on(Tab::Piano, "Record");
-    types(&rig, "adg");
-    rig.clicks_on(Tab::Piano, "Record");
-    rig.clicks_on(Tab::Piano, "Save as macro");
-    // The writer is open on the device's tab, and waits for the name.
-    types(&rig, "hooray");
-    rig.clicks_on(Tab::Drive, "Save");
-    let file = rig.path().join("devices/9c1e/macros.json");
-    until("the macro to be saved", || std::fs::read_to_string(&file).is_ok_and(|m| m.contains("hooray") && m.contains("keys ")));
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    for step in ["step 1", "step 9"] {
+        rig.clicks_on(Tab::Midi, step);
+    }
+    for end in ["strip", "stop", "person"] {
+        let played = rig.device.streamed().len();
+        rig.clicks_on(Tab::Midi, "PLAY");
+        rig.opens(Tab::Notes);
+        // Two beats are 1.2 s apart: it goes on while the notebook is open.
+        sounds(&rig, played + 48_000 * 2);
+        match end {
+            "strip" => assert!(rig.model.click(spot(Panel::new(1024, 576).scale().rect(ACTIVE)))),
+            "stop" => assert!(rig.model.key(Key::ESCAPE, true) && rig.model.key(Key::ESCAPE, false)),
+            _ => {
+                rig.port_os.want(DesiredState::Paused);
+                rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+            }
+        }
+        falls_silent(&rig);
+        rig.opens(Tab::Midi);
+    }
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
+    assert!(has_step(&rig, 1) && has_step(&rig, 9));
 
-    let rig = rig.next(|rig| rig.port_os.ask("t2", "play the tune"));
+    let rig = rig.next(|rig| rig.port_os.ask("t2", "play it again"));
     rig.ready();
-    let played = rig.device.played().len();
-    rig.types_in("MOVE", "\u{266a}hooray");
-    rig.clicks_on(Tab::Drive, "Go");
-    until("the tune", || rig.device.played().len() > played);
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    let played = rig.device.streamed().len();
+    rig.clicks_on(Tab::Midi, "PLAY");
+    sounds(&rig, played + 48_000 * 2);
+}
+
+#[test]
+fn pads_that_are_damaged_are_set_aside_and_newer_ones_left_alone() {
+    for (text, note) in [("{\"version\": 1, \"pads\": [", "were damaged"), ("{\"version\": 2, \"songs\": []}", "could not be read")] {
+        let mut rig = Rig::start(&Plan::default(), |rig| {
+            std::fs::create_dir_all(pads(rig).parent().unwrap()).unwrap();
+            std::fs::write(pads(rig), text).unwrap();
+            rig.port_os.ask("t1", "play a beat");
+        });
+        rig.ready();
+        rig.opens(Tab::Midi);
+        rig.clicks_on(Tab::Midi, "step 5");
+        rig.pass(support::SECOND * 25);
+        rig.stop.stop();
+        rig.ends(ExitReason::Renew);
+        assert!(rig.wrote(EventKind::Error, &format!("The pads and patterns {note}")));
+        let aside = pads(&rig).with_file_name("damaged-00000001.json");
+        if note == "were damaged" {
+            assert!(has_step(&rig, 5));
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), text);
+        } else {
+            assert_eq!(std::fs::read_to_string(pads(&rig)).unwrap(), text);
+            assert!(!aside.exists());
+        }
+    }
 }
 
 #[test]
@@ -194,15 +249,23 @@ fn a_damaged_notebook_is_set_aside() {
 }
 
 #[test]
-fn a_notebook_that_cannot_be_written_is_tried_again() {
+fn what_cannot_be_written_is_tried_again() {
     let rig = Rig::working(&Plan::default());
-    let folder = rig.path().join("notebook");
-    std::fs::write(&folder, "in the way").unwrap();
+    let folders = ["notebook", "apps"].map(|name| rig.path().join(name));
+    for folder in &folders {
+        std::fs::write(folder, "in the way").unwrap();
+    }
     rig.opens(Tab::Notes);
     types(&rig, "patience");
-    rig.pass_until("the failure to be noted", || rig.wrote(EventKind::Error, "The notebook could not be saved"));
-    std::fs::remove_file(&folder).unwrap();
-    rig.pass_until("the notebook to be written", || has(&rig, "patience"));
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "step 7");
+    for what in ["The notebook", "The pads and patterns"] {
+        rig.pass_until("the failure to be noted", || rig.wrote(EventKind::Error, &format!("{what} could not be saved")));
+    }
+    for folder in &folders {
+        std::fs::remove_file(folder).unwrap();
+    }
+    rig.pass_until("both to be written", || has(&rig, "patience") && has_step(&rig, 7));
 }
 
 #[test]
@@ -211,9 +274,9 @@ fn a_robot_that_is_slow_to_take_a_sound_is_stopped_all_the_same() {
     let slow = std::time::Duration::from_secs(4);
     rig.device.slow_speaker(slow);
     rig.drives();
-    rig.opens(Tab::Piano);
+    rig.opens(Tab::Midi);
     let started = std::time::Instant::now();
-    rig.clicks_on(Tab::Piano, "C4");
+    rig.clicks_on(Tab::Midi, "C4");
     let stops = rig.device.count("stop");
     rig.port_os.want(DesiredState::Paused);
     rig.pass_until("the robot to be stopped", || rig.device.count("stop") > stops);
