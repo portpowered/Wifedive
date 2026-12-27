@@ -274,8 +274,8 @@ struct Run<'a> {
     accepted: bool,
     /// Port OS answers, and no other run may have the agent's folder now.
     in_charge: bool,
-    /// The agent's pads and its notebook as they were found, until the panel has them.
-    kept: Option<(midi::Found, Found)>,
+    /// The agent's pads and its notebook as they were found, of the apps that are on, until the panel has them.
+    kept: Option<(Option<midi::Found>, Option<Found>)>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -394,8 +394,18 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Reads what the apps that are on have kept. The file of one that is off is left alone.
     fn open_tabs(&mut self) {
-        let pads = match self.folder.midi() {
+        const APPS: [&str; 2] = ["MIDI", "NOTES"];
+        for name in self.env.apps.iter().flatten().filter(|name| !APPS.contains(&name.as_str())) {
+            tracing::warn!(name, "an app that this version does not have is left out");
+        }
+        let [midi, notes] = APPS.map(|app| self.env.apps.as_ref().is_none_or(|on| on.iter().any(|name| name == app)));
+        self.kept = Some((midi.then(|| self.open_midi()), notes.then(|| self.open_notebook())));
+    }
+
+    fn open_midi(&self) -> midi::Found {
+        match self.folder.midi() {
             Ok((pads, damaged)) => {
                 if damaged {
                     self.journal.note(EventKind::Error, "The pads and patterns were damaged: they were set aside and new ones begun", None);
@@ -407,7 +417,10 @@ impl<'a> Run<'a> {
                 self.journal.note(EventKind::Error, "The pads and patterns could not be read: changes are not saved in this run", None);
                 Err("Your pads and patterns could not be read. They are safe, but nothing here is saved in this session.".to_owned())
             }
-        };
+        }
+    }
+
+    fn open_notebook(&self) -> Found {
         let local = self.memory.join(NOTEBOOK);
         let book = match self.folder.notebook(&local) {
             Ok((book, damaged)) => {
@@ -422,7 +435,7 @@ impl<'a> Run<'a> {
                 Err("The notebook could not be read. It is safe, but not here today.".to_owned())
             }
         };
-        self.kept = Some((pads, (book, local)));
+        (book, local)
     }
 
     /// Looks at everything once.

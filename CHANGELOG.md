@@ -42,6 +42,8 @@ Each release also calls out every change to permissions, data retention, network
   something else, is on its way home or is docked. On a speaker that takes whole sounds only, a pattern plays
   once, as a song of 10 s at most. The pads and patterns are there in its next session, on any device: they are
   kept in the agent's folder, in `apps/midi/state.json`.
+- The owner of a droid chooses which of the MIDI and Notes tabs it has, with `apps` in `RUN_CONFIG`. A droid is not
+  told of one that is off, and what it kept there stays as it is.
 - A Me tab, for a droid and on the desktop panel, where the agent sees what it is told and changes its name,
   standing instructions, behaviour and effort, from its next session on. A droid's are saved by Port OS, which
   its owner can turn off; on the desktop they are in the session's folder, in `memories/me.json`. A droid
