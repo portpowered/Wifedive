@@ -165,8 +165,11 @@ jobs:
         with:
           save-if: false
       # Without NASM, OpenH264 builds without its x86 assembly and encodes about three times slower.
+      # Cargo does not rebuild it when NASM appears, so a copy from the cache goes first.
       - if: matrix.os == 'ubuntu-24.04'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
+          cargo clean --release -p openh264-sys2
       - id: target
         shell: bash
         run: echo "name=$(python -c 'import sys; sys.path.insert(0, "scripts"); import package; print(package.host_platform())')" >> "$GITHUB_OUTPUT"
@@ -189,6 +192,11 @@ jobs:
         # packaging fails if one is missing.
         run: |
           sh scripts/build_wifedive.sh release --workspace
+          if [ "$RUNNER_OS" = Linux ]; then
+            # psadbw is in OpenH264's assembly: 674 with it, 32 without.
+            n=$(objdump -d target/release/wifedive | grep -c psadbw || true)
+            [ "$n" -gt 300 ] || { echo "wifedive has no OpenH264 assembly ($n psadbw): was NASM there?"; exit 1; }
+          fi
           target/release/wifedive --version
           smoke=$(mktemp -d)
           trap 'rm -rf "$smoke"' EXIT

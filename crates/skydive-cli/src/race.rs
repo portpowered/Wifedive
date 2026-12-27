@@ -36,7 +36,7 @@ pub enum Hold {
     /// The board keeps showing the old target for this long.
     Picture(Duration),
     /// The new picture goes as the pointer lands on the target; the move's result, and so the
-    /// click and its result, wait this long.
+    /// click and its result, wait this long. Landing on the target is the hit, clicked or not.
     Result(Duration),
 }
 
@@ -403,9 +403,11 @@ impl InputSink for RaceInput {
         }
         if down {
             if !std::mem::take(&mut self.taken) {
-                let arm = self.arm.take();
-                // A click with no move before it (the pointer was already there) is not held.
-                self.hit(arm);
+                // A click with no move before it (the pointer was already there) is not held. A miss
+                // keeps the arm for the next hit.
+                if self.hit(self.arm) {
+                    self.arm = None;
+                }
             }
         } else if let Some(h) = self.race.lock().unwrap_or_else(PoisonError::into_inner).test.as_mut().and_then(|t| t.hits.last_mut()) {
             h.done_at.get_or_insert_with(wall_ms);
@@ -571,6 +573,29 @@ mod tests {
                 Hold::Result(_) => assert!(done - shown >= hold - 2.0, "the picture goes first: {h:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_miss_keeps_the_arm_for_the_next_hit() {
+        let (shared, mut input, _) = tested(5);
+        for n in 1..=Hold::ARMS.len() {
+            let target = shared.lock().unwrap().target;
+            let (x, y) = centre(target);
+            input.pointer(x, y).unwrap();
+            // A held result is a hit already; with any other arm, click beside the target first.
+            if shared.lock().unwrap().held_hits().len() < n {
+                let (off_x, off_y) = centre(((target.0 + 1) % BOARD, target.1));
+                input.pointer(off_x, off_y).unwrap();
+                input.button(Button::Left, true).unwrap();
+                input.pointer(x, y).unwrap();
+                input.button(Button::Left, true).unwrap();
+            }
+        }
+        let r = shared.lock().unwrap();
+        assert!(r.misses > 0);
+        let used: Vec<Hold> = r.held_hits().iter().map(|h| h.hold).collect();
+        assert_eq!(used.len(), Hold::ARMS.len());
+        assert!(Hold::ARMS.iter().all(|a| used.contains(a)), "{used:?}");
     }
 
     #[test]

@@ -6,7 +6,8 @@
 Each CALL_DIR holds one call's `report.json` (from `--report`) and `state.json` (from its saved
 session). For every hit it finds the server's command, counts the server steps (reasoning items) up
 to the next command, and prints each arm's share of one-step hits. Ranges are 95 %, from resampling
-whole calls. ROWS.json gets one row a hit. It reads local files only.
+whole calls. Each arm is compared with the first, the one with the shortest hold,
+which is no hold only if 0 was among them. ROWS.json gets one row a hit. It reads local files only.
 """
 
 import json
@@ -70,7 +71,7 @@ def call_rows(folder):
         answers = [r - start for r in results if start <= r <= end]
         rows.append(
             {
-                "call": folder.name,
+                "call": str(folder.resolve()),
                 "arm": f"{h['held']} {h['hold_ms']:.0f} ms",
                 "hold_ms": h["hold_ms"],
                 "steps": len(steps),
