@@ -256,7 +256,7 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
   down in degrees (a pan-tilt camera only: a robot refuses it). Each token becomes the
   shortest moves within the robot's limits that land exactly. At most 12 tokens and 6 s queued; a
   bad token, or one that would queue more, refuses the whole line and the status line names it
-  (`token 1 "X1": ...`). A refused line stays in the field to be fixed, and is a `refused` row on
+  (`token 1 "X1": ...`). A pan-tilt camera's line may take 60 s: it drives nowhere. A refused line stays in the field to be fixed, and is a `refused` row on
   the timeline (a warning too when a `--script` wrote it). The real robot rounds each move up to
   its step (50 ms on the owner's since December 2026; it was 1 s), so a line of short moves fills the 6 s sooner. A line that is a single
   `@name` (or `@name*0.5`) is a macro played on its own and may queue up to the macro's own cap
@@ -276,6 +276,16 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
   letter's start; shown only under Letters; generated into `assets/letters.json`). Click a macro
   to play it, or type `@name` (`@name*0.5` at half size) or `♪name` in the MOVE line. Keys 1 to 3
   play happy, sad and alarm.
+- **Hold** repeats a macro: switch it on and click the macro, which then begins again every 2 s, or, when
+  it takes longer, at the next beat after it is over. A second click lets it go: it finishes the pass it is in.
+  Keeping a macro's button pressed repeats it too, until the button comes up. One macro is held at a time, and
+  another takes over once the pass is over. A move line or another macro that is played ends the hold too, and
+  begins when the pass it is in is over; STOP and the move buttons drop the rest of the pass. An error of the
+  device's, the end of a camera's range, the end of the run and five minutes without a click or a key also end a
+  hold. A command that
+  may or may not have worked is not sent again. A macro that is missing, takes over 60 s or cannot be
+  done by the device is refused with the reason. **ACTIVE**, below the macros (above the tabs of a droid, on each
+  of them), shows what repeats; a click there ends it, and it then says how often it ran and why it ended.
 - **Gestures** are built-in move macros that end where they began: `nod` and `shake` (pinned),
   `hello`, `excited`, `confused`, `look-around`, and `thinking` on a camera. A pan-tilt camera nods
   with its head (`U20 D20`); a vacuum has no head and drives 10 cm forward and back, twice. A macro
@@ -307,6 +317,10 @@ and Back, and no GO HOME) and the macro row; under the camera two text lines:
   answers a move anywhere from a quarter of a second to nearly its whole length after it went
   out. If the model does nothing for 10 s, the current move finishes and the rest of the line is
   dropped.
+- A pan-tilt camera gets its next step when the last one has had time to finish: it answers while it
+  still turns, and ignores a step that comes then. That is 1 s after a step was sent, and 0.9 s more for each
+  further 15 degrees of a turn (`U20` 1 s, `L45` 2.8 s), and at least 0.8 s after the step was answered. A STOP
+  does not end a larger turn: the next step waits for all of it. Its lines are never dropped for want of an action.
 
 A `--script` for `--no-agent` has one step a line: `click <button>`, `hold <button> <ms>`,
 `wait <ms>`, `line <tokens>`, `stop` and `home`.

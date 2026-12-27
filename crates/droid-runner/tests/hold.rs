@@ -1,0 +1,142 @@
+//! A run whose droid holds a macro: what counts as work, what ends the hold, and what is written of it.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use droid_apps::bench::{Bench, spot};
+use droid_apps::macros::Macros;
+use droid_devices::{Bounds, RobotError};
+use droid_moves::builtins;
+use droid_moves::line::Limits;
+use droid_runner::apps::{ACTIVE, Tab};
+use droid_runner::macros::Book;
+use droid_runner::panel::Panel;
+use droid_runner::serve::folder::EventKind;
+use portos_cloud::agent_runs::{DesiredState, ExitReason, TaskStatus};
+use portos_testkit::droid::Fault;
+
+use support::{MINUTE, Plan, Rig, SECOND, until};
+
+/// The run of a camera, with its first task.
+fn camera(plan: &Plan) -> Rig {
+    let rig = Rig::start(plan, |rig| {
+        rig.device.drives(false);
+        rig.port_os.ask("t1", "keep nodding");
+    });
+    rig.ready();
+    until("the task", || rig.told("keep nodding"));
+    rig
+}
+
+/// Clicks Hold and then `name`, on the camera's tab.
+fn holds(rig: &Rig, name: &str) {
+    let before = tilts(rig);
+    let scale = Panel::new(1024, 576).scale();
+    let book = Book::new(builtins(&Limits::from(&Bounds::default()), true));
+    let bench = Bench::new(scale, Macros::new(scale, true, Arc::new(Mutex::new(book))));
+    for button in ["Hold", &format!("macro {name}")] {
+        assert!(rig.model.click(spot(bench.place(button).unwrap())));
+    }
+    until("the first pass", || tilts(rig) > before);
+}
+
+fn tilts(rig: &Rig) -> usize {
+    rig.device.count("tilt")
+}
+
+/// What the log says of holds.
+fn told(rig: &Rig) -> Vec<String> {
+    let events = rig.events().into_iter().filter(|e| e.kind == EventKind::DeviceCommand);
+    events.map(|e| e.summary).filter(|s| s.contains("repeated") || s.contains("step-ptz")).collect()
+}
+
+#[test]
+fn a_hold_is_work_until_it_is_let_go_on_any_tab_and_two_lines_in_the_log() {
+    let mut rig = camera(&Plan::default());
+    holds(&rig, "nod");
+    rig.pass(MINUTE * 12);
+    assert!(!rig.over(), "it is not quiet for 10 minutes");
+    until("the second pass", || tilts(&rig) >= 3);
+    rig.opens(Tab::Piano);
+    assert!(rig.model.click(spot(Panel::new(1024, 576).scale().rect(ACTIVE))));
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    let sent = tilts(&rig);
+    assert_eq!(sent % 2, 0, "the pass was finished");
+    let ended = format!("nod was repeated {} times, with {sent} commands that worked: released", sent / 2);
+    assert_eq!(told(&rig), ["nod is repeated every 2 s", &ended]);
+
+    rig.pass(SECOND * 20);
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done);
+}
+
+#[test]
+fn a_change_of_container_waits_for_the_pass_and_the_next_run_is_told() {
+    let mut rig = camera(&Plan { keys: MINUTE * 14, ..Plan::default() });
+    holds(&rig, "nod");
+    rig.pass(MINUTE * 11 + SECOND * 50);
+    assert!(!rig.over(), "a hold is no quiet moment");
+    while !rig.over() {
+        rig.step(Duration::from_millis(100));
+        // The camera is simulated in real time.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.ends(ExitReason::Renew);
+    assert_eq!(tilts(&rig) % 2, 0, "the pass was finished");
+    assert!(told(&rig)[1].ends_with(": the session moves to a new container"), "{:?}", told(&rig));
+
+    let mut rig = rig.next(|rig| rig.port_os.ask("t1", "keep nodding"));
+    rig.ready();
+    let first = rig.model.told()[0].clone();
+    assert!(first.contains("about to run out. Until then nod was being repeated"), "{first}");
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+}
+
+#[test]
+fn a_change_of_container_does_not_wait_past_the_last_minute() {
+    let mut rig = camera(&Plan { keys: MINUTE * 14, ..Plan::default() });
+    rig.model.thinking(true);
+    rig.pass(MINUTE * 11 + SECOND * 50);
+    // Four seconds in real time; the run's clock is far quicker.
+    holds(&rig, "excited");
+    rig.pass(SECOND * 90);
+    assert!(rig.over());
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn a_person_who_takes_over_and_a_task_called_off_end_a_hold() {
+    let rig = camera(&Plan::default());
+    holds(&rig, "nod");
+    rig.port_os.call_off("t1");
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    assert!(told(&rig)[1].ends_with(": the task was called off"), "{:?}", told(&rig));
+
+    // Hold is on already: this click turns it off, and the next one on.
+    let hold = support::place(Tab::Camera, "Hold");
+    assert!(rig.model.click(hold));
+    holds(&rig, "nod");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the end", || told(&rig).len() == 4);
+    assert!(told(&rig)[3].ends_with(": a person has taken over"), "{:?}", told(&rig));
+}
+
+#[test]
+fn a_command_that_fails_ends_a_hold_and_has_a_line_of_its_own() {
+    let rig = camera(&Plan::default());
+    holds(&rig, "nod");
+    rig.device.fault(Some(Fault::Refuse(RobotError::Unavailable("scripted".into()))));
+    rig.pass_until("the end", || told(&rig).len() == 3);
+    let lines = told(&rig);
+    assert_eq!(lines[1], "step-ptz was refused");
+    assert!(lines[2].contains("scripted"), "{lines:?}");
+    let sent = tilts(&rig);
+    rig.device.fault(None);
+    std::thread::sleep(Duration::from_millis(2500)); // longer than a beat: nothing is to come
+    assert_eq!(tilts(&rig), sent, "it is not tried again");
+}

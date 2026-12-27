@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use droid_devices::{CommandLog, CommandOutcome};
+use droid_moves::HoldNews;
 
 use super::folder::{Command, Event, EventKind, Folder, Outcome};
 use super::time::RunTime;
@@ -13,6 +14,8 @@ const KEPT_MAX: usize = 20_000;
 struct State {
     last: u64,
     unwritten: Vec<Event>,
+    /// While a macro is held: how many commands it took that worked.
+    held: Option<u32>,
 }
 
 /// The run's log of events, numbered from 1. Clones share it.
@@ -27,7 +30,12 @@ pub struct Journal {
 impl Journal {
     #[must_use]
     pub fn new(session: &str, run: u64, time: RunTime) -> Journal {
-        Journal { session: session.to_owned(), run, time, state: Arc::new(Mutex::new(State { last: 0, unwritten: Vec::new() })) }
+        Journal {
+            session: session.to_owned(),
+            run,
+            time,
+            state: Arc::new(Mutex::new(State { last: 0, unwritten: Vec::new(), held: None })),
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -60,11 +68,37 @@ impl Journal {
         });
     }
 
-    /// Notes every message sent to the device.
+    /// Notes the start and the end of a macro that is held, with how often it was repeated: its moves
+    /// would fill the log.
+    pub fn holds(&self) -> impl Fn(HoldNews) + Send + 'static {
+        let journal = self.clone();
+        move |news| {
+            let summary = match news {
+                HoldNews::Started { name, every } => {
+                    journal.state().held = Some(0);
+                    format!("{name} is repeated every {} s", every.as_secs_f64())
+                }
+                HoldNews::Ended { name, passes, why } => {
+                    let commands = journal.state().held.take().unwrap_or(0);
+                    format!("{name} was repeated {passes} times, with {commands} commands that worked: {why}")
+                }
+            };
+            journal.add(EventKind::DeviceCommand, summary, None, None);
+        }
+    }
+
+    /// Notes every message sent to the device, but only counts the moves of a macro that is held.
     #[must_use]
     pub fn commands(&self) -> CommandLog {
         let journal = self.clone();
         Arc::new(move |interface: &str, message: &str, outcome: CommandOutcome| {
+            if outcome == CommandOutcome::Succeeded
+                && matches!(message, "step-ptz" | "move" | "move-batch")
+                && let Some(commands) = &mut journal.state().held
+            {
+                *commands += 1;
+                return;
+            }
             let (outcome, code, how) = match outcome {
                 CommandOutcome::Succeeded => (Outcome::Succeeded, None, "worked"),
                 CommandOutcome::Failed(code) => (Outcome::Failed, code, "failed"),

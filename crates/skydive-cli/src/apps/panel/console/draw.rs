@@ -15,6 +15,10 @@ fn below((x, y, w, h): Rect) -> Rect {
 fn rect(button: B) -> Rect {
     below(button.rect(PANEL))
 }
+/// This panel has Delete where a droid's has Hold, and no strip under its macros: these buttons are wider.
+fn design(r: Rect) -> Rect {
+    below(PANEL.rect(r))
+}
 fn frame(button: F) -> Rect {
     below(Frame::new(PANEL.width, PANEL.height).button_rect(button))
 }
@@ -131,11 +135,12 @@ impl Panel {
         let edit = s.manage == Some(C::Edit);
         let remove = s.manage == Some(C::Remove);
         let rec = s.capture.is_some();
-        let (_, y, _, h) = rect(B::New);
+        let [new, edit_button, rec_button] = [960, 1066, 1172].map(|x| design((x, 214, 100, 36)));
+        let (_, y, _, h) = new;
         self.cell((636, y, 80, h), if remove { "Done" } else { "Delete" }, C::Remove, STOP_FILL, remove);
-        self.cell(rect(B::New), "New", C::New, ROW_BUTTON_FILL, false);
-        self.cell(rect(B::Edit), "Edit", C::Edit, ROW_BUTTON_FILL, edit);
-        self.cell(rect(B::Rec), if rec { "Done" } else { "Rec" }, C::Record, if rec { STOP_FILL } else { ROW_BUTTON_FILL }, false);
+        self.cell(new, "New", C::New, ROW_BUTTON_FILL, false);
+        self.cell(edit_button, "Edit", C::Edit, ROW_BUTTON_FILL, edit);
+        self.cell(rec_button, if rec { "Done" } else { "Rec" }, C::Record, if rec { STOP_FILL } else { ROW_BUTTON_FILL }, false);
         for (i, f) in Filter::ALL.into_iter().enumerate() {
             self.cell(rect(B::Filter(f)), FILTERS[i], C::Filter(i), ROW_BUTTON_FILL, self.studio.filter == i);
         }
@@ -168,8 +173,8 @@ impl Panel {
                 !remove && self.head.active() && self.head.label == *name,
             );
         }
-        self.cell(rect(B::PagePrev), "<", C::Page(false), ROW_BUTTON_FILL, false);
-        self.cell(rect(B::PageNext), ">", C::Page(true), ROW_BUTTON_FILL, false);
+        self.cell(design((848, 504, 80, 38)), "<", C::Page(false), ROW_BUTTON_FILL, false);
+        self.cell(design((1192, 504, 80, 38)), ">", C::Page(true), ROW_BUTTON_FILL, false);
         if self.memory.board.hidden_presets.is_empty() {
             let label = format!("Macros {}/{} ({})", self.studio.page + 1, pages, names.len());
             let scale = if font::text_width(&label, 2) > 190 { 1 } else { 2 };

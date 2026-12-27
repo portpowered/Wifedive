@@ -12,7 +12,7 @@ pub mod line;
 pub mod macros;
 pub mod sounds;
 
-pub use controls::{Clock, ControlStatus, Controls, MoveRecord, Resolver, SystemClock};
+pub use controls::{Clock, ControlStatus, Controls, HoldNews, MoveRecord, Resolver, SystemClock};
 
 use droid_devices::{moves, robot};
 use line::Limits;

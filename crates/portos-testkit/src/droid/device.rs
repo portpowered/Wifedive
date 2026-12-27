@@ -280,7 +280,10 @@ impl Controls {
                 Err(RobotError::OutcomeUnknown(_)) => CommandOutcome::Unknown,
                 Err(_) => CommandOutcome::Refused("SCRIPTED".into()),
             };
-            log("remote-control", name, outcome);
+            // A camera has no remote control: Port OS turns it in steps.
+            let step = name == "tilt" || name == "move" && self.pan_tilts();
+            let (interface, message) = if step { ("camera", "step-ptz") } else { ("remote-control", name) };
+            log(interface, message, outcome);
         }
         result
     }
@@ -294,6 +297,10 @@ impl Robot for Controls {
         self.send("start", Robot::start_session)
     }
     fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        if self.pan_tilts() {
+            let turned_deg = (m.omega * f64::from(m.duration_ms) / 1000.0).to_degrees();
+            return self.send("move", |_| Ok(Moved { seq, distance_m: 0.0, turned_deg, tilted_deg: 0.0, pose: None }));
+        }
         self.send("move", |sim| sim.move_and_wait(seq, m))
     }
     fn send_move(&self, seq: u64, m: MoveCmd) -> Result<(), RobotError> {

@@ -75,6 +75,7 @@ impl Run<'_> {
         self.told_to_stop();
         self.say_status(RunStatus::Stopping);
         let mut exit = end.exit.clone();
+        let held = self.held().or(self.let_go.take());
         let halt = self.live.as_ref().and_then(|live| {
             live.slot.hold(Hold::Ending, true);
             if let Some(speech) = &live.speech {
@@ -125,7 +126,9 @@ impl Run<'_> {
         if !self.wait(SAVE, |run| run.keeper.idle()) {
             tracing::warn!("the last save is not written yet");
         }
-        self.journal.note(EventKind::StatusChanged, format!("The run ended: {}", exit.message), None);
+        // The next run is told of what comes after the save, and no more.
+        let held = held.map_or_else(String::new, |name| format!(". Until then {name} was being repeated"));
+        self.journal.note(EventKind::StatusChanged, format!("The run ended: {}{held}", exit.message), None);
         self.write_events();
         self.note_sound();
         self.records.write();

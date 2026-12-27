@@ -3,6 +3,8 @@
 //! drive, top-down, or the notes as a piano roll.
 
 use droid_devices::MoveCmd;
+use droid_devices::pantilt::{paced, turn_ms};
+use droid_moves::line::Item;
 use droid_moves::macros::{Book, Kind, MAX_NAME, Macro};
 use droid_moves::sounds::{Note, NoteLine, SAMPLE_RATE, parse_saved_notes};
 use droid_sound::tune;
@@ -117,7 +119,10 @@ impl Writer {
             Kind::Moves if text.is_empty() => ("type moves like F0.3 L90 AR0.2 or a macro @P".to_owned(), false, Preview::Empty),
             Kind::Moves => match book.draft_moves(self.draft_name(), text) {
                 Ok(m) => {
-                    let (summary, path) = moves_summary(&m.move_cmds());
+                    let (mut summary, path) = moves_summary(&m.move_cmds());
+                    if book.pan_tilts() {
+                        summary = turns_summary(&book.expand(text).unwrap_or_default());
+                    }
                     (summary, true, Preview::Path(path))
                 }
                 Err(e) => (e.to_string(), false, Preview::Empty),
@@ -188,6 +193,19 @@ pub fn moves_summary(moves: &[MoveCmd]) -> (String, Vec<(f64, f64)>) {
     let n = moves.len();
     let plural = if n == 1 { "move" } else { "moves" };
     (format!("{n} {plural} · {metres:.1} m · {secs:.1} s · {ends}"), path)
+}
+
+/// `2 moves · 2.0 s`: a pan-tilt camera's turns, tilts and waits, as long as they take it.
+fn turns_summary(items: &[Item]) -> String {
+    let ms = |item: &Item| match item {
+        Item::Move(m) => paced(*m).duration_ms,
+        Item::Tilt(degrees) => turn_ms(*degrees),
+        Item::Wait(ms) => *ms,
+        Item::Sound(_) | Item::Macro { .. } => 0,
+    };
+    let secs = f64::from(items.iter().map(ms).fold(0_u32, u32::saturating_add)) / 1000.0;
+    let n = items.iter().filter(|i| matches!(i, Item::Move(_) | Item::Tilt(_))).count();
+    format!("{n} move{} · {secs:.1} s", if n == 1 { "" } else { "s" })
 }
 
 /// `7 notes · 2.0 s`, or `droid phrase · 1.5 s`.

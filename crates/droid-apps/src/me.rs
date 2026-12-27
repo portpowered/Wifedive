@@ -747,7 +747,8 @@ impl Bar<'_, '_> {
 
 /// Breaks `text` into lines of at most `letters`, after a space where there is one. Places in bytes, without
 /// the line breaks; never none.
-fn wrap(text: &str, letters: usize) -> Vec<(usize, usize)> {
+#[must_use]
+pub fn wrap(text: &str, letters: usize) -> Vec<(usize, usize)> {
     let mut lines = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {

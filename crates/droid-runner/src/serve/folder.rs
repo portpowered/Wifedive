@@ -201,8 +201,8 @@ impl Folder {
         found
     }
 
-    /// The last events after `save` (or the last of all), oldest first, without the many device
-    /// commands. Files that cannot be read are left out.
+    /// The last events after `save` (or the last of all), oldest first, without the many commands sent to
+    /// the device; that a macro was held is told. Files that cannot be read are left out.
     #[must_use]
     pub fn events_after(&self, save: Option<&Save>) -> Vec<Event> {
         let after = save.map_or((0, 0), |s| (s.run, s.state.last_event));
@@ -226,9 +226,9 @@ impl Folder {
             }
             let text = fs::read_to_string(file).unwrap_or_default();
             events.extend(
-                text.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| {
-                    (e.run_number, e.sequence) > after && !matches!(e.kind, EventKind::DeviceCommand | EventKind::HistorySaved)
-                }),
+                text.lines()
+                    .filter_map(|l| serde_json::from_str::<Event>(l).ok())
+                    .filter(|e| (e.run_number, e.sequence) > after && e.command.is_none() && e.kind != EventKind::HistorySaved),
             );
         }
         events.sort_by_key(|e| (e.run_number, e.sequence));
@@ -528,7 +528,9 @@ mod tests {
         let mut old = folder(tmp.path(), 7);
         old.write_events(&[event(7, 1, EventKind::StatusChanged), event(7, 2, EventKind::TaskChanged)]).unwrap();
         old.save(state(2), None, AT).unwrap();
-        old.write_events(&[event(7, 3, EventKind::DeviceCommand), event(7, 4, EventKind::Error)]).unwrap();
+        let command = Command { namespace: "camera".into(), name: "step-ptz".into(), outcome: Outcome::Succeeded, code: None };
+        let sent = Event { command: Some(command), ..event(7, 3, EventKind::DeviceCommand) };
+        old.write_events(&[sent, event(7, 4, EventKind::DeviceCommand)]).unwrap();
         old.write_events(&[]).unwrap();
         assert!(tmp.path().join("events/s1/00000007-3-4.jsonl").exists());
         assert!(old.write_events(&[event(7, 3, EventKind::Error), event(7, 4, EventKind::Error)]).is_err(), "never written over");
@@ -536,6 +538,6 @@ mod tests {
         let new = folder(tmp.path(), 9);
         let save = new.newest(|_| true).save;
         let told: Vec<String> = new.events_after(save.as_ref()).into_iter().map(|e| e.summary).collect();
-        assert_eq!(told, ["7.4", "8.1"]);
+        assert_eq!(told, ["7.4", "8.1"], "the end of a hold, and no single command");
     }
 }

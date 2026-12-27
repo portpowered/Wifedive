@@ -10,10 +10,11 @@ use crate::macros::Macro;
 /// The sound the desktop has and the droid sounds had not.
 const CURIOUS: (&str, &str) = ("curious", "droid curious 0.8 #1");
 
-/// A pan-tilt camera's gestures: name and move line.
+/// A pan-tilt camera's gestures: name and move line. A Ring turns in steps of about 15 degrees, so a turn
+/// back is twice a turn that is itself whole steps: after `L20 R40 L20` it was left one step off.
 const CAMERA: [(&str, &str); 7] = [
     ("nod", "U20 D20"),
-    ("shake", "L20 R40 L20"),
+    ("shake", "L15 R30 L15"),
     ("hello", "♪happy U20 D20"),
     ("excited", "♪happy U20 D20 U20 D20"),
     ("thinking", "U20 W0.5 D20"),

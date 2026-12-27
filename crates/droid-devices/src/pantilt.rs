@@ -32,6 +32,45 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_DEGREES: f64 = 1.0;
 const MAX_DEGREES: f64 = 360.0;
 
+/// How long after a step the camera is sent the next one. It answers a step after [`ANSWER`], while it
+/// still turns, and a step that comes then is answered as done and ignored. Measured on a Ring in
+/// December 2026: with 0.25 s between ups and downs the picture ended two steps off, with 1 s and with 1.9 s
+/// where it began; between 0.25 and 1 s nothing was tried. Its answer cannot show a lost step: it counts
+/// the steps that were sent.
+pub const STEP_TIME: Duration = Duration::from_secs(1);
+/// How long a camera takes to answer a step.
+const ANSWER: Duration = Duration::from_millis(200);
+/// How long it still turns after its answer. A step that is slow to reach it is answered late, and its turn
+/// ends late too.
+pub const STILL_TURNS: Duration = STEP_TIME.saturating_sub(ANSWER);
+/// One step of a Ring. Port OS makes a larger turn of the nearest number of them.
+const STEP_DEGREES: f64 = 15.4;
+/// What each further step of a larger turn adds: Port OS sends it 0.7 s after the answer to the last one.
+const FURTHER_STEP: Duration = Duration::from_millis(700).saturating_add(ANSWER);
+
+/// How long the camera turns for `degrees` of pan or tilt, in milliseconds: nothing else is sent to it before.
+#[must_use]
+pub fn turn_ms(degrees: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // at most 24, and never negative
+    let further = (degrees.abs().min(MAX_DEGREES) / STEP_DEGREES).round().max(1.0) as u32 - 1;
+    u32::try_from((STEP_TIME + FURTHER_STEP * further).as_millis()).unwrap_or(u32::MAX)
+}
+
+/// The same turn, as long as the camera needs for it.
+#[must_use]
+pub fn paced(m: MoveCmd) -> MoveCmd {
+    let angle = m.omega * f64::from(m.duration_ms) / 1000.0;
+    let duration_ms = turn_ms(angle.to_degrees());
+    MoveCmd { omega: angle / f64::from(duration_ms) * 1000.0, duration_ms, ..m }
+}
+
+/// Whether the camera came to the end of its range: it turned `turned` of the `asked` degrees. Half a step
+/// less is only the nearest number of steps.
+#[must_use]
+pub fn at_the_end(asked: f64, turned: f64) -> bool {
+    turned.abs() < 1.0 || turned.abs() + STEP_DEGREES / 2.0 + 1.0 < asked.abs()
+}
+
 /// Which way a step turns the camera: a pan (left, right) or a tilt (up, down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -239,6 +278,20 @@ mod tests {
         assert_eq!(moved(Direction::Right, 90.0, &reply), -30.0);
         assert_eq!(moved(Direction::Left, 45.0, &json!({})), 45.0);
         assert_eq!(moved(Direction::Down, 20.0, &reply), -30.0);
+    }
+
+    #[test]
+    fn a_turn_takes_a_second_for_its_first_step_and_most_of_one_for_each_more() {
+        assert_eq!([5.0, 20.0, -20.0, 30.0, 45.0, 90.0].map(turn_ms), [1000, 1000, 1000, 1900, 2800, 5500]);
+        let quick = turn(-std::f64::consts::FRAC_PI_2, 1000);
+        let paced = paced(quick);
+        assert_eq!((paced.duration_ms, pan_of(paced).unwrap()), (5500, pan_of(quick).unwrap()), "the same angle");
+    }
+
+    #[test]
+    fn a_step_that_is_cut_short_is_the_end_of_the_range() {
+        assert!(!at_the_end(20.0, 15.0) && !at_the_end(-5.0, -15.0) && !at_the_end(90.0, 93.0));
+        assert!(at_the_end(20.0, 0.0) && at_the_end(5.0, 0.0) && at_the_end(90.0, 62.0));
     }
 
     #[test]

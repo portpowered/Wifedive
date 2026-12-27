@@ -19,6 +19,7 @@ fn droid(pan_tilts: bool) -> Bench<Macros> {
     let limits = Limits::from(&Bounds::default());
     let mut book = Book::new(builtins(&limits, pan_tilts));
     book.set_limits(limits);
+    book.set_pan_tilts(pan_tilts);
     Bench::new(FULL, Macros::new(FULL, pan_tilts, Arc::new(Mutex::new(book))))
 }
 
@@ -85,6 +86,80 @@ fn a_macro_moves_the_droid_and_a_sound_is_heard_and_lit_as_long_as_it_lasts() {
     let heard = b.sound()[from..].iter().filter(|s| **s != 0).count();
     assert!(heard > happy.len() / 2 && heard <= happy.len(), "{heard} of {}", happy.len());
     assert_eq!(b.rows("sound").iter().map(|r| r["ok"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false]);
+}
+
+/// When each move was sent, in milliseconds, and what.
+fn sent(b: &Bench<Macros>) -> Vec<(u128, String)> {
+    b.timed_moves().into_iter().map(|(at, what)| (at.as_millis(), what)).collect()
+}
+
+#[test]
+fn with_hold_on_a_click_repeats_a_macro_and_a_second_one_lets_it_go() {
+    let mut b = droid(true);
+    b.click("Hold");
+    assert_eq!(fill(&b, "Hold"), PRESSED_FILL);
+    b.click("macro nod");
+    assert_eq!([fill(&b, "macro nod"), fill(&b, "macro shake")], [PRESSED_FILL, MACRO_FILL]);
+    b.run_ms(5000);
+    assert_eq!(sent(&b), [0, 2000, 4000].map(|at| (at, "nod".to_owned())));
+    // The switch says what the next click does, and changes nothing that repeats.
+    b.click("Hold");
+    b.click("macro nod");
+    assert_eq!(fill(&b, "macro nod"), MACRO_FILL);
+    b.run_ms(3000);
+    assert_eq!(b.moves().len(), 3);
+    b.click("macro nod");
+    b.run_ms(3000);
+    assert_eq!(b.moves().len(), 4, "with Hold off a click plays it once");
+}
+
+#[test]
+fn a_macro_repeats_while_its_button_is_kept_pressed() {
+    let mut b = droid(true);
+    b.press("macro nod");
+    b.run_ms(100);
+    b.release();
+    b.run_ms(3000);
+    assert_eq!(b.moves().len(), 1, "a click");
+
+    b.press("macro nod");
+    b.run_ms(5000);
+    assert_eq!((b.moves().len(), fill(&b, "macro nod")), (1 + 1 + 3, PRESSED_FILL), "once at once, and then it repeats");
+    b.release();
+    b.run_ms(3000);
+    assert_eq!((b.moves().len(), fill(&b, "macro nod")), (5, MACRO_FILL));
+
+    // STOP forgets a button that is about to repeat, and one that does.
+    for pressed in [100, 300] {
+        b.press("macro nod");
+        b.run_ms(pressed);
+        b.input(Input::Stop);
+        let sent = b.moves().len();
+        b.run_ms(3000);
+        assert_eq!(b.moves().len(), sent, "pressed for {pressed} ms");
+        b.release();
+    }
+
+    // A sound is repeated when it is over, and on its own as long as it lasts.
+    let begun = b.host.clock.now().as_millis();
+    b.press("macro happy");
+    b.run_ms(4000);
+    b.input(Input::Close);
+    let lasts = length(&b.app.book().sound("happy").unwrap());
+    let (at, what) = sent(&b).into_iter().find(|(at, _)| *at >= begun).unwrap();
+    assert_eq!(what, format!("\u{266a}happy W{}", lasts.as_secs_f64()));
+    assert!((0..=20).contains(&(at - begun - lasts.as_millis())), "{at} {begun} {lasts:?}");
+    let sofar = b.moves().len();
+    b.run_ms(4000);
+    assert_eq!(b.moves().len(), sofar, "another tab opened: it is let go");
+}
+
+#[test]
+fn a_cameras_macro_says_how_long_it_turns() {
+    let mut b = droid(true);
+    b.click("New");
+    b.text("U20 D20 W0.5 L45\n");
+    assert_eq!((writer(&b).summary.as_str(), writer(&b).ok), ("3 moves \u{b7} 5.3 s", true));
 }
 
 #[test]

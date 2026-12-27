@@ -116,6 +116,9 @@ const MIDDLE_DOT: Glyph = [0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00, 0x00];
 /// The note sign `♪` (a sound in a move line).
 const NOTE_SIGN: Glyph = [0x06, 0x05, 0x04, 0x04, 0x1C, 0x1C, 0x00];
 
+/// The square `■` (what a click stops).
+const SQUARE: Glyph = [0x00, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x00];
+
 /// The glyph for `c`; characters the font does not have draw as `?`.
 #[must_use]
 fn glyph(c: char) -> &'static Glyph {
@@ -123,6 +126,7 @@ fn glyph(c: char) -> &'static Glyph {
     match c {
         '·' => return &MIDDLE_DOT,
         '♪' => return &NOTE_SIGN,
+        '■' => return &SQUARE,
         _ => {}
     }
     let index = (c as usize).checked_sub(32).filter(|&i| i < ASCII.len()).unwrap_or(QUESTION);
@@ -132,7 +136,7 @@ fn glyph(c: char) -> &'static Glyph {
 /// Whether the font has its own glyph for `c` (others draw as `?`).
 #[must_use]
 pub fn has_glyph(c: char) -> bool {
-    c == '·' || c == '♪' || (' '..='~').contains(&c)
+    matches!(c, '·' | '♪' | '■') || (' '..='~').contains(&c)
 }
 
 /// The width in pixels of `text` drawn at `scale` (without the trailing space).
@@ -201,10 +205,10 @@ mod tests {
     #[test]
     fn covers_printable_ascii_and_the_dot() {
         assert!((' '..='~').all(has_glyph));
-        assert!(has_glyph('·') && has_glyph('#') && has_glyph('♪'));
+        assert!(has_glyph('·') && has_glyph('#') && has_glyph('♪') && has_glyph('■'));
         assert!(!has_glyph('é'));
         // Every printable glyph but the space draws something, and nothing spills past 5 columns.
-        for c in ('!'..='~').chain(['·', '♪']) {
+        for c in ('!'..='~').chain(['·', '♪', '■']) {
             let g = glyph(c);
             assert!(g.iter().any(|r| *r != 0), "{c:?} is blank");
             assert!(g.iter().all(|r| *r < 0x20), "{c:?} is wider than 5");

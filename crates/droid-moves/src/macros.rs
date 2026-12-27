@@ -274,6 +274,7 @@ pub struct Book {
     generation: u64,
     disk: Arc<Disk>,
     limits: Limits,
+    pan_tilts: bool,
 }
 
 /// The file's side of the book, shared by its clones and snapshots.
@@ -359,6 +360,7 @@ impl Book {
             generation: 0,
             disk: Arc::default(),
             limits: Limits::from(&Bounds::default()),
+            pan_tilts: false,
         }
     }
 
@@ -459,6 +461,16 @@ impl Book {
     /// The robot's limits, for compiling and scaling moves (the simulator's until set).
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
+    }
+
+    /// The macros are for a pan-tilt camera: what counts is how long it turns.
+    pub fn set_pan_tilts(&mut self, pan_tilts: bool) {
+        self.pan_tilts = pan_tilts;
+    }
+
+    #[must_use]
+    pub fn pan_tilts(&self) -> bool {
+        self.pan_tilts
     }
 
     #[must_use]
