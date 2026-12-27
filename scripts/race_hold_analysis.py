@@ -24,7 +24,7 @@ for d in map(Path, sys.argv[2:]):
             res_first=rr[0]-c if rr else None, res_last=rr[-1]-c if rr else None, n_res=len(rr), seq=len(rows)))
 Path(sys.argv[1]).write_text(json.dumps(rows))
 med = lambda v: round(st.median(v), 1) if v else None
-runs = sorted({r['run'] for r in rows}); arms = [('nothing',0),('picture',20),('picture',40),('picture',80),('result',40)]
+runs = sorted({r['run'] for r in rows}); arms = sorted({(r['held'], round(r['ms'])) for r in rows})
 pick = lambda a, rs: [r for r in rs if (r['held'], round(r['ms'])) == a]
 share = lambda v: sum(r['steps']==1 for r in v)/len(v) if v else float('nan')
 v_by = {b: {x: [r for r in pick(b, rows) if r['run']==x] for x in runs} for b in arms}
@@ -43,3 +43,9 @@ base = [r for r in pick(arms[0], rows) if r['res_last'] is not None]
 for lo, hi in ((0,15),(15,30),(30,60),(60,999)):
     v = [r for r in base if lo <= r['res_last'] < hi]
     print('hold nothing, last result', lo, hi, 'n', len(v), 'one-step', round(100*share(v),1), 'command delivery', med([r['deliver'] for r in v]), 'click done->result stamp', med([r['res_last']-r['done_after_cmd'] for r in v if r['done_after_cmd'] is not None]))
+share_of = lambda a, rs: share([r for x in rs for r in v_by[a][x]])
+for a in arms[1:]:
+    d = sorted(share_of(a, rs) - share_of(arms[0], rs) for rs in (random.choices(runs, k=len(runs)) for _ in range(4000)))
+    c = sorted(st.median([r['cycle'] for x in rs for r in v_by[a][x]]) - st.median([r['cycle'] for x in rs for r in v_by[arms[0]][x]]) for rs in (random.choices(runs, k=len(runs)) for _ in range(2000)))
+    print(a, 'against', arms[0], 'one-step points %.1f (%.1f to %.1f)' % (100*(share_of(a, runs)-share_of(arms[0], runs)), 100*d[100], 100*d[3899]),
+        'median cycle ms %.1f (%.1f to %.1f)' % (st.median([r['cycle'] for r in pick(a, rows)])-st.median([r['cycle'] for r in pick(arms[0], rows)]), c[50], c[1949]))

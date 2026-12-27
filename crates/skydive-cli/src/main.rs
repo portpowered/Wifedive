@@ -142,6 +142,9 @@ struct RunArgs {
     /// for a time drawn at random (the seed fixes the order), and report every hit's times.
     #[arg(long, value_name = "SEED", requires = "report", hide = true)]
     hold_test: Option<u64>,
+    /// `--hold-test`: only these holds of the picture, in milliseconds (0 holds nothing), such as `0,5`.
+    #[arg(long, value_name = "MS,...", value_delimiter = ',', value_parser = clap::value_parser!(u64).range(0..=1000), requires = "hold_test", hide = true)]
+    hold_picture_ms: Vec<u64>,
     /// This computer's desktop (Windows, and Linux under X11, for now). On Linux the model drives
     /// the real mouse and keyboard only inside `--display-grant`, and stops whenever you use your own
     /// keyboard or mouse. On Windows only with `--no-agent` for now.
@@ -423,7 +426,8 @@ fn run_race(args: &RunArgs, stop: &Stop, session: Option<&mut Session>) -> Resul
     }
     let mut race = Race::new(size, RACE_SEED);
     if let Some(seed) = args.hold_test {
-        race.hold_test(seed);
+        let arms: Vec<race::Hold> = args.hold_picture_ms.iter().map(|&ms| race::Hold::picture_ms(ms)).collect();
+        race.hold_test(seed, if arms.is_empty() { &race::Hold::ARMS } else { &arms });
     }
     let shared: race::Shared = Arc::new(std::sync::Mutex::new(race));
     let (surface, frames) = skydive::surface(size);

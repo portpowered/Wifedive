@@ -50,6 +50,12 @@ impl Hold {
         Hold::Result(Duration::from_millis(40)),
     ];
 
+    /// Holds the picture for `ms` milliseconds; 0 holds nothing.
+    #[must_use]
+    pub const fn picture_ms(ms: u64) -> Hold {
+        if ms == 0 { Hold::Nothing } else { Hold::Picture(Duration::from_millis(ms)) }
+    }
+
     /// Its name in the report, and how long it holds.
     #[must_use]
     pub const fn named(self) -> (&'static str, Duration) {
@@ -81,6 +87,7 @@ pub struct HeldHit {
 #[derive(Debug, Clone)]
 struct HoldTest {
     rng: u64,
+    arms: Vec<Hold>,
     round: Vec<Hold>,
     hits: Vec<HeldHit>,
 }
@@ -89,7 +96,7 @@ impl HoldTest {
     /// The next hit's arm. Each round has every arm once, in random order.
     fn arm(&mut self) -> Hold {
         if self.round.is_empty() {
-            self.round = Hold::ARMS.to_vec();
+            self.round.clone_from(&self.arms);
         }
         let at = usize::try_from(xorshift(&mut self.rng) % self.round.len() as u64).unwrap_or(0);
         self.round.swap_remove(at)
@@ -155,11 +162,11 @@ impl Race {
         race
     }
 
-    /// Runs the timing test in this race: `seed` fixes the order of the arms.
-    pub fn hold_test(&mut self, seed: u64) {
+    /// Runs the timing test in this race over `arms` (at least one): `seed` fixes their order.
+    pub fn hold_test(&mut self, seed: u64, arms: &[Hold]) {
         // Spread the seed's bits, so runs numbered 1, 2, 3 do not start alike.
         let rng = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        self.test = Some(HoldTest { rng, round: Vec::new(), hits: Vec::new() });
+        self.test = Some(HoldTest { rng, arms: arms.to_vec(), round: Vec::new(), hits: Vec::new() });
     }
 
     /// The timing test's hits; none in a race without it.
@@ -504,7 +511,7 @@ mod tests {
     /// A race with the timing test, its input, and the pictures' handle.
     fn tested(seed: u64) -> (Shared, RaceInput, Frames) {
         let mut race = Race::new(SIZE, 7);
-        race.hold_test(seed);
+        race.hold_test(seed, &Hold::ARMS);
         let shared: Shared = Arc::new(Mutex::new(race));
         let (_surface, frames) = skydive::surface(SIZE);
         (Arc::clone(&shared), RaceInput::new(shared, frames.clone()), frames)

@@ -394,3 +394,10 @@ fn the_race_timing_test_reports_its_seed_and_hits() {
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
     assert_eq!(report["held"], serde_json::json!({"seed": 4, "hits": []}));
 }
+
+/// Only the race's timing test takes picture holds.
+#[test]
+fn picture_holds_need_the_timing_test() {
+    let out = run(&["run", "--race", "--hold-picture-ms", "0,5"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
