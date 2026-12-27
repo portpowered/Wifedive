@@ -4628,6 +4628,7 @@ version = "0.9.0"
 dependencies = [
  "clap",
  "droid-apps",
+ "droid-moves",
  "droid-sound",
  "minifb",
  "objc2",

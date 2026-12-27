@@ -247,17 +247,26 @@ pub fn render(line: &NoteLine) -> Vec<i16> {
             out.extend(std::iter::repeat_n(0, len as usize));
             continue;
         }
-        let (a, b) = (f64::from(n.midi_from), f64::from(n.midi_to));
-        let mut phase = 0.0_f64;
-        for i in 0..len {
-            let s = det_sin(phase);
-            out.push(sample(0.8 * s + 0.2 * if s < 0.0 { -1.0 } else { 1.0 }));
-            let midi = a + (b - a) * f64::from(i) / f64::from(len);
-            phase = (phase + TAU * midi_hz(midi) / f64::from(SAMPLE_RATE)) % TAU;
-        }
+        out.extend(wave(n.midi_from, n.midi_to, len));
         fade(&mut out[start..]);
     }
     out
+}
+
+/// `len` samples of a note that is not faded yet.
+pub(crate) fn wave(from: u8, to: u8, len: u32) -> impl Iterator<Item = i16> {
+    let turn = |midi| TAU * midi_hz(midi) / f64::from(SAMPLE_RATE);
+    let (a, b) = (f64::from(from), f64::from(to));
+    let (mut phase, even) = (0.0_f64, turn(a));
+    (0..len).map(move |i| {
+        let s = det_sin(phase);
+        // Only a glide needs this worked out for each sample.
+        phase += if from == to { even } else { turn(a + (b - a) * f64::from(i) / f64::from(len)) };
+        if phase >= TAU {
+            phase -= TAU;
+        }
+        sample(0.8 * s + 0.2 * if s < 0.0 { -1.0 } else { 1.0 })
+    })
 }
 
 /// The samples of a note line (see [`parse_notes`] and [`render`]).
@@ -469,7 +478,7 @@ fn tone(out: &mut Vec<i16>, len: u32, freq: impl Fn(f64) -> f64) {
 }
 
 /// Fades the first and last 10 ms of `samples` in and out linearly.
-fn fade(samples: &mut [i16]) {
+pub(crate) fn fade(samples: &mut [i16]) {
     let n = samples.len();
     let fade = (FADE as usize).min(n / 2);
     for i in 0..fade {

@@ -6,6 +6,7 @@
 //! next while one plays.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use droid_devices::{Line, RobotError, SOUND_FRAME, Speaker};
@@ -18,6 +19,11 @@ use crate::mixer::{Begun, Delivery, Kind, Mixer, Voice, length};
 pub trait Voices: Speaker {
     /// Whether sounds are mixed: held keys need that.
     fn mixes(&self) -> bool;
+
+    /// Whether a sound of music ends when its key is let go. A speaker that does not mix may still do that.
+    fn holds(&self) -> bool {
+        self.mixes()
+    }
 
     /// Whether a sound goes into the mix now, at once. Otherwise [`Speaker::play`] may hand it over another
     /// way, which can take many seconds.
@@ -61,14 +67,22 @@ pub trait Voices: Speaker {
 
 /// Mixes everything that sounds on one open device onto its speaker.
 pub struct Desk {
-    mixer: Mixer,
+    mixer: Arc<Mixer>,
     line: Arc<Through>,
+    /// The line broke off, and nobody has asked since.
+    broke: AtomicBool,
 }
 
 impl Desk {
     #[must_use]
     pub fn new(speaker: Arc<dyn Speaker>) -> Desk {
-        Desk { mixer: Mixer::default(), line: Arc::new(Through(speaker)) }
+        Desk::with_mixer(Arc::default(), speaker)
+    }
+
+    /// The same over a mixer that somebody else plays on too: a speaker takes the frames of one mixer only.
+    #[must_use]
+    pub fn with_mixer(mixer: Arc<Mixer>, speaker: Arc<dyn Speaker>) -> Desk {
+        Desk { mixer, line: Arc::new(Through(speaker)), broke: AtomicBool::default() }
     }
 
     /// How the mixed frames went out so far.
@@ -89,8 +103,8 @@ impl Desk {
         if !self.line.connected() {
             return Err(RobotError::SoundBusy);
         }
-        // An earlier sound that broke off has nothing to do with this one.
-        let _ = self.mixer.failed();
+        // The mixer takes nothing until it is asked. This sound may play, and whoever asks next is told all the same.
+        self.broke.fetch_or(self.mixer.failed(), Ordering::AcqRel);
         let begun = voice.begun();
         self.mixer.add(&self.line, voice).map(|()| begun).map_err(|_| RobotError::SoundBusy)
     }
@@ -132,7 +146,7 @@ impl Voices for Desk {
     }
 
     fn broke_off(&self) -> bool {
-        self.mixer.failed()
+        self.broke.swap(false, Ordering::AcqRel) | self.mixer.failed()
     }
 }
 
@@ -218,6 +232,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mixer_that_two_play_on_sounds_and_ends_as_one() {
+        let speaker = Arc::new(Fake { streams: true, ..Fake::default() });
+        let mixer = Arc::new(Mixer::default());
+        let [one, two] = [(); 2].map(|()| Desk::with_mixer(Arc::clone(&mixer), Arc::clone(&speaker) as Arc<dyn Speaker>));
+        assert!(one.mixes() && one.holds());
+        for desk in [&one, &two] {
+            desk.press(vec![100; 48_000 * 60], Some(1), Instant::now()).unwrap();
+        }
+        until("both at once", || speaker.streamed.lock().unwrap().last() == Some(&200));
+        one.hush();
+        until("both to end", || !mixer.busy());
+    }
+
+    #[test]
     fn a_line_mixes_all_and_one_that_breaks_is_told_of_once() {
         let speaker = Arc::new(Fake { streams: true, ..Fake::default() });
         let desk = Desk::new(Arc::clone(&speaker) as Arc<dyn Speaker>);
@@ -244,5 +272,12 @@ mod tests {
         desk.say(&[9; 9]).unwrap();
         until("speech again", || speaker.sent() > before);
         assert!(!desk.broke_off() && desk.delivery().frames == speaker.sent());
+
+        desk.press(vec![100; 48_000 * 60], None, Instant::now()).unwrap();
+        speaker.down.store(true, Ordering::Release);
+        until("the cut to be noticed", || !desk.mixer.busy());
+        speaker.down.store(false, Ordering::Release);
+        desk.press(vec![1; 9], None, Instant::now()).unwrap();
+        assert!(desk.broke_off() && !desk.broke_off(), "a sound after it does not hide it");
     }
 }

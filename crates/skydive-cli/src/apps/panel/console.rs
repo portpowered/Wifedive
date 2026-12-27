@@ -1,8 +1,8 @@
 //! Ring adapter for the Roborock controls, editor and library.
 mod draw;
-use super::{Command, Instrument, Panel, Piano, Point, Rect, Tab, Voices, contains, io_failure};
+use super::{Command, Panel, Point, Rect, contains, io_failure};
 use crate::apps::{
-    Device, Failure,
+    Failure,
     ring::{
         self,
         book::{self, Step},
@@ -41,9 +41,6 @@ pub(super) enum Control {
     Assign(usize),
     Listen(usize),
     Route(usize),
-    Performance,
-    Replay,
-    Export,
 }
 
 #[derive(Default)]
@@ -168,7 +165,6 @@ pub(super) struct Studio {
     page: usize,
     visible: Vec<String>,
     capture: Option<Capture>,
-    route: Option<usize>,
 }
 impl Studio {
     pub(super) fn cancel_confirm(&mut self) {
@@ -189,40 +185,6 @@ impl Studio {
     fn record(&mut self, txt: &str, audio: bool, at: Instant) {
         if let Some(c) = &mut self.capture {
             c.add(txt, audio, at);
-        }
-    }
-}
-/// What the piano sounds through: this computer, the camera, or both.
-pub(super) struct Sounding<'a> {
-    memory: &'a crate::apps::Memory,
-    device: &'a Device,
-    lane: &'a mut Lane,
-    voices: &'a mut Voices,
-    /// 0 is this computer, 1 the camera and 2 both.
-    route: usize,
-}
-impl Instrument for Sounding<'_> {
-    type Error = Failure;
-    fn sound(&mut self, n: usize, held: bool) -> Result<(), Failure> {
-        let a = book::sound(self.memory, &droid_sound::tune::note(n, held), false)?;
-        if self.route > 0 && !Lane::ready(self.device) {
-            return Err(Failure::failed("Camera speaker unavailable"));
-        }
-        if self.route != 1 {
-            self.voices.local(&a.samples, self.memory, &format!("note-{n}")).map_err(io_failure)?;
-        }
-        if self.route > 0 {
-            self.lane.submit(self.device, self.memory, a, held.then_some(n))?;
-        }
-        Ok(())
-    }
-    fn release(&mut self, n: usize) {
-        self.lane.release(n);
-        #[cfg(all(target_os = "macos", not(test)))]
-        for (name, _, _, released) in &mut self.voices.players {
-            if *name == format!("note-{n}") {
-                *released = true;
-            }
         }
     }
 }
@@ -294,8 +256,8 @@ impl Panel {
     }
     pub(super) fn release(&mut self, cancel: bool) {
         self.arrow = None;
-        if cancel && self.tab() == Tab::Piano && !self.head.announcing {
-            self.head.speaker.stop();
+        if cancel {
+            self.stop_music("STOP");
         }
         let Some(p) = self.studio.press.take() else { return };
         let name = ring::DIRECTIONS[p.direction];
@@ -362,10 +324,9 @@ impl Panel {
         use Control as C;
         match c {
             C::Stop => {
-                self.release(true);
-                self.keys_up();
                 self.head.emergency();
-                self.voices.stop();
+                self.release(true);
+                self.players.stop();
                 self.message = "Stopped".into();
             }
             C::Home => {
@@ -446,10 +407,10 @@ impl Panel {
             C::Mute(i) => self.preference(i, None)?,
             C::Listen(i) => {
                 let audio = book::validate_cue(&self.memory, self.memory.library.cue(i))?;
-                self.voices.local(&audio.samples, &self.memory, "preview").map_err(io_failure)?;
+                self.players.play(&audio.samples, &self.memory.dir, "preview", None).map_err(io_failure)?;
                 self.message = "Local preview".into();
             }
-            C::Route(_) | C::Performance | C::Replay | C::Export => self.piano_command(c)?,
+            C::Route(i) => self.choose_output(i)?,
             _ => self.writer(c)?,
         }
         Ok(())
@@ -537,7 +498,7 @@ impl Panel {
         } else {
             let audio = body.starts_with('|');
             // A Stop receipt can take several seconds. Sound-only buttons use
-            // the same independent mixer as Piano, even while PTZ is pending.
+            // the same independent mixer as MIDI, even while PTZ is pending.
             if audio && !self.head.announcing {
                 let a = book::sound(&self.memory, &key, false)?;
                 self.head.speaker.play(&self.device, &self.memory, a)?;
@@ -600,7 +561,7 @@ impl Panel {
                 let mut summary = format!("{} actions, {:.2}s estimated", program.len(), f64::from(book::duration(&program)) / 1000.);
                 let pcm = book::preview(&program);
                 if !pcm.is_empty() {
-                    self.voices.local(&pcm, &self.memory, "preview").map_err(io_failure)?;
+                    self.players.play(&pcm, &self.memory.dir, "preview", None).map_err(io_failure)?;
                     summary.push_str(" / Local audio");
                 }
                 d.preview = Some(program);
@@ -614,7 +575,7 @@ impl Panel {
                 if d.dirty {
                     d.guard(c, "Discard draft? Click Cancel again")?;
                 }
-                self.voices.stop();
+                self.players.stop();
                 *d = Draft::default();
             }
             C::Save | C::Delete => {
@@ -636,74 +597,6 @@ impl Panel {
                 *d = Draft::default();
                 self.studio.filter = 0;
                 self.studio.page = book::visible_names(&self.memory).iter().position(|n| n == &name).unwrap_or(0) / PAGE_SIZE;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    /// Hands the piano what it sounds through.
-    pub(super) fn with_piano<T>(&mut self, act: impl FnOnce(&mut Piano, &mut Sounding<'_>) -> T) -> T {
-        let route = self.piano_route();
-        let Self { piano, memory, head, device, voices, .. } = self;
-        act(piano, &mut Sounding { memory, device, lane: &mut head.speaker, voices, route })
-    }
-    pub(super) fn play_key(&mut self, act: impl FnOnce(&mut Piano, &mut Sounding<'_>) -> Result<bool, Failure>) {
-        match self.with_piano(act) {
-            Ok(false) => {}
-            Ok(true) => self.message = "Performance full".into(),
-            Err(e) => self.message = e.0.message,
-        }
-    }
-    pub(super) fn keys_up(&mut self) {
-        self.with_piano(|piano, out| piano.release_all(out));
-    }
-    pub(in crate::apps) fn piano_route(&self) -> usize {
-        self.studio.route.unwrap_or_else(|| usize::from(self.device.camera().is_some() && Lane::ready(&self.device)))
-    }
-    fn piano_command(&mut self, c: Control) -> Result<(), Failure> {
-        use Control as C;
-        self.keys_up();
-        let route = self.piano_route();
-        match c {
-            C::Route(i) => {
-                if self.head.announcing || matches!(self.device, Device::Ring(_)) && !self.head.started {
-                    return Err(Failure::usage("wait for camera startup"));
-                }
-                if i != 0 && self.device.camera().is_none() {
-                    return Err(Failure::usage("open a live Ring or Roborock session first"));
-                }
-                if i != 0 && !Lane::ready(&self.device) {
-                    return Err(Failure::failed("Camera speaker unavailable"));
-                }
-                self.head.speaker.stop();
-                self.voices.stop();
-                self.studio.route = Some(i);
-            }
-            C::Performance => {
-                self.piano.record();
-            }
-            C::Replay | C::Export => {
-                let tune = self.piano.tune().ok_or_else(|| Failure::usage("record keys first"))?;
-                let line = format!("keys {tune}");
-                if c == C::Export {
-                    if !self.tabs.has(Tab::RingCamera) {
-                        return Err(Failure::usage("open Piano from Ring to save a macro"));
-                    }
-                    self.check_open(c)?;
-                    self.studio.open(&format!("|{line}"));
-                    self.studio.draft.dirty = true;
-                    self.studio.draft.focus = 2;
-                    self.tabs.switch(Tab::RingCamera);
-                    self.message = "Name this performance and click Save".into();
-                } else {
-                    let audio = book::sound(&self.memory, &line, false)?;
-                    if route != 1 {
-                        self.voices.local(&audio.samples, &self.memory, "performance").map_err(io_failure)?;
-                    }
-                    if route != 0 {
-                        self.head.speaker.play(&self.device, &self.memory, audio)?;
-                    }
-                }
             }
             _ => {}
         }
