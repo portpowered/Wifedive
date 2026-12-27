@@ -69,20 +69,21 @@ impl Tab {
     }
 }
 
-/// What the tabs beside the device's begin with.
+/// What the tabs beside the device's begin with. An app that its owner has turned off has nothing here, and no tab.
 pub struct Given {
-    pub midi: midi::Found,
-    pub notebook: Found,
+    pub midi: Option<midi::Found>,
+    pub notebook: Option<Found>,
     /// What this session runs with.
     pub running: Running,
     pub store: Arc<dyn ProfileStore>,
 }
 
-/// The tabs of a droid with this kind of device, the device's open.
+/// The tabs of a droid with this kind of device and these apps, the device's open.
 #[must_use]
-pub fn tabs(pan_tilts: bool) -> Tabs<Tab> {
+pub fn tabs(pan_tilts: bool, midi: bool, notes: bool) -> Tabs<Tab> {
     let device = if pan_tilts { Tab::Camera } else { Tab::Drive };
-    Tabs::new(vec![device, Tab::Midi, Tab::Notes, Tab::Me], device)
+    let there = [(device, true), (Tab::Midi, midi), (Tab::Notes, notes), (Tab::Me, true)];
+    Tabs::new(there.into_iter().filter(|(_, there)| *there).map(|(tab, _)| tab).collect(), device)
 }
 
 /// What is under the pointer.
@@ -122,16 +123,16 @@ struct Set {
 }
 
 struct Others {
-    midi: Midi,
-    notes: NotesApp,
+    midi: Option<Midi>,
+    notes: Option<NotesApp>,
     me: MeApp,
 }
 
 impl Set {
     fn of(&self, tab: Tab) -> &dyn App {
         match (tab, &self.others) {
-            (Tab::Midi, Some(others)) => &others.midi,
-            (Tab::Notes, Some(others)) => &others.notes,
+            (Tab::Midi, Some(Others { midi: Some(midi), .. })) => midi,
+            (Tab::Notes, Some(Others { notes: Some(notes), .. })) => notes,
             (Tab::Me, Some(others)) => &others.me,
             _ => &self.macros,
         }
@@ -139,8 +140,8 @@ impl Set {
 
     fn of_mut(&mut self, tab: Tab) -> &mut dyn App {
         match (tab, &mut self.others) {
-            (Tab::Midi, Some(others)) => &mut others.midi,
-            (Tab::Notes, Some(others)) => &mut others.notes,
+            (Tab::Midi, Some(Others { midi: Some(midi), .. })) => midi,
+            (Tab::Notes, Some(Others { notes: Some(notes), .. })) => notes,
             (Tab::Me, Some(others)) => &mut others.me,
             _ => &mut self.macros,
         }
@@ -150,25 +151,40 @@ impl Set {
     fn all(&mut self) -> Vec<&mut dyn App> {
         let mut all: Vec<&mut dyn App> = Vec::new();
         if let Some(Others { midi, notes, me }) = &mut self.others {
-            all = vec![midi, notes, me];
+            all.extend(midi.as_mut().map(|app| app as _));
+            all.extend(notes.as_mut().map(|app| app as _));
+            all.push(me);
         }
         all.push(&mut self.macros);
         all
+    }
+
+    fn midi(&self) -> Option<&Midi> {
+        self.others.as_ref()?.midi.as_ref()
+    }
+
+    fn midi_mut(&mut self) -> Option<&mut Midi> {
+        self.others.as_mut()?.midi.as_mut()
+    }
+
+    fn notes_mut(&mut self) -> Option<&mut NotesApp> {
+        self.others.as_mut()?.notes.as_mut()
     }
 }
 
 impl Apps {
     #[must_use]
     pub fn new(scale: Scale, pan_tilts: bool, host: Host, macros: Macros) -> Apps {
-        Apps { scale, host, tabs: tabs(pan_tilts), set: Set { macros, others: None } }
+        Apps { scale, host, tabs: tabs(pan_tilts, false, false), set: Set { macros, others: None } }
     }
 
     /// Adds the other tabs. Every app sounds on `sound` from now on.
     pub fn offer(&mut self, sound: Arc<dyn Voices>, given: Given) {
         self.host.sound = sound;
+        self.tabs = tabs(self.tabs.open() == Tab::Camera, given.midi.is_some(), given.notebook.is_some());
         self.set.others = Some(Others {
-            midi: Midi::new(self.scale, self.set.macros.shared(), given.midi),
-            notes: NotesApp::new(self.scale, given.notebook),
+            midi: given.midi.map(|found| Midi::new(self.scale, self.set.macros.shared(), found)),
+            notes: given.notebook.map(|found| NotesApp::new(self.scale, found)),
             me: MeApp::new(given.running, given.store),
         });
     }
@@ -213,7 +229,7 @@ impl Apps {
     /// The music that plays by itself.
     #[must_use]
     pub fn playing(&self) -> Option<String> {
-        self.set.others.as_ref()?.midi.playing()
+        self.set.midi()?.playing()
     }
 
     /// Ends it.
@@ -225,8 +241,8 @@ impl Apps {
     }
 
     fn end_music(&mut self, why: Option<&str>) {
-        if let Some(others) = &mut self.set.others {
-            others.midi.end(why, &self.host);
+        if let Some(midi) = self.set.midi_mut() {
+            midi.end(why, &self.host);
         }
     }
 
@@ -235,7 +251,7 @@ impl Apps {
         let (x, y, w, _) = s.rect(STRIP);
         let active = self.active(&status);
         if active.is_empty() {
-            let music = self.set.others.as_ref().and_then(|others| others.midi.ended());
+            let music = self.set.midi().and_then(Midi::ended);
             let why = [status.hold_ended.as_deref(), music].into_iter().flatten().collect::<Vec<_>>().join(". ");
             let lines = wrap(&why, (w / (ADVANCE * s.small_text())) as usize);
             for ((from, to), at) in lines.into_iter().zip([0, 18, 36]) {
@@ -327,22 +343,22 @@ impl Apps {
 
     /// The pads and patterns, if they have changed since the last time.
     pub fn midi_changes(&mut self) -> Option<State> {
-        self.set.others.as_mut()?.midi.changes()
+        self.set.midi_mut()?.changes()
     }
 
     /// They were written to the agent's folder, or not. `true` for the first failure in a row.
     pub fn midi_stored(&mut self, ok: bool) -> bool {
-        self.set.others.as_mut().is_some_and(|others| others.midi.stored(ok))
+        self.set.midi_mut().is_some_and(|midi| midi.stored(ok))
     }
 
     /// The notebook, if it has changed since the last time.
     pub fn notebook_changes(&mut self) -> Option<Notebook> {
-        self.set.others.as_mut()?.notes.changes()
+        self.set.notes_mut()?.changes()
     }
 
     /// The notebook was written to the agent's folder, or not. `true` for the first failure in a row.
     pub fn notebook_stored(&mut self, ok: bool) -> bool {
-        self.set.others.as_mut().is_some_and(|others| others.notes.stored(ok))
+        self.set.notes_mut().is_some_and(|notes| notes.stored(ok))
     }
 }
 
@@ -367,7 +383,15 @@ mod tests {
         let mut apps = Apps::new(scale, pan_tilts, host, macros());
         assert_eq!(apps.open(), None, "no tabs until they are offered");
         let notebook = (Ok(Notebook::default()), PathBuf::new());
-        apps.offer(sound, Given { midi: Ok(State::default()), notebook, running: Running::default(), store: Arc::new(Drawer::default()) });
+        apps.offer(
+            sound,
+            Given {
+                midi: Some(Ok(State::default())),
+                notebook: Some(notebook),
+                running: Running::default(),
+                store: Arc::new(Drawer::default()),
+            },
+        );
         apps
     }
 
@@ -400,7 +424,7 @@ With Hold on there, a click on a macro repeats it until you click it again."
         let panel = Panel::new(1024, 576);
         let meets = |(ax, ay, aw, ah): Rect, (bx, by, bw, bh): Rect| ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
         for (pan_tilts, writes) in [(false, false), (true, false), (true, true)] {
-            for tab in [tabs(pan_tilts).open(), Tab::Midi, Tab::Notes, Tab::Me] {
+            for tab in [tabs(pan_tilts, true, true).open(), Tab::Midi, Tab::Notes, Tab::Me] {
                 let mut apps = apps(pan_tilts);
                 if writes {
                     click(&mut apps, "New");
@@ -442,6 +466,6 @@ With Hold on there, a click on a macro repeats it until you click it again."
         apps.switch(Tab::Midi);
         click(&mut apps, "PLAY");
         apps.stop("a person has taken over");
-        assert_eq!(apps.set.others.unwrap().midi.ended(), Some("Pattern A ended: a person has taken over"));
+        assert_eq!(apps.set.midi().unwrap().ended(), Some("Pattern A ended: a person has taken over"));
     }
 }

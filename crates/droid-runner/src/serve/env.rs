@@ -45,6 +45,8 @@ struct RawConfig {
     behavior_instructions: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    apps: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +90,8 @@ pub struct RunEnv {
     pub replaced: Replaced,
     /// How hard the model thinks before each step; `None` for the default.
     pub effort: Option<Effort>,
+    /// The names of the apps that are on, as they were sent; `None` from a Port OS that cannot turn any off.
+    pub apps: Option<Vec<String>>,
     /// The agent has no name of its own yet.
     pub ask_for_name: bool,
     pub api_url: String,
@@ -189,6 +193,7 @@ impl RunEnv {
                 behavior: written(config.behavior_instructions),
             },
             effort,
+            apps: config.apps,
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
             model_runtime,
@@ -294,7 +299,7 @@ mod tests {
         assert_eq!((env.run_number, env.session.as_str(), env.ask_for_name), (31, "port1/principals/p/agent-sessions/4f0d", true));
         assert_eq!((env.name.as_str(), env.standing_instructions.as_str()), ("", "Be kind."));
         assert_eq!(env.replaced, Replaced::default(), "the built-in ones, unless the owner replaced them");
-        assert_eq!(env.effort, None);
+        assert_eq!((env.effort, &env.apps), (None, &None));
         assert_eq!(env.session_expires_at - env.run_expires_at, time::Duration::hours(12));
         let relay = env.relay.clone().unwrap_or_else(|| unreachable!("a relay"));
         assert_eq!((relay.server.port(), relay.transport), (443, RelayTransport::Tcp), "TCP first");
@@ -313,6 +318,11 @@ mod tests {
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(env.replaced, Replaced { camera: Some("You are an owl.".into()), vacuum: None, behavior: Some("Hoot.".into()) });
         assert_eq!((env.name.as_str(), env.effort), ("Rover", Some(Effort::Low)));
+        let apps = |more| with(more).unwrap_or_else(|e| unreachable!("{e}")).apps;
+        assert_eq!(
+            (apps(r#""apps":null"#), apps(r#""apps":[]"#), apps(r#""apps":["MIDI"]"#)),
+            (None, Some(vec![]), Some(vec!["MIDI".into()]))
+        );
         for effort in ["MINIMAL", "TURBO"] {
             let error = with(&format!(r#""effort":"{effort}""#)).err().unwrap_or_else(|| unreachable!("{effort} was taken"));
             assert!(error.variable == "RUN_CONFIG" && !error.to_string().contains(effort), "{error}");

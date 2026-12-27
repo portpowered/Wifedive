@@ -54,7 +54,7 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName"}`, and what the owner [replaced](#what-the-agent-is-told) |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -106,19 +106,22 @@ or to switch itself off, and not to do so unasked. It may finish what it is sayi
 Its tasks then count as done. The button does nothing while a person has the device.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
-are a piano, a notebook and what the agent is told, the same ones as in the desktop panel (`crates/droid-apps`):
+are a MIDI controller, a notebook and what the agent is told (`crates/droid-apps`). MIDI and Notes are there when
+the owner has them on (`apps` in `RUN_CONFIG`): of one that is off the agent is not told, and its file is neither read
+nor changed.
 
-- **Piano:** a key sounds while it is held, for up to 4 seconds. A recorded tune can be saved as a macro. A
-  camera takes the sound as it comes, up to 24 keys and sounds at once (one more ends the oldest key; a macro
-  and speech play to their end); a robot takes whole sounds only, so there a key is a short note.
+- **MIDI:** pads, a pattern of 16 steps and keys, kept in `apps/midi/state.json`. A key sounds while it is held, for up
+  to 4 seconds. A camera takes the sound as it comes, up to 24 keys and sounds at once (one more ends the oldest key; a
+  macro and speech play to their end); a robot takes whole sounds only, so there a key is a short note, and a pattern
+  plays once, for up to 10 seconds.
 - **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
 - **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
   and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
 
 What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
-move, a key, or a line being drawn. STOP and a person taking over also end the piano's sound on a camera; a
-robot plays a sound it was sent to its end, a tune for up to 10 seconds. What is typed on
-Notes, Piano or Me goes there; only Esc and the arrow keys do the same on each tab.
+move, a key, or a line being drawn. STOP and a person taking over also end the music on a camera; a
+robot plays a sound it was sent to its end. What is typed on
+Notes, MIDI or Me goes there; only Esc and the arrow keys do the same on each tab.
 
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.

@@ -69,6 +69,40 @@ fn a_droid_is_told_of_its_tabs_and_stops_the_robot_from_each() {
 }
 
 #[test]
+fn an_app_that_is_off_has_no_tab_is_not_spoken_of_and_keeps_its_file() {
+    // What it finds and what it leaves: a file that a run with the app on would set aside.
+    let files = |rig: &Rig| [pads(rig), rig.path().join("notebook/notebook.json")];
+    let mut rig = Rig::start(&Plan { apps: Some(&["NOTES", "THEREMIN"]), ..Plan::default() }, |rig| {
+        for file in files(rig) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(pads(rig), "{ damaged").unwrap();
+        rig.port_os.ask("t1", "write a note");
+    });
+    rig.ready();
+    let told = rig.model.told()[0].clone();
+    assert!(told.contains("Notes: your own notebook") && told.contains("Me: your name") && !told.contains("MIDI"), "{told}");
+    rig.opens(Tab::Notes);
+    types(&rig, "no music today");
+    rig.pass_until("the notebook to be written", || has(&rig, "no music today"));
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let [midi, notes] = files(&rig).map(|file| std::fs::read(file).unwrap());
+    assert_eq!(midi, b"{ damaged");
+    assert!(!rig.wrote(EventKind::Error, "pads and patterns"));
+
+    let mut rig = rig.next_with(Plan { apps: Some(&[]), ..Plan::default() }, |rig| rig.port_os.ask("t2", "look around"));
+    rig.ready();
+    let told = rig.model.told()[0].clone();
+    assert!(told.contains("The panel has tabs") && !told.contains("MIDI") && !told.contains("notebook"), "{told}");
+    rig.opens(Tab::Me);
+    rig.pass(support::SECOND * 25);
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert_eq!(files(&rig).map(|file| std::fs::read(file).unwrap()), [midi, notes]);
+}
+
+#[test]
 fn opening_another_tab_lets_go_of_the_move_that_is_held() {
     let rig = Rig::working(&Plan::default());
     assert!(rig.model.key(Key::ARROW_LEFT, true));

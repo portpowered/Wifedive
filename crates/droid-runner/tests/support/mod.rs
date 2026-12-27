@@ -143,6 +143,8 @@ pub struct Plan {
     /// What the owner put in place of the built-in instructions and effort.
     pub replaced: Replaced,
     pub effort: Option<Effort>,
+    /// The apps that are on, if Port OS says so.
+    pub apps: Option<&'static [&'static str]>,
 }
 
 impl Default for Plan {
@@ -156,6 +158,7 @@ impl Default for Plan {
             microphone: true,
             replaced: Replaced::default(),
             effort: None,
+            apps: None,
         }
     }
 }
@@ -181,6 +184,7 @@ impl Rig {
             standing_instructions: "Be kind to the cat.".into(),
             replaced: plan.replaced.clone(),
             effort: plan.effort,
+            apps: plan.apps.map(|on| on.iter().map(|name| (*name).to_owned()).collect()),
             ask_for_name: plan.name.is_empty(),
             api_url: String::new(),
             model_runtime: "SCRIPTED".into(),
@@ -249,11 +253,14 @@ impl Rig {
     }
 
     /// The next run of the same agent, after this one has ended.
-    pub fn next(mut self, before: impl FnOnce(&Rig)) -> Rig {
+    pub fn next(self, before: impl FnOnce(&Rig)) -> Rig {
+        self.next_with(Plan::default(), before)
+    }
+
+    /// The same, which differs in what `plan` says.
+    pub fn next_with(self, plan: Plan, before: impl FnOnce(&Rig)) -> Rig {
         assert!(self.run.is_none(), "a run is still going");
-        let folder = Arc::clone(&self.folder);
-        self.env.run_number += 1;
-        Rig::in_folder(folder, &Plan { number: self.env.run_number, ..Plan::default() }, before)
+        Rig::in_folder(Arc::clone(&self.folder), &Plan { number: self.env.run_number + 1, ..plan }, before)
     }
 
     /// A run that knows its first task before it can call the model, which then types `line` as the
@@ -365,7 +372,9 @@ impl Rig {
 
     /// The model opens `tab`.
     pub fn opens(&self, tab: Tab) {
-        let bar = tabs(false).draw(&mut Canvas::new(&mut [], 0), Panel::new(1024, 576).scale().rect(BAR), Tab::label);
+        let on = |name: &str| self.env.apps.as_ref().is_none_or(|apps| apps.iter().any(|app| app == name));
+        let bar =
+            tabs(false, on("MIDI"), on("NOTES")).draw(&mut Canvas::new(&mut [], 0), Panel::new(1024, 576).scale().rect(BAR), Tab::label);
         let ((x, y, ..), _) = *bar.iter().find(|(_, t)| *t == tab).unwrap();
         assert!(self.model.click((x + 5, y + 5)), "no call to click in");
     }
