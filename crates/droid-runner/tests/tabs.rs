@@ -90,6 +90,8 @@ fn an_app_that_is_off_has_no_tab_is_not_spoken_of_and_keeps_its_file() {
     let [midi, notes] = files(&rig).map(|file| std::fs::read(file).unwrap());
     assert_eq!(midi, b"{ damaged");
     assert!(!rig.wrote(EventKind::Error, "pads and patterns"));
+    let unknown: Vec<_> = rig.recorded("logs").into_iter().filter(|line| line["name"] == "THEREMIN").collect();
+    assert!(unknown.len() == 1 && unknown[0]["level"] == "warn", "one line for the app that there is none of: {unknown:?}");
 
     let mut rig = rig.next_with(Plan { apps: Some(&[]), ..Plan::default() }, |rig| rig.port_os.ask("t2", "look around"));
     rig.ready();

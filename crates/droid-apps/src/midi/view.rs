@@ -12,9 +12,10 @@ use crate::small;
 const FRAME: Rect = (3, 3, 666, 520);
 const DISPLAY: Rect = (12, 10, 241, 69);
 const SCREEN: Color = [10, 30, 24, 255];
-/// The buttons right of the display: the first, and from one to the next.
+/// The buttons right of the display: the first, and from one to the next. In the second row each is as wide as its name.
 const TOP: Rect = (260, 10, 98, 33);
-const TOP_STEP: Point = (102, 36);
+const TOP_STEP: u32 = 102;
+const SECOND_ROW: u32 = 46;
 const PAD: Rect = (12, 88, 87, 68);
 const PAD_STEP: Point = (90, 72);
 /// The room of an encoder: its name, a minus, the knob and a plus, and its value.
@@ -41,6 +42,7 @@ pub enum Button {
     Rec,
     Repeat,
     Hold,
+    Sing,
     Bank,
     Pattern,
     ReleaseAll,
@@ -116,6 +118,7 @@ impl Midi {
             Button::Rec => "REC".into(),
             Button::Repeat => "REPEAT".into(),
             Button::Hold => "HOLD".into(),
+            Button::Sing => "SING".into(),
             Button::Bank => format!("BANK {}", if self.bank == 0 { 'A' } else { 'B' }),
             Button::Pattern => "PATTERN".into(),
             Button::ReleaseAll => "RELEASE ALL".into(),
@@ -150,16 +153,22 @@ impl Midi {
         self.draw_display(c);
         let on = |lit: bool, fill, ink| if lit { (PRESSED_FILL, PRESSED_LABEL) } else { (fill, ink) };
         let plain = (ROW_BUTTON_FILL, LABEL);
-        let (x, y, w, h) = at(TOP, TOP_STEP, 2, 1);
+        let first = |column| at(TOP, (TOP_STEP, 0), column, 0);
+        let second = |x, w| (x, SECOND_ROW, w, TOP.3);
         for (r, button, look) in [
-            (at(TOP, TOP_STEP, 0, 0), Button::Play, on(self.playing.is_some(), SOUND_FILL, LABEL)),
-            (at(TOP, TOP_STEP, 1, 0), Button::Rec, (if self.rec { STOP_FILL } else { ROW_BUTTON_FILL }, LABEL)),
-            (at(TOP, TOP_STEP, 2, 0), Button::Repeat, on(self.repeat, ROW_BUTTON_FILL, LABEL)),
-            (at(TOP, TOP_STEP, 3, 0), Button::Hold, on(self.hold, ROW_BUTTON_FILL, LABEL)),
-            (at(TOP, TOP_STEP, 0, 1), Button::Bank, plain),
-            (at(TOP, TOP_STEP, 1, 1), Button::Pattern, plain),
-            ((x, y, w + TOP_STEP.0, h), Button::ReleaseAll, plain),
+            (first(0), Button::Play, on(self.playing.is_some(), SOUND_FILL, LABEL)),
+            (first(1), Button::Rec, (if self.rec { STOP_FILL } else { ROW_BUTTON_FILL }, LABEL)),
+            (first(2), Button::Repeat, on(self.repeat, ROW_BUTTON_FILL, LABEL)),
+            (first(3), Button::Hold, on(self.hold, ROW_BUTTON_FILL, LABEL)),
+            (second(260, 68), Button::Sing, on(self.sing, ROW_BUTTON_FILL, LABEL)),
+            (second(332, 82), Button::Bank, plain),
+            (second(418, 96), Button::Pattern, plain),
+            (second(518, 146), Button::ReleaseAll, plain),
         ] {
+            // Its place stays empty on a droid that cannot sing: the others are where they always are.
+            if button == Button::Sing && !self.can_sing {
+                continue;
+            }
             self.scale.button(c, r, &self.name(button), look);
             hits.push((r, button));
         }

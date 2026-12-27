@@ -33,6 +33,7 @@ use droid_runner::serve::time::RunTime;
 use droid_runner::serve::{Deps, serve};
 use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
 use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs, ToneVoice};
+use tracing_subscriber::layer::SubscriberExt as _;
 
 pub const DEADLINE: Duration = Duration::from_secs(30);
 pub const SECOND: Duration = Duration::from_secs(1);
@@ -242,6 +243,7 @@ impl Rig {
         let env = rig.env.clone();
         let stop = rig.stop.clone();
         let run = move || {
+            let _lines = tracing::subscriber::set_default(tracing_subscriber::registry().with(log.layer()));
             let exit = serve(&env, deps);
             log.say("exit", &exit.message);
             let _ = records.finish(&stop);
@@ -250,6 +252,20 @@ impl Rig {
         };
         rig.run = Some(std::thread::Builder::new().name(RUN_THREAD.into()).spawn(run).unwrap());
         rig
+    }
+
+    /// Puts a melody on the MIDI tab, before the run: a note on each beat of 0.3 s, and so quiet that nothing is
+    /// heard but what is sung to it.
+    pub fn keeps_a_melody(&self) {
+        let hits = [(1, 60), (5, 64), (9, 67), (13, 64)];
+        let hits = hits.map(|(step, note)| serde_json::json!({ "step": step, "note": note, "steps": 3, "strength": 100 }));
+        let state = serde_json::json!({
+            "version": 1, "tempo": 200, "swing": 0, "master": 0, "pads": [], "patterns": [{ "name": "A", "hits": hits }],
+        });
+        let folder = self.path().join("apps/midi");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("state.json"), state.to_string()).unwrap();
+        self.device.stream();
     }
 
     /// The next run of the same agent, after this one has ended.
@@ -492,7 +508,10 @@ pub fn place(tab: Tab, name: &str) -> (u32, u32) {
         }
         Tab::Midi => {
             let book = Book::new(builtins(&Limits::from(&Bounds::default()), true));
-            Bench::new(scale, Midi::new(scale, Arc::new(Mutex::new(book)), Ok(State::default()))).place(name)
+            let mut bench = Bench::new(scale, Midi::new(scale, Arc::new(Mutex::new(book)), Ok(State::default())).with_voice(true));
+            // It looks at the speaker first.
+            bench.run_ms(20);
+            bench.place(name)
         }
         Tab::Notes => Bench::new(scale, NotesApp::new(scale, (Ok(Notebook::default()), PathBuf::new()))).place(name),
         Tab::Me => Bench::new(scale, MeApp::new(Running::default(), Arc::new(Drawer::default()))).place(name),

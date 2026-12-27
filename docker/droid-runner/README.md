@@ -180,7 +180,7 @@ the log and the trace.
   `error` line with the event `panic` and its `place` in the code.
 - `traces/`: one line for each thing, by `kind`. `model` is a call to the model, with the whole
   instructions it started with, or why it dropped. `told` is what was said to the model later, `wrote` what it
-  wrote on the picture, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
+  wrote on the picture, `note` the line that the panel shows it, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
   move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played,
   `speaker` how the sound went out on a speaker that takes it as it comes, once at the run's end (`frames` of
   20 ms, `late_frames` for the 20 ms periods that stayed silent because the next frame was not there in time,
@@ -211,19 +211,27 @@ AVX2.
 
 - Texts are said in the order written. Three wait at most, and one that has not started 30 seconds after
   it was written is dropped. 300 characters of a text are said.
-- A camera takes the sound as it comes, so the agent speaks over its piano, a tune or a sound macro, and those are
+- A camera takes the sound as it comes, so the agent speaks over its music, a tune or a sound macro, and those are
   at half their loudness meanwhile. Sentences come one after the other. A robot takes whole sounds only: there
   speech waits until the sound before it has ended.
 - Nothing is said while a person drives, or when the run is ending. A sentence
   that has started plays to its end.
 - Sound for a camera goes out 80 ms ahead of time, so that a busy moment of the container's leaves no hole in it.
   Longer ones are counted in the trace (`speaker`).
-- What was said is in the log of events (`Said aloud: ..`). A voice that fails is noted there, and the
-  run goes on.
+- What was said is in the log of events (`Said aloud: ..`). A voice that fails is noted there, the panel shows why for
+  ten seconds, and the run goes on.
+- With SING on, on the MIDI tab of a camera, a text is sung to the pattern that plays: a word on each note of its
+  melody, which are its keys (the highest one of a chord), from the next bar on and round again until the text is
+  through. The melody is moved by whole octaves until its middle lies between C3 and C4, whatever octave the keys are in. The music is at half its loudness
+  meanwhile, as beside speech. Turning SING off, the end of the pattern, STOP, a person who takes over, a task that is
+  called off and a click on Voice above the tabs end the song. Without a pattern that plays, or keys in it, the text is said. A text that a
+  word could not be made of is not sung, and one in a script without spaces, such as Chinese, is said. The log of events
+  has the words that began to sound.
 
 Measured on one CPU (Xeon) with the container test's mocks: a short sentence is ready in about a quarter
 of a second, and the picture stays at 30 frames a second meanwhile, with single gaps of up to 80 ms. The
-voice takes 88 MB of the image, and about 150 MB of memory while it speaks.
+voice takes 88 MB of the image, and about 150 MB of memory while it speaks. A song needs its words one by one,
+about 0.14 seconds each, and 0.01 more to put each on its note.
 
 `VOICE_FOLDER=off` makes the droid silent, and the model is told that it cannot speak.
 

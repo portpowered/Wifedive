@@ -120,6 +120,8 @@ const HANDED_BACK: &str = "The person has handed the device back. It may be some
 const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever you were asked until now is off, also what you \
      were asked while they had it.";
 /// What the panel shows once the agent has ended the session.
+/// How the event about the music that played at the end begins: a line of its own, for a run without a MIDI tab to leave out.
+const PLAYED: &str = "Music played until the run ended: ";
 const ENDING: &str = "the session is ending";
 const CALLED_OFF: &str = "the task was called off";
 const MOVES_ON: &str = "the session moves to a new container";
@@ -259,8 +261,8 @@ struct Run<'a> {
     told: Vec<usize>,
     /// Tasks that were called off while there was no call to say so.
     called_off: Vec<usize>,
-    /// What was going on by itself when the run let go of it to end.
-    let_go: Option<String>,
+    /// What was going on by itself when the run let go of it to end, see [`Run::held`].
+    let_go: Option<[Option<String>; 2]>,
     /// The device moves for a call that is still being made, since then.
     early: Option<Instant>,
     /// Remote control is being left, for the device to be handed back.
@@ -388,7 +390,9 @@ impl<'a> Run<'a> {
         }
         if !events.is_empty() {
             self.background.push_str("\n\nWhat happened lately, oldest first:");
-            for event in events {
+            // A droid whose MIDI tab is off knows of no patterns.
+            let midi = self.kept.as_ref().is_some_and(|(midi, _)| midi.is_some());
+            for event in events.iter().filter(|event| midi || !event.summary.starts_with(PLAYED)) {
                 let _ = write!(self.background, "\n- {}: {}", event.occurred_at, event.summary);
             }
         }
@@ -721,16 +725,20 @@ impl<'a> Run<'a> {
         app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
         let asked_to_end = self.asked_to_end.0.clone();
         app.on_end(move || _ = asked_to_end.send(()));
+        let app = Arc::new(app);
         let speech = self.voice.clone().and_then(|voice| {
-            Speech::start(voice, Arc::clone(slot), self.journal.clone(), self.time.clone())
+            Speech::start(voice, Arc::clone(slot), Arc::clone(&app), self.journal.clone(), self.time.clone())
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
         if let Some((midi, notebook)) = self.kept.take() {
             let running = self.running(&app, speech.is_some());
-            app.offer_apps(Arc::clone(slot) as _, Given { midi, notebook, running, store: Arc::clone(&self.saved) as _ });
+            app.offer_apps(
+                Arc::clone(slot) as _,
+                Given { midi, notebook, voice: speech.is_some(), running, store: Arc::clone(&self.saved) as _ },
+            );
         }
-        self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot), speech });
+        self.live = Some(Live { app, slot: Arc::clone(slot), speech });
         Ok(())
     }
 
@@ -867,13 +875,12 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// What goes on by itself, in words for the next run.
-    fn held(&self) -> Option<String> {
+    /// What goes on by itself, in words for the next run: the move that is held, and the music.
+    fn held(&self) -> Option<[Option<String>; 2]> {
         let app = &self.live.as_ref()?.app;
         let held = app.controls().status().holding.map(|held| format!("{} was being repeated", held.name));
-        let music = app.playing().map(|name| format!("{name} was playing"));
-        let both: Vec<_> = held.into_iter().chain(music).collect();
-        (!both.is_empty()).then(|| both.join(" and "))
+        let music = app.playing().map(|name| format!("{PLAYED}{name}"));
+        (held.is_some() || music.is_some()).then_some([held, music])
     }
 
     /// Says something to the model, if it is there.
@@ -967,14 +974,16 @@ impl<'a> Run<'a> {
         Err(End::new(ExitReason::UserStopped, "The agent ended the session"))
     }
 
-    /// Shows on the panel what holds the device, or else that the session is ending or the task at hand.
+    /// Shows on the panel what holds the device, or else that the session is ending, that a text could not be said a
+    /// moment ago, or the task at hand.
     fn show_note(&mut self) {
         let Some(live) = &self.live else { return };
         let task = self.tasks.open().last().map(tasks::Task::line);
         let ending = self.ending.map(|_| ENDING.to_owned());
-        let note = live.slot.held().map(|h| h.why().to_owned()).or(ending).or(task);
+        let note = live.slot.held().map(|h| h.why().to_owned()).or(ending).or_else(|| live.speech.as_ref()?.trouble()).or(task);
         if note != self.note {
             live.app.set_note(note.clone());
+            self.records.trace().row("note", json!({ "text": note }));
             self.note = note;
         }
     }

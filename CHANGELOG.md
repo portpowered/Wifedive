@@ -42,6 +42,9 @@ Each release also calls out every change to permissions, data retention, network
   something else, is on its way home or is docked. On a speaker that takes whole sounds only, a pattern plays
   once, as a song of 10 s at most. The pads and patterns are there in its next session, on any device: they are
   kept in the agent's folder, in `apps/midi/state.json`.
+- A droid sings: with SING on, on its MIDI tab, what it writes is sung to the keys of the pattern that plays, a word a
+  note, over the music and while it nods. A click on Voice above the tabs or STOP ends the song. Only on a speaker that
+  takes sound as it comes.
 - The owner of a droid chooses which of the MIDI and Notes tabs it has, with `apps` in `RUN_CONFIG`. A droid is not
   told of one that is off, and what it kept there stays as it is.
 - A Me tab, for a droid and on the desktop panel, where the agent sees what it is told and changes its name,

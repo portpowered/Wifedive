@@ -47,6 +47,49 @@ fn tilts(rig: &Rig) -> usize {
     rig.device.count("tilt")
 }
 
+/// The end of all: it sings to its own music while it nods.
+#[test]
+fn a_droid_sings_to_its_pattern_while_it_nods_and_each_of_them_is_ended_by_itself() {
+    let rig = Rig::start(&Plan::default(), |rig| {
+        rig.device.drives(false);
+        rig.keeps_a_melody();
+        rig.port_os.ask("t1", "nod and sing");
+    });
+    rig.ready();
+    until("the task", || rig.told("nod and sing"));
+    holds(&rig, "nod");
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "PLAY");
+    rig.clicks_on(Tab::Midi, "SING");
+    let word = |c: char| c.to_string().repeat(40);
+    let line = format!("{}, {} - {}!", word('a'), word('b'), word('c'));
+    rig.writes(&line);
+    let sung = || rig.device.streamed().iter().filter(|s| **s != 0).count();
+    until("the voice", || sung() > 0);
+    let before = tilts(&rig);
+    until("the nod to go on", || tilts(&rig) > before);
+    rig.pass_until("the whole line", || rig.wrote(EventKind::AgentMessage, &format!("Said aloud: {}", line.replace(" -", ""))));
+    assert_eq!(rig.voice.asked().len(), 3, "each word by itself");
+    assert!((120..=230).contains(&(sung() / 3 / 48)), "each as long as its note, but for its quiet ends: {}", sung() / 3 / 48);
+
+    // Held macro, pattern, voice: the last one ends, and the others go on.
+    rig.writes(&format!("{} ", word('d')).repeat(7));
+    let before = sung();
+    until("the voice", || sung() > before);
+    let scale = Panel::new(1024, 576).scale();
+    let (x, y, w, h) = scale.rect(ACTIVE);
+    // The first of the strip is this wide while it is alone; of three, each is a third of the tabs.
+    assert!(rig.model.click((x + w * 17 / 10, y + h / 2)));
+    let d = format!("Said aloud: {}", word('d'));
+    rig.pass_until("what was sung", || rig.wrote(EventKind::AgentMessage, &d));
+    assert!(!rig.events().iter().any(|e| e.summary.matches(&word('d')).count() == 7), "it ends within the line");
+    let before = tilts(&rig);
+    until("the nod to go on", || tilts(&rig) > before);
+    rig.writes(&word('e'));
+    let before = sung();
+    until("the voice, as the pattern still plays", || sung() > before);
+}
+
 /// What the log says of holds.
 fn told(rig: &Rig) -> Vec<String> {
     let events = rig.events().into_iter().filter(|e| e.kind == EventKind::DeviceCommand);
@@ -76,6 +119,28 @@ fn a_hold_is_work_until_it_is_let_go_on_any_tab_and_two_lines_in_the_log() {
 
 #[test]
 fn a_change_of_container_waits_for_the_pass_and_the_next_run_is_told() {
+    let mut rig = playing_until_the_keys_run_out().next(|rig| rig.port_os.ask("t1", "keep nodding"));
+    rig.ready();
+    let first = rig.model.told()[0].clone();
+    assert!(first.contains("about to run out. Until then nod was being repeated\n"), "{first}");
+    assert!(first.contains(": Music played until the run ended: Pattern A"), "{first}");
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+}
+
+#[test]
+fn a_droid_whose_midi_is_off_now_is_not_told_of_the_music_before() {
+    let plan = Plan { apps: Some(&["NOTES"]), ..Plan::default() };
+    let mut rig = playing_until_the_keys_run_out().next_with(plan, |rig| rig.port_os.ask("t1", "keep nodding"));
+    rig.ready();
+    let first = rig.model.told()[0].clone();
+    assert!(first.contains("Until then nod was being repeated") && !first.contains("Pattern") && !first.contains("Music"), "{first}");
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+}
+
+/// A run that nodded to a pattern until it was renewed.
+fn playing_until_the_keys_run_out() -> Rig {
     let mut rig = camera(&Plan { keys: MINUTE * 14, ..Plan::default() });
     rig.device.stream();
     holds(&rig, "nod");
@@ -91,13 +156,7 @@ fn a_change_of_container_waits_for_the_pass_and_the_next_run_is_told() {
     rig.ends(ExitReason::Renew);
     assert_eq!(tilts(&rig) % 2, 0, "the pass was finished");
     assert!(told(&rig)[1].ends_with(": the session moves to a new container"), "{:?}", told(&rig));
-
-    let mut rig = rig.next(|rig| rig.port_os.ask("t1", "keep nodding"));
-    rig.ready();
-    let first = rig.model.told()[0].clone();
-    assert!(first.contains("about to run out. Until then nod was being repeated and Pattern A was playing"), "{first}");
-    rig.port_os.want(DesiredState::Ended);
-    rig.ends(ExitReason::UserStopped);
+    rig
 }
 
 #[test]
