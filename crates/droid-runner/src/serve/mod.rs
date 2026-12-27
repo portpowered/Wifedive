@@ -690,7 +690,7 @@ impl<'a> Run<'a> {
         });
         if let Some(notebook) = self.notebook.take() {
             let running = self.running(&app, speech.is_some());
-            app.offer_apps(Given { notebook, running, store: Arc::clone(&self.saved) as _ });
+            app.offer_apps(Arc::clone(slot) as _, Given { notebook, running, store: Arc::clone(&self.saved) as _ });
         }
         self.live = Some(Live { app: Arc::new(app), slot: Arc::clone(slot), speech });
         Ok(())

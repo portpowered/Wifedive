@@ -1,7 +1,8 @@
 //! The droid's speech: what the model writes on the picture is said aloud on the device's speaker.
 //!
 //! [`Speech::writer`] takes the text and returns at once. One thread turns it into sound with a
-//! [`Voice`], a sentence at a time, and plays each when the speaker is free. While the device is
+//! [`Voice`], a sentence at a time, and says each when the one before it is through, over music and other
+//! sounds where the speaker mixes them, and after them where it takes whole sounds only. While the device is
 //! held (a person has taken over, the run is ending) nothing is said: what waits is thrown away,
 //! and so is what is written meanwhile. A sentence that has started plays to its end, because a
 //! speaker cannot be told to stop.
@@ -14,14 +15,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use droid_devices::{RobotError, Speaker as _};
+use droid_devices::RobotError;
 use droid_model::Writes;
+use droid_sound::Voices as _;
 
 use super::device::DeviceSlot;
 use super::folder::EventKind;
 use super::journal::Journal;
 use super::time::RunTime;
-use crate::sounds::SAMPLE_RATE;
 
 /// The most texts that wait while another is said. Past that the oldest is dropped.
 const WAITING_MAX: usize = 3;
@@ -32,7 +33,7 @@ const STALE: Duration = Duration::from_secs(30);
 const TEXT_MAX: usize = 300;
 /// A sentence longer than this is cut between two words, so that a hold is noticed soon enough.
 const SENTENCE_MAX: usize = 150;
-/// How often a busy speaker is asked again.
+/// How often a speaker that is still busy with the sentence before, or with a whole sound, is asked again.
 const BUSY_POLL: Duration = Duration::from_millis(50);
 /// How what was said begins in the log of events.
 pub const SAID: &str = "Said aloud: ";
@@ -140,9 +141,9 @@ impl Shared {
                 tracing::info!("the speaker was busy for too long: a text was not said");
                 return Ok(false);
             }
-            match self.slot.play(sound) {
-                Ok(()) => {
-                    self.state().sounds_until = self.time.now() + length(sound);
+            match self.slot.say(sound) {
+                Ok(through) => {
+                    self.state().sounds_until = self.time.now() + through;
                     return Ok(true);
                 }
                 Err(RobotError::SoundBusy) => self.time.sleep(BUSY_POLL),
@@ -203,11 +204,6 @@ impl Shared {
             failing = true;
         }
     }
-}
-
-/// How long `sound` (48 kHz mono) plays.
-fn length(sound: &[i16]) -> Duration {
-    Duration::from_millis(u64::try_from(sound.len()).unwrap_or(u64::MAX).saturating_mul(1000) / u64::from(SAMPLE_RATE))
 }
 
 /// A run's speech, on a thread of its own until it is dropped.

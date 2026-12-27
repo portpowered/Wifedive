@@ -1,0 +1,16 @@
+[package]
+name = "droid-sound"
+description = "Everything a droid sounds like: its sounds, notes and tunes as samples, and the desk that mixes them, the piano and speech onto one speaker."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The speaker, and the line that takes sound frame by frame.
+droid-devices = { path = "../droid-devices" }
+
+[lints]
+workspace = true

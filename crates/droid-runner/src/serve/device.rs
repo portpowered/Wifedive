@@ -4,9 +4,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use droid_devices::{
-    BatchLimits, Bounds, Camera, CameraFrame, Direction, Line, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, SOUND_FRAME, Speaker,
-};
+use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, Direction, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
+use droid_sound::{Delivery, Desk, Voices};
 
 /// How long going home waits for a start of remote control to be answered: it may take 45 s.
 const SETTLE: Duration = Duration::from_secs(45);
@@ -51,9 +50,25 @@ enum Driving {
     On,
 }
 
+/// An open device. Its speaker is the desk's alone.
+struct Open {
+    robot: Arc<dyn Robot>,
+    camera: Arc<dyn Camera>,
+    desk: Arc<Desk>,
+}
+
+impl Open {
+    fn new(device: &dyn OpenDevice) -> Open {
+        let Parts { robot, camera, speaker } = device.parts();
+        Open { robot, camera, desk: Arc::new(Desk::new(speaker)) }
+    }
+}
+
 #[allow(clippy::struct_excessive_bools, reason = "independent facts about one device, not one state")]
 struct State {
-    parts: Option<Parts>,
+    open: Option<Open>,
+    /// How the sound went out on the desks of devices that are no longer open.
+    delivered: Delivery,
     /// The robot last in the slot: it can be sent home when its camera is gone.
     last_robot: Arc<dyn Robot>,
     holds: Vec<Hold>,
@@ -106,8 +121,8 @@ impl DeviceSlot {
     /// A slot holding `device`, with `away` as the last run left it.
     #[must_use]
     pub fn new(device: &dyn OpenDevice, away: bool) -> Arc<DeviceSlot> {
-        let parts = device.parts();
-        let robot = Arc::clone(&parts.robot);
+        let open = Open::new(device);
+        let robot = Arc::clone(&open.robot);
         Arc::new(DeviceSlot {
             bounds: robot.bounds(),
             step_bounds: robot.step_bounds(),
@@ -118,7 +133,8 @@ impl DeviceSlot {
             turns_on: Direction::ALL.map(|way| robot.turns_on(way)),
             first_note: robot.first_note(),
             state: Mutex::new(State {
-                parts: Some(parts),
+                open: Some(open),
+                delivered: Delivery::default(),
                 last_robot: Arc::clone(&robot),
                 holds: Vec::new(),
                 driving: Driving::Off,
@@ -170,22 +186,40 @@ impl DeviceSlot {
 
     /// Puts another open device in the slot, or none while it is being opened again.
     pub fn replace(&self, device: Option<&dyn OpenDevice>) {
-        let parts = device.map(OpenDevice::parts);
+        let open = device.map(Open::new);
         let mut state = self.state();
-        if let Some(parts) = &parts {
-            state.last_robot = Arc::clone(&parts.robot);
+        if let Some(open) = &open {
+            state.last_robot = Arc::clone(&open.robot);
         }
-        state.parts = parts;
+        let before = std::mem::replace(&mut state.open, open);
+        if let Some(before) = &before {
+            state.delivered = state.delivered + before.desk.delivery();
+        }
         state.driving = Driving::Off;
         state.unsure = false;
+        drop(state);
+        // Its desk waits for its thread.
+        drop(before);
     }
 
-    /// Turns a hold on or off; whether that changed anything.
+    /// How the sound went out so far, on a speaker that takes it frame by frame.
+    #[must_use]
+    pub fn delivery(&self) -> Delivery {
+        let state = self.state();
+        state.open.as_ref().map_or(state.delivered, |open| state.delivered + open.desk.delivery())
+    }
+
+    /// Turns a hold on or off; whether that changed anything. One that comes on ends what the piano plays;
+    /// a sentence or a sound that has started plays to its end.
     pub fn hold(&self, hold: Hold, on: bool) -> bool {
         let mut state = self.state();
         let was = state.holds.contains(&hold);
         if on && !was {
             state.holds.push(hold);
+            // With the state locked: no key can start in between.
+            if let Some(open) = &state.open {
+                open.desk.hush();
+            }
         } else if !on {
             state.holds.retain(|h| *h != hold);
         }
@@ -322,11 +356,19 @@ impl DeviceSlot {
     }
 
     fn robot(&self) -> Result<Arc<dyn Robot>, RobotError> {
-        self.state().parts.as_ref().map(|p| Arc::clone(&p.robot)).ok_or_else(|| refused(Hold::Blind))
+        self.state().open.as_ref().map(|open| Arc::clone(&open.robot)).ok_or_else(|| refused(Hold::Blind))
     }
 
-    fn speaker(&self) -> Option<Arc<dyn Speaker>> {
-        self.state().parts.as_ref().map(|p| Arc::clone(&p.speaker))
+    fn desk(&self) -> Option<Arc<Desk>> {
+        self.state().open.as_ref().map(|open| Arc::clone(&open.desk))
+    }
+
+    /// The desk, when nothing holds the device.
+    fn free_desk(&self) -> Result<Arc<Desk>, RobotError> {
+        match self.held() {
+            Some(hold) => Err(refused(hold)),
+            None => self.desk().ok_or_else(|| refused(Hold::Blind)),
+        }
     }
 
     /// The robot, when nothing holds it.
@@ -502,34 +544,50 @@ impl Robot for DeviceSlot {
 
 impl Camera for DeviceSlot {
     fn latest(&self) -> Option<CameraFrame> {
-        let camera = self.state().parts.as_ref().map(|p| Arc::clone(&p.camera))?;
+        let camera = self.state().open.as_ref().map(|open| Arc::clone(&open.camera))?;
         camera.latest()
     }
 }
 
-/// The line of the speaker in the slot, shut while the device is held.
-impl Line for DeviceSlot {
-    fn connected(&self) -> bool {
-        self.held().is_none() && self.speaker().is_some_and(|s| s.line().is_some_and(Line::connected))
-    }
-    fn send(&self, frame: &[i16; SOUND_FRAME]) -> bool {
-        self.held().is_none() && self.speaker().is_some_and(|s| s.line().is_some_and(|l| l.send(frame)))
-    }
-    fn sent(&self) -> u64 {
-        self.speaker().and_then(|s| s.line().map(Line::sent)).unwrap_or(0)
+impl Speaker for DeviceSlot {
+    fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
+        self.free_desk()?.play(pcm)
     }
 }
 
-impl Speaker for DeviceSlot {
-    fn line(&self) -> Option<&dyn Line> {
-        self.speaker().is_some_and(|s| s.line().is_some()).then_some(self)
+/// The desk of the device in the slot, shut while the device is held.
+impl Voices for DeviceSlot {
+    fn mixes(&self) -> bool {
+        self.desk().is_some_and(|desk| desk.mixes())
     }
 
-    fn play(&self, pcm: &[i16]) -> Result<(), RobotError> {
-        if let Some(hold) = self.held() {
-            return Err(refused(hold));
+    fn say(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
+        self.free_desk()?.say(pcm)
+    }
+
+    fn press(&self, sound: Vec<i16>, key: Option<usize>) -> Result<(), RobotError> {
+        // Locked to the end: a hold that comes on after this look finds the key, and ends it.
+        let state = self.state();
+        match (state.holds.iter().max(), &state.open) {
+            (Some(hold), _) => Err(refused(*hold)),
+            (None, None) => Err(refused(Hold::Blind)),
+            (None, Some(open)) => open.desk.press(sound, key),
         }
-        let speaker = self.speaker().ok_or_else(|| refused(Hold::Blind))?;
-        speaker.play(pcm)
+    }
+
+    fn release(&self, key: usize) {
+        if let Some(desk) = self.desk() {
+            desk.release(key);
+        }
+    }
+
+    fn hush(&self) {
+        if let Some(desk) = self.desk() {
+            desk.hush();
+        }
+    }
+
+    fn broke_off(&self) -> bool {
+        self.desk().is_some_and(|desk| desk.broke_off())
     }
 }

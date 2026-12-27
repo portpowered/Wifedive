@@ -1122,7 +1122,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "droid-apps"
 version = "0.9.0"
 dependencies = [
- "droid-devices",
+ "droid-sound",
  "png",
  "serde",
  "serde_json",
@@ -1167,6 +1167,7 @@ dependencies = [
  "droid-apps",
  "droid-devices",
  "droid-model",
+ "droid-sound",
  "flate2",
  "opus",
  "portos-cloud",
@@ -1187,6 +1188,13 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "droid-sound"
+version = "0.9.0"
+dependencies = [
+ "droid-devices",
 ]
 
 [[package]]
@@ -4602,6 +4610,7 @@ version = "0.9.0"
 dependencies = [
  "clap",
  "droid-apps",
+ "droid-sound",
  "minifb",
  "objc2",
  "objc2-app-kit",

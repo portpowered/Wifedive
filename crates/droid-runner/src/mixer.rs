@@ -364,6 +364,8 @@ impl Speaker for HeardSpeaker {
 mod tests {
     use std::f64::consts::TAU;
 
+    use droid_devices::{Line, SOUND_FRAME};
+
     use super::*;
 
     /// A mixer whose blocks land in the returned list.
@@ -616,5 +618,45 @@ mod tests {
         assert!(m.mix_block());
         assert!(!m.mix_block());
         assert!(taken(&out)[0].iter().all(|&s| s == 900));
+    }
+
+    /// A speaker that takes sound frame by frame and never a whole one.
+    #[derive(Default)]
+    struct Streaming(AtomicU64);
+
+    impl Line for Streaming {
+        fn connected(&self) -> bool {
+            true
+        }
+        fn send(&self, _: &[i16; SOUND_FRAME]) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        fn sent(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Speaker for Streaming {
+        fn line(&self) -> Option<&dyn Line> {
+            Some(self)
+        }
+        fn play(&self, _: &[i16]) -> Result<(), RobotError> {
+            Err(RobotError::SoundBusy)
+        }
+    }
+
+    #[test]
+    fn a_heard_desk_queues_a_sound_once() {
+        let (m, out) = mixer();
+        let desk = droid_sound::Desk::new(Arc::new(Streaming::default()));
+        let speaker = HeardSpeaker::new(Arc::new(desk), m.source_with_backlog("ours", Duration::from_secs(12)));
+        assert!(speaker.play(&vec![900; 200 * BLOCK]).is_ok());
+        assert!(speaker.play(&[100; BLOCK]).is_err());
+        for _ in 0..200 {
+            assert!(m.mix_block());
+        }
+        assert!(!m.mix_block());
+        assert!(taken(&out).iter().flatten().all(|&s| s == 900));
     }
 }

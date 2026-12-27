@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
+use droid_sound::tune::{HELD, LAST_START, MAX_KEYS, MAX_TUNE, NOTES};
+
 use crate::canvas::{BG, CARD, Canvas, Color, Hits, MINT, Rect, WHITE};
-use crate::sounds::saved_notes;
 use crate::{font, small};
 
-pub const NOTES: [&str; 13] = ["C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5"];
 /// The letter that plays each key.
 const LETTERS: &str = "awsedftgyhujk";
 const WHITE_KEYS: [usize; 8] = [0, 2, 4, 5, 7, 9, 11, 12];
@@ -14,12 +14,6 @@ const WHITE_KEYS: [usize; 8] = [0, 2, 4, 5, 7, 9, 11, 12];
 const BLACK_KEYS: [(u32, usize); 5] = [(1, 1), (2, 3), (4, 6), (5, 8), (6, 10)];
 /// How long a key stays lit.
 const LIT: Duration = Duration::from_millis(450);
-/// The most keys of a tune, the latest one can start, and how long it can last, in milliseconds.
-const MAX_KEYS: usize = 64;
-const LAST_START: u32 = 9750;
-const MAX_TUNE: u32 = 10_000;
-/// How long a key of a tune sounds, in milliseconds.
-const HELD: std::ops::RangeInclusive<u32> = 120..=4000;
 
 /// The key that `letter` plays.
 #[must_use]
@@ -36,12 +30,6 @@ pub trait Instrument {
     /// The speaker does not take it.
     fn sound(&mut self, n: usize, held: bool) -> Result<(), Self::Error>;
     fn release(&mut self, n: usize);
-}
-
-/// The note line that key `n` plays.
-#[must_use]
-pub fn note(n: usize, held: bool) -> String {
-    if held { format!("{}:16", NOTES[n]) } else { NOTES[n].to_owned() }
 }
 
 struct Held {
@@ -149,7 +137,7 @@ impl Piano {
         self.tune.is_empty()
     }
 
-    /// Ends the recording and returns the tune as text for [`render`]; `None` without one.
+    /// Ends the recording and returns the tune as text for [`droid_sound::tune::render`]; `None` without one.
     pub fn tune(&mut self) -> Option<String> {
         if self.tune.is_empty() {
             return None;
@@ -186,53 +174,10 @@ fn ms(t: Duration) -> u32 {
     u32::try_from(t.as_millis()).unwrap_or(u32::MAX)
 }
 
-/// What the text of a saved tune begins with; the rest is for [`render`].
-pub const TUNE: &str = "keys ";
-
-/// The sound of a saved text: a tune, or else notes as in [`saved_notes`].
-///
-/// # Errors
-/// What is wrong with the text.
-pub fn saved_sound(text: &str) -> Result<Vec<i16>, String> {
-    match text.trim_start().strip_prefix(TUNE) {
-        Some(tune) => render(tune),
-        None => saved_notes(text),
-    }
-}
-
-/// The sound of a tune: `start:key` or `start:key:duration` in milliseconds, with spaces between.
-///
-/// # Errors
-/// What is wrong with the text.
-pub fn render(tune: &str) -> Result<Vec<i16>, String> {
-    let mut mix: Vec<i32> = vec![];
-    for (i, event) in tune.split_whitespace().enumerate() {
-        let (at, key) = event.split_once(':').ok_or("use keys milliseconds:key")?;
-        let at = within(at, 0..=LAST_START)? as usize * 48;
-        let (key, duration) = key.split_once(':').unwrap_or((key, "250"));
-        let duration = within(duration, HELD)?;
-        if i >= MAX_KEYS || !NOTES.contains(&key) {
-            return Err("use up to 64 piano keys".into());
-        }
-        let voice = saved_notes(&format!("{key}:{}", f64::from(duration) / 250.))?;
-        mix.resize(mix.len().max(at + voice.len()), 0);
-        for (sum, value) in mix[at..].iter_mut().zip(voice) {
-            *sum += i32::from(value);
-        }
-    }
-    if mix.is_empty() {
-        return Err("empty performance".into());
-    }
-    let peak = mix.iter().map(|v| v.abs()).max().unwrap_or_default().max(26_000);
-    Ok(mix.into_iter().map(|v| i16::try_from(i64::from(v) * 26_000 / i64::from(peak)).unwrap_or_default()).collect())
-}
-
-fn within(text: &str, range: std::ops::RangeInclusive<u32>) -> Result<u32, String> {
-    text.parse().ok().filter(|n| range.contains(n)).ok_or_else(|| format!("expected {} to {}", range.start(), range.end()))
-}
-
 #[cfg(test)]
 mod tests {
+    use droid_sound::tune::{note, render};
+
     use super::*;
     use crate::canvas::contains;
 
@@ -296,15 +241,6 @@ mod tests {
         assert!(piano.play(2, false, &mut out).unwrap(), "full");
         assert!(!piano.recording());
         assert_eq!(piano.len(), MAX_KEYS);
-    }
-
-    #[test]
-    fn a_bad_tune_is_refused() {
-        for bad in ["", "C4", "0:H4", "9999:C4", "0:C4:9", "0:C4:4001", &"0:C4 ".repeat(65)] {
-            assert!(render(bad).is_err(), "{bad}");
-        }
-        let chord = render("0:C4 0:E4 0:G4 0:C5").unwrap();
-        assert!(chord.iter().all(|v| v.unsigned_abs() <= 26_000));
     }
 
     #[test]

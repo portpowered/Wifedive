@@ -109,7 +109,8 @@ The panel has tabs, bottom right. The first, Camera or Drive, has the macros and
 are a piano, a notebook and what the agent is told, the same ones as in the desktop panel (`crates/droid-apps`):
 
 - **Piano:** a key sounds while it is held, for up to 4 seconds. A recorded tune can be saved as a macro. A
-  camera takes the sound as it comes; a robot takes whole sounds only, so there a key is a short note.
+  camera takes the sound as it comes, up to 24 keys and sounds at once (one more ends the oldest); a robot takes
+  whole sounds only, so there a key is a short note.
 - **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
 - **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
   and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
@@ -178,7 +179,9 @@ the log and the trace.
   instructions it started with, or why it dropped. `told` is what was said to the model later, `wrote` what it
   wrote on the picture, `input` its clicks, keys and lines, `refused` a line that could not be run, `move` a
   move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played,
-  `macro` and `macros` a macro saved, deleted or not kept, `session` how remote control began and ended,
+  `speaker` how the sound went out on a speaker that takes it as it comes, once at the run's end (`frames` of
+  20 ms, `late_frames` whose time had passed, `longest_stall_ms` between two turns of the sender, about 20 when all
+  is well), `macro` and `macros` a macro saved, deleted or not kept, `session` how remote control began and ended,
   `hold` why the device was kept from moving (`on`) or no longer is, and `recording` when a film began.
 - `recordings/`: the pictures the model was sent, and the sound of the device's microphone unless
   `MICROPHONE=off`. H.264 and Opus in MP4, a new file after about a minute. While the model is not
@@ -205,8 +208,13 @@ AVX2.
 
 - Texts are said in the order written. Three wait at most, and one that has not started 30 seconds after
   it was written is dropped. 300 characters of a text are said.
+- A camera takes the sound as it comes, so the agent speaks over its piano, a tune or a sound macro, and those are
+  at half their loudness meanwhile. Sentences come one after the other. A robot takes whole sounds only: there
+  speech waits until the sound before it has ended.
 - Nothing is said while a person drives, or when the run is ending. A sentence
   that has started plays to its end.
+- Sound for a camera goes out 80 ms ahead of time, so that a busy moment of the container's leaves no hole in it.
+  Longer ones are counted in the trace (`speaker`).
 - What was said is in the log of events (`Said aloud: ..`). A voice that fails is noted there, and the
   run goes on.
 

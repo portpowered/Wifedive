@@ -1,6 +1,6 @@
 //! Ring adapter for the Roborock controls, editor and library.
 mod draw;
-use super::{Command, Instrument, Panel, Piano, Point, Rect, Tab, Voices, contains, io_failure, piano};
+use super::{Command, Instrument, Panel, Piano, Point, Rect, Tab, Voices, contains, io_failure};
 use crate::apps::{
     Device, Failure,
     ring::{
@@ -204,7 +204,7 @@ pub(super) struct Sounding<'a> {
 impl Instrument for Sounding<'_> {
     type Error = Failure;
     fn sound(&mut self, n: usize, held: bool) -> Result<(), Failure> {
-        let a = book::sound(self.memory, &piano::note(n, held), false)?;
+        let a = book::sound(self.memory, &droid_sound::tune::note(n, held), false)?;
         if self.route > 0 && !Lane::ready(self.device) {
             return Err(Failure::failed("Camera speaker unavailable"));
         }

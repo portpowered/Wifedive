@@ -1,6 +1,6 @@
-//! The droid sounds and note lines of [`droid_apps::sounds`], and the sound macros every droid has.
+//! The droid sounds and note lines of [`droid_sound::sounds`], and the sound macros every droid has.
 
-pub use droid_apps::sounds::*;
+pub use droid_sound::sounds::*;
 
 use crate::macros::Macro;
 
