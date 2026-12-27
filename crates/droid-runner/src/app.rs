@@ -31,8 +31,8 @@ use crate::timeline::Timeline;
 
 /// How often the panel is drawn.
 const PAINT_EVERY: Duration = Duration::from_millis(33);
-/// How long the end waits for the speaker to take a sound that was clicked just before it.
-const LAST_SOUND: Duration = Duration::from_secs(5);
+/// How long the end waits for the speaker to take a sound that was clicked just before it. A container has 8 s to leave.
+const LAST_SOUND: Duration = Duration::from_secs(2);
 const VK_BACKSPACE: u16 = 0x08;
 const VK_ENTER: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
