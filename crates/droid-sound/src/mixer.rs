@@ -269,12 +269,14 @@ impl Mix {
         self.voices.retain(|v| v.kind != Kind::Music);
     }
 
-    pub(crate) fn release(&mut self, key: usize, now: Instant) {
+    pub(crate) fn release(&mut self, key: usize, now: Instant) -> usize {
+        let before = self.voices.len();
         self.voices.retain(|v| v.key != Some(key) || v.cursor > 0 || v.start <= now);
         for v in self.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.key = None;
             v.fade_out((v.cursor + RELEASE).max(SHORTEST));
         }
+        before - self.voices.len()
     }
 }
 
@@ -342,9 +344,9 @@ impl Mixer {
         self.state().delivery
     }
 
-    /// Fades out the sounds of `key`, and forgets those that are to begin later.
-    pub fn release(&self, key: usize) {
-        self.state().release(key, Instant::now());
+    /// Fades out the sounds of `key`, and forgets those that are to begin later: how many these were.
+    pub fn release(&self, key: usize) -> usize {
+        self.state().release(key, Instant::now())
     }
 
     /// Plays `samples` (48 kHz mono) on `line` after `delay`, for `key` when a held key may end

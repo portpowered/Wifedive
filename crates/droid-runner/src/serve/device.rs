@@ -579,10 +579,8 @@ impl Voices for DeviceSlot {
         }
     }
 
-    fn release(&self, key: usize) {
-        if let Some(desk) = self.desk() {
-            desk.release(key);
-        }
+    fn release(&self, key: usize) -> usize {
+        self.desk().map_or(0, |desk| desk.release(key))
     }
 
     fn hush(&self) {

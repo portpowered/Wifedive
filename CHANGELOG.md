@@ -38,7 +38,8 @@ Each release also calls out every change to permissions, data retention, network
 - A droid has a MIDI tab: 16 pads that play drums, its saved sounds and its moves, eight patterns of 16 steps, a
   recorder, encoders for tempo, swing, pitch and more, and two octaves of keys. A pattern and the pads that are
   held play on, on the beat, while the droid uses another tab, speaks, or nods to them; they show above the tabs,
-  where a click ends them, and end as a held macro does. On a speaker that takes whole sounds only, a pattern plays
+  where a click ends them, and end as a held macro does. A move in a pattern is left out while the device does
+  something else, is on its way home or is docked. On a speaker that takes whole sounds only, a pattern plays
   once, as a song of 10 s at most. The pads and patterns are there in its next session, on any device: they are
   kept in the agent's folder, in `apps/midi/state.json`.
 - A Me tab, for a droid and on the desktop panel, where the agent sees what it is told and changes its name,

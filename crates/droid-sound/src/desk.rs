@@ -43,8 +43,8 @@ pub trait Voices: Speaker {
     /// [`RobotError::SoundBusy`]: the speaker does not mix, or its line is down.
     fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError>;
 
-    /// Lets go of `key`, and forgets what was to begin for it later.
-    fn release(&self, key: usize);
+    /// Lets go of `key`, and forgets what was to begin for it later: how many sounds that was.
+    fn release(&self, key: usize) -> usize;
 
     /// Ends all music, also what was to begin later. Whole sounds and speech play to their end.
     fn hush(&self);
@@ -108,8 +108,8 @@ impl Voices for Desk {
         self.mixer.play_at(&self.line, sound, at, key).map_err(|_| RobotError::SoundBusy)
     }
 
-    fn release(&self, key: usize) {
-        self.mixer.release(key);
+    fn release(&self, key: usize) -> usize {
+        self.mixer.release(key)
     }
 
     fn hush(&self) {

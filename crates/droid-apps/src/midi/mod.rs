@@ -10,6 +10,7 @@ mod state;
 mod tests;
 mod view;
 
+use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -73,6 +74,17 @@ struct Repeating {
     next: u64,
     /// Until it is clicked again, not until it is let go.
     latched: bool,
+    /// What is planned and has not been heard yet: when, and its step.
+    planned: VecDeque<(Instant, u64)>,
+}
+
+/// The pad whose move is held.
+struct Moving {
+    pad: usize,
+    /// Until it is clicked again.
+    latched: bool,
+    /// What the queue calls the hold: another tab may hold the same move later.
+    id: u64,
 }
 
 /// A key that is down.
@@ -117,8 +129,7 @@ pub struct Midi {
     beat: Option<(Instant, f64)>,
     playing: Option<Playing>,
     repeating: Vec<Repeating>,
-    /// The pad whose move is held, and whether until it is clicked again.
-    moving: Option<(usize, bool)>,
+    moving: Option<Moving>,
     pressed: Option<usize>,
     down: Vec<Down>,
     /// The step that sounds now, for the picture.
@@ -202,12 +213,12 @@ impl Midi {
     /// on: the queue of moves ends that.
     pub fn end(&mut self, why: Option<&str>, host: &Host) {
         let Some(name) = self.playing() else { return };
+        for r in std::mem::take(&mut self.repeating) {
+            self.silence(r, host);
+        }
         self.playing = None;
         self.cursor = 0;
         host.sound.release(PATTERN);
-        for r in std::mem::take(&mut self.repeating) {
-            host.sound.release(r.pad);
-        }
         host.report.row("music", json!({ "ended": name, "why": why.unwrap_or("released") }));
         self.ended = why.map(|why| format!("{name} ended: {why}"));
     }
@@ -239,10 +250,12 @@ impl Midi {
 
     /// The next beat that can still be met; the count begins when nothing goes on yet.
     fn next_beat(&mut self, host: &Host) -> u64 {
-        let soon = host.sound.now() + SOON;
+        let mut soon = host.sound.now() + SOON;
         if self.playing.is_none() && self.repeating.is_empty() && self.moving.is_none() {
             self.beat = Some((soon, 0.0));
         }
+        // The steps before a new tempo begins are timed by the old one, and planned already.
+        soon = self.beat.map_or(soon, |(moment, _)| soon.max(moment));
         whole((self.place(soon) / real(BEAT) - 1e-6).ceil()) * BEAT
     }
 
@@ -260,12 +273,7 @@ impl Midi {
                 // One that was missed is not made up for.
                 if at >= now && played.is_ok() {
                     played = self.pad_sound(pad).and_then(|sound| self.sound(sound, Some(pad), at, host));
-                    if self.rec
-                        && let Some(playing) = &self.playing
-                    {
-                        let hit = Hit::Pad { step: in_bar(step + STEPS as u64 - playing.start % STEPS as u64) + 1, pad: pad + 1 };
-                        self.change(|s, pattern| s.patterns[pattern].put(hit), host);
-                    }
+                    self.repeating[i].planned.push_back((at, step));
                 }
             }
         }
@@ -298,6 +306,47 @@ impl Midi {
             self.repeating.clear();
             host.report.note(why);
         }
+    }
+
+    /// Records what has been heard of the pads that repeat.
+    fn heard(&mut self, host: &Host) {
+        let now = host.sound.now();
+        for i in 0..self.repeating.len() {
+            while let Some((_, step)) = self.repeating[i].planned.pop_front_if(|(at, _)| *at <= now) {
+                self.record_repeat(self.repeating[i].pad, step, host);
+            }
+        }
+    }
+
+    fn record_repeat(&mut self, pad: usize, step: u64, host: &Host) {
+        if self.rec
+            && let Some(playing) = &self.playing
+        {
+            let hit = Hit::Pad { step: in_bar(step + STEPS as u64 - playing.start % STEPS as u64) + 1, pad: pad + 1 };
+            self.change(|s, pattern| s.patterns[pattern].put(hit), host);
+        }
+    }
+
+    /// Lets go of a pad that repeats. What was planned for it and has not begun is not heard any more.
+    fn silence(&mut self, repeating: Repeating, host: &Host) {
+        let heard = repeating.planned.len().saturating_sub(host.sound.release(repeating.pad));
+        for (_, step) in repeating.planned.into_iter().take(heard) {
+            self.record_repeat(repeating.pad, step, host);
+        }
+    }
+
+    fn silence_pad(&mut self, pad: usize, host: &Host) -> bool {
+        let Some(i) = self.repeating.iter().position(|r| r.pad == pad) else { return false };
+        let repeating = self.repeating.remove(i);
+        self.silence(repeating, host);
+        true
+    }
+
+    /// Takes in what has happened since the last time.
+    fn catch_up(&mut self, host: &Host) {
+        self.heard(host);
+        // Released above the tabs, ended, or taken over by a hold of another tab.
+        self.moving.take_if(|moving| host.moves.status().holding.is_none_or(|held| held.id != moving.id || held.releasing));
     }
 
     /// What the pattern plays at a step, 1 to 16, but the pads that repeat by themselves.
@@ -369,19 +418,17 @@ impl Midi {
 
     /// Plays a move macro of the pattern, unless the device is busy: they would pile up.
     fn move_at(&mut self, name: &str, at: Instant, host: &Host) {
-        let status = host.moves.status();
-        if status.running.is_some() || status.queued_ms > 0 || status.holding.is_some() {
-            return;
-        }
         let wait = ms(at.saturating_duration_since(host.sound.now()));
-        self.play_moves(name, Some(wait), host);
+        let Some((mut items, cap)) = self.items(name) else { return };
+        items.insert(0, Item::Wait(wait));
+        // The queue shows why it refuses it.
+        _ = host.moves.play_if_free(items, cap + wait);
     }
 
-    /// Queues a move macro, after a wait if there is one. The queue shows why it refuses it.
-    fn play_moves(&self, name: &str, wait: Option<u32>, host: &Host) {
-        let Some(cap) = self.book().get(name).map(Macro::cap_ms) else { return };
-        let items = wait.map(Item::Wait).into_iter().chain([Item::Macro { name: name.to_owned(), scale: 1.0 }]).collect();
-        _ = host.moves.play(items, cap + wait.unwrap_or_default());
+    /// What a move macro is made of, and the most it may queue.
+    fn items(&self, name: &str) -> Option<(Vec<Item>, u32)> {
+        let cap = self.book().get(name).map(Macro::cap_ms)?;
+        Some((vec![Item::Macro { name: name.to_owned(), scale: 1.0 }], cap))
     }
 
     /// Holds the move of a pad on the beat, or gives it the beat as it is now.
@@ -392,19 +439,24 @@ impl Midi {
         let wait = self.due(beat, host).saturating_duration_since(host.sound.now());
         let items = vec![Item::Macro { name: name.clone(), scale: 1.0 }];
         // The queue shows why it refuses one.
-        self.moving = host.moves.hold(&name, items, every, Some(wait)).is_ok().then_some((pad, latched));
+        self.moving = host.moves.hold(&name, items, every, Some(wait)).ok().map(|id| Moving { pad, latched, id });
+    }
+
+    /// Lets go of the move of a pad, if that is held.
+    fn release_moves(&mut self, pad: usize, host: &Host) -> bool {
+        let held = self.moving.take_if(|moving| moving.pad == pad).is_some();
+        if held {
+            host.moves.release();
+        }
+        held
     }
 
     // ---- Pads, keys and steps ----
 
     fn press_pad(&mut self, pad: usize, host: &Host) {
         self.selected = Selected::Pad(pad);
-        if self.moving.take_if(|(moving, _)| *moving == pad).is_some() {
-            return host.moves.release();
-        }
-        if let Some(i) = self.repeating.iter().position(|r| r.pad == pad) {
-            self.repeating.remove(i);
-            return host.sound.release(pad);
+        if self.release_moves(pad, host) || self.silence_pad(pad, host) {
+            return;
         }
         if self.missing(pad) {
             return host.report.note(format!("{} is missing on this device", self.pad_name(pad)));
@@ -421,10 +473,14 @@ impl Midi {
         }
         match &self.state.pads[pad].plays {
             Plays::Moves(_) if repeats => self.hold_moves(pad, self.hold, host),
-            Plays::Moves(name) => self.play_moves(name, None, host),
+            Plays::Moves(name) => {
+                if let Some((items, cap)) = self.items(name) {
+                    _ = host.moves.play(items, cap);
+                }
+            }
             Plays::Sound(_) if repeats => {
                 let next = self.next_beat(host);
-                self.repeating.push(Repeating { pad, next, latched: self.hold });
+                self.repeating.push(Repeating { pad, next, latched: self.hold, planned: VecDeque::new() });
                 self.ended = None;
                 self.plan(host);
             }
@@ -438,11 +494,8 @@ impl Midi {
     /// The pointer came up.
     fn let_go(&mut self, host: &Host) {
         if let Some(pad) = self.pressed.take() {
-            self.repeating.retain(|r| r.pad != pad);
-            host.sound.release(pad);
-            if self.moving.take_if(|(moving, _)| *moving == pad).is_some() {
-                host.moves.release();
-            }
+            self.silence_pad(pad, host);
+            self.release_moves(pad, host);
         }
         self.key_up(None, host);
     }
@@ -607,8 +660,7 @@ impl Midi {
         self.end(None, host);
         self.ended = None;
         self.moving = None;
-        self.pressed = None;
-        self.repeating.clear();
+        self.let_go(host);
         self.all_keys_up(host);
         host.sound.hush();
         host.moves.release();
@@ -666,17 +718,19 @@ impl Midi {
             (Knob::Rate, Selected::Pad(pad)) => {
                 let rate = RATES[next(self.state.pads[pad].rate(), RATES.len())];
                 self.change(|s, _| s.pads[pad].every_beats = rate.max(least(&s.pads[pad].plays)), host);
+                // One that repeated between the beats comes back to them.
+                let grid = every(&self.state.pads[pad]).min(BEAT);
+                for r in self.repeating.iter_mut().filter(|r| r.pad == pad) {
+                    r.next = r.next.next_multiple_of(grid);
+                }
             }
             (Knob::Sound, Selected::Pad(pad)) => {
                 let choices = self.choices();
                 let place = choices.iter().position(|c| *c == self.state.pads[pad].plays);
                 let plays = choices[place.map_or(0, |place| next(place, choices.len()))].clone();
-                if self.moving.take_if(|(moving, _)| *moving == pad).is_some() {
-                    host.moves.release();
-                }
+                self.release_moves(pad, host);
                 if matches!(plays, Plays::Moves(_)) {
-                    self.repeating.retain(|r| r.pad != pad);
-                    host.sound.release(pad);
+                    self.silence_pad(pad, host);
                 }
                 self.change(
                     |s, _| {
@@ -692,7 +746,7 @@ impl Midi {
             (Knob::Length, Selected::Pad(pad)) => self.change(|s, _| s.pads[pad].length = by(s.pads[pad].length, 10, 10..=100), host),
             (Knob::Level, Selected::Pad(pad)) => self.change(|s, _| s.pads[pad].level = by(s.pads[pad].level, 10, 0..=100), host),
         }
-        if beat && let Some((pad, latched)) = self.moving {
+        if beat && let Some(Moving { pad, latched, .. }) = self.moving {
             self.hold_moves(pad, latched, host);
         }
     }
@@ -784,6 +838,7 @@ impl App for Midi {
     }
 
     fn input(&mut self, input: Input<'_>, host: &Host) {
+        self.catch_up(host);
         match input {
             Input::Down(p) => {
                 if let Some(button) = under(p, |canvas| self.paint(canvas)) {
@@ -821,9 +876,7 @@ impl App for Midi {
             host.report.note(why.clone());
             self.end(Some(&why), host);
         }
-        if self.moving.is_some() && host.moves.status().holding.is_none_or(|held| held.releasing) {
-            self.moving = None;
-        }
+        self.catch_up(host);
         if self.playing().is_some() && host.moves.idle() >= HELD_IDLE {
             self.end(Some(IDLE), host);
         }

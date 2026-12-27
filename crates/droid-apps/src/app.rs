@@ -71,12 +71,20 @@ pub trait Moves: Send + Sync {
     /// As [`Moves::line`].
     fn play(&self, items: Vec<Item>, cap_ms: u32) -> Result<(), String>;
 
-    /// Repeats a macro, a pass every `every`, until [`Moves::release`] or another move. The first is after
-    /// `wait`; without one, once the device is free. For the macro that is held this only changes the beat.
+    /// [`Moves::play`] for what goes on by itself: only if the device is free, and no click of the droid's.
+    /// `false` when it was not free.
     ///
     /// # Errors
     /// As [`Moves::line`].
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<(), String>;
+    fn play_if_free(&self, items: Vec<Item>, cap_ms: u32) -> Result<bool, String>;
+
+    /// Repeats a macro, a pass every `every`, until [`Moves::release`] or another move. The first is after
+    /// `wait`; without one, once the device is free. For the macro that is held this only changes the beat.
+    /// Answers with the id that the hold now has in the status ([`droid_moves::controls::Holding::id`]).
+    ///
+    /// # Errors
+    /// As [`Moves::line`].
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<u64, String>;
 
     /// Lets go of the macro held: the pass it is in finishes.
     fn release(&self);
@@ -97,7 +105,11 @@ impl Moves for Controls {
         self.run_macro_within(items, cap_ms)
     }
 
-    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<(), String> {
+    fn play_if_free(&self, items: Vec<Item>, cap_ms: u32) -> Result<bool, String> {
+        self.run_if_free(items, cap_ms)
+    }
+
+    fn hold(&self, name: &str, items: Vec<Item>, every: Duration, wait: Option<Duration>) -> Result<u64, String> {
         self.hold_after(wait, name, items, every)
     }
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use droid_devices::moves::Motion;
-use droid_devices::{BatchLimits, MoveCmd, Moved, Robot, RobotError};
+use droid_devices::{BatchLimits, Direction, MoveCmd, Moved, Robot, RobotError};
 use droid_moves::controls::{Clock, Controls, HoldNews};
 use droid_moves::line::{Item, compile_token};
 use skydive_sim::Bounds;
@@ -361,12 +361,54 @@ fn a_hold_begins_after_a_wait_and_takes_a_new_beat_without_a_new_start() {
     let nod = |wait: u64, every| rig.controls.hold_after(Some(Duration::from_millis(wait)), "nod", rig.items("U20 D20"), every);
     nod(700, EVERY).unwrap();
     rig.run_to(3000);
-    nod(1700, EVERY * 2).unwrap();
+    let id = nod(1700, EVERY * 2).unwrap();
     rig.run_to(10_000);
+    assert_eq!(rig.controls.status().holding.unwrap().id, id, "it belongs to whoever asked last");
     let begun: Vec<u128> = rig.sent().chunks(2).map(|pass| pass[0]).collect();
     assert_eq!(begun, [700, 2700, 4700, 8700]);
     assert_eq!(rig.controls.status().holding.unwrap().passes, 4);
     assert_eq!(rig.news.lock().unwrap().len(), 1, "it is one hold");
+}
+
+#[test]
+fn what_is_to_run_only_if_the_robot_is_free_takes_over_nothing_and_is_no_action() {
+    let camera = camera();
+    let runs = |rig: &Rig| rig.controls.run_if_free(rig.items("W0.1 R15"), 5000).unwrap();
+    camera.run_to(1000);
+    assert!(runs(&camera));
+    assert!(!runs(&camera), "one is queued");
+    // What is to come at once, before the controls' thread has seen it, counts too.
+    camera.run_to(3000);
+    camera.controls.press_turn(Direction::Up);
+    assert!(!runs(&camera) && camera.controls.status().turning == Some(Direction::Up));
+    assert!(camera.controls.release_turn(Direction::Up));
+    camera.controls.stop();
+    camera.until("the stop", |rig| runs(rig));
+    camera.run_to(6000);
+    camera.hold("nod", "U20 D20");
+    assert!(!runs(&camera));
+    camera.run_to(8500);
+    assert!(!runs(&camera) && !camera.controls.status().holding.unwrap().releasing);
+    camera.controls.release_hold("released");
+    assert!(!runs(&camera), "its last pass is not over");
+    camera.run_to(12_000);
+    let idle = camera.controls.idle();
+    assert!(idle >= Duration::from_secs(5) && runs(&camera) && camera.controls.idle() >= idle);
+
+    let vacuum = rig_of(false, None, None);
+    vacuum.controls.press(Motion::Forward);
+    assert!(!runs(&vacuum) && vacuum.controls.status().held == Some(Motion::Forward));
+    vacuum.controls.stop();
+    vacuum.until("the stop", |rig| runs(rig));
+    vacuum.controls.go_home();
+    let sent = vacuum.sent().len();
+    assert!(!runs(&vacuum) && vacuum.controls.status().going_home);
+    vacuum.run_to(20_000);
+    assert_eq!(vacuum.sent().len(), sent);
+    vacuum.controls.run_line("F0.1").unwrap();
+    vacuum.until("the droid drives again", |rig| rig.sent().len() > sent);
+    vacuum.controls.stop_for_good().unwrap();
+    assert!(vacuum.controls.run_if_free(vacuum.items("R15"), 5000).unwrap_err().contains("the run is ending"));
 }
 
 #[test]

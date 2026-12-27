@@ -207,7 +207,7 @@ impl Midi {
 
     fn draw_pad(&self, c: &mut Canvas<'_>, r: Rect, pad: usize) {
         let missing = self.missing(pad);
-        let on = self.moving.is_some_and(|(moving, _)| moving == pad) || self.repeating.iter().any(|r| r.pad == pad);
+        let on = self.moving.as_ref().is_some_and(|m| m.pad == pad) || self.repeating.iter().any(|r| r.pad == pad);
         let (fill, ink) = match &self.state.pads[pad].plays {
             _ if on => (PRESSED_FILL, PRESSED_LABEL),
             _ if missing => (GREYED_FILL, GREYED_LABEL),

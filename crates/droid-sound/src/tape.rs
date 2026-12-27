@@ -82,9 +82,9 @@ impl Voices for Tape {
         Ok(())
     }
 
-    fn release(&self, key: usize) {
+    fn release(&self, key: usize) -> usize {
         let now = self.now();
-        self.state().0.release(key, now);
+        self.state().0.release(key, now)
     }
 
     fn hush(&self) {
@@ -125,7 +125,7 @@ mod tests {
         tape.press(vec![1000; 9600], Some(2), later).unwrap();
         tape.hush();
         tape.press(vec![1000; 9600], Some(2), later).unwrap();
-        tape.release(2);
+        assert_eq!(tape.release(2), 1);
         for _ in 0..20 {
             tape.turn();
         }

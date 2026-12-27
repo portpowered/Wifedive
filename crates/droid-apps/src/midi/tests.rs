@@ -1,6 +1,7 @@
-use droid_devices::{Bounds, RobotError, Speaker};
-use droid_moves::builtins;
+use droid_devices::moves::Motion;
+use droid_devices::{Bounds, MoveCmd, Moved, Robot, RobotError, Speaker};
 use droid_moves::line::Limits;
+use droid_moves::{Controls, builtins};
 
 use super::*;
 use crate::bench::Bench;
@@ -179,10 +180,219 @@ fn what_is_played_while_rec_is_on_comes_again_at_the_nearest_step() {
     b.click("RATE -");
     b.click("RATE -");
     b.press("3 Hat");
-    b.run_ms(2400);
+    b.run_ms(3000);
     b.release();
     let hats = b.app.state.patterns[0].hits.iter().filter(|h| matches!(h, Hit::Pad { pad: 3, .. })).count();
-    assert!((15..=16).contains(&hats), "each time a repeated pad sounds: {hats}");
+    assert_eq!(hats, 16, "each time a repeated pad sounds");
+}
+
+#[test]
+fn a_pad_that_repeats_is_recorded_as_often_as_it_sounds() {
+    for held in (200..1000).step_by(20) {
+        let mut b = midi();
+        for button in ["PLAY", "REC", "REPEAT", "3 Hat", "RATE -", "RATE -"] {
+            b.click(button);
+        }
+        b.press("3 Hat");
+        b.run_ms(held);
+        b.release();
+        // The pattern would play what was recorded in its next bar.
+        b.click("PLAY");
+        b.run_ms(500);
+        let sounded = onsets(&b.sound(), 0).len();
+        assert_eq!(b.app.state.patterns[0].hits.len(), sounded, "held for {held} ms");
+    }
+}
+
+/// The droid of the bench: a robot that does all it is told at once, and writes down what.
+struct Told {
+    camera: bool,
+    log: Mutex<Vec<&'static str>>,
+}
+
+impl Told {
+    fn note(&self, what: &'static str) {
+        self.log.lock().unwrap().push(what);
+    }
+    fn log(&self) -> Vec<&'static str> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl Robot for Told {
+    fn bounds(&self) -> Bounds {
+        Bounds::default()
+    }
+    fn start_session(&self) -> Result<(), RobotError> {
+        self.note("start");
+        Ok(())
+    }
+    fn move_and_wait(&self, seq: u64, m: MoveCmd) -> Result<Moved, RobotError> {
+        self.note("step");
+        let turned_deg = (m.omega * f64::from(m.duration_ms) / 1000.0).to_degrees();
+        Ok(Moved { seq, distance_m: 0.0, turned_deg, tilted_deg: 0.0, pose: None })
+    }
+    fn send_move(&self, _: u64, _: MoveCmd) -> Result<(), RobotError> {
+        self.note("move");
+        Ok(())
+    }
+    fn tilt(&self, seq: u64, degrees: f64) -> Result<Moved, RobotError> {
+        self.note(if degrees > 0.0 { "up" } else { "down" });
+        Ok(Moved { seq, distance_m: 0.0, turned_deg: 0.0, tilted_deg: degrees, pose: None })
+    }
+    fn stop(&self) -> Result<(), RobotError> {
+        self.note("stop");
+        Ok(())
+    }
+    fn go_home(&self) -> Result<(), RobotError> {
+        self.note("home");
+        Ok(())
+    }
+    fn docked(&self) -> Result<Option<bool>, RobotError> {
+        Ok(Some(false))
+    }
+    fn end_session(&self) -> Result<(), RobotError> {
+        Ok(())
+    }
+    fn pan_tilts(&self) -> bool {
+        self.camera
+    }
+}
+
+/// The tab on the queue of moves that a droid has.
+fn on_a_robot(camera: bool) -> (Bench<Midi>, Arc<Controls>, Arc<Told>) {
+    let mut moves = Book::new(builtins(&Limits::from(&Bounds::default()), camera));
+    moves.set_pan_tilts(camera);
+    let moves = Arc::new(Mutex::new(moves));
+    let mut b = Bench::new(PANEL, Midi::new(PANEL, Arc::clone(&moves), Ok(State::default())));
+    let robot = Arc::new(Told { camera, log: Mutex::default() });
+    let controls = b.queue_for(Arc::clone(&robot) as _, moves);
+    (b, controls, robot)
+}
+
+/// A pattern with nothing but a shake at its first step.
+fn shaking(b: &mut Bench<Midi>) {
+    for button in ["6 ~shake", "step 1", "PLAY"] {
+        b.click(button);
+    }
+}
+
+#[test]
+fn a_pattern_with_a_move_ends_after_five_minutes_without_a_click_as_well() {
+    let (mut b, controls, robot) = on_a_robot(false);
+    shaking(&mut b);
+    b.run_ms(299_900);
+    assert!(b.app.playing().is_some());
+    assert!(robot.log().len() > 200, "it moves every bar");
+    assert!(controls.idle() >= Duration::from_millis(299_900), "{:?}", controls.idle());
+    b.run_ms(200);
+    assert_eq!((b.app.playing(), b.app.ended()), (None, Some("Pattern A ended: no click or key for 5 minutes")));
+}
+
+#[test]
+fn a_pattern_leaves_a_trip_home_and_a_held_button_alone() {
+    let (mut b, controls, robot) = on_a_robot(false);
+    shaking(&mut b);
+    b.run_ms(3000);
+    controls.go_home();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !robot.log().contains(&"home") {
+        assert!(Instant::now() < deadline, "it is not sent home");
+        std::thread::yield_now();
+    }
+    b.run_ms(10_000);
+    assert_eq!(robot.log().last(), Some(&"home"), "{:?}", robot.log());
+    assert!(controls.status().going_home && b.app.playing().is_some());
+
+    // The robot of this test makes a step at once, so a held button sends them back to back.
+    controls.press(Motion::Forward);
+    let steps = robot.log().len();
+    for _ in 0..5 {
+        b.run_ms(1000);
+        assert_eq!(controls.status().held, Some(Motion::Forward));
+    }
+    controls.release(Motion::Forward);
+    assert!(robot.log()[steps..].iter().all(|what| ["start", "step"].contains(what)));
+}
+
+#[test]
+fn the_hold_of_another_tab_is_not_taken_for_its_own() {
+    // The same move too, held from the camera's tab: what the name does not tell.
+    for name in ["shake", "nod"] {
+        let (mut b, controls, _) = on_a_robot(true);
+        b.click("HOLD");
+        b.click("5 ~nod");
+        b.run_ms(1000);
+        assert!(b.app.moving.is_some());
+        let items = vec![Item::Macro { name: name.into(), scale: 1.0 }];
+        let id = b.host.moves.hold(name, items, Duration::from_secs(2), None).unwrap();
+        b.run_ms(20);
+        assert!(b.app.moving.is_none(), "the pad is not lit any more");
+        b.click("TEMPO +");
+        b.run_ms(5000);
+        let held = controls.status().holding.unwrap();
+        assert_eq!((held.id, held.name.as_str(), held.releasing), (id, name, false));
+        // A click on the pad holds the move for this tab again, and does not let go of the other's.
+        b.click("5 ~nod");
+        let held = controls.status().holding.unwrap();
+        assert!(held.id > id && held.name == "nod" && !held.releasing);
+        b.run_ms(20);
+        assert!(b.app.moving.is_some());
+    }
+}
+
+#[test]
+fn whenever_the_tempo_rate_or_swing_changes_the_nod_is_on_the_beat_of_the_drums() {
+    for turned in [&["TEMPO +"][..], &["TEMPO -"], &["RATE -"], &["SWING +", "TEMPO +", "TEMPO +"]] {
+        for moment in (0..1200).step_by(60) {
+            let mut b = midi();
+            b.click("1 Kick");
+            for step in ["step 1", "step 5", "step 9", "step 13"] {
+                b.click(step);
+            }
+            b.click("PLAY");
+            b.click("HOLD");
+            b.click("5 ~nod");
+            b.run_ms(1000 + moment);
+            for knob in turned {
+                b.click(knob);
+            }
+            let changed = b.host.clock.now();
+            b.run_ms(4000);
+            let kicks = onsets(&b.sound(), 0);
+            let nods: Vec<f64> = b.timed_moves().into_iter().map(|(at, _)| at.as_secs_f64() * 1000.0).collect();
+            let since = nods.iter().filter(|at| **at >= changed.as_secs_f64() * 1000.0);
+            // The bench looks for a nod that is due every 20 ms.
+            let off = |nod: f64| kicks.iter().map(|kick| nod - kick).find(|late| (-2.0..22.0).contains(late)).is_none();
+            let lost: Vec<_> = since.clone().filter(|at| off(**at)).collect();
+            assert!(since.count() >= 2 && lost.is_empty(), "{turned:?} at {moment} ms: {lost:?} beside {kicks:?}");
+        }
+    }
+}
+
+#[test]
+fn a_pad_that_repeats_is_on_the_beat_after_a_change_too() {
+    // What is planned already is heard as it was: 250 ms, and the ticks are 20 ms apart.
+    for (rate, change, planned) in [("RATE -", "RATE +", 280), ("SWING -", "TEMPO +", 240)] {
+        for moment in (0..600).step_by(20) {
+            let mut b = midi();
+            b.click("3 Hat");
+            b.click(rate);
+            b.click(rate);
+            b.click("HOLD");
+            b.click("3 Hat");
+            b.run_ms(1000 + moment);
+            b.click(change);
+            b.click(change);
+            let changed = end(&b) + (planned - 80) * MS;
+            // Another one that begins right after the change.
+            b.click("2 Snare");
+            b.run_ms(4000);
+            // At the very beginning is one that sounds already.
+            let found: Vec<f64> = onsets(&b.sound(), changed).into_iter().filter(|at| *at > 1.0).collect();
+            assert!(found.len() > 4 && found.windows(2).all(|two| two[1] - two[0] > 520.0), "{change} at {moment} ms: {found:?}");
+        }
+    }
 }
 
 #[test]
