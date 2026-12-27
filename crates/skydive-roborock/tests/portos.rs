@@ -977,7 +977,7 @@ fn a_stationary_rig_opens_only_the_camera_and_refuses_every_move_and_sound_witho
     until("the tilt's refusal", || timeline.rows("move").len() > before);
     assert!(timeline.rows("move")[before]["error"].as_str().is_some_and(|e| e.contains("stationary")), "a tilt is refused too");
     app.click(PanelButton::Sound(Sound::Happy));
-    assert!(app.state().note.is_some_and(|n| n.contains("stationary run")), "the sound is refused on the panel");
+    until("the sound's refusal on the panel", || app.state().note.is_some_and(|n| n.contains("stationary run")));
     app.controls().go_home();
     until("go home's refusal", || app.controls().status().last_error.is_some_and(|e| e.starts_with("go home: stationary")));
 

@@ -17,6 +17,8 @@ path = "src/bin/droid-runner.rs"
 droid-apps = { path = "../droid-apps" }
 droid-sound = { path = "../droid-sound" }
 droid-devices = { path = "../droid-devices" }
+# The move line, the macros and the queue that sends the moves.
+droid-moves = { path = "../droid-moves" }
 droid-model = { path = "../droid-model" }
 skydive = { path = "../skydive" }
 skydive-rtc = { path = "../skydive-rtc" }

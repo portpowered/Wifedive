@@ -4,27 +4,13 @@
 
 mod support;
 
-use droid_apps::me;
-use droid_apps::notes::{Edit, Tool};
 use droid_model::Key;
-use droid_runner::apps::{Tab, TabButton, place};
-use droid_runner::panel::{Field, PanelButton};
+use droid_runner::apps::Tab;
+use droid_runner::moves::Motion;
+use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
-use droid_runner::{Panel, moves::Motion};
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus};
-use support::{Plan, Rig, middle, until};
-
-fn at(tab: Tab, button: TabButton) -> (u32, u32) {
-    place(Panel::new(1024, 576), tab, button).unwrap()
-}
-
-fn clicks(rig: &Rig, tab: Tab, button: TabButton) {
-    assert!(rig.model.click(at(tab, button)), "no call to click in");
-}
-
-fn opens(rig: &Rig, tab: Tab) {
-    clicks(rig, Tab::Drive, TabButton::Open(tab));
-}
+use support::{Plan, Rig, middle, place, until};
 
 fn types(rig: &Rig, text: &str) {
     assert!(rig.model.text(text), "no call to type in");
@@ -65,7 +51,7 @@ fn a_droid_is_told_of_its_tabs_and_stops_the_robot_from_each() {
     assert!(rig.model.told()[0].contains("The panel has tabs"));
     for tab in [Tab::Piano, Tab::Notes, Tab::Me, Tab::Drive] {
         for esc in [false, true] {
-            opens(&rig, tab);
+            rig.opens(tab);
             let (moves, stops) = (rig.moves(), rig.device.count("stop"));
             assert!(rig.model.click(middle(PanelButton::Move(Motion::Forward))));
             until("the robot to be told to move", || rig.moves() > moves);
@@ -84,7 +70,7 @@ fn opening_another_tab_lets_go_of_the_move_that_is_held() {
     let rig = Rig::working(&Plan::default());
     assert!(rig.model.key(Key::ARROW_LEFT, true));
     until("the robot to keep turning", || rig.moves() > 2);
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     until("the robot to stand", || !rig.device.sim().moving());
     let moves = rig.moves();
     std::thread::sleep(std::time::Duration::from_millis(300)); // nothing is to happen in this time
@@ -95,9 +81,9 @@ fn opening_another_tab_lets_go_of_the_move_that_is_held() {
 fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
     let rig = Rig::working(&Plan::default());
     rig.device.stream();
-    opens(&rig, Tab::Piano);
+    rig.opens(Tab::Piano);
     let a = Key::letter('A').unwrap();
-    let key = at(Tab::Piano, TabButton::Key(4));
+    let key = place(Tab::Piano, "E4");
 
     assert!(rig.model.hold(&[key]));
     let played = sounds(&rig, 0);
@@ -119,8 +105,8 @@ fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
                 rig.pass_until("the camera to be missed", || rig.device.opened().0 > 1);
             }
             "tab" => {
-                opens(&rig, Tab::Notes);
-                opens(&rig, Tab::Piano);
+                rig.opens(Tab::Notes);
+                rig.opens(Tab::Piano);
             }
             _ => {
                 rig.port_os.want(DesiredState::Paused);
@@ -135,14 +121,14 @@ fn a_piano_key_sounds_until_it_is_let_go_or_the_droid_is_stopped() {
 #[test]
 fn a_recorded_tune_is_a_macro_in_the_next_run() {
     let mut rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Piano);
-    clicks(&rig, Tab::Piano, TabButton::Record);
+    rig.opens(Tab::Piano);
+    rig.clicks_on(Tab::Piano, "Record");
     types(&rig, "adg");
-    clicks(&rig, Tab::Piano, TabButton::Record);
-    clicks(&rig, Tab::Piano, TabButton::SaveTune);
+    rig.clicks_on(Tab::Piano, "Record");
+    rig.clicks_on(Tab::Piano, "Save as macro");
     // The writer is open on the device's tab, and waits for the name.
     types(&rig, "hooray");
-    rig.clicks(PanelButton::Save);
+    rig.clicks_on(Tab::Drive, "Save");
     let file = rig.path().join("devices/9c1e/macros.json");
     until("the macro to be saved", || std::fs::read_to_string(&file).is_ok_and(|m| m.contains("hooray") && m.contains("keys ")));
     rig.stop.stop();
@@ -151,22 +137,22 @@ fn a_recorded_tune_is_a_macro_in_the_next_run() {
     let rig = rig.next(|rig| rig.port_os.ask("t2", "play the tune"));
     rig.ready();
     let played = rig.device.played().len();
-    rig.types_in(Field::Move, "\u{266a}hooray");
-    rig.clicks(PanelButton::Go);
+    rig.types_in("MOVE", "\u{266a}hooray");
+    rig.clicks_on(Tab::Drive, "Go");
     until("the tune", || rig.device.played().len() > played);
 }
 
 #[test]
 fn notes_are_there_in_the_next_run() {
     let mut rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "The ball is red");
-    clicks(&rig, Tab::Notes, TabButton::SavePicture);
+    rig.clicks_on(Tab::Notes, "Save picture");
     assert!(rig.model.click((390, 435)), "Insert image, which is there once there is a picture");
-    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Draw)));
+    rig.clicks_on(Tab::Notes, "Draw");
     assert!(rig.model.hold(&[(400, 200), (450, 220), (500, 300)]) && rig.model.let_go());
     rig.pass_until("the notebook to be written", || has(&rig, "The ball is red"));
-    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Text)));
+    rig.clicks_on(Tab::Notes, "Text");
     types(&rig, " and round");
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
@@ -183,7 +169,7 @@ fn notes_are_there_in_the_next_run() {
 
     let rig = rig.next(|rig| rig.port_os.ask("t2", "read your notes"));
     rig.ready();
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "!");
     rig.pass_until("the notebook to be written", || has(&rig, "The ball is red and round!"));
     let now = notebook(&rig).unwrap();
@@ -198,7 +184,7 @@ fn a_damaged_notebook_is_set_aside() {
         rig.port_os.ask("t1", "write a note");
     });
     rig.ready();
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "a new start");
     rig.pass_until("the notebook to be written", || has(&rig, "a new start"));
     assert_eq!(std::fs::read_to_string(rig.path().join("notebook/damaged-00000001.json")).unwrap(), "{\"pages\": [");
@@ -212,7 +198,7 @@ fn a_notebook_that_cannot_be_written_is_tried_again() {
     let rig = Rig::working(&Plan::default());
     let folder = rig.path().join("notebook");
     std::fs::write(&folder, "in the way").unwrap();
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "patience");
     rig.pass_until("the failure to be noted", || rig.wrote(EventKind::Error, "The notebook could not be saved"));
     std::fs::remove_file(&folder).unwrap();
@@ -225,9 +211,9 @@ fn a_robot_that_is_slow_to_take_a_sound_is_stopped_all_the_same() {
     let slow = std::time::Duration::from_secs(4);
     rig.device.slow_speaker(slow);
     rig.drives();
-    opens(&rig, Tab::Piano);
+    rig.opens(Tab::Piano);
     let started = std::time::Instant::now();
-    clicks(&rig, Tab::Piano, TabButton::Key(0));
+    rig.clicks_on(Tab::Piano, "C4");
     let stops = rig.device.count("stop");
     rig.port_os.want(DesiredState::Paused);
     rig.pass_until("the robot to be stopped", || rig.device.count("stop") > stops);
@@ -239,7 +225,7 @@ fn a_robot_that_is_slow_to_take_a_sound_is_stopped_all_the_same() {
 #[test]
 fn a_run_that_was_replaced_leaves_the_notebook_to_the_next() {
     let mut rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "kept");
     rig.pass_until("the notebook to be written", || has(&rig, "kept"));
     let file = rig.path().join("notebook/notebook.json");
@@ -253,8 +239,8 @@ fn a_run_that_was_replaced_leaves_the_notebook_to_the_next() {
 #[test]
 fn a_hurried_end_keeps_the_line_that_is_being_drawn() {
     let mut rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Notes);
-    clicks(&rig, Tab::Notes, TabButton::Edit(Edit::Tool(Tool::Draw)));
+    rig.opens(Tab::Notes);
+    rig.clicks_on(Tab::Notes, "Draw");
     assert!(rig.model.hold(&[(100, 100), (200, 200)]));
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
@@ -264,7 +250,7 @@ fn a_hurried_end_keeps_the_line_that_is_being_drawn() {
 #[test]
 fn single_keys_are_typed_on_the_page() {
     let rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     for key in [Key::letter('H').unwrap(), Key::digit(1).unwrap()] {
         assert!(rig.model.key(key, true) && rig.model.key(key, false));
     }
@@ -272,8 +258,8 @@ fn single_keys_are_typed_on_the_page() {
 }
 
 /// Clicks a button of the Me tab.
-fn changes(rig: &Rig, edit: me::Edit) {
-    clicks(rig, Tab::Me, TabButton::Me(edit));
+fn changes(rig: &Rig, button: &str) {
+    rig.clicks_on(Tab::Me, button);
 }
 
 /// What came of the calls the Me tab made, in order.
@@ -291,15 +277,15 @@ fn answered(rig: &Rig, before: usize) -> String {
 /// Opens the Me tab and waits until it knows what is saved.
 fn reads_itself(rig: &Rig) {
     let before = answers(rig).len();
-    opens(rig, Tab::Me);
+    rig.opens(Tab::Me);
     assert_eq!(answered(rig, before), "read what is saved");
 }
 
 /// Clicks Save twice, and says what came of it.
 fn saves(rig: &Rig) -> String {
     let before = answers(rig).len();
-    changes(rig, me::Edit::Save);
-    changes(rig, me::Edit::Save);
+    changes(rig, "Save");
+    changes(rig, "Save");
     answered(rig, before)
 }
 
@@ -313,26 +299,26 @@ fn a_droid_names_itself_and_is_told_from_the_next_session_on() {
     let first = rig.model.told()[0].clone();
     assert!(first.contains("You have no name yet") && !first.contains("Your name is"), "{first}");
     reads_itself(&rig);
-    changes(&rig, me::Edit::Name);
+    changes(&rig, "Name");
     types(&rig, "Rover");
-    changes(&rig, me::Edit::Think(me::Effort::Low));
-    changes(&rig, me::Edit::Save);
+    changes(&rig, "Low");
+    changes(&rig, "Save");
     assert_eq!(saved_name(&rig), "Droid", "one click only asks");
     let before = answers(&rig).len();
-    changes(&rig, me::Edit::Save);
+    changes(&rig, "Save");
     assert_eq!(answered(&rig, before), "Saved for your next session. Saves left: 19");
     assert_eq!(saved_name(&rig), "Rover");
     assert_eq!(rig.port_os.saved_settings().unwrap().effort.as_deref(), Some("LOW"));
     rig.pass_until("the change to be noted", || rig.wrote(EventKind::AgentMessage, "changed its thinking effort"));
 
     // It thinks better of it, with the same clicks.
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     reads_itself(&rig);
-    changes(&rig, me::Edit::Name);
+    changes(&rig, "Name");
     types(&rig, "Max");
     saves(&rig);
     assert_eq!(saved_name(&rig), "Max");
-    changes(&rig, me::Edit::Name);
+    changes(&rig, "Name");
     types(&rig, "Rover");
     saves(&rig);
 
@@ -365,14 +351,14 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
 
     // A draft of the same text, seen as the tab is opened again.
     types(&rig, " Dance.");
-    changes(&rig, me::Edit::Save);
+    changes(&rig, "Save");
     rig.port_os.owner_saves(|p| p.settings.instructions = "Be kind to the cat. Never go into the nursery, please.".into());
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     let before = answers(&rig).len();
-    opens(&rig, Tab::Me);
+    rig.opens(Tab::Me);
     assert_eq!(answered(&rig, before), "Not saved: instructions changed meanwhile. That is shown now: put yours in again");
-    changes(&rig, me::Edit::Save);
-    changes(&rig, me::Edit::Save);
+    changes(&rig, "Save");
+    changes(&rig, "Save");
     types(&rig, " Hum.");
     assert!(saves(&rig).starts_with("Saved for your next session"));
     assert_eq!(rig.port_os.saved_settings().unwrap().instructions, "Be kind to the cat. Never go into the nursery, please. Hum.");
@@ -381,8 +367,8 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
     reads_itself(&rig);
     let calls = rig.port_os.profile_calls();
     types(&rig, " Dance.");
-    changes(&rig, me::Edit::Save);
-    changes(&rig, me::Edit::Save);
+    changes(&rig, "Save");
+    changes(&rig, "Save");
     rig.pass(support::SECOND);
     assert_eq!(rig.port_os.profile_calls(), calls, "it does not even ask");
 }
@@ -390,7 +376,7 @@ fn what_the_owner_forbids_or_changed_meanwhile_is_not_written_over() {
 #[test]
 fn a_run_that_port_os_does_not_answer_keeps_its_notes_to_itself() {
     let rig = Rig::working(&Plan::default());
-    opens(&rig, Tab::Notes);
+    rig.opens(Tab::Notes);
     types(&rig, "before");
     rig.pass_until("the notebook to be written", || has(&rig, "before"));
     rig.port_os.failing(Some(RunCallError::Unavailable("scripted".into())));

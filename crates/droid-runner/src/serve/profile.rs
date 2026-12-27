@@ -3,12 +3,11 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use droid_apps::me::{Effort, Profile, Refused, Stored};
+use droid_apps::me::{Effort, Profile, ProfileStore, Refused, Stored};
 use portos_cloud::agent_runs::{AgentProfile, AgentSettings, ControlPlane, RunCallError};
 
 use super::folder::EventKind;
 use super::journal::Journal;
-use crate::apps::ProfileStore;
 
 /// The run's agent as Port OS has it saved.
 pub struct Saved {

@@ -561,6 +561,10 @@ impl Voices for DeviceSlot {
         self.desk().is_some_and(|desk| desk.mixes())
     }
 
+    fn connected(&self) -> bool {
+        self.desk().is_some_and(|desk| desk.connected())
+    }
+
     fn say(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
         self.free_desk()?.say(pcm)
     }

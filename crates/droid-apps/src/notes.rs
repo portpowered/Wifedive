@@ -1,11 +1,15 @@
 //! The notebook's tab: type, draw, erase, place pictures and turn pages. Only the open page can be
 //! changed. A picture's file stays when a page with it goes.
 
+mod app;
+
 use std::io;
 
 use crate::canvas::{Canvas, Color, Hits, MINT, MUTED, Point, RED, Rect, WHITE, contains};
 use crate::notebook::{Album, Notebook, PICTURE_W, Page};
 use crate::{font, small};
+
+pub use self::app::{Found, MAX_PAGES, MAX_PICTURES, NotesApp};
 
 /// Where a page's corner is in its own coordinates, wherever it is drawn.
 pub const ORIGIN: Point = (24, 80);
@@ -60,6 +64,27 @@ pub enum Edit {
     Next,
     Add,
     DeletePage,
+}
+
+impl Edit {
+    /// The words on the button.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Edit::Tool(Tool::Text) => "Text",
+            Edit::Tool(Tool::Draw) => "Draw",
+            Edit::Tool(Tool::Erase) => "Erase",
+            Edit::Insert => "Insert image",
+            Edit::PreviousPicture => "Prev",
+            Edit::NextPicture => "Next",
+            Edit::Undo => "Undo",
+            Edit::Clear => "Clear",
+            Edit::Previous => "<",
+            Edit::Next => ">",
+            Edit::Add => "+ Page",
+            Edit::DeletePage => "Delete page",
+        }
+    }
 }
 
 enum Undo {
@@ -187,11 +212,11 @@ impl Notes {
 
     fn draw_tools(&self, bar: &mut Bar<'_, '_>) {
         let (x, y) = self.layout.tools;
-        for (i, (name, tool)) in [("Text", Tool::Text), ("Draw", Tool::Draw), ("Erase", Tool::Erase)].into_iter().enumerate() {
-            bar.button((x + small(i) * 86, y, 80, 42), name, Edit::Tool(tool), self.tool == tool);
+        for (i, tool) in [Tool::Text, Tool::Draw, Tool::Erase].into_iter().enumerate() {
+            bar.button((x + small(i) * 86, y, 80, 42), Edit::Tool(tool), self.tool == tool);
         }
-        bar.button((x + 258, y, 72, 42), "Undo", Edit::Undo, false);
-        bar.button((x + 336, y, 82, 42), "Clear", Edit::Clear, self.confirm == Some(Edit::Clear));
+        bar.button((x + 258, y, 72, 42), Edit::Undo, false);
+        bar.button((x + 336, y, 82, 42), Edit::Clear, self.confirm == Some(Edit::Clear));
     }
 
     fn draw_pictures(&self, bar: &mut Bar<'_, '_>, book: &Notebook, album: &Album) {
@@ -200,24 +225,24 @@ impl Notes {
             bar.canvas.text((x + 11, y + 15), 2, MUTED, self.layout.no_pictures);
             return;
         }
-        bar.button((x, y, 64, 42), "Prev", Edit::PreviousPicture, false);
+        bar.button((x, y, 64, 42), Edit::PreviousPicture, false);
         if let Some(picture) = album.shown.get(&album.selected) {
             bar.canvas.picture((x + 70, y + 1, 60, 40), &picture.rgba, picture.size);
         }
         let number = format!("{}/{}", album.selected + 1, book.pictures.len());
         bar.canvas.text((x + 136, y + 15), if number.len() > 5 { 1 } else { 2 }, MUTED, &number);
-        bar.button((x + 212, y, 64, 42), "Next", Edit::NextPicture, false);
-        bar.button((x + 284, y, 194, 42), "Insert image", Edit::Insert, false);
+        bar.button((x + 212, y, 64, 42), Edit::NextPicture, false);
+        bar.button((x + 284, y, 194, 42), Edit::Insert, false);
     }
 
     fn draw_pages(&self, bar: &mut Bar<'_, '_>, book: &Notebook) {
         let (x, y) = self.layout.pages;
-        bar.button((x, y, 42, 36), "<", Edit::Previous, false);
+        bar.button((x, y, 42, 36), Edit::Previous, false);
         let number = format!("Page {}/{}", book.page_index + 1, book.pages());
         bar.canvas.text((x + 50, y + 11), if number.len() > 12 { 1 } else { 2 }, MUTED, &number);
-        bar.button((x + 202, y, 42, 36), ">", Edit::Next, false);
-        bar.button((x + 250, y, 100, 36), "+ Page", Edit::Add, false);
-        bar.button((x + 356, y, 148, 36), "Delete page", Edit::DeletePage, self.confirm == Some(Edit::DeletePage));
+        bar.button((x + 202, y, 42, 36), Edit::Next, false);
+        bar.button((x + 250, y, 100, 36), Edit::Add, false);
+        bar.button((x + 356, y, 148, 36), Edit::DeletePage, self.confirm == Some(Edit::DeletePage));
     }
 
     /// Does what a button says and puts what to tell the agent into `message`. `true` when the
@@ -419,9 +444,9 @@ struct Bar<'c, 'p> {
 }
 
 impl Bar<'_, '_> {
-    fn button(&mut self, r: Rect, label: &str, edit: Edit, lit: bool) {
+    fn button(&mut self, r: Rect, edit: Edit, lit: bool) {
         let accent = if matches!(edit, Edit::Clear | Edit::DeletePage) { RED } else { MINT };
-        self.canvas.button(r, label, lit.then_some(accent));
+        self.canvas.button(r, edit.label(), lit.then_some(accent));
         self.hits.push((r, edit));
     }
 }

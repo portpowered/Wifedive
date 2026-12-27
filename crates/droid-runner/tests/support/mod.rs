@@ -7,10 +7,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use droid_apps::bench::{Bench, Drawer, spot};
+use droid_apps::canvas::Canvas;
+use droid_apps::macros::Macros;
+use droid_apps::me::{MeApp, Running};
+use droid_apps::notebook::Notebook;
+use droid_apps::notes::NotesApp;
+use droid_apps::piano::PianoApp;
 use droid_model::{Effort, Stop};
+use droid_runner::apps::{BAR, Tab, tabs};
 use droid_runner::controls::Clock;
 use droid_runner::log::{Log, LogFormat};
-use droid_runner::panel::{Field, Panel, PanelButton};
+use droid_runner::macros::Book;
+use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
 use droid_runner::serve::instructions::Replaced;
@@ -250,7 +259,7 @@ impl Rig {
         let rig = Rig::start(&Plan::default(), |rig| {
             rig.device.offline(Some(droid_devices::OpenError::Unavailable("not yet".into())));
             rig.port_os.ask("t1", task);
-            rig.model.enter_at_once(middle(PanelButton::Field(Field::Move)), line);
+            rig.model.enter_at_once(place(Tab::Drive, "MOVE"), line);
             before(rig);
         });
         rig.pass_until("the task to be known", || rig.port_os.reported() > 2);
@@ -338,7 +347,7 @@ impl Rig {
 
     /// The model types `line` on the MOVE line.
     pub fn types(&self, line: &str) {
-        assert!(self.model.enter(middle(PanelButton::Field(Field::Move)), line), "no call to type in");
+        assert!(self.model.enter(place(Tab::Drive, "MOVE"), line), "no call to type in");
     }
 
     /// The model clicks `button`.
@@ -346,9 +355,21 @@ impl Rig {
         assert!(self.model.click(middle(button)), "no call to click in");
     }
 
-    /// The model fills in a field of the macro writer.
-    pub fn types_in(&self, field: Field, text: &str) {
-        assert!(self.model.type_in(middle(PanelButton::Field(field)), text), "no call to type in");
+    /// The model clicks the button of that name on the open tab, which is `tab`.
+    pub fn clicks_on(&self, tab: Tab, name: &str) {
+        assert!(self.model.click(place(tab, name)), "no call to click in");
+    }
+
+    /// The model opens `tab`.
+    pub fn opens(&self, tab: Tab) {
+        let bar = tabs(false).draw(&mut Canvas::new(&mut [], 0), Panel::new(1024, 576).scale().rect(BAR), Tab::label);
+        let ((x, y, ..), _) = *bar.iter().find(|(_, t)| *t == tab).unwrap();
+        assert!(self.model.click((x + 5, y + 5)), "no call to click in");
+    }
+
+    /// The model fills in a line of the device's tab.
+    pub fn types_in(&self, line: &str, text: &str) {
+        assert!(self.model.type_in(place(Tab::Drive, line), text), "no call to type in");
     }
 
     /// The model writes `text` on the picture.
@@ -443,4 +464,23 @@ impl Rig {
 pub fn middle(button: PanelButton) -> (u32, u32) {
     let (x, y, w, h) = Panel::new(1024, 576).button_rect(button);
     (x + w / 2, y + h / 2)
+}
+
+/// Where the button of that name is on `tab`, as the tab begins; of the device's tab, also one that is
+/// there once New is clicked.
+pub fn place(tab: Tab, name: &str) -> (u32, u32) {
+    let scale = Panel::new(1024, 576).scale();
+    let found = match tab {
+        Tab::Camera | Tab::Drive => {
+            let mut bench = Bench::new(scale, Macros::new(scale, tab == Tab::Camera, Arc::new(Mutex::new(Book::new(Vec::new())))));
+            bench.place(name).or_else(|| {
+                bench.click("New");
+                bench.place(name)
+            })
+        }
+        Tab::Piano => Bench::new(scale, PianoApp::default()).place(name),
+        Tab::Notes => Bench::new(scale, NotesApp::new(scale, (Ok(Notebook::default()), PathBuf::new()))).place(name),
+        Tab::Me => Bench::new(scale, MeApp::new(Running::default(), Arc::new(Drawer::default()))).place(name),
+    };
+    spot(found.unwrap_or_else(|| panic!("no {name} on {tab:?}")))
 }

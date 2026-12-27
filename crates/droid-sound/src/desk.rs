@@ -17,6 +17,10 @@ pub trait Voices: Speaker {
     /// Whether sounds are mixed: held keys need that.
     fn mixes(&self) -> bool;
 
+    /// Whether a sound goes into the mix now, at once. Otherwise [`Speaker::play`] may hand it over another
+    /// way, which can take many seconds.
+    fn connected(&self) -> bool;
+
     /// Says `pcm`, one sentence at a time; how long until it is through.
     ///
     /// # Errors
@@ -76,6 +80,10 @@ impl Speaker for Desk {
 impl Voices for Desk {
     fn mixes(&self) -> bool {
         self.line.0.line().is_some()
+    }
+
+    fn connected(&self) -> bool {
+        self.line.connected()
     }
 
     fn say(&self, pcm: &[i16]) -> Result<Duration, RobotError> {

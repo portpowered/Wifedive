@@ -1,13 +1,22 @@
 use super::{Control as C, Lane, Panel, Rect, Step, book};
 use crate::apps::panel::{BG, CARD, Color, Command, MINT, MUTED, RED, WHITE, small};
-use skydive_roborock::{
-    Motion, PanelButton as B, font,
-    macros::{Filter, PAGE_SIZE},
-    panel::{self, FIELD_FILL, Field, GREYED_FILL, HOME_FILL, MACRO_FILL, MOVE_FILL, PRESSED_FILL, ROW_BUTTON_FILL, SOUND_FILL, STOP_FILL},
+use droid_apps::look::{
+    FIELD_FILL, GREYED_FILL, HOME_FILL, MACRO_FILL, MOVE_FILL, PRESSED_FILL, ROW_BUTTON_FILL, SOUND_FILL, STOP_FILL, Scale,
 };
-fn rect(button: B) -> Rect {
-    let (x, y, w, h) = panel::Panel::new(960, 510).button_rect(button);
+use droid_apps::macros::{Button as B, Field, writer::piano_bars};
+use skydive_roborock::{
+    Motion, Panel as Frame, PanelButton as F, font,
+    macros::{Filter, PAGE_SIZE},
+};
+const PANEL: Scale = Scale { width: 960, height: 510 };
+fn below((x, y, w, h): Rect) -> Rect {
     (x, 62 + y, w, h)
+}
+fn rect(button: B) -> Rect {
+    below(button.rect(PANEL))
+}
+fn frame(button: F) -> Rect {
+    below(Frame::new(PANEL.width, PANEL.height).button_rect(button))
 }
 const FILTERS: [&str; 4] = ["All", "Moves", "Sound", "Combo"];
 // Resolve references for filtering without rendering PCM on the drawing thread.
@@ -67,7 +76,7 @@ impl Panel {
     }
     pub(in crate::apps::panel) fn console(&mut self) {
         for (i, label) in ["Up", "Down", "Left", "Right"].into_iter().enumerate() {
-            let r = rect(B::Move(Motion::ALL[i]));
+            let r = frame(F::Move(Motion::ALL[i]));
             let lit = self.studio.press.as_ref().is_some_and(|p| p.direction == i);
             self.cell(
                 r,
@@ -79,17 +88,17 @@ impl Panel {
             self.hits.pop();
             self.hits.push((r, Command::Drive(i)));
         }
-        let r = rect(B::Move(Motion::TurnAround));
+        let r = frame(F::Move(Motion::TurnAround));
         self.cell(r, ["Auto", "Step", "Hold"][self.studio.mode], C::Mode, ROW_BUTTON_FILL, self.studio.mode != 0);
         self.cell((798, r.1, r.2, r.3), "Set origin", C::Origin, ROW_BUTTON_FILL, false);
-        self.cell(rect(B::Stop), "STOP", C::Stop, STOP_FILL, false);
-        self.cell(rect(B::GoHome), "Home", C::Home, HOME_FILL, self.head.label == "home");
+        self.cell(frame(F::Stop), "STOP", C::Stop, STOP_FILL, false);
+        self.cell(frame(F::GoHome), "Home", C::Home, HOME_FILL, self.head.label == "home");
         self.library();
         self.cues();
         if self.studio.draft.kind == 0 {
-            for (i, f) in [Field::Move, Field::Notes].into_iter().enumerate() {
+            for (i, (f, label)) in [(Field::Move, "MOVE"), (Field::Notes, "NOTES")].into_iter().enumerate() {
                 let r = rect(B::Field(f));
-                self.text(4, r.1 + 8, 2, WHITE, f.label());
+                self.text(4, r.1 + 8, 2, WHITE, label);
                 self.field(i, r);
                 self.cell(rect([B::Go, B::Play][i]), ["Go", "Play"][i], C::Run(i), [MOVE_FILL, SOUND_FILL][i], false);
             }
@@ -122,11 +131,11 @@ impl Panel {
         let edit = s.manage == Some(C::Edit);
         let remove = s.manage == Some(C::Remove);
         let rec = s.capture.is_some();
-        let (_, y, _, h) = rect(B::MacroNew);
+        let (_, y, _, h) = rect(B::New);
         self.cell((636, y, 80, h), if remove { "Done" } else { "Delete" }, C::Remove, STOP_FILL, remove);
-        self.cell(rect(B::MacroNew), "New", C::New, ROW_BUTTON_FILL, false);
-        self.cell(rect(B::MacroEdit), "Edit", C::Edit, ROW_BUTTON_FILL, edit);
-        self.cell(rect(B::MacroRec), if rec { "Done" } else { "Rec" }, C::Record, if rec { STOP_FILL } else { ROW_BUTTON_FILL }, false);
+        self.cell(rect(B::New), "New", C::New, ROW_BUTTON_FILL, false);
+        self.cell(rect(B::Edit), "Edit", C::Edit, ROW_BUTTON_FILL, edit);
+        self.cell(rect(B::Rec), if rec { "Done" } else { "Rec" }, C::Record, if rec { STOP_FILL } else { ROW_BUTTON_FILL }, false);
         for (i, f) in Filter::ALL.into_iter().enumerate() {
             self.cell(rect(B::Filter(f)), FILTERS[i], C::Filter(i), ROW_BUTTON_FILL, self.studio.filter == i);
         }
@@ -244,7 +253,7 @@ impl Panel {
         if kind == 2 {
             let line = &self.studio.draft.fields[1];
             if let Ok(line) = skydive_roborock::sounds::parse_saved_notes(line) {
-                for bar in panel::writer::piano_bars(&line.notes, (459, 437, 157, 63)) {
+                for bar in piano_bars(&line.notes, (459, 437, 157, 63)) {
                     self.rect(bar, MINT);
                 }
             } else {

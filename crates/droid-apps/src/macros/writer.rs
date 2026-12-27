@@ -1,24 +1,22 @@
-//! The macro writer (spec 3.4): under the camera while a macro is open, in place of MOVE and
-//! NOTES. Moves and Sound tabs, the name and ★ Pin, the text box, the summary line (with Delete
-//! for a saved macro), Preview, Try on robot, Save and Cancel, and on the right the preview: the
-//! path the moves drive, top-down, or the notes as a piano roll.
-//!
-//! [`Writer`] is the open macro and what its last check found; the app turns clicks into calls on
-//! it and on the macro book. [`WriterView`] is what the panel draws.
+//! The macro writer: under the camera while a macro is open, in place of MOVE and NOTES. [`Writer`]
+//! is the open macro and what its last check found. On its right is the preview: the path the moves
+//! drive, top-down, or the notes as a piano roll.
 
+use droid_devices::MoveCmd;
+use droid_moves::macros::{Book, Kind, MAX_NAME, Macro};
+use droid_moves::sounds::{Note, NoteLine, SAMPLE_RATE, parse_saved_notes};
 use droid_sound::tune;
 use skydive_sim::trail;
 
-use super::{ADVANCE, BORDER, Canvas, ERROR_TEXT, FIELD_FILL, GLYPH_H, OUTLINE, PanelButton, ROW_LABEL, SMALL_SCALE, narrow, text_width};
-use crate::macros::{Book, Kind, MAX_NAME, Macro};
-use crate::robot::MoveCmd;
-use crate::sounds::{Note, NoteLine, parse_saved_notes};
+use super::view::Button;
+use crate::canvas::{Canvas, Color, Rect};
+use crate::font::{ADVANCE, GLYPH_H, text_width};
+use crate::look::{ERROR_TEXT, FIELD_FILL, OUTLINE, ROW_LABEL, Scale, narrow};
 
 /// The preview box, in design pixels.
-pub(super) const PREVIEW: (u32, u32, u32, u32) = (536, 478, 296, 176);
+const PREVIEW: Rect = (536, 478, 296, 176);
 /// The summary line, in design pixels: its left edge, top and width (less Delete when shown).
 const SUMMARY: (u32, u32, u32) = (12, 588, 516);
-const DELETE: (u32, u32, u32, u32) = (368, 584, 160, 28);
 /// A move macro "ends at start" when its end is this close to its start, in metres.
 const AT_START_M: f64 = 0.01;
 /// The smallest stretch the path preview shows, in metres, so a short wiggle is not drawn huge.
@@ -26,32 +24,15 @@ const MIN_SPAN_M: f64 = 0.4;
 /// The most characters the writer's text box holds.
 pub const TEXT_MAX: usize = 600;
 
-const OK_TEXT: [u8; 4] = [120, 220, 120, 255];
-const GRID: [u8; 4] = [60, 60, 68, 255];
-const PATH: [u8; 4] = [90, 160, 255, 255];
+const OK_TEXT: Color = [120, 220, 120, 255];
+const GRID: Color = [60, 60, 68, 255];
+const PATH: Color = [90, 160, 255, 255];
 /// The path's start mark (a dot and S).
-pub const START: [u8; 4] = [110, 230, 110, 255];
+pub const START: Color = [110, 230, 110, 255];
 /// The path's end mark (a dot and E).
-pub const END: [u8; 4] = [255, 140, 60, 255];
+pub const END: Color = [255, 140, 60, 255];
 /// A note's bar in the piano roll.
-pub const BAR: [u8; 4] = [90, 160, 255, 255];
-
-/// The writer buttons' rectangles in design pixels.
-pub(super) fn design_rect(b: PanelButton) -> Option<(u32, u32, u32, u32)> {
-    Some(match b {
-        PanelButton::Tab(Kind::Moves) => (12, 478, 92, 34),
-        PanelButton::Tab(Kind::Sound) => (110, 478, 92, 34),
-        PanelButton::Field(super::Field::Name) => (266, 478, 170, 34),
-        PanelButton::Pin => (442, 478, 86, 34),
-        PanelButton::Field(super::Field::Text) => (12, 518, 516, 62),
-        PanelButton::Delete => DELETE,
-        PanelButton::Preview => (12, 616, 116, 38),
-        PanelButton::Try => (134, 616, 150, 38),
-        PanelButton::Save => (290, 616, 110, 38),
-        PanelButton::Cancel => (406, 616, 122, 38),
-        _ => return None,
-    })
-}
+pub const BAR: Color = [90, 160, 255, 255];
 
 /// What the preview shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,24 +44,6 @@ pub enum Preview {
     Path(Vec<(f64, f64)>),
     /// The notes, one bar each (a rest has none).
     Notes(Vec<Note>),
-}
-
-/// What the panel draws for the open writer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WriterView {
-    pub kind: Kind,
-    pub name: String,
-    pub text: String,
-    /// `5 moves · 0.2 m · 2.0 s · ends at start`, or what is wrong.
-    pub summary: String,
-    /// The summary is a good result, not a mistake.
-    pub ok: bool,
-    pub preview: Preview,
-    /// Delete is shown (a saved macro of the session is open); `Some(true)` once clicked, waiting
-    /// for the second click.
-    pub delete: Option<bool>,
-    /// The open macro is pinned (or will be, once saved).
-    pub pinned: bool,
 }
 
 /// The macro open in the writer.
@@ -181,20 +144,17 @@ impl Writer {
         if self.name.trim().is_empty() { "draft" } else { self.name.trim() }
     }
 
-    /// What the panel draws.
+    /// Whether Delete was clicked once; `None` without one: only a saved macro of the session has it.
     #[must_use]
-    pub fn view(&self, book: &Book) -> WriterView {
-        let saved = book.get(self.name.trim()).is_some();
-        WriterView {
-            kind: self.kind,
-            name: self.name.clone(),
-            text: self.text.clone(),
-            summary: self.summary.clone(),
-            ok: self.ok,
-            preview: self.preview.clone(),
-            delete: self.editing.as_ref().filter(|n| book.is_own(n)).map(|_| self.delete_armed),
-            pinned: if saved { book.is_pinned(self.name.trim()) } else { self.pin },
-        }
+    pub fn delete(&self, book: &Book) -> Option<bool> {
+        self.editing.as_ref().filter(|n| book.is_own(n)).map(|_| self.delete_armed)
+    }
+
+    /// Whether the macro is pinned, or will be once it is saved.
+    #[must_use]
+    pub fn pinned(&self, book: &Book) -> bool {
+        let name = self.name.trim();
+        if book.get(name).is_some() { book.is_pinned(name) } else { self.pin }
     }
 }
 
@@ -244,14 +204,14 @@ pub fn notes_summary(text: &str, line: &NoteLine) -> String {
 
 /// `tune · 12 keys · 4.2 s`.
 fn tune_summary(text: &str, samples: usize) -> String {
-    let tenths = samples * 10 / crate::sounds::SAMPLE_RATE as usize;
+    let tenths = samples * 10 / SAMPLE_RATE as usize;
     format!("tune · {} keys · {}.{} s", text.split_whitespace().count() - 1, tenths / 10, tenths % 10)
 }
 
 /// The piano roll's bars inside `rect` (x, y, width, height): one per note that is not a rest,
 /// left to right in time, higher notes higher up; a glide's bar is at its first note.
 #[must_use]
-pub fn piano_bars(notes: &[Note], rect: (u32, u32, u32, u32)) -> Vec<(u32, u32, u32, u32)> {
+pub fn piano_bars(notes: &[Note], rect: Rect) -> Vec<Rect> {
     let Some((lo, hi, total)) = roll_range(notes) else {
         return Vec::new();
     };
@@ -276,7 +236,7 @@ fn roll_range(notes: &[Note]) -> Option<(u8, u8, u32)> {
 }
 
 /// The bar of a note at `midi` from `at` for `ms`.
-fn bar(rect: (u32, u32, u32, u32), lo: u8, hi: u8, total: u32, at: u32, ms: u32, midi: u8) -> (u32, u32, u32, u32) {
+fn bar(rect: Rect, lo: u8, hi: u8, total: u32, at: u32, ms: u32, midi: u8) -> Rect {
     let (x, y, w, h) = rect;
     let rows = u32::from(hi - lo) + 1;
     let row_h = (h / rows).max(1);
@@ -286,38 +246,40 @@ fn bar(rect: (u32, u32, u32, u32), lo: u8, hi: u8, total: u32, at: u32, ms: u32,
     (x0, y + row * row_h, x1.saturating_sub(x0).saturating_sub(1).max(1), row_h.saturating_sub(1).max(1))
 }
 
-impl super::Panel {
-    /// The summary line and the preview; the writer's buttons and fields are drawn with the rest.
-    pub(super) fn draw_writer(self, c: &mut Canvas<'_>, w: &WriterView) {
-        let scale = self.text_scale(SMALL_SCALE);
-        let (sx, sy, sw) = SUMMARY;
-        let room = if w.delete.is_some() { DELETE.0 - sx - 8 } else { sw };
-        c.text_within(self.sx(sx), self.sy(sy), self.sx(room), scale, if w.ok { OK_TEXT } else { ERROR_TEXT }, &w.summary);
-        let (px, py, pw, ph) = self.preview_rect();
-        let border = self.sx(BORDER).max(1);
-        c.fill(px, py, pw, ph, OUTLINE);
-        c.fill(px + border, py + border, pw.saturating_sub(2 * border), ph.saturating_sub(2 * border), FIELD_FILL);
-        let pad = 3 * border;
-        let top = py + pad + (GLYPH_H + 3) * scale;
-        let inner = (px + pad, top, pw.saturating_sub(2 * pad), (py + ph).saturating_sub(top + pad));
-        let title = match &w.preview {
-            Preview::Empty => "preview".to_owned(),
-            Preview::Path(points) => match draw_path(c, inner, points, scale) {
-                Some(step) => format!("path · grid {step} m"),
-                None => "path".to_owned(),
-            },
-            Preview::Notes(notes) => {
-                draw_roll(c, inner, notes, scale);
-                "piano roll".to_owned()
-            }
-        };
-        c.text_within(px + pad, py + pad, pw.saturating_sub(2 * pad), scale, ROW_LABEL, &title);
-    }
+/// The preview box, in panel pixels.
+#[must_use]
+pub fn preview_rect(scale: Scale) -> Rect {
+    scale.rect(PREVIEW)
+}
+
+/// The summary line and the preview.
+pub(super) fn draw(scale: Scale, c: &mut Canvas<'_>, w: &Writer, deletes: bool) {
+    let text = scale.small_text();
+    let (sx, sy, sw) = SUMMARY;
+    let room = if deletes { Button::Delete.design_rect().0 - sx - 8 } else { sw };
+    c.text_within((scale.x(sx), scale.y(sy)), scale.x(room), text, if w.ok { OK_TEXT } else { ERROR_TEXT }, &w.summary);
+    let (px, py, pw, ph) = preview_rect(scale);
+    scale.outlined(c, (px, py, pw, ph), OUTLINE, FIELD_FILL);
+    let pad = 3 * scale.border();
+    let top = py + pad + (GLYPH_H + 3) * text;
+    let inner = (px + pad, top, pw.saturating_sub(2 * pad), (py + ph).saturating_sub(top + pad));
+    let title = match &w.preview {
+        Preview::Empty => "preview".to_owned(),
+        Preview::Path(points) => match draw_path(c, inner, points, text) {
+            Some(step) => format!("path · grid {step} m"),
+            None => "path".to_owned(),
+        },
+        Preview::Notes(notes) => {
+            draw_roll(c, inner, notes, text);
+            "piano roll".to_owned()
+        }
+    };
+    c.text_within((px + pad, py + pad), pw.saturating_sub(2 * pad), text, ROW_LABEL, &title);
 }
 
 /// The path inside `rect`, fitted and centred, on a grid, with the start (S, green) and the end
 /// (E, orange) marked; the grid's size in metres, for the title.
-fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(f64, f64)], text: u32) -> Option<f64> {
+fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): Rect, points: &[(f64, f64)], text: u32) -> Option<f64> {
     if w < 4 || h < 4 {
         return None;
     }
@@ -342,26 +304,26 @@ fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(
         let gx = (cx / step).round() * step + k * step;
         let gy = (cy / step).round() * step + k * step;
         if let Some((sx, _)) = to_px(gx, cy) {
-            c.fill(sx, y, 1, h, GRID);
+            c.fill((sx, y, 1, h), GRID);
         }
         if let Some((_, sy)) = to_px(cx, gy) {
-            c.fill(x, sy, w, 1, GRID);
+            c.fill((x, sy, w, 1), GRID);
         }
         k += 1.0;
     }
     for (px, py) in points {
         if let Some((sx, sy)) = to_px(*px, *py) {
-            c.fill(sx.saturating_sub(1), sy.saturating_sub(1), 3, 3, PATH);
+            c.fill((sx.saturating_sub(1), sy.saturating_sub(1), 3, 3), PATH);
         }
     }
     let mut mark = |p: (f64, f64), rgba, label: &str, right: bool| {
         if let Some((sx, sy)) = to_px(p.0, p.1) {
-            c.fill(sx.saturating_sub(3), sy.saturating_sub(3), 7, 7, rgba);
+            c.fill((sx.saturating_sub(3), sy.saturating_sub(3), 7, 7), rgba);
             // The letter beside the dot, kept inside the box.
             let lw = text_width(label, text);
             let lx = if right { (sx + 6).min((x + w).saturating_sub(lw)) } else { sx.saturating_sub(6 + lw).max(x) };
             let ly = sy.saturating_sub(GLYPH_H * text / 2).clamp(y, (y + h).saturating_sub(GLYPH_H * text));
-            c.text(lx, ly, text, rgba, label);
+            c.text((lx, ly), text, rgba, label);
         }
     };
     if let Some(end) = points.last() {
@@ -374,7 +336,7 @@ fn draw_path(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), points: &[(
 /// The piano roll inside `rect`: the highest and lowest notes named up the side, the length
 /// along the bottom (`0` and `2.0 s`), one bar a note; a glide is drawn as a stair from one note to
 /// the other.
-fn draw_roll(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), notes: &[Note], text: u32) {
+fn draw_roll(c: &mut Canvas<'_>, (x, y, w, h): Rect, notes: &[Note], text: u32) {
     let Some((lo, hi, total)) = roll_range(notes) else {
         return;
     };
@@ -387,19 +349,19 @@ fn draw_roll(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), notes: &[No
     for midi in if top == bottom { vec![top] } else { vec![top, bottom] } {
         let (_, by, _, bh) = bar(rect, lo, hi, total, 0, 0, midi);
         let ly = (by + bh / 2).saturating_sub(GLYPH_H * text / 2).clamp(y, (y + rect.3).saturating_sub(GLYPH_H * text));
-        c.text(x, ly, text, ROW_LABEL, &note_name(midi));
+        c.text((x, ly), text, ROW_LABEL, &note_name(midi));
     }
     let axis_y = y + rect.3 + 1;
-    c.fill(rect.0, axis_y, rect.2, 1, GRID);
-    c.text(rect.0, axis_y + 2, text, ROW_LABEL, "0");
+    c.fill((rect.0, axis_y, rect.2, 1), GRID);
+    c.text((rect.0, axis_y + 2), text, ROW_LABEL, "0");
     let end = format!("{:.1} s", f64::from(total) / 1000.0);
-    c.text((rect.0 + rect.2).saturating_sub(text_width(&end, text)), axis_y + 2, text, ROW_LABEL, &end);
+    c.text(((rect.0 + rect.2).saturating_sub(text_width(&end, text)), axis_y + 2), text, ROW_LABEL, &end);
     let mut at = 0_u32;
     for n in notes {
         if n.midi_from == n.midi_to || n.is_rest() {
             if !n.is_rest() {
                 let (bx, by, bw, bh) = bar(rect, lo, hi, total, at, n.ms, n.midi_from);
-                c.fill(bx, by, bw, bh, BAR);
+                c.fill((bx, by, bw, bh), BAR);
             }
         } else {
             const STEPS: u32 = 8;
@@ -408,7 +370,7 @@ fn draw_roll(c: &mut Canvas<'_>, (x, y, w, h): (u32, u32, u32, u32), notes: &[No
                 let midi = f64::from(n.midi_from) + (f64::from(n.midi_to) - f64::from(n.midi_from)) * t;
                 let (from, to) = (at + n.ms * k / STEPS, at + n.ms * (k + 1) / STEPS);
                 let (bx, by, bw, bh) = bar(rect, lo, hi, total, from, to - from, to_u8(midi));
-                c.fill(bx, by, bw + 1, bh, BAR);
+                c.fill((bx, by, bw + 1, bh), BAR);
             }
         }
         at += n.ms;

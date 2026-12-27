@@ -21,6 +21,11 @@ pub fn contains((x, y, w, h): Rect, (a, b): Point) -> bool {
     a >= x && a < x.saturating_add(w) && b >= y && b < y.saturating_add(h)
 }
 
+/// What `draw` puts under `p`, without a picture to draw on.
+pub fn under<C>(p: Point, draw: impl FnOnce(&mut Canvas<'_>) -> Hits<C>) -> Option<C> {
+    draw(&mut Canvas::new(&mut [], 0)).into_iter().rev().find(|(r, _)| contains(*r, p)).map(|(_, c)| c)
+}
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u8],
     width: u32,
@@ -49,6 +54,17 @@ impl<'a> Canvas<'a> {
 
     pub fn text(&mut self, (x, y): Point, scale: u32, color: Color, text: &str) {
         font::draw_text(self.pixels, self.width, x, y, scale, color, text);
+    }
+
+    pub fn put(&mut self, x: u32, y: u32, color: Color) {
+        self.fill((x, y, 1, 1), color);
+    }
+
+    /// `text`, cut to the letters that fit in `room` pixels.
+    pub fn text_within(&mut self, at: Point, room: u32, scale: u32, color: Color, text: &str) {
+        let fits = (room / scale.max(1) + 1) / font::ADVANCE;
+        let fit: String = text.chars().take(fits as usize).collect();
+        self.text(at, scale, color, &fit);
     }
 
     /// `text` in the middle of `r`.

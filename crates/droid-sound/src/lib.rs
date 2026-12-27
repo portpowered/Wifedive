@@ -5,13 +5,17 @@
 //! on a schedule a little ahead of real time. The [`desk`] is the one holder of a device's speaker in
 //! the droid runner: speech, sounds and piano keys all go through it, so that they can sound together.
 //!
+//! A [`Tape`] stands in for the desk in tests.
+//!
 //! Nothing here knows of a panel, a run or a model.
 #![forbid(unsafe_code)]
 
 pub mod desk;
 pub mod mixer;
 pub mod sounds;
+pub mod tape;
 pub mod tune;
 
 pub use desk::{Desk, Voices};
 pub use mixer::{Delivery, Mixer};
+pub use tape::Tape;

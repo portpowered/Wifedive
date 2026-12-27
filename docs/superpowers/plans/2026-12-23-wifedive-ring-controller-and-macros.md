@@ -344,10 +344,10 @@ Start by separating device-independent behavior from robot-specific types. Keep 
 
 | Responsibility | Starting point |
 |---|---|
-| Library, pins, filters, paging and saved definitions | [macros.rs](../../../crates/droid-runner/src/macros.rs) |
-| Geometry, colors, fields and hit testing | [panel/mod.rs](../../../crates/droid-runner/src/panel/mod.rs) |
-| Drafts, preview, edit and delete | [panel/writer.rs](../../../crates/droid-runner/src/panel/writer.rs) |
-| Sound parsing and playback data | [sounds.rs](../../../crates/droid-runner/src/sounds.rs) |
+| Library, pins, filters, paging and saved definitions | [macros.rs](../../../crates/droid-moves/src/macros.rs) |
+| Geometry, colors, fields and hit testing | [panel/mod.rs](../../../crates/droid-runner/src/panel/mod.rs), [macros/view.rs](../../../crates/droid-apps/src/macros/view.rs) |
+| Drafts, preview, edit and delete | [macros/writer.rs](../../../crates/droid-apps/src/macros/writer.rs) |
+| Sound parsing and playback data | [sounds.rs](../../../crates/droid-moves/src/sounds.rs) |
 | Concurrent audio sources | [mixer.rs](../../../crates/droid-runner/src/mixer.rs) |
 | RTC camera and speaker transport | [rtc.rs](../../../crates/droid-devices/src/rtc.rs) |
 | Port OS camera session and messages | [portos.rs](../../../crates/droid-devices/src/portos.rs) |

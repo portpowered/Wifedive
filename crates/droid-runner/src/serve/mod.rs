@@ -44,6 +44,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use droid_apps::me;
+use droid_apps::notes::Found;
 use droid_devices::{DeviceDriver, Robot as _};
 use droid_model::{CallSetup, Effort, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
@@ -66,7 +67,7 @@ use self::tasks::{OBEY_STOP, Tasks, behavior};
 use self::time::RunTime;
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
-use crate::apps::{Found, Given};
+use crate::apps::Given;
 use crate::panel::Panel;
 use crate::viewers::Viewers;
 
@@ -763,10 +764,12 @@ impl<'a> Run<'a> {
         {
             let open: Vec<_> = self.tasks.open().cloned().collect();
             let named = self.saved.named();
+            let tabs = live.app.tabs_guide();
             let mut instructions = opening(Facts {
                 device: self.env.replaced.device(live.app.pan_tilts()).unwrap_or_else(|| live.app.device_guide()),
                 behavior: self.env.replaced.behavior.as_deref(),
                 book: &live.app.book(),
+                tabs,
                 speaks: live.speech.is_some(),
                 hears: self.hearing.on(),
                 may_pick_name: self.env.ask_for_name && named.is_none(),
