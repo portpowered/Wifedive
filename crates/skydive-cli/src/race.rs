@@ -231,25 +231,38 @@ impl Race {
         }
     }
 
-    /// The picture, RGBA at the race's size, into `out`.
+    /// The picture, RGBA at the race's size, into `out`. Rows of a cell are alike but for its top
+    /// edge, so each is worked out once and copied: a hit's picture must not wait for its drawing.
     pub fn draw(&self, out: &mut Vec<u8>) {
         let Size { width, height } = self.size;
+        let stride = width as usize * 4;
+        let rgba = |[r, g, b]: [u8; 3]| [r, g, b, 255];
         out.clear();
-        out.resize(width as usize * height as usize * 4, 0);
-        for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let i = u32::try_from(i).unwrap_or(0);
-            let (x, y) = (i % width, i / width);
-            let (cx, cy) = self.cell_at(x, y);
-            // Cell edges: where the cell index changes from the pixel before.
-            let edge = x == 0 || y == 0 || self.cell_at(x - 1, y).0 != cx || self.cell_at(x, y - 1).1 != cy;
-            let rgb = if (cx, cy) == self.drawn.0 && !edge {
-                TARGET
-            } else if edge {
-                LINE
+        out.reserve(stride * height as usize);
+        let mut above = None;
+        for y in 0..height {
+            let row = self.cell_at(0, y).1;
+            if above != Some(row) {
+                out.extend(rgba(LINE).iter().copied().cycle().take(stride));
+            } else if y >= 2 && self.cell_at(0, y - 2).1 == row {
+                out.extend_from_within(out.len() - stride..);
             } else {
-                PAPER
-            };
-            px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                // The first row under a cell's top edge.
+                let mut left = None;
+                for x in 0..width {
+                    let column = self.cell_at(x, y).0;
+                    let edge = left != Some(column);
+                    out.extend_from_slice(&rgba(if edge {
+                        LINE
+                    } else if (column, row) == self.drawn.0 {
+                        TARGET
+                    } else {
+                        PAPER
+                    }));
+                    left = Some(column);
+                }
+            }
+            above = Some(row);
         }
     }
 
@@ -568,6 +581,30 @@ mod tests {
         shared.lock().unwrap().reveal();
         present(&shared, &frames, &mut Vec::new());
         assert_eq!(frames.latest_seen(), 2);
+    }
+
+    #[test]
+    fn the_picture_is_the_same_pixel_by_pixel_at_any_size() {
+        for size in [SIZE, Size::new(64, 64), Size::new(100, 74), Size::new(1024, 576)] {
+            let race = Race::new(size, 11);
+            let mut px = Vec::new();
+            race.draw(&mut px);
+            assert_eq!(px.len(), size.width as usize * size.height as usize * 4);
+            for (i, got) in px.as_chunks::<4>().0.iter().enumerate() {
+                let i = u32::try_from(i).unwrap();
+                let (x, y) = (i % size.width, i / size.width);
+                let (cx, cy) = race.cell_at(x, y);
+                let edge = x == 0 || y == 0 || race.cell_at(x - 1, y).0 != cx || race.cell_at(x, y - 1).1 != cy;
+                let [r, g, b] = if edge {
+                    LINE
+                } else if (cx, cy) == race.target {
+                    TARGET
+                } else {
+                    PAPER
+                };
+                assert_eq!(*got, [r, g, b, 255], "{x},{y} of {size:?}");
+            }
+        }
     }
 
     #[test]
