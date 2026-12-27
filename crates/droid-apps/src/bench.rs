@@ -254,7 +254,8 @@ impl Clock for Shared {
     }
     fn block_for(&self, _: Duration) -> Duration {
         self.looks.fetch_add(1, Ordering::Release);
-        Duration::from_micros(50)
+        // Looks again at once: Windows makes any other wait 15 ms, in every turn.
+        Duration::ZERO
     }
 }
 

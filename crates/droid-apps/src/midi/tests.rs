@@ -311,8 +311,10 @@ fn a_pattern_leaves_a_trip_home_and_a_held_button_alone() {
         b.run_ms(1000);
         assert_eq!(controls.status().held, Some(Motion::Forward));
     }
+    // Before it is let go, since that stops the robot.
+    let since = robot.log().split_off(steps);
+    assert!(since.iter().all(|what| ["start", "step"].contains(what)), "{since:?}");
     controls.release(Motion::Forward);
-    assert!(robot.log()[steps..].iter().all(|what| ["start", "step"].contains(what)));
 }
 
 #[test]
