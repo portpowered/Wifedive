@@ -1,11 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use droid_apps::me::Profile;
+use droid_sound::Tape;
 use portos_cloud::controller::ControllerError;
 use portos_testkit::skydive::{FakeSkydive, Script};
 use serde_json::Value;
 use skydive_roborock::portos::Messenger;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 fn gesture(panel: &mut Panel, start: Point, end: Option<Point>) {
     panel.action(Action::Pointer(start)).unwrap();
@@ -75,7 +78,7 @@ const SAVE: Point = (70, 525);
 #[test]
 fn an_agent_changes_what_it_is_told_from_the_next_start_on() {
     let root = tempfile::tempdir().unwrap();
-    let mut p = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Piano);
+    let mut p = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Midi);
     click(&mut p, (850, 605));
     assert_eq!(p.tab(), Tab::Me);
     write(&mut p, "Hum while you look.");
@@ -95,7 +98,7 @@ fn an_agent_changes_what_it_is_told_from_the_next_start_on() {
     let told = me::told(&m.running);
     assert!(told.contains("\n\nYour name is Rover.\n\nThe owner's standing instructions:\nHum while you look.\n\n"), "{told}");
     assert!(told.contains("Only operate devices") && told.ends_with("Never repeat uncertain moves."), "{told}");
-    let args = |more: &[&str]| run_args(&[&["--application", "piano", "--new"], more].concat());
+    let args = |more: &[&str]| run_args(&[&["--application", "midi", "--new"], more].concat());
     assert_eq!(me::effort(&args(&[]), &m.running), Some(skydive::Effort::Low));
     assert_eq!(me::effort(&args(&["--effort", "high"]), &m.running), Some(skydive::Effort::High), "the command line wins");
     let running = me::started(m.running, &args(&["--instructions", "Play a tune."])).unwrap();
@@ -197,17 +200,404 @@ fn device_pcm_reaches_the_skydive_audio_track() {
     let _ = call.end();
 }
 
+/// Clicks a button of the MIDI tab, by its name.
+#[track_caller]
+fn midi(p: &mut Panel, name: &str) {
+    let at = p.midi_button(name);
+    assert!(at.is_some(), "no button {name:?}");
+    click(p, at.unwrap());
+}
+
+/// Lets time pass on the speaker of a camera that a test holds.
+fn pass(p: &mut Panel, camera: &Tape, ms: u64) {
+    for _ in 0..ms / 20 {
+        p.midi_tick();
+        camera.turn();
+    }
+}
+
+/// Whether anything sounds on it in the next `ms`.
+fn sounds(p: &mut Panel, camera: &Tape, ms: u64) -> bool {
+    let from = camera.heard().len();
+    pass(p, camera, ms);
+    camera.heard()[from..].iter().any(|s| s.unsigned_abs() > 100)
+}
+
+/// A panel on its MIDI tab, with a camera that a tape stands in for.
+fn beside_a_camera(root: &Path) -> (Panel, Arc<Tape>) {
+    let mut p = Panel::new(Memory::open(root).unwrap(), Device::Local, Tab::Midi);
+    let camera = Arc::new(Tape::default());
+    p.use_camera(Arc::clone(&camera) as _);
+    (p, camera)
+}
+
 #[test]
-fn piano_black_key_and_keyboard_produce_distinct_waves() {
+fn keys_on_this_computer_sound_once_each_until_they_are_let_go() {
     let root = tempfile::tempdir().unwrap();
-    let mut panel = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Piano);
-    panel.draw();
-    gesture(&mut panel, (162, 210), None);
-    panel.action(Action::Text("a".into())).unwrap();
-    let sharp = std::fs::read(panel.memory.dir.join("note-1.wav")).unwrap();
-    let natural = std::fs::read(panel.memory.dir.join("note-0.wav")).unwrap();
-    assert!(sharp.starts_with(b"RIFF") && natural.starts_with(b"RIFF"));
-    assert_ne!(natural, sharp);
+    let mut p = Panel::new(Memory::open(root.path()).unwrap(), Device::Local, Tab::Midi);
+    midi(&mut p, "C#4");
+    let a = skydive::Key::letter('A').unwrap();
+    for action in [Action::Key(a), Action::Key(a), Action::Release(a), Action::Text("a".into())] {
+        p.action(action).unwrap();
+    }
+    let wave = |n: usize| std::fs::read(root.path().join(format!("memories/midi-{n}.wav")));
+    let (sharp, held, typed) = (wave(0).unwrap(), wave(1).unwrap(), wave(2).unwrap());
+    assert!(sharp.starts_with(b"RIFF") && held.len() == sharp.len());
+    assert_ne!(sharp, held);
+    assert!(held.len() > 4000 * 48 * 2 && typed.len() < 1000 * 48 * 2, "a key is held for 4 s at most, a typed one is short");
+    assert!(wave(3).is_err(), "a key that is down does not begin again");
+
+    // A beat goes out whole, and once.
+    midi(&mut p, "1 Kick");
+    midi(&mut p, "step 1");
+    midi(&mut p, "step 9");
+    midi(&mut p, "PLAY");
+    let beat = wave(4).unwrap().len() / 96;
+    assert!((8000..=10_000).contains(&beat), "{beat} ms");
+    for control in [(815, 170), (815, 225)] {
+        click(&mut p, control);
+        assert_eq!((p.output(), p.message.as_str()), (0, "open a live Ring or Roborock session first"));
+    }
+}
+
+#[test]
+fn a_beat_plays_on_the_camera_until_it_is_ended() {
+    type End = fn(&mut Panel);
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_camera(root.path());
+    assert_eq!(p.output(), 1, "a camera that takes sound is where the music goes");
+    midi(&mut p, "1 Kick");
+    midi(&mut p, "step 1");
+    midi(&mut p, "PLAY");
+    assert!(sounds(&mut p, &camera, 2400) && sounds(&mut p, &camera, 2400) && sounds(&mut p, &camera, 9600), "bar after bar");
+    midi(&mut p, "PLAY");
+    pass(&mut p, &camera, 200);
+    assert!(!sounds(&mut p, &camera, 3000));
+
+    let endings: [(End, &str); 5] = [
+        (|p| click(p, (815, 290)), "STOP"),
+        (|p| p.action(Action::Cancel).unwrap(), "the input was interrupted"),
+        (|p| p.recover_controller(&Failure::failed("Camera speaker interrupted")), "STOP"),
+        (|p| click(p, (815, 120)), "the output changed"),
+        (|p| p.action(Action::Key(skydive::Key::TAB)).unwrap(), "another tab was opened"),
+    ];
+    for (end, why) in endings {
+        click(&mut p, (815, 170));
+        midi(&mut p, "PLAY");
+        assert!(sounds(&mut p, &camera, 2400), "{why}");
+        end(&mut p);
+        assert_eq!(p.midi_ended(), Some(format!("Pattern A ended: {why}").as_str()));
+        pass(&mut p, &camera, 200);
+        assert!(!sounds(&mut p, &camera, 3000), "{why}");
+    }
+    assert_eq!(p.tab(), Tab::Clicker);
+}
+
+#[test]
+fn a_beat_that_nobody_minds_ends_after_five_minutes() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_camera(root.path());
+    midi(&mut p, "1 Kick");
+    midi(&mut p, "step 1");
+    midi(&mut p, "PLAY");
+    pass(&mut p, &camera, 200_000);
+    click(&mut p, (690, 34)); // Save image
+    pass(&mut p, &camera, 200_000);
+    assert_eq!(p.midi_ended(), None);
+    pass(&mut p, &camera, 110_000);
+    assert!(p.midi_ended().unwrap().starts_with("Pattern A ended: "));
+}
+
+#[test]
+fn keys_and_pads_sound_on_both_and_end_when_they_are_let_go() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_camera(root.path());
+    let a = skydive::Key::letter('A').unwrap();
+    let wave = root.path().join("memories/midi-0.wav");
+    for (output, at) in [(1, 170), (2, 225)] {
+        click(&mut p, (815, at));
+        assert_eq!((p.output(), wave.exists()), (output, false));
+        p.action(Action::Key(a)).unwrap();
+        assert!(sounds(&mut p, &camera, 1000) && sounds(&mut p, &camera, 1000));
+        p.action(Action::Release(a)).unwrap();
+        pass(&mut p, &camera, 200);
+        assert!(!sounds(&mut p, &camera, 1000));
+    }
+    assert!(wave.exists());
+
+    // Only a speaker that mixes repeats a pad.
+    click(&mut p, (815, 170));
+    midi(&mut p, "HOLD");
+    midi(&mut p, "1 Kick");
+    assert!(sounds(&mut p, &camera, 600) && sounds(&mut p, &camera, 600) && sounds(&mut p, &camera, 600));
+    midi(&mut p, "1 Kick");
+    pass(&mut p, &camera, 200);
+    assert!(!sounds(&mut p, &camera, 1000));
+}
+
+#[test]
+fn a_pad_that_repeats_is_recorded_as_often_as_the_camera_sounded_it() {
+    let endings: [fn(&mut Panel); 4] = [
+        |p| midi(p, "3 Hat"),
+        |p| click(p, (815, 290)), // Stop audio
+        |p| click(p, (815, 120)), // Local
+        |p| p.action(Action::Key(skydive::Key::TAB)).unwrap(),
+    ];
+    for end in endings {
+        for ms in (600..=800).step_by(20) {
+            let root = tempfile::tempdir().unwrap();
+            let (mut p, camera) = beside_a_camera(root.path());
+            for button in ["3 Hat", "RATE -", "RATE -", "REC", "HOLD", "PLAY", "3 Hat"] {
+                midi(&mut p, button);
+            }
+            pass(&mut p, &camera, ms);
+            end(&mut p);
+            drop(p);
+            // The first comes 100 ms after the click, the next each 150 ms, and 80 ms are on their way to the speaker.
+            let sounded = (ms + 80 - 100).div_ceil(150);
+            let kept = std::fs::read_to_string(root.path().join("memories/midi.json")).unwrap();
+            assert_eq!(kept.matches("\"step\":").count() as u64, sounded, "{ms} ms");
+        }
+    }
+}
+
+#[test]
+fn pads_play_the_sounds_of_the_panel_and_old_tunes_and_move_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut m = Memory::open(root.path()).unwrap();
+    m.board.macros.insert("ditty".into(), "|keys 0:C4:250 600:E4:500|300|50".into());
+    m.board.macros.insert("wink".into(), "R0.2 L0.2|pop".into());
+    m.save().unwrap();
+    let mut p = Panel::new(m, Device::Local, Tab::Midi);
+    let camera = Arc::new(Tape::default());
+    p.use_camera(Arc::clone(&camera) as _);
+    assert!(p.midi_button("SING").is_none(), "this panel has no voice");
+    midi(&mut p, "5 ~nod");
+    assert_eq!(p.message, "~nod moves nothing: the pads of this panel only play sounds");
+    assert!(!sounds(&mut p, &camera, 500));
+    for name in ["7 \u{266a}happy", "8 \u{266a}twinkle"] {
+        midi(&mut p, name);
+        assert!(sounds(&mut p, &camera, 500), "{name}");
+        pass(&mut p, &camera, 5000);
+    }
+
+    midi(&mut p, "1 Kick");
+    let mut seen = vec![];
+    while p.midi_button("1 \u{266a}ditty").is_none() {
+        assert!(seen.len() < 60, "no old tune among the sounds");
+        midi(&mut p, "SOUND +");
+        seen.push(());
+    }
+    let wink = p.midi_button("1 ~wink").or(p.midi_button("1 \u{266a}wink"));
+    assert_eq!(wink, None, "what also moves is for the Ring tab");
+    pass(&mut p, &camera, 5000);
+    midi(&mut p, "1 \u{266a}ditty");
+    assert!(!sounds(&mut p, &camera, 280), "its delay");
+    assert!(sounds(&mut p, &camera, 400));
+    pass(&mut p, &camera, 200);
+    assert!(sounds(&mut p, &camera, 300), "its second key");
+}
+
+#[test]
+fn a_sound_macro_is_made_when_it_is_needed_and_kept_until_it_is_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut m = Memory::open(root.path()).unwrap();
+    for i in 0..20 {
+        m.board.macros.insert(format!("a{i:02}"), format!("|keys {i}:C4:250"));
+    }
+    m.board.hidden_presets = ring::book::names(&m).into_iter().filter(|name| !m.board.macros.contains_key(name)).collect();
+    let mut p = Panel::new(m, Device::Local, Tab::Notes);
+    let camera = Arc::new(Tape::default());
+    p.use_camera(Arc::clone(&camera) as _);
+    let tab = (130, 605);
+    click(&mut p, tab);
+    assert_eq!((p.tab(), p.midi_sounds()), (Tab::Midi, (20, 0)), "opening it makes none");
+    midi(&mut p, "1 Kick");
+    while p.midi_button("1 \u{266a}a00").is_none() {
+        midi(&mut p, "SOUND +");
+    }
+    pass(&mut p, &camera, 1000);
+    assert_eq!(p.midi_sounds(), (20, 0), "nor does going through them");
+    midi(&mut p, "1 \u{266a}a00");
+    assert!(sounds(&mut p, &camera, 500));
+    assert_eq!(p.midi_sounds(), (20, 1));
+
+    // It is still there when the tab is opened again. One that is written differently is made anew, for its pad and
+    // beside the panel.
+    click(&mut p, (590, 605));
+    click(&mut p, tab);
+    assert_eq!(p.midi_sounds(), (20, 1));
+    click(&mut p, (590, 605));
+    p.memory.board.macros.insert("a00".into(), "|keys 0:G4:250".into());
+    click(&mut p, tab);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while p.midi_sounds() != (20, 1) {
+        assert!(Instant::now() < deadline, "the sound of the pad is not made: {:?}", p.midi_sounds());
+        std::thread::sleep(Duration::from_millis(1)); // a poll interval inside a deadline loop
+    }
+}
+
+/// The speaker of a camera whose line can refuse a frame, as a full queue does, or go down.
+#[derive(Default)]
+struct Shaky {
+    sent: AtomicU64,
+    refuses: AtomicBool,
+    down: AtomicBool,
+}
+
+impl skydive_roborock::robot::Line for Shaky {
+    fn connected(&self) -> bool {
+        !self.down.load(Ordering::SeqCst)
+    }
+    fn send(&self, _: &[i16; 960]) -> bool {
+        let takes = !self.refuses.swap(false, Ordering::SeqCst);
+        self.sent.fetch_add(u64::from(takes), Ordering::SeqCst);
+        takes
+    }
+    fn sent(&self) -> u64 {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
+impl skydive_roborock::Speaker for Shaky {
+    fn play(&self, _: &[i16]) -> Result<(), skydive_roborock::RobotError> {
+        Err(skydive_roborock::RobotError::SoundBusy)
+    }
+    fn line(&self) -> Option<&dyn skydive_roborock::robot::Line> {
+        Some(self)
+    }
+}
+
+/// A panel on its MIDI tab whose controller and music share the mixer of such a camera.
+fn beside_a_shaky_camera(root: &Path) -> (Panel, Arc<Shaky>) {
+    let mut p = Panel::new(Memory::open(root).unwrap(), Device::TestHead(ring::Scene::new()), Tab::Midi);
+    let camera = Arc::new(Shaky::default());
+    p.use_camera(Arc::new(p.head.speaker.desk_on(Arc::clone(&camera) as _)));
+    (p, camera)
+}
+
+/// Turns as the run does, until `done`.
+#[track_caller]
+fn turns(p: &mut Panel, what: &str, done: impl Fn(&Panel) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(p) {
+        assert!(Instant::now() < deadline, "{what}");
+        if let Err(e) = p.turn(true) {
+            p.recover_controller(&e);
+        }
+        std::thread::sleep(crate::DRAW_EVERY);
+    }
+}
+
+#[test]
+fn a_frame_that_the_camera_refuses_ends_the_music_whenever_that_is() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_shaky_camera(root.path());
+    midi(&mut p, "1 Kick");
+    for step in 1..=16 {
+        midi(&mut p, &format!("step {step}"));
+    }
+    for _ in 0..16 {
+        midi(&mut p, "TEMPO +");
+    }
+    // A step takes 75 ms and a turn 16: each time it is another moment between two of them.
+    for after in 0..40 {
+        p.message.clear();
+        midi(&mut p, "PLAY");
+        let from = camera.sent.load(Ordering::SeqCst);
+        turns(&mut p, "it does not play", |_| camera.sent.load(Ordering::SeqCst) > from + 5 + after % 8);
+        assert_eq!(p.midi_ended(), None);
+        std::thread::sleep(Duration::from_millis(after % 16)); // the moment, not a wait for anything
+        camera.refuses.store(true, Ordering::SeqCst);
+        turns(&mut p, "the music goes on", |p| p.midi_ended().is_some());
+        assert_eq!(p.message, "Stopped: Camera speaker interrupted", "run {after}");
+    }
+}
+
+#[test]
+fn the_start_sound_is_over_in_time_also_while_a_dense_beat_plays() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, _) = beside_a_shaky_camera(root.path());
+    midi(&mut p, "1 Kick");
+    for step in 1..=16 {
+        midi(&mut p, &format!("step {step}"));
+    }
+    let start = ring::book::sound(&p.memory, "pop", false).unwrap();
+    p.head.speaker.play(&p.device, &p.memory, start).unwrap();
+    assert!(p.head.speaker.announces());
+    midi(&mut p, "PLAY");
+    turns(&mut p, "it is never over", |p| !p.head.speaker.announces());
+    assert!(p.head.speaker.busy() && p.midi_ended().is_none(), "the beat goes on");
+}
+
+#[test]
+fn this_computer_plays_nothing_that_the_camera_refuses() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_shaky_camera(root.path());
+    click(&mut p, (815, 225));
+    assert_eq!(p.output(), 2);
+    camera.down.store(true, Ordering::SeqCst);
+    midi(&mut p, "1 Kick");
+    midi(&mut p, "C4");
+    assert!(!root.path().join("memories/midi-0.wav").exists());
+}
+
+#[test]
+fn a_melody_is_there_in_the_next_run_and_a_damaged_file_is_set_aside() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_camera(root.path());
+    midi(&mut p, "REC");
+    for letter in ['A', 'S'] {
+        let key = skydive::Key::letter(letter).unwrap();
+        p.action(Action::Key(key)).unwrap();
+        p.action(Action::Release(key)).unwrap();
+    }
+    pass(&mut p, &camera, 1000);
+    drop(p);
+    let (mut p, camera) = beside_a_camera(root.path());
+    midi(&mut p, "PLAY");
+    assert!(sounds(&mut p, &camera, 1000));
+    drop(p);
+
+    let file = root.path().join("memories/midi.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(kept.matches("\"note\"").count(), 2, "{kept}");
+    let newer = kept.replace("\"version\":1", "\"version\":2");
+    std::fs::write(&file, &newer).unwrap();
+    let (mut p, _) = beside_a_camera(root.path());
+    assert!(p.message.contains("cannot be read: a newer version wrote it"), "{}", p.message);
+    midi(&mut p, "step 1");
+    drop(p);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer, "it is left alone");
+
+    std::fs::write(&file, "{").unwrap();
+    let (mut p, _) = beside_a_camera(root.path());
+    assert!(p.message.starts_with("The pads and patterns were damaged. They are in midi-damaged-"), "{}", p.message);
+    midi(&mut p, "step 1");
+    drop(p);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"step\":1"));
+    let aside = std::fs::read_dir(root.path().join("memories")).unwrap().flatten();
+    assert_eq!(aside.filter(|f| f.file_name().to_string_lossy().starts_with("midi-damaged-")).count(), 1);
+}
+
+#[test]
+fn the_midi_tab_fits_beside_its_outputs_and_opens_by_its_old_name() {
+    for name in ["midi", "piano"] {
+        assert_eq!(run_args(&["--application", name, "--new"]).application, Some(Tab::Midi));
+    }
+    let root = tempfile::tempdir().unwrap();
+    let (mut p, camera) = beside_a_camera(root.path());
+    midi(&mut p, "1 Kick");
+    for step in [1, 5, 9, 13] {
+        midi(&mut p, &format!("step {step}"));
+    }
+    midi(&mut p, "PLAY");
+    pass(&mut p, &camera, 700);
+    p.draw();
+    p.no_overlapping_buttons();
+    if let Ok(path) = std::env::var("WIFEDIVE_MIDI_PICTURE") {
+        droid_apps::files::write_png(Path::new(&path), &p.pixels, (W, H)).unwrap();
+    }
 }
 
 #[test]
@@ -372,10 +762,10 @@ fn no_implicit_tap_after_leave_lost_focus_or_tab_change() {
         assert!(!p.head.active());
     }
     p.draw();
-    assert_eq!(p.tab(), Tab::Piano);
+    assert_eq!(p.tab(), Tab::Midi);
     let count = p.pictures;
     p.draw();
-    assert!(p.pictures > count, "incoming camera observed even on Piano");
+    assert!(p.pictures > count, "incoming camera observed even on MIDI");
 }
 
 #[cfg(feature = "viewer")]
@@ -448,29 +838,6 @@ fn mute_and_assignment_are_per_device_and_broken_cues_do_not_run() {
     let timing = Timings::open(&p.memory, true).unwrap();
     assert!(!cue(&mut p, &timing, 1).unwrap());
     assert!(!p.head.active());
-}
-
-#[test]
-fn piano_recording_preserves_independent_key_releases_and_reopens_for_edit() {
-    let root = tempfile::tempdir().unwrap();
-    let mut p = simulated_panel(&root.path().join("a"));
-    tap(&mut p, 359, 602);
-    assert_eq!(p.tab(), Tab::Piano);
-    tap(&mut p, 187, 510);
-    let a = skydive::Key::letter('A').unwrap();
-    let b = skydive::Key::letter('S').unwrap();
-    for action in [Action::Key(a), Action::Key(b), Action::Key(a), Action::Release(b), Action::Release(a)] {
-        p.action(action).unwrap();
-    }
-    tap(&mut p, 173, 500);
-    tap(&mut p, 634, 512);
-    assert_eq!(p.tab(), Tab::RingCamera);
-    p.action(Action::Text("keys1".into())).unwrap();
-    tap(&mut p, 300, 515);
-    let line = &p.memory.board.macros["keys1"];
-    assert_eq!(line.matches(':').count(), 4, "{line}");
-    let audio = ring::book::sound(&p.memory, "keys1", false).unwrap();
-    assert!((120..=10000).contains(&audio.ms()));
 }
 
 #[test]
@@ -586,7 +953,7 @@ fn remove_mode_confirms_each_name_without_executing_and_can_restore_presets() {
 
 #[test]
 #[ignore = "physical Ring pan, speaker and estimated return. Requires WIFEDIVE_TEST_RING_ID"]
-fn live_hold_release_home_and_piano_route() {
+fn live_hold_release_home_and_midi_output() {
     use clap::Parser;
     let Ok(id) = std::env::var("WIFEDIVE_TEST_RING_ID") else { return };
     let cli =
@@ -629,12 +996,12 @@ fn live_hold_release_home_and_piano_route() {
     }
     assert!(p.head.offset[1].abs() <= 2.5);
     assert!(pan > 70.0, "pan was {pan} degrees");
-    check_piano_output(&mut p);
+    check_midi_output(&mut p);
 }
 
 #[test]
 #[ignore = "physical Roborock camera and speaker. Requires WIFEDIVE_TEST_ROBOROCK_ID"]
-fn live_stationary_roborock_piano_route() {
+fn live_stationary_roborock_midi_output() {
     let Ok(id) = std::env::var("WIFEDIVE_TEST_ROBOROCK_ID") else { return };
     let device = device::stationary_robot(&id).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -646,17 +1013,18 @@ fn live_stationary_roborock_piano_route() {
         std::thread::sleep(Duration::from_millis(16));
     }
     p.head.started = true;
-    check_piano_output(&mut p);
+    check_midi_output(&mut p);
     let Device::Robot(r) = &p.device else { unreachable!() };
     assert!(!r.robot.halt_owed());
 }
 
-fn check_piano_output(p: &mut Panel) {
+fn check_midi_output(p: &mut Panel) {
     tap(p, 359, 605);
-    assert_eq!(p.tab(), Tab::Piano);
-    assert_eq!(p.piano_route(), 1);
+    assert_eq!(p.tab(), Tab::Midi);
+    p.midi_tick();
+    assert_eq!(p.output(), 1);
     let before = p.device.camera().unwrap().rtc().outgoing_audio();
-    tap(p, 78, 400);
+    midi(p, "C4");
     let deadline = Instant::now() + Duration::from_secs(5);
     while p.head.active() {
         assert!(Instant::now() < deadline, "camera audio did not drain");
@@ -664,10 +1032,10 @@ fn check_piano_output(p: &mut Panel) {
         std::thread::sleep(Duration::from_millis(16));
     }
     let written = p.device.camera().unwrap().rtc().outgoing_audio() - before;
-    eprintln!("Piano key wrote {written} packets");
+    eprintln!("MIDI key wrote {written} packets");
     assert!(written >= 12);
-    tap(p, 200, 94);
-    assert_eq!(p.piano_route(), 0);
+    tap(p, 815, 120);
+    assert_eq!(p.output(), 0);
 }
 
 #[test]

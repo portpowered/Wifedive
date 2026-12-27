@@ -7,6 +7,9 @@
 //! and so is what is written meanwhile. A sentence that has started plays to its end, because a
 //! speaker cannot be told to stop.
 //!
+//! While SING is on and a melody plays, a text is sung instead: each word is made by itself, and the MIDI tab
+//! ([`droid_apps::midi`]) puts them on its notes. A song does end when it is stopped.
+//!
 //! Speech is never worth a run: when it begins to fail that is noted, and the droid goes on. The next
 //! text is tried all the same.
 
@@ -18,11 +21,13 @@ use std::time::{Duration, Instant};
 use droid_devices::RobotError;
 use droid_model::Writes;
 use droid_sound::Voices as _;
+use droid_sound::sing::Word;
 
 use super::device::DeviceSlot;
 use super::folder::EventKind;
 use super::journal::Journal;
 use super::time::RunTime;
+use crate::app::App;
 
 /// The most texts that wait while another is said. Past that the oldest is dropped.
 const WAITING_MAX: usize = 3;
@@ -35,6 +40,8 @@ const TEXT_MAX: usize = 300;
 const SENTENCE_MAX: usize = 150;
 /// How often a speaker that is still busy with the sentence before, or with a whole sound, is asked again.
 const BUSY_POLL: Duration = Duration::from_millis(50);
+/// How long the panel shows why a text was not said.
+const TROUBLE_SHOWN: Duration = Duration::from_secs(10);
 /// How what was said begins in the log of events.
 pub const SAID: &str = "Said aloud: ";
 /// How long closing waits for the thread.
@@ -63,6 +70,8 @@ struct State {
     saying: bool,
     /// When the last sentence sent to the speaker is through.
     sounds_until: Duration,
+    /// When a text could not be said the last time, and why.
+    failed: Option<(Duration, String)>,
     closed: bool,
 }
 
@@ -70,6 +79,7 @@ struct Shared {
     state: Mutex<State>,
     news: Condvar,
     slot: Arc<DeviceSlot>,
+    app: Arc<App>,
     voice: Arc<dyn Voice>,
     journal: Journal,
     time: RunTime,
@@ -180,16 +190,49 @@ impl Shared {
                 }
             }
         }
+        self.note(&said);
+        failure.map_or(Ok(!said.is_empty()), Err)
+    }
+
+    fn note(&self, said: &str) {
         if !said.is_empty() {
             self.journal.note(EventKind::AgentMessage, format!("{SAID}{said}"), None);
         }
-        failure.map_or(Ok(!said.is_empty()), Err)
+    }
+
+    /// Sings `words` to their end, which the MIDI tab has begun with; as for [`Shared::say`]. A line that a word is
+    /// missing of is not sung.
+    fn sing(&self, words: &[String], since: u64) -> Result<bool, String> {
+        let stopped = || self.stopped(since) || !self.app.singing();
+        let made: Result<Vec<Word>, String> =
+            words.iter().map(|word| self.voice.say(word, &stopped).map(|sound| Word::new(&sound))).collect();
+        let failure = match made {
+            Ok(made) => {
+                // A sentence that is still said comes first.
+                while self.time.now() < self.state().sounds_until && !stopped() {
+                    self.time.sleep(BUSY_POLL);
+                }
+                self.app.sing(made);
+                while !stopped() {
+                    self.time.sleep(BUSY_POLL);
+                }
+                None
+            }
+            Err(why) => (!stopped()).then_some(why),
+        };
+        let sung = self.app.end_song();
+        self.note(&words[..sung].join(" "));
+        failure.map_or(Ok(sung > 0), Err)
     }
 
     fn run(&self) {
         let mut failing = false;
         while let Some((text, since)) = self.next() {
-            let why = match self.say(&text, since) {
+            let said = match words(&text.sentences) {
+                Some(words) if self.app.begin_song() => self.sing(&words, since),
+                _ => self.say(&text, since),
+            };
+            let why = match said {
                 Ok(said) => {
                     // One that was dropped or hushed does not tell whether speech works again.
                     failing &= !said;
@@ -202,6 +245,7 @@ impl Shared {
                 self.journal.note(EventKind::Error, format!("The droid could not speak: {why}"), None);
             }
             failing = true;
+            self.state().failed = Some((self.time.now(), why));
         }
     }
 }
@@ -213,12 +257,12 @@ pub struct Speech {
 }
 
 impl Speech {
-    /// Speech through `slot`'s speaker.
+    /// Speech through `slot`'s speaker, sung when `app` says so.
     ///
     /// # Errors
     /// The thread could not be started.
-    pub fn start(voice: Arc<dyn Voice>, slot: Arc<DeviceSlot>, journal: Journal, time: RunTime) -> std::io::Result<Speech> {
-        let shared = Arc::new(Shared { state: Mutex::default(), news: Condvar::new(), slot, voice, journal, time });
+    pub fn start(voice: Arc<dyn Voice>, slot: Arc<DeviceSlot>, app: Arc<App>, journal: Journal, time: RunTime) -> std::io::Result<Speech> {
+        let shared = Arc::new(Shared { state: Mutex::default(), news: Condvar::new(), slot, app, voice, journal, time });
         let thread = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new().name("droid-speech".into()).spawn(move || shared.run())?
@@ -237,6 +281,13 @@ impl Speech {
     pub fn quiet(&self) -> bool {
         let state = self.shared.state();
         state.waiting.is_empty() && !state.saying && self.shared.time.now() >= state.sounds_until
+    }
+
+    /// Why a text was not said a moment ago, for the panel.
+    #[must_use]
+    pub fn trouble(&self) -> Option<String> {
+        let (at, why) = self.shared.state().failed.clone()?;
+        (self.shared.time.now().saturating_sub(at) < TROUBLE_SHOWN).then(|| format!("Not said: {why}"))
     }
 
     /// Throws away what is not playing yet.
@@ -301,6 +352,16 @@ fn sentences(text: &str) -> Vec<String> {
     found
 }
 
+/// The words to sing `sentences` with. A dash or three dots part two words as a space does: the voice pauses there, and
+/// what comes after a pause is not sung. `None` for a script without spaces, such as Chinese, whose words are not
+/// told apart here.
+fn words(sentences: &[String]) -> Option<Vec<String>> {
+    let unspaced = |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}');
+    let text = sentences.join(" ").replace("--", " ").replace("...", " ");
+    let words = text.split([' ', '–', '—']).filter(|word| word.chars().any(char::is_alphanumeric));
+    (!text.contains(unspaced)).then(|| words.map(str::to_owned).collect())
+}
+
 /// `text` up to `max` characters, cut between two words where there are any.
 fn shorten(text: &str, max: usize) -> &str {
     let Some((cut, next)) = text.char_indices().nth(max) else { return text };
@@ -329,6 +390,17 @@ mod tests {
         assert_eq!(sentences("Hello 👋 there\u{7}!"), ["Hello there !"]);
         for nothing in ["", "  \n ", "👋", "...", "→ ?!"] {
             assert_eq!(sentences(nothing), [""; 0], "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_sung_a_word_at_a_time_also_between_dashes() {
+        let sung = |text| words(&sentences(text)).map(|words| words.join("|"));
+        assert_eq!(sung("Me—now, wait – what?\nLove--it's").unwrap(), "Me|now,|wait|what?|Love|it's");
+        assert_eq!(sung("Well... so-so. Wait...what, in 1990–95 - or").unwrap(), "Well|so-so.|Wait|what,|in|1990|95|or");
+        assert_eq!(sung("Größe déjà 노래 해요").unwrap(), "Größe|déjà|노래|해요");
+        for unspaced in ["你好，我在厨房里", "わたしは ここ", "สวัสดีครับ"] {
+            assert_eq!(sung(unspaced), None, "{unspaced}");
         }
     }
 

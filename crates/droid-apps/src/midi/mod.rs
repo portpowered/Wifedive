@@ -5,13 +5,15 @@
 //! sound that is due within [`AHEAD`] for its exact sample, so that neither a late tick nor another
 //! tab being open is heard. A held move takes its beat from the same count.
 
+mod song;
 mod state;
 #[cfg(test)]
 mod tests;
 mod view;
 
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,11 +22,12 @@ use droid_moves::controls::{HELD_IDLE, IDLE};
 use droid_moves::line::Item;
 use droid_moves::macros::{Book, Filter, Kind, Macro};
 use droid_sound::kit::{DRUMS, drum, shaped};
-use droid_sound::mixer::{SOON, length};
+use droid_sound::mixer::{Begun, SOON, length};
 use droid_sound::sounds::{MAX_SOUND_MS, Note, NoteLine, SAMPLE_RATE, render};
 use droid_sound::tune;
 use serde_json::json;
 
+use self::song::Song;
 use self::state::{Hit, MAX_BYTES, PADS, PATTERNS, Pad, Plays, RATES, STEPS};
 pub use self::state::{State, Unread};
 use self::view::{Button, Knob};
@@ -36,15 +39,16 @@ use crate::player::{BUSY, Player};
 /// How far ahead sounds are planned: a tick may come so much later than the one before it, less [`SOON`].
 const AHEAD: Duration = Duration::from_millis(250);
 pub(crate) const TEMPO: RangeInclusive<u32> = 40..=200;
-/// How long a key sounds at most, as on the piano, and how long on a speaker that cannot end it.
+/// How long a key sounds at most, and how long on a speaker that cannot end it.
 const LONGEST_NOTE: u32 = 4000;
 const SHORT_NOTE: u32 = 250;
 /// The most keys of one text.
 const MAX_TYPED: usize = 16;
 const BEAT: u64 = 4;
-/// The letters of the piano, which play the upper octave.
+/// The letters that play the upper octave, laid out as its keys are.
 const LETTERS: &str = "awsedftgyhujk";
-/// What the sounds are let go by, besides the places of the pads: the keys by their note, and the pattern.
+/// What the sounds are let go by, besides the places of the pads: the keys by their note, and the pattern. The voice
+/// has its own in [`song`].
 const KEYS: usize = 1000;
 const PATTERN: usize = 2000;
 
@@ -74,8 +78,8 @@ struct Repeating {
     next: u64,
     /// Until it is clicked again, not until it is let go.
     latched: bool,
-    /// What is planned and has not been heard yet: when, and its step.
-    planned: VecDeque<(Instant, u64)>,
+    /// What the speaker has taken and is not recorded: whether it has begun, and its step.
+    planned: Vec<(Begun, u64)>,
 }
 
 /// The pad whose move is held.
@@ -116,6 +120,11 @@ pub struct Midi {
     repeat: bool,
     hold: bool,
     rec: bool,
+    /// What the droid writes is sung.
+    sing: bool,
+    /// The droid has a voice, and, as of the last tick, a speaker that music and a voice can share.
+    voice: bool,
+    can_sing: bool,
     /// The step that is filled next while the pattern stands.
     cursor: usize,
     /// The lowest key, and the note that a click on a step puts there for the keys.
@@ -136,6 +145,9 @@ pub struct Midi {
     position: Option<usize>,
     /// What played last and why it ended, when that was not the droid's click.
     ended: Option<String>,
+    song: Option<Song>,
+    /// The words of the last line that the speaker has taken.
+    words: Vec<Begun>,
     player: Player,
 }
 
@@ -157,6 +169,9 @@ impl Midi {
             repeat: false,
             hold: false,
             rec: false,
+            sing: false,
+            voice: false,
+            can_sing: false,
             cursor: 0,
             low: 48,
             note: 60,
@@ -170,8 +185,16 @@ impl Midi {
             down: Vec::new(),
             position: None,
             ended: None,
+            song: None,
+            words: Vec::new(),
             player: Player::default(),
         }
+    }
+
+    /// The same, for a droid with a voice.
+    #[must_use]
+    pub fn with_voice(self, voice: bool) -> Midi {
+        Midi { voice, ..self }
     }
 
     /// What is to be kept, if it has changed since the last time.
@@ -187,6 +210,13 @@ impl Midi {
         self.changed |= !ok;
         self.unsaved = self.changed;
         first
+    }
+
+    /// The names of the sounds on the pads.
+    #[must_use]
+    pub fn sounds(&self) -> Vec<&str> {
+        let pads = self.state.pads.iter();
+        pads.filter_map(|pad| if let Plays::Sound(name) = &pad.plays { Some(name.as_str()) } else { None }).collect()
     }
 
     /// What plays by itself: the pattern, or else pads that are held.
@@ -216,11 +246,17 @@ impl Midi {
         for r in std::mem::take(&mut self.repeating) {
             self.silence(r, host);
         }
+        self.end_pattern(host);
+        host.report.row("music", json!({ "ended": name, "why": why.unwrap_or("released") }));
+        self.ended = why.map(|why| format!("{name} ended: {why}"));
+    }
+
+    /// Ends the pattern, and the line that is sung to it.
+    fn end_pattern(&mut self, host: &Host) {
         self.playing = None;
         self.cursor = 0;
         host.sound.release(PATTERN);
-        host.report.row("music", json!({ "ended": name, "why": why.unwrap_or("released") }));
-        self.ended = why.map(|why| format!("{name} ended: {why}"));
+        self.end_song(host);
     }
 
     fn book(&self) -> MutexGuard<'_, Book> {
@@ -272,8 +308,10 @@ impl Midi {
                 self.repeating[i].next += every(&self.state.pads[pad]);
                 // One that was missed is not made up for.
                 if at >= now && played.is_ok() {
-                    played = self.pad_sound(pad).and_then(|sound| self.sound(sound, Some(pad), at, host));
-                    self.repeating[i].planned.push_back((at, step));
+                    match self.pad_sound(pad).and_then(|sound| self.sound(sound, Some(pad), at, host)) {
+                        Ok(begun) => self.repeating[i].planned.push((begun, step)),
+                        Err(why) => played = Err(why),
+                    }
                 }
             }
         }
@@ -297,9 +335,10 @@ impl Midi {
                 if let Some(name) = self.moves_of(hit) {
                     self.move_at(&name, at, host);
                 } else if song.is_none() && played.is_ok() {
-                    played = self.hit_sound(hit).map_or(Ok(()), |sound| self.sound(sound, Some(PATTERN), at, host));
+                    played = self.hit_sound(hit).map_or(Ok(()), |sound| self.sound(sound, Some(PATTERN), at, host).map(drop));
                 }
             }
+            played = played.and_then(|()| self.plan_word(step, bar, at, host));
         }
         if let Err(why) = played {
             self.end(Some(&why), host);
@@ -308,31 +347,22 @@ impl Midi {
         }
     }
 
-    /// Records what has been heard of the pads that repeat.
-    fn heard(&mut self, host: &Host) {
-        let now = host.sound.now();
-        for i in 0..self.repeating.len() {
-            while let Some((_, step)) = self.repeating[i].planned.pop_front_if(|(at, _)| *at <= now) {
-                self.record_repeat(self.repeating[i].pad, step, host);
+    /// Records what has begun of a pad that repeats.
+    fn heard(&mut self, repeating: &mut Repeating, host: &Host) {
+        for (_, step) in repeating.planned.extract_if(.., |(begun, _)| begun.get()) {
+            if self.rec
+                && let Some(playing) = &self.playing
+            {
+                let hit = Hit::Pad { step: in_bar(step + STEPS as u64 - playing.start % STEPS as u64) + 1, pad: repeating.pad + 1 };
+                self.change(|s, pattern| s.patterns[pattern].put(hit), host);
             }
         }
     }
 
-    fn record_repeat(&mut self, pad: usize, step: u64, host: &Host) {
-        if self.rec
-            && let Some(playing) = &self.playing
-        {
-            let hit = Hit::Pad { step: in_bar(step + STEPS as u64 - playing.start % STEPS as u64) + 1, pad: pad + 1 };
-            self.change(|s, pattern| s.patterns[pattern].put(hit), host);
-        }
-    }
-
     /// Lets go of a pad that repeats. What was planned for it and has not begun is not heard any more.
-    fn silence(&mut self, repeating: Repeating, host: &Host) {
-        let heard = repeating.planned.len().saturating_sub(host.sound.release(repeating.pad));
-        for (_, step) in repeating.planned.into_iter().take(heard) {
-            self.record_repeat(repeating.pad, step, host);
-        }
+    fn silence(&mut self, mut repeating: Repeating, host: &Host) {
+        host.sound.release(repeating.pad);
+        self.heard(&mut repeating, host);
     }
 
     fn silence_pad(&mut self, pad: usize, host: &Host) -> bool {
@@ -344,7 +374,11 @@ impl Midi {
 
     /// Takes in what has happened since the last time.
     fn catch_up(&mut self, host: &Host) {
-        self.heard(host);
+        let mut repeating = std::mem::take(&mut self.repeating);
+        for r in &mut repeating {
+            self.heard(r, host);
+        }
+        self.repeating = repeating;
         // Released above the tabs, ended, or taken over by a hold of another tab.
         self.moving.take_if(|moving| host.moves.status().holding.is_none_or(|held| held.id != moving.id || held.releasing));
     }
@@ -408,12 +442,17 @@ impl Midi {
         }
     }
 
+    /// Whether a pad moves, on a panel that has no moves for pads at all.
+    fn is_still(&self, pad: usize) -> bool {
+        matches!(self.state.pads[pad].plays, Plays::Moves(_)) && self.book().filtered(Filter::Moves).is_empty()
+    }
+
     /// Sounds at `at`. A speaker that takes whole sounds only is given it now.
-    fn sound(&mut self, sound: Vec<i16>, key: Option<usize>, at: Instant, host: &Host) -> Result<(), String> {
-        if host.sound.mixes() {
+    fn sound(&mut self, sound: Vec<i16>, key: Option<usize>, at: Instant, host: &Host) -> Result<Begun, String> {
+        if host.sound.mixes() || key.is_some() && host.sound.holds() {
             return host.sound.press(sound, key, at).map_err(|_| BUSY.to_owned());
         }
-        self.player.play(sound, host).unwrap_or(Ok(()))
+        self.player.play(sound, host).unwrap_or(Ok(())).map(|()| Begun::now())
     }
 
     /// Plays a move macro of the pattern, unless the device is busy: they would pile up.
@@ -459,7 +498,9 @@ impl Midi {
             return;
         }
         if self.missing(pad) {
-            return host.report.note(format!("{} is missing on this device", self.pad_name(pad)));
+            let why =
+                if self.is_still(pad) { "moves nothing: the pads of this panel only play sounds" } else { "is missing on this device" };
+            return host.report.note(format!("{} {why}", self.pad_name(pad)));
         }
         let moves = matches!(self.state.pads[pad].plays, Plays::Moves(_));
         // A speaker that takes one whole sound at a time cannot keep a beat.
@@ -480,7 +521,7 @@ impl Midi {
             }
             Plays::Sound(_) if repeats => {
                 let next = self.next_beat(host);
-                self.repeating.push(Repeating { pad, next, latched: self.hold, planned: VecDeque::new() });
+                self.repeating.push(Repeating { pad, next, latched: self.hold, planned: Vec::new() });
                 self.ended = None;
                 self.plan(host);
             }
@@ -505,8 +546,8 @@ impl Midi {
             return;
         }
         let since = host.sound.now();
-        // A speaker that takes whole sounds only cannot end one.
-        let ms = if host.sound.mixes() { LONGEST_NOTE } else { SHORT_NOTE };
+        // Most speakers that take whole sounds only cannot end one.
+        let ms = if host.sound.holds() { LONGEST_NOTE } else { SHORT_NOTE };
         let played = self.sound(self.note_sound(note, ms, self.strength), Some(KEYS + usize::from(note)), since, host);
         if played.is_ok() {
             let live = self.playing.is_some();
@@ -548,9 +589,9 @@ impl Midi {
         }
         let played = if host.sound.mixes() {
             let begin = host.sound.now() + SOON;
-            melody.into_iter().try_for_each(|(after, sound)| self.sound(sound, None, begin + after, host))
+            melody.into_iter().try_for_each(|(after, sound)| self.sound(sound, None, begin + after, host).map(drop))
         } else {
-            self.sound(song(melody), None, host.sound.now(), host)
+            self.sound(song(melody), None, host.sound.now(), host).map(drop)
         };
         tell(played, host);
     }
@@ -628,15 +669,17 @@ impl Midi {
 
     fn press(&mut self, button: Button, host: &Host) {
         match button {
-            Button::Play if self.playing.is_some() => {
-                self.playing = None;
-                self.cursor = 0;
-                host.sound.release(PATTERN);
-            }
+            Button::Play if self.playing.is_some() => self.end_pattern(host),
             Button::Play => self.start(host),
             Button::Rec => (self.rec, self.cursor) = (!self.rec, 0),
             Button::Repeat => self.repeat = !self.repeat,
             Button::Hold => self.hold = !self.hold,
+            Button::Sing => {
+                self.sing = !self.sing;
+                if !self.sing {
+                    self.end_song(host);
+                }
+            }
             Button::Bank => {
                 self.bank = 1 - self.bank;
                 if let Selected::Pad(pad) = &mut self.selected {
@@ -675,14 +718,22 @@ impl Midi {
             // As many bars as such a speaker takes at once.
             let bar = f64::from(self.steps_ms(STEPS));
             let bars = whole((f64::from(MAX_SOUND_MS) / bar).floor()).max(1);
-            let hits = (0..bars * STEPS as u64).flat_map(|step| self.hits(in_bar(step) + 1).into_iter().map(move |hit| (step, hit)));
+            let hits = (0..STEPS as u64).flat_map(|step| self.hits(in_bar(step) + 1).into_iter().map(move |hit| (step, hit)));
             let begin = self.due(start, host);
-            let parts: Vec<_> = hits
+            // Each pad is made once: a sound of 10 s on every step is over 1 GB otherwise.
+            let mut pads = HashMap::new();
+            let bar: Vec<(u64, Rc<[i16]>)> = hits
                 .filter(|(_, hit)| self.moves_of(*hit).is_none())
-                .filter_map(|(step, hit)| Some((self.due(start + step, host).saturating_duration_since(begin), self.hit_sound(hit)?)))
+                .filter_map(|(step, hit)| {
+                    let make = || self.hit_sound(hit).map(Rc::from);
+                    let sound = if let Hit::Pad { pad, .. } = hit { pads.entry(pad).or_insert_with(make).clone() } else { make() };
+                    Some((step, sound?))
+                })
                 .collect();
+            let steps = (0..bars).flat_map(|n| bar.iter().map(move |(step, sound)| (n * STEPS as u64 + step, Rc::clone(sound))));
+            let parts: Vec<_> = steps.map(|(step, sound)| (self.due(start + step, host).saturating_duration_since(begin), sound)).collect();
             if !parts.is_empty()
-                && let Err(why) = self.sound(song(parts), None, begin, host)
+                && let Err(why) = self.sound(song(parts), Some(PATTERN), begin, host)
             {
                 return host.report.note(why);
             }
@@ -793,7 +844,7 @@ fn in_bar(step: u64) -> usize {
 }
 
 /// Sounds, each with when it begins, as one that a speaker takes whole.
-fn song(parts: Vec<(Duration, Vec<i16>)>) -> Vec<i16> {
+fn song(parts: Vec<(Duration, impl AsRef<[i16]>)>) -> Vec<i16> {
     let samples = |t: Duration| usize::try_from(t.as_micros() * u128::from(SAMPLE_RATE) / 1_000_000).unwrap_or(usize::MAX);
     let mut song = tune::mixed(parts.into_iter().map(|(at, sound)| (samples(at), sound)));
     if ms(length(&song)) > MAX_SOUND_MS {
@@ -803,7 +854,7 @@ fn song(parts: Vec<(Duration, Vec<i16>)>) -> Vec<i16> {
     song
 }
 
-fn tell(played: Result<(), String>, host: &Host) {
+fn tell<T>(played: Result<T, String>, host: &Host) {
     if let Err(why) = played {
         host.report.note(why);
     }
@@ -825,12 +876,26 @@ fn whole(value: f64) -> u64 {
     value.round() as u64
 }
 
-impl App for Midi {
-    fn guide(&self) -> &'static str {
+macro_rules! guide {
+    () => {
         "MIDI: drums, sounds and moves on pads, keys, and a pattern of 16 steps, which play on while you do something else. For a beat: \
          click a pad, then the steps it plays at, then the next pad; PLAY starts and stops it. For a melody: REC while it stands, then \
          type A W S E D F T G Y H U J K; each fills the next step. To nod to it: HOLD, then the pad ~nod; click the pad again to let go. \
          The encoders have - and +: SOUND puts something else on the pad clicked last, also your macros. It is all kept for next time."
+    };
+}
+
+impl App for Midi {
+    fn guide(&self) -> &'static str {
+        if self.can_sing {
+            concat!(
+                guide!(),
+                " To sing: click a key, then LENGTH + twice, type a melody as above, then PLAY and SING. What you write is sung to it from \
+                 the next bar on, a word a note."
+            )
+        } else {
+            guide!()
+        }
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<String> {
@@ -871,6 +936,7 @@ impl App for Midi {
     }
 
     fn tick(&mut self, host: &Host) {
+        self.can_sing = self.voice && host.sound.mixes();
         let refused = self.player.answer().and_then(Result::err);
         if let Some(why) = refused.or_else(|| host.sound.broke_off().then(|| "the speaker stopped taking sound".to_owned())) {
             host.report.note(why.clone());
@@ -880,6 +946,7 @@ impl App for Midi {
         if self.playing().is_some() && host.moves.idle() >= HELD_IDLE {
             self.end(Some(IDLE), host);
         }
+        self.check_song(host);
         self.plan(host);
         let place = self.place(host.sound.now());
         if self.playing.as_ref().is_some_and(|p| p.song.is_some_and(|end| place >= real(end))) {

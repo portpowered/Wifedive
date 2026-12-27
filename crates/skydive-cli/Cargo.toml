@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 droid-apps = { path = "../droid-apps" }
+# What the MIDI tab knows the macros by, and how it sends moves.
+droid-moves = { path = "../droid-moves" }
 droid-sound = { path = "../droid-sound" }
 skydive-roborock = { path = "../skydive-roborock" }
 skydive-rtc = { path = "../skydive-rtc" }

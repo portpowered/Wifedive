@@ -293,29 +293,15 @@ impl Panel {
             self.rect((a, b, 4, 4), PRESSED_FILL);
         }
     }
-    pub(in crate::apps::panel) fn piano_controls(&mut self) {
-        self.text(65, 86, 2, MUTED, "Output");
+    /// Right of the MIDI tab: where it sounds, and STOP.
+    pub(in crate::apps::panel) fn midi_controls(&mut self) {
+        self.text(694, 74, 2, MUTED, "Output");
         let camera = if matches!(self.device, crate::apps::Device::Robot(_)) { "Roborock" } else { "Ring" };
+        let (output, plays) = (self.music.output(), self.music.camera_plays());
         for (i, label) in ["Local", camera, "Both"].into_iter().enumerate() {
-            self.cell(
-                (170 + small(i) * 125, 75, 116, 37),
-                label,
-                C::Route(i),
-                if i == 0 || self.device.camera().is_some() && Lane::ready(&self.device) { CARD } else { GREYED_FILL },
-                self.piano_route() == i,
-            );
+            let fill = if i == 0 || plays { CARD } else { GREYED_FILL };
+            self.cell((694, 98 + small(i) * 52, 242, 44), label, C::Route(i), fill, output == i);
         }
-        self.cell((627, 75, 172, 37), "Stop audio", C::Stop, STOP_FILL, false);
-        let rec = self.piano.recording();
-        self.cell(
-            (64, 492, 260, 40),
-            if rec { "End performance" } else { "Record performance" },
-            C::Performance,
-            if rec { STOP_FILL } else { CARD },
-            false,
-        );
-        self.cell((336, 492, 165, 40), "Replay", C::Replay, CARD, false);
-        self.cell((514, 492, 260, 40), "Save as macro", C::Export, CARD, false);
-        self.text(786, 505, 2, MUTED, &format!("{} keys", self.piano.len()));
+        self.cell((694, 268, 242, 48), "Stop audio", C::Stop, STOP_FILL, false);
     }
 }

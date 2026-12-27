@@ -208,7 +208,34 @@ fn number(s: &str, min: u32, max: u32) -> Result<u32, Failure> {
     s.parse().ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| Failure::usage(format!("expected {min} to {max}")))
 }
 
-pub fn sound(m: &Memory, text: &str, mut device: bool) -> Result<Audio, Failure> {
+/// What a sound is made from, once its references are followed.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Source {
+    text: String,
+    pub delay: u32,
+    gain: u32,
+}
+impl Source {
+    /// The sound without its delay.
+    pub fn samples(&self) -> Result<Vec<i16>, Failure> {
+        let mut samples = pcm(&self.text)?;
+        if samples.is_empty() || samples.len() > 480_000 {
+            return Err(Failure::usage("sound or delay exceeds 10 s"));
+        }
+        for x in &mut samples {
+            *x = i16::try_from(i32::from(*x) * i32::try_from(self.gain).unwrap_or_default() / 100).unwrap_or_default();
+        }
+        Ok(samples)
+    }
+}
+
+pub fn sound(m: &Memory, text: &str, device: bool) -> Result<Audio, Failure> {
+    let source = source(m, text, device)?;
+    let name = text.split('|').next().unwrap_or_default().trim().to_owned();
+    Ok(Audio { name, samples: source.samples()?, delay: source.delay, parallel: false })
+}
+
+pub fn source(m: &Memory, text: &str, mut device: bool) -> Result<Source, Failure> {
     let mut line = text.trim().to_owned();
     let mut delay = 0;
     let mut gain = 100;
@@ -232,14 +259,10 @@ pub fn sound(m: &Memory, text: &str, mut device: bool) -> Result<Audio, Failure>
         if s.starts_with('@') && !matches!(name, "pop" | "chirp") {
             return Err(Failure::usage("unknown sound reference"));
         }
-        let mut samples = pcm(name)?;
-        if samples.is_empty() || samples.len() > 480_000 || delay > 10000 {
+        if delay > 10000 {
             return Err(Failure::usage("sound or delay exceeds 10 s"));
         }
-        for x in &mut samples {
-            *x = i16::try_from(i32::from(*x) * i32::try_from(gain).unwrap_or_default() / 100).unwrap_or_default();
-        }
-        return Ok(Audio { name: text.split('|').next().unwrap_or_default().trim().to_owned(), samples, delay, parallel: false });
+        return Ok(Source { text: name.to_owned(), delay, gain });
     }
     Err(Failure::usage("cyclic or deep sound reference"))
 }

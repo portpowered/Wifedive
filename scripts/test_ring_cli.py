@@ -254,7 +254,7 @@ class Suite:
             before = board(root)
             self.invoke("run", "--application", tab, "--session-id", name, "--no-agent")
             check(before == board(root) and len(rows(root / "runs.jsonl")) == 2, "shared memories")
-        for tab in ["notes","clicker","piano"]:
+        for tab in ["notes","clicker","midi"]:
             self.case("Open saved camera session in " + tab, lambda: resume(tab))
 
         self.case("List camera sessions", lambda: check("single" in self.invoke("sessions"), "list"))

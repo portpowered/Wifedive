@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use droid_devices::{RobotError, SOUND_FRAME, Speaker};
 
 use crate::desk::Voices;
-use crate::mixer::{FRAME, Kind, LEAD, Mix, Voice, length};
+use crate::mixer::{Begun, FRAME, Kind, LEAD, Mix, Voice, length};
 
 pub struct Tape {
     start: Instant,
@@ -46,6 +46,12 @@ impl Tape {
         self.state().1.clone()
     }
 
+    fn add(&self, voice: Voice) -> Begun {
+        let begun = voice.begun();
+        self.state().0.add(voice);
+        begun
+    }
+
     fn whole(&self, kind: Kind, pcm: &[i16]) -> Result<Duration, RobotError> {
         let now = self.now();
         self.state().0.whole(kind, pcm, now).ok_or(RobotError::SoundBusy)
@@ -75,16 +81,17 @@ impl Voices for Tape {
         self.start + self.time()
     }
 
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError> {
-        let mut voice = Voice::new(Kind::Music, sound, at);
-        voice.key = key;
-        self.state().0.add(voice);
-        Ok(())
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError> {
+        Ok(self.add(Voice::new(Kind::Music, sound, at).held_by(key)))
     }
 
-    fn release(&self, key: usize) -> usize {
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError> {
+        Ok(self.add(Voice::new(Kind::Sung, word, at).held_by(Some(key))))
+    }
+
+    fn release(&self, key: usize) {
         let now = self.now();
-        self.state().0.release(key, now)
+        self.state().0.release(key, now);
     }
 
     fn hush(&self) {
@@ -121,14 +128,20 @@ mod tests {
         );
         assert_eq!([5771, 5772, 6251, 6252].map(|i| heard[i]), [1000, 1500, 1500, 1000], "to the sample");
         let later = tape.now() + Duration::from_millis(200);
-        tape.press(vec![1000; 9600], Some(1), tape.now()).unwrap();
-        tape.press(vec![1000; 9600], Some(2), later).unwrap();
+        let first = tape.press(vec![1000; 9600], Some(1), tape.now()).unwrap();
+        assert!(!first.get());
+        tape.turn();
+        assert!(first.get(), "it is on its way");
+        let hushed = tape.press(vec![1000; 9600], Some(2), later).unwrap();
         tape.hush();
-        tape.press(vec![1000; 9600], Some(2), later).unwrap();
-        assert_eq!(tape.release(2), 1);
+        let heard = tape.heard();
+        let released = [tape.press(vec![1000; 9600], Some(2), later).unwrap(), tape.sing(vec![1000; 9600], 3, later).unwrap()];
+        tape.release(2);
+        tape.release(3);
         for _ in 0..20 {
             tape.turn();
         }
         assert!(tape.heard()[heard.len()..].iter().all(|s| *s == 0), "nor does what was to come later");
+        assert!(!hushed.get() && !released.iter().any(Begun::get));
     }
 }

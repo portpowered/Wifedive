@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, Direction, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
+use droid_sound::mixer::Begun;
 use droid_sound::{Delivery, Desk, Voices};
 
 /// How long going home waits for a start of remote control to be answered: it may take 45 s.
@@ -371,6 +372,17 @@ impl DeviceSlot {
         }
     }
 
+    /// Plays music on the desk when nothing holds the device. Locked to the end: a hold that comes on after this look
+    /// finds the sound, and ends it.
+    fn on_free_desk(&self, play: impl FnOnce(&Desk) -> Result<Begun, RobotError>) -> Result<Begun, RobotError> {
+        let state = self.state();
+        match (state.holds.iter().max(), &state.open) {
+            (Some(hold), _) => Err(refused(*hold)),
+            (None, None) => Err(refused(Hold::Blind)),
+            (None, Some(open)) => play(&open.desk),
+        }
+    }
+
     /// The robot, when nothing holds it.
     fn free(&self) -> Result<Arc<dyn Robot>, RobotError> {
         match self.held() {
@@ -569,18 +581,18 @@ impl Voices for DeviceSlot {
         self.free_desk()?.say(pcm)
     }
 
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError> {
-        // Locked to the end: a hold that comes on after this look finds the key, and ends it.
-        let state = self.state();
-        match (state.holds.iter().max(), &state.open) {
-            (Some(hold), _) => Err(refused(*hold)),
-            (None, None) => Err(refused(Hold::Blind)),
-            (None, Some(open)) => open.desk.press(sound, key, at),
-        }
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError> {
+        self.on_free_desk(|desk| desk.press(sound, key, at))
     }
 
-    fn release(&self, key: usize) -> usize {
-        self.desk().map_or(0, |desk| desk.release(key))
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError> {
+        self.on_free_desk(|desk| desk.sing(word, key, at))
+    }
+
+    fn release(&self, key: usize) {
+        if let Some(desk) = self.desk() {
+            desk.release(key);
+        }
     }
 
     fn hush(&self) {

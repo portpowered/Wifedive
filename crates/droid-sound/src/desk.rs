@@ -6,18 +6,24 @@
 //! next while one plays.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use droid_devices::{Line, RobotError, SOUND_FRAME, Speaker};
 
 #[cfg(doc)]
 use crate::mixer::SOON;
-use crate::mixer::{Delivery, Kind, Mixer, length};
+use crate::mixer::{Begun, Delivery, Kind, Mixer, Voice, length};
 
 /// A speaker that several things can sound on. [`Speaker::play`] plays a whole sound, one at a time.
 pub trait Voices: Speaker {
     /// Whether sounds are mixed: held keys need that.
     fn mixes(&self) -> bool;
+
+    /// Whether a sound of music ends when its key is let go. A speaker that does not mix may still do that.
+    fn holds(&self) -> bool {
+        self.mixes()
+    }
 
     /// Whether a sound goes into the mix now, at once. Otherwise [`Speaker::play`] may hand it over another
     /// way, which can take many seconds.
@@ -37,16 +43,22 @@ pub trait Voices: Speaker {
 
     /// Plays a sound of music over whatever plays, for `key` when letting go of that ends it. It begins at
     /// the sample that is due `at`, or with the next frame when that is [`SOON`] or less away: the frames
-    /// before are on their way to the speaker already.
+    /// before are on their way to the speaker already. The answer tells when it has begun.
     ///
     /// # Errors
     /// [`RobotError::SoundBusy`]: the speaker does not mix, or its line is down.
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError>;
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError>;
 
-    /// Lets go of `key`, and forgets what was to begin for it later: how many sounds that was.
-    fn release(&self, key: usize) -> usize;
+    /// [`Voices::press`] for a sung word: the music is quieter beside it, as beside speech.
+    ///
+    /// # Errors
+    /// As [`Voices::press`].
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError>;
 
-    /// Ends all music, also what was to begin later. Whole sounds and speech play to their end.
+    /// Lets go of `key`, and forgets what was to begin for it later.
+    fn release(&self, key: usize);
+
+    /// Ends all music and singing, also what was to begin later. Whole sounds and speech play to their end.
     fn hush(&self);
 
     /// Whether the line broke off since the last call.
@@ -55,14 +67,22 @@ pub trait Voices: Speaker {
 
 /// Mixes everything that sounds on one open device onto its speaker.
 pub struct Desk {
-    mixer: Mixer,
+    mixer: Arc<Mixer>,
     line: Arc<Through>,
+    /// The line broke off, and nobody has asked since.
+    broke: AtomicBool,
 }
 
 impl Desk {
     #[must_use]
     pub fn new(speaker: Arc<dyn Speaker>) -> Desk {
-        Desk { mixer: Mixer::default(), line: Arc::new(Through(speaker)) }
+        Desk::with_mixer(Arc::default(), speaker)
+    }
+
+    /// The same over a mixer that somebody else plays on too: a speaker takes the frames of one mixer only.
+    #[must_use]
+    pub fn with_mixer(mixer: Arc<Mixer>, speaker: Arc<dyn Speaker>) -> Desk {
+        Desk { mixer, line: Arc::new(Through(speaker)), broke: AtomicBool::default() }
     }
 
     /// How the mixed frames went out so far.
@@ -77,6 +97,16 @@ impl Desk {
         }
         // A robot may take it another way.
         self.line.0.play(pcm).map(|()| length(pcm))
+    }
+
+    fn add(&self, voice: Voice) -> Result<Begun, RobotError> {
+        if !self.line.connected() {
+            return Err(RobotError::SoundBusy);
+        }
+        // The mixer takes nothing until it is asked. This sound may play, and whoever asks next is told all the same.
+        self.broke.fetch_or(self.mixer.failed(), Ordering::AcqRel);
+        let begun = voice.begun();
+        self.mixer.add(&self.line, voice).map(|()| begun).map_err(|_| RobotError::SoundBusy)
     }
 }
 
@@ -99,17 +129,16 @@ impl Voices for Desk {
         self.whole(Kind::Speech, pcm)
     }
 
-    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<(), RobotError> {
-        if !self.line.connected() {
-            return Err(RobotError::SoundBusy);
-        }
-        // An earlier sound that broke off has nothing to do with this one.
-        let _ = self.mixer.failed();
-        self.mixer.play_at(&self.line, sound, at, key).map_err(|_| RobotError::SoundBusy)
+    fn press(&self, sound: Vec<i16>, key: Option<usize>, at: Instant) -> Result<Begun, RobotError> {
+        self.add(Voice::new(Kind::Music, sound, at).held_by(key))
     }
 
-    fn release(&self, key: usize) -> usize {
-        self.mixer.release(key)
+    fn sing(&self, word: Vec<i16>, key: usize, at: Instant) -> Result<Begun, RobotError> {
+        self.add(Voice::new(Kind::Sung, word, at).held_by(Some(key)))
+    }
+
+    fn release(&self, key: usize) {
+        self.mixer.release(key);
     }
 
     fn hush(&self) {
@@ -117,7 +146,7 @@ impl Voices for Desk {
     }
 
     fn broke_off(&self) -> bool {
-        self.mixer.failed()
+        self.broke.swap(false, Ordering::AcqRel) | self.mixer.failed()
     }
 }
 
@@ -198,8 +227,22 @@ mod tests {
         speaker.busy.store(true, Ordering::Release);
         assert_eq!(desk.say(&[1; 9]), Err(RobotError::SoundBusy));
         assert_eq!(desk.play(&[1; 9]), Err(RobotError::SoundBusy));
-        assert_eq!(desk.press(vec![1; 9], None, Instant::now()), Err(RobotError::SoundBusy));
+        assert_eq!(desk.press(vec![1; 9], None, Instant::now()).unwrap_err(), RobotError::SoundBusy);
         assert_eq!(desk.delivery(), Delivery::default());
+    }
+
+    #[test]
+    fn a_mixer_that_two_play_on_sounds_and_ends_as_one() {
+        let speaker = Arc::new(Fake { streams: true, ..Fake::default() });
+        let mixer = Arc::new(Mixer::default());
+        let [one, two] = [(); 2].map(|()| Desk::with_mixer(Arc::clone(&mixer), Arc::clone(&speaker) as Arc<dyn Speaker>));
+        assert!(one.mixes() && one.holds());
+        for desk in [&one, &two] {
+            desk.press(vec![100; 48_000 * 60], Some(1), Instant::now()).unwrap();
+        }
+        until("both at once", || speaker.streamed.lock().unwrap().last() == Some(&200));
+        one.hush();
+        until("both to end", || !mixer.busy());
     }
 
     #[test]
@@ -222,12 +265,19 @@ mod tests {
         // The line is down, but the speaker may take a sound another way.
         assert_eq!(desk.say(&[7; 9]), Ok(Duration::ZERO));
         assert_eq!(*speaker.played.lock().unwrap(), [[7; 9]]);
-        assert_eq!(desk.press(vec![1; 9], None, Instant::now()), Err(RobotError::SoundBusy));
+        assert_eq!(desk.press(vec![1; 9], None, Instant::now()).unwrap_err(), RobotError::SoundBusy);
 
         speaker.down.store(false, Ordering::Release);
         let before = speaker.sent();
         desk.say(&[9; 9]).unwrap();
         until("speech again", || speaker.sent() > before);
         assert!(!desk.broke_off() && desk.delivery().frames == speaker.sent());
+
+        desk.press(vec![100; 48_000 * 60], None, Instant::now()).unwrap();
+        speaker.down.store(true, Ordering::Release);
+        until("the cut to be noticed", || !desk.mixer.busy());
+        speaker.down.store(false, Ordering::Release);
+        desk.press(vec![1; 9], None, Instant::now()).unwrap();
+        assert!(desk.broke_off() && !desk.broke_off(), "a sound after it does not hide it");
     }
 }

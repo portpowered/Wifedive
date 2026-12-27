@@ -1084,8 +1084,8 @@ motion and sound. Real dispatch latency can extend playback. Session macros
 and pins live in `memories/board.json`. Device macros and cue settings live
 under `.ring/` in the session store, keyed by endpoint UUID. They survive
 deletion of an individual session. A session entry takes precedence on name
-collisions. Device macros cannot depend on session entries. No active gesture,
-open recording or unfinished performance is automatically replayed on restart.
+collisions. Device macros cannot depend on session entries. No active gesture
+or open recording is automatically replayed on restart.
 
 `--follow red|green|blue|teal` needs `--seconds` or `--view`. Aim at a single
 distinct colored object. The controller samples fresh frames locally, waits
@@ -1112,14 +1112,27 @@ Live camera audio continues on other tabs and goes to the model throughout
 an agent call. This path never opens the Mac microphone.
 
 The bottom tabs and Tab key switch between the selected device and local
-applications. Start directly with `--application piano`, `clicker`, `notes` or `me`
-to use only local tools. The piano uses the labeled keys or
-`A W S E D F T G Y H U J K` and plays through `afplay` on Mac.
-From Ring or Roborock, Piano defaults to the live camera speaker when
-available. Select **Local**, **Ring** or **Roborock**, or **Both**.
-The camera path mixes overlapping keys before encoding and sends a
-short silence after playback to flush the final samples. **Record performance**
-captures key events for replay and **Save as macro** opens the sound writer.
+applications. Start directly with `--application midi`, `clicker`, `notes` or `me`
+to use only local tools. `piano` is still taken as another name for `midi`.
+
+The MIDI tab is the one a droid has: 16 pads in two banks, eight patterns of
+16 steps, encoders, and two octaves of keys, which `A W S E D F T G Y H U J K`
+play too. Click a pad, then the steps it plays at, then **PLAY**. With **REC**
+on, the keys go into the pattern. **SOUND** puts another sound on a pad: drums,
+and the sound macros of the session and its camera, with the tunes that were
+recorded on the piano this tab replaces. Pads that move a droid are grey here:
+play moves from the Ring tab. The pads and patterns are kept in the session, in
+`memories/midi.json`. A damaged file is set aside beside it.
+
+From Ring or Roborock, the sound defaults to the live camera speaker when
+available. Select **Local**, **Ring** or **Roborock**, or **Both**. On the
+camera alone a pattern plays on and pads repeat with **REPEAT** and **HOLD**.
+This computer plays through `afplay` on Mac, a file at a time, which cannot
+keep a beat: with **Local** and **Both** a pattern plays once, up to 10 s, and
+pads do not repeat. On Linux and Windows **Local** only writes the files. The
+music ends with **Stop audio**, when another tab is opened, when the output changes
+or the camera's speaker breaks off, when the window loses the focus or the pointer leaves
+it with the button down, and after five minutes without a click or a key.
 Application frames come from the selected 960 × 640 panel. The optional
 viewer consumes a copy on the Mac UI thread. No desktop capture or native input
 grant is used. Native computer control uses the separate `computer-use` command.
