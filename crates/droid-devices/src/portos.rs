@@ -99,6 +99,12 @@ impl Held {
             .map_err(|e| RobotError::Unavailable(format!("hold thread: {e}")))?;
         Ok(Held { cancel, thread: Some(thread) })
     }
+
+    /// Whether the hold has ended: nothing keeps the session open any more.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Held {
@@ -902,6 +908,10 @@ impl PortOsCamera {
                 ControllerError::Refused { code, .. } if code == "camera_pin_required" => {
                     RobotError::Unavailable("the robot's camera needs its PIN".into())
                 }
+                // No sound: one that says so elsewhere is about the speaker.
+                ControllerError::Refused { code, .. } if code.to_ascii_lowercase().ends_with("busy") => {
+                    RobotError::Unavailable("the robot's camera is in use, maybe still by a session that was just closed".into())
+                }
                 e => robot_error(e),
             })?;
             answer_sdp(&reply).ok_or_else(|| RobotError::Unavailable("the robot's camera answer has no SDP".into()))
@@ -922,6 +932,12 @@ impl PortOsCamera {
     #[must_use]
     pub fn rtc(&self) -> &RtcCamera {
         &self.rtc
+    }
+
+    /// Whether Port OS has ended a shared session. Of a session of its own nothing is known.
+    #[must_use]
+    pub fn over(&self) -> bool {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(Held::ended)
     }
 
     /// A single bounded step on cameras offering Port OS camera/step-ptz.

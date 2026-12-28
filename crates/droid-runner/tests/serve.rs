@@ -961,6 +961,9 @@ fn a_frozen_camera_stops_the_robot_and_is_opened_again() {
     rig.pass(SECOND * 8);
     until("the robot to be stopped", || rig.device.count("stop") > 0 && !rig.device.sim().moving());
     rig.cannot_drive();
+    assert_eq!(rig.device.opened(), (1, 0), "it may come back by itself");
+    rig.pass(SECOND * 14);
+    until("the camera to be let go", || rig.device.opened().1 == 1);
     rig.device.offline(None);
     rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
     rig.pass(SECOND * 2);
@@ -972,6 +975,28 @@ fn a_frozen_camera_stops_the_robot_and_is_opened_again() {
     rig.pass(MINUTE * 3);
     rig.ends(ExitReason::DeviceLost);
     assert_eq!(rig.device.count("home"), 1, "it may still hear");
+}
+
+#[test]
+fn a_camera_that_comes_back_by_itself_is_kept_and_one_whose_session_is_over_is_not_waited_for() {
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    rig.device.freeze();
+    rig.pass(SECOND * 12);
+    rig.cannot_drive();
+    rig.device.thaw();
+    rig.pass(SECOND * 2);
+    rig.drives();
+    assert_eq!(rig.device.opened(), (1, 0), "a robot refuses a new session for a while after it lost one");
+    assert!(rig.wrote(EventKind::Error, "waiting for it to come back"));
+
+    // At 8 seconds, before a camera that may come back is given up.
+    rig.device.end_camera();
+    rig.pass(SECOND * 8);
+    until("the camera to be let go", || rig.device.opened().1 == 1);
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
+    rig.pass(SECOND * 2);
+    rig.drives();
 }
 
 #[test]
@@ -1135,7 +1160,7 @@ fn a_run_lasts_a_whole_day() {
             }
             assert!(!rig.over(), "over in hour {hour}: {:?}", rig.port_os.exit());
         }
-        rig.device.freeze();
+        rig.device.end_camera();
         rig.pass_until("the camera to be opened again", || rig.device.opened().0 == hour + 1);
         if hour % 6 == 0 {
             rig.model.drop_call("closed");

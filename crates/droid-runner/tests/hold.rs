@@ -13,7 +13,7 @@ use droid_moves::builtins;
 use droid_moves::line::Limits;
 use droid_runner::apps::{ACTIVE, Tab};
 use droid_runner::macros::Book;
-use droid_runner::panel::Panel;
+use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, TaskStatus};
 use portos_testkit::droid::Fault;
@@ -186,6 +186,57 @@ fn a_person_who_takes_over_and_a_task_called_off_end_a_hold() {
     rig.port_os.want(DesiredState::Paused);
     rig.pass_until("the end", || told(&rig).len() == 4);
     assert!(told(&rig)[3].ends_with(": a person has taken over"), "{:?}", told(&rig));
+}
+
+/// The reports of ten seconds.
+fn reports(rig: &Rig) -> usize {
+    let before = rig.port_os.reported();
+    for _ in 0..100 {
+        rig.step(Duration::from_millis(100));
+    }
+    rig.port_os.reported() - before
+}
+
+#[test]
+fn it_reports_often_only_while_something_moves() {
+    let rig = camera(&Plan::default());
+    assert!(reports(&rig) <= 6, "it has done nothing yet");
+    holds(&rig, "nod");
+    assert!(reports(&rig) >= 30, "it nods");
+    rig.port_os.call_off("t1");
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    // The last step may still be on its way.
+    until("few reports after a hold", || reports(&rig) <= 6);
+
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    until("the robot to stand", || !rig.device.sim().moving());
+    until("few reports after a move that ended by itself", || reports(&rig) <= 6);
+
+    // A real vacuum never says that it has arrived.
+    rig.device.hides_its_dock();
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    assert!(reports(&rig) >= 30, "it goes home");
+    rig.pass(MINUTE * 3);
+    assert!(reports(&rig) <= 6, "it is home by now");
+}
+
+#[test]
+fn a_person_who_takes_over_ends_a_hold_within_half_a_second() {
+    let rig = camera(&Plan::default());
+    rig.pass(SECOND * 5);
+    let reported = rig.port_os.reported();
+    rig.pass(SECOND * 4);
+    assert!(rig.port_os.reported() - reported <= 3, "every two seconds while it does nothing");
+    holds(&rig, "nod");
+    rig.pass(SECOND);
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass(SECOND / 2);
+    until("the stop", || rig.device.count("stop") > stops);
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    assert!(told(&rig)[1].ends_with(": a person has taken over"), "{:?}", told(&rig));
 }
 
 #[test]

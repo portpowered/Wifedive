@@ -4,8 +4,9 @@
 left to do or is ended. The container makes outbound connections only and listens on no port.
 
 It is started and ended by a control plane. Everything it needs comes in environment variables when
-it starts; nothing is sent to it later. It reports every two seconds, and each answer says what to do:
-work on tasks, pause while a person drives, answer somebody who wants to watch, or end.
+it starts; nothing is sent to it later. It reports every two seconds, four times a second while the device
+plays, sings or moves, and each answer says what to do: work on tasks, pause while a person drives, answer
+somebody who wants to watch, or end.
 
 ## Build and test
 
@@ -90,7 +91,9 @@ has taken over) or a 409 (the session has ended) ends the run.
 The device is stopped at once, and stays stopped, while the control plane has not answered for 5
 seconds, the camera shows nothing new for 5 seconds, the model is not connected, or a person has taken
 over. A stop the device does not take is sent again. The run then tries
-to mend what broke.
+to mend what broke. A camera that stopped may come back by itself for 20 seconds, unless Port OS has ended its session.
+Then it is opened again. Not before: a robot vacuum that lost its connection for a moment refused a new session for about
+35 seconds more.
 
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
 seconds. A device that is on its way to its dock when its run ends goes on.
@@ -229,6 +232,8 @@ AVX2.
   has the words that began to sound. A long text on few notes holds back what is written after it, which is left out
   after 30 seconds.
 
+Give the container two CPUs if the droid is to sing. The voice takes a whole one while it makes the words, and
+with a limit of one CPU everything else waits with it: beside a real camera, 6% of the music's frames were late.
 Measured on one CPU (Xeon) with the container test's mocks: a short sentence is ready in about a quarter
 of a second, and the picture stays at 30 frames a second meanwhile, with single gaps of up to 80 ms. The
 voice takes 88 MB of the image, and about 150 MB of memory while it speaks. A song needs its words one by one,

@@ -1,5 +1,6 @@
 //! Reports to Port OS on a thread of its own, so that a slow answer never holds up the run.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -11,6 +12,9 @@ use super::time::RunTime;
 
 /// How often the run reports when nothing changes.
 const EVERY: Duration = Duration::from_secs(2);
+/// How often it reports while the device plays, sings or moves. The answers say that a person takes over
+/// or ends the session, and what they hear or see has to stop within a second of that.
+const EVERY_WHILE_ACTIVE: Duration = Duration::from_millis(250);
 /// How long the last report waits for the one before it.
 const LAST_WAIT: Duration = Duration::from_secs(1);
 /// How often the last report is tried.
@@ -25,6 +29,8 @@ struct State {
 
 struct Shared {
     state: Mutex<State>,
+    /// The device plays, sings or moves. Not part of the state: the run tells it on every turn, and must not wait for that.
+    active: AtomicBool,
     wake: Condvar,
 }
 
@@ -38,13 +44,15 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// Reports `STARTING` at once, then every two seconds and whenever the status changes.
+    /// Reports `STARTING` at once, then every two seconds, more often while the device is [active](Reporter::active), and
+    /// whenever the status changes.
     ///
     /// # Errors
     /// The thread could not be started.
     pub fn start(control: Arc<dyn ControlPlane>, time: RunTime) -> std::io::Result<Reporter> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State { status: RunStatus::Starting, changed: false, stopped: false }),
+            active: AtomicBool::new(false),
             wake: Condvar::new(),
         });
         let (tx, answers) = channel();
@@ -61,6 +69,15 @@ impl Reporter {
         if state.status != status {
             state.status = status;
             state.changed = true;
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// Whether the device plays, sings or moves now.
+    pub fn active(&self, active: bool) {
+        if self.shared.active.swap(active, Ordering::AcqRel) != active {
+            // With the lock, or the reporter could begin to wait just after this.
+            let _state = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             self.shared.wake.notify_all();
         }
     }
@@ -119,7 +136,8 @@ fn run(shared: &Shared, control: &dyn ControlPlane, time: &RunTime, tx: &Sender<
         }
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         while !state.changed && !state.stopped {
-            let Some(left) = (sent + EVERY).checked_sub(time.now()).filter(|d| !d.is_zero()) else { break };
+            let every = if shared.active.load(Ordering::Acquire) { EVERY_WHILE_ACTIVE } else { EVERY };
+            let Some(left) = (sent + every).checked_sub(time.now()).filter(|d| !d.is_zero()) else { break };
             let wait = time.block_for(left);
             state = shared.wake.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
         }

@@ -17,6 +17,10 @@ pub const LOST_LIMIT: Duration = Duration::from_secs(120);
 /// How long without a new picture is a stopped camera. A shared camera also stops like this when its
 /// hour is over.
 const FROZEN: Duration = Duration::from_secs(5);
+/// How long a stopped camera may take to come back by itself. A robot vacuum that lost its connection
+/// was back within 12 seconds, but keeps a camera session that was closed meanwhile for about 35 more,
+/// and refuses a new one until then.
+const GIVEN_UP: Duration = Duration::from_secs(20);
 /// How long an opened camera has for its first picture.
 const FIRST_PICTURE: Duration = Duration::from_secs(20);
 /// How long after a failure the next try comes.
@@ -64,7 +68,9 @@ pub enum CameraNews {
     Opened(Arc<dyn OpenDevice>),
     /// Pictures come (again).
     Seeing,
-    /// Pictures stopped. The device is to be stopped and let go; it is being opened again.
+    /// Pictures stopped. The device is to be stopped; they may come back by themselves.
+    Frozen,
+    /// Pictures did not come back. The device is to be stopped and let go; it is being opened again.
     Stopped(Arc<dyn OpenDevice>),
 }
 
@@ -141,17 +147,24 @@ impl CameraWatch {
             }
         } else if let Some(device) = &self.device {
             let pictures = device.pictures();
-            if pictures != self.pictures {
+            if pictures == self.pictures {
+                let still = now.saturating_sub(self.changed_at);
+                if still >= if pictures == 0 { FIRST_PICTURE } else { GIVEN_UP } || (still >= FROZEN && device.over()) {
+                    self.lost_since.get_or_insert(now);
+                    self.retry_at = now;
+                    return Ok(self.device.take().map(CameraNews::Stopped));
+                }
+                if still >= FROZEN && self.lost_since.is_none() {
+                    self.lost_since = Some(now);
+                    return Ok(Some(CameraNews::Frozen));
+                }
+            } else {
                 self.pictures = pictures;
                 self.changed_at = now;
                 self.last_error = None;
                 if self.lost_since.take().is_some() {
                     return Ok(Some(CameraNews::Seeing));
                 }
-            } else if now.saturating_sub(self.changed_at) >= if pictures == 0 { FIRST_PICTURE } else { FROZEN } {
-                self.lost_since.get_or_insert(now);
-                self.retry_at = now;
-                return Ok(self.device.take().map(CameraNews::Stopped));
             }
         } else if now >= self.retry_at {
             let driver = Arc::clone(&self.driver);
