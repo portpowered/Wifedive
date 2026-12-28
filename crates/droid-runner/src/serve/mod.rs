@@ -520,7 +520,8 @@ impl<'a> Run<'a> {
     fn report_often(&self) {
         if let (Some(reporter), Some(live)) = (&self.reporter, &self.live) {
             let app = &live.app;
-            let goes_on = || live.slot.may_move() || app.playing().is_some() || app.singing() || app.controls().status().holding.is_some();
+            // Not `may_move`: that stays on after a move that ended by itself.
+            let goes_on = || app.controls().status().moves() || app.playing().is_some() || app.singing();
             reporter.active(live.slot.held().is_none() && goes_on());
         }
     }

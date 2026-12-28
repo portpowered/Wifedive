@@ -990,9 +990,11 @@ fn a_camera_that_comes_back_by_itself_is_kept_and_one_whose_session_is_over_is_n
     assert_eq!(rig.device.opened(), (1, 0), "a robot refuses a new session for a while after it lost one");
     assert!(rig.wrote(EventKind::Error, "waiting for it to come back"));
 
+    // At 8 seconds, before a camera that may come back is given up.
     rig.device.end_camera();
     rig.pass(SECOND * 8);
-    rig.pass_until("the camera to be opened again", || rig.device.opened() == (2, 1));
+    until("the camera to be let go", || rig.device.opened().1 == 1);
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
     rig.pass(SECOND * 2);
     rig.drives();
 }

@@ -162,6 +162,19 @@ pub struct ControlStatus {
     pub hold_ended: Option<String>,
 }
 
+impl ControlStatus {
+    /// Whether the device moves now, or is about to: a move, a held button or macro, or its way home.
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        self.running.is_some()
+            || self.held.is_some()
+            || self.turning.is_some()
+            || self.queued_ms > 0
+            || self.holding.is_some()
+            || self.going_home
+    }
+}
+
 /// A macro repeated until it is released ([`Controls::hold`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Holding {

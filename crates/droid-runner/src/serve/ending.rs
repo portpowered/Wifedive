@@ -74,6 +74,10 @@ impl Run<'_> {
     pub(super) fn finish(&mut self, end: &End) -> Exit {
         self.told_to_stop();
         self.say_status(RunStatus::Stopping);
+        if let Some(reporter) = &self.reporter {
+            // Nobody acts on the answers any more.
+            reporter.active(false);
+        }
         let mut exit = end.exit.clone();
         let held = self.let_go.take().or_else(|| self.held());
         let halt = self.live.as_ref().and_then(|live| {

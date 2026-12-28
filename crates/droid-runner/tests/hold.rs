@@ -188,6 +188,32 @@ fn a_person_who_takes_over_and_a_task_called_off_end_a_hold() {
     assert!(told(&rig)[3].ends_with(": a person has taken over"), "{:?}", told(&rig));
 }
 
+/// The reports of ten seconds.
+fn reports(rig: &Rig) -> usize {
+    let before = rig.port_os.reported();
+    for _ in 0..100 {
+        rig.step(Duration::from_millis(100));
+    }
+    rig.port_os.reported() - before
+}
+
+#[test]
+fn it_reports_often_only_while_something_moves() {
+    let rig = camera(&Plan::default());
+    assert!(reports(&rig) <= 6, "it has done nothing yet");
+    holds(&rig, "nod");
+    assert!(reports(&rig) >= 30, "it nods");
+    rig.port_os.call_off("t1");
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    // The last step may still be on its way.
+    until("few reports after a hold", || reports(&rig) <= 6);
+
+    let rig = Rig::working(&Plan::default());
+    rig.drives();
+    until("the robot to stand", || !rig.device.sim().moving());
+    until("few reports after a move that ended by itself", || reports(&rig) <= 6);
+}
+
 #[test]
 fn a_person_who_takes_over_ends_a_hold_within_half_a_second() {
     let rig = camera(&Plan::default());
