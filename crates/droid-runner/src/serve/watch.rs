@@ -147,14 +147,7 @@ impl CameraWatch {
             }
         } else if let Some(device) = &self.device {
             let pictures = device.pictures();
-            if pictures != self.pictures {
-                self.pictures = pictures;
-                self.changed_at = now;
-                self.last_error = None;
-                if self.lost_since.take().is_some() {
-                    return Ok(Some(CameraNews::Seeing));
-                }
-            } else {
+            if pictures == self.pictures {
                 let still = now.saturating_sub(self.changed_at);
                 if still >= if pictures == 0 { FIRST_PICTURE } else { GIVEN_UP } || (still >= FROZEN && device.over()) {
                     self.lost_since.get_or_insert(now);
@@ -164,6 +157,13 @@ impl CameraWatch {
                 if still >= FROZEN && self.lost_since.is_none() {
                     self.lost_since = Some(now);
                     return Ok(Some(CameraNews::Frozen));
+                }
+            } else {
+                self.pictures = pictures;
+                self.changed_at = now;
+                self.last_error = None;
+                if self.lost_since.take().is_some() {
+                    return Ok(Some(CameraNews::Seeing));
                 }
             }
         } else if now >= self.retry_at {
