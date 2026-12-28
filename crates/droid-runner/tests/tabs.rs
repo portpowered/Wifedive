@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use droid_apps::bench::spot;
 use droid_model::Key;
-use droid_runner::apps::{ACTIVE, Tab};
+use droid_runner::apps::{ACTIVE, QUIETER, Tab};
 use droid_runner::moves::Motion;
 use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
@@ -205,6 +205,48 @@ fn a_pattern_plays_on_any_tab_until_it_is_ended_and_is_there_in_the_next_run() {
     let played = rig.device.streamed().len();
     rig.clicks_on(Tab::Midi, "PLAY");
     sounds(&rig, played + 48_000 * 2);
+}
+
+/// The loudest sample of a pattern that begins now.
+fn plays_as_loud_as(rig: &mut Rig) -> u16 {
+    let from = rig.device.streamed().len();
+    rig.clicks_on(Tab::Midi, "PLAY");
+    sounds(rig, from + 48_000);
+    rig.clicks_on(Tab::Midi, "PLAY");
+    falls_silent(rig);
+    rig.device.streamed()[from..].iter().map(|x| x.unsigned_abs()).max().unwrap()
+}
+
+#[test]
+fn the_droid_turns_its_volume_down_and_the_next_run_is_as_quiet() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "step 1");
+    let loud = plays_as_loud_as(&mut rig);
+    for _ in 0..5 {
+        assert!(rig.model.click(spot(Panel::new(1024, 576).scale().rect(QUIETER))));
+    }
+    let half = plays_as_loud_as(&mut rig);
+    assert!(half.abs_diff(loud / 2) <= 2, "{half} of {loud}");
+
+    rig.device.end_camera();
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
+    rig.pass(support::SECOND * 2);
+    rig.opens(Tab::Drive);
+    rig.drives();
+    rig.opens(Tab::Midi);
+    let reopened = plays_as_loud_as(&mut rig);
+    assert!(reopened.abs_diff(half) <= 2, "{reopened} after {half}");
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+
+    let mut rig = rig.next(|rig| rig.port_os.ask("t2", "play it again"));
+    rig.ready();
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    let again = plays_as_loud_as(&mut rig);
+    assert!(again.abs_diff(half) <= 2, "{again} after {half}");
 }
 
 #[test]

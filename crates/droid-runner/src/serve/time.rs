@@ -50,6 +50,12 @@ impl RunTime {
     pub fn at(&self, day: OffsetDateTime) -> Duration {
         (day - self.zero).try_into().unwrap_or(Duration::ZERO)
     }
+
+    /// How long ago a time of day was; zero for one to come.
+    #[must_use]
+    pub fn since(&self, day: OffsetDateTime) -> Duration {
+        (self.zero + self.now() - day).try_into().unwrap_or(Duration::ZERO)
+    }
 }
 
 /// The time of day when `clock` read zero. The one look at the wall clock: what Port OS gives as a

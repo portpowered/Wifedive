@@ -6,7 +6,7 @@
 //! next while one plays.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use droid_devices::{Line, RobotError, SOUND_FRAME, Speaker};
@@ -61,6 +61,10 @@ pub trait Voices: Speaker {
     /// Ends all music and singing, also what was to begin later. Whole sounds and speech play to their end.
     fn hush(&self);
 
+    /// How loud everything is from now on, in percent; 100 at first. A whole sound that a speaker which does not mix
+    /// has taken stays as it is.
+    fn set_volume(&self, percent: u32);
+
     /// Whether the line broke off since the last call.
     fn broke_off(&self) -> bool;
 }
@@ -71,6 +75,8 @@ pub struct Desk {
     line: Arc<Through>,
     /// The line broke off, and nobody has asked since.
     broke: AtomicBool,
+    /// For sounds that do not go through the mixer, in percent.
+    volume: AtomicU32,
 }
 
 impl Desk {
@@ -82,7 +88,7 @@ impl Desk {
     /// The same over a mixer that somebody else plays on too: a speaker takes the frames of one mixer only.
     #[must_use]
     pub fn with_mixer(mixer: Arc<Mixer>, speaker: Arc<dyn Speaker>) -> Desk {
-        Desk { mixer, line: Arc::new(Through(speaker)), broke: AtomicBool::default() }
+        Desk { mixer, line: Arc::new(Through(speaker)), broke: AtomicBool::default(), volume: AtomicU32::new(100) }
     }
 
     /// How the mixed frames went out so far.
@@ -96,7 +102,14 @@ impl Desk {
             return self.mixer.whole(&self.line, kind, pcm).ok_or(RobotError::SoundBusy);
         }
         // A robot may take it another way.
-        self.line.0.play(pcm).map(|()| length(pcm))
+        let volume = i32::try_from(self.volume.load(Ordering::Relaxed)).unwrap_or(100);
+        let played = if volume == 100 {
+            self.line.0.play(pcm)
+        } else {
+            let quieter: Vec<i16> = pcm.iter().map(|x| i16::try_from(i32::from(*x) * volume / 100).unwrap_or_default()).collect();
+            self.line.0.play(&quieter)
+        };
+        played.map(|()| length(pcm))
     }
 
     fn add(&self, voice: Voice) -> Result<Begun, RobotError> {
@@ -143,6 +156,12 @@ impl Voices for Desk {
 
     fn hush(&self) {
         self.mixer.hush();
+    }
+
+    fn set_volume(&self, percent: u32) {
+        let percent = percent.min(100);
+        self.volume.store(percent, Ordering::Relaxed);
+        self.mixer.set_volume(percent);
     }
 
     fn broke_off(&self) -> bool {
@@ -224,6 +243,9 @@ mod tests {
         assert_eq!(desk.say(&[1; 4800]), Ok(Duration::from_millis(100)));
         assert_eq!(desk.play(&[2; 9]), Ok(()));
         assert_eq!(*speaker.played.lock().unwrap(), [vec![1; 4800], vec![2; 9]]);
+        desk.set_volume(30);
+        assert_eq!(desk.play(&[-1000; 9]), Ok(()));
+        assert_eq!(speaker.played.lock().unwrap().pop(), Some(vec![-300; 9]));
         speaker.busy.store(true, Ordering::Release);
         assert_eq!(desk.say(&[1; 9]), Err(RobotError::SoundBusy));
         assert_eq!(desk.play(&[1; 9]), Err(RobotError::SoundBusy));

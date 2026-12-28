@@ -121,6 +121,10 @@ nor changed.
 - **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
   and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
 
+Under the tabs, on each, are a clock and the volume. The clock says how long the session has been on, also when another
+container has taken over: the agent has no other sense of time. The volume is that of all the agent plays and says, 0 to
+100% in steps of 10, and is kept for the device. A robot that has been sent a sound plays it as loud as it was sent.
+
 What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
 move, a key, or a line being drawn. STOP and a person taking over also end the music on a camera; a
 robot plays a sound it was sent to its end. What is typed on
@@ -152,6 +156,7 @@ history/{model}/{run}-{save}/state.json                            what the save
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
 notebook/notebook.json, notebook/{id}.png                          what the agent wrote on its Notes tab
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
+devices/{endpoint}/volume.json                                     how loud the agent is on it: {"volume": 80}
 logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log
 traces/{session}/{run}-{piece}.jsonl                               what the model was told and did
 recordings/{session}/{run}-{piece}.mp4                             what the model saw and heard
@@ -164,8 +169,9 @@ whole and that its model takes, tells the agent what happened after it, and says
 when memory was lost.
 
 `{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
-none, but for the notebook and `macros.json`: this one is replaced whole, by way of `macros.json.tmp`, and one that
-cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on).
+none, but for the notebook, the volume and `macros.json`: this one is replaced whole, by way of `macros.json.tmp`, and one that
+cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on). `volume.json` is replaced whole too; one that
+cannot be read counts as 100%.
 
 The notebook is the agent's, whatever device it is on. A run copies it when it starts, and writes it back
 within 10 seconds of a change and when it ends. A picture that is not in it any more is deleted. A notebook

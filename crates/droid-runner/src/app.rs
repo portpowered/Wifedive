@@ -379,6 +379,17 @@ impl App {
         self.shared.apps().notebook_stored(ok)
     }
 
+    /// How loud the droid is, in percent, if that has changed since the last time.
+    #[must_use]
+    pub fn volume_changes(&self) -> Option<u32> {
+        self.shared.apps().volume_changes()
+    }
+
+    /// The volume could not be written where it is kept: [`App::volume_changes`] tells it again.
+    pub fn volume_unsaved(&self) {
+        self.shared.apps().volume_unsaved();
+    }
+
     /// Panels drawn so far.
     #[must_use]
     pub fn painted(&self) -> u64 {
@@ -672,6 +683,10 @@ impl PanelInput {
             }
             Under::Active(what) => {
                 s.apps().end(what);
+                false
+            }
+            Under::Quieter | Under::Louder => {
+                s.apps().turn_volume(what == Under::Louder);
                 false
             }
         };

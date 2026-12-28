@@ -64,7 +64,7 @@ use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
 use self::tasks::{OBEY_STOP, Tasks, behavior};
-use self::time::RunTime;
+use self::time::{RunTime, parse};
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
 use crate::apps::Given;
@@ -208,6 +208,16 @@ impl From<Fatal> for End {
     }
 }
 
+/// What the agent's tabs begin with, until the panel has it: of the apps that are on, what they kept.
+struct Kept {
+    midi: Option<midi::Found>,
+    notebook: Option<Found>,
+    /// How loud the agent is on this device, in percent.
+    volume: u32,
+    /// When the session began, if an earlier run did that.
+    began: Option<::time::OffsetDateTime>,
+}
+
 /// The panel and the device behind it, from the first time the device opens.
 struct Live {
     app: Arc<App>,
@@ -278,8 +288,7 @@ struct Run<'a> {
     accepted: bool,
     /// Port OS answers, and no other run may have the agent's folder now.
     in_charge: bool,
-    /// The agent's pads and its notebook as they were found, of the apps that are on, until the panel has them.
-    kept: Option<(Option<midi::Found>, Option<Found>)>,
+    kept: Option<Kept>,
     /// The agent gets no more tasks: the session is about to end.
     closing: bool,
     forgot: bool,
@@ -396,7 +405,7 @@ impl<'a> Run<'a> {
         if !events.is_empty() {
             self.background.push_str("\n\nWhat happened lately, oldest first:");
             // A droid whose MIDI tab is off knows of no patterns.
-            let midi = self.kept.as_ref().is_some_and(|(midi, _)| midi.is_some());
+            let midi = self.kept.as_ref().is_some_and(|kept| kept.midi.is_some());
             for event in events.iter().filter(|event| midi || !event.summary.starts_with(PLAYED)) {
                 let _ = write!(self.background, "\n- {}: {}", event.occurred_at, event.summary);
             }
@@ -410,7 +419,12 @@ impl<'a> Run<'a> {
             tracing::warn!(name, "an app that this version does not have is left out");
         }
         let [midi, notes] = APPS.map(|app| self.env.apps.as_ref().is_none_or(|on| on.iter().any(|name| name == app)));
-        self.kept = Some((midi.then(|| self.open_midi()), notes.then(|| self.open_notebook())));
+        self.kept = Some(Kept {
+            midi: midi.then(|| self.open_midi()),
+            notebook: notes.then(|| self.open_notebook()),
+            volume: self.folder.volume(&self.env.endpoint_id),
+            began: self.folder.session_began().and_then(|day| parse(&day)),
+        });
     }
 
     fn open_midi(&self) -> midi::Found {
@@ -754,11 +768,12 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
-        if let Some((midi, notebook)) = self.kept.take() {
+        if let Some(Kept { midi, notebook, volume, began }) = self.kept.take() {
             let running = self.running(&app, speech.is_some());
+            let before = began.map_or(self.time.now(), |day| self.time.since(day));
             app.offer_apps(
                 Arc::clone(slot) as _,
-                Given { midi, notebook, voice: speech.is_some(), running, store: Arc::clone(&self.saved) as _ },
+                Given { midi, notebook, voice: speech.is_some(), volume, before, running, store: Arc::clone(&self.saved) as _ },
             );
         }
         self.live = Some(Live { app, slot: Arc::clone(slot), speech });
@@ -1097,6 +1112,15 @@ impl<'a> Run<'a> {
                 }
                 if app.midi_stored(saved.is_ok()) {
                     journal.note(EventKind::Error, "The pads and patterns could not be saved", None);
+                }
+            });
+        }
+        if let Some(volume) = app.volume_changes() {
+            let (app, endpoint) = (Arc::clone(&app), self.env.endpoint_id.clone());
+            self.keeper.run(move |folder| {
+                if let Err(e) = folder.save_volume(&endpoint, volume) {
+                    tracing::warn!(error = %e, "the volume could not be written");
+                    app.volume_unsaved();
                 }
             });
         }
