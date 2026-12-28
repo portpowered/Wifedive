@@ -109,7 +109,7 @@ impl Shared {
         }
         // With the state locked: a hold that comes on after this look is followed by a hush.
         let mut state = self.state();
-        if state.closed || self.slot.held().is_some() {
+        if state.closed || self.slot.silenced() {
             return;
         }
         if state.waiting.len() >= WAITING_MAX {

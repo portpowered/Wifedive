@@ -2,7 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,27 @@ fn a_report_is_answered_with_what_to_do() {
     let exit = Exit { reason: ExitReason::UserStopped, message: "The session was stopped".into() };
     control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }).unwrap();
     assert_eq!(script.exit(), Some(exit));
+}
+
+/// The run stops the music and every move after five seconds without an answer.
+#[test]
+fn a_report_that_is_lost_on_the_way_is_given_up_in_time_for_the_next_one() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answers = std::thread::spawn(move || {
+        // Takes the first report and never answers it.
+        let _lost = listener.accept().unwrap();
+        let (mut next, _) = listener.accept().unwrap();
+        let _ = next.read(&mut [0; 4096]).unwrap();
+        next.write_all(b"HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\n\r\n").unwrap();
+    });
+    let control = HttpControlPlane::new(&url, "run-1", "report").unwrap();
+    let running = Report { status: RunStatus::Running, exit: None };
+    let began = Instant::now();
+    assert!(matches!(control.report(&running), Err(RunCallError::Unavailable(_))));
+    assert_eq!(control.report(&running), Err(RunCallError::SessionEnded), "the next one has a connection of its own");
+    assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+    answers.join().unwrap();
 }
 
 #[test]

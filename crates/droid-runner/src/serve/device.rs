@@ -40,6 +40,13 @@ impl Hold {
             Hold::Ending => "the run is ending: moving is off",
         }
     }
+
+    /// Whether the device makes no sound either. Without a picture it must not move, but nothing speaks against
+    /// music: the picture of a vacuum freezes for some seconds now and then, while its connection stands.
+    #[must_use]
+    pub fn silences(self) -> bool {
+        self != Hold::Blind
+    }
 }
 
 /// Where remote control of the open device stands.
@@ -100,11 +107,18 @@ impl State {
         self.may_move = true;
         self.motions += 1;
     }
+
+    fn free_desk(&self) -> Result<&Arc<Desk>, RobotError> {
+        match self.holds.iter().filter(|hold| hold.silences()).max() {
+            Some(hold) => Err(refused(*hold)),
+            None => self.open.as_ref().map(|open| &open.desk).ok_or_else(|| refused(Hold::Blind)),
+        }
+    }
 }
 
 /// The device behind the panel: a robot, a camera and a speaker that stay the same for the panel
-/// while the open device behind them is replaced. While a [`Hold`] is on, moves and sounds are
-/// refused here and nothing is sent; a stop always goes through.
+/// while the open device behind them is replaced. While a [`Hold`] is on, moves are refused here, and
+/// sounds unless it [lets the device sound](Hold::silences), and nothing is sent; a stop always goes through.
 ///
 /// Remote control is entered with the first move and not before: entering it takes a vacuum off
 /// its dock.
@@ -222,7 +236,9 @@ impl DeviceSlot {
         if on && !was {
             state.holds.push(hold);
             // With the state locked: no key can start in between.
-            if let Some(open) = &state.open {
+            if hold.silences()
+                && let Some(open) = &state.open
+            {
                 open.desk.hush();
             }
         } else if !on {
@@ -235,6 +251,12 @@ impl DeviceSlot {
     #[must_use]
     pub fn held(&self) -> Option<Hold> {
         self.state().holds.iter().max().copied()
+    }
+
+    /// Whether one of them [silences](Hold::silences) it too.
+    #[must_use]
+    pub fn silenced(&self) -> bool {
+        self.state().holds.iter().any(|hold| hold.silences())
     }
 
     /// Whether the device was driven, in this run or an earlier one, and not sent home since.
@@ -368,23 +390,16 @@ impl DeviceSlot {
         self.state().open.as_ref().map(|open| Arc::clone(&open.desk))
     }
 
-    /// The desk, when nothing holds the device.
+    /// The desk, when nothing silences the device.
     fn free_desk(&self) -> Result<Arc<Desk>, RobotError> {
-        match self.held() {
-            Some(hold) => Err(refused(hold)),
-            None => self.desk().ok_or_else(|| refused(Hold::Blind)),
-        }
+        self.state().free_desk().cloned()
     }
 
-    /// Plays music on the desk when nothing holds the device. Locked to the end: a hold that comes on after this look
+    /// Plays music on the desk when nothing silences the device. Locked to the end: a hold that comes on after this look
     /// finds the sound, and ends it.
     fn on_free_desk(&self, play: impl FnOnce(&Desk) -> Result<Begun, RobotError>) -> Result<Begun, RobotError> {
         let state = self.state();
-        match (state.holds.iter().max(), &state.open) {
-            (Some(hold), _) => Err(refused(*hold)),
-            (None, None) => Err(refused(Hold::Blind)),
-            (None, Some(open)) => play(&open.desk),
-        }
+        play(state.free_desk()?)
     }
 
     /// The robot, when nothing holds it.
@@ -571,7 +586,7 @@ impl Speaker for DeviceSlot {
     }
 }
 
-/// The desk of the device in the slot, shut while the device is held.
+/// The desk of the device in the slot, shut while a hold [silences](Hold::silences) the device.
 impl Voices for DeviceSlot {
     fn mixes(&self) -> bool {
         self.desk().is_some_and(|desk| desk.mixes())
