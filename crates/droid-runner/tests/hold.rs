@@ -189,6 +189,23 @@ fn a_person_who_takes_over_and_a_task_called_off_end_a_hold() {
 }
 
 #[test]
+fn a_person_who_takes_over_ends_a_hold_within_half_a_second() {
+    let rig = camera(&Plan::default());
+    rig.pass(SECOND * 5);
+    let reported = rig.port_os.reported();
+    rig.pass(SECOND * 4);
+    assert!(rig.port_os.reported() - reported <= 3, "every two seconds while it does nothing");
+    holds(&rig, "nod");
+    rig.pass(SECOND);
+    let stops = rig.device.count("stop");
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass(SECOND / 2);
+    until("the stop", || rig.device.count("stop") > stops);
+    rig.pass_until("the end", || told(&rig).len() == 2);
+    assert!(told(&rig)[1].ends_with(": a person has taken over"), "{:?}", told(&rig));
+}
+
+#[test]
 fn a_command_that_fails_ends_a_hold_and_has_a_line_of_its_own() {
     let rig = camera(&Plan::default());
     holds(&rig, "nod");

@@ -64,6 +64,7 @@ struct Shared {
     sim: Arc<LocalSim>,
     script: Mutex<Script>,
     frozen: AtomicBool,
+    over: AtomicBool,
 }
 
 /// A robot in a simulated room, opened as a runner opens a device. Clones share it.
@@ -80,7 +81,7 @@ impl ScriptedDevice {
     #[must_use]
     pub fn new() -> ScriptedDevice {
         let sim = LocalSim::start(World::demo(), Bounds::default());
-        ScriptedDevice(Arc::new(Shared { sim, script: Mutex::default(), frozen: AtomicBool::new(false) }))
+        ScriptedDevice(Arc::new(Shared { sim, script: Mutex::default(), frozen: AtomicBool::new(false), over: AtomicBool::new(false) }))
     }
 
     /// The simulated robot itself, for where it is.
@@ -104,9 +105,20 @@ impl ScriptedDevice {
         lock(&self.0.script).offline = e;
     }
 
-    /// The camera shows nothing new until it is opened again.
+    /// The camera shows nothing new until it [thaws](ScriptedDevice::thaw) or is opened again.
     pub fn freeze(&self) {
         self.0.frozen.store(true, Ordering::Release);
+    }
+
+    /// Pictures come again by themselves.
+    pub fn thaw(&self) {
+        self.0.frozen.store(false, Ordering::Release);
+    }
+
+    /// The camera session ends: it shows nothing new until it is opened again, and says so.
+    pub fn end_camera(&self) {
+        self.freeze();
+        self.0.over.store(true, Ordering::Release);
     }
 
     pub fn fault(&self, fault: Option<Fault>) {
@@ -192,6 +204,7 @@ impl DeviceDriver for ScriptedDevice {
         }
         script.opened += 1;
         self.0.frozen.store(false, Ordering::Release);
+        self.0.over.store(false, Ordering::Release);
         Ok(Box::new(Session { shared: Arc::clone(&self.0), pictures: AtomicU64::new(0), closed: AtomicBool::new(false) }))
     }
 }
@@ -215,6 +228,10 @@ impl OpenDevice for Session {
             return self.pictures.load(Ordering::Acquire);
         }
         self.pictures.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn over(&self) -> bool {
+        self.shared.over.load(Ordering::Acquire)
     }
 
     fn hear(&self, sink: MicSink) -> Option<MicPump> {

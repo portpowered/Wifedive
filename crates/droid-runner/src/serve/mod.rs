@@ -461,6 +461,7 @@ impl<'a> Run<'a> {
         self.show_note();
         self.check_time(now)?;
         self.stop_again(now);
+        self.report_often();
         self.write_down(now);
         Ok(())
     }
@@ -512,6 +513,15 @@ impl<'a> Run<'a> {
         {
             live.app.controls().stop();
             self.due.stop = now + STOP_EVERY;
+        }
+    }
+
+    /// Reports more often while there is something for a person to stop.
+    fn report_often(&self) {
+        if let (Some(reporter), Some(live)) = (&self.reporter, &self.live) {
+            let app = &live.app;
+            let goes_on = || live.slot.may_move() || app.playing().is_some() || app.singing() || app.controls().status().holding.is_some();
+            reporter.active(live.slot.held().is_none() && goes_on());
         }
     }
 
@@ -681,6 +691,10 @@ impl<'a> Run<'a> {
             Some(CameraNews::Seeing) => {
                 self.hold(Hold::Blind, false);
                 tracing::info!("the camera is on");
+            }
+            Some(CameraNews::Frozen) => {
+                self.hold(Hold::Blind, true);
+                self.journal.note(EventKind::Error, "The camera stopped; waiting for it to come back", None);
             }
             Some(CameraNews::Stopped(device)) => {
                 self.hold(Hold::Blind, true);
