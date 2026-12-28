@@ -13,7 +13,7 @@ use droid_runner::moves::Motion;
 use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus};
-use support::{Plan, Rig, middle, place, until};
+use support::{Plan, Rig, SECOND, middle, place, until};
 
 fn types(rig: &Rig, text: &str) {
     assert!(rig.model.text(text), "no call to type in");
@@ -167,6 +167,30 @@ fn has_step(rig: &Rig, step: usize) -> bool {
         let kept: serde_json::Value = serde_json::from_str(&text).unwrap();
         kept["patterns"][0]["hits"].as_array().unwrap().iter().any(|hit| hit["step"] == step)
     })
+}
+
+#[test]
+fn a_pattern_goes_on_while_the_picture_freezes_and_ends_when_the_camera_is_given_up() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "step 1");
+    rig.clicks_on(Tab::Midi, "PLAY");
+    sounds(&rig, 0);
+
+    rig.device.freeze();
+    rig.pass_until("the picture to be missed", || rig.wrote(EventKind::Error, "waiting for it to come back"));
+    rig.cannot_drive();
+    // A beat is 2.4 s after the one before it, and only the pattern plays: it was not started again.
+    sounds(&rig, rig.device.streamed().len() + 48_000 * 5);
+    rig.device.thaw();
+    rig.pass(SECOND * 2);
+    sounds(&rig, rig.device.streamed().len() + 48_000 * 5);
+    assert_eq!(rig.device.opened(), (1, 0));
+
+    rig.device.freeze();
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
+    falls_silent(&rig);
 }
 
 #[test]

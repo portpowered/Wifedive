@@ -92,6 +92,8 @@ The device is stopped at once, and stays stopped, while the control plane has no
 seconds, the camera shows nothing new for 5 seconds, the model is not connected, or a person has taken
 over. A stop the device does not take is sent again. The run then tries
 to mend what broke. A camera that stopped may come back by itself for 20 seconds, unless Port OS has ended its session.
+Meanwhile the device does not move, but music and speech go on: the picture of a vacuum freezes for some seconds now and
+then, while its connection stands. They end when the camera is given up.
 Then it is opened again. Not before: a robot vacuum that lost its connection for a moment refused a new session for about
 35 seconds more.
 

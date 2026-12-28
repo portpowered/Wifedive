@@ -19,6 +19,9 @@ use crate::Endpoints;
 
 /// How long one call may take. A report that hangs must not eat the time the next ones have.
 const CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// The same for a report that is not the last. The run stops everything after five seconds without an answer, so one that is lost
+/// on the way is given up in time for two more, each on a connection of its own. An answer takes milliseconds.
+const REPORT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The longest answer read: four offers of 64 KiB and the tasks fit many times over.
 const ANSWER_MAX: usize = 4 * 1024 * 1024;
 
@@ -240,6 +243,8 @@ impl HttpControlPlane {
             .user_agent(concat!("portos-droid-runner/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(CALL_TIMEOUT)
+            // A call that is given up closes its connection, and the next one does not wait behind it.
+            .http1_only()
             .build()
             .map_err(|e| failed(e.to_string()))?;
         // Two threads: a viewer's answer never waits for a slow report, or the other way round.
@@ -295,7 +300,10 @@ impl HttpControlPlane {
 impl ControlPlane for HttpControlPlane {
     fn report(&self, report: &Report) -> Result<Directions, RunCallError> {
         let body = serde_json::to_value(report).map_err(|e| RunCallError::Unavailable(e.to_string()))?;
-        let answer = self.post("reports", &body).map_err(|e| match e {
+        // The last one has nothing after it to make up for it.
+        let limit = if report.exit.is_none() { REPORT_TIMEOUT } else { CALL_TIMEOUT };
+        let request = self.request(reqwest::Method::POST, "reports").timeout(limit).body(body.to_string());
+        let answer = self.send(request, &[]).map_err(|e| match e {
             // A report names no viewer: the run itself is not there.
             RunCallError::ViewerGone => RunCallError::Rejected(404),
             e => e,

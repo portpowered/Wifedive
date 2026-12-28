@@ -82,7 +82,7 @@ const QUIET_LIMIT: Duration = Duration::from_mins(10);
 /// How long the model must have done nothing, free to act, for its tasks to count as done: it does not
 /// say so itself, and a task that stays open is handed to it again by the next run.
 const FINISHED_AFTER: Duration = Duration::from_secs(15);
-/// How long without an answer from Port OS stops the device: two reports missed.
+/// How long without an answer from Port OS stops the device: three reports in a row that got lost.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 /// How long without one ends the run.
 const OFFLINE_LIMIT: Duration = Duration::from_secs(120);
@@ -514,11 +514,20 @@ impl<'a> Run<'a> {
             let why = hold.why();
             let short = why.split_once(':').map_or(why, |(what, _)| what);
             live.app.controls().stop_because(short);
-            live.app.hush(short);
+            if hold.silences() {
+                self.hush(short);
+            }
+            self.due.stop = self.time.now() + STOP_EVERY;
+        }
+    }
+
+    /// Ends the music and what is being said.
+    fn hush(&self, why: &str) {
+        if let Some(live) = &self.live {
+            live.app.hush(why);
             if let Some(speech) = &live.speech {
                 speech.hush();
             }
-            self.due.stop = self.time.now() + STOP_EVERY;
         }
     }
 
@@ -721,6 +730,8 @@ impl<'a> Run<'a> {
             }
             Some(CameraNews::Stopped(device)) => {
                 self.hold(Hold::Blind, true);
+                // Its speaker goes with it.
+                self.hush("the camera has stopped");
                 self.journal.note(EventKind::Error, "The camera stopped; opening it again", None);
                 let slot = self.live.as_ref().map(|live| Arc::clone(&live.slot));
                 if let Some(slot) = &slot {
