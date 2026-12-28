@@ -233,6 +233,8 @@ impl Voices for Rig {
             camera.hush();
         }
     }
+    /// This panel has no such button.
+    fn set_volume(&self, _: u32) {}
     /// The panel asks the camera itself, see [`Panel::midi_tick`]: its controller has to know too.
     fn broke_off(&self) -> bool {
         false

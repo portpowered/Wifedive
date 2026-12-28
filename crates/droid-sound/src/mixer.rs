@@ -33,6 +33,8 @@ const SHORTEST: usize = 5760;
 /// How long everything else takes to go down to half its loudness when speech begins, and to come
 /// back after it, in samples (50 ms).
 const DUCK: i64 = 2400;
+/// The whole of a sound, in the parts that the volume counts in: 50 ms of samples.
+const FULL: i32 = 2400;
 
 /// How a mixer's frames went out. Nothing of what they sound like.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,6 +160,9 @@ pub(crate) struct Mix {
     level: i32,
     /// How far everything but speech is turned down: none at 0, half at [`DUCK`].
     duck: i64,
+    /// How much of the sound is taken away, of [`FULL`]: what is asked for, and where it is on the way there.
+    quieter: i32,
+    taken: i32,
     tail: Option<Instant>,
     failed: bool,
     closed: bool,
@@ -165,6 +170,14 @@ pub(crate) struct Mix {
 }
 
 impl Mix {
+    /// How loud everything is, in percent. A change takes [`FULL`] samples at most, so it makes no click.
+    pub(crate) fn set_volume(&mut self, percent: u32) {
+        self.quieter = FULL - i32::try_from(percent.min(100)).unwrap_or(100) * FULL / 100;
+        if self.idle() {
+            self.taken = self.quieter;
+        }
+    }
+
     /// The frame that plays at `at`; `None` when nothing does.
     pub(crate) fn frame(&mut self, at: Instant) -> Option<[i16; FRAME]> {
         let mut sum = [0_i32; FRAME];
@@ -197,6 +210,7 @@ impl Mix {
         } else {
             self.level = 0;
             self.duck = 0;
+            self.taken = self.quieter;
             return None;
         }
         for (total, &said) in sum.iter_mut().zip(&speech) {
@@ -204,7 +218,12 @@ impl Mix {
             let others = i64::from(*total) * (2 * DUCK - self.duck) / (2 * DUCK);
             *total = i32::try_from(others).unwrap_or_default() + said;
         }
-        Some(limit(&sum, &mut self.level))
+        let mut frame = limit(&sum, &mut self.level);
+        for x in &mut frame {
+            self.taken += (self.quieter - self.taken).signum();
+            *x = i16::try_from(i32::from(*x) * (FULL - self.taken) / FULL).unwrap_or_default();
+        }
+        Some(frame)
     }
 
     /// Hands over the frames up to [`LEAD`] from `now`; `false` when one was not taken.
@@ -354,6 +373,11 @@ pub struct Mixer {
 impl Mixer {
     fn state(&self) -> MutexGuard<'_, Mix> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How loud everything is from now on, in percent.
+    pub fn set_volume(&self, percent: u32) {
+        self.state().set_volume(percent);
     }
 
     /// Whether a sound plays, waits, or has not reached the speaker yet.

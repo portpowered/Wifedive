@@ -98,6 +98,10 @@ impl Voices for Tape {
         self.state().0.hush();
     }
 
+    fn set_volume(&self, percent: u32) {
+        self.state().0.set_volume(percent);
+    }
+
     fn broke_off(&self) -> bool {
         false
     }
@@ -106,6 +110,28 @@ impl Voices for Tape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_volume_is_that_of_everything_and_changes_without_a_click() {
+        let tape = Tape::default();
+        tape.set_volume(50);
+        tape.press(vec![1000; 48_000], None, tape.now()).unwrap();
+        tape.say(&vec![4000; 48_000]).unwrap();
+        let play = |turns| (0..turns).for_each(|_| tape.turn());
+        play(20);
+        let level = || *tape.heard().last().unwrap();
+        assert_eq!(level(), 2250, "speech, and half the music under it, at half");
+        tape.set_volume(0);
+        play(5);
+        assert_eq!(level(), 0);
+        tape.set_volume(250);
+        play(5);
+        assert_eq!(level(), 4500, "no louder than it is");
+        let heard = tape.heard();
+        let steps = heard[5760..].windows(2).map(|w| (w[1] - w[0]).abs()).max();
+        assert!(steps <= Some(4), "{steps:?}");
+        assert_eq!(heard[3840], 2499, "set in silence, it is there from the first sample");
+    }
 
     #[test]
     fn a_sound_is_on_the_tape_where_it_was_played() {

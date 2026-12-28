@@ -70,6 +70,8 @@ struct State {
     open: Option<Open>,
     /// How the sound went out on the desks of devices that are no longer open.
     delivered: Delivery,
+    /// How loud its desk is, and the next one's, in percent.
+    volume: u32,
     /// The robot last in the slot: it can be sent home when its camera is gone.
     last_robot: Arc<dyn Robot>,
     holds: Vec<Hold>,
@@ -136,6 +138,7 @@ impl DeviceSlot {
             state: Mutex::new(State {
                 open: Some(open),
                 delivered: Delivery::default(),
+                volume: 100,
                 last_robot: Arc::clone(&robot),
                 holds: Vec::new(),
                 driving: Driving::Off,
@@ -191,6 +194,7 @@ impl DeviceSlot {
         let mut state = self.state();
         if let Some(open) = &open {
             state.last_robot = Arc::clone(&open.robot);
+            open.desk.set_volume(state.volume);
         }
         let before = std::mem::replace(&mut state.open, open);
         if let Some(before) = &before {
@@ -598,6 +602,15 @@ impl Voices for DeviceSlot {
     fn hush(&self) {
         if let Some(desk) = self.desk() {
             desk.hush();
+        }
+    }
+
+    /// Also while the device is held or away: it is a setting, and sounds nothing.
+    fn set_volume(&self, percent: u32) {
+        let mut state = self.state();
+        state.volume = percent;
+        if let Some(open) = &state.open {
+            open.desk.set_volume(percent);
         }
     }
 

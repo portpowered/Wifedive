@@ -34,6 +34,8 @@ pub const TILT_DEG: u32 = 20;
 /// The status lines: their left edge, and the top of the first.
 const STATUS_X: u32 = 12;
 const STATUS_Y: u32 = 662;
+/// The top of the first on a panel with tabs, under the clock and the volume there.
+const STATUS_Y_TABS: u32 = 684;
 /// A picture older than this is shown as lost.
 pub const CAMERA_LOST_MS: u64 = 2000;
 
@@ -316,7 +318,7 @@ impl Panel {
     fn draw_status(self, c: &mut Canvas<'_>, state: &PanelState) {
         let text = self.scale.small_text();
         let x = self.scale.x(STATUS_X);
-        let mut y = self.scale.y(STATUS_Y);
+        let mut y = self.scale.y(if state.tab.is_some() { STATUS_Y_TABS } else { STATUS_Y });
         for (line, color) in status_rows(state) {
             c.text_within((x, y), self.scale.width.saturating_sub(x), text, color, &line);
             y += (GLYPH_H + 1) * text;

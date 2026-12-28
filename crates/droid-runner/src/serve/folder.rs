@@ -9,6 +9,7 @@
 //! apps/midi/state.json                               the pads and patterns of its MIDI tab
 //! notebook/notebook.json and its pictures           what the agent wrote on its Notes tab
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
+//! devices/{endpoint}/volume.json                    how loud the agent is on it
 //! logs/ and traces/                                 for finding out what went wrong (super::records)
 //! ```
 //!
@@ -167,6 +168,12 @@ pub struct Folder {
     saves: u64,
 }
 
+/// `volume.json`, in percent.
+#[derive(Serialize, Deserialize)]
+struct Volume {
+    volume: u32,
+}
+
 impl Folder {
     /// The folder at `root`, for run `run` of the session with ID `session`, on `model`.
     #[must_use]
@@ -274,6 +281,38 @@ impl Folder {
             tracing::warn!(error = %e, "the device's folder could not be made");
         }
         MacroFiles { own: Some(dir.join("macros.json")), shared: None }
+    }
+
+    fn volume_file(&self, endpoint: &str) -> PathBuf {
+        self.root.join("devices").join(last_part(endpoint)).join("volume.json")
+    }
+
+    /// How loud the agent is on the device with ID `endpoint`, in percent: all there is when nothing readable says so.
+    #[must_use]
+    pub fn volume(&self, endpoint: &str) -> u32 {
+        let kept = fs::read(self.volume_file(endpoint)).ok().and_then(|text| serde_json::from_slice::<Volume>(&text).ok());
+        kept.map_or(100, |kept| kept.volume.min(100))
+    }
+
+    /// Writes it.
+    ///
+    /// # Errors
+    /// The file could not be written. The one that was there stands.
+    pub fn save_volume(&self, endpoint: &str, volume: u32) -> io::Result<()> {
+        droid_apps::files::write(&self.volume_file(endpoint), &serde_json::to_vec(&Volume { volume })?)
+    }
+
+    /// When this session wrote its first event, in an earlier run; `None` in its first.
+    #[must_use]
+    pub fn session_began(&self) -> Option<String> {
+        let place = |name: &str| {
+            let mut parts = name.strip_suffix(".jsonl")?.split('-').map(str::parse::<u64>);
+            Some((parts.next()?.ok()?, parts.next()?.ok()?))
+        };
+        let dir = self.root.join("events").join(last_part(&self.session));
+        let (first, file) = entries(&dir).filter_map(|(name, file)| Some((place(&name)?, file))).min()?;
+        let text = fs::read_to_string(file).ok().filter(|_| first.0 != self.run)?;
+        serde_json::from_str::<Event>(text.lines().next()?).ok().map(|e| e.occurred_at)
     }
 
     fn set_aside(&self, file: &Path) -> io::Result<()> {
@@ -528,6 +567,32 @@ mod tests {
         let save = found.save.unwrap();
         assert_eq!((save.run, save.state.last_event, save.conversation.as_deref()), (30, 97, Some(b"the conversation".as_slice())));
         assert!(!found.damaged);
+    }
+
+    #[test]
+    fn the_volume_is_kept_for_each_device_and_one_that_cannot_be_read_is_full() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = folder(tmp.path(), 5);
+        let there = |endpoint: &str| run.volume(endpoint);
+        assert_eq!(there("port1/endpoints/e1"), 100);
+        assert!(run.device("port1/endpoints/e1").own.is_some());
+        run.save_volume("port1/endpoints/e1", 30).unwrap();
+        assert_eq!((there("port1/endpoints/e1"), there("port1/endpoints/e2")), (30, 100));
+        fs::write(tmp.path().join("devices/e1/volume.json"), "{\"volume\":").unwrap();
+        assert_eq!(there("port1/endpoints/e1"), 100);
+    }
+
+    #[test]
+    fn a_session_began_with_its_first_event_whichever_run_wrote_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let event = |run, sequence, at: &str| Event { occurred_at: at.into(), ..event(run, sequence, EventKind::Error) };
+        let first = folder(tmp.path(), 9);
+        assert_eq!(first.session_began(), None);
+        first.write_events(&[event(9, 1, "first"), event(9, 2, "second")]).unwrap();
+        first.write_events(&[event(9, 3, "third")]).unwrap();
+        assert_eq!(first.session_began(), None, "this run began it");
+        folder(tmp.path(), 10).write_events(&[event(10, 1, "later")]).unwrap();
+        assert_eq!(folder(tmp.path(), 11).session_began().as_deref(), Some("first"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The tabs of a droid's panel: the device's, with its macros, and beside it a MIDI controller, a notebook, and
 //! what it is told, which it may change for its next session. Each is an app of [`droid_apps`]. What
 //! moves the device stays where it is on every tab, and so does STOP. So does the strip over the tabs: what
-//! goes on by itself, which a click ends, or why that ended last.
+//! goes on by itself, which a click ends, or why that ended last. Under the bar are a clock and the volume.
 //!
 //! The pointer and the keys go to the tab that is open; every app is ticked.
 
@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droid_apps::canvas::{Canvas, Hits, Point, Rect, under};
-use droid_apps::font::ADVANCE;
-use droid_apps::look::{GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, ROW_LABEL, SOUND_FILL, Scale};
+use droid_apps::font::{ADVANCE, GLYPH_H};
+use droid_apps::look::{GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, ROW_BUTTON_FILL, ROW_LABEL, SOUND_FILL, Scale};
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, ProfileStore, Running, wrap};
 use droid_apps::midi::{self, Midi, State};
@@ -30,6 +30,14 @@ const STRIP: Rect = (848, 541, 424, 14);
 /// The first of its buttons, the widest it can be.
 pub const ACTIVE: Rect = (848, 556, 208, 34);
 const ACTIVE_GAP: u32 = 8;
+
+/// Under the bar: how long the session has been on, and the volume between its two buttons, in design pixels.
+const CLOCK: Rect = (848, 648, 144, 42);
+pub const QUIETER: Rect = (1000, 648, 64, 32);
+const VOLUME: Rect = (1064, 648, 144, 32);
+const LOUDER: Rect = (1208, 648, 64, 32);
+/// What a click on one of them changes, in percent.
+const VOLUME_STEP: u32 = 10;
 
 /// What goes on by itself, whatever tab is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +86,10 @@ pub struct Given {
     pub notebook: Option<Found>,
     /// Whether the droid has a voice, to sing with.
     pub voice: bool,
+    /// How loud the droid is, in percent.
+    pub volume: u32,
+    /// How long the session had been on when these tabs began.
+    pub before: Duration,
     /// What this session runs with.
     pub running: Running,
     pub store: Arc<dyn ProfileStore>,
@@ -99,6 +111,9 @@ pub enum Under {
     Button(String),
     /// Something of the strip, which a click ends.
     Active(Active),
+    /// Less volume, or more.
+    Quieter,
+    Louder,
 }
 
 impl Under {
@@ -111,6 +126,8 @@ impl Under {
             Under::Active(Active::Hold) => "release the hold".to_owned(),
             Under::Active(Active::Music) => "end the music".to_owned(),
             Under::Active(Active::Voice) => "end the song".to_owned(),
+            Under::Quieter => "volume -".to_owned(),
+            Under::Louder => "volume +".to_owned(),
         }
     }
 }
@@ -132,6 +149,10 @@ struct Others {
     midi: Option<Midi>,
     notes: Option<NotesApp>,
     me: MeApp,
+    /// In percent, and whether it is still to be kept.
+    volume: (u32, bool),
+    /// When the session began: that much before the clock read zero.
+    before: Duration,
 }
 
 impl Set {
@@ -156,7 +177,7 @@ impl Set {
     /// Every app, the device's last.
     fn all(&mut self) -> Vec<&mut dyn App> {
         let mut all: Vec<&mut dyn App> = Vec::new();
-        if let Some(Others { midi, notes, me }) = &mut self.others {
+        if let Some(Others { midi, notes, me, .. }) = &mut self.others {
             all.extend(midi.as_mut().map(|app| app as _));
             all.extend(notes.as_mut().map(|app| app as _));
             all.push(me);
@@ -186,12 +207,16 @@ impl Apps {
 
     /// Adds the other tabs. Every app sounds on `sound` from now on.
     pub fn offer(&mut self, sound: Arc<dyn Voices>, given: Given) {
+        let volume = given.volume.min(100);
+        sound.set_volume(volume);
         self.host.sound = sound;
         self.tabs = tabs(self.tabs.open() == Tab::Camera, given.midi.is_some(), given.notebook.is_some());
         self.set.others = Some(Others {
             midi: given.midi.map(|found| Midi::new(self.scale, self.set.macros.shared(), found).with_voice(given.voice)),
             notes: given.notebook.map(|found| NotesApp::new(self.scale, found)),
             me: MeApp::new(given.running, given.store),
+            volume: (volume, false),
+            before: given.before.saturating_sub(self.host.clock.now()),
         });
         // The guide depends on what the speaker can do.
         self.tick();
@@ -200,7 +225,8 @@ impl Apps {
     /// What the droid is told about its tabs, whatever its owner wrote about the device.
     pub fn guide(&mut self) -> String {
         let intro = "The panel has tabs, bottom right; what moves the device, End session and STOP work on each, and so does \
-                     ACTIVE above them: what repeats or plays, until you click it there.";
+                     ACTIVE above them: what repeats or plays, until you click it there. Under them, on each, are a clock, how long \
+                     this session has been on, and the volume of all your sound with - and +. Time what you do by that clock.";
         let guides: Vec<_> = std::iter::once(intro).chain(self.set.all().into_iter().map(|app| app.guide())).collect();
         guides.join(" ")
     }
@@ -319,12 +345,53 @@ impl Apps {
         }
     }
 
+    /// Makes everything the droid plays and says a step quieter or louder.
+    pub fn turn_volume(&mut self, louder: bool) {
+        let Some(others) = &mut self.set.others else { return };
+        let before = others.volume.0;
+        let now = if louder { (before + VOLUME_STEP).min(100) } else { before.saturating_sub(VOLUME_STEP) };
+        if now != before {
+            others.volume = (now, true);
+            self.host.sound.set_volume(now);
+        }
+    }
+
+    /// The volume in percent, if it has changed since the last time.
+    pub fn volume_changes(&mut self) -> Option<u32> {
+        let (volume, changed) = &mut self.set.others.as_mut()?.volume;
+        std::mem::take(changed).then_some(*volume)
+    }
+
+    /// It could not be written where it is kept: it is still to be.
+    pub fn volume_unsaved(&mut self) {
+        if let Some(others) = &mut self.set.others {
+            others.volume.1 = true;
+        }
+    }
+
+    fn draw_clock_and_volume(&self, canvas: &mut Canvas<'_>, others: &Others, hits: &mut Hits<Under>) {
+        let s = self.scale;
+        let (text, small) = (s.small_text() * 2, s.small_text());
+        let (x, y, w, h) = s.rect(CLOCK);
+        let caption = (GLYPH_H + 1) * small;
+        canvas.label((x, y, w, caption), small, ROW_LABEL, "session time");
+        canvas.label((x, y + caption, w, h.saturating_sub(caption)), text, LABEL, &clock(others.before + self.host.clock.now()));
+        let volume = others.volume.0;
+        canvas.label(s.rect(VOLUME), text, LABEL, &format!("VOL {volume}%"));
+        for (r, label, what, there) in [(QUIETER, "-", Under::Quieter, volume > 0), (LOUDER, "+", Under::Louder, volume < 100)] {
+            let r = s.rect(r);
+            s.button(canvas, r, label, if there { (ROW_BUTTON_FILL, LABEL) } else { (GREYED_FILL, GREYED_LABEL) });
+            hits.push((r, what));
+        }
+    }
+
     /// Draws the open tab, the strip and the bar over the panel's picture.
     pub fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<Under> {
         let drawn = self.set.of(self.tabs.open()).draw(canvas);
         let mut hits: Hits<Under> = drawn.into_iter().map(|(r, name)| (r, Under::Button(name))).collect();
         self.draw_strip(canvas, &mut hits);
-        if self.set.others.is_some() {
+        if let Some(others) = &self.set.others {
+            self.draw_clock_and_volume(canvas, others, &mut hits);
             let bar = self.tabs.draw(canvas, self.scale.rect(BAR), Tab::label);
             hits.extend(bar.into_iter().map(|(r, tab)| (r, Under::Tab(tab))));
         }
@@ -404,6 +471,13 @@ impl Apps {
     }
 }
 
+/// A length of time as `4:07`, or `1:04:07` from an hour on.
+fn clock(time: Duration) -> String {
+    let s = time.as_secs();
+    let (hours, minutes, s) = (s / 3600, s / 60 % 60, s % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{s:02}") } else { format!("{minutes}:{s:02}") }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -431,6 +505,8 @@ mod tests {
                 midi: Some(Ok(State::default())),
                 notebook: Some(notebook),
                 voice: true,
+                volume: 80,
+                before: Duration::from_secs(3 * 60 + 58),
                 running: Running::default(),
                 store: Arc::new(Drawer::default()),
             },
@@ -451,6 +527,8 @@ mod tests {
             apps(true).guide(),
             "The panel has tabs, bottom right; what moves the device, End session and STOP work on each, \
 and so does ACTIVE above them: what repeats or plays, until you click it there. \
+Under them, on each, are a clock, how long this session has been on, and the volume of all your sound with - and +. \
+Time what you do by that clock. \
 MIDI: drums, sounds and moves on pads, keys, and a pattern of 16 steps, which play on while you do something else. For a beat: \
 click a pad, then the steps it plays at, then the next pad; PLAY starts and stops it. For a melody: REC while it stands, then \
 type A W S E D F T G Y H U J K; each fills the next step. To nod to it: HOLD, then the pad ~nod; click the pad again to let go. \
@@ -490,6 +568,31 @@ With Hold on there, a click on a macro repeats it until you click it again."
                 assert!(hits.iter().all(|((x, y, w, h), _)| x + w <= 1024 && y + h <= 576), "{tab:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_clock_goes_on_from_when_the_session_began_and_the_volume_stays_between_its_ends() {
+        assert_eq!([0, 247, 3599, 3847].map(|s| clock(Duration::from_secs(s))), ["0:00", "4:07", "59:59", "1:04:07"]);
+        let mut apps = apps(true);
+        assert_eq!(apps.volume_changes(), None, "it is as it was kept");
+        let hits = apps.draw(&mut Canvas::new(&mut [], 0));
+        for (what, name) in [(Under::Quieter, "volume -"), (Under::Louder, "volume +")] {
+            let ((x, y, w, h), found) = hits.iter().find(|(_, b)| *b == what).unwrap();
+            assert_eq!((apps.under((x + w / 2, y + h / 2)).as_ref(), found.name().as_str()), (Some(&what), name));
+        }
+        apps.turn_volume(true);
+        assert_eq!((apps.volume_changes(), apps.volume_changes()), (Some(90), None), "told once");
+        apps.volume_unsaved();
+        assert_eq!(apps.volume_changes(), Some(90), "and again when it was not kept");
+        apps.turn_volume(true);
+        apps.turn_volume(true);
+        assert_eq!(apps.volume_changes(), Some(100));
+        apps.turn_volume(true);
+        assert_eq!(apps.volume_changes(), None, "nothing is louder");
+        for _ in 0..12 {
+            apps.turn_volume(false);
+        }
+        assert_eq!(apps.volume_changes(), Some(0));
     }
 
     #[test]

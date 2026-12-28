@@ -822,6 +822,9 @@ impl droid_sound::Voices for Refusing {
     fn hush(&self) {
         self.tape.hush();
     }
+    fn set_volume(&self, percent: u32) {
+        self.tape.set_volume(percent);
+    }
     fn broke_off(&self) -> bool {
         false
     }
