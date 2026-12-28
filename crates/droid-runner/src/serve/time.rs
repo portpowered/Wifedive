@@ -69,3 +69,31 @@ fn day_at_zero(clock: &dyn Clock) -> OffsetDateTime {
 pub fn parse(text: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text, &Rfc3339).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A clock that stands at a time.
+    struct Still(Duration);
+
+    impl Clock for Still {
+        fn now(&self) -> Duration {
+            self.0
+        }
+        fn block_for(&self, d: Duration) -> Duration {
+            d
+        }
+    }
+
+    #[test]
+    fn a_later_run_counts_from_what_an_earlier_one_wrote_down() {
+        let first = RunTime::new(Arc::new(Still(Duration::from_secs(5))));
+        let began = parse(&first.stamp()).unwrap();
+        // It has gone on for 90 minutes when a run of 7 seconds looks.
+        let later = RunTime { zero: first.zero + Duration::from_secs(90 * 60), clock: Arc::new(Still(Duration::from_secs(7))) };
+        // What is written down has no fractions.
+        assert!((5402..=5403).contains(&later.since(began).as_secs()), "{:?}", later.since(began));
+        assert_eq!(first.since(began + Duration::from_secs(60)), Duration::ZERO);
+    }
+}
