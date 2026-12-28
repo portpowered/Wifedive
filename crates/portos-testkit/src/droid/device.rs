@@ -55,6 +55,8 @@ struct Script {
     slow_speaker: Duration,
     stays: bool,
     turns_on: bool,
+    /// It does not say whether it is docked, as a real vacuum does not.
+    silent_dock: bool,
     /// The microphone of the device as it was last opened, once somebody listens.
     microphone: Option<Sender<AudioChunk>>,
     log: Option<CommandLog>,
@@ -119,6 +121,11 @@ impl ScriptedDevice {
     pub fn end_camera(&self) {
         self.freeze();
         self.0.over.store(true, Ordering::Release);
+    }
+
+    /// From now on it does not say whether it is docked, as a real vacuum does not.
+    pub fn hides_its_dock(&self) {
+        lock(&self.0.script).silent_dock = true;
     }
 
     pub fn fault(&self, fault: Option<Fault>) {
@@ -348,6 +355,9 @@ impl Robot for Controls {
         self.send("turn", |_| Ok(()))
     }
     fn docked(&self) -> Result<Option<bool>, RobotError> {
+        if lock(&self.0.script).silent_dock {
+            return Ok(None);
+        }
         self.0.sim.docked()
     }
     fn end_session(&self) -> Result<(), RobotError> {

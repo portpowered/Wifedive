@@ -88,6 +88,8 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const OFFLINE_LIMIT: Duration = Duration::from_secs(120);
 /// How often a held device that may be moving is stopped again.
 const STOP_EVERY: Duration = Duration::from_secs(3);
+/// How long the way home counts as moving. A real vacuum does not say that it has arrived.
+const HOME_FOR: Duration = Duration::from_mins(3);
 /// How long a model may move the device over a call that is not open yet: opening one takes moments
 /// after its first action, unless the call has been refused and is being made again.
 const EARLY_LIMIT: Duration = Duration::from_secs(2);
@@ -288,6 +290,8 @@ struct Run<'a> {
     held_at: Duration,
     note: Option<String>,
     due: Due,
+    /// Since when the device is on its way home, or since then on its dock without saying so.
+    home_since: Option<Duration>,
 }
 
 impl<'a> Run<'a> {
@@ -339,6 +343,7 @@ impl<'a> Run<'a> {
             actions: 0,
             held_at: now,
             note: None,
+            home_since: None,
             due: Due {
                 events: now + EVENTS_EVERY,
                 save: now + SAVE_EVERY,
@@ -461,7 +466,7 @@ impl<'a> Run<'a> {
         self.show_note();
         self.check_time(now)?;
         self.stop_again(now);
-        self.report_often();
+        self.report_often(now);
         self.write_down(now);
         Ok(())
     }
@@ -517,11 +522,14 @@ impl<'a> Run<'a> {
     }
 
     /// Reports more often while there is something for a person to stop.
-    fn report_often(&self) {
+    fn report_often(&mut self, now: Duration) {
         if let (Some(reporter), Some(live)) = (&self.reporter, &self.live) {
             let app = &live.app;
+            let status = app.controls().status();
+            self.home_since = status.going_home.then(|| self.home_since.unwrap_or(now));
+            let goes_home = self.home_since.is_some_and(|since| now.saturating_sub(since) < HOME_FOR);
             // Not `may_move`: that stays on after a move that ended by itself.
-            let goes_on = || app.controls().status().moves() || app.playing().is_some() || app.singing();
+            let goes_on = || status.moves() || goes_home || app.playing().is_some() || app.singing();
             reporter.active(live.slot.held().is_none() && goes_on());
         }
     }

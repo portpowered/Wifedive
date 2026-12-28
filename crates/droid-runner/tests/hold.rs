@@ -13,7 +13,7 @@ use droid_moves::builtins;
 use droid_moves::line::Limits;
 use droid_runner::apps::{ACTIVE, Tab};
 use droid_runner::macros::Book;
-use droid_runner::panel::Panel;
+use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, TaskStatus};
 use portos_testkit::droid::Fault;
@@ -212,6 +212,14 @@ fn it_reports_often_only_while_something_moves() {
     rig.drives();
     until("the robot to stand", || !rig.device.sim().moving());
     until("few reports after a move that ended by itself", || reports(&rig) <= 6);
+
+    // A real vacuum never says that it has arrived.
+    rig.device.hides_its_dock();
+    rig.clicks(PanelButton::GoHome);
+    until("the robot to be sent home", || rig.device.count("home") == 1);
+    assert!(reports(&rig) >= 30, "it goes home");
+    rig.pass(MINUTE * 3);
+    assert!(reports(&rig) <= 6, "it is home by now");
 }
 
 #[test]
