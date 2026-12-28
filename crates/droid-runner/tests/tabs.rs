@@ -174,18 +174,25 @@ fn a_pattern_goes_on_while_the_picture_freezes_and_ends_when_the_camera_is_given
     let rig = Rig::working(&Plan::default());
     rig.device.stream();
     rig.opens(Tab::Midi);
-    rig.clicks_on(Tab::Midi, "step 1");
+    for step in ["step 1", "step 5", "step 9", "step 13"] {
+        rig.clicks_on(Tab::Midi, step);
+    }
     rig.clicks_on(Tab::Midi, "PLAY");
     sounds(&rig, 0);
 
     rig.device.freeze();
     rig.pass_until("the picture to be missed", || rig.wrote(EventKind::Error, "waiting for it to come back"));
     rig.cannot_drive();
-    // A beat is 2.4 s after the one before it, and only the pattern plays: it was not started again.
-    sounds(&rig, rig.device.streamed().len() + 48_000 * 5);
+    // More than a beat, and nothing starts the pattern again.
+    sounds(&rig, rig.device.streamed().len() + 48_000 / 2);
+    let reported = rig.port_os.reported();
+    for _ in 0..40 {
+        rig.step(std::time::Duration::from_millis(100));
+    }
+    assert!(rig.port_os.reported() - reported >= 12, "a person who takes over must not wait for it to end");
     rig.device.thaw();
     rig.pass(SECOND * 2);
-    sounds(&rig, rig.device.streamed().len() + 48_000 * 5);
+    sounds(&rig, rig.device.streamed().len() + 48_000 / 2);
     assert_eq!(rig.device.opened(), (1, 0));
 
     rig.device.freeze();

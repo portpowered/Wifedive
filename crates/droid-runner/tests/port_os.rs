@@ -66,9 +66,10 @@ fn a_report_that_is_lost_on_the_way_is_given_up_in_time_for_the_next_one() {
         next.write_all(b"HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\n\r\n").unwrap();
     });
     let control = HttpControlPlane::new(&url, "run-1", "report").unwrap();
+    let running = Report { status: RunStatus::Running, exit: None };
     let began = Instant::now();
-    assert!(matches!(control.report(&STARTING), Err(RunCallError::Unavailable(_))));
-    assert_eq!(control.report(&STARTING), Err(RunCallError::SessionEnded), "the next one has a connection of its own");
+    assert!(matches!(control.report(&running), Err(RunCallError::Unavailable(_))));
+    assert_eq!(control.report(&running), Err(RunCallError::SessionEnded), "the next one has a connection of its own");
     assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
     answers.join().unwrap();
 }

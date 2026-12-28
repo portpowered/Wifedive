@@ -253,6 +253,12 @@ impl DeviceSlot {
         self.state().holds.iter().max().copied()
     }
 
+    /// Whether one of them [silences](Hold::silences) it too.
+    #[must_use]
+    pub fn silenced(&self) -> bool {
+        self.state().holds.iter().any(|hold| hold.silences())
+    }
+
     /// Whether the device was driven, in this run or an earlier one, and not sent home since.
     #[must_use]
     pub fn away(&self) -> bool {

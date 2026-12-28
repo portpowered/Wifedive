@@ -30,6 +30,21 @@ fn what_the_model_writes_is_said_once_in_order_and_noted() {
 }
 
 #[test]
+fn what_the_model_writes_is_said_while_the_picture_is_frozen_but_not_to_a_person_who_takes_over() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.freeze();
+    rig.pass_until("the picture to be missed", || rig.wrote(EventKind::Error, "waiting for it to come back"));
+    rig.writes("I cannot see.");
+    until("the sentence", || rig.said(&["I cannot see."]));
+    // It comes on over the hold that lets it speak.
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.writes("Hello?");
+    rig.pass(SECOND);
+    assert!(rig.said(&["I cannot see."]) && rig.voice.asked().len() == 1);
+}
+
+#[test]
 fn an_agent_that_ends_the_session_says_goodbye_first() {
     let mut rig = Rig::working(&Plan::default());
     rig.voice.stick(true);

@@ -19,8 +19,9 @@ use crate::Endpoints;
 
 /// How long one call may take. A report that hangs must not eat the time the next ones have.
 const CALL_TIMEOUT: Duration = Duration::from_secs(8);
-/// The same for a report that is not the last. The run stops everything after five seconds without an answer, so one that is lost
-/// on the way is given up in time for two more, each on a connection of its own. An answer takes milliseconds.
+/// The same for a report between the first and the last. The run stops everything after five seconds without
+/// an answer, so one that is lost on the way is given up in time for another, which goes out on a connection of
+/// its own. An answer takes milliseconds.
 const REPORT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The longest answer read: four offers of 64 KiB and the tasks fit many times over.
 const ANSWER_MAX: usize = 4 * 1024 * 1024;
@@ -300,8 +301,9 @@ impl HttpControlPlane {
 impl ControlPlane for HttpControlPlane {
     fn report(&self, report: &Report) -> Result<Directions, RunCallError> {
         let body = serde_json::to_value(report).map_err(|e| RunCallError::Unavailable(e.to_string()))?;
-        // The last one has nothing after it to make up for it.
-        let limit = if report.exit.is_none() { REPORT_TIMEOUT } else { CALL_TIMEOUT };
+        // The first has Port OS clean up behind the start, and the last has nothing after it to make up for it.
+        let between = report.exit.is_none() && report.status != RunStatus::Starting;
+        let limit = if between { REPORT_TIMEOUT } else { CALL_TIMEOUT };
         let request = self.request(reqwest::Method::POST, "reports").timeout(limit).body(body.to_string());
         let answer = self.send(request, &[]).map_err(|e| match e {
             // A report names no viewer: the run itself is not there.
