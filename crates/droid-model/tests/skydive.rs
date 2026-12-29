@@ -261,7 +261,7 @@ fn a_long_text_arrives_whole_in_several_messages() {
     let fake = FakeSkydive::start(Script::input_text());
     let (mut setup, _presses, drawing) = setup(None);
     // One line that no message can hold, between others.
-    let long = format!("first\n{}\nlast", "é1".repeat(4000));
+    let long = format!("first\n{}\nlast", "é1".repeat(33_000));
     setup.instructions = long.clone();
     let call = SkydiveModel::new(on_loopback(fake.endpoint())).start(setup).unwrap();
     call.say(&long).unwrap();
@@ -275,9 +275,9 @@ fn a_long_text_arrives_whole_in_several_messages() {
         thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
     }
     let texts = texts();
-    assert_eq!(texts.len(), 4);
+    assert!(texts.len() > 24 && texts.len() % 2 == 0, "{}", texts.len());
     assert!(texts[0].starts_with("first\n") && texts[1].starts_with("(This goes on where the last message stopped."));
-    let parts = texts[..2].iter().map(|t| {
+    let parts = texts[..texts.len() / 2].iter().map(|t| {
         let own = t.strip_prefix('(').map_or(t.as_str(), |t| t.split_once('\n').unwrap().1);
         own.strip_suffix("\n(This goes on in the next message.)").unwrap_or(own)
     });

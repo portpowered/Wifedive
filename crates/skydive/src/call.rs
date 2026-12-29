@@ -291,6 +291,8 @@ const GOES_ON: &str = "\n(This goes on in the next message.)";
 const WENT_BEFORE: &str = "(This goes on where the last message stopped. If that was in the middle of something quoted, so is this.)\n";
 /// How long the rest of a long text waits for the call to have room for it.
 const ROOM_WAIT: Duration = Duration::from_secs(1);
+/// Between the parts of a long text: a call that is given many at once ends as overloaded.
+const PART_PAUSE: Duration = Duration::from_millis(50);
 
 /// `text` in parts that the service takes: it takes no message over [`TEXT_MAX`] bytes. Cut between lines where the
 /// lines are short enough.
@@ -319,8 +321,11 @@ fn parts(text: &str) -> Vec<String> {
 
 /// Says `text`, however long it is.
 fn say(handle: &SessionHandle, text: &str) -> Result<(), Error> {
-    let deadline = Instant::now() + ROOM_WAIT;
     for (i, part) in parts(text).into_iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(PART_PAUSE);
+        }
+        let deadline = Instant::now() + ROOM_WAIT;
         loop {
             match handle.say(part.clone(), TextSource::Typed).map_err(Error::from) {
                 Ok(()) => break,

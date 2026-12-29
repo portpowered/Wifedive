@@ -72,7 +72,7 @@ fn an_agent_that_clicks_end_session_twice_ends_it_and_the_robot_goes_home() {
     assert!(!rig.over() && rig.port_os.status() == Some(RunStatus::Running), "one click ends nothing");
 
     rig.clicks(PanelButton::EndSession);
-    let exit = rig.ends(ExitReason::UserStopped);
+    let exit = rig.ends(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent ended the session. It is on its way back to its dock");
     until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
     assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
@@ -114,7 +114,7 @@ fn a_container_told_to_stop_during_the_last_words_does_not_ask_for_another() {
     rig.clicks(PanelButton::EndSession);
     rig.pass(SECOND);
     rig.stop.stop();
-    rig.ends(ExitReason::UserStopped);
+    rig.ends(ExitReason::AgentFinished);
     rig.voice.stick(false);
 }
 
@@ -142,6 +142,24 @@ fn an_agent_that_is_called_again_and_again_with_nothing_to_do_ends_up_in_standby
         rig.model.thinking(false);
     }
     rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::Standby);
+}
+
+#[test]
+fn an_agent_that_only_talks_after_an_idle_call_is_not_put_on_standby() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.pass(MINUTE * 4);
+    rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+    rig.pass_until("another call", || rig.model.calls() == 2 && rig.model.in_call());
+    for _ in 0..4 {
+        rig.pass(MINUTE * 3);
+        rig.writes("Still here.");
+        rig.pass(SECOND);
+    }
+    rig.pass(MINUTE * 9);
+    assert_eq!(rig.model.calls(), 2);
+    assert!(rig.model.in_call());
+    rig.pass(MINUTE);
     rig.ends(ExitReason::Standby);
 }
 
@@ -228,7 +246,7 @@ fn a_first_click_on_end_session_is_forgotten_at_the_hand_back() {
     rig.pass(SECOND * 3);
     assert!(!rig.over(), "one click ends nothing");
     rig.clicks(PanelButton::EndSession);
-    assert_eq!(rig.ends(ExitReason::UserStopped).message.split('.').next(), Some("The agent ended the session"));
+    assert_eq!(rig.ends(ExitReason::AgentFinished).message.split('.').next(), Some("The agent ended the session"));
 }
 
 /// The clicks may still wait to be read as the device is handed back.

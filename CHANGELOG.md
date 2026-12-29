@@ -26,7 +26,8 @@ Each release also calls out every change to permissions, data retention, network
   96 kbit/s instead of 64. The desktop panel (`wifedive`) sends its sound to a camera the same way: a key that
   is let go and STOP are heard up to about 80 ms later than before, and one key more than 24 ends the oldest
   one, where it was refused. `skydive-roborock` streams the sounds of its panel to a robot that takes a stream.
-- A droid that hangs up ends its session (`AGENT_FINISHED`). Until now it was called again. A call that Skydive ends for
+- A droid that hangs up ends its session (`AGENT_FINISHED`). Until now it was called again. One that clicks End session
+  ends with `AGENT_FINISHED` too, where it was `USER_STOPPED`. A call that Skydive ends for
   a policy, or for a reason that is not known, ends the run with an error, also where it was made again until now.
   `skydive` tells these ends apart: `Status::reason` is `server_idle_timeout`, `server_time_limit` or `server_policy`
   where it was `server`.

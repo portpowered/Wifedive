@@ -108,13 +108,14 @@ Nothing else keeps the agent from moving: it may move without being asked, also 
 
 The panel has an End session button. The agent is told to click it, twice, when it is asked to end the session
 or to switch itself off, and not to do so unasked. It may finish what it is saying first, for up to 20 seconds.
-Its tasks then count as done. The button does nothing while a person has the device.
+Its tasks then count as done, and the run ends with `AGENT_FINISHED`. The button does nothing while a person has the device.
 
 When the model hangs up the call itself, the session ends too, after the same last words: `AGENT_FINISHED`. Nobody
 calls it again. When the model's service ends the call, its reason decides: a call that has lasted as long as one
 can, or that broke, is made again, and so is an idle one unless a flow started the session. A call that was ended for
 a policy, or for a reason that this version does not know, ends the run with `MODEL_REFUSED`. It is the same for a call
-that ends as it opens. A call that is made again after an idle one does not start the ten quiet minutes anew.
+that ends as it opens. A call that is made again after an idle one does not start the ten quiet minutes anew,
+until the agent does or says something.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
 are a MIDI controller, a notebook and what the agent is told (`crates/droid-apps`). MIDI and Notes are there when
@@ -144,8 +145,8 @@ Back, and no GO HOME. The up and down arrow keys tilt it too.
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|
 | `STANDBY` | 0 | Nothing to do for 10 minutes, in a session that a person started | yes |
-| `AGENT_FINISHED` | 0 | The agent hung up, or nobody was there any more in a session that a flow started. Nothing carries on with the session. | yes |
-| `USER_STOPPED` | 0 | The session was ended, by a person or by the agent (the message says which) | yes, unless the report was answered with 409 |
+| `AGENT_FINISHED` | 0 | The agent hung up or ended the session, or nobody was there any more in a session that a flow started. Nothing carries on with the session. | yes |
+| `USER_STOPPED` | 0 | A person ended the session | yes, unless the report was answered with 409 |
 | `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes |
 | `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
 | `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |

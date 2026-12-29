@@ -39,6 +39,7 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -307,6 +308,9 @@ struct Run<'a> {
     /// The last call was ended because nothing happened. Until something does, the next one goes on with the same
     /// quiet time.
     idle_call: bool,
+    /// The texts that the agent has written, and how many of them had been counted as something it did.
+    texts: Arc<AtomicU64>,
+    texts_seen: u64,
     /// When the device was last held: until then the model could not act.
     held_at: Duration,
     note: Option<String>,
@@ -366,6 +370,8 @@ impl<'a> Run<'a> {
             spoken: 0,
             actions: 0,
             idle_call: false,
+            texts: Arc::default(),
+            texts_seen: 0,
             held_at: now,
             note: None,
             home_since: None,
@@ -916,7 +922,7 @@ impl<'a> Run<'a> {
                 surface: self.frames.surface(),
                 hears: self.hearing.for_call(),
                 input: Box::new(live.app.input()),
-                writes: live.speech.as_ref().map(|speech| self.noted(speech.writer())),
+                writes: Some(self.noted(live.speech.as_ref().map(Speech::writer))),
                 instructions,
                 effort: self.env.effort,
                 sent: self.records.pictures(),
@@ -937,11 +943,13 @@ impl<'a> Run<'a> {
     fn look_at_call(&mut self, now: Duration) {
         if let Some(state) = self.call.state() {
             let forgot = state.forgot;
-            let acts = state.actions != self.actions;
+            let texts = self.texts.load(Ordering::Relaxed);
+            let acts = state.actions != self.actions || texts != self.texts_seen;
             // A model that has just been called thinks about what it is told, and need not do anything.
             if acts || state.thinking && !self.idle_call {
                 self.idle_call &= !acts;
                 self.actions = state.actions;
+                self.texts_seen = texts;
                 self.active_at = now;
             }
             if forgot && !self.forgot {
@@ -1004,12 +1012,16 @@ impl<'a> Run<'a> {
         ok
     }
 
-    /// `writes`, with what the model writes in the trace too.
-    fn noted(&self, mut writes: Writes) -> Writes {
+    /// `writes`, if anything is, with what the model writes counted and in the trace too.
+    fn noted(&self, mut writes: Option<Writes>) -> Writes {
         let trace = Arc::clone(self.records.trace());
+        let texts = Arc::clone(&self.texts);
         Box::new(move |text| {
+            texts.fetch_add(1, Ordering::Relaxed);
             trace.row("wrote", json!({ "text": text }));
-            writes(text);
+            if let Some(writes) = &mut writes {
+                writes(text);
+            }
         })
     }
 
@@ -1088,8 +1100,7 @@ impl<'a> Run<'a> {
         if self.hung_up.is_some() {
             return End::new(ExitReason::AgentFinished, "The agent hung up");
         }
-        // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
-        End::new(ExitReason::UserStopped, "The agent ended the session")
+        End::new(ExitReason::AgentFinished, "The agent ended the session")
     }
 
     /// Ends the session once the agent has clicked End session or hung up, and has said its last words.
