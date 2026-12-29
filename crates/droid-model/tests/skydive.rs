@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use droid_model::{
-    Button, CallSetup, Effort, EndKind, Ended, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop,
+    Button, CallSetup, Effort, EndKind, Ended, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel,
+    Stop,
 };
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 use serde_json::{Value, json};

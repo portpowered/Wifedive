@@ -139,6 +139,12 @@ pub const OBEY_STOP: &str = "If somebody says stop, press Esc at once.";
 pub const END_WHEN_ASKED: &str = "If you are asked to end the session or to switch yourself off, click End session, then click it again. \
                                   Never do that unasked: being told to stop is not a reason.";
 
+/// The same for a session that a flow started, where nobody waits to ask for the end of it.
+pub const END_WHEN_DONE: &str = "An automation started you, and nobody steers you. When you are done, end the session: click End session, \
+                                 then click it again. Do that too when nobody is there, when whoever you talked to has left, and when \
+                                 you are asked to. Say goodbye first if you talk to somebody. Being told to stop is not a reason by \
+                                 itself, nor is somebody who takes a moment to answer.";
+
 /// What a model without a name is told.
 pub const PICK_A_NAME: &str = "You have no name yet: pick a short friendly one now. To take it, open the Me tab, click Name, type it and \
                                click Save twice.";

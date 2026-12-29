@@ -47,6 +47,8 @@ pub enum ExitReason {
     /// One of the run's keys is about to run out: another run carries on with fresh ones.
     Renew,
     ModelTokenRefused,
+    /// The agent hung up, or nobody was there any more. Nothing carries on with the session.
+    AgentFinished,
     UserStopped,
     TimeLimit,
     UsageLimit,

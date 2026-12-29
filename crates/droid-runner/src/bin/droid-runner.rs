@@ -96,6 +96,7 @@ fn worked(exit: &Exit) -> bool {
         ExitReason::Standby
         | ExitReason::Renew
         | ExitReason::ModelTokenRefused
+        | ExitReason::AgentFinished
         | ExitReason::UserStopped
         | ExitReason::TimeLimit
         | ExitReason::UsageLimit => true,

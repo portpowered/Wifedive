@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use droid_apps::notes::Found;
 use droid_apps::{me, midi};
 use droid_devices::{DeviceDriver, Robot as _};
-use droid_model::{CallSetup, Effort, Frames, Model, Size, Stop, Writes};
+use droid_model::{CallSetup, Effort, EndKind, Ended, Frames, Model, Size, Stop, Writes};
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Directions, Exit, ExitReason, RunCallError, RunStatus, TaskStatus, ViewerOffer,
 };
@@ -56,7 +56,7 @@ use self::device::{DeviceSlot, Hold};
 use self::env::RunEnv;
 use self::folder::{EventKind, Folder, Save, SavedState};
 use self::hearing::Hearing;
-use self::instructions::{Facts, opening};
+use self::instructions::{Facts, opening, started_by};
 use self::journal::Journal;
 use self::keeper::Keeper;
 use self::profile::Saved;
@@ -79,6 +79,9 @@ const PANEL: Size = Size::new(1024, 576);
 const TICK: Duration = Duration::from_millis(100);
 /// How long the agent may have nothing to do before the run ends.
 const QUIET_LIMIT: Duration = Duration::from_mins(10);
+/// The same for a session that a flow started, without anybody speaking either: nobody is there to come back to it, and
+/// it keeps the device from everybody else.
+const FLOW_QUIET_LIMIT: Duration = Duration::from_mins(1);
 /// How long the model must have done nothing, free to act, for its tasks to count as done: it does not
 /// say so itself, and a task that stays open is handed to it again by the next run.
 const FINISHED_AFTER: Duration = Duration::from_secs(15);
@@ -125,6 +128,7 @@ const HANDED_BACK_IDLE: &str = "The person has handed the device back. Whatever 
 const PLAYED: &str = "Music played until the run ended: ";
 /// What the panel shows once the agent has ended the session.
 const ENDING: &str = "the session is ending";
+const HUNG_UP: &str = "the agent has hung up";
 const CALLED_OFF: &str = "the task was called off";
 const MOVES_ON: &str = "the session moves to a new container";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
@@ -267,6 +271,8 @@ struct Run<'a> {
     asked_to_end: (Sender<()>, Receiver<()>),
     /// The session is ending because of that, since then.
     ending: Option<Duration>,
+    /// The model hung up, then.
+    hung_up: Option<Duration>,
     away: bool,
     /// What the call is told about the runs before this one, and the tasks its first message has.
     background: String,
@@ -294,6 +300,9 @@ struct Run<'a> {
     forgot: bool,
     answered_at: Duration,
     active_at: Duration,
+    /// When somebody last spoke, the agent or a person, and [`Hearing::spoken`] then.
+    spoke_at: Duration,
+    spoken: u64,
     actions: u64,
     /// When the device was last held: until then the model could not act.
     held_at: Duration,
@@ -332,6 +341,7 @@ impl<'a> Run<'a> {
             saved,
             asked_to_end: channel(),
             ending: None,
+            hung_up: None,
             away: false,
             background: String::new(),
             told: Vec::new(),
@@ -349,6 +359,8 @@ impl<'a> Run<'a> {
             forgot: false,
             answered_at: now,
             active_at: now,
+            spoke_at: now,
+            spoken: 0,
             actions: 0,
             held_at: now,
             note: None,
@@ -809,6 +821,10 @@ impl<'a> Run<'a> {
     }
 
     fn watch_call(&mut self, now: Duration) -> Result<(), End> {
+        if self.hung_up.is_some() {
+            // The device is not held for that: it may be saying the last words.
+            return Ok(());
+        }
         match self.call.look(now)? {
             None => {}
             Some(CallNews::Open) => {
@@ -837,11 +853,10 @@ impl<'a> Run<'a> {
                 }
                 self.say_status(if self.paused { RunStatus::Paused } else { RunStatus::Running });
             }
-            Some(CallNews::Dropped(reason)) => {
-                self.actions = 0;
-                self.records.trace().row("model", json!({ "what": "dropped", "why": reason }));
-                self.journal.note(EventKind::Error, format!("The call to the model ended ({reason}); calling again"), None);
-            }
+            Some(CallNews::Ended(ended)) => self.call_ended(ended, now)?,
+        }
+        if self.hung_up.is_some() {
+            return Ok(());
         }
         // Off from the moment a call is being made: the model may act before this side has seen that
         // the call is open. The device obeys nobody else, and the calls before this one are over.
@@ -867,12 +882,16 @@ impl<'a> Run<'a> {
                 speaks: live.speech.is_some(),
                 hears: self.hearing.on(),
                 may_pick_name: self.env.ask_for_name && named.is_none(),
+                by_flow: self.env.started_by_flow,
             });
             // One without a name goes by the one it picks at once.
             let name = if self.env.name.is_empty() { named.unwrap_or_default() } else { self.env.name.clone() };
             let own = me::Profile { name, instructions: self.env.standing_instructions.clone(), ..me::Profile::default() };
             instructions.push_str(&own.told());
             instructions.push_str(&self.background);
+            if let Some(input) = &self.env.input {
+                instructions.push_str(&started_by(input));
+            }
             for task in &open {
                 instructions.push_str("\n\n");
                 instructions.push_str(&task.line());
@@ -895,6 +914,15 @@ impl<'a> Run<'a> {
             self.hold(Hold::NoModel, false);
             self.call.start(setup, now);
         }
+        self.look_at_call(now);
+        if self.driving() {
+            self.active_at = now;
+        }
+        Ok(())
+    }
+
+    /// Notes whether the model does something, and whether it has lost its memory.
+    fn look_at_call(&mut self, now: Duration) {
         if let Some(state) = self.call.state() {
             let forgot = state.forgot;
             if state.thinking || state.actions != self.actions {
@@ -906,9 +934,30 @@ impl<'a> Run<'a> {
                 self.journal.note(EventKind::HistoryLost, "The model did not take its saved memory and started without it", None);
             }
         }
-        if self.driving() {
-            self.active_at = now;
+    }
+
+    /// What the end of a call means for the run. An `Ok` without `hung_up` is another call.
+    fn call_ended(&mut self, Ended { why, reason }: Ended, now: Duration) -> Result<(), End> {
+        self.actions = 0;
+        let what = if why == EndKind::HungUp { "hung up" } else { "dropped" };
+        self.records.trace().row("model", json!({ "what": what, "why": reason }));
+        match why {
+            EndKind::HungUp => {
+                self.hung_up = Some(now);
+                if let Some(live) = &self.live {
+                    live.app.controls().stop_because(HUNG_UP);
+                }
+                return Ok(());
+            }
+            EndKind::Refused => {
+                return Err(End::new(ExitReason::ModelRefused, format!("The model's service ended the call ({reason})")));
+            }
+            EndKind::Idle if self.env.started_by_flow => {
+                return Err(End::new(ExitReason::AgentFinished, "The model's service ended the call: nothing happened any more"));
+            }
+            EndKind::Idle | EndKind::Expired | EndKind::Lost => {}
         }
+        self.journal.note(EventKind::Error, format!("The call to the model ended ({reason}); calling again"), None);
         Ok(())
     }
 
@@ -1010,15 +1059,22 @@ impl<'a> Run<'a> {
         self.ending = None;
     }
 
-    /// Ends the session once the agent has clicked End session and has said its last words.
+    /// Whether something the agent wrote is being said, or waits for it.
+    fn speaking(&self) -> bool {
+        self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet())
+    }
+
+    /// Ends the session once the agent has clicked End session or hung up, and has said its last words.
     fn end_when_asked(&mut self, now: Duration) -> Result<(), End> {
-        let Some(since) = self.ending else { return Ok(()) };
-        let speaking = self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet());
-        if speaking && now.saturating_sub(since) < LAST_WORDS {
+        let Some(since) = self.hung_up.or(self.ending) else { return Ok(()) };
+        if self.speaking() && now.saturating_sub(since) < LAST_WORDS {
             return Ok(());
         }
         // It is through with what it was told to do, or it would not have ended the session.
         self.settle_tasks(now);
+        if self.hung_up.is_some() {
+            return Err(End::new(ExitReason::AgentFinished, "The agent hung up"));
+        }
         // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
         Err(End::new(ExitReason::UserStopped, "The agent ended the session"))
     }
@@ -1028,7 +1084,7 @@ impl<'a> Run<'a> {
     fn show_note(&mut self) {
         let Some(live) = &self.live else { return };
         let task = self.tasks.open().last().map(tasks::Task::line);
-        let ending = self.ending.map(|_| ENDING.to_owned());
+        let ending = self.hung_up.or(self.ending).map(|_| ENDING.to_owned());
         let note = live.slot.held().map(|h| h.why().to_owned()).or(ending).or_else(|| live.speech.as_ref()?.trouble()).or(task);
         if note != self.note {
             live.app.set_note(note.clone());
@@ -1049,6 +1105,7 @@ impl<'a> Run<'a> {
         let keys_left = self.due.keys_end.saturating_sub(now);
         // Not while the agent says its last words: another run would know nothing of the end.
         if self.ending.is_none()
+            && self.hung_up.is_none()
             && self.due.keys_end < self.due.session_ends
             && (keys_left <= RENEW_LATEST || keys_left <= RENEW_BEFORE && quiet >= LULL)
         {
@@ -1066,6 +1123,20 @@ impl<'a> Run<'a> {
         if self.status == RunStatus::Starting {
             // Opening the camera and the call have limits of their own.
             return Ok(());
+        }
+        if self.env.started_by_flow {
+            let spoken = self.hearing.spoken();
+            if self.speaking() || std::mem::replace(&mut self.spoken, spoken) != spoken {
+                self.spoke_at = now;
+            }
+            // Not while a person drives, or the model or the camera is on its way back: that has limits of its own.
+            let quiet_since = self.active_at.max(self.spoke_at).max(self.held_at);
+            if now.saturating_sub(quiet_since) >= FLOW_QUIET_LIMIT {
+                return Err(End::new(ExitReason::AgentFinished, "Quiet for a minute"));
+            }
+            if quiet >= QUIET_LIMIT {
+                return Err(End::new(ExitReason::AgentFinished, "Quiet for 10 minutes"));
+            }
         }
         if quiet >= QUIET_LIMIT {
             return Err(End::new(ExitReason::Standby, "Quiet for 10 minutes"));

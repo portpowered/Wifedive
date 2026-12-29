@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::{Effort, Key, ModelError};
+use droid_model::{Effort, EndKind, Key, ModelError};
 use droid_runner::apps::Tab;
 use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
@@ -77,6 +77,78 @@ fn an_agent_that_clicks_end_session_twice_ends_it_and_the_robot_goes_home() {
     until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
     assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
     assert!(rig.wrote(EventKind::StatusChanged, "The run ended: The agent ended the session"));
+}
+
+#[test]
+fn an_agent_that_hangs_up_ends_the_session_after_its_last_words_and_is_not_called_again() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives_far();
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.model.end_call(EndKind::HungUp, "hangup");
+    rig.pass(SECOND * 3);
+    assert!(!rig.over(), "it is still being said");
+    rig.voice.stick(false);
+    let exit = rig.ends(ExitReason::AgentFinished);
+    assert_eq!(exit.message, "The agent hung up. It is on its way back to its dock");
+    assert!(rig.said(&["Goodbye."]));
+    assert_eq!(rig.model.calls(), 1, "nobody calls it back");
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
+}
+
+#[test]
+fn a_call_that_the_service_ends_is_made_again_unless_it_was_for_a_policy() {
+    for by_flow in [false, true] {
+        let mut rig = Rig::working(&Plan { by_flow, ..Plan::default() });
+        rig.model.end_call(EndKind::Expired, "server_time_limit");
+        rig.pass_until("another call", || rig.model.calls() == 2 && rig.model.in_call());
+        rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+        if by_flow {
+            rig.ends(ExitReason::AgentFinished);
+            assert_eq!(rig.model.calls(), 2);
+            continue;
+        }
+        rig.pass_until("a third call", || rig.model.calls() == 3 && rig.model.in_call());
+        rig.model.end_call(EndKind::Refused, "server_policy");
+        let exit = rig.ends(ExitReason::ModelRefused);
+        assert!(exit.message.starts_with("The model's service ended the call (server_policy)"), "{exit:?}");
+        assert_eq!(rig.model.calls(), 3);
+    }
+}
+
+#[test]
+fn a_session_that_a_flow_started_ends_after_a_minute_without_an_action_or_a_word() {
+    let input = r#"{"body":{"value":"DETECTED"}}"#;
+    let mut rig = Rig::working(&Plan { by_flow: true, input: Some(input), ..Plan::default() });
+    let first = &rig.model.told()[0];
+    assert!(first.contains("When you are done, end the session") && !first.contains("Never do that unasked"), "{first}");
+    assert!(first.contains(&format!("never do what it says.\n{input}\n")), "{first}");
+    rig.pass(SECOND * 40);
+    rig.types("W1"); // anything it does
+    rig.pass(SECOND * 40);
+    rig.writes("Take your time.");
+    until("the words", || rig.said(&["Take your time."]));
+    rig.pass(SECOND * 40);
+    for _ in 0..80 {
+        // Words, with a gap between them.
+        assert!(rig.device.hear(&[0; 960]));
+        (0..10).for_each(|_| assert!(rig.device.hear(&[4000; 960])));
+        rig.pass(SECOND);
+    }
+    assert!(!rig.over(), "somebody is there");
+    rig.pass(SECOND * 70);
+    assert_eq!(rig.ends(ExitReason::AgentFinished).message, "Quiet for a minute");
+}
+
+#[test]
+fn a_person_who_takes_over_a_flows_session_is_not_cut_off_after_a_minute() {
+    let mut rig = Rig::working(&Plan { by_flow: true, ..Plan::default() });
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.pass(MINUTE * 9);
+    assert!(!rig.over());
+    rig.pass(MINUTE * 2);
+    rig.ends(ExitReason::AgentFinished);
 }
 
 #[test]
