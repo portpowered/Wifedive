@@ -248,7 +248,8 @@ impl Driver {
         self.shared.ended.store(true, Ordering::Release);
         if !matches!(end, End::PeerGone) {
             if self.texts.is_some() {
-                // What was said last is part of the goodbye. str0m makes packets of it as time passes.
+                // What was said last is part of the goodbye, as far as it goes out without the other side
+                // confirming any of it: a few kilobytes. str0m makes packets of it as time passes.
                 self.send_texts();
                 let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
                 let _ = self.poll();

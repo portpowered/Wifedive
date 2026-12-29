@@ -379,6 +379,33 @@ fn a_caller_learns_that_the_other_side_has_gone_and_keeps_what_it_said() {
 }
 
 #[test]
+fn what_was_said_just_before_the_end_still_arrives() {
+    for by_caller in [true, false] {
+        let (caller, answerer) = call();
+        wait_until("the channel to open", || caller.channel_open() && answerer.channel_open());
+        let heard = if by_caller { answerer.texts() } else { caller.texts() };
+        let words = ["one", "two", "goodbye"];
+        // The one that spoke goes at once; the other stays to hear it.
+        let _stays: Box<dyn std::any::Any> = if by_caller {
+            for word in words {
+                caller.send_text(word.into()).unwrap();
+            }
+            drop(caller);
+            Box::new(answerer)
+        } else {
+            for word in words {
+                answerer.send_text(word.into());
+            }
+            drop(answerer);
+            Box::new(caller)
+        };
+        for word in words {
+            assert_eq!(heard.recv_timeout(DEADLINE).unwrap(), word);
+        }
+    }
+}
+
+#[test]
 fn a_bad_answer_is_an_sdp_error_that_quotes_nothing() {
     let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let (caller, _offer) = Caller::offer(Box::new(UdpPath::bind(host).unwrap())).unwrap();

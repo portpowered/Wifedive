@@ -72,7 +72,7 @@ fn a_visitor_is_seen_heard_and_answered_and_the_note_is_kept() {
     rig.live.say("Goodbye.", SECOND / 2);
     rig.live.end_call("  Said hello ");
     rig.live.wait_for("the goodbye", |live| !live.speaking());
-    let exit = rig.ends(ExitReason::AgentFinished);
+    let exit = rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent hung up");
     assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
     assert_eq!((rig.live.calls(), rig.live.instructions()), (1, vec![]), "Port OS has told it about its first task");
@@ -108,6 +108,9 @@ fn time_counts_from_the_call_and_the_agent_is_told_half_a_minute_before_the_end(
         speaks(&rig);
         rig.pass(SECOND * 5);
         passed += 5;
+        // What the run has just told the agent goes out right after the answer to the first of these.
+        speaks(&rig);
+        speaks(&rig);
         assert!(!rig.over() && passed < 300, "{passed}");
     }
     assert!((265..=275).contains(&passed), "told after {passed} s of 300");
@@ -123,7 +126,7 @@ fn time_counts_from_the_call_and_the_agent_is_told_half_a_minute_before_the_end(
 fn a_call_that_is_lost_or_does_not_open_ends_the_session() {
     let mut rig = visit(|_| {});
     rig.live.drop_connection();
-    rig.ends(ExitReason::ModelLost);
+    rig.ends_in_real_time(ExitReason::ModelLost);
     assert_eq!(rig.live.calls(), 1, "another call would know nothing of the visit");
 
     ends_unopened(Answer::Refuse(ModelError::Refused("no".into())), ExitReason::ModelRefused);
@@ -141,7 +144,7 @@ fn a_service_that_ends_the_call_says_how_the_session_ends() {
     for (why, reason) in [("expired", ExitReason::TimeLimit), ("content", ExitReason::ModelRefused)] {
         let mut rig = visit(|_| {});
         rig.live.close(why);
-        rig.ends(reason);
+        rig.ends_in_real_time(reason);
         assert_eq!(rig.live.calls(), 1);
     }
     let mut rig = visit(|_| {});
@@ -150,7 +153,7 @@ fn a_service_that_ends_the_call_says_how_the_session_ends() {
         rig.live.say("Hi there.", SECOND / 5);
         until("a verdict", || rig.live.instructions().len() > asked || !rig.live.connected());
     }
-    let exit = rig.ends(ExitReason::ModelRefused);
+    let exit = rig.ends_in_real_time(ExitReason::ModelRefused);
     assert!(exit.message.contains("automated assistant"), "{exit:?}");
 }
 
@@ -191,7 +194,7 @@ fn a_speaker_that_takes_whole_sounds_only_is_noted_once() {
     rig.ready();
     rig.live.say(GREETING, SECOND / 2);
     rig.live.end_call("");
-    rig.ends(ExitReason::AgentFinished);
+    rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(rig.events().iter().filter(|e| e.summary.contains("could not be heard")).count(), 1);
     assert_eq!(rig.saved().unwrap().state.note, None, "an empty note is none");
 }
