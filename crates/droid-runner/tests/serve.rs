@@ -97,6 +97,18 @@ fn an_agent_that_hangs_up_ends_the_session_after_its_last_words_and_is_not_calle
 }
 
 #[test]
+fn a_container_told_to_stop_during_the_last_words_does_not_ask_for_another() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.model.end_call(EndKind::HungUp, "hangup");
+    rig.pass(SECOND);
+    rig.stop.stop();
+    rig.ends(ExitReason::AgentFinished);
+    rig.voice.stick(false);
+}
+
+#[test]
 fn a_call_that_the_service_ends_is_made_again_unless_it_was_for_a_policy() {
     for by_flow in [false, true] {
         let mut rig = Rig::working(&Plan { by_flow, ..Plan::default() });

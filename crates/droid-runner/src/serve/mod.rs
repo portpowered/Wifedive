@@ -477,7 +477,12 @@ impl<'a> Run<'a> {
     fn look(&mut self) -> Result<(), End> {
         let now = self.time.now();
         if self.stop.is_stopped() {
-            return Err(End { hurry: true, ..End::now(ExitReason::Renew, "The container was told to stop") });
+            // Another container would call an agent back that is done.
+            let end = match self.hung_up {
+                Some(_) => self.through(now),
+                None => End::now(ExitReason::Renew, "The container was told to stop"),
+            };
+            return Err(End { hurry: true, ..end });
         }
         self.listen(now)?;
         if !self.accepted {
@@ -1064,17 +1069,22 @@ impl<'a> Run<'a> {
         self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet())
     }
 
+    /// The end after the agent hung up. It is through with what it was told to do, or it would not have.
+    fn through(&mut self, now: Duration) -> End {
+        self.settle_tasks(now);
+        End::new(ExitReason::AgentFinished, "The agent hung up")
+    }
+
     /// Ends the session once the agent has clicked End session or hung up, and has said its last words.
     fn end_when_asked(&mut self, now: Duration) -> Result<(), End> {
         let Some(since) = self.hung_up.or(self.ending) else { return Ok(()) };
         if self.speaking() && now.saturating_sub(since) < LAST_WORDS {
             return Ok(());
         }
-        // It is through with what it was told to do, or it would not have ended the session.
-        self.settle_tasks(now);
         if self.hung_up.is_some() {
-            return Err(End::new(ExitReason::AgentFinished, "The agent hung up"));
+            return Err(self.through(now));
         }
+        self.settle_tasks(now);
         // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
         Err(End::new(ExitReason::UserStopped, "The agent ended the session"))
     }
