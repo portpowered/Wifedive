@@ -127,6 +127,8 @@ fn clicks_just_before_the_hand_back_do_not_end_the_session() {
             rig.clicks(PanelButton::EndSession);
             rig.clicks(PanelButton::EndSession);
             while_paused = !told();
+            // On a slow machine the robot is not left at the first answer, and the next one takes time to pass.
+            rig.skip(Duration::from_millis(10));
             std::thread::sleep(Duration::from_micros(300)); // a poll interval inside a deadline loop
         }
         // A pair that was still being clicked as the agent heard of it may count.
