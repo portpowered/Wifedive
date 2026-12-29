@@ -30,6 +30,7 @@ mod recording;
 pub mod records;
 pub mod reporter;
 pub mod speech;
+pub mod talking;
 pub mod tasks;
 pub mod time;
 pub mod watch;
@@ -64,6 +65,7 @@ use self::profile::Saved;
 use self::records::Records;
 use self::reporter::Reporter;
 use self::speech::{Speech, Voice};
+use self::talking::{Eyes, speaker};
 use self::tasks::{OBEY_STOP, Tasks, behavior};
 use self::time::{RunTime, parse};
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
@@ -109,6 +111,19 @@ const LAST_WORDS: Duration = Duration::from_secs(20);
 const WARN_BEFORE: Duration = Duration::from_mins(5);
 /// How long before the session's end the run goes home: enough to dock, save and say so.
 const LEAVE_BEFORE: Duration = Duration::from_mins(1);
+/// The same two for a session that is short.
+const WARN_BEFORE_SHORT: Duration = Duration::from_secs(30);
+const LEAVE_BEFORE_SHORT: Duration = Duration::from_secs(10);
+/// A session that may last less than this is short, and so is each with a model that talks.
+const SHORT: Duration = Duration::from_mins(10);
+/// How long a run has to open the call to a model that talks: the visitor is waiting.
+const CALL_WITHIN: Duration = Duration::from_mins(1);
+/// How long nobody may speak, neither the agent nor a visitor, before such a call is over.
+const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+/// The longest note about a visit, in characters.
+const NOTE_MAX: usize = 500;
+/// The note about a visit that the agent did not hang up itself.
+const NOBODY_SPOKE: &str = "Nobody spoke";
 /// How long before its first key runs out the run looks for a quiet moment to end, and when it stops
 /// looking.
 const RENEW_BEFORE: Duration = Duration::from_mins(10);
@@ -133,6 +148,8 @@ const HUNG_UP: &str = "the agent has hung up";
 const CALLED_OFF: &str = "the task was called off";
 const MOVES_ON: &str = "the session moves to a new container";
 const CLOSING: &str = "The session ends in five minutes. Finish what you are doing.";
+const CLOSING_SHORT: &str = "The session ends in 30 seconds. Finish what you are doing.";
+const CLOSING_TALK: &str = "The call ends in 30 seconds. Say goodbye and hang up.";
 
 /// What a run touches.
 pub struct Deps {
@@ -207,6 +224,16 @@ impl End {
     }
 }
 
+impl End {
+    /// Without another run after it: one would greet the visitor again.
+    fn for_good(mut self) -> End {
+        if matches!(self.exit.reason, ExitReason::Renew | ExitReason::Standby | ExitReason::ModelTokenRefused) {
+            self.exit.reason = ExitReason::InternalError;
+        }
+        self
+    }
+}
+
 impl From<Fatal> for End {
     fn from(f: Fatal) -> End {
         End::new(f.reason, f.message)
@@ -246,6 +273,9 @@ struct Due {
 struct Run<'a> {
     env: &'a RunEnv,
     model: Arc<dyn Model>,
+    /// The model talks, in one call for the whole session ([`talking`]). Another run would know nothing of it, so none
+    /// is asked for.
+    talks: bool,
     control: Arc<dyn ControlPlane>,
     journal: Journal,
     time: RunTime,
@@ -274,6 +304,11 @@ struct Run<'a> {
     ending: Option<Duration>,
     /// The model hung up, then.
     hung_up: Option<Duration>,
+    /// The note a model that talks hangs up with, on its way from the call; the call goes on until it has said goodbye.
+    hanging_up: (Sender<String>, Receiver<String>),
+    visit_note: Option<String>,
+    /// What a model that talks sees.
+    eyes: Option<Eyes>,
     away: bool,
     /// What the call is told about the runs before this one, and the tasks its first message has.
     background: String,
@@ -304,6 +339,13 @@ struct Run<'a> {
     /// When somebody last spoke, the agent or a person, and [`Hearing::spoken`] then.
     spoke_at: Duration,
     spoken: u64,
+    /// [`CallState::speech`](droid_model::CallState::speech) then.
+    speech: u64,
+    /// When the run started, and whether a call has been open since.
+    began_at: Duration,
+    called: bool,
+    /// The call has said when the session ends.
+    end_known: bool,
     actions: u64,
     /// The last call was ended because nothing happened. Until something does, the next one goes on with the same
     /// quiet time.
@@ -331,6 +373,7 @@ impl<'a> Run<'a> {
             call: CallWatch::new(Arc::clone(&model)),
             voice,
             hearing: Hearing::new(env.microphone, records.heard()),
+            talks: !model.calls_again(),
             model,
             control,
             journal,
@@ -349,6 +392,9 @@ impl<'a> Run<'a> {
             asked_to_end: channel(),
             ending: None,
             hung_up: None,
+            hanging_up: channel(),
+            visit_note: None,
+            eyes: None,
             away: false,
             background: String::new(),
             told: Vec::new(),
@@ -368,6 +414,10 @@ impl<'a> Run<'a> {
             active_at: now,
             spoke_at: now,
             spoken: 0,
+            speech: 0,
+            began_at: now,
+            called: false,
+            end_known: false,
             actions: 0,
             idle_call: false,
             texts: Arc::default(),
@@ -391,7 +441,7 @@ impl<'a> Run<'a> {
     fn go(&mut self) -> End {
         loop {
             if let Err(end) = self.look() {
-                return end;
+                return if self.talks { end.for_good() } else { end };
             }
             self.time.sleep(TICK);
         }
@@ -488,7 +538,7 @@ impl<'a> Run<'a> {
         let now = self.time.now();
         if self.stop.is_stopped() {
             // Another container would call an agent back that is done.
-            let end = if self.hung_up.or(self.ending).is_some() {
+            let end = if self.hung_up.or(self.ending).is_some() || self.visit_note.is_some() {
                 self.through(now)
             } else {
                 End::now(ExitReason::Renew, "The container was told to stop")
@@ -796,9 +846,11 @@ impl<'a> Run<'a> {
         let panel = Panel::new(PANEL.width, PANEL.height);
         let app = App::start_with(slot.parts(), self.frames.clone(), panel, Arc::clone(self.records.trace()), &macros)
             .map_err(|e| End::now(ExitReason::InternalError, format!("The panel could not be started: {e}")))?;
-        let viewers = Arc::clone(&self.viewers);
         app.controls().on_hold(self.journal.holds());
-        app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
+        if !self.talks {
+            let viewers = Arc::clone(&self.viewers);
+            app.on_frame(move |w, h, rgba| viewers.push_frame(w, h, rgba));
+        }
         let asked_to_end = self.asked_to_end.0.clone();
         app.on_end(move || _ = asked_to_end.send(()));
         let app = Arc::new(app);
@@ -841,9 +893,12 @@ impl<'a> Run<'a> {
             // The device is not held for that: it may be saying the last words.
             return Ok(());
         }
-        match self.call.look(now)? {
+        let news = self.call.look(now)?;
+        self.hear_note();
+        match news {
             None => {}
             Some(CallNews::Open) => {
+                self.called = true;
                 self.records.trace().row("model", json!({ "what": "open" }));
                 let told = std::mem::take(&mut self.told);
                 for number in told {
@@ -867,7 +922,7 @@ impl<'a> Run<'a> {
                     self.tell_handed_back();
                 }
                 if self.closing {
-                    self.tell(CLOSING);
+                    self.tell(self.closing_words());
                 }
                 self.say_status(if self.paused { RunStatus::Paused } else { RunStatus::Running });
             }
@@ -885,55 +940,8 @@ impl<'a> Run<'a> {
         }
         let early = self.early.is_some_and(|since| since.elapsed() >= EARLY_LIMIT);
         self.hold(Hold::NoModel, self.call.idle() || early);
-        if self.call.wants_call(now)
-            && self.camera.seeing()
-            && let Some(live) = &self.live
-        {
-            let open: Vec<_> = self.tasks.open().cloned().collect();
-            let named = self.saved.named();
-            let tabs = live.app.tabs_guide();
-            let mut instructions = opening(Facts {
-                device: self.env.replaced.device(live.app.pan_tilts()).unwrap_or_else(|| live.app.device_guide()),
-                behavior: self.env.replaced.behavior.as_deref(),
-                book: &live.app.book(),
-                tabs,
-                speaks: live.speech.is_some(),
-                hears: self.hearing.on(),
-                may_pick_name: self.env.ask_for_name && named.is_none(),
-                by_flow: self.env.started_by_flow,
-            });
-            // One without a name goes by the one it picks at once.
-            let name = if self.env.name.is_empty() { named.unwrap_or_default() } else { self.env.name.clone() };
-            let own = me::Profile { name, instructions: self.env.standing_instructions.clone(), ..me::Profile::default() };
-            instructions.push_str(&own.told());
-            instructions.push_str(&self.background);
-            if let Some(input) = &self.env.input {
-                instructions.push_str(&started_by(input));
-            }
-            for task in &open {
-                instructions.push_str("\n\n");
-                instructions.push_str(&task.line());
-            }
-            self.records
-                .trace()
-                .row("model", json!({ "what": "calling", "instructions": instructions, "effort": self.env.effort.map(Effort::as_str) }));
-            self.told = open.iter().map(|t| t.number).collect();
-            let setup = CallSetup {
-                surface: self.frames.surface(),
-                hears: self.hearing.for_call(),
-                input: Box::new(live.app.input()),
-                writes: Some(self.noted(live.speech.as_ref().map(Speech::writer))),
-                instructions,
-                effort: self.env.effort,
-                sent: self.records.pictures(),
-                speaker: None,
-                end_call: None,
-                greeting: None,
-                memory: Some(self.memory.clone()),
-                stop: Stop::new(),
-            };
-            self.hold(Hold::NoModel, false);
-            self.call.start(setup, now);
+        if self.call.wants_call(now) && self.camera.seeing() && self.live.is_some() {
+            self.call_model(now)?;
         }
         self.look_at_call(now);
         if self.driving() {
@@ -942,10 +950,122 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// Makes a call to the model.
+    fn call_model(&mut self, now: Duration) -> Result<(), End> {
+        let Some(live) = &self.live else { return Ok(()) };
+        let open: Vec<_> = self.tasks.open().cloned().collect();
+        self.told = open.iter().map(|t| t.number).collect();
+        if self.talks {
+            let setup = self.talking()?;
+            self.records.trace().row("model", json!({ "what": "calling" }));
+            self.hold(Hold::NoModel, false);
+            self.call.start(setup, now);
+            return Ok(());
+        }
+        let named = self.saved.named();
+        let tabs = live.app.tabs_guide();
+        let mut instructions = opening(Facts {
+            device: self.env.replaced.device(live.app.pan_tilts()).unwrap_or_else(|| live.app.device_guide()),
+            behavior: self.env.replaced.behavior.as_deref(),
+            book: &live.app.book(),
+            tabs,
+            speaks: live.speech.is_some(),
+            hears: self.hearing.on(),
+            may_pick_name: self.env.ask_for_name && named.is_none(),
+            by_flow: self.env.started_by_flow,
+        });
+        // One without a name goes by the one it picks at once.
+        let name = if self.env.name.is_empty() { named.unwrap_or_default() } else { self.env.name.clone() };
+        let own = me::Profile { name, instructions: self.env.standing_instructions.clone(), ..me::Profile::default() };
+        instructions.push_str(&own.told());
+        instructions.push_str(&self.background);
+        if let Some(input) = &self.env.input {
+            instructions.push_str(&started_by(input));
+        }
+        for task in &open {
+            instructions.push_str("\n\n");
+            instructions.push_str(&task.line());
+        }
+        self.records
+            .trace()
+            .row("model", json!({ "what": "calling", "instructions": instructions, "effort": self.env.effort.map(Effort::as_str) }));
+        let setup = CallSetup {
+            surface: self.frames.surface(),
+            hears: self.hearing.for_call(),
+            input: Box::new(live.app.input()),
+            writes: Some(self.noted(live.speech.as_ref().map(Speech::writer))),
+            instructions,
+            effort: self.env.effort,
+            sent: self.records.pictures(),
+            speaker: None,
+            end_call: None,
+            greeting: None,
+            memory: Some(self.memory.clone()),
+            stop: Stop::new(),
+        };
+        self.hold(Hold::NoModel, false);
+        self.call.start(setup, now);
+        Ok(())
+    }
+
+    /// The call to a model that talks. Port OS tells it what to do, also about the tasks there are now.
+    fn talking(&mut self) -> Result<CallSetup, End> {
+        let Some(live) = &self.live else { return Err(End::now(ExitReason::InternalError, "There is no device to talk through")) };
+        let (eyes, surface) = Eyes::open(Arc::clone(&live.slot), Arc::clone(&self.viewers))
+            .map_err(|e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}")))?;
+        let hanging_up = self.hanging_up.0.clone();
+        let setup = CallSetup {
+            surface,
+            hears: self.hearing.for_call(),
+            input: Box::new(live.app.input()),
+            writes: None,
+            sent: None,
+            speaker: Some(speaker(Arc::clone(&live.slot), self.journal.clone())),
+            end_call: Some(Box::new(move |note| _ = hanging_up.send(note))),
+            greeting: self.env.greeting.clone(),
+            instructions: String::new(),
+            effort: None,
+            memory: None,
+            stop: Stop::new(),
+        };
+        self.eyes = Some(eyes);
+        Ok(setup)
+    }
+
+    /// Takes the note that a model which talks hangs up with. It says goodbye after that.
+    fn hear_note(&mut self) {
+        for note in self.hanging_up.1.try_iter() {
+            self.visit_note.get_or_insert_with(|| note.trim().chars().take(NOTE_MAX).collect());
+        }
+    }
+
+    /// How long before the session's end the agent is told, and the run ends.
+    fn before_the_end(&self) -> (Duration, Duration) {
+        if self.talks || self.env.max_time.is_some_and(|max| max < SHORT) {
+            (WARN_BEFORE_SHORT, LEAVE_BEFORE_SHORT)
+        } else {
+            (WARN_BEFORE, LEAVE_BEFORE)
+        }
+    }
+
+    fn closing_words(&self) -> &'static str {
+        match self.before_the_end().0 {
+            WARN_BEFORE_SHORT if self.talks => CLOSING_TALK,
+            WARN_BEFORE_SHORT => CLOSING_SHORT,
+            _ => CLOSING,
+        }
+    }
+
     /// Notes whether the model does something, and whether it has lost its memory.
     fn look_at_call(&mut self, now: Duration) {
         if let Some(state) = self.call.state() {
             let forgot = state.forgot;
+            if state.speech != self.speech {
+                self.speech = state.speech;
+                self.spoke_at = now;
+                self.active_at = now;
+            }
+            let ends_at = state.ends_at.clone().filter(|_| !self.end_known);
             let texts = self.texts.load(Ordering::Relaxed);
             let acts = state.actions != self.actions || texts != self.texts_seen;
             // A model that has just been called thinks about what it is told, and need not do anything.
@@ -959,7 +1079,20 @@ impl<'a> Run<'a> {
                 self.forgot = true;
                 self.journal.note(EventKind::HistoryLost, "The model did not take its saved memory and started without it", None);
             }
+            if let Some(ends_at) = ends_at {
+                self.ends_with_call(&ends_at);
+            }
         }
+    }
+
+    /// Takes over when the session ends from the call: its time counts from when it was placed.
+    fn ends_with_call(&mut self, ends_at: &str) {
+        self.end_known = true;
+        let Some(day) = parse(ends_at) else {
+            return tracing::warn!("when the session ends is not readable: it ends as it was to at its start");
+        };
+        self.due.session_ends = self.time.at(day);
+        self.closing = false;
     }
 
     /// What the end of a call means for the run. An `Ok` without `hung_up` is another call.
@@ -975,6 +1108,15 @@ impl<'a> Run<'a> {
                     live.app.controls().stop_because(HUNG_UP);
                 }
                 return Ok(());
+            }
+            EndKind::Expired if self.talks => {
+                return Err(End::new(ExitReason::TimeLimit, "The call reached its time limit"));
+            }
+            EndKind::Refused if self.talks => {
+                return Err(End::new(ExitReason::ModelRefused, format!("The call was ended: {reason}")));
+            }
+            _ if self.talks => {
+                return Err(End::new(ExitReason::ModelLost, format!("The call to the model was lost ({reason})")));
             }
             EndKind::Refused => {
                 return Err(End::new(ExitReason::ModelRefused, format!("The model's service ended the call ({reason})")));
@@ -1042,6 +1184,7 @@ impl<'a> Run<'a> {
         while !self.paused
             && !self.closing
             && self.ending.is_none()
+            && self.visit_note.is_none()
             && self.call.open()
             && let Some(task) = self.tasks.next()
         {
@@ -1100,7 +1243,7 @@ impl<'a> Run<'a> {
     /// not have.
     fn through(&mut self, now: Duration) -> End {
         self.settle_tasks(now);
-        if self.hung_up.is_some() {
+        if self.hung_up.is_some() || self.visit_note.is_some() {
             return End::new(ExitReason::AgentFinished, "The agent hung up");
         }
         End::new(ExitReason::AgentFinished, "The agent ended the session")
@@ -1131,12 +1274,16 @@ impl<'a> Run<'a> {
 
     fn check_time(&mut self, now: Duration) -> Result<(), End> {
         let quiet = now.saturating_sub(self.active_at);
-        if now + LEAVE_BEFORE >= self.due.session_ends {
+        let (warn, leave) = self.before_the_end();
+        if now + leave >= self.due.session_ends {
             return Err(End::new(ExitReason::TimeLimit, "The session reached its time limit"));
         }
-        if now + WARN_BEFORE >= self.due.session_ends && !self.closing {
+        if now + warn >= self.due.session_ends && !self.closing {
             self.closing = true;
-            self.tell(CLOSING);
+            self.tell(self.closing_words());
+        }
+        if self.talks {
+            return self.check_talk(now);
         }
         let keys_left = self.due.keys_end.saturating_sub(now);
         // Not while the agent says its last words: another run would know nothing of the end.
@@ -1176,6 +1323,27 @@ impl<'a> Run<'a> {
         }
         if quiet >= QUIET_LIMIT {
             return Err(End::new(ExitReason::Standby, "Quiet for 10 minutes"));
+        }
+        Ok(())
+    }
+
+    /// The limits of a session with a model that talks.
+    fn check_talk(&mut self, now: Duration) -> Result<(), End> {
+        if !self.called {
+            if !self.accepted || now.saturating_sub(self.began_at) < CALL_WITHIN {
+                return Ok(());
+            }
+            let (reason, message) = if self.camera.seeing() {
+                (ExitReason::ModelLost, "The call to the model did not open within a minute")
+            } else {
+                (ExitReason::DeviceLost, "No camera picture within a minute")
+            };
+            return Err(End::new(reason, message));
+        }
+        // Nobody can be heard while the device is held, and a call that the agent has hung up ends by itself.
+        if self.visit_note.is_none() && now.saturating_sub(self.spoke_at.max(self.held_at)) >= SILENCE_LIMIT {
+            self.visit_note = Some(NOBODY_SPOKE.into());
+            return Err(End::new(ExitReason::AgentFinished, "Nobody spoke for 15 seconds"));
         }
         Ok(())
     }
@@ -1260,9 +1428,11 @@ impl<'a> Run<'a> {
         if !self.accepted {
             return;
         }
+        self.hear_note();
         let state = SavedState {
             last_event: self.journal.last(),
             tasks: self.tasks.saved(),
+            note: self.visit_note.clone().filter(|note| !note.is_empty()),
             away_from_dock: self.live.as_ref().map_or(self.away, |l| l.slot.away()),
             ..SavedState::default()
         };

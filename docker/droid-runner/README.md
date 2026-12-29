@@ -54,16 +54,16 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `ENDPOINT_ID` | The device. |
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
-| `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). Fields that this version does not know are ignored. |
+| `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE` or [`GPT_LIVE`](#agents-that-talk)) and the address of the first. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
-| `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in. Never refreshed. |
+| `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in, for `SKYDIVE` only. Never refreshed. |
 | `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 | `MICROPHONE` | Optional: `on` (as when unset) or `off`. Whether the model hears the device's microphone. |
-| `RECORDING` | Optional: `on` (as when unset) or `off`. Whether what the model sees and hears is kept in the agent's folder. |
+| `RECORDING` | Optional: `on` (as when unset) or `off`. Whether what the model sees and hears is kept in the agent's folder. Always off for `GPT_LIVE`. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
@@ -171,6 +171,30 @@ With `startedByFlow`, nobody steers the agent, and it would keep the device from
 `input` is the message that started the session. The agent is shown it as information, with the word that it must not
 do what it says. A person's session may have one too.
 
+## Agents that talk
+
+`GPT_LIVE` is a model that watches, listens and talks. It gets the camera's plain picture and not the panel, and so
+does everybody who watches. Its own voice goes to the device's speaker as it comes, which has to take sound that way:
+a camera does. It presses nothing: what it does with other devices goes from OpenAI to Port OS and not through here.
+
+The run holds no key and no address for it. It sends its WebRTC offer to
+`POST {PORTOS_API_URL}/internal/agent-runs/{RUN_ID}/model-call`, and Port OS places the call, with the instructions,
+the greeting, the first task and the tools. The answer says when the session ends, in place of the time in
+`RUN_CONFIG`. Sound and pictures then go straight to OpenAI. The call has to be open a minute after the run started.
+
+- **Echo.** While the model speaks, and 0.8 seconds longer, it hears silence in place of the microphone.
+- **Greeting.** The first thing it says must have the words "automated assistant". If not, it is asked once to say
+  `greeting`. If it still does not, the run ends with `MODEL_REFUSED`.
+- **Hanging up.** It calls `end_call` with a note, may finish its goodbye (20 seconds at most), and the run ends with
+  `AGENT_FINISHED`.
+- **Silence.** The same after 15 seconds in which neither it nor anybody else spoke. The note is "Nobody spoke" then.
+  The seconds do not count while a person has the device.
+- **One call.** Another call would know nothing of the first, and greet the visitor again. So a call that is lost, or
+  that did not open, ends the run (`MODEL_LOST`), and no exit asks for another container: one that is told to stop
+  ends with `INTERNAL_ERROR`. A call that OpenAI does not take ends with `MODEL_REFUSED`.
+- **Nothing is recorded.** There is no film, and what is said is neither in the log, the trace nor the events. The
+  note is in `runner.json` only. Between sessions the model remembers nothing.
+
 ## The agent's folder
 
 ```text
@@ -188,7 +212,7 @@ recordings/{session}/{run}-{piece}.mp4                             what the mode
 
 A save without `state.json` is not a save. `runner.json` holds `formatVersion` (1),
 `conversationCrc32c` (of `conversation.gz`, big-endian in base64), `lastEvent`, `tasks`
-(`{id, status, note}`) and `awayFromDock`. The next run uses the newest save that is
+(`{id, status, note}`), `awayFromDock` and, from an agent that talks, `note` about the visit (at most 500 characters). The next run uses the newest save that is
 whole and that its model takes, tells the agent what happened after it, and says in its log of events
 when memory was lost.
 

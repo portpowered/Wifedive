@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use droid_model::{ModelError, PlaceCall, PlacedCall};
 use portos_cloud::agent_runs::{
-    AgentProfile, AgentSettings, AgentTask, ControlPlane, DesiredState, Directions, Exit, Report, RunCallError, RunStatus, TaskStatus,
-    ViewerOffer,
+    AgentProfile, AgentSettings, AgentTask, ControlPlane, DesiredState, Directions, Exit, PlacedModelCall, Report, RunCallError, RunStatus,
+    TaskStatus, ViewerOffer,
 };
 
 use super::lock;
@@ -26,6 +27,8 @@ struct Script {
     profile: Option<AgentProfile>,
     /// Calls to read or save it.
     profile_calls: usize,
+    /// Places the run's call to its model. Without one the run is not one with such a call.
+    placer: Option<Arc<dyn PlaceCall>>,
 }
 
 /// What Port OS tells a run, changed by the test as the website and people would. Clones share it.
@@ -57,12 +60,18 @@ impl ScriptedPortOs {
                 etag: "\"1\"".into(),
             }),
             profile_calls: 0,
+            placer: None,
         })))
     }
 
     /// Asks the agent for something.
     pub fn ask(&self, id: &str, text: &str) {
         lock(&self.0).tasks.push(AgentTask { id: id.into(), text: text.into(), status: TaskStatus::Queued, note: None });
+    }
+
+    /// Calls to the run's model go to `placer`, as [`crate::gpt_live::FakeLive::placer`] gives one.
+    pub fn place_calls_with(&self, placer: Arc<dyn PlaceCall>) {
+        lock(&self.0).placer = Some(placer);
     }
 
     /// Takes a task away.
@@ -214,5 +223,20 @@ impl ControlPlane for ScriptedPortOs {
             next_version(profile);
         }
         Ok(profile.clone())
+    }
+
+    fn place_model_call(&self, offer_sdp: &str) -> Result<PlacedModelCall, RunCallError> {
+        let placer = {
+            let script = lock(&self.0);
+            if let Some(e) = &script.failing {
+                return Err(e.clone());
+            }
+            script.placer.clone().ok_or(RunCallError::Rejected(409))?
+        };
+        match placer.place(offer_sdp) {
+            Ok(PlacedCall { answer_sdp, ends_at }) => Ok(PlacedModelCall { answer_sdp, session_expires_at: ends_at }),
+            Err(ModelError::Refused(_)) => Err(RunCallError::Rejected(502)),
+            Err(e) => Err(RunCallError::Unavailable(e.to_string())),
+        }
     }
 }

@@ -326,6 +326,18 @@ impl Mix {
         Some(through)
     }
 
+    /// Goes on with speech that is made while it plays. The first of it waits [`SOON`], for the rest to be there in
+    /// time also when it comes a little unevenly; so does what comes after a gap.
+    pub(crate) fn talk(&mut self, samples: &[i16], now: Instant) {
+        if let Some(voice) = self.voices.iter_mut().find(|v| v.kind == Kind::Speech && !v.leaving) {
+            voice.samples.drain(..voice.cursor);
+            voice.cursor = 0;
+            voice.samples.extend_from_slice(samples);
+        } else {
+            self.add(Voice::new(Kind::Speech, samples.to_vec(), now + SOON));
+        }
+    }
+
     /// Ends every sound but whole ones and speech.
     pub(crate) fn hush(&mut self) {
         self.voices.retain(|v| !matches!(v.kind, Kind::Music | Kind::Sung));
@@ -465,6 +477,14 @@ impl Mixer {
         state.whole(kind, samples, Instant::now())
     }
 
+    /// Goes on with speech that is made while it plays.
+    pub(crate) fn talk<L: Line + 'static>(&self, line: &Arc<L>, samples: &[i16]) {
+        self.work(line);
+        let mut state = self.state();
+        state.wake(line.as_ref());
+        state.talk(samples, Instant::now());
+    }
+
     /// Starts the thread, once.
     fn work<L: Line + 'static>(&self, line: &Arc<L>) {
         self.worker.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| {
@@ -529,6 +549,26 @@ mod tests {
             assert_eq!(mix.frame(start).unwrap(), [0; 960]);
         }
         assert!(mix.frame(start).is_none());
+    }
+
+    #[test]
+    fn speech_that_comes_in_pieces_plays_as_one_and_survives_a_late_piece() {
+        let mut mix = Mix::default();
+        let start = Instant::now();
+        let at = |n: u32| start + PERIOD * n;
+        mix.talk(&[1000; FRAME], at(0));
+        let mut played = Vec::new();
+        for n in 0..12 {
+            // The fourth piece comes 60 ms late, with those after it.
+            match n {
+                4..=6 => {}
+                7 => (0..4).for_each(|_| mix.talk(&[1000; FRAME], at(n))),
+                _ => mix.talk(&[1000; FRAME], at(n)),
+            }
+            played.push(mix.frame(at(n)).unwrap()[0]);
+        }
+        assert_eq!(played[..5], [0; 5], "it waits for more");
+        assert_eq!(played[5..], [1000; 7]);
     }
 
     #[derive(Default)]

@@ -80,6 +80,9 @@ pub struct SavedState {
     /// The device was driven and not sent back to its dock.
     #[serde(default)]
     pub away_from_dock: bool,
+    /// What the agent wrote about the visit when it hung up. Port OS copies it to the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

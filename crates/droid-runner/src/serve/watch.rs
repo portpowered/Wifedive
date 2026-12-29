@@ -353,6 +353,8 @@ fn say(call: &dyn ModelCall, waiting: &mut VecDeque<String>) -> bool {
 /// The call to the model.
 pub struct CallWatch {
     model: Arc<dyn Model>,
+    /// The model takes one call only: another would know nothing of the first ([`Model::calls_again`]).
+    once: bool,
     call: Option<Line>,
     calling: Option<(Receiver<Result<(), ModelError>>, Line)>,
     /// The thread ending the last call: its memory folder is free once that has finished.
@@ -367,6 +369,7 @@ impl CallWatch {
     #[must_use]
     pub fn new(model: Arc<dyn Model>) -> CallWatch {
         CallWatch {
+            once: !model.calls_again(),
             model,
             call: None,
             calling: None,
@@ -455,12 +458,13 @@ impl CallWatch {
                     if let ModelError::Closed(ended) = e {
                         return Ok(Some(CallNews::Ended(ended)));
                     }
-                    if let Some(fatal) = no_use(&e) {
+                    if let Some(fatal) = no_use(&e).or_else(|| self.once.then(|| not_opened(&e.to_string()))) {
                         return Err(fatal);
                     }
                     self.last_error = Some(e);
                 }
                 Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) if self.once => return Err(not_opened("its thread ended")),
                 Err(TryRecvError::Disconnected) => self.calling = None,
             }
         } else if let Some(call) = &mut self.call {
@@ -492,6 +496,11 @@ impl CallWatch {
             self.ending = Some(line.end());
         }
     }
+}
+
+/// Why the run ends when the only call did not open.
+fn not_opened(why: &str) -> Fatal {
+    fatal(ExitReason::ModelLost, format!("The call to the model did not open: {why}"))
 }
 
 /// Why calling again is no use, if it is not.

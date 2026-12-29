@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 
 use droid_devices::portos::EndpointMessenger;
 use droid_devices::{CommandLog, CommandOutcome, DeviceDriver, MoveCmd, OpenError, PortOsDriver, Robot};
+use droid_model::ModelError;
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Exit, ExitReason, HttpControlPlane, Report, RunCallError, RunStatus, TaskStatus,
 };
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
 use portos_testkit::droid::{FakePortOs, Keys, ScriptedPortOs};
+use portos_testkit::gpt_live::{Answer, ENDS_AT, FakeLive};
 use skydive_rtc::{PacketPath, UdpPath};
 
 const STARTING: Report = Report { status: RunStatus::Starting, exit: None };
@@ -117,6 +119,27 @@ fn an_agent_reads_and_saves_what_it_is_told_over_http() {
     assert_eq!(control.profile(), Err(RunCallError::Rejected(404)), "a Port OS from before these calls");
     let stranger = HttpControlPlane::new(&server.url(), "run-1", "device").unwrap();
     assert_eq!(stranger.profile(), Err(RunCallError::Replaced));
+}
+
+#[test]
+fn port_os_places_a_call_to_a_model_and_says_why_not() {
+    let script = ScriptedPortOs::new();
+    let server = server(&script);
+    let control = HttpControlPlane::new(&server.url(), "run-1", "report").unwrap();
+    assert_eq!(control.place_model_call("v=0"), Err(RunCallError::Rejected(409)), "a run of another model");
+    let live = FakeLive::new();
+    script.place_calls_with(live.placer());
+    live.answer_with(Answer::Garbage("v=0 answer".into()));
+    let placed = control.place_model_call("v=0 offer").unwrap();
+    assert_eq!((placed.answer_sdp.as_str(), placed.session_expires_at.as_str()), ("v=0 answer", ENDS_AT));
+    assert!(!format!("{placed:?}").contains("v=0"), "an answer is never printed");
+    live.answer_with(Answer::Refuse(ModelError::Refused("no".into())));
+    assert_eq!(control.place_model_call("v=0 offer"), Err(RunCallError::Rejected(502)));
+    live.answer_with(Answer::Refuse(ModelError::OutcomeUnknown("slow".into())));
+    assert_eq!(control.place_model_call("v=0 offer"), Err(RunCallError::Unavailable("HTTP 504".into())));
+    let stranger = HttpControlPlane::new(&server.url(), "run-1", "device").unwrap();
+    assert_eq!(stranger.place_model_call("v=0 offer"), Err(RunCallError::Replaced));
+    assert_eq!(live.calls(), 3, "one each");
 }
 
 fn driver(server: &FakePortOs, token: &str, log: CommandLog) -> PortOsDriver {

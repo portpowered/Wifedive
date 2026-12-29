@@ -145,6 +145,13 @@ impl Shared {
                     Err(e) => refusal(&e),
                 }
             }
+            ("POST", ["internal", "agent-runs", _, "model-call"]) => {
+                match self.script.place_model_call(request.body["offerSdp"].as_str().unwrap_or_default()) {
+                    Ok(placed) => (201, serde_json::to_value(placed).unwrap_or_default()),
+                    Err(RunCallError::Unavailable(_)) => failed(504, "MODEL_DID_NOT_ANSWER"),
+                    Err(e) => refusal(&e),
+                }
+            }
             ("GET", ["internal", "agent-runs", _, "agent"]) => saved(self.script.profile()),
             ("POST", ["internal", "agent-runs", _, "agent"]) => match serde_json::from_value::<AgentSettings>(request.body.clone()) {
                 Err(_) => failed(400, "BAD_REQUEST"),

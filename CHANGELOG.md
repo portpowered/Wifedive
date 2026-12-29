@@ -26,6 +26,11 @@ Each release also calls out every change to permissions, data retention, network
   96 kbit/s instead of 64. The desktop panel (`wifedive`) sends its sound to a camera the same way: a key that
   is let go and STOP are heard up to about 80 ms later than before, and one key more than 24 ends the oldest
   one, where it was refused. `skydive-roborock` streams the sounds of its panel to a robot that takes a stream.
+- A droid can run on GPT-Live (`MODEL_RUNTIME=GPT_LIVE`): it watches a camera, listens, and talks with its own voice
+  through the camera's speaker, for a visit of some minutes. It leaves a note when it hangs up. Port OS places the
+  call and keeps the key.
+- A droid whose session may last less than ten minutes (`maxSeconds`) is told 30 seconds before the end, not five
+  minutes.
 - A droid that hangs up ends its session (`AGENT_FINISHED`). Until now it was called again. One that clicks End session
   ends with `AGENT_FINISHED` too, where it was `USER_STOPPED`. A call that Skydive ends for
   a policy, or for a reason that is not known, ends the run with an error, also where it was made again until now.
@@ -135,6 +140,9 @@ Each release also calls out every change to permissions, data retention, network
   pictures, unless `MICROPHONE=off`.
 - `droid-runner` records the pictures the model is sent and that sound to the agent's folder, unless
   `RECORDING=off`, and logs neither. It deletes no recording: whoever keeps the folder does.
+- A droid on GPT-Live sends the camera's pictures and sound to OpenAI, over a call that Port OS places: the container
+  has no key for it. OpenAI's answers can reach the owner's other devices through Port OS. Nothing of the visit is
+  recorded or logged; the agent's note about it is kept in the agent's folder.
 - A droid's pads and patterns are kept in the agent's folder until whoever keeps the folder deletes them, like its
   notebook.
 - The droid's voice runs in its container, without its keys: no text is sent anywhere to be spoken. What

@@ -1,0 +1,195 @@
+//! A droid's run on GPT-Live: a visit through a simulated camera, with a fake `OpenAI` service on loopback behind a
+//! scripted Port OS. The run's clock is the test's; the call's is the real one.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::time::Duration;
+
+use droid_devices::Camera as _;
+use droid_model::ModelError;
+use droid_runner::serve::folder::EventKind;
+use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
+use portos_testkit::gpt_live::Answer;
+use support::{MINUTE, Plan, Rig, SECOND, until};
+use time::format_description::well_known::Rfc3339;
+
+const GREETING: &str = "Hello, I am an automated assistant.";
+
+/// A run that a flow started, on a camera whose speaker takes sound as it comes.
+fn plan() -> Plan {
+    Plan { talks: true, by_flow: true, greeting: Some(GREETING), session: MINUTE * 4, max_time: Some(MINUTE * 3), ..Plan::default() }
+}
+
+fn visit(before: impl FnOnce(&Rig)) -> Rig {
+    let rig = Rig::start(&plan(), |rig| {
+        rig.device.drives(false);
+        rig.device.stream();
+        rig.port_os.ask("t1", "greet the visitor");
+        before(rig);
+    });
+    rig.ready();
+    rig
+}
+
+/// The run's end when nobody waits for the call to open.
+fn ends_unopened(answer: Answer, reason: ExitReason) -> Rig {
+    let mut rig = Rig::start(&plan(), |rig| rig.live.answer_with(answer));
+    rig.ends(reason);
+    assert_eq!(rig.live.calls(), 1, "never repeated: the first may exist");
+    rig
+}
+
+/// Somebody speaks, and the run knows.
+fn speaks(rig: &Rig) {
+    rig.live.visitor_says("Hm. ");
+    // The answer to this shows that what came before it was read.
+    let answers = rig.live.events().len();
+    rig.live.call_function("nothing", "{}");
+    rig.live.wait_for("the call to hear it", |live| live.events().len() >= answers + 2);
+    rig.step(Duration::ZERO);
+}
+
+/// How loud the loudest sample is that the device played.
+fn loudest(rig: &Rig) -> u16 {
+    rig.device.streamed().iter().map(|x| x.unsigned_abs()).max().unwrap_or_default()
+}
+
+#[test]
+fn a_visitor_is_seen_heard_and_answered_and_the_note_is_kept() {
+    let mut rig = visit(|_| {});
+    let camera = rig.device.sim().latest().unwrap();
+    rig.live.wait_for("pictures", |live| live.pictures().len() > 1);
+    let seen = *rig.live.pictures().last().unwrap();
+    let shape = |w: u32, h: u32| (f64::from(w) / f64::from(h) * 10.0).round();
+    assert_eq!(shape(seen.width, seen.height).to_bits(), shape(camera.width, camera.height).to_bits(), "the camera's picture and no panel");
+    assert!(rig.device.hear(&vec![6000; 48_000]));
+    rig.live.wait_for("the visitor to be heard", |live| live.heard().iter().any(|h| h.loud()));
+
+    rig.live.say(GREETING, SECOND);
+    until("the greeting on the camera's speaker", || loudest(&rig) > 3000);
+    rig.live.say("Goodbye.", SECOND / 2);
+    rig.live.end_call("  Said hello ");
+    rig.live.wait_for("the goodbye", |live| !live.speaking());
+    let exit = rig.ends(ExitReason::AgentFinished);
+    assert_eq!(exit.message, "The agent hung up");
+    assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
+    assert_eq!((rig.live.calls(), rig.live.instructions()), (1, vec![]), "Port OS has told it about its first task");
+    assert!(!rig.path().join("recordings").exists(), "a visitor is not recorded");
+    let kept = format!("{:?}{:?}{:?}", rig.recorded("logs"), rig.recorded("traces"), rig.events());
+    for private in ["Goodbye", "automated", "Said hello", "ice-pwd"] {
+        assert!(!kept.contains(private), "{private} in {kept}");
+    }
+}
+
+#[test]
+fn fifteen_silent_seconds_end_the_call() {
+    let mut rig = visit(|_| {});
+    rig.pass(SECOND * 13);
+    speaks(&rig);
+    rig.pass(SECOND * 13);
+    assert!(!rig.over(), "somebody spoke in between");
+    rig.pass(SECOND * 3);
+    rig.ends(ExitReason::AgentFinished);
+    assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Nobody spoke"));
+}
+
+#[test]
+fn time_counts_from_the_call_and_the_agent_is_told_half_a_minute_before_the_end() {
+    let mut rig = visit(|rig| {
+        // Later than the end the run was started with.
+        let ends = rig.env.session_expires_at + MINUTE;
+        rig.live.set_ends_at(&ends.format(&Rfc3339).unwrap());
+    });
+    let closing = |rig: &Rig| rig.live.instructions().iter().any(|t| t.contains("30 seconds"));
+    let mut passed = 0;
+    while !closing(&rig) {
+        speaks(&rig);
+        rig.pass(SECOND * 5);
+        passed += 5;
+        assert!(!rig.over() && passed < 300, "{passed}");
+    }
+    assert!((265..=275).contains(&passed), "told after {passed} s of 300");
+    speaks(&rig);
+    rig.pass(SECOND * 10);
+    speaks(&rig);
+    assert!(!rig.over());
+    rig.pass(SECOND * 12);
+    rig.ends(ExitReason::TimeLimit);
+}
+
+#[test]
+fn a_call_that_is_lost_or_does_not_open_ends_the_session() {
+    let mut rig = visit(|_| {});
+    rig.live.drop_connection();
+    rig.ends(ExitReason::ModelLost);
+    assert_eq!(rig.live.calls(), 1, "another call would know nothing of the visit");
+
+    ends_unopened(Answer::Refuse(ModelError::Refused("no".into())), ExitReason::ModelRefused);
+    ends_unopened(Answer::Refuse(ModelError::OutcomeUnknown("no answer".into())), ExitReason::ModelLost);
+    ends_unopened(Answer::Garbage("no SDP".into()), ExitReason::ModelLost);
+    let mut rig = Rig::start(&plan(), |rig| rig.live.answer_with(Answer::NotStarted));
+    rig.live.wait_for("the call to be placed", |live| live.calls() == 1);
+    rig.pass(SECOND * 61);
+    let exit = rig.ends(ExitReason::ModelLost);
+    assert!(exit.message.contains("within a minute"), "{exit:?}");
+}
+
+#[test]
+fn a_service_that_ends_the_call_says_how_the_session_ends() {
+    for (why, reason) in [("expired", ExitReason::TimeLimit), ("content", ExitReason::ModelRefused)] {
+        let mut rig = visit(|_| {});
+        rig.live.close(why);
+        rig.ends(reason);
+        assert_eq!(rig.live.calls(), 1);
+    }
+    let mut rig = visit(|_| {});
+    for _ in 0..2 {
+        let asked = rig.live.instructions().len();
+        rig.live.say("Hi there.", SECOND / 5);
+        until("a verdict", || rig.live.instructions().len() > asked || !rig.live.connected());
+    }
+    let exit = rig.ends(ExitReason::ModelRefused);
+    assert!(exit.message.contains("automated assistant"), "{exit:?}");
+}
+
+#[test]
+fn a_container_that_is_told_to_stop_asks_for_no_other() {
+    let mut rig = visit(|_| {});
+    rig.stop.stop();
+    let exit = rig.ends(ExitReason::InternalError);
+    assert_eq!(exit.message, "The container was told to stop");
+}
+
+#[test]
+fn a_later_task_is_told_and_nothing_is_said_while_a_person_has_the_camera() {
+    let mut rig = visit(|_| {});
+    rig.port_os.ask("t2", "ask for their name");
+    rig.pass(SECOND * 3);
+    rig.live.wait_for("the task", |live| live.instructions().iter().any(|t| t.contains("ask for their name")));
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass(SECOND * 3);
+    assert_eq!(rig.port_os.status(), Some(RunStatus::Paused));
+    let before = rig.device.streamed().len();
+    rig.live.say(GREETING, SECOND / 2);
+    rig.live.wait_for("it to be said", |live| !live.speaking());
+    rig.pass(SECOND * 20);
+    assert!(!rig.over(), "silence does not count while nobody can be heard");
+    assert!(rig.device.streamed()[before..].iter().all(|x| x.unsigned_abs() < 100));
+    rig.port_os.want(DesiredState::Ended);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.saved().unwrap().state.note, None);
+    assert!(!rig.wrote(EventKind::Error, "could not be heard"));
+}
+
+#[test]
+fn a_speaker_that_takes_whole_sounds_only_is_noted_once() {
+    let mut rig = Rig::start(&plan(), |rig| rig.device.drives(false));
+    rig.ready();
+    rig.live.say(GREETING, SECOND / 2);
+    rig.live.end_call("");
+    rig.ends(ExitReason::AgentFinished);
+    assert_eq!(rig.events().iter().filter(|e| e.summary.contains("could not be heard")).count(), 1);
+    assert_eq!(rig.saved().unwrap().state.note, None, "an empty note is none");
+}
