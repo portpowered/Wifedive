@@ -1,6 +1,6 @@
 [package]
 name = "droid-model"
-description = "The interface a droid runner drives a model through: a picture in, an instruction in, pointer and key actions out. Skydive is the first model behind it."
+description = "The interface a droid runner drives a model through: a picture in, an instruction in, pointer and key actions out. Skydive and GPT-Live are behind it."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,12 +9,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+serde_json.workspace = true
 skydive = { path = "../skydive" }
+# The call to GPT-Live. Ours, and already in every build that has a droid's camera.
+skydive-rtc = { path = "../skydive-rtc" }
 thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
-portos-testkit = { workspace = true, features = ["skydive"] }
-serde_json.workspace = true
+portos-testkit = { workspace = true, features = ["gpt_live", "skydive"] }
 tempfile.workspace = true
 tokio.workspace = true
 

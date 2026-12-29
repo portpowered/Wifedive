@@ -10,6 +10,8 @@
 //! - [`realtime`]: a fake `OpenAI` realtime WebRTC peer for the droid's page.
 //! - `skydive` (feature `skydive`): a fake Skydive server, scriptable, on loopback, and
 //!   `TestHome::install_wifedive`, the Wifedive plugin calling it with the fake sign-in.
+//! - `gpt_live` (feature `gpt_live`): a fake `OpenAI` Live service, which a droid's `GptLiveModel`
+//!   calls and the test plays, on loopback.
 //! - [`browser`]: headless Chrome or Edge, driven over the `DevTools` protocol.
 //! - [`app_log`]: a loopback page server that keeps what the page posts to `/log` (the golden apps).
 //! - [`FakeGa`]: a fake GA4 Measurement Protocol endpoint on loopback (Wifedive's usage statistics).
@@ -20,6 +22,8 @@ pub mod browser;
 pub mod droid;
 pub mod ga;
 mod gateway;
+#[cfg(feature = "gpt_live")]
+pub mod gpt_live;
 mod home;
 mod mock_light;
 pub mod realtime;

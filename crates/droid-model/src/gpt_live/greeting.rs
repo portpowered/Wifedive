@@ -1,0 +1,120 @@
+//! Sees to it that the agent says it is an automated assistant, in the first thing it says.
+
+/// The words that have to be in it, as [`Greeting::said`] keeps them.
+const WORDS: &str = "automatedassistant";
+/// Asked for when the greeting is missing or lacks the words.
+const FALLBACK: &str = "Hello, I am an automated assistant.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    First,
+    /// It was asked to say it again.
+    Second,
+    Done,
+}
+
+/// What to do now that the model has finished saying something.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Fine,
+    /// Tell the model this.
+    Ask(String),
+    /// It was asked, and still didn't say it.
+    Refuse,
+}
+
+pub(super) struct Greeting {
+    text: String,
+    stage: Stage,
+    spoke: bool,
+    /// What it has said, without case, punctuation and white space.
+    heard: String,
+}
+
+fn bare(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase)
+}
+
+impl Greeting {
+    pub(super) fn new(greeting: Option<String>) -> Greeting {
+        let text = match greeting.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+            None => FALLBACK.to_owned(),
+            Some(own) if bare(own).collect::<String>().contains(WORDS) => own.to_owned(),
+            Some(own) => format!("{FALLBACK} {own}"),
+        };
+        Greeting { text, stage: Stage::First, spoke: false, heard: String::new() }
+    }
+
+    /// The model's voice was heard.
+    pub(super) fn spoke(&mut self) {
+        self.spoke = true;
+    }
+
+    /// Some of what the model says, in words.
+    pub(super) fn said(&mut self, words: &str) {
+        self.spoke = true;
+        if self.stage == Stage::Done {
+            return;
+        }
+        self.heard.extend(bare(words));
+        if self.heard.contains(WORDS) {
+            self.stage = Stage::Done;
+            self.heard = String::new();
+        }
+    }
+
+    /// The model has finished saying something, if it had said anything.
+    pub(super) fn finished(&mut self) -> Verdict {
+        if !self.spoke || self.stage == Stage::Done {
+            return Verdict::Fine;
+        }
+        if self.stage == Stage::Second {
+            self.stage = Stage::Done;
+            return Verdict::Refuse;
+        }
+        self.stage = Stage::Second;
+        self.spoke = false;
+        self.heard.clear();
+        Verdict::Ask(format!("Say this now, word for word, and nothing else: {}", self.text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_are_found_however_they_are_written_and_split() {
+        let mut greeting = Greeting::new(None);
+        for piece in ["Hi! I'm an AUTO", "MATED, ", "\nassis", "tant."] {
+            greeting.said(piece);
+        }
+        assert_eq!(greeting.finished(), Verdict::Fine);
+        greeting.said("Anything else.");
+        assert_eq!(greeting.finished(), Verdict::Fine, "judged once");
+    }
+
+    #[test]
+    fn a_model_without_the_words_is_asked_once_and_then_refused() {
+        let own = "Good day, this is the automated assistant of number 7.";
+        let mut greeting = Greeting::new(Some(own.into()));
+        assert_eq!(greeting.finished(), Verdict::Fine, "it hasn't spoken");
+        greeting.said("I'm automated.");
+        let Verdict::Ask(ask) = greeting.finished() else { panic!("not asked") };
+        assert!(ask.ends_with(own), "{ask}");
+        assert_eq!(greeting.finished(), Verdict::Fine, "it hasn't answered yet");
+        greeting.said(" Assistant here"); // not joined to what it said before
+        assert_eq!(greeting.finished(), Verdict::Refuse);
+        assert_eq!(greeting.finished(), Verdict::Fine, "refused once");
+    }
+
+    #[test]
+    fn a_greeting_without_the_words_gets_them() {
+        for poor in [None, Some(String::new()), Some("Welcome to number 7.".to_owned())] {
+            let mut greeting = Greeting::new(poor);
+            greeting.spoke();
+            let Verdict::Ask(ask) = greeting.finished() else { panic!("not asked") };
+            assert!(bare(&ask).collect::<String>().contains(WORDS), "{ask}");
+        }
+    }
+}

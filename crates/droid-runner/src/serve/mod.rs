@@ -926,6 +926,9 @@ impl<'a> Run<'a> {
                 instructions,
                 effort: self.env.effort,
                 sent: self.records.pictures(),
+                speaker: None,
+                end_call: None,
+                greeting: None,
                 memory: Some(self.memory.clone()),
                 stop: Stop::new(),
             };

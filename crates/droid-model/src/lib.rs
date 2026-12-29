@@ -3,22 +3,25 @@
 //! A [`Model`] starts a [`ModelCall`]: the runner pushes pictures into a [`Surface`], says
 //! instructions, and the model answers with pointer and key actions on an [`InputSink`]. Nothing
 //! here knows a device, a panel or Port OS, so another model can be added behind the same trait.
-//! [`SkydiveModel`] is the first one.
+//! [`SkydiveModel`] works with a pointer and keys, [`GptLiveModel`] watches and talks.
 //!
 //! What a model remembers between calls lives in a folder the runner names
 //! ([`CallSetup::memory`]). Only the model knows what is in it: the runner copies it out and back in
 //! as bytes ([`Model::export`], [`Model::import`]).
 #![forbid(unsafe_code)]
 
+mod gpt_live;
 mod skydive_model;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use gpt_live::{GptLiveModel, OpenPath, PlaceCall, PlacedCall, Timing};
 pub use skydive::{
     AudioIn, Button, Credentials, Effort, Frame, Frames, InputError, InputSink, Key, Samples, Size, Stop, Surface, audio_in, surface,
 };
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
+pub use skydive_rtc::{PacketPath, UdpPath};
 
 /// Is told what the model writes.
 pub type Writes = Box<dyn FnMut(&str) + Send>;
@@ -26,6 +29,13 @@ pub type Writes = Box<dyn FnMut(&str) + Send>;
 /// Is given each picture the model is sent, as an H.264 access unit (Annex B), and whether it is a
 /// keyframe, which needs none before it. The first one of a call is.
 pub type Sent = Box<dyn FnMut(&[u8], bool) + Send>;
+
+/// Is given the model's own voice as it comes: 48 kHz mono, mostly 20 ms at a time, silence included.
+pub type Speaker = Box<dyn FnMut(&[i16]) + Send>;
+
+/// Is told once that the model wants to hang up, with the note it leaves (empty when it left none).
+/// The call ends by itself, once the model has finished speaking.
+pub type OnEndCall = Box<dyn FnMut(String) + Send>;
 
 /// What a call is made of.
 pub struct CallSetup {
@@ -40,6 +50,12 @@ pub struct CallSetup {
     pub writes: Option<Writes>,
     /// Given each picture as it is sent, to record what the model saw. Return quickly.
     pub sent: Option<Sent>,
+    /// Plays what the model says, for a model with a voice of its own. Return quickly.
+    pub speaker: Option<Speaker>,
+    /// For a model that hangs up with a note. Return quickly.
+    pub end_call: Option<OnEndCall>,
+    /// What a model that talks was told to say first, to ask for it again.
+    pub greeting: Option<String>,
     /// The call's first message.
     pub instructions: String,
     /// How hard the model thinks before each step; `None` for the model's default.
@@ -61,6 +77,12 @@ pub trait Model: Send + Sync {
     /// # Errors
     /// See [`ModelError`].
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError>;
+
+    /// Whether another call goes on where one that was lost stopped. Without it, a new one would know
+    /// nothing of what was said.
+    fn calls_again(&self) -> bool {
+        true
+    }
 
     /// What the model remembers in `memory`, as one block of bytes; `None` when there is nothing.
     /// A call may be using the folder.
@@ -99,6 +121,11 @@ pub struct CallState {
     pub actions: u64,
     /// The model would not take, or could not read, some of what it had saved.
     pub forgot: bool,
+    /// Pieces of speech so far, the model's and those it heard: more than at the last look means that
+    /// somebody spoke since. Stays 0 for a model that doesn't tell.
+    pub speech: u64,
+    /// When the service ends the call at the latest (RFC 3339), when it said so.
+    pub ends_at: Option<String>,
     /// How the call ended, once it has.
     pub ended: Option<Ended>,
 }

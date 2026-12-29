@@ -117,6 +117,42 @@ impl Surface {
     }
 }
 
+/// Takes a surface's pictures for a model that isn't Skydive. While it exists the host is told that
+/// they are wanted ([`Frames::wanted`]).
+pub struct Pictures {
+    surface: Surface,
+}
+
+impl Surface {
+    /// Reads the pictures here in place of a Skydive call.
+    #[must_use]
+    pub fn pictures(self) -> Pictures {
+        self.shared.wanted.store(true, Ordering::Release);
+        Pictures { surface: self }
+    }
+}
+
+impl Pictures {
+    /// The newest picture, if one came since the last take: RGBA, row by row, no padding, of the
+    /// size of [`Pictures::size`].
+    #[must_use]
+    pub fn take(&self) -> Option<Vec<u8>> {
+        self.surface.shared.take().map(|p| p.rgba)
+    }
+
+    /// [`Surface::picture_size`].
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.surface.picture_size()
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        self.surface.shared.wanted.store(false, Ordering::Release);
+    }
+}
+
 /// The picture the model is sent for a surface of `size`: the engine's screen budget (about 768
 /// blocks of 32×32 pixels, aspect kept, even sides). A surface it keeps is sent unscaled.
 #[must_use]
@@ -309,6 +345,19 @@ mod tests {
         assert_eq!(&p.rgba[..4], &[0, 0, 255, 255]);
         assert!(surface.shared.take().is_none(), "one picture waits at a time");
         assert_eq!(frames.counts(), (2, 0));
+    }
+
+    #[test]
+    fn pictures_are_wanted_while_somebody_takes_them() {
+        let (surface, frames) = surface(Size::new(1280, 720));
+        assert!(!frames.wanted());
+        let pictures = surface.pictures();
+        assert!(frames.wanted() && pictures.take().is_none());
+        frames.push(Frame::Rgba { width: 1, height: 1, stride: 4, pixels: &[1, 2, 3, 0] });
+        let (rgba, size) = (pictures.take().unwrap(), pictures.size());
+        assert_eq!((rgba.len(), &rgba[..4]), (size.pixels() * 4, &[1, 2, 3, 255][..]));
+        drop(pictures);
+        assert!(!frames.wanted());
     }
 
     #[test]
