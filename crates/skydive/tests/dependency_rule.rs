@@ -21,7 +21,7 @@ use serde_json::Value;
 
 /// The engine box. `skydive-sound` (the system's microphone and speaker) is in it: the facade's
 /// `microphone` opens one on Windows, and it depends on nothing but the audio crate.
-const ENGINE: [&str; 10] = [
+const ENGINE: [&str; 11] = [
     "skydive",
     "portos-skydive-session",
     "portos-desktop-contract",
@@ -32,6 +32,7 @@ const ENGINE: [&str; 10] = [
     "portos-skydive-audio",
     "skydive-sound",
     "portos-skydive-overlay",
+    "skydive-protocol",
 ];
 
 /// Edges that break the rule today and are still to go: the allowlist reaches empty with the engine

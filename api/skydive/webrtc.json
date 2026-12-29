@@ -1,0 +1,506 @@
+{
+  "title": "Skydive WebRTC profile",
+  "version": "1.0.0",
+  "description": "What the peer connection of a Skydive session must look like: one connection with one audio track, one video track and one data channel. Any standard WebRTC stack can make it. Two things need care: the data channel is negotiated out of band, and every video picture starts with an SEI message that carries its capture time (`stime_sei`). There is no Skydive-specific SSRC attribute or RTP header extension.",
+  "sections": {
+    "peer": {
+      "description": "The peer connection as a whole. The client makes the offer; the server answers in the HTTP response.",
+      "settings": {
+        "protocol": {
+          "value": "UDP/TLS/RTP/SAVPF",
+          "type": "str",
+          "description": "The transport protocol of the media lines: RTP and RTCP over DTLS-SRTP."
+        },
+        "media_lines": {
+          "value": [
+            "audio",
+            "video",
+            "application"
+          ],
+          "type": "strs",
+          "description": "The m-lines of the offer, in order. All three are bundled on one transport (`a=group:BUNDLE`), with RTP and RTCP on the same port (`a=rtcp-mux`)."
+        },
+        "trickle_ice": {
+          "value": false,
+          "type": "bool",
+          "description": "There is no channel for late candidates: gather first, then send the offer with every candidate in it."
+        }
+      }
+    },
+    "ice": {
+      "description": "Finding a path.",
+      "settings": {
+        "server_is_lite": {
+          "value": true,
+          "type": "bool",
+          "description": "The server is ICE-lite, so the client is the controlling side and makes the checks. One host candidate is enough. No STUN or TURN server is given."
+        },
+        "gather_timeout_ms": {
+          "value": 8000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "The longest to gather candidates before sending the offer anyway."
+        }
+      }
+    },
+    "dtls": {
+      "description": "Keys.",
+      "settings": {
+        "offer_setup": {
+          "value": "actpass",
+          "type": "str",
+          "description": "`a=setup` in the offer."
+        },
+        "answer_setup": {
+          "value": "active",
+          "type": "str",
+          "description": "`a=setup` in the server's answer. The server starts the handshake, so the client is the DTLS server."
+        },
+        "preferred_version": {
+          "value": "1.3",
+          "type": "str",
+          "description": "The version the macOS app insists on. This client also takes 1.2."
+        }
+      }
+    },
+    "sctp": {
+      "description": "The data channel's transport (`m=application … UDP/DTLS/SCTP webrtc-datachannel`).",
+      "settings": {
+        "port": {
+          "value": 5000,
+          "type": "u16",
+          "description": "`a=sctp-port`."
+        },
+        "max_message_size": {
+          "value": 262144,
+          "type": "u32",
+          "unit": "bytes",
+          "description": "`a=max-message-size` in the client's offer."
+        },
+        "init_in_sdp": {
+          "value": true,
+          "type": "bool",
+          "description": "The offer carries the SCTP INIT as `a=sctp-init` (SNAP), which saves a round trip. It is optional: without it, SCTP starts the usual way."
+        }
+      }
+    },
+    "data_channel": {
+      "description": "The one data channel. `asyncapi.json` describes its messages.",
+      "settings": {
+        "id": {
+          "value": 0,
+          "type": "u16",
+          "description": "The SCTP stream id. The same number is `transport.dcid` in the HTTP request."
+        },
+        "label": {
+          "value": "",
+          "type": "str",
+          "description": "The label is empty."
+        },
+        "protocol": {
+          "value": "",
+          "type": "str",
+          "description": "The subprotocol is empty."
+        },
+        "negotiated": {
+          "value": true,
+          "type": "bool",
+          "description": "Both sides create the channel themselves with this id. No DCEP open message is sent."
+        },
+        "ordered": {
+          "value": true,
+          "type": "bool",
+          "description": "Messages arrive in order."
+        },
+        "reliable": {
+          "value": true,
+          "type": "bool",
+          "description": "Nothing is dropped: no retransmit limit and no lifetime."
+        },
+        "event_max_bytes": {
+          "value": 65536,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The largest event, in either direction. A larger one from the server ends the session."
+        },
+        "id_max_bytes": {
+          "value": 64,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The longest id in an event, in UTF-8 bytes."
+        },
+        "text_max_bytes": {
+          "value": 8192,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The longest `input.text.append` text this client sends."
+        }
+      }
+    },
+    "audio": {
+      "description": "The microphone. The line is `sendrecv`, but in every recording the server only listens: it sends no audio back, and answers with commands, ink and text.",
+      "settings": {
+        "direction": {
+          "value": "sendrecv",
+          "type": "str",
+          "description": "The direction in the offer."
+        },
+        "codec": {
+          "value": "opus",
+          "type": "str",
+          "description": "The codec."
+        },
+        "payload_type": {
+          "value": 111,
+          "type": "u8",
+          "description": "The RTP payload type."
+        },
+        "clock_rate": {
+          "value": 48000,
+          "type": "u32",
+          "unit": "Hz",
+          "description": "The RTP clock."
+        },
+        "channels": {
+          "value": 2,
+          "type": "u8",
+          "description": "The channels in `a=rtpmap`, which Opus always gives as 2. The sound itself may be mono."
+        },
+        "min_ptime_ms": {
+          "value": 10,
+          "type": "u8",
+          "unit": "ms",
+          "description": "`minptime` in `a=fmtp`."
+        },
+        "inband_fec": {
+          "value": true,
+          "type": "bool",
+          "description": "`useinbandfec=1` in `a=fmtp`."
+        },
+        "packet_ms": {
+          "value": 20,
+          "type": "u32",
+          "unit": "ms",
+          "description": "The length of a packet, so 50 packets a second and 960 clock ticks each."
+        },
+        "rtcp_feedback": {
+          "value": [
+            "transport-cc"
+          ],
+          "type": "strs",
+          "description": "`a=rtcp-fb` for the codec."
+        }
+      }
+    },
+    "video": {
+      "description": "The screen, from the client to the server. The server sends no video.",
+      "settings": {
+        "direction": {
+          "value": "sendonly",
+          "type": "str",
+          "description": "The direction in the offer."
+        },
+        "codec": {
+          "value": "H264",
+          "type": "str",
+          "description": "The codec."
+        },
+        "payload_type": {
+          "value": 98,
+          "type": "u8",
+          "description": "The RTP payload type."
+        },
+        "rtx_payload_type": {
+          "value": 99,
+          "type": "u8",
+          "description": "The payload type of retransmissions (`apt=98`)."
+        },
+        "clock_rate": {
+          "value": 90000,
+          "type": "u32",
+          "unit": "Hz",
+          "description": "The RTP clock."
+        },
+        "profile_level_id": {
+          "value": "42e01f",
+          "type": "str",
+          "description": "`profile-level-id` in `a=fmtp`: constrained baseline, level 3.1."
+        },
+        "sps_profile_level_id": {
+          "value": "42001f",
+          "type": "str",
+          "description": "The profile bytes in the recorded app's own SPS: baseline, level 3.1. The level follows the picture size."
+        },
+        "packetization_mode": {
+          "value": 1,
+          "type": "u8",
+          "description": "`packetization-mode` in `a=fmtp`: single NAL units, STAP-A and FU-A."
+        },
+        "level_asymmetry_allowed": {
+          "value": true,
+          "type": "bool",
+          "description": "`level-asymmetry-allowed=1` in `a=fmtp`."
+        },
+        "rtcp_feedback": {
+          "value": [
+            "transport-cc",
+            "goog-remb",
+            "ccm fir",
+            "nack",
+            "nack pli"
+          ],
+          "type": "strs",
+          "description": "`a=rtcp-fb` for the codec. Answer PLI and FIR with a keyframe."
+        },
+        "frame_rate": {
+          "value": 30,
+          "type": "u32",
+          "unit": "fps",
+          "description": "Pictures a second while the screen is watched."
+        },
+        "keyframe_interval": {
+          "value": 0,
+          "type": "u32",
+          "description": "0: there are no periodic keyframes. Send one at the start, on PLI or FIR, when the display or the encoder changes, and for `computer.inspect`. No B-frames."
+        },
+        "block_size": {
+          "value": 32,
+          "type": "u32",
+          "unit": "px",
+          "description": "The model's picture budget is counted in square blocks of this side."
+        },
+        "context_blocks": {
+          "value": 768,
+          "type": "u32",
+          "description": "The budget of an ordinary picture: scale the screen to about this many blocks and keep its shape. A 16:9 screen gives 1024×576."
+        },
+        "inspect_blocks": {
+          "value": 2048,
+          "type": "u32",
+          "description": "The budget of the larger picture a `computer.inspect` asks for. Not confirmed by the server.",
+          "x-status": "inferred"
+        }
+      }
+    },
+    "stime_sei": {
+      "description": "The capture time inside the video. Every access unit, not only keyframes, starts with an SEI NAL unit (type 6) that holds one `user_data_unregistered` message. The server reads the time back to the client as `input_video_capture_ntp_ms` on commands, inspects and frame telemetry, and the client uses it to tell how old the picture behind a command is. Without it, commands carry no capture time and every one is stale. In RTP, the SEI travels in a STAP-A together with the SPS and PPS on a keyframe, or with the slice when it fits.",
+      "settings": {
+        "payload_type": {
+          "value": 5,
+          "type": "u8",
+          "description": "The SEI payload type, `user_data_unregistered`."
+        },
+        "payload_len": {
+          "value": 40,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The length of the message: the UUID and three 64-bit numbers."
+        },
+        "uuid": {
+          "value": "768bb58b6d65473fa68d5354494d4503",
+          "type": "hex",
+          "description": "The message's UUID, in hex. Its last six bytes are the letters `STIME` and version 3."
+        }
+      }
+    },
+    "history_frame": {
+      "description": "The binary history messages. `asyncapi.json` gives the header's fields.",
+      "settings": {
+        "header_len": {
+          "value": 24,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The header."
+        },
+        "chunk_max_bytes": {
+          "value": 32768,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The most gzip data in one frame, and the most raw bytes in one `memory.history.page`."
+        },
+        "page_split_bytes": {
+          "value": 262144,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "History items are split into pages of at most this much JSON."
+        },
+        "stream": {
+          "value": "gzip-binary-v1",
+          "type": "str",
+          "description": "The name of the format in `memory.history.request`."
+        }
+      }
+    },
+    "memory_chunk": {
+      "description": "Large memory updates.",
+      "settings": {
+        "max_count": {
+          "value": 255,
+          "type": "u32",
+          "description": "The most pieces of one update."
+        },
+        "max_bytes": {
+          "value": 32768,
+          "type": "u32",
+          "unit": "bytes",
+          "description": "The most decoded bytes in one piece."
+        },
+        "stall_timeout_ms": {
+          "value": 10000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "Drop an unfinished update when no piece has come for this long."
+        }
+      }
+    },
+    "request": {
+      "description": "The HTTP request (`openapi.json`).",
+      "settings": {
+        "timeout_ms": {
+          "value": 45000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "The longest for the whole request."
+        },
+        "max_offer_bytes": {
+          "value": 10485760,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The largest SDP offer the macOS app sends."
+        },
+        "max_session_bytes": {
+          "value": 8388608,
+          "type": "usize",
+          "unit": "bytes",
+          "description": "The largest `session` object the macOS app sends."
+        }
+      }
+    },
+    "timing": {
+      "description": "Deadlines and clocks.",
+      "settings": {
+        "channel_open_timeout_ms": {
+          "value": 8000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "From the answer to the data channel opening."
+        },
+        "reserved_channel_open_timeout_ms": {
+          "value": 5000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "The same when the answer was reserved ahead of time (`instant_connect`)."
+        },
+        "session_created_timeout_ms": {
+          "value": 1553,
+          "type": "u64",
+          "unit": "ms",
+          "description": "From the data channel opening to `session.created`, which must be the first event. It only comes once video is arriving."
+        },
+        "inspect_timeout_ms": {
+          "value": 3000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "From a `computer.inspect` to its `computer.inspect.started`."
+        },
+        "freshness_slack_ms": {
+          "value": 50,
+          "type": "u64",
+          "unit": "ms",
+          "description": "The tolerance of the freshness rule: a command's capture time must lie between the first and the last picture of the current view, give or take this much."
+        },
+        "ntp_unix_offset_ms": {
+          "value": 2208988800000,
+          "type": "u64",
+          "unit": "ms",
+          "description": "Add this to Unix milliseconds to get NTP milliseconds."
+        }
+      }
+    }
+  },
+  "stime_sei_layout": [
+    {
+      "name": "uuid",
+      "type": "bytes",
+      "offset": 0,
+      "description": "The UUID above."
+    },
+    {
+      "name": "capture_ntp64",
+      "type": "u64",
+      "offset": 16,
+      "description": "The capture time as a 64-bit NTP timestamp, big-endian: whole seconds since 1900 in the high 32 bits, the fraction in the low 32. In milliseconds, rounded down, it is `input_video_capture_ntp_ms`."
+    },
+    {
+      "name": "capture_us",
+      "type": "u64",
+      "offset": 24,
+      "description": "The capture time in microseconds on the client's monotonic clock, big-endian."
+    },
+    {
+      "name": "source_us",
+      "type": "u64",
+      "offset": 32,
+      "description": "When the source made the picture, in microseconds on the same clock, big-endian."
+    }
+  ],
+  "rtp_header_extensions": [
+    {
+      "id": 1,
+      "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+      "media": "audio",
+      "description": "How loud the packet is (RFC 6464)."
+    },
+    {
+      "id": 2,
+      "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+      "media": "both",
+      "description": "When the packet left."
+    },
+    {
+      "id": 3,
+      "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+      "media": "both",
+      "description": "The packet's number for congestion control."
+    },
+    {
+      "id": 4,
+      "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+      "media": "both",
+      "description": "Which m-line the packet belongs to (RFC 9143)."
+    },
+    {
+      "id": 10,
+      "uri": "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+      "media": "both",
+      "description": "The stream's id (RFC 8852). There is no simulcast, so it is not used."
+    },
+    {
+      "id": 11,
+      "uri": "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
+      "media": "both",
+      "description": "The stream a retransmission repairs (RFC 8852)."
+    },
+    {
+      "id": 13,
+      "uri": "urn:3gpp:video-orientation",
+      "media": "video",
+      "description": "How the picture is turned. Always upright."
+    }
+  ],
+  "rtp_header_extensions_note": "These are the standard extensions this client's WebRTC stack offers, with the ids it gives them. None is made for Skydive, and an answer may accept fewer. Another stack may offer other ids or leave them out. Which ones the live server accepts is not recorded.",
+  "ssrc_attributes": [
+    {
+      "attribute": "a=ssrc:<id> cname:<name>",
+      "description": "The usual source name, for each stream."
+    },
+    {
+      "attribute": "a=ssrc:<id> msid:<stream> <track>",
+      "description": "The usual stream and track. This client names them `skydive audio` and `skydive screen`; the names carry no meaning."
+    },
+    {
+      "attribute": "a=ssrc-group:FID <video> <rtx>",
+      "description": "Ties the retransmission stream to the video stream (RFC 5576). The only SSRC group."
+    }
+  ]
+}

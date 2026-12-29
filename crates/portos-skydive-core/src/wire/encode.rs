@@ -1,99 +1,40 @@
 //! Encoding: an [`Out`] as the compact JSON the reference client sends, key order included.
+//!
+//! The JSON is the protocol's: each [`Out`] becomes a [`ClientEvent`] of `skydive-protocol`, generated
+//! from `api/skydive/asyncapi.json`, which borrows its text from the arena and the stack. Writing one
+//! allocates nothing.
 
 use core::fmt::Write;
+use std::borrow::Cow;
+use std::io;
 
-use super::types::{ClientError, CommandResult, HeldKeys, InputNack, MemoryUpdated, Out, ReviewOutcome, TelemetryRecord, UpdateOutcome};
-use crate::bounded::{ArenaRead, ArenaRef, BumpArena};
-use crate::time::{MonoTime, NS_PER_S, NS_PER_US};
+use skydive_protocol::{
+    AttachmentUnavailable, ClientErrorReport, ClientEvent, CommandOutput, CommandRecord, CommandResults, CommandTimings, GuardianRecord,
+    GuardianTimings, InputTextAppend, ReviewOutput, Seconds, SessionClose, StartupRecord, StartupTimings, TelemetryReport,
+    ToolResultSubmit,
+};
 
-/// Below this a character is a control character JSON must escape (RFC 8259 §7).
-const FIRST_UNESCAPED: u32 = 0x20;
-/// Microseconds in a second.
-const US_PER_S: u64 = NS_PER_S / NS_PER_US;
-/// The most bytes one character takes in UTF-8.
-const UTF8_MAX: usize = 4;
+use super::types::{HeldKeys, Out, TelemetryRecord};
+use crate::bounded::{ArenaRead, ArenaRef, BumpArena, SliceWriter};
+use crate::time::{MonoTime, NS_PER_US};
+
 /// A new event's buffer: most events fit without growing.
 const EVENT_CAPACITY: usize = 160;
+/// Room for a refusal's text: its fixed words, the longest scope and two times.
+const NACK_MAX: usize = 128;
 
-/// Writes JSON to any `fmt::Write`; the first failed write is remembered and the rest are skipped.
-struct Json<'w, W: Write> {
-    s: &'w mut W,
-    ok: bool,
-}
+/// JSON bytes into any `fmt::Write`. `serde_json` writes whole characters at a time.
+struct TextSink<'w, W: Write>(&'w mut W);
 
-impl<W: Write> Json<'_, W> {
-    fn raw(&mut self, s: &str) {
-        self.ok = self.ok && self.s.write_str(s).is_ok();
+impl<W: Write> io::Write for TextSink<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = core::str::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData)?;
+        self.0.write_str(text).map_err(|_| io::ErrorKind::WriteZero)?;
+        Ok(buf.len())
     }
 
-    fn ch(&mut self, c: char) {
-        self.ok = self.ok && self.s.write_char(c).is_ok();
-    }
-
-    fn fmt(&mut self, args: core::fmt::Arguments<'_>) {
-        self.ok = self.ok && self.s.write_fmt(args).is_ok();
-    }
-
-    /// A JSON string as Python's `json.dumps(..., ensure_ascii=False)` writes it.
-    fn str(&mut self, v: &str) {
-        self.ch('"');
-        for ch in v.chars() {
-            match ch {
-                '"' => self.raw("\\\""),
-                '\\' => self.raw("\\\\"),
-                '\n' => self.raw("\\n"),
-                '\r' => self.raw("\\r"),
-                '\t' => self.raw("\\t"),
-                '\u{8}' => self.raw("\\b"),
-                '\u{c}' => self.raw("\\f"),
-                c if u32::from(c) < FIRST_UNESCAPED => {
-                    self.fmt(format_args!("\\u{:04x}", u32::from(c)));
-                }
-                c => self.ch(c),
-            }
-        }
-        self.ch('"');
-    }
-
-    fn key(&mut self, k: &str) {
-        self.raw(",\"");
-        self.raw(k);
-        self.raw("\":");
-    }
-
-    fn key_str(&mut self, k: &str, v: &str) {
-        self.key(k);
-        self.str(v);
-    }
-
-    fn key_u64(&mut self, k: &str, v: u64) {
-        self.key(k);
-        self.fmt(format_args!("{v}"));
-    }
-
-    fn arena_str(&mut self, arena: ArenaRead<'_>, r: ArenaRef) {
-        self.str(&String::from_utf8_lossy(arena.get(r)));
-    }
-
-    /// Model-clock seconds with six decimals (Python `%.6f`), rounded to the microsecond.
-    fn secs(&mut self, t: MonoTime) {
-        let us = t.as_ns().saturating_add(NS_PER_US / 2) / NS_PER_US;
-        self.fmt(format_args!("{}.{:06}", us / US_PER_S, us % US_PER_S));
-    }
-
-    fn held(&mut self, held: &HeldKeys) {
-        self.ch('[');
-        for (i, k) in held.as_slice().iter().enumerate() {
-            if i > 0 {
-                self.ch(',');
-            }
-            match (k.name(), k.char()) {
-                (Some(name), _) => self.str(name),
-                (None, Some(c)) => self.str(c.encode_utf8(&mut [0; UTF8_MAX])),
-                (None, None) => self.str(""),
-            }
-        }
-        self.ch(']');
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -112,135 +53,138 @@ pub fn encode<const N: usize>(out: &Out, event_id: &str, arena: &BumpArena<N>) -
 /// # Errors
 /// The writer's error, when it runs out of room.
 pub fn encode_into<W: Write>(out: &Out, event_id: &str, arena: ArenaRead<'_>, w: &mut W) -> core::fmt::Result {
-    let mut j = Json { s: w, ok: true };
-    j.raw("{\"type\":");
-    j.str(out.type_name());
-    j.key_str("event_id", event_id);
+    let id = Cow::Borrowed(event_id);
+    let text = |r: ArenaRef| String::from_utf8_lossy(arena.get(r));
     match out {
-        Out::Telemetry(rec) => telemetry(&mut j, rec),
-        Out::MemoryUpdated(m) => memory_updated(&mut j, m, arena),
-        Out::CommandResult(r) => command_result(&mut j, r, None, arena),
+        Out::Telemetry(rec) => {
+            let records = [telemetry(rec)];
+            write(w, &ClientEvent::TelemetryReport(TelemetryReport { event_id: id, records: Cow::Borrowed(&records) }))
+        }
+        Out::MemoryUpdated(m) => write(
+            w,
+            &ClientEvent::MemoryUpdated(skydive_protocol::MemoryUpdated {
+                event_id: id,
+                update_id: m.update_id.as_str().into(),
+                outcome: m.outcome,
+                revision: m.revision.map(|r| r.0),
+                reason: m.reason.map(text),
+            }),
+        ),
+        Out::CommandResult(r) => command_result(w, id, r, r.output.map(|o| CommandOutput::Text(text(o)))),
         Out::ReviewResult { result, review } => {
             // The review is the output: a review result carries no other (spec 5.4 rule 6).
             debug_assert!(result.output.is_none(), "a review result has no other output");
-            command_result(&mut j, result, Some(*review), arena);
+            command_result(w, id, result, Some(CommandOutput::Review(ReviewOutput { review: *review })))
         }
-        Out::InputNack(n) => nack(&mut j, n),
-        Out::InputText { text, source } => {
-            j.key_str("submission_id", event_id);
-            j.key_str("source", source.as_str());
-            j.key("text");
-            j.arena_str(arena, *text);
-        }
-        Out::ToolResult { call_id, status, output } => {
-            j.key_str("call_id", call_id.as_str());
-            j.key_str("status", status.as_str());
-            j.key("output");
-            j.arena_str(arena, *output);
-        }
-        Out::SessionClose => {}
-        Out::ClientError(e) => client_error(&mut j, e, arena),
-        Out::AttachmentUnavailable(a) => {
-            j.key_str("transfer_id", a.transfer_id.as_str());
-            j.key_str("attachment_id", a.attachment_id.as_str());
-        }
+        Out::InputNack(n) => nack(w, id, n),
+        Out::InputText { text: t, source } => write(
+            w,
+            &ClientEvent::InputTextAppend(InputTextAppend { submission_id: id.clone(), event_id: id, source: *source, text: text(*t) }),
+        ),
+        Out::ToolResult { call_id, status, output } => write(
+            w,
+            &ClientEvent::ToolResultSubmit(ToolResultSubmit {
+                event_id: id,
+                call_id: call_id.as_str().into(),
+                status: *status,
+                output: text(*output),
+            }),
+        ),
+        Out::SessionClose => write(w, &ClientEvent::SessionClose(SessionClose { event_id: id })),
+        Out::ClientError(e) => write(
+            w,
+            &ClientEvent::ClientErrorReport(ClientErrorReport {
+                event_id: id,
+                code: e.code,
+                message: text(e.message),
+                observed_at_ntp_ms: e.observed_at.0,
+                command_id: e.command_id.as_ref().map(|id| id.as_str().into()),
+            }),
+        ),
+        Out::AttachmentUnavailable(a) => write(
+            w,
+            &ClientEvent::AttachmentUnavailable(AttachmentUnavailable {
+                event_id: Some(id),
+                transfer_id: a.transfer_id.as_str().into(),
+                attachment_id: a.attachment_id.as_str().into(),
+            }),
+        ),
     }
-    j.raw("}");
-    if j.ok { Ok(()) } else { Err(core::fmt::Error) }
 }
 
-fn telemetry<W: Write>(j: &mut Json<'_, W>, rec: &TelemetryRecord) {
-    let (kind, observed_at) = match rec {
-        TelemetryRecord::Startup { observed_at, .. } => ("startup", observed_at),
-        TelemetryRecord::Command { observed_at, .. } => ("command", observed_at),
-        TelemetryRecord::Guardian { observed_at, .. } => ("guardian", observed_at),
-    };
-    j.raw(",\"records\":[{\"type\":");
-    j.str(kind);
-    j.key_u64("observed_at_ntp_ms", observed_at.0);
-    j.raw(",\"data\":{");
+fn write<W: Write>(w: &mut W, event: &ClientEvent<'_>) -> core::fmt::Result {
+    serde_json::to_writer(TextSink(w), event).map_err(|_| core::fmt::Error)
+}
+
+fn telemetry(rec: &TelemetryRecord) -> skydive_protocol::TelemetryRecord<'_> {
+    use skydive_protocol::TelemetryRecord as Record;
     match rec {
-        TelemetryRecord::Startup { offer_to_data_channel_open_ms, data_channel_open_to_session_created_ms, .. } => {
-            j.fmt(format_args!("\"offer_to_data_channel_open_ms\":{offer_to_data_channel_open_ms}"));
-            j.key_u64("data_channel_open_to_session_created_ms", *data_channel_open_to_session_created_ms);
+        TelemetryRecord::Startup { observed_at, offer_to_data_channel_open_ms, data_channel_open_to_session_created_ms } => {
+            Record::Startup(StartupRecord {
+                observed_at_ntp_ms: observed_at.0,
+                data: StartupTimings {
+                    offer_to_data_channel_open_ms: *offer_to_data_channel_open_ms,
+                    data_channel_open_to_session_created_ms: *data_channel_open_to_session_created_ms,
+                },
+            })
         }
-        TelemetryRecord::Command { command_id, capture, capture_to_ready_ms, ready_to_start_ms, execution_ms, .. } => {
-            j.raw("\"command_id\":");
-            j.str(command_id.as_str());
-            j.key_u64("input_video_capture_ntp_ms", capture.0);
-            j.key_u64("capture_to_ready_ms", *capture_to_ready_ms);
-            j.key_u64("ready_to_start_ms", *ready_to_start_ms);
-            j.key_u64("execution_ms", *execution_ms);
+        TelemetryRecord::Command { observed_at, command_id, capture, capture_to_ready_ms, ready_to_start_ms, execution_ms } => {
+            Record::Command(CommandRecord {
+                observed_at_ntp_ms: observed_at.0,
+                data: CommandTimings {
+                    command_id: command_id.as_str().into(),
+                    input_video_capture_ntp_ms: capture.0,
+                    capture_to_ready_ms: *capture_to_ready_ms,
+                    ready_to_start_ms: *ready_to_start_ms,
+                    execution_ms: *execution_ms,
+                },
+            })
         }
-        TelemetryRecord::Guardian { check_id, client_wait_ms, .. } => {
-            j.raw("\"check_id\":");
-            j.str(check_id.as_str());
-            j.key_u64("client_wait_ms", *client_wait_ms);
-        }
-    }
-    j.raw("}}]");
-}
-
-fn memory_updated<W: Write>(j: &mut Json<'_, W>, m: &MemoryUpdated, arena: ArenaRead<'_>) {
-    j.key_str("update_id", m.update_id.as_str());
-    j.key_str(
-        "outcome",
-        match m.outcome {
-            UpdateOutcome::Committed => "committed",
-            UpdateOutcome::Rejected => "rejected",
-        },
-    );
-    if let Some(r) = m.revision {
-        j.key_u64("revision", r.0);
-    }
-    if let Some(reason) = m.reason {
-        j.key("reason");
-        j.arena_str(arena, reason);
+        TelemetryRecord::Guardian { observed_at, check_id, client_wait_ms } => Record::Guardian(GuardianRecord {
+            observed_at_ntp_ms: observed_at.0,
+            data: GuardianTimings { check_id: check_id.as_str().into(), client_wait_ms: *client_wait_ms },
+        }),
     }
 }
 
-fn command_result<W: Write>(j: &mut Json<'_, W>, r: &CommandResult, review: Option<ReviewOutcome>, arena: ArenaRead<'_>) {
-    j.key("held_modifiers");
-    j.held(&r.held);
-    j.raw(",\"results\":[{\"command_id\":");
-    j.str(r.command_id.as_str());
-    j.key_str("status", r.status.as_str());
-    if let Some(code) = r.code {
-        j.key_str("code", code.as_str());
-    }
-    if let Some(t) = r.timestamp {
-        j.key("timestamp");
-        j.secs(t);
-    }
-    if let Some(review) = review {
-        j.raw(",\"output\":{\"review\":");
-        j.str(review.as_str());
-        j.ch('}');
-    } else if let Some(o) = r.output {
-        j.key("output");
-        j.arena_str(arena, o);
-    }
-    j.raw("}]");
+/// Model-clock seconds, rounded to the microsecond; the wire has six decimals.
+const fn seconds(t: MonoTime) -> Seconds {
+    Seconds { micros: t.as_ns().saturating_add(NS_PER_US / 2) / NS_PER_US }
 }
 
-fn nack<W: Write>(j: &mut Json<'_, W>, n: &InputNack) {
-    j.raw(",\"nack\":\"NACK user-input scope=");
-    j.raw(n.scope.as_str());
-    j.raw(" since=");
-    j.secs(n.since);
-    j.raw(" latest=");
-    j.secs(n.latest);
-    j.raw("\"");
-    j.key("held_modifiers");
-    j.held(&n.held);
+/// The held keys as the wire names them; the first `held.as_slice().len()` count.
+fn held_names(held: &HeldKeys) -> [Cow<'static, str>; HeldKeys::CAP] {
+    let mut names = [const { Cow::Borrowed("") }; HeldKeys::CAP];
+    for (name, key) in names.iter_mut().zip(held.as_slice()) {
+        *name = Cow::Borrowed(key.as_str());
+    }
+    names
 }
 
-fn client_error<W: Write>(j: &mut Json<'_, W>, e: &ClientError, arena: ArenaRead<'_>) {
-    j.key_str("code", e.code.as_str());
-    j.key("message");
-    j.arena_str(arena, e.message);
-    j.key_u64("observed_at_ntp_ms", e.observed_at.0);
-    if let Some(id) = e.command_id {
-        j.key_str("command_id", id.as_str());
-    }
+fn command_result<W: Write>(
+    w: &mut W,
+    event_id: Cow<'_, str>,
+    r: &super::types::CommandResult,
+    output: Option<CommandOutput<'_>>,
+) -> core::fmt::Result {
+    let names = held_names(&r.held);
+    let results = [skydive_protocol::CommandResult {
+        command_id: r.command_id.as_str().into(),
+        status: r.status,
+        code: r.code,
+        timestamp: r.timestamp.map(seconds),
+        output,
+    }];
+    let held_modifiers = names.get(..r.held.as_slice().len()).unwrap_or_default().into();
+    write(w, &ClientEvent::CommandResults(CommandResults { event_id, held_modifiers, results: Cow::Borrowed(&results) }))
+}
+
+fn nack<W: Write>(w: &mut W, event_id: Cow<'_, str>, n: &super::types::InputNack) -> core::fmt::Result {
+    let mut buf = [0u8; NACK_MAX];
+    let mut text = SliceWriter::new(&mut buf);
+    write!(text, "NACK user-input scope={} since={} latest={}", n.scope.as_str(), seconds(n.since), seconds(n.latest))?;
+    let nack = core::str::from_utf8(text.as_bytes()).map_err(|_| core::fmt::Error)?;
+    let names = held_names(&n.held);
+    let held_modifiers = names.get(..n.held.as_slice().len()).unwrap_or_default().into();
+    write(w, &ClientEvent::InputNack(skydive_protocol::InputNack { event_id, nack: nack.into(), held_modifiers }))
 }

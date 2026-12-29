@@ -9,12 +9,15 @@
 
 use std::time::SystemTime;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use skydive_protocol::{
+    ClientEvent, ServerEventType, SessionClose, StartupRecord, StartupTimings, TelemetryRecord, TelemetryReport, webrtc,
+};
 
 use crate::error::SkydiveError;
 
 /// NTP time (since 1900) minus Unix time (since 1970), in milliseconds.
-pub const NTP_UNIX_OFFSET_MS: u64 = 2_208_988_800_000;
+pub const NTP_UNIX_OFFSET_MS: u64 = webrtc::TIMING_NTP_UNIX_OFFSET_MS;
 
 /// Now, in NTP milliseconds.
 #[must_use]
@@ -96,9 +99,12 @@ pub struct SessionCreated {
 pub fn check_session_created(text: &str, session_id: &str, revision: i64, history: &Value) -> Result<SessionCreated, SkydiveError> {
     let mismatch = |detail: String| SkydiveError::Session { reason: "SESSION_CREATED_MISMATCH", detail };
     let doc: Value = serde_json::from_str(text).map_err(|_| mismatch("the first event is not JSON".into()))?;
-    match doc["type"].as_str() {
-        Some("session.created") => {}
-        Some("error") => {
+    let kind = doc["type"].as_str();
+    // Looked at field by field before the typed read, so that a refusal names the field and never
+    // quotes the event.
+    match kind.and_then(ServerEventType::named) {
+        Some(ServerEventType::SessionCreated) => {}
+        Some(ServerEventType::ServerError) => {
             // Only plain tokens: the server's free-text `message` may echo
             // what we sent, so it never reaches an error or a log.
             let code = token(doc["error"]["code"].as_str(), "unknown");
@@ -110,11 +116,11 @@ pub fn check_session_created(text: &str, session_id: &str, revision: i64, histor
                 detail: format!("the server sent {kind}/{code} before session.created (param {param}, message {message})"),
             });
         }
-        Some("session.closed") => {
+        Some(ServerEventType::SessionClosed) => {
             // The server's free-text `reason` is withheld, like `error.message`.
             return Err(SkydiveError::Session { reason: "SERVER_CLOSED", detail: "the server closed the session".into() });
         }
-        other => return Err(mismatch(format!("the first event is {}, not session.created", other.unwrap_or("untyped")))),
+        _ => return Err(mismatch(format!("the first event is {}, not session.created", kind.unwrap_or("untyped")))),
     }
     let s = &doc["session"];
     let id = s["id"].as_str().unwrap_or_default();
@@ -162,29 +168,26 @@ pub fn startup_telemetry(
     data_channel_open_to_session_created_ms: u64,
     observed_at_ntp_ms: u64,
 ) -> String {
-    json!({
-        "type": "telemetry.report",
-        "event_id": event_id(),
-        "records": [{
-            "type": "startup",
-            "observed_at_ntp_ms": observed_at_ntp_ms,
-            "data": {
-                "offer_to_data_channel_open_ms": offer_to_data_channel_open_ms,
-                "data_channel_open_to_session_created_ms": data_channel_open_to_session_created_ms,
-            },
-        }],
-    })
-    .to_string()
+    let data = StartupTimings { offer_to_data_channel_open_ms, data_channel_open_to_session_created_ms };
+    let records = [TelemetryRecord::Startup(StartupRecord { observed_at_ntp_ms, data })];
+    write(&ClientEvent::TelemetryReport(TelemetryReport { event_id: event_id().into(), records: records.as_slice().into() }))
 }
 
 /// `session.close`.
 #[must_use]
 pub fn session_close() -> String {
-    json!({"type": "session.close", "event_id": event_id()}).to_string()
+    write(&ClientEvent::SessionClose(SessionClose { event_id: event_id().into() }))
+}
+
+/// A client event as JSON. These types always have one.
+fn write(event: &ClientEvent<'_>) -> String {
+    serde_json::to_string(event).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn created(revision: i64, number: u64) -> String {

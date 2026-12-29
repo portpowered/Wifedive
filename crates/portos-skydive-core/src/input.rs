@@ -497,7 +497,7 @@ pub mod bus {
     }
 
     /// An inspect fails this long after its batch arrived (spec 6.3).
-    pub const INSPECT_TIMEOUT_NS: u64 = 3_000_000_000;
+    pub const INSPECT_TIMEOUT_NS: u64 = skydive_protocol::webrtc::TIMING_INSPECT_TIMEOUT_MS * crate::time::NS_PER_MS;
     /// The longest, and the default, review countdown (spec 6.4).
     pub const REVIEW_MAX_MS: f64 = 10_000.0;
 

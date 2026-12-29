@@ -470,7 +470,7 @@ presenting during one, as it is today.
 These follow the same idea as `crates/portos/tests/docs.rs`: plain tests that read the source tree or
 `cargo metadata`, with no new tools.
 
-- **Dependency direction.** The core's dependencies are an allowlist (`serde`, `serde_json`, `flate2`).
+- **Dependency direction.** The core's dependencies are an allowlist (`serde`, `serde_json`, `flate2` and the generated types of `skydive-protocol`).
   The worker may depend on the core, never the reverse. Neither depends on `portos-rtc-receiver`.
 - **Module boundaries.** A component module may `use` only `crate::{msg, ids, time, wire::types}`, never
   another component's module. A source scan of `use` lines enforces it.

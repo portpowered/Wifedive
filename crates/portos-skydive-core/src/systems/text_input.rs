@@ -15,7 +15,7 @@ use crate::wire::types::{Delivery, Out, SubmissionKey, SubmissionTask, TEXT_SUBM
 use core::num::NonZeroU32;
 
 /// The longest text one `input.text.append` carries, in UTF-8 bytes, the display sentence included.
-pub const TEXT_MAX: usize = 8192;
+pub const TEXT_MAX: usize = skydive_protocol::webrtc::DATA_CHANNEL_TEXT_MAX_BYTES;
 /// Submissions waiting for their receipt; the oldest is forgotten when a fifth goes out.
 pub const PENDING_CAP: usize = TEXT_SUBMISSIONS;
 /// Stop showing Thinking even if the server never sends a command or task update.

@@ -12,6 +12,9 @@ publish = false
 test-util = []
 
 [dependencies]
+# The protocol's constants and message types, generated from `api/skydive/`. A workspace crate; nothing is
+# downloaded.
+skydive-protocol.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]

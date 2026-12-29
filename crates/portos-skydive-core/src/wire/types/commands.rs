@@ -1,5 +1,7 @@
 //! The `computer.*` commands a batch carries, and the batch's update list.
 
+pub use skydive_protocol::UpdateOp;
+
 use crate::bounded::{ArenaRead, ArenaRef, BumpArena, Full};
 use crate::ids::IdStr;
 use crate::time::NtpMs;
@@ -7,15 +9,6 @@ use crate::time::NtpMs;
 // ---------------------------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------------------------
-
-/// `updates[].op`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateOp {
-    Ready,
-    Begin,
-    Delta,
-    Cancelled,
-}
 
 /// One entry of a batch's `updates`.
 #[derive(Debug, Clone, Copy, PartialEq)]

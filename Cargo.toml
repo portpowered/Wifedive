@@ -30,6 +30,7 @@ portos-linux-desktop = { path = "crates/portos-linux-desktop" }
 portos-skydive-core = { path = "crates/portos-skydive-core" }
 portos-skydive-session = { path = "crates/portos-skydive-session" }
 portos-skydive = { path = "crates/portos-skydive" }
+skydive-protocol = { path = "crates/skydive-protocol" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }
 tokio-util = "0.7"
 # HTTPS to the Port OS token service (device client, M3): rustls with ring and

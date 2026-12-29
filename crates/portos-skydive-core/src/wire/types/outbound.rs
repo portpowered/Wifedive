@@ -1,4 +1,10 @@
-//! Client -> server messages (`Out`) and their payload records.
+//! Client -> server messages (`Out`) and their payload records: what the core hands over, with text
+//! in the arena. `wire::encode` turns one into the event the protocol describes. The enums are the
+//! protocol's own (`skydive-protocol`, generated from `api/skydive/asyncapi.json`).
+
+pub use skydive_protocol::{ClientErrorCode, NackScope, ResultCode, ResultStatus, ReviewOutcome, TextSource, ToolStatus, UpdateOutcome};
+
+use skydive_protocol::ClientEventType;
 
 use super::inbound::AttachmentRef;
 use super::keys::HeldKeys;
@@ -43,17 +49,18 @@ impl Out {
     /// The wire `type`.
     #[must_use]
     pub const fn type_name(&self) -> &'static str {
-        match self {
-            Self::Telemetry(_) => "telemetry.report",
-            Self::MemoryUpdated(_) => "memory.updated",
-            Self::CommandResult(_) | Self::ReviewResult { .. } => "computer.command.results",
-            Self::InputNack(_) => "computer.input.nack",
-            Self::InputText { .. } => "input.text.append",
-            Self::ToolResult { .. } => "tool.result.submit",
-            Self::SessionClose => "session.close",
-            Self::ClientError(_) => "client.error",
-            Self::AttachmentUnavailable(_) => "memory.attachment.unavailable",
-        }
+        let event = match self {
+            Self::Telemetry(_) => ClientEventType::TelemetryReport,
+            Self::MemoryUpdated(_) => ClientEventType::MemoryUpdated,
+            Self::CommandResult(_) | Self::ReviewResult { .. } => ClientEventType::CommandResults,
+            Self::InputNack(_) => ClientEventType::InputNack,
+            Self::InputText { .. } => ClientEventType::InputTextAppend,
+            Self::ToolResult { .. } => ClientEventType::ToolResultSubmit,
+            Self::SessionClose => ClientEventType::SessionClose,
+            Self::ClientError(_) => ClientEventType::ClientErrorReport,
+            Self::AttachmentUnavailable(_) => ClientEventType::AttachmentUnavailable,
+        };
+        event.as_str()
     }
 }
 
@@ -65,13 +72,6 @@ pub enum TelemetryRecord {
     Guardian { observed_at: NtpMs, check_id: IdStr, client_wait_ms: u64 },
 }
 
-/// `memory.updated.outcome`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateOutcome {
-    Committed,
-    Rejected,
-}
-
 /// `memory.updated` (`msg_memory_updated`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryUpdated {
@@ -79,56 +79,6 @@ pub struct MemoryUpdated {
     pub outcome: UpdateOutcome,
     pub revision: Option<Revision>,
     pub reason: Option<ArenaRef>,
-}
-
-/// `results[].status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResultStatus {
-    Succeeded,
-    Failed,
-    Skipped,
-    Interrupted,
-}
-
-/// `results[].code`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResultCode {
-    StaleContext,
-    UserInput,
-    InvalidCommand,
-    ExecutionFailed,
-    InspectionTimeout,
-    InspectionPending,
-    ReviewCancelled,
-    NoMoreDetail,
-}
-
-impl ResultStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-            Self::Interrupted => "interrupted",
-        }
-    }
-}
-
-impl ResultCode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::StaleContext => "stale_context",
-            Self::UserInput => "user_input",
-            Self::InvalidCommand => "invalid_command",
-            Self::ExecutionFailed => "execution_failed",
-            Self::InspectionTimeout => "inspection_timeout",
-            Self::InspectionPending => "inspection_pending",
-            Self::ReviewCancelled => "review_cancelled",
-            Self::NoMoreDetail => "no_more_detail",
-        }
-    }
 }
 
 /// `computer.command.results` with one result (`msg_command_result`).
@@ -147,45 +97,6 @@ pub struct CommandResult {
     pub output: Option<ArenaRef>,
 }
 
-/// How a review (`computer.confirm`) ended (spec 6.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewOutcome {
-    /// The user pressed Tab.
-    Continued,
-    /// The countdown ran out, or a newer review replaced it.
-    Elapsed,
-}
-
-impl ReviewOutcome {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Continued => "continued",
-            Self::Elapsed => "elapsed",
-        }
-    }
-}
-
-/// `computer.input.nack` scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NackScope {
-    Pointer,
-    Keyboard,
-    /// Both scopes pending in the same frame (spec 5.2).
-    All,
-}
-
-impl NackScope {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pointer => "pointer",
-            Self::Keyboard => "keyboard",
-            Self::All => "all",
-        }
-    }
-}
-
 /// `computer.input.nack` (`msg_input_nack`): `NACK user-input scope=<s> since=<t> latest=<t>`
 /// with model-clock seconds to six decimals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,55 +107,6 @@ pub struct InputNack {
     pub held: HeldKeys,
 }
 
-/// `input.text.append.source`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextSource {
-    Typed,
-    SpokenSummary,
-}
-
-impl TextSource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Typed => "typed",
-            Self::SpokenSummary => "spoken_summary",
-        }
-    }
-}
-
-/// `tool.result.submit.status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolStatus {
-    Succeeded,
-    Failed,
-}
-
-impl ToolStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-/// `client.error.code`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientErrorCode {
-    CommandFailed,
-}
-
-impl ClientErrorCode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CommandFailed => "command_failed",
-        }
-    }
-}
-
 /// `client.error` (`msg_client_error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientError {
@@ -253,7 +115,3 @@ pub struct ClientError {
     pub command_id: Option<IdStr>,
     pub observed_at: NtpMs,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Held keys
-// ---------------------------------------------------------------------------------------------

@@ -8,6 +8,11 @@
 //! An event the reference's closed decoder refuses for a missing or malformed field closes the
 //! session (`BadEvent`, plan 8.5, M8); a malformed command fails only itself.
 //!
+//! The event and command types, the values of closed fields and the limits are the protocol's
+//! (`skydive-protocol`, generated from `api/skydive/`). The fields are read by hand, not through its
+//! structs, because this reader must fail one malformed command and not its batch, name the field it
+//! refuses, and allocate nothing; `skydive-protocol`'s `tests/conformance.rs` holds the two together.
+//!
 //! Nothing here allocates (spec 3.4): the text is read in place ([`super::json`]), ids and numbers
 //! are inline, and text that is kept is copied once into the caller's arena, unescaped.
 
@@ -19,6 +24,8 @@ mod session;
 
 pub(crate) use memory::decode_task_changes;
 pub use memory::decode_update_header;
+
+use skydive_protocol::{self as protocol, ServerEventType};
 
 use super::json::{self, Fields, JStr, Val};
 use super::types::{HistoryRequest, HistoryStream, In, RejectReason, Rejected};
@@ -50,7 +57,7 @@ pub fn decode_text<const N: usize>(text: &str, arena: &mut BumpArena<N>) -> Resu
 /// The reference's cap on every data-channel event (decoder error `oversized`, "Skydive event
 /// exceeds 65,536 bytes."), whatever its type: large updates arrive as chunks of at most 32 KiB
 /// (spec 3.2).
-pub const EVENT_MAX: usize = 65_536;
+pub const EVENT_MAX: usize = protocol::webrtc::DATA_CHANNEL_EVENT_MAX_BYTES;
 
 fn decode_inner<const N: usize>(text: &str, arena: &mut BumpArena<N>) -> Result<In, Rejected> {
     // The reference checks the size first: an oversized text is `oversized`, whatever else it is.
@@ -62,18 +69,19 @@ fn decode_inner<const N: usize>(text: &str, arena: &mut BumpArena<N>) -> Result<
     let ty = o.field("type").ok_or(rej(RejectReason::MissingField("type")))?;
     let mut buf = [0u8; json::text::SHORT];
     let ty = ty.as_str().ok_or(rej(RejectReason::BadField("type")))?.short(&mut buf);
-    Ok(match ty {
-        "session.created" => In::SessionCreated(session::session_created(o).map_err(events::strict)?),
-        "computer.commands" => In::Commands(commands::commands(o, arena).map_err(commands::batch_rejected)?),
-        "computer.inspect.started" => events::inspect_started(o)?,
-        "computer.safety.started" => In::SafetyStarted { check_id: req_id(o, "check_id", "check_id").map_err(events::strict)? },
-        "computer.safety.finished" => events::safety_finished(o)?,
-        "computer.label.updated" => events::label_updated(o, arena)?,
-        "memory.update" => In::MemoryUpdate(memory::memory_update(o, arena.generation()).map_err(events::strict)?),
-        "memory.history.request" => In::HistoryRequest(HistoryRequest {
+    // Closed, as the protocol's list is: a new event there is a missing arm here.
+    Ok(match ServerEventType::named(ty).ok_or(rej(RejectReason::UnknownType))? {
+        ServerEventType::SessionCreated => In::SessionCreated(session::session_created(o).map_err(events::strict)?),
+        ServerEventType::ComputerCommands => In::Commands(commands::commands(o, arena).map_err(commands::batch_rejected)?),
+        ServerEventType::InspectStarted => events::inspect_started(o)?,
+        ServerEventType::SafetyStarted => In::SafetyStarted { check_id: req_id(o, "check_id", "check_id").map_err(events::strict)? },
+        ServerEventType::SafetyFinished => events::safety_finished(o)?,
+        ServerEventType::LabelUpdated => events::label_updated(o, arena)?,
+        ServerEventType::MemoryUpdate => In::MemoryUpdate(memory::memory_update(o, arena.generation()).map_err(events::strict)?),
+        ServerEventType::HistoryRequest => In::HistoryRequest(HistoryRequest {
             origin: Revision(req_u64(o, "origin_revision", "origin_revision")?),
             page: req_u64(o, "page_index", "page_index")?,
-            stream: if is_str(o, "stream", "gzip-binary-v1") {
+            stream: if is_str(o, "stream", protocol::HistoryStream::GzipBinaryV1.as_str()) {
                 HistoryStream::GzipBinaryV1
             } else if o.field("stream").is_none() {
                 HistoryStream::Legacy
@@ -81,24 +89,25 @@ fn decode_inner<const N: usize>(text: &str, arena: &mut BumpArena<N>) -> Result<
                 HistoryStream::Other
             },
         }),
-        "memory.attachment.request" => {
+        ServerEventType::AttachmentRequest => {
             In::AttachmentRequest { transfer: session::attachment_ref(o)?, update_id: opt_id(o, "update_id", "update_id")? }
         }
-        "memory.attachment.chunk" => In::AttachmentChunk(memory::attachment_chunk(o, arena.generation())?),
-        "memory.attachment.unavailable" => In::AttachmentUnavailable(session::attachment_ref(o)?),
-        "tool.call" => {
+        ServerEventType::AttachmentChunk => In::AttachmentChunk(memory::attachment_chunk(o, arena.generation())?),
+        ServerEventType::AttachmentUnavailable => In::AttachmentUnavailable(session::attachment_ref(o)?),
+        ServerEventType::ToolCall => {
             let name = match opt_text(o, "name", "name", arena)? {
                 Some(n) => Some(n),
                 None => opt_text(o, "tool", "tool", arena)?,
             };
             In::ToolCall { call_id: req_id(o, "call_id", "call_id")?, name }
         }
-        "input.accepted" => events::input_accepted(o)?,
-        "telemetry.frame" => In::TelemetryFrame { frame_id: present(o, "frame_id").and_then(Val::as_u64), capture: capture(o) },
-        "error" => In::Error(session::server_error(o, arena).map_err(events::strict)?),
-        "session.closed" => events::session_closed(o)?,
-        "audio_clear" => In::AudioClear,
-        _ => return Err(rej(RejectReason::UnknownType)),
+        ServerEventType::InputAccepted => events::input_accepted(o)?,
+        ServerEventType::TelemetryFrame => {
+            In::TelemetryFrame { frame_id: present(o, "frame_id").and_then(Val::as_u64), capture: capture(o) }
+        }
+        ServerEventType::ServerError => In::Error(session::server_error(o, arena).map_err(events::strict)?),
+        ServerEventType::SessionClosed => events::session_closed(o)?,
+        ServerEventType::AudioClear => In::AudioClear,
     })
 }
 

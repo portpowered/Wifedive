@@ -8,8 +8,10 @@
 //! runs); a name it does not know, or an `fn` chord it has no meaning for, does not. Names of any
 //! length; nothing allocates.
 
+use skydive_protocol::SymbolicHotkey;
+
 /// Whole hotkeys: the profile's `symbolic_hotkeys` and Spotlight.
-const WHOLE: [&str; 3] = ["spotlight", "space_left", "space_right"];
+const WHOLE: [&str; SymbolicHotkey::NAMES.len()] = SymbolicHotkey::NAMES;
 /// Modifier names (`keymap::Modifier::from_name`).
 const MODIFIERS: [&str; 10] = ["cmd", "command", "meta", "super", "option", "alt", "ctrl", "control", "shift", "fn"];
 /// Named keys (`keymap::base_key` and `portos-windows-desktop`'s `virtual_key`), besides letters,

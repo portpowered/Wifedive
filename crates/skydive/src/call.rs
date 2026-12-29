@@ -617,7 +617,7 @@ impl Parts {
         let mut profile = Profile::macos_recorded().map_err(|e| Error::new(ErrorKind::Internal, format!("the request profile: {e}")))?;
         profile.screen = portos_skydive_transport::profile::Size { width, height };
         if let Some(effort) = self.effort {
-            profile.set_reasoning_effort(effort.as_str());
+            profile.set_reasoning_effort(effort);
         }
         if let Some(endpoint) = &self.endpoint {
             endpoint.clone_into(&mut profile.endpoint);

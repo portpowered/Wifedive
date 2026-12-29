@@ -1,41 +1,14 @@
 //! The keys the client advertises and the keys it holds down.
 
+use skydive_protocol::KeyName;
+
 use crate::bounded::Full;
 
-/// Key names the reference advertises in `session.computer.keyboard.keys`.
-pub const KEY_NAMES: [&str; 31] = [
-    "backspace",
-    "cmd",
-    "ctrl",
-    "delete",
-    "down",
-    "end",
-    "enter",
-    "escape",
-    "fn",
-    "home",
-    "left",
-    "option",
-    "pagedown",
-    "pageup",
-    "right",
-    "shift",
-    "space",
-    "tab",
-    "up",
-    "f1",
-    "f2",
-    "f3",
-    "f4",
-    "f5",
-    "f6",
-    "f7",
-    "f8",
-    "f9",
-    "f10",
-    "f11",
-    "f12",
-];
+/// The basic named keys (`KeyName` in `api/skydive/asyncapi.json`).
+pub const KEY_NAMES: [&str; KeyName::NAMES.len()] = KeyName::NAMES;
+
+/// The printable ASCII characters in order, from the space: a character key's text.
+const PRINTABLE: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
 const NAMED: u8 = 0x80;
 
@@ -61,6 +34,16 @@ impl HeldKey {
     #[must_use]
     pub fn name(self) -> Option<&'static str> {
         KEY_NAMES.get(usize::from(self.0.checked_sub(NAMED)?)).copied()
+    }
+
+    /// The key as `held_modifiers` writes it: its name, or its one character.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        let character = || {
+            let at = usize::from(self.0.checked_sub(b' ')?);
+            PRINTABLE.get(at..at.checked_add(1)?)
+        };
+        self.name().or_else(character).unwrap_or_default()
     }
 
     /// The character, if this is one.
@@ -145,6 +128,7 @@ mod tests {
 
     #[test]
     fn held_keys_keep_order_and_names() {
+        let k = |s: &str| HeldKey::from_name(s).unwrap();
         let mut h = HeldKeys::new();
         for k in ["cmd", "a", "shift", "f12"] {
             h.push(HeldKey::from_name(k).unwrap()).unwrap();
@@ -152,6 +136,10 @@ mod tests {
         let shown: Vec<String> =
             h.as_slice().iter().map(|k| k.name().map_or_else(|| k.char().unwrap().to_string(), str::to_string)).collect();
         assert_eq!(shown, ["cmd", "a", "shift", "f12"]);
+        for c in (' '..='~').map(|c| c.to_string()) {
+            assert_eq!(k(&c).as_str(), c);
+        }
+        assert!(KEY_NAMES.iter().all(|name| k(name).as_str() == *name));
         assert_eq!(HeldKey::from_name("hyper"), None);
         assert_eq!(HeldKey::from_name("ab"), None);
         assert_eq!(HeldKey::from_name("\n"), None);

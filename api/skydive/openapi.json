@@ -1,0 +1,1408 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Skydive session API",
+    "version": "1.0.0",
+    "summary": "Create or re-establish a Skydive session.",
+    "description": "One HTTP call sets a session up: the client posts a WebRTC offer with the session's configuration and gets the answer back. Everything after that travels over the peer connection: events on the data channel (`asyncapi.json`) and media as `webrtc.json` describes.\n\nThe same call re-establishes a session. There is no reconnect call: after a dropped connection the client posts a new offer with a new history id, the next history number and the state it saved.\n\nThe endpoint is OpenAI's own and has no public documentation. This description was made from recordings of the macOS app and from this repository's client. The service can change without notice.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://chatgpt.com",
+      "description": "The live service. Send real credentials here only, over HTTPS, and never follow a redirect with them."
+    }
+  ],
+  "tags": [
+    {
+      "name": "session",
+      "description": "Creating and re-establishing sessions."
+    }
+  ],
+  "security": [
+    {
+      "bearerToken": [],
+      "accountId": []
+    }
+  ],
+  "paths": {
+    "/realtime/sd": {
+      "post": {
+        "operationId": "createSession",
+        "tags": [
+          "session"
+        ],
+        "summary": "Create or re-establish a session",
+        "description": "Exchanges a WebRTC offer for an answer. Allow 45 s for the whole request. The recorded app also sends `accept: */*`.\n\nRetrying: a request that never reached the server (the connection could not be made) is safe to send again. After a 401, refresh the token and send the same body once more. After a timeout, a 5xx or a 2xx other than 201 the session may exist, so do not send the offer again: tell the user the outcome is unknown.\n\nRe-establishing: send `history` with a new `id`, `number` plus 1, `resume` false, and the saved `state_snapshot`. If the server then refuses the history (it sends `error` with code `protocol_error` and `session.closed` within about 5 s of the channel opening), start again without the history items, and then with an empty first-run snapshot.",
+        "parameters": [
+          {
+            "name": "accept-language",
+            "in": "header",
+            "required": true,
+            "description": "The user's languages.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "en-GB,en;q=0.9"
+          },
+          {
+            "name": "priority",
+            "in": "header",
+            "required": true,
+            "description": "The HTTP priority the recorded app sends.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "u=3"
+          },
+          {
+            "name": "oai-client-version",
+            "in": "header",
+            "required": true,
+            "description": "The version of the recorded macOS app. The server may refuse versions it no longer supports.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "26.1213.1002518"
+          },
+          {
+            "name": "user-agent",
+            "in": "header",
+            "required": true,
+            "description": "The recorded macOS app's name.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "Skydive/1.0 (macOS) SkydiveEvents/1"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The session and the offer.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              },
+              "examples": {
+                "firstSession": {
+                  "summary": "The first session of a new installation",
+                  "value": {
+                    "session": {
+                      "type": "skydive",
+                      "dot_id": "00000000-0000-4000-8000-000000000001",
+                      "frame_telemetry": true,
+                      "context": "Screen 1024×576, inspect 1376×774.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\"",
+                      "history": {
+                        "id": "7F0B9C2E-3A51-4C0B-9E43-0C1D2E3F4A5B",
+                        "number": 1,
+                        "resume": false,
+                        "retention_days": 30,
+                        "remaining_items": 0
+                      },
+                      "computer": {
+                        "platform": "macos",
+                        "reasoning_effort": "xhigh",
+                        "inspect": true,
+                        "command_extensions": [
+                          "confirm",
+                          "hangup"
+                        ],
+                        "drawing": {
+                          "supported": [
+                            "ink",
+                            "annotations.clear"
+                          ]
+                        },
+                        "timing": {
+                          "client_monotonic": true,
+                          "sleep_mode": "relative",
+                          "client_action_freshness": true
+                        },
+                        "previews": [
+                          "label_text"
+                        ],
+                        "keyboard": {
+                          "symbolic_hotkeys": [
+                            "space_left",
+                            "space_right"
+                          ],
+                          "keys": [
+                            "f1",
+                            "f2",
+                            "f3",
+                            "f4",
+                            "f5",
+                            "f6",
+                            "f7",
+                            "f8",
+                            "f9",
+                            "f10",
+                            "f11",
+                            "f12",
+                            "f13",
+                            "f14",
+                            "f15",
+                            "f16",
+                            "f17",
+                            "f18",
+                            "f19",
+                            "f20",
+                            "help"
+                          ]
+                        }
+                      },
+                      "input": [],
+                      "state_snapshot": {
+                        "version": 1,
+                        "revision": 0,
+                        "next_task_id": 1,
+                        "tasks": [],
+                        "files": [],
+                        "deferred_files": []
+                      }
+                    },
+                    "transport": {
+                      "type": "webrtc",
+                      "dcid": 0,
+                      "sdp": "v=0\r\n..."
+                    }
+                  }
+                },
+                "lowEffort": {
+                  "summary": "The same, asking for low reasoning effort",
+                  "value": {
+                    "session": {
+                      "type": "skydive",
+                      "dot_id": "00000000-0000-4000-8000-000000000001",
+                      "frame_telemetry": true,
+                      "context": "Screen 1024×576, inspect 1376×774.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\"",
+                      "history": {
+                        "id": "7F0B9C2E-3A51-4C0B-9E43-0C1D2E3F4A5B",
+                        "number": 1,
+                        "resume": false,
+                        "retention_days": 30,
+                        "remaining_items": 0
+                      },
+                      "computer": {
+                        "platform": "macos",
+                        "reasoning_effort": "low",
+                        "inspect": true,
+                        "command_extensions": [
+                          "confirm",
+                          "hangup"
+                        ],
+                        "drawing": {
+                          "supported": [
+                            "ink",
+                            "annotations.clear"
+                          ]
+                        },
+                        "timing": {
+                          "client_monotonic": true,
+                          "sleep_mode": "relative",
+                          "client_action_freshness": true
+                        },
+                        "previews": [
+                          "label_text"
+                        ],
+                        "keyboard": {
+                          "symbolic_hotkeys": [
+                            "space_left",
+                            "space_right"
+                          ],
+                          "keys": [
+                            "f1",
+                            "f2",
+                            "f3",
+                            "f4",
+                            "f5",
+                            "f6",
+                            "f7",
+                            "f8",
+                            "f9",
+                            "f10",
+                            "f11",
+                            "f12",
+                            "f13",
+                            "f14",
+                            "f15",
+                            "f16",
+                            "f17",
+                            "f18",
+                            "f19",
+                            "f20",
+                            "help"
+                          ]
+                        }
+                      },
+                      "input": [],
+                      "state_snapshot": {
+                        "version": 1,
+                        "revision": 0,
+                        "next_task_id": 1,
+                        "tasks": [],
+                        "files": [],
+                        "deferred_files": []
+                      }
+                    },
+                    "transport": {
+                      "type": "webrtc",
+                      "dcid": 0,
+                      "sdp": "v=0\r\n..."
+                    }
+                  }
+                },
+                "continuation": {
+                  "summary": "Re-establishing: a new session that continues a saved conversation, with its history inline",
+                  "value": {
+                    "session": {
+                      "type": "skydive",
+                      "dot_id": "00000000-0000-4000-8000-000000000001",
+                      "frame_telemetry": true,
+                      "context": "Screen 1024×576, inspect 1376×774.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\"",
+                      "history": {
+                        "id": "0A6E1D54-92B7-4B7E-8F6B-5D1C2B3A4958",
+                        "number": 2,
+                        "resume": false,
+                        "retention_days": 30,
+                        "remaining_items": 0
+                      },
+                      "computer": {
+                        "platform": "macos",
+                        "reasoning_effort": "xhigh",
+                        "inspect": true,
+                        "command_extensions": [
+                          "confirm",
+                          "hangup"
+                        ],
+                        "drawing": {
+                          "supported": [
+                            "ink",
+                            "annotations.clear"
+                          ]
+                        },
+                        "timing": {
+                          "client_monotonic": true,
+                          "sleep_mode": "relative",
+                          "client_action_freshness": true
+                        },
+                        "previews": [
+                          "label_text"
+                        ],
+                        "keyboard": {
+                          "symbolic_hotkeys": [
+                            "space_left",
+                            "space_right"
+                          ],
+                          "keys": [
+                            "f1",
+                            "f2",
+                            "f3",
+                            "f4",
+                            "f5",
+                            "f6",
+                            "f7",
+                            "f8",
+                            "f9",
+                            "f10",
+                            "f11",
+                            "f12",
+                            "f13",
+                            "f14",
+                            "f15",
+                            "f16",
+                            "f17",
+                            "f18",
+                            "f19",
+                            "f20",
+                            "help"
+                          ]
+                        }
+                      },
+                      "input": [],
+                      "state_snapshot": {
+                        "version": 1,
+                        "revision": 7,
+                        "next_task_id": 2,
+                        "last_update_id": "upd_example_7",
+                        "tasks": [
+                          {
+                            "id": 1,
+                            "request": "Open the calculator.",
+                            "source": "typed",
+                            "state": "done",
+                            "hidden": false,
+                            "title": "Open the calculator",
+                            "submission_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+                          }
+                        ],
+                        "files": [
+                          {
+                            "id": "file_1",
+                            "owner_task_id": 1,
+                            "revision": 1,
+                            "ciphertext": "ZXhhbXBsZQ=="
+                          }
+                        ],
+                        "items": [
+                          {
+                            "id": "session1/window0/item000001",
+                            "kind": "user_text",
+                            "task_ids": [
+                              1
+                            ],
+                            "revision": 1,
+                            "created": 1798500000.5,
+                            "expires_at": 1801092000.5,
+                            "ciphertext": "ZXhhbXBsZQ=="
+                          }
+                        ],
+                        "deferred_files": []
+                      }
+                    },
+                    "transport": {
+                      "type": "webrtc",
+                      "dcid": 0,
+                      "sdp": "v=0\r\n..."
+                    }
+                  }
+                },
+                "continuationDeferred": {
+                  "summary": "Re-establishing with more history than fits: the server fetches it over the data channel",
+                  "value": {
+                    "session": {
+                      "type": "skydive",
+                      "dot_id": "00000000-0000-4000-8000-000000000001",
+                      "frame_telemetry": true,
+                      "context": "Screen 1024×576, inspect 1376×774.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\"",
+                      "history": {
+                        "id": "0A6E1D54-92B7-4B7E-8F6B-5D1C2B3A4958",
+                        "number": 2,
+                        "resume": false,
+                        "retention_days": 30,
+                        "remaining_items": 240
+                      },
+                      "computer": {
+                        "platform": "macos",
+                        "reasoning_effort": "xhigh",
+                        "inspect": true,
+                        "command_extensions": [
+                          "confirm",
+                          "hangup"
+                        ],
+                        "drawing": {
+                          "supported": [
+                            "ink",
+                            "annotations.clear"
+                          ]
+                        },
+                        "timing": {
+                          "client_monotonic": true,
+                          "sleep_mode": "relative",
+                          "client_action_freshness": true
+                        },
+                        "previews": [
+                          "label_text"
+                        ],
+                        "keyboard": {
+                          "symbolic_hotkeys": [
+                            "space_left",
+                            "space_right"
+                          ],
+                          "keys": [
+                            "f1",
+                            "f2",
+                            "f3",
+                            "f4",
+                            "f5",
+                            "f6",
+                            "f7",
+                            "f8",
+                            "f9",
+                            "f10",
+                            "f11",
+                            "f12",
+                            "f13",
+                            "f14",
+                            "f15",
+                            "f16",
+                            "f17",
+                            "f18",
+                            "f19",
+                            "f20",
+                            "help"
+                          ]
+                        }
+                      },
+                      "input": [],
+                      "state_snapshot": {
+                        "version": 1,
+                        "revision": 7,
+                        "next_task_id": 2,
+                        "last_update_id": "upd_example_7",
+                        "tasks": [],
+                        "files": [],
+                        "deferred_tasks": {
+                          "ids": [
+                            1
+                          ],
+                          "submission_ids": [
+                            "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+                          ],
+                          "visible_count": 1,
+                          "wire_bytes": 190
+                        },
+                        "deferred_files": [
+                          {
+                            "task_id": 1,
+                            "count": 1
+                          }
+                        ]
+                      }
+                    },
+                    "transport": {
+                      "type": "webrtc",
+                      "dcid": 0,
+                      "sdp": "v=0\r\n..."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The session exists. Apply the answer at once: the data channel must open within 8 s of it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateSessionResponse"
+                },
+                "example": {
+                  "session": {
+                    "id": "sess_example"
+                  },
+                  "transport": {
+                    "sdp": "v=0\r\n..."
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body was refused. Nothing was created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_session",
+                    "message": "Example.",
+                    "param": "session.state_snapshot.deferred_tasks.ids"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not valid or has expired. Refresh it and send the request once more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "token_expired"
+                  }
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused. Nothing was created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "code": "forbidden"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The server failed. The session may exist: do not send the offer again."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The user's ChatGPT access token."
+      },
+      "accountId": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "chatgpt-account-id",
+        "description": "The id of the user's ChatGPT account. Treat it as a secret."
+      }
+    },
+    "schemas": {
+      "ReasoningEffort": {
+        "type": "string",
+        "description": "How hard the model thinks before it acts. Less thinking answers sooner. It is set when the session is created and cannot be changed during a session: start a new one to change it.",
+        "enum": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "x-enum-descriptions": {
+          "minimal": "The least thinking and the fastest reaction.",
+          "low": "A little thinking. In single measured runs it reacted 50 to 60 ms sooner than `xhigh`.",
+          "medium": "A middle setting.",
+          "high": "More thinking.",
+          "xhigh": "The most thinking. The recorded macOS app always asks for this, and so does this client when no effort is given."
+        }
+      },
+      "HistoryCursor": {
+        "type": "object",
+        "description": "Which conversation a session starts or continues. The client sends it when it creates the session, and `session.created` must echo every field unchanged.",
+        "required": [
+          "id",
+          "number",
+          "resume",
+          "retention_days",
+          "remaining_items"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The history's id: an upper-case UUID v4 the client makes. A new conversation, and every continuation of an earlier one, takes a new id.",
+            "examples": [
+              "7F0B9C2E-3A51-4C0B-9E43-0C1D2E3F4A5B"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "description": "The session's number on this device. Add 1 for each new session. The ids of history items start with it (`session91/window0/item000012`).",
+            "minimum": 0
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "True only to resume the same history after a dropped connection, with the same `id` and `number`. A new or continued conversation sends false. This client has never had a `true` accepted by the live server, so its products always send false."
+          },
+          "retention_days": {
+            "type": "integer",
+            "description": "How many days the client keeps history items. The recorded app sends 30.",
+            "minimum": 0,
+            "examples": [
+              30
+            ]
+          },
+          "remaining_items": {
+            "type": "integer",
+            "description": "How many history items the server must still fetch with `memory.history.request`. 0 when there are none, or when they are all inline in `state_snapshot.items`.",
+            "minimum": 0
+          },
+          "last_item_sequence": {
+            "type": "integer",
+            "description": "Only with `resume: true`: the highest item number the client holds of this history (the N of `session<number>/window0/item<N>`). Leave it out otherwise.",
+            "minimum": 0
+          }
+        }
+      },
+      "TextSource": {
+        "type": "string",
+        "description": "Where a piece of user text came from.",
+        "enum": [
+          "typed",
+          "spoken_summary"
+        ],
+        "x-enum-descriptions": {
+          "typed": "The user, or the program using the client, typed it.",
+          "spoken_summary": "The server wrote it down from the user's speech."
+        }
+      },
+      "TaskState": {
+        "type": "string",
+        "description": "Where a task is in its life.",
+        "enum": [
+          "queued",
+          "active",
+          "done"
+        ],
+        "x-enum-descriptions": {
+          "queued": "Waiting for the model to start it.",
+          "active": "The model is working on it.",
+          "done": "Finished."
+        }
+      },
+      "Task": {
+        "type": "object",
+        "description": "One thing the user asked for. The server writes tasks; the client stores and returns them. Keep fields you do not know: they must come back unchanged.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The task's number, unique in the client's state. New tasks take `next_task_id`.",
+            "minimum": 1
+          },
+          "request": {
+            "type": "string",
+            "description": "What the user asked for, in words."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TextSource",
+            "description": "How the request was given."
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState",
+            "description": "Where the task is."
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "True when the task should not be shown to the user."
+          },
+          "title": {
+            "type": "string",
+            "description": "A short title the model gave the task."
+          },
+          "submission_id": {
+            "type": "string",
+            "description": "The `submission_id` of the `input.text.append` that made the task. Match it to know which of your texts is done. The server may send it back without the UUID's hyphens or in another case."
+          },
+          "origin_item_id": {
+            "type": "string",
+            "description": "The id of the history item the request came from."
+          }
+        },
+        "additionalProperties": true
+      },
+      "MemoryFile": {
+        "type": "object",
+        "description": "A note the model keeps for itself. Its text is usually encrypted by the server and opaque to the client, which must store and return it byte for byte. Keep fields you do not know.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The file's id."
+          },
+          "owner_task_id": {
+            "type": "integer",
+            "description": "The task the file belongs to.",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The file's own revision. A later update with the same id replaces the file.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "A title, when it is readable."
+          },
+          "body": {
+            "type": "string",
+            "description": "The text, when it is readable."
+          },
+          "ciphertext": {
+            "type": "string",
+            "description": "The text, encrypted by the server. The client cannot read it."
+          },
+          "referenced_task_ids": {
+            "type": "array",
+            "description": "Tasks the file mentions.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            }
+          },
+          "referenced_item_ids": {
+            "type": "array",
+            "description": "History items the file mentions. Keep those items even after they expire. History page 1 leaves this field out.",
+            "items": {
+              "type": "string",
+              "description": "A history item id."
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "HistoryItemKind": {
+        "type": "string",
+        "description": "What a history item records.",
+        "enum": [
+          "user_text",
+          "assistant_text",
+          "reasoning",
+          "command",
+          "command_result",
+          "observation",
+          "image_header",
+          "system_prompt"
+        ],
+        "x-enum-descriptions": {
+          "user_text": "Something the user said or typed.",
+          "assistant_text": "Something the model said.",
+          "reasoning": "The model's thinking. Encrypted.",
+          "command": "A command the model sent.",
+          "command_result": "What a command returned.",
+          "observation": "What the model saw. Short lived: do not keep it between sessions.",
+          "image_header": "The header of a picture. Short lived: do not keep it between sessions.",
+          "system_prompt": "The server's own prompt. Short lived: do not keep it between sessions."
+        }
+      },
+      "HistoryItem": {
+        "type": "object",
+        "description": "One entry of the conversation. The server writes it and usually encrypts it; the client stores it and returns it byte for byte. Keep fields you do not know.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The item's id: `session<number>/window<index>/item<sequence>`.",
+            "examples": [
+              "session91/window0/item000012"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/HistoryItemKind"
+          },
+          "task_ids": {
+            "type": "array",
+            "description": "The tasks the item belongs to.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The item's own revision.",
+            "minimum": 0
+          },
+          "created": {
+            "type": "number",
+            "description": "When it was made, in Unix seconds. History pages are sorted by it, newest first."
+          },
+          "expires_at": {
+            "type": "number",
+            "description": "When the client should forget it, in Unix seconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The text, when it is readable."
+          },
+          "ciphertext": {
+            "type": "string",
+            "description": "The content, encrypted by the server."
+          }
+        },
+        "additionalProperties": true
+      },
+      "DeferredTasks": {
+        "type": "object",
+        "description": "Tasks the client has but did not put in the snapshot. The server fetches them as history page 0. Leave the whole object out when there are none: the server refuses an empty `ids` with `invalid_session`.",
+        "required": [
+          "ids",
+          "submission_ids",
+          "visible_count",
+          "wire_bytes"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "description": "The task ids, highest first. Never empty.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            },
+            "minItems": 1
+          },
+          "submission_ids": {
+            "type": "array",
+            "description": "The `submission_id`s of those tasks.",
+            "items": {
+              "type": "string",
+              "description": "A submission id."
+            }
+          },
+          "visible_count": {
+            "type": "integer",
+            "description": "How many of them are shown to the user.",
+            "minimum": 0
+          },
+          "wire_bytes": {
+            "type": "integer",
+            "description": "How many bytes those tasks take as JSON.",
+            "minimum": 0
+          }
+        }
+      },
+      "DeferredFiles": {
+        "type": "object",
+        "description": "How many files of one task the client has but did not put in the snapshot. The server fetches them as history page 1.",
+        "required": [
+          "task_id",
+          "count"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "The task that owns the files.",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many files.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateSessionRequest": {
+        "type": "object",
+        "description": "The body of `POST /realtime/sd`: the session to make and the WebRTC offer for its connection.",
+        "required": [
+          "session",
+          "transport"
+        ],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/SessionConfig"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportOffer"
+          }
+        }
+      },
+      "SessionType": {
+        "type": "string",
+        "description": "The kind of realtime session.",
+        "enum": [
+          "skydive"
+        ],
+        "x-enum-descriptions": {
+          "skydive": "A computer-use session: the model watches a video of a screen and sends input commands."
+        }
+      },
+      "SessionConfig": {
+        "type": "object",
+        "description": "What the session is: the device, the conversation, what the client can do and what it remembers. At most 8 MiB as JSON. There is no field for instructions: send them as the first `input.text.append` once `session.created` has arrived.",
+        "required": [
+          "type",
+          "dot_id",
+          "frame_telemetry",
+          "context",
+          "history",
+          "computer",
+          "input",
+          "state_snapshot"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/SessionType"
+          },
+          "dot_id": {
+            "type": "string",
+            "description": "The device's id: a UUID that stays the same for one installation.",
+            "examples": [
+              "00000000-0000-4000-8000-000000000001"
+            ]
+          },
+          "frame_telemetry": {
+            "type": "boolean",
+            "description": "Asks for `telemetry.frame` events. The recorded app sends true."
+          },
+          "context": {
+            "type": "string",
+            "description": "Facts about the screen, as lines of plain text. The first line gives the size of the video picture and of inspect stills, in pixels: `Screen W×H, inspect W×H.` (the sign is U+00D7). Then come the default size of `text1` ink and the default save folder. It is not the place for instructions.",
+            "examples": [
+              "Screen 1024×576, inspect 1376×774.\nDefault text1 SIZE=11.9\nDefault save folder: \"~/Documents/Skydive\""
+            ]
+          },
+          "history": {
+            "$ref": "#/components/schemas/HistoryCursor"
+          },
+          "computer": {
+            "$ref": "#/components/schemas/ComputerConfig"
+          },
+          "input": {
+            "type": "array",
+            "description": "Input that was waiting when the session was made. The recorded app always sends an empty list, so the shape of an entry is not known. Send `[]` and use `input.text.append`.",
+            "items": {
+              "type": "object",
+              "description": "An entry of unknown shape.",
+              "x-rust-type": "Value"
+            }
+          },
+          "state_snapshot": {
+            "$ref": "#/components/schemas/StateSnapshot",
+            "x-rust-type": "Value"
+          }
+        }
+      },
+      "ComputerPlatform": {
+        "type": "string",
+        "description": "The computer the client says it is. The model picks its shortcuts by it.",
+        "enum": [
+          "macos"
+        ],
+        "x-enum-descriptions": {
+          "macos": "macOS key names and shortcuts (`cmd`, `option`). The only value ever recorded, so clients on other systems send it too and translate the keys."
+        }
+      },
+      "ComputerConfig": {
+        "type": "object",
+        "description": "What the client can do on the computer. The server only sends commands the client says it supports, and replies in `session.created` with the profile it will really use.",
+        "required": [
+          "platform",
+          "reasoning_effort",
+          "inspect",
+          "command_extensions",
+          "drawing",
+          "timing",
+          "previews",
+          "keyboard"
+        ],
+        "properties": {
+          "platform": {
+            "$ref": "#/components/schemas/ComputerPlatform"
+          },
+          "reasoning_effort": {
+            "$ref": "#/components/schemas/ReasoningEffort",
+            "description": "How hard the model thinks before it acts. This is the one place effort is set."
+          },
+          "inspect": {
+            "type": "boolean",
+            "description": "The client can answer `computer.inspect` with one larger, sharper picture."
+          },
+          "command_extensions": {
+            "type": "array",
+            "description": "Optional commands the client supports beside the basic ones.",
+            "items": {
+              "$ref": "#/components/schemas/CommandExtension"
+            }
+          },
+          "drawing": {
+            "$ref": "#/components/schemas/DrawingConfig"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/TimingConfig"
+          },
+          "previews": {
+            "type": "array",
+            "description": "Parts of a command the client wants while the model is still writing it.",
+            "items": {
+              "$ref": "#/components/schemas/PreviewKind"
+            }
+          },
+          "keyboard": {
+            "$ref": "#/components/schemas/KeyboardConfig"
+          }
+        }
+      },
+      "CommandExtension": {
+        "type": "string",
+        "description": "An optional command.",
+        "enum": [
+          "confirm",
+          "hangup"
+        ],
+        "x-enum-descriptions": {
+          "confirm": "`computer.confirm` and `computer.confirm.cancel`: show the user an action before it happens.",
+          "hangup": "`computer.hangup`: the model may end the session."
+        }
+      },
+      "DrawingConfig": {
+        "type": "object",
+        "description": "What the client can draw over the screen.",
+        "required": [
+          "supported"
+        ],
+        "properties": {
+          "supported": {
+            "type": "array",
+            "description": "The kinds of drawing.",
+            "items": {
+              "$ref": "#/components/schemas/DrawingFeature"
+            }
+          }
+        }
+      },
+      "DrawingFeature": {
+        "type": "string",
+        "description": "A kind of drawing.",
+        "enum": [
+          "ink",
+          "annotations.clear"
+        ],
+        "x-enum-descriptions": {
+          "ink": "`computer.ink` and `computer.angle`: pens, text, highlighter, selection and eraser.",
+          "annotations.clear": "`computer.annotations.clear`: remove every drawing."
+        }
+      },
+      "TimingConfig": {
+        "type": "object",
+        "description": "How the client treats time.",
+        "required": [
+          "client_monotonic",
+          "sleep_mode",
+          "client_action_freshness"
+        ],
+        "properties": {
+          "client_monotonic": {
+            "type": "boolean",
+            "description": "Times in results and refusals are seconds of the client's own monotonic clock. The recorded app sends true."
+          },
+          "sleep_mode": {
+            "$ref": "#/components/schemas/SleepMode"
+          },
+          "client_action_freshness": {
+            "type": "boolean",
+            "description": "The client itself checks that a command was decided on a recent enough picture, and answers `skipped/stale_context` when it was not. The recorded app sends true."
+          }
+        }
+      },
+      "SleepMode": {
+        "type": "string",
+        "description": "What `computer.sleep` counts from.",
+        "enum": [
+          "relative"
+        ],
+        "x-enum-descriptions": {
+          "relative": "From the moment the client starts the sleep."
+        }
+      },
+      "PreviewKind": {
+        "type": "string",
+        "description": "A part of a command that can be previewed.",
+        "enum": [
+          "label_text"
+        ],
+        "x-enum-descriptions": {
+          "label_text": "The text of a label as the model writes it."
+        }
+      },
+      "KeyboardConfig": {
+        "type": "object",
+        "description": "Keys beyond the basic set. The basic set (letters, digits, `cmd`, `enter`, arrows and so on, see `KeyName`) is always allowed.",
+        "required": [
+          "symbolic_hotkeys",
+          "keys"
+        ],
+        "properties": {
+          "symbolic_hotkeys": {
+            "type": "array",
+            "description": "System shortcuts the client can perform by name.",
+            "items": {
+              "$ref": "#/components/schemas/SymbolicHotkey"
+            }
+          },
+          "keys": {
+            "type": "array",
+            "description": "More named keys the client can press.",
+            "items": {
+              "$ref": "#/components/schemas/ExtraKey"
+            }
+          }
+        }
+      },
+      "SymbolicHotkey": {
+        "type": "string",
+        "description": "A system shortcut with a name of its own.",
+        "enum": [
+          "spotlight",
+          "space_left",
+          "space_right"
+        ],
+        "x-enum-descriptions": {
+          "spotlight": "Open the system's search. Not requested by the recorded app; the server allows it anyway and lists it in its answer.",
+          "space_left": "Go to the desktop on the left.",
+          "space_right": "Go to the desktop on the right."
+        }
+      },
+      "ExtraKey": {
+        "type": "string",
+        "description": "A named key beyond the basic set. The server's answer keeps `f1` to `f12` and drops the others.",
+        "enum": [
+          "f1",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "f6",
+          "f7",
+          "f8",
+          "f9",
+          "f10",
+          "f11",
+          "f12",
+          "f13",
+          "f14",
+          "f15",
+          "f16",
+          "f17",
+          "f18",
+          "f19",
+          "f20",
+          "help"
+        ],
+        "x-enum-descriptions": {
+          "f1": "The F1 key.",
+          "f2": "The F2 key.",
+          "f3": "The F3 key.",
+          "f4": "The F4 key.",
+          "f5": "The F5 key.",
+          "f6": "The F6 key.",
+          "f7": "The F7 key.",
+          "f8": "The F8 key.",
+          "f9": "The F9 key.",
+          "f10": "The F10 key.",
+          "f11": "The F11 key.",
+          "f12": "The F12 key.",
+          "f13": "The F13 key.",
+          "f14": "The F14 key.",
+          "f15": "The F15 key.",
+          "f16": "The F16 key.",
+          "f17": "The F17 key.",
+          "f18": "The F18 key.",
+          "f19": "The F19 key.",
+          "f20": "The F20 key.",
+          "help": "The Help key."
+        }
+      },
+      "StateSnapshot": {
+        "type": "object",
+        "description": "What the client remembers: the tasks, notes and, when they fit, the history items of earlier sessions. Send tasks, files and items exactly as the server wrote them. A first run sends revision 0, `next_task_id` 1 and empty lists.",
+        "required": [
+          "version",
+          "revision",
+          "next_task_id",
+          "tasks",
+          "files"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "The version of this shape. Always 1.",
+            "minimum": 0,
+            "examples": [
+              1
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The revision of the client's state: how many memory updates it has committed. 0 on a first run. `session.created` echoes it as `state_revision`, and the first `memory.update` builds on it.",
+            "minimum": 0
+          },
+          "next_task_id": {
+            "type": "integer",
+            "description": "The number the next new task takes. 1 on a first run.",
+            "minimum": 1
+          },
+          "last_update_id": {
+            "type": "string",
+            "description": "The `update_id` of the last committed update. Leave it out when there has never been one; do not make one up."
+          },
+          "tasks": {
+            "type": "array",
+            "description": "Tasks sent with the snapshot.",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            }
+          },
+          "files": {
+            "type": "array",
+            "description": "Notes sent with the snapshot.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryFile"
+            }
+          },
+          "items": {
+            "type": "array",
+            "description": "History items sent with the snapshot. Use it when they fit the 8 MiB session limit and nothing is deferred; then `history.remaining_items` is 0 and the server fetches no item pages.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryItem"
+            }
+          },
+          "deferred_tasks": {
+            "$ref": "#/components/schemas/DeferredTasks"
+          },
+          "deferred_files": {
+            "type": "array",
+            "description": "Files the server must fetch. May be empty.",
+            "items": {
+              "$ref": "#/components/schemas/DeferredFiles"
+            }
+          }
+        }
+      },
+      "TransportType": {
+        "type": "string",
+        "description": "How media and events travel.",
+        "enum": [
+          "webrtc"
+        ],
+        "x-enum-descriptions": {
+          "webrtc": "One WebRTC peer connection."
+        }
+      },
+      "TransportOffer": {
+        "type": "object",
+        "description": "The client's half of the connection.",
+        "required": [
+          "type",
+          "dcid",
+          "sdp"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/TransportType"
+          },
+          "dcid": {
+            "type": "integer",
+            "description": "The SCTP stream id of the data channel, which both sides open without in-band negotiation. Always 0. It must match `data_channel.id` in `webrtc.json`.",
+            "minimum": 0,
+            "format": "uint16",
+            "examples": [
+              0
+            ]
+          },
+          "sdp": {
+            "type": "string",
+            "description": "The SDP offer, with every ICE candidate already in it (there is no trickle ICE). At most 10 MiB. It holds the ICE password: never log it.",
+            "examples": [
+              "v=0\r\n..."
+            ]
+          },
+          "instant_connect": {
+            "type": "boolean",
+            "description": "True only when reconnecting, to reserve an answer ahead of time. Leave it out on a first connection."
+          }
+        }
+      },
+      "CreateSessionResponse": {
+        "type": "object",
+        "description": "The session that was made and the server's half of the connection.",
+        "required": [
+          "session",
+          "transport"
+        ],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/CreatedSession"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportAnswer"
+          }
+        }
+      },
+      "CreatedSession": {
+        "type": "object",
+        "description": "The new session.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The session's id, not empty. The first event on the data channel must name the same id. Treat it as a secret: never log it.",
+            "minLength": 1,
+            "examples": [
+              "sess_example"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "TransportAnswer": {
+        "type": "object",
+        "description": "The server's half of the connection.",
+        "required": [
+          "sdp"
+        ],
+        "properties": {
+          "sdp": {
+            "type": "string",
+            "description": "The SDP answer. It starts with `v=0` and has an `m=application` line. It holds the ICE password: never log it.",
+            "examples": [
+              "v=0\r\n..."
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "Why a request was refused. Some errors carry `code` at the top level in place of an `error` object.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "code": {
+            "type": "string",
+            "description": "The code, when there is no `error` object."
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApiError": {
+        "type": "object",
+        "description": "The error.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The class of error.",
+            "examples": [
+              "invalid_request_error"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "description": "The error's code.",
+            "examples": [
+              "invalid_session"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "A text for people. It may quote the request, so do not log it."
+          },
+          "param": {
+            "type": "string",
+            "description": "The field at fault.",
+            "examples": [
+              "session.state_snapshot.deferred_tasks.ids"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

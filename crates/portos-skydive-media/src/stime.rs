@@ -14,17 +14,19 @@
 //! `0x80`, after a 4-byte start code (checked against the recorded app stream
 //! in the tests below).
 
+use skydive_protocol::webrtc;
+
 use crate::clock::NtpMs;
 
 /// NTP milliseconds in a second.
 const MS_PER_S: u64 = 1_000;
 
 /// The STIME message's UUID: prefix, `"STIME"`, version 3.
-pub const STIME_UUID: [u8; 16] = [0x76, 0x8b, 0xb5, 0x8b, 0x6d, 0x65, 0x47, 0x3f, 0xa6, 0x8d, b'S', b'T', b'I', b'M', b'E', 0x03];
+pub const STIME_UUID: [u8; 16] = webrtc::STIME_SEI_UUID;
 /// SEI payload type `user_data_unregistered`.
-pub const SEI_USER_DATA_UNREGISTERED: u8 = 5;
+pub const SEI_USER_DATA_UNREGISTERED: u8 = webrtc::STIME_SEI_PAYLOAD_TYPE;
 /// The STIME message body: the UUID and three `u64`s.
-pub const STIME_PAYLOAD_LEN: usize = 40;
+pub const STIME_PAYLOAD_LEN: usize = webrtc::STIME_SEI_PAYLOAD_LEN;
 /// The SEI NAL header byte (`nal_ref_idc` 0, type 6).
 pub const SEI_NAL_HEADER: u8 = 0x06;
 /// The longest a STIME NAL can be with its 4-byte start code: header, type,

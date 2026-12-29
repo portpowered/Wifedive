@@ -1,0 +1,4588 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Skydive data channel events",
+    "version": "1.0.0",
+    "description": "Every message on the data channel of a Skydive session, in both directions. This document takes the client's side: it receives server events and sends client events. `openapi.json` makes the session, and `webrtc.json` describes the connection and the media.\n\nRules for every message: one JSON object per text message, at most 65536 bytes, with a `type`. Ids are at most 64 bytes of UTF-8. The only binary messages are history frames. An event with an unknown `type`, or over the limit, closes the session with a protocol error.\n\nOrder the client keeps: the startup telemetry is its first event; `memory.updated` events leave in the order of their updates; each command result is followed at once by its telemetry; results leave in the order of their commands, except inspect and confirm; history frames leave in (page, chunk) order; nothing leaves after `session.close`.\n\n`x-status` marks what is not in everyday use: `legacy` (an older form that is still supported), `unadvertised` (known, but only sent to clients that ask for it) and `inferred` (seen, without knowing who sends it). These schemas were made from recordings of the macOS app and from this repository's client; the service has no public documentation and can change without notice."
+  },
+  "defaultContentType": "application/json",
+  "servers": {
+    "peer": {
+      "host": "negotiated.invalid",
+      "protocol": "webrtc",
+      "description": "The peer connection that `POST /realtime/sd` sets up. The address comes from the SDP answer, so the host here is only a placeholder."
+    }
+  },
+  "channels": {
+    "events": {
+      "address": null,
+      "title": "The session's data channel",
+      "description": "One WebRTC data channel, ordered and reliable. Both sides open it as stream 0 without in-band negotiation, with an empty label.",
+      "servers": [
+        {
+          "$ref": "#/servers/peer"
+        }
+      ],
+      "x-webrtc-data-channel": {
+        "id": 0,
+        "label": "",
+        "protocol": "",
+        "negotiated": true,
+        "ordered": true,
+        "reliable": true,
+        "maxEventBytes": 65536,
+        "maxMessageSize": 262144
+      },
+      "messages": {
+        "sessionCreated": {
+          "name": "session.created",
+          "title": "session.created",
+          "summary": "The session is open.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/SessionCreated"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "session.created",
+                "event_id": "event_1",
+                "session": {
+                  "id": "sess_example",
+                  "state_revision": 0,
+                  "window_index": 0,
+                  "history": {
+                    "id": "7F0B9C2E-3A51-4C0B-9E43-0C1D2E3F4A5B",
+                    "number": 1,
+                    "resume": false,
+                    "retention_days": 30,
+                    "remaining_items": 0
+                  },
+                  "computer": {
+                    "platform": "macos",
+                    "keyboard": {
+                      "layout": "en-US"
+                    },
+                    "previews": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "computerCommands": {
+          "name": "computer.commands",
+          "title": "computer.commands",
+          "summary": "A batch of input commands, or previews of commands the model is still writing.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/ComputerCommands"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_1",
+                "batch_seq": 1,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_1",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.move",
+                      "x": {
+                        "absolute": 512
+                      },
+                      "y": {
+                        "absolute": 288
+                      }
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_2",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.click",
+                      "button": "left"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_3",
+                    "command": {
+                      "type": "computer.stop"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_2",
+                "batch_seq": 2,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_4",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.drag",
+                      "button": "left"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_5",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.move",
+                      "x": {
+                        "relative": 40
+                      },
+                      "y": {
+                        "relative": -12
+                      }
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_6",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.release"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_3",
+                "batch_seq": 3,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_7",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.hold",
+                      "key": "shift"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_8",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.press",
+                      "character": "a"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_9",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.release"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_10",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.press",
+                      "key": "enter"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_11",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.text",
+                      "text": "héllo"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_12",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.hotkey",
+                      "name": "cmd+shift+z"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_13",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.hotkey",
+                      "name": "spotlight",
+                      "argument": "notes"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_4",
+                "batch_seq": 4,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_14",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.scroll",
+                      "dx": 0,
+                      "dy": -120
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_15",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.sleep",
+                      "ms": 300
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_16",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.wait",
+                      "timestamp": 12.5
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_17",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.inspect"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_18",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.confirm",
+                      "at": [
+                        400,
+                        300
+                      ],
+                      "ms": 1500,
+                      "action": "Delete the file"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_19",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.confirm.cancel"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_5",
+                "batch_seq": 5,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_20",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.ink",
+                      "tool": "text1",
+                      "points": [
+                        "120,80"
+                      ],
+                      "color": "red",
+                      "size": 11.9,
+                      "text": "Look here"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_21",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.ink",
+                      "tool": "pen",
+                      "points": [
+                        "10,10",
+                        "+30,0",
+                        "-5,20"
+                      ],
+                      "gesture": "stroke",
+                      "speed": 800
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_22",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.angle",
+                      "degrees": -45
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_23",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.annotations.clear"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_6",
+                "batch_seq": 6,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_24",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.task.activate",
+                      "task_id": 1
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_25",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.task.dismiss",
+                      "task_id": 2
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_26",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.task.finish",
+                      "task_id": 1
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_27",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.hangup"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_7",
+                "batch_seq": 7,
+                "updates": [
+                  {
+                    "op": "begin",
+                    "command_id": "cmd_28",
+                    "command_type": "computer.text"
+                  },
+                  {
+                    "op": "delta",
+                    "command_id": "cmd_28",
+                    "field": "text",
+                    "append": "hel"
+                  },
+                  {
+                    "op": "cancelled",
+                    "command_id": "cmd_28"
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.commands",
+                "event_id": "event_8",
+                "batch_seq": 8,
+                "updates": [
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_29",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.box",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_30",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.fill",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_31",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.rect",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_32",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.line",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_33",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.circle",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_34",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.arc",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_35",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.polyline",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_36",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.label",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ],
+                      "text": "A label"
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_37",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.canvas",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_38",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.platter",
+                      "points": [
+                        "1,2",
+                        "3,4"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "ready",
+                    "command_id": "cmd_39",
+                    "input_video_capture_ntp_ms": 4007488800000,
+                    "command": {
+                      "type": "computer.canvas.list"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "inspectStarted": {
+          "name": "computer.inspect.started",
+          "title": "computer.inspect.started",
+          "summary": "The server has the larger picture and is looking at it.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/InspectStarted"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.inspect.started",
+                "event_id": "event_9",
+                "input_video_capture_ntp_ms": 4007488800000
+              }
+            }
+          ]
+        },
+        "safetyStarted": {
+          "name": "computer.safety.started",
+          "title": "computer.safety.started",
+          "summary": "The server has begun a safety check, which may hold the model back.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/SafetyStarted"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.safety.started",
+                "event_id": "event_10",
+                "check_id": "check_1"
+              }
+            }
+          ]
+        },
+        "safetyFinished": {
+          "name": "computer.safety.finished",
+          "title": "computer.safety.finished",
+          "summary": "A safety check has ended.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/SafetyFinished"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.safety.finished",
+                "event_id": "event_11",
+                "check_id": "check_1",
+                "outcome": "allowed"
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.safety.finished",
+                "event_id": "event_12",
+                "check_id": "check_2",
+                "outcome": "blocked",
+                "explanation": "Example."
+              }
+            }
+          ]
+        },
+        "labelUpdated": {
+          "name": "computer.label.updated",
+          "title": "computer.label.updated",
+          "summary": "A label's title has changed.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/LabelUpdated"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.label.updated",
+                "event_id": "event_13",
+                "label_id": "label_1",
+                "title": "Example"
+              }
+            }
+          ]
+        },
+        "memoryUpdate": {
+          "name": "memory.update",
+          "title": "memory.update",
+          "summary": "A change to the client's state: tasks, notes and history items.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/MemoryUpdate"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.update",
+                "event_id": "event_14",
+                "update": {
+                  "update_id": "upd_1",
+                  "base_revision": 0,
+                  "next_task_id": 2,
+                  "tasks": [
+                    {
+                      "id": 1,
+                      "request": "Open the calculator.",
+                      "source": "typed",
+                      "state": "active",
+                      "submission_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+                    }
+                  ],
+                  "files": [],
+                  "items": [
+                    {
+                      "id": "session1/window0/item000001",
+                      "kind": "user_text",
+                      "task_ids": [
+                        1
+                      ],
+                      "revision": 1,
+                      "created": 1798500000.5,
+                      "expires_at": 1801092000.5,
+                      "ciphertext": "ZXhhbXBsZQ=="
+                    }
+                  ],
+                  "delete_task_ids": [],
+                  "delete_file_ids": []
+                }
+              }
+            },
+            {
+              "payload": {
+                "type": "memory.update",
+                "event_id": "event_15",
+                "chunk": {
+                  "update_id": "upd_2",
+                  "index": 0,
+                  "count": 2,
+                  "data": "eyJ1cGRhdGVfaWQi"
+                }
+              }
+            }
+          ]
+        },
+        "historyRequest": {
+          "name": "memory.history.request",
+          "title": "memory.history.request",
+          "summary": "The server wants saved history.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/HistoryRequest"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.history.request",
+                "event_id": "event_16",
+                "origin_revision": 7,
+                "page_index": 0,
+                "stream": "gzip-binary-v1"
+              }
+            },
+            {
+              "payload": {
+                "type": "memory.history.request",
+                "event_id": "event_17",
+                "origin_revision": 7,
+                "page_index": 2
+              }
+            }
+          ]
+        },
+        "attachmentRequest": {
+          "name": "memory.attachment.request",
+          "title": "memory.attachment.request",
+          "summary": "The server wants a file the client has.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/AttachmentRequest"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.attachment.request",
+                "event_id": "event_18",
+                "transfer_id": "transfer_1",
+                "attachment_id": "attachment_1",
+                "update_id": "upd_1"
+              }
+            }
+          ]
+        },
+        "attachmentChunk": {
+          "name": "memory.attachment.chunk",
+          "title": "memory.attachment.chunk",
+          "summary": "One piece of a file the server sends.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/AttachmentChunk"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.attachment.chunk",
+                "event_id": "event_19",
+                "transfer_id": "transfer_1",
+                "attachment_id": "attachment_1",
+                "index": 0,
+                "count": 1,
+                "data": "ZXhhbXBsZQ=="
+              }
+            }
+          ]
+        },
+        "attachmentUnavailable": {
+          "name": "memory.attachment.unavailable",
+          "title": "memory.attachment.unavailable",
+          "summary": "The sender does not have the attachment.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/AttachmentUnavailable"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.attachment.unavailable",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "transfer_id": "transfer_1",
+                "attachment_id": "attachment_1"
+              }
+            }
+          ]
+        },
+        "toolCall": {
+          "name": "tool.call",
+          "title": "tool.call",
+          "summary": "The model calls a tool.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/ToolCall"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "tool.call",
+                "event_id": "event_20",
+                "call_id": "call_1",
+                "name": "example"
+              }
+            }
+          ]
+        },
+        "inputAccepted": {
+          "name": "input.accepted",
+          "title": "input.accepted",
+          "summary": "The server has taken an `input.text.append`.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/InputAccepted"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "input.accepted",
+                "event_id": "event_21",
+                "delivery": "inference_transport",
+                "client_event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "submission_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+              }
+            }
+          ]
+        },
+        "telemetryFrame": {
+          "name": "telemetry.frame",
+          "title": "telemetry.frame",
+          "summary": "The server has received a video picture.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/TelemetryFrame"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "telemetry.frame",
+                "event_id": "event_22",
+                "frame_id": 31,
+                "input_video_capture_ntp_ms": 4007488800000
+              }
+            }
+          ]
+        },
+        "serverError": {
+          "name": "error",
+          "title": "error",
+          "summary": "The server refused something.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/ServerError"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "error",
+                "event_id": "event_23",
+                "error": {
+                  "type": "invalid_request_error",
+                  "code": "invalid_event",
+                  "message": "Example.",
+                  "client_event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+                }
+              }
+            }
+          ]
+        },
+        "sessionClosed": {
+          "name": "session.closed",
+          "title": "session.closed",
+          "summary": "The session is over.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/SessionClosed"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "session.closed",
+                "event_id": "event_24",
+                "reason": "idle_timeout"
+              }
+            }
+          ]
+        },
+        "audioClear": {
+          "name": "audio_clear",
+          "title": "audio_clear",
+          "summary": "Drop audio that is waiting to play.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/AudioClear"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "audio_clear"
+              }
+            }
+          ]
+        },
+        "telemetryReport": {
+          "name": "telemetry.report",
+          "title": "telemetry.report",
+          "summary": "Timings from the client.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/TelemetryReport"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "telemetry.report",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "records": [
+                  {
+                    "type": "startup",
+                    "observed_at_ntp_ms": 4007488800000,
+                    "data": {
+                      "offer_to_data_channel_open_ms": 1687,
+                      "data_channel_open_to_session_created_ms": 12
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "telemetry.report",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "records": [
+                  {
+                    "type": "command",
+                    "observed_at_ntp_ms": 4007488800900,
+                    "data": {
+                      "command_id": "cmd_1",
+                      "input_video_capture_ntp_ms": 4007488800000,
+                      "capture_to_ready_ms": 717,
+                      "ready_to_start_ms": 1,
+                      "execution_ms": 3
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "telemetry.report",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "records": [
+                  {
+                    "type": "guardian",
+                    "observed_at_ntp_ms": 4007488800900,
+                    "data": {
+                      "check_id": "check_1",
+                      "client_wait_ms": 240
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "memoryUpdated": {
+          "name": "memory.updated",
+          "title": "memory.updated",
+          "summary": "The answer to a `memory.update`.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/MemoryUpdated"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.updated",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "update_id": "upd_1",
+                "outcome": "committed",
+                "revision": 1
+              }
+            },
+            {
+              "payload": {
+                "type": "memory.updated",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "update_id": "upd_1",
+                "outcome": "rejected",
+                "reason": "Example."
+              }
+            }
+          ]
+        },
+        "commandResults": {
+          "name": "computer.command.results",
+          "title": "computer.command.results",
+          "summary": "How a command ended.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/CommandResults"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.command.results",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "held_modifiers": [
+                  "shift"
+                ],
+                "results": [
+                  {
+                    "command_id": "cmd_7",
+                    "status": "succeeded",
+                    "timestamp": 12.345678
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.command.results",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "held_modifiers": [],
+                "results": [
+                  {
+                    "command_id": "cmd_3",
+                    "status": "skipped",
+                    "code": "stale_context"
+                  }
+                ]
+              }
+            },
+            {
+              "payload": {
+                "type": "computer.command.results",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "held_modifiers": [],
+                "results": [
+                  {
+                    "command_id": "cmd_18",
+                    "status": "succeeded",
+                    "timestamp": 14.5,
+                    "output": {
+                      "review": "elapsed"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "inputNack": {
+          "name": "computer.input.nack",
+          "title": "computer.input.nack",
+          "summary": "The user is using the mouse or keyboard, so the client is not running commands.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/InputNack"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "computer.input.nack",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "nack": "NACK user-input scope=pointer since=3.150000 latest=3.183000",
+                "held_modifiers": []
+              }
+            }
+          ]
+        },
+        "inputTextAppend": {
+          "name": "input.text.append",
+          "title": "input.text.append",
+          "summary": "Text for the model: a request from the user, or the instructions of a program.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/InputTextAppend"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "input.text.append",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "submission_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "source": "typed",
+                "text": "Open the calculator and add 2 and 2."
+              }
+            }
+          ]
+        },
+        "toolResultSubmit": {
+          "name": "tool.result.submit",
+          "title": "tool.result.submit",
+          "summary": "The answer to a `tool.call`.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/ToolResultSubmit"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "tool.result.submit",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "call_id": "call_1",
+                "status": "failed",
+                "output": "Tool not declared by Skydive."
+              }
+            }
+          ]
+        },
+        "sessionClose": {
+          "name": "session.close",
+          "title": "session.close",
+          "summary": "End the session.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/SessionClose"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "session.close",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+              }
+            }
+          ]
+        },
+        "clientErrorReport": {
+          "name": "client.error",
+          "title": "client.error",
+          "summary": "Something went wrong in the client.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/ClientErrorReport"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "client.error",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "code": "command_failed",
+                "message": "Invalid Skydive command.",
+                "observed_at_ntp_ms": 4007488800000,
+                "command_id": "cmd_40"
+              }
+            }
+          ]
+        },
+        "historyPage": {
+          "name": "memory.history.page",
+          "title": "memory.history.page",
+          "summary": "One piece of a history page, for a `memory.history.request` without `stream`.",
+          "contentType": "application/json",
+          "payload": {
+            "$ref": "#/components/schemas/HistoryPage"
+          },
+          "examples": [
+            {
+              "payload": {
+                "type": "memory.history.page",
+                "event_id": "3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+                "origin_revision": 7,
+                "page_index": 2,
+                "chunk_index": 0,
+                "chunk_count": 1,
+                "data": "W10="
+              }
+            }
+          ]
+        },
+        "historyFrame": {
+          "name": "historyFrame",
+          "title": "History frame (binary)",
+          "summary": "One binary message of a history answer.",
+          "contentType": "application/octet-stream",
+          "payload": {
+            "$ref": "#/components/schemas/HistoryFrame"
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "receiveServerEvents": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Every event the server sends.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/sessionCreated"
+        },
+        {
+          "$ref": "#/channels/events/messages/computerCommands"
+        },
+        {
+          "$ref": "#/channels/events/messages/inspectStarted"
+        },
+        {
+          "$ref": "#/channels/events/messages/safetyStarted"
+        },
+        {
+          "$ref": "#/channels/events/messages/safetyFinished"
+        },
+        {
+          "$ref": "#/channels/events/messages/labelUpdated"
+        },
+        {
+          "$ref": "#/channels/events/messages/memoryUpdate"
+        },
+        {
+          "$ref": "#/channels/events/messages/historyRequest"
+        },
+        {
+          "$ref": "#/channels/events/messages/attachmentRequest"
+        },
+        {
+          "$ref": "#/channels/events/messages/attachmentChunk"
+        },
+        {
+          "$ref": "#/channels/events/messages/attachmentUnavailable"
+        },
+        {
+          "$ref": "#/channels/events/messages/toolCall"
+        },
+        {
+          "$ref": "#/channels/events/messages/inputAccepted"
+        },
+        {
+          "$ref": "#/channels/events/messages/telemetryFrame"
+        },
+        {
+          "$ref": "#/channels/events/messages/serverError"
+        },
+        {
+          "$ref": "#/channels/events/messages/sessionClosed"
+        },
+        {
+          "$ref": "#/channels/events/messages/audioClear"
+        }
+      ]
+    },
+    "sendClientEvents": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Every event and frame the client sends.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/telemetryReport"
+        },
+        {
+          "$ref": "#/channels/events/messages/memoryUpdated"
+        },
+        {
+          "$ref": "#/channels/events/messages/commandResults"
+        },
+        {
+          "$ref": "#/channels/events/messages/inputNack"
+        },
+        {
+          "$ref": "#/channels/events/messages/inputTextAppend"
+        },
+        {
+          "$ref": "#/channels/events/messages/toolResultSubmit"
+        },
+        {
+          "$ref": "#/channels/events/messages/sessionClose"
+        },
+        {
+          "$ref": "#/channels/events/messages/clientErrorReport"
+        },
+        {
+          "$ref": "#/channels/events/messages/attachmentUnavailable"
+        },
+        {
+          "$ref": "#/channels/events/messages/historyPage"
+        },
+        {
+          "$ref": "#/channels/events/messages/historyFrame"
+        }
+      ]
+    },
+    "runCommands": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Run a batch, and answer each `ready` command with its result and then its telemetry.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/computerCommands"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/commandResults"
+          },
+          {
+            "$ref": "#/channels/events/messages/telemetryReport"
+          },
+          {
+            "$ref": "#/channels/events/messages/clientErrorReport"
+          }
+        ]
+      }
+    },
+    "saveMemory": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Save a change, then confirm it.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/memoryUpdate"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/memoryUpdated"
+          }
+        ]
+      }
+    },
+    "sendHistory": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Send saved history, as binary frames or, without `stream`, as events.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/historyRequest"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/historyFrame"
+          },
+          {
+            "$ref": "#/channels/events/messages/historyPage"
+          }
+        ]
+      }
+    },
+    "answerAttachment": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Say that an attachment is not here.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/attachmentRequest"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/attachmentUnavailable"
+          }
+        ]
+      }
+    },
+    "answerTool": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Answer a tool call.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/toolCall"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/toolResultSubmit"
+          }
+        ]
+      }
+    },
+    "reportSafetyWait": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Report how long a safety check held the client up.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/safetyFinished"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/telemetryReport"
+          }
+        ]
+      }
+    },
+    "sendText": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "Give the model instructions or a request.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/inputTextAppend"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/inputAccepted"
+          }
+        ]
+      }
+    },
+    "closeSession": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/events"
+      },
+      "summary": "End the session.",
+      "messages": [
+        {
+          "$ref": "#/channels/events/messages/sessionClose"
+        }
+      ],
+      "reply": {
+        "channel": {
+          "$ref": "#/channels/events"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/events/messages/sessionClosed"
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ReasoningEffort": {
+        "type": "string",
+        "description": "How hard the model thinks before it acts. Less thinking answers sooner. It is set when the session is created and cannot be changed during a session: start a new one to change it.",
+        "enum": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "x-enum-descriptions": {
+          "minimal": "The least thinking and the fastest reaction.",
+          "low": "A little thinking. In single measured runs it reacted 50 to 60 ms sooner than `xhigh`.",
+          "medium": "A middle setting.",
+          "high": "More thinking.",
+          "xhigh": "The most thinking. The recorded macOS app always asks for this, and so does this client when no effort is given."
+        }
+      },
+      "HistoryCursor": {
+        "type": "object",
+        "description": "Which conversation a session starts or continues. The client sends it when it creates the session, and `session.created` must echo every field unchanged.",
+        "required": [
+          "id",
+          "number",
+          "resume",
+          "retention_days",
+          "remaining_items"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The history's id: an upper-case UUID v4 the client makes. A new conversation, and every continuation of an earlier one, takes a new id.",
+            "examples": [
+              "7F0B9C2E-3A51-4C0B-9E43-0C1D2E3F4A5B"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "description": "The session's number on this device. Add 1 for each new session. The ids of history items start with it (`session91/window0/item000012`).",
+            "minimum": 0
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "True only to resume the same history after a dropped connection, with the same `id` and `number`. A new or continued conversation sends false. This client has never had a `true` accepted by the live server, so its products always send false."
+          },
+          "retention_days": {
+            "type": "integer",
+            "description": "How many days the client keeps history items. The recorded app sends 30.",
+            "minimum": 0,
+            "examples": [
+              30
+            ]
+          },
+          "remaining_items": {
+            "type": "integer",
+            "description": "How many history items the server must still fetch with `memory.history.request`. 0 when there are none, or when they are all inline in `state_snapshot.items`.",
+            "minimum": 0
+          },
+          "last_item_sequence": {
+            "type": "integer",
+            "description": "Only with `resume: true`: the highest item number the client holds of this history (the N of `session<number>/window0/item<N>`). Leave it out otherwise.",
+            "minimum": 0
+          }
+        }
+      },
+      "TextSource": {
+        "type": "string",
+        "description": "Where a piece of user text came from.",
+        "enum": [
+          "typed",
+          "spoken_summary"
+        ],
+        "x-enum-descriptions": {
+          "typed": "The user, or the program using the client, typed it.",
+          "spoken_summary": "The server wrote it down from the user's speech."
+        }
+      },
+      "TaskState": {
+        "type": "string",
+        "description": "Where a task is in its life.",
+        "enum": [
+          "queued",
+          "active",
+          "done"
+        ],
+        "x-enum-descriptions": {
+          "queued": "Waiting for the model to start it.",
+          "active": "The model is working on it.",
+          "done": "Finished."
+        }
+      },
+      "Task": {
+        "type": "object",
+        "description": "One thing the user asked for. The server writes tasks; the client stores and returns them. Keep fields you do not know: they must come back unchanged.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The task's number, unique in the client's state. New tasks take `next_task_id`.",
+            "minimum": 1
+          },
+          "request": {
+            "type": "string",
+            "description": "What the user asked for, in words."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TextSource",
+            "description": "How the request was given."
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState",
+            "description": "Where the task is."
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "True when the task should not be shown to the user."
+          },
+          "title": {
+            "type": "string",
+            "description": "A short title the model gave the task."
+          },
+          "submission_id": {
+            "type": "string",
+            "description": "The `submission_id` of the `input.text.append` that made the task. Match it to know which of your texts is done. The server may send it back without the UUID's hyphens or in another case."
+          },
+          "origin_item_id": {
+            "type": "string",
+            "description": "The id of the history item the request came from."
+          }
+        },
+        "additionalProperties": true
+      },
+      "MemoryFile": {
+        "type": "object",
+        "description": "A note the model keeps for itself. Its text is usually encrypted by the server and opaque to the client, which must store and return it byte for byte. Keep fields you do not know.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The file's id."
+          },
+          "owner_task_id": {
+            "type": "integer",
+            "description": "The task the file belongs to.",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The file's own revision. A later update with the same id replaces the file.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "A title, when it is readable."
+          },
+          "body": {
+            "type": "string",
+            "description": "The text, when it is readable."
+          },
+          "ciphertext": {
+            "type": "string",
+            "description": "The text, encrypted by the server. The client cannot read it."
+          },
+          "referenced_task_ids": {
+            "type": "array",
+            "description": "Tasks the file mentions.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            }
+          },
+          "referenced_item_ids": {
+            "type": "array",
+            "description": "History items the file mentions. Keep those items even after they expire. History page 1 leaves this field out.",
+            "items": {
+              "type": "string",
+              "description": "A history item id."
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "HistoryItemKind": {
+        "type": "string",
+        "description": "What a history item records.",
+        "enum": [
+          "user_text",
+          "assistant_text",
+          "reasoning",
+          "command",
+          "command_result",
+          "observation",
+          "image_header",
+          "system_prompt"
+        ],
+        "x-enum-descriptions": {
+          "user_text": "Something the user said or typed.",
+          "assistant_text": "Something the model said.",
+          "reasoning": "The model's thinking. Encrypted.",
+          "command": "A command the model sent.",
+          "command_result": "What a command returned.",
+          "observation": "What the model saw. Short lived: do not keep it between sessions.",
+          "image_header": "The header of a picture. Short lived: do not keep it between sessions.",
+          "system_prompt": "The server's own prompt. Short lived: do not keep it between sessions."
+        }
+      },
+      "HistoryItem": {
+        "type": "object",
+        "description": "One entry of the conversation. The server writes it and usually encrypts it; the client stores it and returns it byte for byte. Keep fields you do not know.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The item's id: `session<number>/window<index>/item<sequence>`.",
+            "examples": [
+              "session91/window0/item000012"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/HistoryItemKind"
+          },
+          "task_ids": {
+            "type": "array",
+            "description": "The tasks the item belongs to.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The item's own revision.",
+            "minimum": 0
+          },
+          "created": {
+            "type": "number",
+            "description": "When it was made, in Unix seconds. History pages are sorted by it, newest first."
+          },
+          "expires_at": {
+            "type": "number",
+            "description": "When the client should forget it, in Unix seconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The text, when it is readable."
+          },
+          "ciphertext": {
+            "type": "string",
+            "description": "The content, encrypted by the server."
+          }
+        },
+        "additionalProperties": true
+      },
+      "DeferredTasks": {
+        "type": "object",
+        "description": "Tasks the client has but did not put in the snapshot. The server fetches them as history page 0. Leave the whole object out when there are none: the server refuses an empty `ids` with `invalid_session`.",
+        "required": [
+          "ids",
+          "submission_ids",
+          "visible_count",
+          "wire_bytes"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "description": "The task ids, highest first. Never empty.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            },
+            "minItems": 1
+          },
+          "submission_ids": {
+            "type": "array",
+            "description": "The `submission_id`s of those tasks.",
+            "items": {
+              "type": "string",
+              "description": "A submission id."
+            }
+          },
+          "visible_count": {
+            "type": "integer",
+            "description": "How many of them are shown to the user.",
+            "minimum": 0
+          },
+          "wire_bytes": {
+            "type": "integer",
+            "description": "How many bytes those tasks take as JSON.",
+            "minimum": 0
+          }
+        }
+      },
+      "DeferredFiles": {
+        "type": "object",
+        "description": "How many files of one task the client has but did not put in the snapshot. The server fetches them as history page 1.",
+        "required": [
+          "task_id",
+          "count"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "The task that owns the files.",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many files.",
+            "minimum": 0
+          }
+        }
+      },
+      "SessionCreated": {
+        "type": "object",
+        "description": "The session is open. Always the first event, within 1.553 s of the data channel opening. The server sends it only once video is arriving, so start the video first. Check that `id`, `state_revision` and `history` match the request, and close if they do not. Then send the startup `telemetry.report`, and after it the instructions.",
+        "required": [
+          "type",
+          "session"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `session.created`.",
+            "const": "session.created"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionInfo"
+          }
+        }
+      },
+      "SessionInfo": {
+        "type": "object",
+        "description": "The session as the server opened it.",
+        "required": [
+          "id",
+          "state_revision",
+          "window_index",
+          "history"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The session's id, the one the HTTP answer gave. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "state_revision": {
+            "type": "integer",
+            "description": "The revision of the snapshot the client sent.",
+            "minimum": 0
+          },
+          "window_index": {
+            "type": "integer",
+            "description": "Which context window of the history this is.",
+            "minimum": 0,
+            "format": "uint32"
+          },
+          "history": {
+            "$ref": "#/components/schemas/HistoryCursor",
+            "description": "The `history` of the request, unchanged."
+          },
+          "computer": {
+            "$ref": "#/components/schemas/EffectiveComputer"
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tools the server may call with `tool.call`. This client declares none.",
+            "items": {
+              "type": "object",
+              "description": "A tool of unknown shape.",
+              "x-rust-type": "Value"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "EffectiveComputer": {
+        "type": "object",
+        "description": "What the server will really use, which can differ from the request. In the recordings the keyboard `layout` is `en-US`, `keys` holds the basic set plus `f1` to `f12`, `symbolic_hotkeys` gains `spotlight`, `drawing.style_profile` is `ink` with 12 named colours, and `previews` is empty. This client does not read it.",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "The platform."
+          },
+          "keyboard": {
+            "type": "object",
+            "description": "The keyboard: `layout`, `keys` and `symbolic_hotkeys`.",
+            "x-rust-type": "Value"
+          },
+          "drawing": {
+            "type": "object",
+            "description": "The drawing profile.",
+            "x-rust-type": "Value"
+          },
+          "previews": {
+            "type": "array",
+            "description": "The previews that will be sent.",
+            "items": {
+              "type": "string",
+              "description": "A preview kind."
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "ComputerCommands": {
+        "type": "object",
+        "description": "A batch of input commands, or previews of commands the model is still writing. Run the `ready` ones in order and answer each with its own `computer.command.results`. One command that fails does not stop the batch; real input from the user stops the rest of it. A batch that cannot be read closes the session. A single malformed command only fails itself, with `failed/invalid_command`.",
+        "required": [
+          "type",
+          "batch_seq",
+          "updates"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.commands`.",
+            "const": "computer.commands"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "batch_seq": {
+            "type": "integer",
+            "description": "The batch's number, rising.",
+            "minimum": 0
+          },
+          "updates": {
+            "type": "array",
+            "description": "The changes, in order. At most 128 `ready` commands are kept waiting.",
+            "items": {
+              "$ref": "#/components/schemas/CommandUpdate"
+            }
+          }
+        }
+      },
+      "UpdateOp": {
+        "type": "string",
+        "description": "What a command update says. Any other value closes the session.",
+        "enum": [
+          "ready",
+          "begin",
+          "delta",
+          "cancelled"
+        ],
+        "x-enum-descriptions": {
+          "ready": "The command is complete: run it.",
+          "begin": "The model has started writing a command. Nothing to run.",
+          "delta": "More of the command's text or points. Nothing to run.",
+          "cancelled": "The model gave up a command it had begun. Nothing to run."
+        }
+      },
+      "CommandUpdate": {
+        "type": "object",
+        "description": "One change to one command.",
+        "required": [
+          "op",
+          "command_id"
+        ],
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/UpdateOp"
+          },
+          "command_id": {
+            "type": "string",
+            "description": "The command's id. Results name it. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "input_video_capture_ntp_ms": {
+            "type": "integer",
+            "description": "The capture time of the picture the model decided on. See the freshness rule in the guide: a command decided on too old a picture is not run. `computer.stop` comes without one. A value below 1 counts as absent. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "command": {
+            "$ref": "#/components/schemas/Command",
+            "description": "The command. Always there with `ready`."
+          },
+          "command_type": {
+            "type": "string",
+            "description": "The type of the command being written, on `begin` and `delta`. A `begin` of `computer.text` means the model has started typing.",
+            "examples": [
+              "computer.text"
+            ]
+          },
+          "field": {
+            "type": "string",
+            "description": "Which field `append` adds to: `text` or `points`.",
+            "examples": [
+              "text"
+            ]
+          },
+          "append": {
+            "$ref": "#/components/schemas/PreviewAppend"
+          },
+          "preview": {
+            "type": "object",
+            "description": "The command so far. For `computer.ink` it has the fields of that command.",
+            "x-rust-type": "Value"
+          }
+        }
+      },
+      "PreviewAppend": {
+        "description": "What a `delta` adds.",
+        "oneOf": [
+          {
+            "title": "Text",
+            "type": "string",
+            "description": "More text, when `field` is `text`."
+          },
+          {
+            "title": "Points",
+            "type": "array",
+            "description": "More points as `\"x,y\"`, when `field` is `points`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        ]
+      },
+      "InspectStarted": {
+        "type": "object",
+        "description": "The server has the larger picture and is looking at it. It ends the client's wait for a `computer.inspect`.",
+        "required": [
+          "type",
+          "input_video_capture_ntp_ms"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.inspect.started`.",
+            "const": "computer.inspect.started"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "input_video_capture_ntp_ms": {
+            "type": "integer",
+            "description": "The capture time of the picture. A value below 1 is ignored. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          }
+        }
+      },
+      "SafetyStarted": {
+        "type": "object",
+        "description": "The server has begun a safety check, which may hold the model back. Show it to the user if you like.",
+        "required": [
+          "type",
+          "check_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.safety.started`.",
+            "const": "computer.safety.started"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "check_id": {
+            "type": "string",
+            "description": "The check's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "SafetyOutcome": {
+        "type": "string",
+        "description": "How a safety check ended.",
+        "enum": [
+          "allowed",
+          "blocked",
+          "cancelled",
+          "unavailable"
+        ],
+        "x-enum-descriptions": {
+          "allowed": "The model may go on.",
+          "blocked": "The model may not do it. `explanation` says why.",
+          "cancelled": "The check was dropped.",
+          "unavailable": "The check could not be made."
+        }
+      },
+      "SafetyFinished": {
+        "type": "object",
+        "description": "A safety check has ended. Answer with a `guardian` record in a `telemetry.report`.",
+        "required": [
+          "type",
+          "check_id",
+          "outcome"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.safety.finished`.",
+            "const": "computer.safety.finished"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "check_id": {
+            "type": "string",
+            "description": "The check's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SafetyOutcome"
+          },
+          "explanation": {
+            "type": "string",
+            "description": "Why it was blocked. Always there when `outcome` is `blocked`."
+          }
+        },
+        "if": {
+          "properties": {
+            "outcome": {
+              "const": "blocked"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "explanation"
+          ]
+        }
+      },
+      "LabelUpdated": {
+        "type": "object",
+        "description": "A label's title has changed. This client only counts it.",
+        "required": [
+          "type",
+          "label_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.label.updated`.",
+            "const": "computer.label.updated"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "label_id": {
+            "type": "string",
+            "description": "The label's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "title": {
+            "type": "string",
+            "description": "The new title."
+          }
+        }
+      },
+      "MemoryUpdate": {
+        "type": "object",
+        "description": "A change to the client's state: tasks, notes and history items. It has exactly one of `update` and `chunk`; both or neither closes the session. Save the change first, then answer with `memory.updated`.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.update`.",
+            "const": "memory.update"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "update": {
+            "$ref": "#/components/schemas/MemoryUpdateBody"
+          },
+          "chunk": {
+            "$ref": "#/components/schemas/MemoryUpdateChunk"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "update"
+            ]
+          },
+          {
+            "required": [
+              "chunk"
+            ]
+          }
+        ]
+      },
+      "MemoryUpdateBody": {
+        "type": "object",
+        "description": "One change, applied as a whole or not at all. An entry in a list replaces the stored one with the same id. The live server names the lists `tasks`, `files` and `items`; the macOS app also reads `upsert_tasks`, `upsert_files` and `upsert_items`. Accept both, and use the short name when both are there. A tasks list and a files list are always there.",
+        "required": [
+          "update_id",
+          "base_revision",
+          "next_task_id",
+          "delete_task_ids",
+          "delete_file_ids"
+        ],
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "description": "The update's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "base_revision": {
+            "type": "integer",
+            "description": "The revision the change builds on: the client's current one. Applying the update raises the revision by 1. Anything else is a protocol error.",
+            "minimum": 0
+          },
+          "next_task_id": {
+            "type": "integer",
+            "description": "The number the next new task takes.",
+            "minimum": 0
+          },
+          "tasks": {
+            "type": "array",
+            "description": "Tasks to add or replace.",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            }
+          },
+          "upsert_tasks": {
+            "type": "array",
+            "description": "The same as `tasks`, under the app's name.",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            }
+          },
+          "files": {
+            "type": "array",
+            "description": "Notes to add or replace.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryFile"
+            }
+          },
+          "upsert_files": {
+            "type": "array",
+            "description": "The same as `files`, under the app's name.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryFile"
+            }
+          },
+          "items": {
+            "type": "array",
+            "description": "History items to add or replace.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryItem"
+            }
+          },
+          "upsert_items": {
+            "type": "array",
+            "description": "The same as `items`, under the app's name.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryItem"
+            }
+          },
+          "delete_task_ids": {
+            "type": "array",
+            "description": "Tasks to forget.",
+            "items": {
+              "type": "integer",
+              "description": "A task id.",
+              "minimum": 0
+            }
+          },
+          "delete_file_ids": {
+            "type": "array",
+            "description": "Notes to forget.",
+            "items": {
+              "type": "string",
+              "description": "A file id."
+            }
+          },
+          "delete_item_ids": {
+            "type": "array",
+            "description": "History items to forget.",
+            "items": {
+              "type": "string",
+              "description": "A history item id."
+            }
+          },
+          "origin_event_id": {
+            "type": "string",
+            "description": "The client event that caused the change."
+          },
+          "deferred_tasks": {
+            "$ref": "#/components/schemas/DeferredTasks"
+          },
+          "deferred_files": {
+            "type": "array",
+            "description": "Files left out of the update.",
+            "items": {
+              "$ref": "#/components/schemas/DeferredFiles"
+            }
+          }
+        },
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "tasks"
+                ]
+              },
+              {
+                "required": [
+                  "upsert_tasks"
+                ]
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "files"
+                ]
+              },
+              {
+                "required": [
+                  "upsert_files"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "MemoryUpdateChunk": {
+        "type": "object",
+        "description": "One piece of a change too large for one event. Join the decoded pieces in order; together they are the JSON of a `MemoryUpdateBody` with the same `update_id`. Drop an unfinished change when no piece has come for 10 s.",
+        "required": [
+          "update_id",
+          "index",
+          "count",
+          "data"
+        ],
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "description": "The update's id, the same on every piece. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "index": {
+            "type": "integer",
+            "description": "The piece's place, from 0. Pieces come in order.",
+            "minimum": 0,
+            "format": "uint32"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many pieces there are, 1 to 255.",
+            "minimum": 1,
+            "maximum": 255,
+            "format": "uint32"
+          },
+          "data": {
+            "type": "string",
+            "description": "The piece in base64. At most 32768 bytes when decoded.",
+            "contentEncoding": "base64"
+          }
+        }
+      },
+      "HistoryStream": {
+        "type": "string",
+        "description": "How to send a history page.",
+        "enum": [
+          "gzip-binary-v1"
+        ],
+        "x-enum-descriptions": {
+          "gzip-binary-v1": "Binary frames of gzip data: see the `historyFrame` message."
+        }
+      },
+      "HistoryRequest": {
+        "type": "object",
+        "description": "The server wants saved history. It asks early in most sessions. Page 0 holds the deferred tasks, highest id first. Page 1 holds the deferred files, in the order of `deferred_files` and then by id. Pages 2 and up hold the history items, newest first (`created`, then `id`, both descending), split at 262144 bytes of JSON. Each page is a JSON list. A wrong answer closes the session.",
+        "required": [
+          "type",
+          "origin_revision",
+          "page_index"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.history.request`.",
+            "const": "memory.history.request"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "origin_revision": {
+            "type": "integer",
+            "description": "The revision to answer from: the snapshot's, or a later committed one. At a later one, pages 0 and 1 hold every task and file.",
+            "minimum": 0
+          },
+          "page_index": {
+            "type": "integer",
+            "description": "The page, from 0. With `gzip-binary-v1`, page 0 asks for every page in one go.",
+            "minimum": 0
+          },
+          "stream": {
+            "$ref": "#/components/schemas/HistoryStream",
+            "description": "How to answer. When it is absent, answer with `memory.history.page` events."
+          }
+        }
+      },
+      "AttachmentRequest": {
+        "type": "object",
+        "description": "The server wants a file the client has. This client keeps none and answers `memory.attachment.unavailable`.",
+        "required": [
+          "type",
+          "transfer_id",
+          "attachment_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.attachment.request`.",
+            "const": "memory.attachment.request"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "transfer_id": {
+            "type": "string",
+            "description": "The transfer's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "attachment_id": {
+            "type": "string",
+            "description": "The attachment's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "update_id": {
+            "type": "string",
+            "description": "The memory update that mentioned it. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "AttachmentChunk": {
+        "type": "object",
+        "description": "One piece of a file the server sends. This client ignores it.",
+        "required": [
+          "type",
+          "transfer_id",
+          "attachment_id",
+          "index",
+          "count",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.attachment.chunk`.",
+            "const": "memory.attachment.chunk"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "transfer_id": {
+            "type": "string",
+            "description": "The transfer's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "attachment_id": {
+            "type": "string",
+            "description": "The attachment's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "index": {
+            "type": "integer",
+            "description": "The piece's place, from 0.",
+            "minimum": 0,
+            "format": "uint32"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many pieces there are.",
+            "minimum": 0,
+            "format": "uint32"
+          },
+          "data": {
+            "type": "string",
+            "description": "The piece in base64.",
+            "contentEncoding": "base64"
+          }
+        }
+      },
+      "AttachmentUnavailable": {
+        "type": "object",
+        "description": "The sender does not have the attachment. Either side can send it.",
+        "required": [
+          "type",
+          "transfer_id",
+          "attachment_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.attachment.unavailable`.",
+            "const": "memory.attachment.unavailable"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The client always sends one: an upper-case UUID v4. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "transfer_id": {
+            "type": "string",
+            "description": "The transfer's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "attachment_id": {
+            "type": "string",
+            "description": "The attachment's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "ToolCall": {
+        "type": "object",
+        "description": "The model calls a tool. This client declares none, so it answers every call with `tool.result.submit`, status `failed`.",
+        "required": [
+          "type",
+          "call_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `tool.call`.",
+            "const": "tool.call"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "call_id": {
+            "type": "string",
+            "description": "The call's id. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "description": "The tool's name."
+          },
+          "tool": {
+            "type": "string",
+            "description": "The tool's name, in an older spelling."
+          }
+        }
+      },
+      "InputDelivery": {
+        "type": "string",
+        "description": "How far a text got.",
+        "enum": [
+          "inference_transport"
+        ],
+        "x-enum-descriptions": {
+          "inference_transport": "It is on its way to the model. The only value; any other closes the session."
+        }
+      },
+      "InputAccepted": {
+        "type": "object",
+        "description": "The server has taken an `input.text.append`.",
+        "required": [
+          "type",
+          "delivery",
+          "client_event_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `input.accepted`.",
+            "const": "input.accepted"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/InputDelivery"
+          },
+          "client_event_id": {
+            "type": "string",
+            "description": "The `event_id` of the text. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "submission_id": {
+            "type": "string",
+            "description": "The `submission_id` of the text. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "TelemetryFrame": {
+        "type": "object",
+        "description": "The server has received a video picture. It comes when the session asked for `frame_telemetry`. This client only measures with it.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `telemetry.frame`.",
+            "const": "telemetry.frame"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "frame_id": {
+            "type": "integer",
+            "description": "The picture's number.",
+            "minimum": 0
+          },
+          "input_video_capture_ntp_ms": {
+            "type": "integer",
+            "description": "The capture time the client wrote into the picture. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          }
+        }
+      },
+      "ServerError": {
+        "type": "object",
+        "description": "The server refused something. It does not end the session by itself; a `session.closed` follows when it does.",
+        "required": [
+          "type",
+          "error"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `error`.",
+            "const": "error"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "error": {
+            "$ref": "#/components/schemas/ServerErrorDetail"
+          }
+        }
+      },
+      "ServerErrorDetail": {
+        "type": "object",
+        "description": "The error.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The class of error: `server_error` or `invalid_request_error`, for example. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "code": {
+            "type": "string",
+            "description": "The error's code: `invalid_event`, `invalid_result`, `invalid_session` or `protocol_error`, for example. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "message": {
+            "type": "string",
+            "description": "A text for people. It may quote what the client sent, so do not log it."
+          },
+          "param": {
+            "type": "string",
+            "description": "The field at fault."
+          },
+          "client_event_id": {
+            "type": "string",
+            "description": "The client event at fault. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "SessionClosed": {
+        "type": "object",
+        "description": "The session is over. Nothing comes after it. Start a new session to go on.",
+        "required": [
+          "type",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `session.closed`.",
+            "const": "session.closed"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why. Treat it as an open list: any other text is a normal close too.",
+            "x-known-values": {
+              "client_closed": "The client sent `session.close`.",
+              "idle_timeout": "Nothing happened for too long.",
+              "session_expired": "The session reached its longest life.",
+              "policy_violation": "The server ended it for what was asked or done.",
+              "protocol_error": "The client sent something the server could not accept. Within 5 s of opening, it means the saved history was refused."
+            },
+            "examples": [
+              "idle_timeout"
+            ]
+          },
+          "client_event_id": {
+            "type": "string",
+            "description": "The client event that caused it. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "AudioClear": {
+        "type": "object",
+        "description": "Drop audio that is waiting to play. The recordings do not show which side sends it, and this client has no audio to drop, so it ignores the event.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `audio_clear`.",
+            "const": "audio_clear"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The event's id. The server puts one on every event; the client does not need it."
+          }
+        },
+        "x-status": "inferred"
+      },
+      "ServerEvent": {
+        "description": "Every event the server sends. The list is closed: an event with any other `type` is a protocol error, and the client closes the session.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionCreated"
+          },
+          {
+            "$ref": "#/components/schemas/ComputerCommands"
+          },
+          {
+            "$ref": "#/components/schemas/InspectStarted"
+          },
+          {
+            "$ref": "#/components/schemas/SafetyStarted"
+          },
+          {
+            "$ref": "#/components/schemas/SafetyFinished"
+          },
+          {
+            "$ref": "#/components/schemas/LabelUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryUpdate"
+          },
+          {
+            "$ref": "#/components/schemas/HistoryRequest"
+          },
+          {
+            "$ref": "#/components/schemas/AttachmentRequest"
+          },
+          {
+            "$ref": "#/components/schemas/AttachmentChunk"
+          },
+          {
+            "$ref": "#/components/schemas/AttachmentUnavailable"
+          },
+          {
+            "$ref": "#/components/schemas/ToolCall"
+          },
+          {
+            "$ref": "#/components/schemas/InputAccepted"
+          },
+          {
+            "$ref": "#/components/schemas/TelemetryFrame"
+          },
+          {
+            "$ref": "#/components/schemas/ServerError"
+          },
+          {
+            "$ref": "#/components/schemas/SessionClosed"
+          },
+          {
+            "$ref": "#/components/schemas/AudioClear"
+          }
+        ],
+        "discriminator": "type"
+      },
+      "AbsoluteCoordinate": {
+        "type": "object",
+        "description": "A position in the picture.",
+        "required": [
+          "absolute"
+        ],
+        "properties": {
+          "absolute": {
+            "type": "integer",
+            "description": "Pixels from the left or top edge of the video picture.",
+            "minimum": 0
+          }
+        }
+      },
+      "RelativeCoordinate": {
+        "type": "object",
+        "description": "A step from where the pointer is.",
+        "required": [
+          "relative"
+        ],
+        "properties": {
+          "relative": {
+            "type": "integer",
+            "description": "Pixels of the video picture. Positive is right or down."
+          }
+        }
+      },
+      "Coordinate": {
+        "description": "One axis of a pointer move, in pixels of the video picture the command was decided on, not of the screen. The client scales it to the screen. When both forms are given, `absolute` wins.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AbsoluteCoordinate"
+          },
+          {
+            "$ref": "#/components/schemas/RelativeCoordinate"
+          }
+        ]
+      },
+      "MouseButton": {
+        "type": "string",
+        "description": "A mouse button.",
+        "enum": [
+          "left",
+          "right",
+          "middle"
+        ],
+        "x-enum-descriptions": {
+          "left": "The main button.",
+          "right": "The context menu button.",
+          "middle": "The wheel button."
+        }
+      },
+      "MoveCommand": {
+        "type": "object",
+        "description": "Move the pointer. With a button held by `computer.drag`, this drags.",
+        "required": [
+          "type",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.move`.",
+            "const": "computer.move"
+          },
+          "x": {
+            "$ref": "#/components/schemas/Coordinate"
+          },
+          "y": {
+            "$ref": "#/components/schemas/Coordinate"
+          }
+        }
+      },
+      "ClickCommand": {
+        "type": "object",
+        "description": "Press and let go of a mouse button where the pointer is.",
+        "required": [
+          "type",
+          "button"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.click`.",
+            "const": "computer.click"
+          },
+          "button": {
+            "$ref": "#/components/schemas/MouseButton"
+          }
+        }
+      },
+      "DragCommand": {
+        "type": "object",
+        "description": "Press a mouse button where the pointer is and keep it down. Moves then drag, and `computer.release` lets go.",
+        "required": [
+          "type",
+          "button"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.drag`.",
+            "const": "computer.drag"
+          },
+          "button": {
+            "$ref": "#/components/schemas/MouseButton"
+          }
+        }
+      },
+      "KeyName": {
+        "type": "string",
+        "description": "The basic named keys. The client reports held keys by these names.",
+        "enum": [
+          "backspace",
+          "cmd",
+          "ctrl",
+          "delete",
+          "down",
+          "end",
+          "enter",
+          "escape",
+          "fn",
+          "home",
+          "left",
+          "option",
+          "pagedown",
+          "pageup",
+          "right",
+          "shift",
+          "space",
+          "tab",
+          "up",
+          "f1",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "f6",
+          "f7",
+          "f8",
+          "f9",
+          "f10",
+          "f11",
+          "f12"
+        ],
+        "x-enum-descriptions": {
+          "backspace": "Delete the character to the left.",
+          "cmd": "Command. Clients on Windows and Linux use Ctrl, except where the shortcut differs.",
+          "ctrl": "Control.",
+          "delete": "Delete: on a Mac, the character to the left.",
+          "down": "Arrow down.",
+          "end": "End.",
+          "enter": "Enter.",
+          "escape": "Escape.",
+          "fn": "The Fn key.",
+          "home": "Home.",
+          "left": "Arrow left.",
+          "option": "Option, which is Alt elsewhere.",
+          "pagedown": "Page down.",
+          "pageup": "Page up.",
+          "right": "Arrow right.",
+          "shift": "Shift.",
+          "space": "The space bar.",
+          "tab": "Tab.",
+          "up": "Arrow up.",
+          "f1": "The F1 key.",
+          "f2": "The F2 key.",
+          "f3": "The F3 key.",
+          "f4": "The F4 key.",
+          "f5": "The F5 key.",
+          "f6": "The F6 key.",
+          "f7": "The F7 key.",
+          "f8": "The F8 key.",
+          "f9": "The F9 key.",
+          "f10": "The F10 key.",
+          "f11": "The F11 key.",
+          "f12": "The F12 key."
+        }
+      },
+      "PressCommand": {
+        "type": "object",
+        "description": "Press and let go of one key, together with any held modifiers. Give `key` or `character`; when both are there, `key` wins.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.press`.",
+            "const": "computer.press"
+          },
+          "key": {
+            "type": "string",
+            "description": "A named key: one of `KeyName`, or an extra key the session offered. Not empty.",
+            "minLength": 1,
+            "examples": [
+              "enter"
+            ]
+          },
+          "character": {
+            "type": "string",
+            "description": "A character to type. Not empty.",
+            "minLength": 1,
+            "examples": [
+              "a"
+            ]
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "key"
+            ]
+          },
+          {
+            "required": [
+              "character"
+            ]
+          }
+        ]
+      },
+      "HoldCommand": {
+        "type": "object",
+        "description": "Press one key and keep it down until `computer.release`. Give `key` or `character`; when both are there, `key` wins.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.hold`.",
+            "const": "computer.hold"
+          },
+          "key": {
+            "type": "string",
+            "description": "A named key: one of `KeyName`, or an extra key the session offered. Not empty.",
+            "minLength": 1,
+            "examples": [
+              "enter"
+            ]
+          },
+          "character": {
+            "type": "string",
+            "description": "A character to type. Not empty.",
+            "minLength": 1,
+            "examples": [
+              "a"
+            ]
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "key"
+            ]
+          },
+          {
+            "required": [
+              "character"
+            ]
+          }
+        ]
+      },
+      "ReleaseCommand": {
+        "type": "object",
+        "description": "Let go of every key and button the client holds. It succeeds when nothing is held.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.release`.",
+            "const": "computer.release"
+          }
+        }
+      },
+      "TextCommand": {
+        "type": "object",
+        "description": "Type a text into whatever has the focus.",
+        "required": [
+          "type",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.text`.",
+            "const": "computer.text"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text, in any script."
+          }
+        }
+      },
+      "HotkeyCommand": {
+        "type": "object",
+        "description": "Press a shortcut.",
+        "required": [
+          "type",
+          "name"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.hotkey`.",
+            "const": "computer.hotkey"
+          },
+          "name": {
+            "type": "string",
+            "description": "A name of `SymbolicHotkey`, or modifiers and one key joined with `+`. Case does not matter. Modifiers: `cmd` (`command`, `meta`, `super`), `option` (`alt`), `ctrl` (`control`), `shift`, `fn`. An unknown name fails with `invalid_command`.",
+            "examples": [
+              "cmd+shift+z",
+              "spotlight"
+            ]
+          },
+          "argument": {
+            "type": "string",
+            "description": "With `spotlight`, a text to search for. Ignored otherwise."
+          }
+        }
+      },
+      "ScrollCommand": {
+        "type": "object",
+        "description": "Turn the wheel where the pointer is.",
+        "required": [
+          "type",
+          "dx",
+          "dy"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.scroll`.",
+            "const": "computer.scroll"
+          },
+          "dx": {
+            "type": "integer",
+            "description": "Pixels. Positive scrolls right."
+          },
+          "dy": {
+            "type": "integer",
+            "description": "Pixels. Positive scrolls up, so the usual scroll down is negative."
+          }
+        }
+      },
+      "SleepCommand": {
+        "type": "object",
+        "description": "Wait before the next command.",
+        "required": [
+          "type",
+          "ms"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.sleep`.",
+            "const": "computer.sleep"
+          },
+          "ms": {
+            "type": "number",
+            "description": "Milliseconds from now.",
+            "minimum": 0
+          }
+        }
+      },
+      "WaitCommand": {
+        "type": "object",
+        "description": "Wait until a moment before the next command.",
+        "required": [
+          "type",
+          "timestamp"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.wait`.",
+            "const": "computer.wait"
+          },
+          "timestamp": {
+            "type": "number",
+            "description": "Seconds on the client's monotonic clock, the one results carry. A moment that has passed does not wait.",
+            "minimum": 0
+          }
+        }
+      },
+      "StopCommand": {
+        "type": "object",
+        "description": "Stop. The live server ends its batches with one. It comes without a capture time, so it is answered `skipped/stale_context`, but the client still lets go of every held key and button.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.stop`.",
+            "const": "computer.stop"
+          }
+        }
+      },
+      "HangupCommand": {
+        "type": "object",
+        "description": "End the session. Let go of everything held, answer `succeeded`, then send `session.close`. The server does not close by itself.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.hangup`.",
+            "const": "computer.hangup"
+          }
+        }
+      },
+      "InspectCommand": {
+        "type": "object",
+        "description": "Send one larger, sharper picture: a keyframe on the video track. Later commands go on meanwhile. Answer `succeeded` once `computer.inspect.started` has come for it, `failed/inspection_timeout` after 3 s without it, or `skipped/inspection_pending` when another inspect is open. It has no other field.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.inspect`.",
+            "const": "computer.inspect"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfirmCommand": {
+        "type": "object",
+        "description": "Show the user an action before it happens, with a countdown. It never clicks. Answer `succeeded` with `output.review` when the user lets it go on or the time runs out. The server refuses a success without that output.",
+        "required": [
+          "type",
+          "at",
+          "ms",
+          "action"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.confirm`.",
+            "const": "computer.confirm"
+          },
+          "at": {
+            "type": "array",
+            "description": "The point `[x, y]` the action is about, in pixels of the video picture, each 0 to 32768.",
+            "items": {
+              "type": "number",
+              "description": "A coordinate.",
+              "minimum": 0,
+              "maximum": 32768
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "ms": {
+            "type": "number",
+            "description": "How long to show it, in milliseconds: above 0, at most 10000.",
+            "exclusiveMinimum": 0,
+            "maximum": 10000
+          },
+          "action": {
+            "type": "string",
+            "description": "What is about to happen, on one line. Not empty.",
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]+$"
+          }
+        }
+      },
+      "ConfirmCancelCommand": {
+        "type": "object",
+        "description": "Take the open review away. The review ends `interrupted/review_cancelled`; this command succeeds even when none is open.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.confirm.cancel`.",
+            "const": "computer.confirm.cancel"
+          }
+        }
+      },
+      "InkTool": {
+        "type": "string",
+        "description": "What ink does.",
+        "enum": [
+          "pen",
+          "pen2",
+          "pen3",
+          "pen4",
+          "pen5",
+          "pen6",
+          "pen7",
+          "text1",
+          "bg",
+          "selection",
+          "eraser",
+          "erase"
+        ],
+        "x-enum-descriptions": {
+          "pen": "Draw a line.",
+          "pen2": "Pen 2: a separate pen with its own colour, size and last point.",
+          "pen3": "Pen 3: a separate pen with its own colour, size and last point.",
+          "pen4": "Pen 4: a separate pen with its own colour, size and last point.",
+          "pen5": "Pen 5: a separate pen with its own colour, size and last point.",
+          "pen6": "Pen 6: a separate pen with its own colour, size and last point.",
+          "pen7": "Pen 7: a separate pen with its own colour, size and last point.",
+          "text1": "Write a text at a point.",
+          "bg": "The highlighter behind text and strokes: `gesture` turns it on and off or moves it.",
+          "selection": "Outline a part of the drawing, then copy, cut or paste it.",
+          "eraser": "Rub out along the points.",
+          "erase": "The same as `eraser`."
+        }
+      },
+      "InkGesture": {
+        "type": "string",
+        "description": "What a tool does with the points.",
+        "enum": [
+          "outline",
+          "stroke",
+          "hold",
+          "lift",
+          "move",
+          "down",
+          "on",
+          "off",
+          "copy",
+          "cut",
+          "paste"
+        ],
+        "x-enum-descriptions": {
+          "outline": "`selection`: mark an area.",
+          "stroke": "Draw the points as one stroke.",
+          "hold": "Keep the pen down after the points.",
+          "lift": "Take the pen or highlighter up.",
+          "move": "Move without drawing.",
+          "down": "Put the pen or highlighter down.",
+          "on": "`bg`: turn the highlighter on.",
+          "off": "`bg`: turn the highlighter off.",
+          "copy": "`selection`: copy the marked area.",
+          "cut": "`selection`: cut the marked area.",
+          "paste": "`selection`: paste at the point."
+        }
+      },
+      "InkCommand": {
+        "type": "object",
+        "description": "Draw over the screen, without touching the app below. Answer `succeeded` as soon as the drawing is handed over; do not wait for an animation to end.",
+        "required": [
+          "type",
+          "tool",
+          "points"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.ink`.",
+            "const": "computer.ink"
+          },
+          "tool": {
+            "$ref": "#/components/schemas/InkTool"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"` in pixels of the video picture. A sign in front of the first number (`\"+10,0\"`, `\"-4,8\"`) makes the point relative to the tool's last one. May be empty.",
+            "items": {
+              "type": "string",
+              "description": "A point.",
+              "examples": [
+                "120,80",
+                "+10,0"
+              ]
+            }
+          },
+          "gesture": {
+            "$ref": "#/components/schemas/InkGesture"
+          },
+          "color": {
+            "type": "string",
+            "description": "A name (black, blue, cyan, gray, green, orange, primary, purple, red, secondary, white, yellow) or a hex value.",
+            "examples": [
+              "red",
+              "#ff8800"
+            ]
+          },
+          "size": {
+            "type": "number",
+            "description": "The width of the line, or the size of the text. Above 0.",
+            "exclusiveMinimum": 0
+          },
+          "speed": {
+            "type": "number",
+            "description": "How fast to animate the drawing. Above 0. Without it, a stroke appears at once.",
+            "exclusiveMinimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The text of `text1`."
+          }
+        }
+      },
+      "AngleCommand": {
+        "type": "object",
+        "description": "Turn the drawn pointer at its place.",
+        "required": [
+          "type",
+          "degrees"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.angle`.",
+            "const": "computer.angle"
+          },
+          "degrees": {
+            "type": "number",
+            "description": "Degrees. May be negative."
+          }
+        }
+      },
+      "AnnotationsClearCommand": {
+        "type": "object",
+        "description": "Remove every drawing. It has no other field.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.annotations.clear`.",
+            "const": "computer.annotations.clear"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskActivateCommand": {
+        "type": "object",
+        "description": "The model now works on this task. Nothing to do on the desktop: answer `succeeded`.",
+        "required": [
+          "type",
+          "task_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.task.activate`.",
+            "const": "computer.task.activate"
+          },
+          "task_id": {
+            "type": "integer",
+            "description": "The task.",
+            "minimum": 1
+          }
+        }
+      },
+      "TaskDismissCommand": {
+        "type": "object",
+        "description": "The task is dropped. Nothing to do on the desktop: answer `succeeded`.",
+        "required": [
+          "type",
+          "task_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.task.dismiss`.",
+            "const": "computer.task.dismiss"
+          },
+          "task_id": {
+            "type": "integer",
+            "description": "The task.",
+            "minimum": 1
+          }
+        }
+      },
+      "TaskFinishCommand": {
+        "type": "object",
+        "description": "The task is done. Nothing to do on the desktop: answer `succeeded`.",
+        "required": [
+          "type",
+          "task_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.task.finish`.",
+            "const": "computer.task.finish"
+          },
+          "task_id": {
+            "type": "integer",
+            "description": "The task.",
+            "minimum": 1
+          }
+        }
+      },
+      "BoxCommand": {
+        "type": "object",
+        "description": "Draw a box. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.box`.",
+            "const": "computer.box"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "FillCommand": {
+        "type": "object",
+        "description": "Draw a filled area. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.fill`.",
+            "const": "computer.fill"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "RectCommand": {
+        "type": "object",
+        "description": "Draw a rectangle. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.rect`.",
+            "const": "computer.rect"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "LineCommand": {
+        "type": "object",
+        "description": "Draw a line. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.line`.",
+            "const": "computer.line"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "CircleCommand": {
+        "type": "object",
+        "description": "Draw a circle. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.circle`.",
+            "const": "computer.circle"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "ArcCommand": {
+        "type": "object",
+        "description": "Draw an arc. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.arc`.",
+            "const": "computer.arc"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "PolylineCommand": {
+        "type": "object",
+        "description": "Draw a line through several points. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.polyline`.",
+            "const": "computer.polyline"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "LabelCommand": {
+        "type": "object",
+        "description": "Draw a label. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.label`.",
+            "const": "computer.label"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "The label's text."
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "CanvasCommand": {
+        "type": "object",
+        "description": "Draw a canvas. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.canvas`.",
+            "const": "computer.canvas"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "PlatterCommand": {
+        "type": "object",
+        "description": "Draw a platter. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.platter`.",
+            "const": "computer.platter"
+          },
+          "points": {
+            "type": "array",
+            "description": "Points as `\"x,y\"`.",
+            "items": {
+              "type": "string",
+              "description": "A point."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "x-status": "unadvertised"
+      },
+      "CanvasListCommand": {
+        "type": "object",
+        "description": "List the canvases. The server only sends it to clients that say they draw shapes. This client does not, and answers `failed/invalid_command`. The fields are not confirmed.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.canvas.list`.",
+            "const": "computer.canvas.list"
+          }
+        },
+        "x-status": "unadvertised"
+      },
+      "Command": {
+        "description": "A command from the model. A command with any other `type`, or with a field missing or malformed, is answered `failed/invalid_command`, and the batch goes on.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MoveCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ClickCommand"
+          },
+          {
+            "$ref": "#/components/schemas/DragCommand"
+          },
+          {
+            "$ref": "#/components/schemas/PressCommand"
+          },
+          {
+            "$ref": "#/components/schemas/HoldCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ReleaseCommand"
+          },
+          {
+            "$ref": "#/components/schemas/TextCommand"
+          },
+          {
+            "$ref": "#/components/schemas/HotkeyCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ScrollCommand"
+          },
+          {
+            "$ref": "#/components/schemas/SleepCommand"
+          },
+          {
+            "$ref": "#/components/schemas/WaitCommand"
+          },
+          {
+            "$ref": "#/components/schemas/StopCommand"
+          },
+          {
+            "$ref": "#/components/schemas/HangupCommand"
+          },
+          {
+            "$ref": "#/components/schemas/InspectCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ConfirmCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ConfirmCancelCommand"
+          },
+          {
+            "$ref": "#/components/schemas/InkCommand"
+          },
+          {
+            "$ref": "#/components/schemas/AngleCommand"
+          },
+          {
+            "$ref": "#/components/schemas/AnnotationsClearCommand"
+          },
+          {
+            "$ref": "#/components/schemas/TaskActivateCommand"
+          },
+          {
+            "$ref": "#/components/schemas/TaskDismissCommand"
+          },
+          {
+            "$ref": "#/components/schemas/TaskFinishCommand"
+          },
+          {
+            "$ref": "#/components/schemas/BoxCommand"
+          },
+          {
+            "$ref": "#/components/schemas/FillCommand"
+          },
+          {
+            "$ref": "#/components/schemas/RectCommand"
+          },
+          {
+            "$ref": "#/components/schemas/LineCommand"
+          },
+          {
+            "$ref": "#/components/schemas/CircleCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ArcCommand"
+          },
+          {
+            "$ref": "#/components/schemas/PolylineCommand"
+          },
+          {
+            "$ref": "#/components/schemas/LabelCommand"
+          },
+          {
+            "$ref": "#/components/schemas/CanvasCommand"
+          },
+          {
+            "$ref": "#/components/schemas/PlatterCommand"
+          },
+          {
+            "$ref": "#/components/schemas/CanvasListCommand"
+          }
+        ],
+        "discriminator": "type"
+      },
+      "TelemetryReport": {
+        "type": "object",
+        "description": "Timings from the client. Three kinds: `startup` is the client's first event of all, `command` follows each command result at once, and `guardian` follows each safety check.",
+        "required": [
+          "type",
+          "event_id",
+          "records"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `telemetry.report`.",
+            "const": "telemetry.report"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "records": {
+            "type": "array",
+            "description": "The records. The recorded app sends one per event.",
+            "items": {
+              "$ref": "#/components/schemas/TelemetryRecord"
+            },
+            "minItems": 1
+          }
+        }
+      },
+      "StartupRecord": {
+        "type": "object",
+        "description": "How long the connection took.",
+        "required": [
+          "type",
+          "observed_at_ntp_ms",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `startup`.",
+            "const": "startup"
+          },
+          "observed_at_ntp_ms": {
+            "type": "integer",
+            "description": "When it was measured. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "data": {
+            "$ref": "#/components/schemas/StartupTimings"
+          }
+        }
+      },
+      "StartupTimings": {
+        "type": "object",
+        "description": "The timings.",
+        "required": [
+          "offer_to_data_channel_open_ms",
+          "data_channel_open_to_session_created_ms"
+        ],
+        "properties": {
+          "offer_to_data_channel_open_ms": {
+            "type": "integer",
+            "description": "Milliseconds from sending the offer to the data channel opening.",
+            "minimum": 0
+          },
+          "data_channel_open_to_session_created_ms": {
+            "type": "integer",
+            "description": "Milliseconds from the data channel opening to `session.created`.",
+            "minimum": 0
+          }
+        }
+      },
+      "CommandRecord": {
+        "type": "object",
+        "description": "How long one command took.",
+        "required": [
+          "type",
+          "observed_at_ntp_ms",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `command`.",
+            "const": "command"
+          },
+          "observed_at_ntp_ms": {
+            "type": "integer",
+            "description": "When it was measured. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "data": {
+            "$ref": "#/components/schemas/CommandTimings"
+          }
+        }
+      },
+      "CommandTimings": {
+        "type": "object",
+        "description": "The timings.",
+        "required": [
+          "command_id",
+          "input_video_capture_ntp_ms",
+          "capture_to_ready_ms",
+          "ready_to_start_ms",
+          "execution_ms"
+        ],
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "description": "The command. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "input_video_capture_ntp_ms": {
+            "type": "integer",
+            "description": "The capture time the command came with. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "capture_to_ready_ms": {
+            "type": "integer",
+            "description": "Milliseconds from that picture to the command's arrival.",
+            "minimum": 0
+          },
+          "ready_to_start_ms": {
+            "type": "integer",
+            "description": "Milliseconds from its arrival to its start.",
+            "minimum": 0
+          },
+          "execution_ms": {
+            "type": "integer",
+            "description": "Milliseconds it ran.",
+            "minimum": 0
+          }
+        }
+      },
+      "GuardianRecord": {
+        "type": "object",
+        "description": "How long the client waited for a safety check.",
+        "required": [
+          "type",
+          "observed_at_ntp_ms",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `guardian`.",
+            "const": "guardian"
+          },
+          "observed_at_ntp_ms": {
+            "type": "integer",
+            "description": "When it was measured. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "data": {
+            "$ref": "#/components/schemas/GuardianTimings"
+          }
+        }
+      },
+      "GuardianTimings": {
+        "type": "object",
+        "description": "The timings.",
+        "required": [
+          "check_id",
+          "client_wait_ms"
+        ],
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "description": "The check. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "client_wait_ms": {
+            "type": "integer",
+            "description": "Milliseconds from `computer.safety.started` to `computer.safety.finished`.",
+            "minimum": 0
+          }
+        }
+      },
+      "TelemetryRecord": {
+        "description": "One measurement.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/StartupRecord"
+          },
+          {
+            "$ref": "#/components/schemas/CommandRecord"
+          },
+          {
+            "$ref": "#/components/schemas/GuardianRecord"
+          }
+        ],
+        "discriminator": "type"
+      },
+      "UpdateOutcome": {
+        "type": "string",
+        "description": "What the client did with a memory update.",
+        "enum": [
+          "committed",
+          "rejected"
+        ],
+        "x-enum-descriptions": {
+          "committed": "It is saved.",
+          "rejected": "It is not saved."
+        }
+      },
+      "MemoryUpdated": {
+        "type": "object",
+        "description": "The answer to a `memory.update`. Send it only once the change is safely saved, and in the order the updates came.",
+        "required": [
+          "type",
+          "event_id",
+          "update_id",
+          "outcome"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.updated`.",
+            "const": "memory.updated"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "update_id": {
+            "type": "string",
+            "description": "The update. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/UpdateOutcome"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The client's revision after a committed update: `base_revision` plus 1.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it was rejected."
+          }
+        }
+      },
+      "ResultStatus": {
+        "type": "string",
+        "description": "How a command ended.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped",
+          "interrupted"
+        ],
+        "x-enum-descriptions": {
+          "succeeded": "It ran.",
+          "failed": "It could not run. `code` says why.",
+          "skipped": "It was not run, on purpose. `code` says why.",
+          "interrupted": "It was stopped. `code` says why."
+        }
+      },
+      "ResultCode": {
+        "type": "string",
+        "description": "Why a command did not succeed.",
+        "enum": [
+          "stale_context",
+          "user_input",
+          "invalid_command",
+          "execution_failed",
+          "inspection_timeout",
+          "inspection_pending",
+          "review_cancelled",
+          "no_more_detail"
+        ],
+        "x-enum-descriptions": {
+          "stale_context": "With `skipped`: the command was decided on too old a picture, or came without a capture time.",
+          "user_input": "With `interrupted`: the user moved the mouse or pressed a key.",
+          "invalid_command": "With `failed`: the type is unknown, or a field is missing or malformed.",
+          "execution_failed": "With `failed`: the desktop refused it, a position was outside the picture, or too many commands were waiting.",
+          "inspection_timeout": "With `failed`: no `computer.inspect.started` came in time.",
+          "inspection_pending": "With `skipped`: another inspect was open.",
+          "review_cancelled": "With `interrupted`: the review was cancelled or replaced.",
+          "no_more_detail": "The inspect would show nothing the video does not. Known from the macOS app; this client never sends it."
+        }
+      },
+      "ReviewOutcome": {
+        "type": "string",
+        "description": "How a review ended.",
+        "enum": [
+          "continued",
+          "elapsed"
+        ],
+        "x-enum-descriptions": {
+          "continued": "The user let it go on (the Tab key).",
+          "elapsed": "The time ran out."
+        }
+      },
+      "ReviewOutput": {
+        "type": "object",
+        "description": "The output of `computer.confirm`.",
+        "required": [
+          "review"
+        ],
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/ReviewOutcome"
+          }
+        }
+      },
+      "CommandOutput": {
+        "description": "What a command returned. Only `computer.confirm` returns something, and must; the server refuses an output on any other command.",
+        "oneOf": [
+          {
+            "title": "Review",
+            "$ref": "#/components/schemas/ReviewOutput"
+          },
+          {
+            "title": "Text",
+            "type": "string",
+            "description": "A text. Known from the macOS app; this client never sends it."
+          }
+        ]
+      },
+      "CommandResult": {
+        "type": "object",
+        "description": "How one command ended.",
+        "required": [
+          "command_id",
+          "status"
+        ],
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "description": "The command. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResultStatus"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ResultCode",
+            "description": "Why it did not succeed. Leave it out with `succeeded`."
+          },
+          "timestamp": {
+            "type": "number",
+            "description": "When it ended, with `succeeded` only: seconds on the client's monotonic clock, written with six decimals.",
+            "x-rust-type": "Seconds",
+            "examples": [
+              12.345678
+            ]
+          },
+          "output": {
+            "$ref": "#/components/schemas/CommandOutput"
+          }
+        }
+      },
+      "CommandResults": {
+        "type": "object",
+        "description": "How a command ended. Send one event per command, in the order of the commands (inspect and confirm answer when they are done), each followed at once by its `command` telemetry record.",
+        "required": [
+          "type",
+          "event_id",
+          "held_modifiers",
+          "results"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.command.results`.",
+            "const": "computer.command.results"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "held_modifiers": {
+            "type": "array",
+            "description": "The keys the client holds down now, in the order they were pressed: names of `KeyName`, or one printable ASCII character.",
+            "items": {
+              "type": "string",
+              "description": "A held key.",
+              "examples": [
+                "cmd",
+                "a"
+              ]
+            }
+          },
+          "results": {
+            "type": "array",
+            "description": "The results. The recorded app sends one per event.",
+            "items": {
+              "$ref": "#/components/schemas/CommandResult"
+            },
+            "minItems": 1
+          }
+        }
+      },
+      "NackScope": {
+        "type": "string",
+        "description": "Which real input a refusal is about.",
+        "enum": [
+          "pointer",
+          "keyboard",
+          "all"
+        ],
+        "x-enum-descriptions": {
+          "pointer": "The mouse moved.",
+          "keyboard": "A key or modifier.",
+          "all": "A button, a drag, the wheel or a gesture."
+        }
+      },
+      "InputNack": {
+        "type": "object",
+        "description": "The user is using the mouse or keyboard, so the client is not running commands. Send it once per video picture while the user is active, for each scope, with the same `since` and a later `latest`, and stop when the user stops. Never send it without real input.",
+        "required": [
+          "type",
+          "event_id",
+          "nack",
+          "held_modifiers"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `computer.input.nack`.",
+            "const": "computer.input.nack"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "nack": {
+            "type": "string",
+            "description": "`NACK user-input scope=<scope> since=<seconds> latest=<seconds>`. The scope is a `NackScope`. The times are the first and the last real input, in seconds on the client's monotonic clock with exactly six decimals; the server refuses another form with `invalid_event`.",
+            "pattern": "^NACK user-input scope=(pointer|keyboard|all) since=[0-9]+\\.[0-9]{6} latest=[0-9]+\\.[0-9]{6}$",
+            "examples": [
+              "NACK user-input scope=pointer since=3.150000 latest=3.183000"
+            ]
+          },
+          "held_modifiers": {
+            "type": "array",
+            "description": "The keys the client holds down now, as in `computer.command.results`.",
+            "items": {
+              "type": "string",
+              "description": "A held key."
+            }
+          }
+        }
+      },
+      "InputTextAppend": {
+        "type": "object",
+        "description": "Text for the model: a request from the user, or the instructions of a program. This is how instructions are set: send them as the first text, right after the startup telemetry. Every text becomes a task.",
+        "required": [
+          "type",
+          "event_id",
+          "submission_id",
+          "source",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `input.text.append`.",
+            "const": "input.text.append"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "submission_id": {
+            "type": "string",
+            "description": "The text's id. Use the same value as `event_id`. The task it makes carries it. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "source": {
+            "$ref": "#/components/schemas/TextSource"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text. This client sends 1 to 8192 bytes of UTF-8.",
+            "minLength": 1
+          }
+        }
+      },
+      "ToolStatus": {
+        "type": "string",
+        "description": "How a tool call ended.",
+        "enum": [
+          "succeeded",
+          "failed"
+        ],
+        "x-enum-descriptions": {
+          "succeeded": "It ran.",
+          "failed": "It did not."
+        }
+      },
+      "ToolResultSubmit": {
+        "type": "object",
+        "description": "The answer to a `tool.call`. A client that declares no tools answers `failed` with the output `Tool not declared by Skydive.`",
+        "required": [
+          "type",
+          "event_id",
+          "call_id",
+          "status",
+          "output"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `tool.result.submit`.",
+            "const": "tool.result.submit"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "call_id": {
+            "type": "string",
+            "description": "The call. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "status": {
+            "$ref": "#/components/schemas/ToolStatus"
+          },
+          "output": {
+            "type": "string",
+            "description": "What the tool returned."
+          }
+        }
+      },
+      "SessionClose": {
+        "type": "object",
+        "description": "End the session. Send nothing after it. The server answers `session.closed`.",
+        "required": [
+          "type",
+          "event_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `session.close`.",
+            "const": "session.close"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "ClientErrorCode": {
+        "type": "string",
+        "description": "What went wrong in the client.",
+        "enum": [
+          "command_failed"
+        ],
+        "x-enum-descriptions": {
+          "command_failed": "A command could not run."
+        }
+      },
+      "ClientErrorReport": {
+        "type": "object",
+        "description": "Something went wrong in the client. Sent after the result of a failed command. Skipped commands do not get one.",
+        "required": [
+          "type",
+          "event_id",
+          "code",
+          "message",
+          "observed_at_ntp_ms"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `client.error`.",
+            "const": "client.error"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "code": {
+            "$ref": "#/components/schemas/ClientErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "A fixed text: `Command failed.`, `Invalid Skydive command.` or `Client command queue is full.`"
+          },
+          "observed_at_ntp_ms": {
+            "type": "integer",
+            "description": "When it happened. NTP milliseconds (milliseconds since 1900-01-01 UTC, which is Unix milliseconds plus 2208988800000).",
+            "minimum": 0
+          },
+          "command_id": {
+            "type": "string",
+            "description": "The command. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          }
+        }
+      },
+      "HistoryPage": {
+        "type": "object",
+        "description": "One piece of a history page, for a `memory.history.request` without `stream`. The page's JSON is cut into pieces of at most 32768 bytes; a character may be split between two.",
+        "required": [
+          "type",
+          "event_id",
+          "origin_revision",
+          "page_index",
+          "chunk_index",
+          "chunk_count",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `memory.history.page`.",
+            "const": "memory.history.page"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "A new id for this event: an upper-case UUID v4. The server's `error` and `input.accepted` events name it as `client_event_id`. At most 64 UTF-8 bytes.",
+            "maxLength": 64
+          },
+          "origin_revision": {
+            "type": "integer",
+            "description": "From the request.",
+            "minimum": 0
+          },
+          "page_index": {
+            "type": "integer",
+            "description": "From the request.",
+            "minimum": 0
+          },
+          "chunk_index": {
+            "type": "integer",
+            "description": "The piece's place, from 0.",
+            "minimum": 0,
+            "format": "uint32"
+          },
+          "chunk_count": {
+            "type": "integer",
+            "description": "How many pieces the page has.",
+            "minimum": 1,
+            "format": "uint32"
+          },
+          "data": {
+            "type": "string",
+            "description": "The piece in base64, with padding.",
+            "contentEncoding": "base64"
+          }
+        },
+        "x-status": "legacy"
+      },
+      "ClientEvent": {
+        "description": "Every text event the client sends. History also goes out as binary messages (`historyFrame`).",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TelemetryReport"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/CommandResults"
+          },
+          {
+            "$ref": "#/components/schemas/InputNack"
+          },
+          {
+            "$ref": "#/components/schemas/InputTextAppend"
+          },
+          {
+            "$ref": "#/components/schemas/ToolResultSubmit"
+          },
+          {
+            "$ref": "#/components/schemas/SessionClose"
+          },
+          {
+            "$ref": "#/components/schemas/ClientErrorReport"
+          },
+          {
+            "$ref": "#/components/schemas/AttachmentUnavailable"
+          },
+          {
+            "$ref": "#/components/schemas/HistoryPage"
+          }
+        ],
+        "discriminator": "type"
+      },
+      "HistoryFrame": {
+        "type": "string",
+        "format": "binary",
+        "description": "One binary message of a `gzip-binary-v1` history answer: a 24-byte header, then a piece of the page's gzip data. Each page is one gzip stream, cut into pieces; an empty page is still one frame. Send the frames of an answer in (page, chunk) order.",
+        "x-binary-layout": [
+          {
+            "name": "origin_revision",
+            "type": "u64",
+            "offset": 0,
+            "description": "From the request. Big-endian, like every number here."
+          },
+          {
+            "name": "page_index",
+            "type": "u64",
+            "offset": 8,
+            "description": "The page this frame belongs to."
+          },
+          {
+            "name": "chunk_index",
+            "type": "u32",
+            "offset": 16,
+            "description": "The piece's place in the page, from 0."
+          },
+          {
+            "name": "chunk_count",
+            "type": "u32",
+            "offset": 20,
+            "description": "How many pieces the page has."
+          },
+          {
+            "name": "data",
+            "type": "bytes",
+            "offset": 24,
+            "description": "The gzip bytes: at most 32768."
+          }
+        ]
+      }
+    }
+  }
+}

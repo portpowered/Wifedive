@@ -10,7 +10,7 @@ use str0m::config::DtlsVersion;
 use crate::profile::{AudioShape, Profile, VideoShape};
 
 /// The SCTP `a=max-message-size` this client offers: 256 KiB.
-const MAX_MESSAGE_SIZE: u32 = 262_144;
+const MAX_MESSAGE_SIZE: u32 = skydive_protocol::webrtc::SCTP_MAX_MESSAGE_SIZE;
 
 /// How a [`Str0mTransport`] is set up.
 #[derive(Debug, Clone)]

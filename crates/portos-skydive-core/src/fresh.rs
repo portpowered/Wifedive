@@ -3,7 +3,7 @@
 use crate::time::NtpMs;
 
 /// Slack, in milliseconds, around A and B and past C (spec F3: the 50 ms the owner confirmed).
-pub const SLACK_MS: u64 = 50;
+pub const SLACK_MS: u64 = skydive_protocol::webrtc::TIMING_FRESHNESS_SLACK_MS;
 
 /// The input context. The id starts at 1 and never takes the value 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
