@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use droid_model::{Button, CallSetup, CallState, Effort, Key, Model, ModelCall, ModelError};
+use droid_model::{Button, CallSetup, CallState, Effort, EndKind, Ended, Key, Model, ModelCall, ModelError};
 
 use super::lock;
 
@@ -99,10 +99,15 @@ impl ScriptedModel {
         lock(&self.0).unreadable = true;
     }
 
-    /// Ends the open call from the model's side.
+    /// The open call's connection drops.
     pub fn drop_call(&self, reason: &str) {
+        self.end_call(EndKind::Lost, reason);
+    }
+
+    /// Ends the open call from the model's side.
+    pub fn end_call(&self, why: EndKind, reason: &str) {
         if let Some(call) = &mut lock(&self.0).open {
-            call.state.ended = Some(reason.into());
+            call.state.ended = Some(Ended { why, reason: reason.into() });
         }
     }
 

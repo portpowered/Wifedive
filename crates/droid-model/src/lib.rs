@@ -99,8 +99,31 @@ pub struct CallState {
     pub actions: u64,
     /// The model would not take, or could not read, some of what it had saved.
     pub forgot: bool,
-    /// Why the call ended, once it has.
-    pub ended: Option<String>,
+    /// How the call ended, once it has.
+    pub ended: Option<Ended>,
+}
+
+/// How a call ended. Not because of [`ModelCall::end`]: nobody asks after that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    pub why: EndKind,
+    /// The same in a word or two, for the log. Never text that the service chose.
+    pub reason: String,
+}
+
+/// What the end of a call means to whoever made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndKind {
+    /// The model hung up: it is done.
+    HungUp,
+    /// The service ended the call for a policy, or gave no reason that is known here.
+    Refused,
+    /// The service ended the call because nothing happened for too long.
+    Idle,
+    /// The call reached the longest that one may last.
+    Expired,
+    /// The connection dropped, or this side of the call failed.
+    Lost,
 }
 
 /// Why a call could not be made or kept. Never a token or an account.

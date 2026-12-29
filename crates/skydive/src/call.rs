@@ -8,11 +8,13 @@ use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::latency::Stage;
 use portos_skydive_core::systems::guard::QuietPeriods;
+use portos_skydive_core::systems::lifecycle::FATAL_ERRORS;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_session::edge::PicturesLane;
 use portos_skydive_session::edge::audio::{AudioStart, SourceAudio};
 use portos_skydive_session::edge::overlay::FakeOverlay;
 use portos_skydive_session::edge::store::fallback::{self, Fallback};
+use portos_skydive_session::edge::ui::server_label;
 use portos_skydive_session::session::{OutputOptions, RefusalWatch, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::str0m_transport::Str0mConfig;
@@ -66,7 +68,9 @@ pub struct Status {
     pub frames_sent: u64,
     pub frames_dropped: u64,
     pub ended: bool,
-    /// Why it ended, once it has: `user_stop`, `hangup`, `connection_lost`, `server`, ...
+    /// Why it ended, once it has: `user_stop`, `hangup` (the model ended the call), `connection_lost`,
+    /// `protocol_error`, ... When the server closed it: `server_idle_timeout`, `server_time_limit` (one call lasts
+    /// no longer), `server_policy`, or `server` for any other reason.
     pub reason: Option<String>,
     /// Where the time of an action goes, once the call has some.
     pub timing: Timing,
@@ -212,7 +216,9 @@ impl Attempts {
         if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty())
             && let Err(e) = handle.say(text.clone(), TextSource::Typed)
         {
-            return Err(self.refused_end(handle).map_or_else(|| Attempt::Failed(e.into()), Attempt::Refused));
+            let refused = self.refused_end(handle);
+            let failed = || Attempt::Failed(handle.status().reason.map_or_else(|| e.into(), |reason| ended_early(Some(reason))));
+            return Err(refused.map_or_else(failed, Attempt::Refused));
         }
         Ok(())
     }
@@ -291,8 +297,7 @@ fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> 
             return Ok(());
         }
         if s.ended || s.phase == Phase::Closed {
-            let reason = s.reason.map_or("closed", label);
-            return Err(Error::new(ErrorKind::Transport, format!("the call ended before it opened ({reason})")));
+            return Err(ended_early(s.reason));
         }
         let now = Instant::now();
         if now >= deadline {
@@ -301,6 +306,14 @@ fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> 
         let wait = if stop.is_some() { (deadline - now).min(WATCH) } else { deadline - now };
         seen = handle.watch().wait_change(seen, wait);
     }
+}
+
+/// A call that ended before the model was told anything. [`Error::reason`] says how, as [`Status::reason`] does.
+fn ended_early(reason: Option<CloseReason>) -> Error {
+    let reason = reason.map_or("closed", label);
+    let mut e = Error::new(ErrorKind::Transport, format!("the call ended before it opened ({reason})"));
+    e.reason = Some(reason.into());
+    e
 }
 
 /// Waits while the server may still refuse the offered history ([`RefusalWatch::pending`]). If
@@ -561,7 +574,9 @@ fn label(reason: CloseReason) -> &'static str {
         CloseReason::ConnectionLost => "connection_lost",
         CloseReason::TransportOverflow(_) => "transport_overflow",
         CloseReason::HandshakeTimeout(_) => "handshake_timeout",
-        CloseReason::Server(_) => "server",
+        // The server said what this side did wrong, or could not go on with the state it had.
+        CloseReason::Server(Some(said)) if said.as_str() == "protocol_error" || FATAL_ERRORS.contains(&said.as_str()) => "protocol_error",
+        CloseReason::Server(said) => server_label(said),
     }
 }
 

@@ -87,6 +87,8 @@ pub enum Step {
     AwaitHistory { inflate: InflatePage },
     /// Send `session.closed`.
     Close,
+    /// Send `session.closed` with this reason.
+    CloseFor(&'static str),
     /// Refuse the client's saved history as the live server refuses a fresh install's items: ask
     /// for page 0 at the offered revision, and once a history frame has come back, send `error`
     /// (`protocol_error`, "Invalid session stream.") and `session.closed` (`protocol_error`). If no

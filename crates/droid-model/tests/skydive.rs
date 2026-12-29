@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use droid_model::{
-    Button, CallSetup, Effort, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop,
+    Button, CallSetup, Effort, EndKind, Ended, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel, Stop,
 };
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 use serde_json::{Value, json};
@@ -180,6 +180,43 @@ fn saying_something_to_a_call_the_service_ended_says_the_call_has_ended() {
     assert!(matches!(error, ModelError::Ended) && !error.worth_retrying(), "{error:?}");
     call.end();
     drawing.stop();
+}
+
+/// How the call ends when, once it has been told something, the service does `last`.
+fn ending(last: Step) -> Ended {
+    let first_text = Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT };
+    let fake = FakeSkydive::start(Script { steps: vec![Step::SessionCreated, first_text, last], accept_text: true });
+    let (setup, _presses, drawing) = setup(None);
+    let call = SkydiveModel::new(on_loopback(fake.endpoint())).start(setup).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    let ended = loop {
+        if let Some(ended) = call.state().ended {
+            break ended;
+        }
+        assert!(Instant::now() < deadline, "the end was never seen");
+        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    };
+    call.end();
+    drawing.stop();
+    ended
+}
+
+#[test]
+fn an_ended_call_says_who_ended_it_and_why() {
+    let hang_up = json!({"type": "computer.commands", "event_id": "event_commands", "batch_seq": 1, "updates": [
+        {"op": "ready", "command_id": "bye", "command": {"type": "computer.hangup"}}]});
+    let ended = |why, reason: &str| Ended { why, reason: reason.into() };
+    assert_eq!(ending(Step::SendFresh(hang_up)), ended(EndKind::HungUp, "hangup"));
+    for (said, why, reason) in [
+        ("idle_timeout", EndKind::Idle, "server_idle_timeout"),
+        ("session_expired", EndKind::Expired, "server_time_limit"),
+        ("policy_violation", EndKind::Refused, "server_policy"),
+        ("words of its own", EndKind::Refused, "server"),
+        ("protocol_error", EndKind::Lost, "protocol_error"),
+        ("history_unavailable", EndKind::Lost, "protocol_error"),
+    ] {
+        assert_eq!(ending(Step::CloseFor(said)), ended(why, reason), "{said}");
+    }
 }
 
 #[test]
