@@ -112,6 +112,17 @@ impl Desk {
         played.map(|()| length(pcm))
     }
 
+    /// Goes on with speech that is made while it plays, a piece at a time.
+    ///
+    /// # Errors
+    /// [`RobotError::SoundBusy`]: the speaker takes whole sounds only, or its line is down. The piece is lost.
+    pub fn talk(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
+        if !self.line.connected() {
+            return Err(RobotError::SoundBusy);
+        }
+        Ok(self.mixer.talk(&self.line, pcm))
+    }
+
     fn add(&self, voice: Voice) -> Result<Begun, RobotError> {
         if !self.line.connected() {
             return Err(RobotError::SoundBusy);

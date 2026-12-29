@@ -71,8 +71,10 @@ portos-cloud = { workspace = true, optional = true }
 # The fake Skydive server (`skydive`): the realtime peer's WebRTC stack with
 # a scripted data-channel conversation. Nothing new is downloaded.
 skydive = []
+# The fake `OpenAI` Live service (`gpt_live`), which a droid's `GptLiveModel` calls.
+gpt_live = ["dep:droid-model", "dep:skydive-rtc", "skydive-rtc/test-util"]
 # Mocks for a droid's runner (`droid`): a scripted device, model and Port OS.
-droid = ["skydive", "dep:droid-devices", "dep:droid-model", "dep:droid-runner", "dep:portos-cloud", "dep:skydive-rtc", "dep:skydive-turn"]
+droid = ["gpt_live", "skydive", "dep:droid-devices", "dep:droid-model", "dep:droid-runner", "dep:portos-cloud", "dep:skydive-rtc", "dep:skydive-turn"]
 
 [dev-dependencies]
 portos-jsonrpc.workspace = true

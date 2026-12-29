@@ -6,6 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use portos_testkit::droid::{Scenario, fake_voice_folder};
+use portos_testkit::gpt_live::FakeLive;
 
 /// Kills the program if a test fails half way.
 struct Running(Child);
@@ -93,6 +94,51 @@ fn a_run_drives_is_watched_and_ends_and_its_log_holds_no_secret() {
     for secret in ["FAKE", "a=candidate", "ice-pwd"].iter().chain(&ids) {
         assert!(!logs.contains(secret) && !traces.contains(secret), "{secret} is in the log or the trace: {logs}{traces}");
     }
+}
+
+#[test]
+fn a_visit_on_gpt_live_needs_no_sign_in_and_its_log_holds_nothing_that_was_said() {
+    let folder = tempfile::tempdir().unwrap();
+    let scenario = Scenario::start().unwrap();
+    let live = FakeLive::new();
+    scenario.place_calls_with(live.placer());
+    let config = r#"{"sessionExpiresAt":"2099-01-01T00:00:00Z","maxSeconds":180,"startedByFlow":true,
+        "greeting":"I am an automated assistant."}"#;
+    let mut command = runner();
+    command.args(["serve", "--loopback"]).env("RUST_LOG", "debug").envs(scenario.env(folder.path().to_str().unwrap()));
+    command.env("MODEL_RUNTIME", "GPT_LIVE").env("RUN_CONFIG", config);
+    for none in ["MODEL_URL", "CHATGPT_ACCESS_TOKEN", "CHATGPT_ACCOUNT_ID"] {
+        command.env_remove(none);
+    }
+    // To files: nobody reads while it runs.
+    let out = folder.path().join("out");
+    let file = std::fs::File::create(&out).unwrap();
+    command.stdout(file.try_clone().unwrap()).stderr(file);
+    let mut running = Running(command.spawn().unwrap());
+    live.wait_for("pictures", |live| !live.pictures().is_empty());
+    live.wait_for("the microphone", |live| live.heard().iter().any(|h| h.loud()));
+    live.say("I am an automated assistant.", Duration::from_millis(500));
+    live.wait_for("the greeting", |live| !live.speaking());
+    live.end_call("SECRETnote");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = running.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the runner does not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let log = std::fs::read_to_string(out).unwrap();
+    assert!(status.success() && log.contains("AGENT_FINISHED"), "{status}: {log}");
+    for secret in ["FAKE", "a=candidate", "ice-pwd", "automated assistant", "SECRETnote"] {
+        assert!(!log.contains(secret), "{secret} is in the log: {log}");
+    }
+    let saves = std::fs::read_dir(folder.path().join("history/GPT_LIVE")).unwrap();
+    let noted = saves.filter(|save| {
+        std::fs::read_to_string(save.as_ref().unwrap().path().join("runner.json")).is_ok_and(|text| text.contains("SECRETnote"))
+    });
+    assert_eq!(noted.count(), 1);
+    assert!(!folder.path().join("recordings").exists());
 }
 
 #[test]

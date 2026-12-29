@@ -15,7 +15,7 @@ use droid_apps::midi::{Midi, State};
 use droid_apps::notebook::Notebook;
 use droid_apps::notes::NotesApp;
 use droid_devices::Bounds;
-use droid_model::{Effort, Stop};
+use droid_model::{Effort, GptLiveModel, Model, Stop, Timing, UdpPath};
 use droid_moves::builtins;
 use droid_moves::line::Limits;
 use droid_runner::apps::{BAR, Tab, tabs};
@@ -29,10 +29,12 @@ use droid_runner::serve::instructions::Replaced;
 use droid_runner::serve::journal::Journal;
 use droid_runner::serve::records::Records;
 use droid_runner::serve::speech::Voice;
+use droid_runner::serve::talking::ThroughPortOs;
 use droid_runner::serve::time::RunTime;
 use droid_runner::serve::{Deps, serve};
 use portos_cloud::agent_runs::{Exit, ExitReason, RunStatus};
 use portos_testkit::droid::{ScriptedDevice, ScriptedModel, ScriptedPortOs, ToneVoice};
+use portos_testkit::gpt_live::FakeLive;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 pub const DEADLINE: Duration = Duration::from_secs(30);
@@ -119,6 +121,8 @@ pub struct Rig {
     pub clock: Arc<TestClock>,
     pub port_os: ScriptedPortOs,
     pub model: ScriptedModel,
+    /// What the calls of a run that `talks` go to.
+    pub live: FakeLive,
     pub device: ScriptedDevice,
     pub voice: ToneVoice,
     pub stop: Stop,
@@ -130,6 +134,7 @@ pub struct Rig {
 }
 
 /// What differs from one test's run to another's.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts about one run, not one state")]
 pub struct Plan {
     pub number: u64,
     /// The agent's name, if it has one.
@@ -150,6 +155,10 @@ pub struct Plan {
     pub by_flow: bool,
     /// What started it, as JSON.
     pub input: Option<&'static str>,
+    pub max_time: Option<Duration>,
+    pub greeting: Option<&'static str>,
+    /// The model is GPT-Live, not the scripted one.
+    pub talks: bool,
 }
 
 impl Default for Plan {
@@ -166,6 +175,9 @@ impl Default for Plan {
             apps: None,
             by_flow: false,
             input: None,
+            max_time: None,
+            greeting: None,
+            talks: false,
         }
     }
 }
@@ -194,9 +206,11 @@ impl Rig {
             apps: plan.apps.map(|on| on.iter().map(|name| (*name).to_owned()).collect()),
             started_by_flow: plan.by_flow,
             input: plan.input.map(Into::into),
+            max_time: plan.max_time,
+            greeting: plan.greeting.map(Into::into),
             ask_for_name: plan.name.is_empty(),
             api_url: String::new(),
-            model_runtime: "SCRIPTED".into(),
+            model_runtime: if plan.talks { "GPT_LIVE" } else { "SCRIPTED" }.into(),
             model_url: String::new(),
             folder: folder.path().to_owned(),
             portos_token: String::new(),
@@ -206,13 +220,14 @@ impl Rig {
             relay: None,
             voice_folder: None,
             microphone: plan.microphone,
-            recording: true,
+            recording: !plan.talks,
             loopback: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         };
         let mut rig = Rig {
             clock,
             port_os: ScriptedPortOs::new(),
             model: ScriptedModel::new(),
+            live: FakeLive::new(),
             device: ScriptedDevice::new(),
             voice: ToneVoice::new(),
             stop: Stop::new(),
@@ -230,16 +245,18 @@ impl Rig {
         for secret in rig.env.secrets() {
             log.redact(secret);
         }
-        let (agent, held) = (Folder::new(&rig.env.folder, "SCRIPTED", &rig.env.session, rig.env.run_number), Arc::clone(&rig.records));
+        let (agent, held) =
+            (Folder::new(&rig.env.folder, &rig.env.model_runtime, &rig.env.session, rig.env.run_number), Arc::clone(&rig.records));
         let put = move |what: &str, part: u32, ending: &str, bytes: &[u8]| {
             drop(held.lock().unwrap());
             agent.write_piece(what, part, ending, bytes)
         };
         let records = Records::through(Arc::new(put), &log, rig.env.recording);
         log.say("state", "the test's run is starting");
+        rig.port_os.place_calls_with(rig.live.placer());
         let deps = Deps {
             control: Arc::new(rig.port_os.clone()),
-            model: Arc::new(rig.model.clone()),
+            model: if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) },
             driver: Arc::new(rig.device.clone()),
             voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),
             journal,
@@ -472,7 +489,7 @@ impl Rig {
 
     /// The newest save, as the next run finds it.
     pub fn saved(&self) -> Option<Save> {
-        Folder::new(self.path(), "SCRIPTED", "4f0d", u64::MAX).newest(|_| true).save
+        Folder::new(self.path(), &self.env.model_runtime, "4f0d", u64::MAX).newest(|_| true).save
     }
 
     /// The events written, in order.
@@ -499,6 +516,13 @@ impl Rig {
     pub fn wrote(&self, kind: EventKind, text: &str) -> bool {
         self.events().iter().any(|e| e.kind == kind && e.summary.contains(text))
     }
+}
+
+/// GPT-Live, whose calls `port_os` places. It waits less than for real calls.
+fn talking(port_os: &ScriptedPortOs) -> Arc<dyn Model> {
+    let timing = Timing { echo: Duration::from_millis(100), quiet: Duration::from_millis(300), ..Timing::default() };
+    let path = || Ok(Box::new(UdpPath::bind(std::net::Ipv4Addr::LOCALHOST.into())?) as _);
+    Arc::new(GptLiveModel::new(Box::new(path), Arc::new(ThroughPortOs(Arc::new(port_os.clone())))).with_timing(timing))
 }
 
 /// The middle of a button on the panel the model sees.

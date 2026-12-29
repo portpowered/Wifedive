@@ -50,4 +50,4 @@ pub use credentials::{Credentials, Tokens};
 pub use error::{Error, ErrorKind};
 pub use input::{Button, InputError, InputSink, Key};
 pub use store::{Store, StoreNotice, Summary};
-pub use surface::{Frame, Frames, Size, Surface, fitted, surface};
+pub use surface::{Frame, Frames, Pictures, Size, Surface, fitted, surface};

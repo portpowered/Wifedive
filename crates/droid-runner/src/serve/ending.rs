@@ -189,11 +189,11 @@ impl Run<'_> {
 
     fn clean_up(&mut self, patience: Patience) {
         self.call.end();
-        let (live, device, microphone) = (self.live.take(), self.camera.take(), self.hearing.stop());
+        let (live, device, microphone, eyes) = (self.live.take(), self.camera.take(), self.hearing.stop(), self.eyes.take());
         // A person who has taken over goes on driving.
         let theirs = self.paused && live.as_ref().is_none_or(|live| !live.slot.may_move());
         let thread = start("droid-clean-up", move || {
-            drop(microphone);
+            drop((microphone, eyes));
             if let Some(live) = live {
                 if theirs {
                     live.slot.disown();

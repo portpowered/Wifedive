@@ -8,17 +8,18 @@ use std::time::Duration;
 
 use droid_devices::portos::EndpointMessenger;
 use droid_devices::{OpenPath, PortOsDriver};
-use droid_model::{Credentials, Model, SkydiveAccess, SkydiveModel, Stop};
+use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop};
 use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
 use skydive_rtc::{PacketPath, UdpPath};
 
-use super::env::RunEnv;
+use super::env::{GPT_LIVE, RunEnv};
 use super::journal::Journal;
 use super::pocket::PocketVoice;
 use super::records::Records;
 use super::speech::Voice;
+use super::talking::ThroughPortOs;
 use super::time::RunTime;
 use super::{Deps, serve};
 use crate::controls::SystemClock;
@@ -69,23 +70,18 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     let controller = BlockingController::from_access_token(env.portos_token.clone(), &service)
         .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))?;
     let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
-    let driver = PortOsDriver::new(messenger, journal.commands(), camera_path(options.stun, env.loopback));
+    let driver = PortOsDriver::new(messenger, journal.commands(), media_path(options.stun.clone(), env.loopback));
     let voice = voice(env, &options.work);
-    Ok(Deps {
-        control,
-        model: model(env)?,
-        driver: Arc::new(driver),
-        voice,
-        journal,
-        time,
-        stop,
-        work: options.work,
-        records: options.records,
-    })
+    let model = model(env, options.stun, &control)?;
+    Ok(Deps { control, model, driver: Arc::new(driver), voice, journal, time, stop, work: options.work, records: options.records })
 }
 
 /// The droid's voice. One that cannot be used is no reason not to run.
 fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
+    if env.model_runtime == GPT_LIVE {
+        // It has its own.
+        return None;
+    }
     match PocketVoice::new(env.voice_folder.clone()?, work) {
         Ok(voice) => Some(Arc::new(voice)),
         Err(why) => {
@@ -95,7 +91,11 @@ fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
     }
 }
 
-fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {
+fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Result<Arc<dyn Model>, String> {
+    if env.model_runtime == GPT_LIVE {
+        let place = Arc::new(ThroughPortOs(Arc::clone(control)));
+        return Ok(Arc::new(GptLiveModel::new(media_path(stun, env.loopback), place)));
+    }
     let access = if let Some(address) = env.loopback {
         SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }
     } else {
@@ -112,9 +112,9 @@ fn model(env: &RunEnv) -> Result<Arc<dyn Model>, String> {
     }
 }
 
-/// The path of the camera's media: straight to the device's service over UDP, from this network's
-/// public address.
-fn camera_path(stun: Vec<String>, loopback: Option<IpAddr>) -> OpenPath {
+/// The path of the media of a camera, or of a model that talks: straight to its service over UDP, from this
+/// network's public address.
+fn media_path(stun: Vec<String>, loopback: Option<IpAddr>) -> OpenPath {
     Box::new(move || {
         if let Some(address) = loopback {
             return UdpPath::bind(address).map(|p| Box::new(p) as Box<dyn PacketPath>);
@@ -128,7 +128,7 @@ fn camera_path(stun: Vec<String>, loopback: Option<IpAddr>) -> OpenPath {
             .collect();
         let path = UdpPath::bind_with_stun(host, &servers, STUN_WAIT)?;
         if path.reflexive_addr().is_none() {
-            tracing::warn!("no STUN answer; the camera may not reach this container");
+            tracing::warn!("no STUN answer; the camera, or the model, may not reach this container");
         }
         Ok(Box::new(path) as Box<dyn PacketPath>)
     })

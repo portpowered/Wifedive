@@ -62,23 +62,23 @@ impl Streamer {
         driver.inbound = Inbound { video: None, audio: Some(AudioIn::new(audio_tx)?), on_packet: None };
         let encode_shared = Arc::clone(&shared);
         // On failure the session drops here, which stops and joins what did start.
-        session.threads.push(driver::spawn("skydive-rtc-encode", &shared, move || encode(&slot, encoder, &encode_shared, &out_tx))?);
+        session.threads.push(driver::spawn("skydive-rtc-encode", &shared, move || encode(&slot, encoder, &encode_shared, &out_tx, None))?);
         session.threads.push(driver::spawn("skydive-rtc-streamer", &shared, move || driver.run())?);
         Ok((session, answer))
     }
 }
 
 /// One picture waiting for the encoder.
-struct RawFrame {
-    rgba: Vec<u8>,
-    width: u32,
-    height: u32,
-    at: Instant,
+pub(crate) struct RawFrame {
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) at: Instant,
 }
 
 /// The newest picture not yet encoded: a newer one replaces it.
 #[derive(Default)]
-struct FrameSlot {
+pub(crate) struct FrameSlot {
     state: Mutex<SlotState>,
     ready: Condvar,
 }
@@ -90,41 +90,77 @@ struct SlotState {
 }
 
 impl FrameSlot {
-    fn put(&self, frame: RawFrame) {
+    pub(crate) fn put(&self, frame: RawFrame) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).frame = Some(frame);
         self.ready.notify_one();
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
         self.ready.notify_all();
     }
 
-    /// The next picture; `None` once closed.
-    fn take(&self) -> Option<RawFrame> {
+    /// The newest picture, but none before `not_before`: until then a newer one can replace it.
+    fn next(&self, not_before: Instant) -> Next {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let give_up = Instant::now().max(not_before) + ENCODE_WAIT;
         loop {
             if state.closed {
-                return None;
+                return Next::Closed;
             }
-            if let Some(frame) = state.frame.take() {
-                return Some(frame);
+            let now = Instant::now();
+            if now >= not_before
+                && let Some(frame) = state.frame.take()
+            {
+                return Next::Picture(frame);
             }
-            state = self.ready.wait_timeout(state, ENCODE_WAIT).unwrap_or_else(PoisonError::into_inner).0;
+            let until = if now < not_before { not_before } else { give_up };
+            if now >= until {
+                return Next::Nothing;
+            }
+            state = self.ready.wait_timeout(state, until - now).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
 
+/// What a [`FrameSlot`] has for the encoder.
+enum Next {
+    Picture(RawFrame),
+    /// No picture came for a while.
+    Nothing,
+    Closed,
+}
+
 /// The encoder thread: one picture at a time, the newest; a keyframe when asked and every 2 s.
-fn encode(slot: &FrameSlot, mut encoder: VideoEncoder, shared: &Shared, out: &SyncSender<Outgoing>) {
+///
+/// With `every`, at most one picture in that time, and the last one is kept: it is encoded again
+/// when a keyframe is wanted and no new one comes (a picture that stands still, or one from before
+/// the session was connected).
+pub(crate) fn encode(slot: &FrameSlot, mut encoder: VideoEncoder, shared: &Shared, out: &SyncSender<Outgoing>, every: Option<Duration>) {
     let mut last_keyframe: Option<Instant> = None;
-    while let Some(frame) = slot.take() {
+    let mut not_before = Instant::now();
+    let mut kept: Option<RawFrame> = None;
+    loop {
+        let next = slot.next(not_before);
         if shared.stop.load(Ordering::Relaxed) {
             return;
         }
+        let frame = match next {
+            Next::Closed => return,
+            Next::Picture(frame) => frame,
+            Next::Nothing if shared.connected() && shared.keyframe_requested.load(Ordering::Relaxed) => match kept.take() {
+                Some(frame) => RawFrame { at: Instant::now(), ..frame },
+                None => continue,
+            },
+            Next::Nothing => continue,
+        };
         if !shared.connected() {
             last_keyframe = None;
+            kept = every.is_some().then_some(frame);
             continue;
+        }
+        if let Some(every) = every {
+            not_before = Instant::now() + every;
         }
         let Some(picture) = I420::from_rgba(&frame.rgba, frame.width, frame.height) else {
             tracing::debug!(width = frame.width, height = frame.height, "skydive-rtc: picture dropped: wrong size");
@@ -153,6 +189,7 @@ fn encode(slot: &FrameSlot, mut encoder: VideoEncoder, shared: &Shared, out: &Sy
             Ok(None) => {}
             Err(e) => tracing::debug!("skydive-rtc: {e}"),
         }
+        kept = every.is_some().then_some(frame);
     }
 }
 

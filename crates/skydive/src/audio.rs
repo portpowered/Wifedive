@@ -22,7 +22,7 @@
 //! Nothing pushed means nothing sent (silence would read as a quiet user). At most one second
 //! waits to be sent; past that the oldest samples go. No audio is kept or logged.
 
-use portos_skydive_audio::{PushedSource, Pusher};
+use portos_skydive_audio::{PcmSource, PushedSource, Pusher};
 
 /// The host's end: pushes mono samples at the rate given to [`audio_in`].
 #[derive(Debug)]
@@ -38,6 +38,19 @@ pub struct Samples(pub(crate) PushedSource);
 pub fn audio_in(rate: u32) -> (AudioIn, Samples) {
     let (pusher, source) = portos_skydive_audio::pushed(rate);
     (AudioIn(pusher), Samples(source))
+}
+
+impl Samples {
+    /// Takes what was pushed since the last read, for a model that isn't Skydive: 48 kHz mono, added
+    /// to `out`. Pauses aren't told, and the first 60 ms after one come that much late.
+    pub fn read(&mut self, out: &mut Vec<i16>) {
+        let mut samples = Vec::new();
+        // Pushed samples can always be read.
+        let _ = self.0.read(&mut samples);
+        // In range: they came from 16 bits, and the resampler stays between them.
+        #[allow(clippy::cast_possible_truncation)]
+        out.extend(samples.iter().map(|&s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16));
+    }
 }
 
 impl AudioIn {
@@ -227,8 +240,6 @@ mod tests {
         assert_eq!(MicState::from_status(&status(DeviceState::Reopening, None), None), MicState::Reopening);
     }
 
-    use portos_skydive_audio::PcmSource;
-
     use super::*;
 
     #[test]
@@ -243,6 +254,17 @@ mod tests {
         // One second at 48 kHz: the resampler holds back at most a sample or so.
         assert!(out.len().abs_diff(48_000) <= 3, "{} samples", out.len());
         assert!(out[100..].iter().all(|&x| (x - 8_000.0 / 32_768.0).abs() < 1e-6), "the level is kept");
+    }
+
+    #[test]
+    fn samples_are_read_once_and_as_they_were_pushed() {
+        let (mic, mut samples) = audio_in(48_000);
+        mic.push(&[i16::MIN, 0, 1234, i16::MAX, 0]);
+        let mut out = Vec::new();
+        samples.read(&mut out);
+        assert_eq!(out, [0, i16::MIN, 0, 1234, i16::MAX], "one sample late");
+        samples.read(&mut out);
+        assert_eq!(out.len(), 5);
     }
 
     #[test]

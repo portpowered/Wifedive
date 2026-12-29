@@ -60,7 +60,7 @@ impl Model for SkydiveModel {
     }
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {
-        let CallSetup { surface, hears, input, writes, sent, instructions, effort, memory, stop } = setup;
+        let CallSetup { surface, hears, input, writes, sent, instructions, effort, memory, stop, .. } = setup;
         let stopped = stop.clone();
         let mut builder = Config::builder().surface(surface).input(Boxed(input)).instructions(instructions).stop(stop);
         builder = match &self.access {
@@ -118,6 +118,8 @@ impl ModelCall for SkydiveCall {
             thinking: status.thinking && !status.ended,
             actions: status.actions,
             forgot: self.0.notice().is_some(),
+            speech: 0,
+            ends_at: None,
             ended: status.ended.then(|| ended(status.reason.unwrap_or_else(|| "closed".into()))),
         }
     }

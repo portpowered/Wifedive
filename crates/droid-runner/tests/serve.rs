@@ -164,6 +164,19 @@ fn an_agent_that_only_talks_after_an_idle_call_is_not_put_on_standby() {
 }
 
 #[test]
+fn a_short_session_warns_the_agent_and_ends_later() {
+    let plan = Plan { session: MINUTE * 5, max_time: Some(MINUTE * 5), ..Plan::default() };
+    let mut rig = Rig::working(&plan);
+    rig.pass(MINUTE * 4 + SECOND * 20);
+    assert!(!rig.told("The session ends"));
+    rig.pass(SECOND * 15);
+    until("the warning", || rig.told("The session ends in 30 seconds"));
+    assert!(!rig.over());
+    rig.pass(SECOND * 20);
+    rig.ends(ExitReason::TimeLimit);
+}
+
+#[test]
 fn a_call_that_the_service_ends_is_made_again_unless_it_was_for_a_policy() {
     for by_flow in [false, true] {
         let mut rig = Rig::working(&Plan { by_flow, ..Plan::default() });

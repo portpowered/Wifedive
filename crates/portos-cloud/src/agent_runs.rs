@@ -6,6 +6,8 @@
 //! - `POST {api}/internal/agent-runs/{runId}/viewer-answers` with `{viewerId, answerSdp}` answers 204.
 //! - `GET {api}/internal/agent-runs/{runId}/agent` answers what is saved about the agent for its next
 //!   session, and `POST` with `If-Match` changes it ([`AgentProfile`]).
+//! - `POST {api}/internal/agent-runs/{runId}/model-call` with `{offerSdp}` answers `{answerSdp, sessionExpiresAt}`:
+//!   Port OS places the run's one call to a model whose key it keeps ([`PlacedModelCall`]).
 //!
 //! All take the run's own report token as a Bearer token; it is good for nothing else and is never
 //! refreshed.
@@ -23,6 +25,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(8);
 /// an answer, so one that is lost on the way is given up in time for another, which goes out on a connection of
 /// its own. An answer takes milliseconds.
 const REPORT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The same for placing the call to a model: Port OS asks the model's service meanwhile.
+const MODEL_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest answer read: four offers of 64 KiB and the tasks fit many times over.
 const ANSWER_MAX: usize = 4 * 1024 * 1024;
 
@@ -159,6 +163,21 @@ pub struct AgentProfile {
     pub etag: String,
 }
 
+/// A call to a model that Port OS has placed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedModelCall {
+    pub answer_sdp: String,
+    /// When the session ends now (RFC 3339), in place of the time the run was started with.
+    pub session_expires_at: String,
+}
+
+impl std::fmt::Debug for PlacedModelCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlacedModelCall").field("answer_sdp", &"<hidden>").field("session_expires_at", &self.session_expires_at).finish()
+    }
+}
+
 /// Why a run's call failed. Never the token or SDP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunCallError {
@@ -216,6 +235,14 @@ pub trait ControlPlane: Send + Sync {
     /// # Errors
     /// See [`RunCallError`].
     fn save_profile(&self, etag: &str, settings: &AgentSettings) -> Result<AgentProfile, RunCallError>;
+
+    /// Has Port OS place the run's call to its model. Not to be repeated, whatever the answer: there may be a call
+    /// all the same. `Rejected(502)`: the model's service refused; `Rejected(409)`: the run is over, has a call or
+    /// uses another model; after [`RunCallError::Unavailable`] nobody knows.
+    ///
+    /// # Errors
+    /// See [`RunCallError`].
+    fn place_model_call(&self, offer_sdp: &str) -> Result<PlacedModelCall, RunCallError>;
 }
 
 /// [`ControlPlane`] over HTTPS.
@@ -327,6 +354,13 @@ impl ControlPlane for HttpControlPlane {
         let body = serde_json::to_string(settings).map_err(|e| RunCallError::Unavailable(e.to_string()))?;
         let request = self.request(reqwest::Method::POST, "agent").header(reqwest::header::IF_MATCH, etag).body(body);
         read_profile(&self.send(request, &[404, 429])?)
+    }
+
+    fn place_model_call(&self, offer_sdp: &str) -> Result<PlacedModelCall, RunCallError> {
+        let body = json!({ "offerSdp": offer_sdp }).to_string();
+        let request = self.request(reqwest::Method::POST, "model-call").timeout(MODEL_CALL_TIMEOUT).body(body);
+        let answer = self.send(request, &[404, 409, 502])?;
+        serde_json::from_slice(&answer).map_err(|_| RunCallError::Unavailable("the answer to the model call is not readable".into()))
     }
 }
 

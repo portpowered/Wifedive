@@ -1,6 +1,6 @@
 [package]
 name = "skydive-rtc"
-description = "Blocking-thread WebRTC camera peers on str0m: a viewer that offers and decodes H.264 and Opus, and a streamer that answers and encodes them."
+description = "Blocking-thread WebRTC camera peers on str0m: a viewer that offers and decodes H.264 and Opus, a streamer that answers and encodes them, and a caller that offers and encodes them, with a text channel."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,6 +21,10 @@ openh264 = "0.9"
 opus = "0.4"
 thiserror.workspace = true
 tracing.workspace = true
+
+[features]
+# `Answerer`, the far side of a `Caller`, for tests that stand in for the service it calls.
+test-util = []
 
 [dev-dependencies]
 skydive-turn = { path = "../skydive-turn", features = ["test-util"] }

@@ -62,6 +62,11 @@ impl Scenario {
         Ok(Scenario { port_os, server, model: FakeSkydive::start(drives()), relay })
     }
 
+    /// Calls to a model whose key Port OS keeps go to `placer`, as [`crate::gpt_live::FakeLive::placer`] gives one.
+    pub fn place_calls_with(&self, placer: std::sync::Arc<dyn droid_model::PlaceCall>) {
+        self.port_os.place_calls_with(placer);
+    }
+
     /// The environment the runner is started with; `folder` is the agent's, as the runner sees it.
     #[must_use]
     pub fn env(&self, folder: &str) -> Vec<(&'static str, String)> {

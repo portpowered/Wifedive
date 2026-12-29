@@ -117,11 +117,16 @@ pub(crate) struct EncodedUnit {
 
 impl VideoEncoder {
     pub(crate) fn new() -> Result<VideoEncoder, RtcError> {
+        Self::planned(VIDEO_BITRATE, VIDEO_MAX_FPS)
+    }
+
+    /// An encoder that spreads `bitrate` (bits a second) over `max_fps` pictures a second.
+    pub(crate) fn planned(bitrate: u32, max_fps: f32) -> Result<VideoEncoder, RtcError> {
         let config = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(VIDEO_BITRATE))
+            .bitrate(BitRate::from_bps(bitrate))
             .rate_control_mode(RateControlMode::Bitrate)
             .profile(Profile::Baseline)
-            .max_frame_rate(FrameRate::from_hz(VIDEO_MAX_FPS))
+            .max_frame_rate(FrameRate::from_hz(max_fps))
             .usage_type(UsageType::CameraVideoRealTime)
             .skip_frames(true)
             .num_threads(1);

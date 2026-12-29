@@ -127,7 +127,7 @@ impl Viewer {
 }
 
 /// The decoder thread: decodes every access unit in order and hands the newest picture over.
-fn decode(units: &Receiver<VideoUnit>, mut decoder: VideoDecoder, frames: &SyncSender<VideoFrame>, shared: &Shared) {
+pub(crate) fn decode(units: &Receiver<VideoUnit>, mut decoder: VideoDecoder, frames: &SyncSender<VideoFrame>, shared: &Shared) {
     let mut pending: Option<VideoFrame> = None;
     let mut waiting_for_idr = false;
     loop {

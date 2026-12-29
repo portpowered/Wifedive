@@ -3,6 +3,7 @@
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use droid_model::Effort;
 use portos_cloud::Endpoints;
@@ -25,6 +26,9 @@ pub struct EnvError {
 fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
     EnvError { variable, problem: problem.into() }
 }
+
+/// The runtime whose calls Port OS places.
+pub const GPT_LIVE: &str = "GPT_LIVE";
 
 /// `RUN_CONFIG`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -51,6 +55,10 @@ struct RawConfig {
     started_by_flow: bool,
     #[serde(default)]
     input: Option<serde_json::Value>,
+    #[serde(default)]
+    max_seconds: Option<u64>,
+    #[serde(default)]
+    greeting: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +109,10 @@ pub struct RunEnv {
     pub started_by_flow: bool,
     /// The message that caused the session, as JSON on one line: information for the agent.
     pub input: Option<String>,
+    /// How long the agent may work.
+    pub max_time: Option<Duration>,
+    /// What an agent that talks says first.
+    pub greeting: Option<String>,
     /// The agent has no name of its own yet.
     pub ask_for_name: bool,
     pub api_url: String,
@@ -187,6 +199,9 @@ impl RunEnv {
         if !file_name(&model_runtime) {
             return Err(wrong("MODEL_RUNTIME", "is not a model's name"));
         }
+        // Port OS places its calls: the run gets neither an address nor a sign-in for it.
+        let through_port_os = model_runtime == GPT_LIVE;
+        let sign_in = |variable| if through_port_os { Ok(String::new()) } else { need(variable) };
         Ok(RunEnv {
             run_id: need("RUN_ID")?,
             run_number: need("RUN_NUMBER")?.parse().map_err(|_| wrong("RUN_NUMBER", "is not a number"))?,
@@ -205,19 +220,22 @@ impl RunEnv {
             apps: config.apps,
             started_by_flow: config.started_by_flow,
             input: config.input.and_then(one_line),
+            max_time: config.max_seconds.map(Duration::from_secs),
+            greeting: written(config.greeting),
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
+            model_url: if through_port_os { String::new() } else { address("MODEL_URL")? },
             model_runtime,
-            model_url: address("MODEL_URL")?,
             folder: need("AGENT_FOLDER")?.into(),
             portos_token: need("PORTOS_TOKEN")?,
             report_token: need("PORTOS_REPORT_TOKEN")?,
-            chatgpt_token: need("CHATGPT_ACCESS_TOKEN")?,
-            chatgpt_account: need("CHATGPT_ACCOUNT_ID")?,
+            chatgpt_token: sign_in("CHATGPT_ACCESS_TOKEN")?,
+            chatgpt_account: sign_in("CHATGPT_ACCOUNT_ID")?,
             relay: relay(&need("RELAY_CREDENTIALS")?)?,
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             microphone: on("MICROPHONE")?,
-            recording: on("RECORDING")?,
+            // What a visitor says and does is not kept.
+            recording: on("RECORDING")? && !through_port_os,
             loopback,
         })
     }
@@ -236,6 +254,8 @@ impl RunEnv {
         if let Some(relay) = &self.relay {
             all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
         }
+        // One that this run was not given.
+        all.retain(|secret| !secret.is_empty());
         all
     }
 }
@@ -364,6 +384,21 @@ mod tests {
         assert_eq!(with(sent), (true, Some(r#"{"body":{"value":"a\nb"}}"#.into())), "on one line");
         assert_eq!(with(r#","input":"not\nJSON""#).1.as_deref(), Some(r#""not\nJSON""#));
         assert_eq!(with(r#","input":" ""#).1, None);
+    }
+
+    #[test]
+    fn a_run_whose_calls_port_os_places_has_no_sign_in_and_records_nothing() {
+        let mut vars = variables();
+        let config = r#"{"sessionExpiresAt":"2026-12-25T18:05:00Z","maxSeconds":180,"greeting":" Hi, an automated assistant. "}"#;
+        vars.extend([("MODEL_RUNTIME", GPT_LIVE.to_owned()), ("RUN_CONFIG", config.into()), ("RECORDING", "on".into())]);
+        for name in ["MODEL_URL", "CHATGPT_ACCESS_TOKEN", "CHATGPT_ACCOUNT_ID"] {
+            vars.remove(name);
+        }
+        let env = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!((env.max_time, env.greeting.as_deref()), (Some(Duration::from_mins(3)), Some("Hi, an automated assistant.")));
+        assert!(!env.recording && env.chatgpt_token.is_empty());
+        vars.insert("MODEL_RUNTIME", "SKYDIVE".into());
+        assert!(read(&vars, false).is_err(), "another one needs them");
     }
 
     #[test]
