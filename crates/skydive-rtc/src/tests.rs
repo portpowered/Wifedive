@@ -405,6 +405,55 @@ fn what_was_said_just_before_the_end_still_arrives() {
     }
 }
 
+/// A path on which nothing gets out until then.
+struct Broken(UdpPath, Arc<Mutex<Instant>>);
+
+impl PacketPath for Broken {
+    fn candidates(&self) -> Vec<Candidate> {
+        self.0.candidates()
+    }
+    fn send(&mut self, from: SocketAddr, to: SocketAddr, data: &[u8]) -> io::Result<()> {
+        if Instant::now() < *self.1.lock().unwrap() { Ok(()) } else { self.0.send(from, to, data) }
+    }
+    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>> {
+        self.0.recv(buf, timeout)
+    }
+}
+
+fn breakable_call() -> (CallerSession, AnswererSession, Arc<Mutex<Instant>>) {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let broken = Arc::new(Mutex::new(Instant::now()));
+    let path = Broken(UdpPath::bind(host).unwrap(), Arc::clone(&broken));
+    let (caller, offer) = Caller::offer(Box::new(path)).unwrap();
+    let (answerer, answer) = Answerer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
+    let caller = caller.accept(&answer).unwrap();
+    wait_until("the channel to open", || caller.channel_open() && answerer.channel_open());
+    (caller, answerer, broken)
+}
+
+#[test]
+fn what_was_said_last_is_sent_again_when_it_gets_lost() {
+    let (caller, answerer, broken) = breakable_call();
+    let heard = answerer.texts();
+    caller.send_text("hello".into()).unwrap();
+    assert_eq!(heard.recv_timeout(DEADLINE).unwrap(), "hello");
+
+    *broken.lock().unwrap() = Instant::now() + Duration::from_millis(100);
+    caller.send_text("goodbye".into()).unwrap();
+    drop(caller);
+    assert_eq!(heard.recv_timeout(DEADLINE).unwrap(), "goodbye");
+}
+
+#[test]
+fn a_session_closes_in_time_when_the_other_side_no_longer_answers() {
+    let (caller, _answerer, broken) = breakable_call();
+    *broken.lock().unwrap() = Instant::now() + DEADLINE;
+    caller.send_text("goodbye".into()).unwrap();
+    let asked = Instant::now();
+    drop(caller);
+    assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+}
+
 #[test]
 fn a_bad_answer_is_an_sdp_error_that_quotes_nothing() {
     let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
