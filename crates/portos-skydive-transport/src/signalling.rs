@@ -21,6 +21,7 @@ use std::fmt;
 use std::time::Instant;
 
 use serde_json::Value;
+use skydive_protocol::CreateSessionResponse;
 
 use crate::credentials::{CredentialSource, Credentials, Secret};
 use crate::error::SkydiveError;
@@ -153,20 +154,25 @@ pub fn validate_answer(status: u16, body: &[u8]) -> Result<Answer, SkydiveError>
 }
 
 fn parse_answer(body: &[u8]) -> Result<Answer, &'static str> {
-    let doc: Value = serde_json::from_slice(body).map_err(|_| "not JSON")?;
-    let session_id = doc["session"]["id"].as_str().filter(|s| !s.is_empty()).ok_or("no session.id")?;
-    let sdp = doc["transport"]["sdp"].as_str().ok_or("no transport.sdp")?;
+    // The parser's own error could quote the body, so it is dropped.
+    let CreateSessionResponse { session, transport } =
+        serde_json::from_slice(body).map_err(|_| "not JSON with a session.id and a transport.sdp")?;
+    let (session_id, sdp) = (session.id, transport.sdp);
+    if session_id.is_empty() {
+        return Err("no session.id");
+    }
     if !sdp.starts_with("v=0") {
         return Err("transport.sdp is not SDP");
     }
     if !sdp.contains("m=application") {
         return Err("the answer has no data channel");
     }
-    Ok(Answer { session_id: session_id.to_owned(), sdp: sdp.to_owned() })
+    Ok(Answer { session_id: session_id.into_owned(), sdp: sdp.into_owned() })
 }
 
 /// `error.code` (or `code`) of an error body, when it is short and plain.
 fn error_code(body: &[u8]) -> Option<String> {
+    // By hand: the code is wanted even when the rest of the body is not the protocol's `ErrorResponse`.
     let doc: Value = serde_json::from_slice(body).ok()?;
     let code = doc["error"]["code"].as_str().or_else(|| doc["code"].as_str())?;
     (code.len() <= ERROR_CODE_MAX && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')).then(|| code.to_owned())

@@ -14,7 +14,7 @@
 //! sends them; str0m passes a ready STAP-A through as one RTP packet.
 
 /// The STIME SEI's `user_data_unregistered` UUID.
-pub const STIME_UUID: [u8; 16] = [0x76, 0x8b, 0xb5, 0x8b, 0x6d, 0x65, 0x47, 0x3f, 0xa6, 0x8d, 0x53, 0x54, 0x49, 0x4d, 0x45, 0x03];
+pub const STIME_UUID: [u8; 16] = skydive_protocol::webrtc::STIME_SEI_UUID;
 /// The gap the app leaves between the SEI's two microsecond clocks
 /// (median of the recorded streams).
 pub const STIME_CLOCK_GAP_US: u64 = 5391;
@@ -23,7 +23,7 @@ pub const OPUS_SILENCE: [u8; 3] = [0xf8, 0xff, 0xfe];
 /// Frames per second the app sends at most.
 pub const FRAME_RATE: u32 = 30;
 /// The STIME SEI payload: the UUID and three 64-bit times.
-const STIME_PAYLOAD_LEN: usize = 40;
+const STIME_PAYLOAD_LEN: usize = skydive_protocol::webrtc::STIME_SEI_PAYLOAD_LEN;
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 const NAL_SEI: u8 = 0x06;

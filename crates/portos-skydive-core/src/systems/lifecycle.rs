@@ -13,14 +13,14 @@ use crate::input::bus::{CloseLane, CloseReason, HandshakeStage};
 use crate::input::views::{Phase, PhaseView, Views};
 use crate::input::{Overflow, Rejection};
 use crate::telemetry;
-use crate::time::{MonoTime, Now};
+use crate::time::{MonoTime, NS_PER_MS, Now};
 pub use crate::wire::types::HistoryEcho;
 use crate::wire::types::{Out, RejectReason, SessionCreated};
 
 /// From the answer to the data channel opening (F14: the reference's 8 s budget).
-pub const CONNECT_TIMEOUT_NS: u64 = 8_000_000_000;
+pub const CONNECT_TIMEOUT_NS: u64 = skydive_protocol::webrtc::TIMING_CHANNEL_OPEN_TIMEOUT_MS * NS_PER_MS;
 /// From the data channel opening to `session.created` (F14: the reference's 1.553 s budget).
-pub const CREATED_TIMEOUT_NS: u64 = 1_553_000_000;
+pub const CREATED_TIMEOUT_NS: u64 = skydive_protocol::webrtc::TIMING_SESSION_CREATED_TIMEOUT_MS * NS_PER_MS;
 /// From `session.close` to `session.closed` (spec 6.1: the closed deadline, 2 s).
 pub const CLOSE_TIMEOUT_NS: u64 = 2_000_000_000;
 /// How long `session.close` waits for the store to commit an applied update, so that update is

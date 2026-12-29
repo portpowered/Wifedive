@@ -1,0 +1,22 @@
+[package]
+name = "skydive-protocol"
+description = "The Skydive wire protocol as Rust types and constants, generated from the OpenAPI, AsyncAPI and WebRTC descriptions in api/skydive."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+# `raw_value`: a time is written with exactly six decimals, which a JSON number cannot promise.
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+# The code that speaks the protocol, checked against the schemas (`tests/conformance.rs`).
+portos-skydive-core = { workspace = true }
+portos-skydive-transport = { path = "../portos-skydive-transport" }
+
+[lints]
+workspace = true

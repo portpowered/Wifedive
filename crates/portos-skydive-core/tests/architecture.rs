@@ -28,12 +28,12 @@ fn files_under(rel: &str) -> Vec<PathBuf> {
 }
 
 #[test]
-fn dependencies_are_exactly_serde_serde_json_flate2_and_dev_toml_and_self_sim() {
+fn dependencies_are_exactly_serde_serde_json_flate2_the_protocol_and_dev_toml_and_self_sim() {
     let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
     let doc: toml::Table = text.parse().unwrap();
     let mut deps: Vec<&str> = doc["dependencies"].as_table().unwrap().keys().map(String::as_str).collect();
     deps.sort_unstable();
-    assert_eq!(deps, ["flate2", "serde", "serde_json"]);
+    assert_eq!(deps, ["flate2", "serde", "serde_json", "skydive-protocol"]);
     // Dev: toml, and the crate itself with `sim` (so plain test and clippy runs cover the sim).
     let dev = doc["dev-dependencies"].as_table().unwrap();
     let mut names: Vec<&str> = dev.keys().map(String::as_str).collect();

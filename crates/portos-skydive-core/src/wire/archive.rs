@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use serde_json::Value;
 
 /// A raw items page is cut before it would pass this many bytes (the reference's 262,144).
-pub const PAGE_SPLIT: usize = 262_144;
+pub const PAGE_SPLIT: usize = skydive_protocol::webrtc::HISTORY_FRAME_PAGE_SPLIT_BYTES;
 
 /// The raw JSON pages after applying `updates` (update objects, in commit order) to an empty store.
 /// A body that is not a JSON object is skipped.

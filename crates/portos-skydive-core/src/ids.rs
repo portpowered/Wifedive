@@ -1,7 +1,7 @@
 //! Newtypes for every identifier.
 
 /// Longest id, in UTF-8 bytes.
-pub const ID_MAX: usize = 64;
+pub const ID_MAX: usize = skydive_protocol::webrtc::DATA_CHANNEL_ID_MAX_BYTES;
 
 /// The id was longer than [`ID_MAX`] bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

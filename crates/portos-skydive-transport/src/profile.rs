@@ -11,10 +11,12 @@
 //! and a 1024×660 screen, as plan §7 requires until a Windows identity is
 //! recorded.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use skydive_protocol::{CreateSessionRequest, HistoryCursor, ReasoningEffort, SessionConfig, TransportOffer, webrtc};
 
 use crate::error::SkydiveError;
 
@@ -22,9 +24,9 @@ const RECORDED: &str = include_str!("../profiles/macos-recorded.json");
 const TEMPLATE: &str = include_str!("../profiles/macos-request-template.json");
 
 /// The largest offer SDP the app sends (10 MiB).
-pub const MAX_OFFER_SDP: usize = 10 << 20;
+pub const MAX_OFFER_SDP: usize = webrtc::REQUEST_MAX_OFFER_BYTES;
 /// The largest `session` object the app sends (8 MiB).
-pub const MAX_SESSION_BODY: usize = 8 << 20;
+pub const MAX_SESSION_BODY: usize = webrtc::REQUEST_MAX_SESSION_BYTES;
 /// The revision of the first-run state snapshot: the reference's empty store (`state.revision = 0`).
 pub const FIRST_RUN_REVISION: u64 = 0;
 
@@ -82,7 +84,7 @@ pub struct Profile {
     pub inspect: Size,
     pub video: VideoShape,
     pub audio: AudioShape,
-    template: Value,
+    template: CreateSessionRequest<'static>,
 }
 
 /// The parts of a session body that change from one session to the next.
@@ -121,7 +123,7 @@ impl Profile {
     pub fn macos_recorded() -> Result<Profile, SkydiveError> {
         let recorded: Recorded =
             serde_json::from_str(RECORDED).map_err(|e| SkydiveError::Setup(format!("profiles/macos-recorded.json: {e}")))?;
-        let template: Value =
+        let template =
             serde_json::from_str(TEMPLATE).map_err(|e| SkydiveError::Setup(format!("profiles/macos-request-template.json: {e}")))?;
         let headers = recorded.headers.into_iter().map(|(k, v)| (k, v.as_str().unwrap_or_default().to_owned())).collect();
         Ok(Profile {
@@ -140,35 +142,34 @@ impl Profile {
     }
 
     /// Asks the server for this reasoning effort (`session.computer.reasoning_effort`) in place of
-    /// the recording's `xhigh`. The server's accepted values are its own; a refusal shows when the
-    /// session is opened.
-    pub fn set_reasoning_effort(&mut self, effort: &str) {
-        self.template["session"]["computer"]["reasoning_effort"] = json!(effort);
+    /// the recording's `xhigh`.
+    pub fn set_reasoning_effort(&mut self, effort: ReasoningEffort) {
+        self.template.session.computer.reasoning_effort = effort;
     }
 
     /// The recorded request body, untouched but for [`Profile::set_reasoning_effort`].
     #[must_use]
-    pub fn template(&self) -> &Value {
+    pub fn template(&self) -> &CreateSessionRequest<'static> {
         &self.template
     }
 
     /// The template's own ids, history and snapshot: what the recording sent.
     #[must_use]
     pub fn template_init(&self) -> SessionInit {
-        let s = &self.template["session"];
-        let h = &s["history"];
+        let s = &self.template.session;
+        let h = &s.history;
         SessionInit {
-            dot_id: s["dot_id"].as_str().unwrap_or_default().to_owned(),
+            dot_id: s.dot_id.clone().into_owned(),
             history: HistoryRef {
-                id: h["id"].as_str().unwrap_or_default().to_owned(),
-                number: h["number"].as_u64().unwrap_or_default(),
-                resume: h["resume"].as_bool().unwrap_or_default(),
-                remaining_items: h["remaining_items"].as_u64().unwrap_or_default(),
-                last_item_sequence: h["last_item_sequence"].as_u64(),
+                id: h.id.clone().into_owned(),
+                number: h.number,
+                resume: h.resume,
+                remaining_items: h.remaining_items,
+                last_item_sequence: h.last_item_sequence,
             },
-            state_snapshot: s["state_snapshot"].clone(),
-            input: s["input"].as_array().cloned().unwrap_or_default(),
-            instant_connect: self.template["transport"]["instant_connect"].as_bool().unwrap_or_default(),
+            state_snapshot: s.state_snapshot.clone().into_owned(),
+            input: s.input.to_vec(),
+            instant_connect: self.template.transport.instant_connect.unwrap_or_default(),
             context: None,
         }
     }
@@ -217,37 +218,43 @@ impl Profile {
     /// recording's.
     #[must_use]
     pub fn with_sizes(&self, mut init: SessionInit, screen: Size, inspect: Size) -> SessionInit {
-        let recorded = self.template["session"]["context"].as_str().unwrap_or_default();
-        let rest = recorded.split_once('\n').map_or("", |(_, rest)| rest);
+        let rest = self.template.session.context.split_once('\n').map_or("", |(_, rest)| rest);
         let first = format!("Screen {}\u{d7}{}, inspect {}\u{d7}{}.", screen.width, screen.height, inspect.width, inspect.height);
         init.context = Some(if rest.is_empty() { first } else { format!("{first}\n{rest}") });
         init
     }
 
-    /// The `session` object for `init`.
+    /// The session for `init`: the recording's, with what changes from one session to the next.
+    #[must_use]
+    pub fn session<'a>(&'a self, init: &'a SessionInit) -> SessionConfig<'a> {
+        let recorded = &self.template.session;
+        let history = &init.history;
+        let mut state_snapshot = Cow::Borrowed(&init.state_snapshot);
+        if has_empty_deferred_tasks(&state_snapshot) {
+            omit_empty_deferred_tasks(state_snapshot.to_mut());
+        }
+        SessionConfig {
+            dot_id: init.dot_id.as_str().into(),
+            history: HistoryCursor {
+                id: history.id.as_str().into(),
+                number: history.number,
+                resume: history.resume,
+                retention_days: recorded.history.retention_days,
+                remaining_items: history.remaining_items,
+                last_item_sequence: history.last_item_sequence,
+            },
+            state_snapshot,
+            input: init.input.as_slice().into(),
+            context: init.context.as_deref().map_or_else(|| recorded.context.clone(), Cow::Borrowed),
+            ..recorded.clone()
+        }
+    }
+
+    /// [`Profile::session`] as JSON.
     #[must_use]
     pub fn session_body(&self, init: &SessionInit) -> Value {
-        let mut session = self.template["session"].clone();
-        session["dot_id"] = json!(init.dot_id);
-        session["history"]["id"] = json!(init.history.id);
-        session["history"]["number"] = json!(init.history.number);
-        session["history"]["resume"] = json!(init.history.resume);
-        session["history"]["remaining_items"] = json!(init.history.remaining_items);
-        match init.history.last_item_sequence {
-            Some(n) => session["history"]["last_item_sequence"] = json!(n),
-            None => {
-                if let Some(h) = session["history"].as_object_mut() {
-                    h.remove("last_item_sequence");
-                }
-            }
-        }
-        session["state_snapshot"] = init.state_snapshot.clone();
-        omit_empty_deferred_tasks(&mut session["state_snapshot"]);
-        session["input"] = Value::Array(init.input.clone());
-        if let Some(context) = &init.context {
-            session["context"] = json!(context);
-        }
-        session
+        // Its keys are strings and its numbers are whole, so it always has a JSON form.
+        serde_json::to_value(self.session(init)).unwrap_or_default()
     }
 
     /// The whole request body: `session`, and `transport` carrying the offer.
@@ -260,14 +267,12 @@ impl Profile {
         if session_len > MAX_SESSION_BODY {
             return Err(SkydiveError::TooLarge { what: "session body", size: session_len, limit: MAX_SESSION_BODY });
         }
-        let mut transport = self.template["transport"].clone();
-        transport["dcid"] = json!(self.data_channel_id);
-        transport["sdp"] = json!(offer_sdp);
-        if init.instant_connect {
-            transport["instant_connect"] = json!(true);
-        } else if let Some(object) = transport.as_object_mut() {
-            object.remove("instant_connect");
-        }
+        let transport = TransportOffer {
+            kind: self.template.transport.kind,
+            dcid: self.data_channel_id,
+            sdp: offer_sdp.into(),
+            instant_connect: init.instant_connect.then_some(true),
+        };
         serde_json::to_vec(&json!({"session": session, "transport": transport})).map_err(|e| SkydiveError::Setup(e.to_string()))
     }
 }
@@ -276,10 +281,14 @@ impl Profile {
 /// (`invalid_session`, param `session.state_snapshot.deferred_tasks.ids`):
 /// with no deferred tasks the key is left out. `deferred_files` may be `[]`.
 fn omit_empty_deferred_tasks(snapshot: &mut Value) {
-    let empty = snapshot.get("deferred_tasks").is_some_and(|d| d.get("ids").and_then(Value::as_array).is_none_or(Vec::is_empty));
+    let empty = has_empty_deferred_tasks(snapshot);
     if let Some(object) = snapshot.as_object_mut().filter(|_| empty) {
         object.remove("deferred_tasks");
     }
+}
+
+fn has_empty_deferred_tasks(snapshot: &Value) -> bool {
+    snapshot.get("deferred_tasks").is_some_and(|d| d.get("ids").and_then(Value::as_array).is_none_or(Vec::is_empty))
 }
 
 /// The reference's fresh-store `state_snapshot`: revision 0, no `last_update_id` (it is NULL in a
@@ -307,6 +316,11 @@ fn order_headers(mut headers: Vec<(String, String)>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recorded request body, as recorded.
+    fn recording() -> Value {
+        serde_json::from_str(TEMPLATE).unwrap()
+    }
 
     /// The context's size line comes from the caller's sizes; the default
     /// is the recording's Mac sizes.
@@ -382,7 +396,7 @@ mod tests {
         assert_eq!((p.video.profile_level_id.as_str(), p.video.sps_profile_level_id.as_str()), ("42e01f", "42001f"));
         assert_eq!((p.audio.payload_type, p.audio.clock_rate, p.audio.channels), (111, 48000, 2));
 
-        let s = &p.template()["session"];
+        let s = &recording()["session"];
         assert_eq!(s["type"], "skydive");
         assert_eq!(s["frame_telemetry"], true);
         assert_eq!(
@@ -393,7 +407,7 @@ mod tests {
         assert_eq!(c["platform"], "macos");
         assert_eq!(c["reasoning_effort"], "xhigh");
         let mut low = Profile::macos_recorded().unwrap();
-        low.set_reasoning_effort("low");
+        low.set_reasoning_effort(ReasoningEffort::Low);
         assert_eq!(low.session_body(&low.template_init())["computer"]["reasoning_effort"], "low", "the effort asked for is sent");
         assert_eq!(c["inspect"], true);
         assert_eq!(c["command_extensions"], json!(["confirm", "hangup"]), "the recording is left as recorded");
@@ -405,7 +419,7 @@ mod tests {
         assert_eq!(c["keyboard"]["symbolic_hotkeys"], json!(["space_left", "space_right"]));
         let keys: Vec<String> = (1..=20).map(|n| format!("f{n}")).chain(["help".to_owned()]).collect();
         assert_eq!(c["keyboard"]["keys"], json!(keys));
-        assert_eq!(p.template()["transport"], json!({"type": "webrtc", "instant_connect": true, "dcid": 0, "sdp": ""}));
+        assert_eq!(recording()["transport"], json!({"type": "webrtc", "instant_connect": true, "dcid": 0, "sdp": ""}));
     }
 
     /// Plan §7.1: the built body equals the recorded one except the
@@ -413,9 +427,10 @@ mod tests {
     #[test]
     fn built_body_equals_the_recording_but_ids_and_sdp() {
         let p = Profile::macos_recorded().unwrap();
+        assert!(serde_json::to_value(p.template()).unwrap() == recording(), "the protocol's request type loses a recorded field");
         let same: Value = serde_json::from_slice(&p.request_body(&p.template_init(), "").unwrap()).unwrap();
         // Only the empty `deferred_tasks` is left out.
-        let mut expected = p.template().clone();
+        let mut expected = recording();
         expected["session"]["state_snapshot"].as_object_mut().unwrap().remove("deferred_tasks");
         // Compare without dumping either session body on a mismatch.
         assert!(same.eq(&expected), "the reconnect body differs from the recording");
@@ -425,13 +440,13 @@ mod tests {
         assert_eq!(built["session"]["computer"]["command_extensions"], json!(["confirm", "hangup"]));
         assert_eq!(built["transport"]["sdp"], "v=0\r\n");
         assert_eq!(built["session"]["history"]["number"], 7);
-        assert!(built["session"]["history"]["id"].ne(&p.template()["session"]["history"]["id"]));
+        assert!(built["session"]["history"]["id"].ne(&recording()["session"]["history"]["id"]));
         let mut normalised = built.clone();
         normalised["transport"]["sdp"] = json!("");
-        normalised["session"]["history"] = p.template()["session"]["history"].clone();
-        normalised["session"]["state_snapshot"] = p.template()["session"]["state_snapshot"].clone();
+        normalised["session"]["history"] = recording()["session"]["history"].clone();
+        normalised["session"]["state_snapshot"] = recording()["session"]["state_snapshot"].clone();
         normalised["transport"]["instant_connect"] = json!(true); // fresh_init is a first connect
-        assert!(normalised.eq(p.template()), "the normalized first-connect body differs from the recording");
+        assert!(normalised.eq(&recording()), "the normalized first-connect body differs from the recording");
         // fresh_init keeps the recorded snapshot, minus the empty list.
         assert!(built["session"]["state_snapshot"].get("deferred_tasks").is_none());
     }

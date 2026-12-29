@@ -28,17 +28,17 @@ use crate::input::views::{Phase, Views};
 use crate::input::{Assembled, ChunkReady};
 use crate::input::{Overflow, OverflowSource};
 use crate::metrics::Histogram;
-use crate::time::{MonoTime, Now};
+use crate::time::{MonoTime, NS_PER_MS, Now};
 use crate::wire::types::{MemoryUpdate, MemoryUpdated, Out, RejectReason, TaskQuery, UpdateOutcome};
 
 /// Accepted updates waiting for the store; a full ring closes with `CLIENT_OVERLOADED`.
 pub const ACKS: usize = 16;
 /// Most chunks in one chunked update.
-pub const CHUNKS_MAX: u32 = 255;
+pub const CHUNKS_MAX: u32 = skydive_protocol::webrtc::MEMORY_CHUNK_MAX_COUNT;
 /// Most decoded bytes in one chunk.
-pub const CHUNK_BYTES_MAX: u32 = 32_768;
+pub const CHUNK_BYTES_MAX: u32 = skydive_protocol::webrtc::MEMORY_CHUNK_MAX_BYTES;
 /// An assembly with no new chunk for this long is dropped (O-S2).
-pub const CHUNK_STALL_NS: u64 = 10_000_000_000;
+pub const CHUNK_STALL_NS: u64 = skydive_protocol::webrtc::MEMORY_CHUNK_STALL_TIMEOUT_MS * NS_PER_MS;
 
 /// What Memory owns in phase A. Built on the stack for one `on_input` call and never stored, so the
 /// size gap between `Update` and the store reports costs nothing; boxing would allocate per message.

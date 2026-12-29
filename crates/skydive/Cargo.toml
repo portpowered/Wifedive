@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# The protocol's constants and message types, generated from `api/skydive/`. A workspace crate; nothing is
+# downloaded.
+skydive-protocol.workspace = true
 # The engine this crate is a facade over (design doc section 12, M1): the session, its loop and
 # its lanes, through `SessionDeps`. Workspace crates; nothing is downloaded.
 portos-skydive-session.workspace = true

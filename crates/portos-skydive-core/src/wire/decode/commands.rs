@@ -2,6 +2,8 @@
 
 use core::fmt::Write as _;
 
+use skydive_protocol::{CommandType, MouseButton, SymbolicHotkey};
+
 use super::super::json::Val;
 use super::super::json::text::SHORT;
 use super::super::types::{
@@ -54,23 +56,15 @@ fn command_update<const N: usize>(u: Val<'_>, arena: &mut BumpArena<N>, point_te
     let u = &u;
     let mut buf = [0u8; SHORT];
     let op = present(u, "op").and_then(Val::as_str).map(|s| s.short(&mut buf));
-    let op = match op {
-        Some("ready") => UpdateOp::Ready,
-        Some("begin") => UpdateOp::Begin,
-        Some("delta") => UpdateOp::Delta,
-        Some("cancelled") => UpdateOp::Cancelled,
-        // Missing, `null` or not a string is no op the protocol has either: the batch cannot be
-        // answered in order, so it closes like an unknown op (spec 2.3, F13), never a silent drop.
-        Some(_) | None => return Err(rej(RejectReason::UnknownOp)),
-    };
+    // Missing, `null` or not a string is no op the protocol has either: the batch cannot be
+    // answered in order, so it closes like an unknown op (spec 2.3, F13), never a silent drop.
+    let op = op.and_then(UpdateOp::named).ok_or(rej(RejectReason::UnknownOp))?;
     let command_id = req_id(u, "command_id", "updates[].command_id")?;
     let begins_typing = ink::preview(u, op, point_text)?;
     let command = if op == UpdateOp::Ready { Some(command(present(u, "command"), arena, point_text)?) } else { None };
     Ok(CommandUpdate { op, command_id, capture: capture(u), command, begins_typing })
 }
 
-/// `computer.click` and `computer.drag` buttons.
-const BUTTONS: [&str; 3] = ["left", "right", "middle"];
 /// `computer.confirm`: `0 < ms <= 10 000`, and each `at` coordinate in `0..=32 768` (plan 8.5).
 const CONFIRM_MS_MAX: f64 = 10_000.0;
 const CONFIRM_AT_MAX: f64 = 32_768.0;
@@ -108,51 +102,51 @@ fn command<const N: usize>(v: Option<Val<'_>>, arena: &mut BumpArena<N>, point_t
 
 /// Every refusal is `CmdErr::Bad`, so `failed/invalid_command` (plan 8.5, M8).
 fn parse_command<const N: usize>(ty: &str, c: &Obj<'_>, arena: &mut BumpArena<N>, point_text: &mut [u8]) -> Result<Command, CmdErr> {
+    // Without the `computer.` prefix too: unknown, so `failed/invalid_command`.
+    let Some(ty) = CommandType::named(ty) else { return Ok(Command::Unknown { type_name: IdStr::new_truncated(ty) }) };
     Ok(match ty {
-        "computer.move" => Command::Move { x: coord(present(c, "x"))?, y: coord(present(c, "y"))? },
-        "computer.click" => Command::Click { button: Some(one_of(c, "button", &BUTTONS, arena)?) },
-        "computer.drag" => Command::Drag { button: Some(one_of(c, "button", &BUTTONS, arena)?) },
-        "computer.press" => Command::Press { key: key(c, arena)? },
-        "computer.hold" => Command::Hold { key: key(c, arena)? },
-        "computer.release" => Command::Release,
-        "computer.text" => Command::Text { text: cmd_opt_str(c, "text", arena)?.ok_or(CmdErr::Bad)? },
-        "computer.hotkey" => {
+        CommandType::Move => Command::Move { x: coord(present(c, "x"))?, y: coord(present(c, "y"))? },
+        CommandType::Click => Command::Click { button: Some(one_of(c, "button", &MouseButton::NAMES, arena)?) },
+        CommandType::Drag => Command::Drag { button: Some(one_of(c, "button", &MouseButton::NAMES, arena)?) },
+        CommandType::Press => Command::Press { key: key(c, arena)? },
+        CommandType::Hold => Command::Hold { key: key(c, arena)? },
+        CommandType::Release => Command::Release,
+        CommandType::Text => Command::Text { text: cmd_opt_str(c, "text", arena)?.ok_or(CmdErr::Bad)? },
+        CommandType::Hotkey => {
             let name = hotkey(c, arena)?;
             // Some senders supply an initial query. Missing or unrelated fields are harmless.
-            let argument = if arena.get(name).eq_ignore_ascii_case(b"spotlight") {
+            let argument = if arena.get(name).eq_ignore_ascii_case(SymbolicHotkey::Spotlight.as_str().as_bytes()) {
                 present(c, "argument").and_then(Val::as_str).map(|s| s.alloc(arena)).transpose()?
             } else {
                 None
             };
             Command::Hotkey { name, argument }
         }
-        "computer.scroll" => Command::Scroll { dx: int(present(c, "dx"))?, dy: int(present(c, "dy"))? },
-        "computer.sleep" => Command::Sleep { ms: non_negative(c, "ms")? },
-        "computer.wait" => Command::Wait { timestamp: non_negative(c, "timestamp")? },
-        "computer.stop" => Command::Stop,
-        "computer.hangup" => Command::Hangup,
-        "computer.inspect" => only_type(c, Command::Inspect)?,
-        "computer.confirm" => confirm(c, arena)?,
-        "computer.confirm.cancel" => Command::ConfirmCancel,
-        "computer.ink" => Command::Ink(ink::ink(c, arena, point_text)?),
-        "computer.box" => draw(DrawForm::Box, c, arena, point_text)?,
-        "computer.fill" => draw(DrawForm::Fill, c, arena, point_text)?,
-        "computer.rect" => draw(DrawForm::Rect, c, arena, point_text)?,
-        "computer.line" => draw(DrawForm::Line, c, arena, point_text)?,
-        "computer.circle" => draw(DrawForm::Circle, c, arena, point_text)?,
-        "computer.arc" => draw(DrawForm::Arc, c, arena, point_text)?,
-        "computer.polyline" => draw(DrawForm::Polyline, c, arena, point_text)?,
-        "computer.label" => draw(DrawForm::Label, c, arena, point_text)?,
-        "computer.canvas" => draw(DrawForm::Canvas, c, arena, point_text)?,
-        "computer.platter" => draw(DrawForm::Platter, c, arena, point_text)?,
-        "computer.angle" => Command::Angle { degrees: req_num(c, "degrees")? },
-        "computer.annotations.clear" => only_type(c, Command::AnnotationsClear)?,
-        "computer.canvas.list" => Command::CanvasList,
-        "computer.task.activate" => Command::Task { action: TaskAction::Activate, task_id: task_id(c)? },
-        "computer.task.dismiss" => Command::Task { action: TaskAction::Dismiss, task_id: task_id(c)? },
-        "computer.task.finish" => Command::Task { action: TaskAction::Finish, task_id: task_id(c)? },
-        // Without the `computer.` prefix too: unknown, so `failed/invalid_command`.
-        _ => Command::Unknown { type_name: IdStr::new_truncated(ty) },
+        CommandType::Scroll => Command::Scroll { dx: int(present(c, "dx"))?, dy: int(present(c, "dy"))? },
+        CommandType::Sleep => Command::Sleep { ms: non_negative(c, "ms")? },
+        CommandType::Wait => Command::Wait { timestamp: non_negative(c, "timestamp")? },
+        CommandType::Stop => Command::Stop,
+        CommandType::Hangup => Command::Hangup,
+        CommandType::Inspect => only_type(c, Command::Inspect)?,
+        CommandType::Confirm => confirm(c, arena)?,
+        CommandType::ConfirmCancel => Command::ConfirmCancel,
+        CommandType::Ink => Command::Ink(ink::ink(c, arena, point_text)?),
+        CommandType::Box => draw(DrawForm::Box, c, arena, point_text)?,
+        CommandType::Fill => draw(DrawForm::Fill, c, arena, point_text)?,
+        CommandType::Rect => draw(DrawForm::Rect, c, arena, point_text)?,
+        CommandType::Line => draw(DrawForm::Line, c, arena, point_text)?,
+        CommandType::Circle => draw(DrawForm::Circle, c, arena, point_text)?,
+        CommandType::Arc => draw(DrawForm::Arc, c, arena, point_text)?,
+        CommandType::Polyline => draw(DrawForm::Polyline, c, arena, point_text)?,
+        CommandType::Label => draw(DrawForm::Label, c, arena, point_text)?,
+        CommandType::Canvas => draw(DrawForm::Canvas, c, arena, point_text)?,
+        CommandType::Platter => draw(DrawForm::Platter, c, arena, point_text)?,
+        CommandType::Angle => Command::Angle { degrees: req_num(c, "degrees")? },
+        CommandType::AnnotationsClear => only_type(c, Command::AnnotationsClear)?,
+        CommandType::CanvasList => Command::CanvasList,
+        CommandType::TaskActivate => Command::Task { action: TaskAction::Activate, task_id: task_id(c)? },
+        CommandType::TaskDismiss => Command::Task { action: TaskAction::Dismiss, task_id: task_id(c)? },
+        CommandType::TaskFinish => Command::Task { action: TaskAction::Finish, task_id: task_id(c)? },
     })
 }
 

@@ -53,36 +53,7 @@ pub struct Config {
 
 /// How hard the model thinks before it acts: the server's `reasoning_effort`. Less thinking
 /// answers sooner. Without one the call asks for what the recorded app asks for, [`Effort::Xhigh`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effort {
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Xhigh,
-}
-
-impl Effort {
-    pub const ALL: [Effort; 5] = [Effort::Minimal, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
-
-    /// The name the server is sent.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Effort::Minimal => "minimal",
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::Xhigh => "xhigh",
-        }
-    }
-
-    /// The effort named `name` (as [`Effort::as_str`] gives it).
-    #[must_use]
-    pub fn named(name: &str) -> Option<Effort> {
-        Effort::ALL.into_iter().find(|e| e.as_str() == name)
-    }
-}
+pub use skydive_protocol::ReasoningEffort as Effort;
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

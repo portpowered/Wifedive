@@ -23,6 +23,7 @@ use portos_skydive_core::wire::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use skydive_protocol::{ClientEventType, InkTool, SymbolicHotkey};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
@@ -224,12 +225,12 @@ fn inventory(rows: &BTreeMap<String, Row>, cases: &[Value]) {
     let mut names = KEY_NAMES.into_iter().collect::<BTreeSet<_>>();
     names.insert("interrupt");
     assert_eq!(variants("computer.press"), names);
-    let mut hotkeys = quoted(include_str!("../src/wire/hotkey.rs").split_once("const WHOLE:").unwrap().1.split_once("];").unwrap().0);
+    let mut hotkeys = BTreeSet::from(SymbolicHotkey::NAMES);
     let input = include_str!("../../portos-skydive-input/src/keymap.rs");
     assert_eq!(hotkeys, quoted(input.split_once("fn whole_hotkey(").unwrap().1.split_once("_ =>").unwrap().0));
     hotkeys.insert("unknown");
     assert_eq!(variants("computer.hotkey"), hotkeys);
-    let tools = quoted(include_str!("../src/wire/decode/ink.rs").split_once("const INK_TOOLS:").unwrap().1.split_once("];").unwrap().0);
+    let tools = BTreeSet::from(InkTool::NAMES);
     let ink: BTreeSet<_> = kinds("Ink").into_iter().filter_map(|n| n.strip_prefix("computer.ink.")).collect();
     assert_eq!(ink, tools);
     let overlay = include_str!("../../portos-skydive-overlay/src/ink.rs");
@@ -242,10 +243,7 @@ fn inventory(rows: &BTreeMap<String, Row>, cases: &[Value]) {
     let mut palette = quoted(overlay.split_once("const NAMED:").unwrap().1.split_once("\n];").unwrap().0);
     palette.insert("hex");
     assert_eq!(variants("palette"), palette);
-    let types = include_str!("../src/wire/types/outbound.rs");
-    let mut events = quoted(types.split_once("pub const fn type_name").unwrap().1.split_once("\n}").unwrap().0);
-    events.insert("memory.history.page");
-    assert_eq!(kinds("Event"), events);
+    assert_eq!(kinds("Event"), BTreeSet::from(ClientEventType::NAMES));
     let commands = include_str!("../src/wire/types/commands.rs");
     let tasks = enum_names(commands, "TaskAction");
     assert_eq!(rows["computer.task"].variants, tasks.iter().map(|f| f.to_lowercase()).collect());

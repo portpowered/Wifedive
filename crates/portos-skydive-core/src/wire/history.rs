@@ -9,14 +9,15 @@ use std::io::{Read as _, Write as _};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use skydive_protocol::{ClientEvent, HistoryPage};
 
 use super::types::{RejectReason, Rejected};
 use crate::ids::{EventIds, Revision};
 
 /// Header bytes before each slice.
-pub const FRAME_HEADER_LEN: usize = 24;
+pub const FRAME_HEADER_LEN: usize = skydive_protocol::webrtc::HISTORY_FRAME_HEADER_LEN;
 /// Largest gzip slice in one frame.
-pub const FRAME_CHUNK_MAX: usize = 32_768;
+pub const FRAME_CHUNK_MAX: usize = skydive_protocol::webrtc::HISTORY_FRAME_CHUNK_MAX_BYTES;
 
 /// Inflates a joined history stream with a hard output limit. This keeps an untrusted
 /// compressed message from expanding without bound in a diagnostic consumer.
@@ -97,21 +98,19 @@ pub fn encode_history(
 /// Split raw bytes before base64 encoding. A UTF-8 code point may straddle two chunks.
 fn legacy_chunks(origin: Revision, page: u64, raw: &[u8], ids: &mut EventIds) -> Result<Vec<HistoryPacket>, Rejected> {
     let chunks = raw.chunks(FRAME_CHUNK_MAX);
-    let count = chunks.len();
-    let mut packets = Vec::with_capacity(count);
+    let count = u32::try_from(chunks.len()).map_err(|_| Rejected::new(RejectReason::Oversized))?;
+    let mut packets = Vec::with_capacity(chunks.len());
     for (index, chunk) in chunks.enumerate() {
-        let text = format!(
-            concat!(
-                r#"{{"type":"memory.history.page","event_id":"{}","origin_revision":{},"page_index":{},"#,
-                r#""chunk_index":{},"chunk_count":{},"data":"{}"}}"#
-            ),
-            ids.next_id().as_str(),
-            origin.0,
-            page,
-            index,
-            count,
-            super::encode_base64(chunk)
-        );
+        let event_id = ids.next_id();
+        let event = ClientEvent::HistoryPage(HistoryPage {
+            event_id: event_id.as_str().into(),
+            origin_revision: origin.0,
+            page_index: page,
+            chunk_index: u32::try_from(index).map_err(|_| Rejected::new(RejectReason::Oversized))?,
+            chunk_count: count,
+            data: super::encode_base64(chunk).into(),
+        });
+        let text = serde_json::to_string(&event).map_err(|_| Rejected::new(RejectReason::InvalidJson))?;
         if text.len() > super::EVENT_MAX {
             return Err(Rejected::new(RejectReason::Oversized));
         }

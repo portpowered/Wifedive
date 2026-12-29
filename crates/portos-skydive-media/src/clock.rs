@@ -9,7 +9,7 @@
 //! the core's view of it can never disagree (plan §4, invariant I8).
 
 /// Milliseconds from the NTP epoch (1900-01-01) to the Unix epoch.
-pub const NTP_UNIX_OFFSET_MS: u64 = 2_208_988_800_000;
+pub const NTP_UNIX_OFFSET_MS: u64 = skydive_protocol::webrtc::TIMING_NTP_UNIX_OFFSET_MS;
 
 /// Nanoseconds in a millisecond.
 pub const NS_PER_MS: u64 = 1_000_000;

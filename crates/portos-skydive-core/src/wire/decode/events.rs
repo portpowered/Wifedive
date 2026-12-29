@@ -1,15 +1,14 @@
 //! The small server events whose fields the reference's decoder requires (plan 8.5, M8): a
 //! refusal here is [`RejectReason::BadEvent`], which closes the session `protocol_error`.
 
+use skydive_protocol::{InputDelivery, SafetyOutcome};
+
 use super::super::json::Val;
 use super::super::types::{Delivery, In, RejectReason, Rejected};
 use super::{Obj, opt_id, opt_text, present, rej, req_id};
 use crate::bounded::BumpArena;
 use crate::ids::IdStr;
 use crate::time::NtpMs;
-
-/// The reference's safety `Outcome` enum.
-const OUTCOMES: [&str; 4] = ["allowed", "blocked", "cancelled", "unavailable"];
 
 /// A field rejection of an event the reference decodes strictly becomes [`RejectReason::BadEvent`]
 /// (the field is named), and so does an id over 64 bytes, which we cannot keep: both close the
@@ -52,8 +51,8 @@ pub(super) fn inspect_started(o: &Obj<'_>) -> Result<In, Rejected> {
 /// `computer.safety.finished`: an outcome from the enum, and an explanation when `blocked`.
 pub(super) fn safety_finished(o: &Obj<'_>) -> Result<In, Rejected> {
     let check_id = req_id(o, "check_id", "check_id").map_err(strict)?;
-    let outcome = one_of(o, "outcome", &OUTCOMES).map_err(strict)?;
-    if outcome.as_str() == "blocked" && present(o, "explanation").is_none_or(|e| e.as_str().is_none()) {
+    let outcome = one_of(o, "outcome", &SafetyOutcome::NAMES).map_err(strict)?;
+    if outcome.as_str() == SafetyOutcome::Blocked.as_str() && present(o, "explanation").is_none_or(|e| e.as_str().is_none()) {
         return Err(bad("explanation"));
     }
     Ok(In::SafetyFinished { check_id, outcome: Some(outcome) })
@@ -76,7 +75,7 @@ pub(super) fn session_closed(o: &Obj<'_>) -> Result<In, Rejected> {
 
 /// `input.accepted`: the reference requires `delivery == "inference_transport"`.
 pub(super) fn input_accepted(o: &Obj<'_>) -> Result<In, Rejected> {
-    if !present(o, "delivery").and_then(Val::as_str).is_some_and(|d| d.eq_str("inference_transport")) {
+    if !present(o, "delivery").and_then(Val::as_str).is_some_and(|d| d.eq_str(InputDelivery::InferenceTransport.as_str())) {
         return Err(bad("delivery"));
     }
     Ok(In::InputAccepted {

@@ -98,7 +98,7 @@ jobs:
       # skydive-macos (ScreenCaptureKit capture) is not excluded: its tests run here, and its
       # capture test skips with a printed reason when the runner has no Screen Recording grant.
       - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci ${{ matrix.os == 'macos-latest' && '--exclude portos-skydive --exclude portos-skydive-session --exclude portos-skydive-media --exclude portos-skydive-input --exclude portos-skydive-overlay' || '' }}
-        timeout-minutes: 12
+        timeout-minutes: 20
       # A program that crashed says nothing in a test's output but its exit code: Windows' own record
       # names the module and the exception.
       - name: crashed programs (Windows event log)

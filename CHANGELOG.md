@@ -8,6 +8,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- The Skydive protocol is written down for clients in other languages: `api/skydive/` has an OpenAPI file for the
+  call that creates or re-establishes a session, an AsyncAPI file for every message on the data channel, and a
+  profile of the WebRTC connection, with a description of every field. There is a
+  [guide](docs/guides/skydive-protocol.md) and a [reference](docs/reference/skydive-protocol.md), and the client's own
+  types are generated from the same files (`skydive-protocol`). What the client sends does not change.
 - `skydive-roborock` reaches a TURN relay over TCP: `--turn "turn:host:port?transport=tcp"` for
   `join`, `answer` and `check`.
 - `droid-runner serve`: runs an agent that drives one device from a container, with nobody at the

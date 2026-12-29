@@ -1,5 +1,7 @@
 # Skydive as a library
 
+This guide is for Rust. To write a client in another language, see [the Skydive protocol](skydive-protocol.md).
+
 The `skydive` crate lets a program of yours give the model a screen and a pair of hands. You draw
 pictures into a **surface**; the model watches them and acts through an **input sink** you write.
 Nothing is written to disk unless you give the call a [store](#saved-stores), and nothing is sent
