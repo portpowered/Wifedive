@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use droid_model::{
-    Button, CallSetup, Effort, EndKind, Ended, Frame, InputError, InputSink, Key, Model, ModelError, Size, SkydiveAccess, SkydiveModel,
-    Stop,
+    Button, CallSetup, Effort, EndKind, Ended, Frame, InputError, InputSink, Key, Model, ModelCall, ModelError, Size, SkydiveAccess,
+    SkydiveModel, Stop,
 };
 use portos_testkit::skydive::{FakeServer, FakeSkydive, Reply, Script, Step};
 use serde_json::{Value, json};
@@ -183,20 +183,30 @@ fn saying_something_to_a_call_the_service_ended_says_the_call_has_ended() {
     drawing.stop();
 }
 
+fn hang_up() -> Value {
+    json!({"type": "computer.commands", "event_id": "event_commands", "batch_seq": 1, "updates": [
+        {"op": "ready", "command_id": "bye", "command": {"type": "computer.hangup"}}]})
+}
+
+/// Waits for the call to end.
+fn end_of(call: &dyn ModelCall) -> Ended {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        if let Some(ended) = call.state().ended {
+            return ended;
+        }
+        assert!(Instant::now() < deadline, "the end was never seen");
+        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    }
+}
+
 /// How the call ends when, once it has been told something, the service does `last`.
 fn ending(last: Step) -> Ended {
     let first_text = Step::AwaitClient { type_: "input.text.append".into(), timeout: LIMIT };
     let fake = FakeSkydive::start(Script { steps: vec![Step::SessionCreated, first_text, last], accept_text: true });
     let (setup, _presses, drawing) = setup(None);
     let call = SkydiveModel::new(on_loopback(fake.endpoint())).start(setup).unwrap();
-    let deadline = Instant::now() + LIMIT;
-    let ended = loop {
-        if let Some(ended) = call.state().ended {
-            break ended;
-        }
-        assert!(Instant::now() < deadline, "the end was never seen");
-        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
-    };
+    let ended = end_of(call.as_ref());
     call.end();
     drawing.stop();
     ended
@@ -204,10 +214,8 @@ fn ending(last: Step) -> Ended {
 
 #[test]
 fn an_ended_call_says_who_ended_it_and_why() {
-    let hang_up = json!({"type": "computer.commands", "event_id": "event_commands", "batch_seq": 1, "updates": [
-        {"op": "ready", "command_id": "bye", "command": {"type": "computer.hangup"}}]});
     let ended = |why, reason: &str| Ended { why, reason: reason.into() };
-    assert_eq!(ending(Step::SendFresh(hang_up)), ended(EndKind::HungUp, "hangup"));
+    assert_eq!(ending(Step::SendFresh(hang_up())), ended(EndKind::HungUp, "hangup"));
     for (said, why, reason) in [
         ("idle_timeout", EndKind::Idle, "server_idle_timeout"),
         ("session_expired", EndKind::Expired, "server_time_limit"),
@@ -218,6 +226,64 @@ fn an_ended_call_says_who_ended_it_and_why() {
     ] {
         assert_eq!(ending(Step::CloseFor(said)), ended(why, reason), "{said}");
     }
+}
+
+#[test]
+fn a_call_that_ends_as_it_opens_says_who_ended_it_too() {
+    let memory = tempfile::tempdir().unwrap();
+    let fake = FakeSkydive::start(Script::press_a());
+    let (first, presses, drawing) = setup(Some(memory.path()));
+    let call = SkydiveModel::new(on_loopback(fake.endpoint())).start(first).unwrap();
+    presses.recv_timeout(LIMIT).unwrap();
+    call.end();
+    drawing.stop();
+    // A call that goes on with a saved conversation waits a moment before it says anything.
+    for (last, why, reason) in [
+        (Step::SendFresh(hang_up()), EndKind::HungUp, "hangup"),
+        (Step::CloseFor("idle_timeout"), EndKind::Idle, "server_idle_timeout"),
+        (Step::CloseFor("policy_violation"), EndKind::Refused, "server_policy"),
+    ] {
+        let fake = FakeSkydive::start(Script { steps: vec![Step::SessionCreated, last], accept_text: true });
+        let (setup, _presses, drawing) = setup(Some(memory.path()));
+        let ended = match SkydiveModel::new(on_loopback(fake.endpoint())).start(setup) {
+            Err(ModelError::Closed(ended)) => ended,
+            Err(e) => panic!("{e:?}"),
+            // On a slow machine the call has been told something before it ends.
+            Ok(call) => end_of(call.as_ref()),
+        };
+        drawing.stop();
+        assert_eq!(ended, Ended { why, reason: reason.into() });
+    }
+}
+
+#[test]
+fn a_long_text_arrives_whole_in_several_messages() {
+    let fake = FakeSkydive::start(Script::input_text());
+    let (mut setup, _presses, drawing) = setup(None);
+    // One line that no message can hold, between others.
+    let long = format!("first\n{}\nlast", "é1".repeat(4000));
+    setup.instructions = long.clone();
+    let call = SkydiveModel::new(on_loopback(fake.endpoint())).start(setup).unwrap();
+    call.say(&long).unwrap();
+    let texts = || -> Vec<String> {
+        let sent = fake.received().into_iter().filter(|m| m["type"] == "input.text.append");
+        sent.map(|m| m["text"].as_str().unwrap().to_owned()).collect()
+    };
+    let deadline = Instant::now() + LIMIT;
+    while texts().iter().filter(|t| t.ends_with("last")).count() < 2 {
+        assert!(Instant::now() < deadline, "{:?}", texts().iter().map(String::len).collect::<Vec<_>>());
+        thread::sleep(Duration::from_millis(10)); // a poll interval inside a deadline loop
+    }
+    let texts = texts();
+    assert_eq!(texts.len(), 4);
+    assert!(texts[0].starts_with("first\n") && texts[1].starts_with("(This goes on where the last message stopped."));
+    let parts = texts[..2].iter().map(|t| {
+        let own = t.strip_prefix('(').map_or(t.as_str(), |t| t.split_once('\n').unwrap().1);
+        own.strip_suffix("\n(This goes on in the next message.)").unwrap_or(own)
+    });
+    assert_eq!(parts.collect::<String>(), long);
+    call.end();
+    drawing.stop();
 }
 
 #[test]

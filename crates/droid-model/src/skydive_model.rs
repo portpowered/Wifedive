@@ -145,8 +145,8 @@ fn model_error(e: &Error) -> ModelError {
     match (e.kind, reason) {
         // The server's own code, which the message quotes; without one a 429 is a busy server.
         (_, "SKYDIVE_BUSY") if message.contains("usage_limit") => ModelError::UsageLimit(message),
-        // A call that the service closed as it opened.
-        (ErrorKind::Transport, "server_policy" | "server") => ModelError::Refused(message),
+        // A call that was over as it opened. One that was lost can be made again.
+        (ErrorKind::Transport, label) if ended(label.into()).why != EndKind::Lost => ModelError::Closed(ended(label.into())),
         (_, "SKYDIVE_NO_ACCESS" | "SKYDIVE_CLIENT_OUTDATED" | "OFFER_REJECTED" | "ENDPOINT_REFUSED") => ModelError::Refused(message),
         (ErrorKind::NotSignedIn, _) => ModelError::SignInRefused(message),
         (ErrorKind::OutcomeUnknown, _) => ModelError::OutcomeUnknown(message),

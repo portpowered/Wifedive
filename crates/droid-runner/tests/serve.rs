@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::{Effort, EndKind, Key, ModelError};
+use droid_model::{Effort, EndKind, Ended, Key, ModelError};
 use droid_runner::apps::Tab;
 use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
@@ -106,6 +106,43 @@ fn a_container_told_to_stop_during_the_last_words_does_not_ask_for_another() {
     rig.stop.stop();
     rig.ends(ExitReason::AgentFinished);
     rig.voice.stick(false);
+
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND);
+    rig.stop.stop();
+    rig.ends(ExitReason::UserStopped);
+    rig.voice.stick(false);
+}
+
+#[test]
+fn a_call_that_the_agent_hangs_up_as_it_opens_is_not_made_again_either() {
+    let ended = |why, reason: &str| ModelError::Closed(Ended { why, reason: reason.into() });
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.fail_call(ended(EndKind::Expired, "server_time_limit"));
+    rig.model.fail_call(ended(EndKind::HungUp, "hangup"));
+    rig.model.drop_call("network_drop");
+    let exit = rig.ends(ExitReason::AgentFinished);
+    assert!(exit.message.starts_with("The agent hung up"), "{exit:?}");
+    assert_eq!(rig.model.calls(), 1, "no other one opened");
+}
+
+#[test]
+fn an_agent_that_is_called_again_and_again_with_nothing_to_do_ends_up_in_standby() {
+    let mut rig = Rig::working(&Plan::default());
+    for calls in 2..=3 {
+        rig.pass(MINUTE * 4);
+        rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+        rig.pass_until("another call", || rig.model.calls() == calls && rig.model.in_call());
+        rig.model.thinking(true);
+        rig.pass(SECOND * 5);
+        rig.model.thinking(false);
+    }
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::Standby);
 }
 
 #[test]

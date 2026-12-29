@@ -304,6 +304,9 @@ struct Run<'a> {
     spoke_at: Duration,
     spoken: u64,
     actions: u64,
+    /// The last call was ended because nothing happened. Until something does, the next one goes on with the same
+    /// quiet time.
+    idle_call: bool,
     /// When the device was last held: until then the model could not act.
     held_at: Duration,
     note: Option<String>,
@@ -362,6 +365,7 @@ impl<'a> Run<'a> {
             spoke_at: now,
             spoken: 0,
             actions: 0,
+            idle_call: false,
             held_at: now,
             note: None,
             home_since: None,
@@ -478,9 +482,10 @@ impl<'a> Run<'a> {
         let now = self.time.now();
         if self.stop.is_stopped() {
             // Another container would call an agent back that is done.
-            let end = match self.hung_up {
-                Some(_) => self.through(now),
-                None => End::now(ExitReason::Renew, "The container was told to stop"),
+            let end = if self.hung_up.or(self.ending).is_some() {
+                self.through(now)
+            } else {
+                End::now(ExitReason::Renew, "The container was told to stop")
             };
             return Err(End { hurry: true, ..end });
         }
@@ -838,7 +843,9 @@ impl<'a> Run<'a> {
                 for number in told {
                     self.started(number, now);
                 }
-                self.active_at = now;
+                if !self.idle_call {
+                    self.active_at = now;
+                }
                 self.early = None;
                 self.hold(Hold::NoModel, false);
                 if let Some(live) = &self.live {
@@ -930,7 +937,10 @@ impl<'a> Run<'a> {
     fn look_at_call(&mut self, now: Duration) {
         if let Some(state) = self.call.state() {
             let forgot = state.forgot;
-            if state.thinking || state.actions != self.actions {
+            let acts = state.actions != self.actions;
+            // A model that has just been called thinks about what it is told, and need not do anything.
+            if acts || state.thinking && !self.idle_call {
+                self.idle_call &= !acts;
                 self.actions = state.actions;
                 self.active_at = now;
             }
@@ -944,6 +954,7 @@ impl<'a> Run<'a> {
     /// What the end of a call means for the run. An `Ok` without `hung_up` is another call.
     fn call_ended(&mut self, Ended { why, reason }: Ended, now: Duration) -> Result<(), End> {
         self.actions = 0;
+        self.idle_call = why == EndKind::Idle;
         let what = if why == EndKind::HungUp { "hung up" } else { "dropped" };
         self.records.trace().row("model", json!({ "what": what, "why": reason }));
         match why {
@@ -1005,6 +1016,7 @@ impl<'a> Run<'a> {
     fn started(&mut self, number: usize, now: Duration) {
         let id = self.tasks.open().find(|t| t.number == number && t.status == TaskStatus::Queued).map(|t| t.id.clone());
         self.tasks.started(number);
+        self.idle_call = false;
         if let Some(id) = id {
             self.journal.note(EventKind::TaskChanged, "The agent started on a task", Some(&id));
         }
@@ -1069,10 +1081,15 @@ impl<'a> Run<'a> {
         self.live.as_ref().and_then(|live| live.speech.as_ref()).is_some_and(|speech| !speech.quiet())
     }
 
-    /// The end after the agent hung up. It is through with what it was told to do, or it would not have.
+    /// The end after the agent hung up or clicked End session. It is through with what it was told to do, or it would
+    /// not have.
     fn through(&mut self, now: Duration) -> End {
         self.settle_tasks(now);
-        End::new(ExitReason::AgentFinished, "The agent hung up")
+        if self.hung_up.is_some() {
+            return End::new(ExitReason::AgentFinished, "The agent hung up");
+        }
+        // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
+        End::new(ExitReason::UserStopped, "The agent ended the session")
     }
 
     /// Ends the session once the agent has clicked End session or hung up, and has said its last words.
@@ -1081,12 +1098,7 @@ impl<'a> Run<'a> {
         if self.speaking() && now.saturating_sub(since) < LAST_WORDS {
             return Ok(());
         }
-        if self.hung_up.is_some() {
-            return Err(self.through(now));
-        }
-        self.settle_tasks(now);
-        // To Port OS this is a person's stop: somebody asked for it, and nothing is left to carry on with.
-        Err(End::new(ExitReason::UserStopped, "The agent ended the session"))
+        Err(self.through(now))
     }
 
     /// Shows on the panel what holds the device, or else that the session is ending, that a text could not be said a

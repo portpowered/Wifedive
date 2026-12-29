@@ -9,6 +9,7 @@ use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::latency::Stage;
 use portos_skydive_core::systems::guard::QuietPeriods;
 use portos_skydive_core::systems::lifecycle::FATAL_ERRORS;
+use portos_skydive_core::systems::text_input::TEXT_MAX;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_session::edge::PicturesLane;
 use portos_skydive_session::edge::audio::{AudioStart, SourceAudio};
@@ -214,10 +215,10 @@ impl Attempts {
             return Err(Attempt::Refused(next));
         }
         if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty())
-            && let Err(e) = handle.say(text.clone(), TextSource::Typed)
+            && let Err(e) = say(handle, text)
         {
             let refused = self.refused_end(handle);
-            let failed = || Attempt::Failed(handle.status().reason.map_or_else(|| e.into(), |reason| ended_early(Some(reason))));
+            let failed = || Attempt::Failed(ending(handle).reason.map_or(e, |reason| ended_early(Some(reason))));
             return Err(refused.map_or_else(failed, Attempt::Refused));
         }
         Ok(())
@@ -284,6 +285,54 @@ pub fn start(config: Config) -> Result<Call, Error> {
     })
 }
 
+/// Ends each part of a long text but the last.
+const GOES_ON: &str = "\n(This goes on in the next message.)";
+/// Begins each part but the first: a part may begin in the middle of something that was quoted.
+const WENT_BEFORE: &str = "(This goes on where the last message stopped. If that was in the middle of something quoted, so is this.)\n";
+/// How long the rest of a long text waits for the call to have room for it.
+const ROOM_WAIT: Duration = Duration::from_secs(1);
+
+/// `text` in parts that the service takes: it takes no message over [`TEXT_MAX`] bytes. Cut between lines where the
+/// lines are short enough.
+fn parts(text: &str) -> Vec<String> {
+    const ROOM: usize = TEXT_MAX - GOES_ON.len() - WENT_BEFORE.len();
+    if text.len() <= TEXT_MAX {
+        return vec![text.to_owned()];
+    }
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let part = if rest.len() <= ROOM {
+            rest
+        } else {
+            let most = &rest[..rest.floor_char_boundary(ROOM)];
+            // A line break near the start would leave next to nothing in this part.
+            most.rfind('\n').filter(|at| *at >= ROOM / 2).map_or(most, |at| &most[..=at])
+        };
+        rest = &rest[part.len()..];
+        let before = if parts.is_empty() { "" } else { WENT_BEFORE };
+        let after = if rest.is_empty() { "" } else { GOES_ON };
+        parts.push(format!("{before}{part}{after}"));
+    }
+    parts
+}
+
+/// Says `text`, however long it is.
+fn say(handle: &SessionHandle, text: &str) -> Result<(), Error> {
+    let deadline = Instant::now() + ROOM_WAIT;
+    for (i, part) in parts(text).into_iter().enumerate() {
+        loop {
+            match handle.say(part.clone(), TextSource::Typed).map_err(Error::from) {
+                Ok(()) => break,
+                // Not from the start: that would be said twice.
+                Err(e) if i > 0 && e.kind == ErrorKind::Unavailable && Instant::now() < deadline => std::thread::sleep(LOOK),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Waits for the call to open, giving up when `stop` is set (looking at it every [`WATCH`]).
 fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> Result<(), Error> {
     let deadline = Instant::now() + open_timeout;
@@ -297,7 +346,7 @@ fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> 
             return Ok(());
         }
         if s.ended || s.phase == Phase::Closed {
-            return Err(ended_early(s.reason));
+            return Err(ended_early(ending(handle).reason.or(s.reason)));
         }
         let now = Instant::now();
         if now >= deadline {
@@ -327,12 +376,18 @@ fn await_refusal(handle: &SessionHandle, refusal: &RefusalWatch) -> SessionStatu
         seen = watch.wait_change(seen, LOOK);
         s = handle.status();
     }
-    if s.phase != Phase::Open && !s.ended {
-        let deadline = Instant::now() + STOP_WAIT;
-        while !s.ended && Instant::now() < deadline {
-            seen = watch.wait_change(seen, LOOK);
-            s = handle.status();
-        }
+    ending(handle)
+}
+
+/// The status of a call that is not open any more, once it has ended: why the server closed it is not known before.
+fn ending(handle: &SessionHandle) -> SessionStatus {
+    let watch = handle.watch();
+    let mut seen = 0;
+    let mut s = handle.status();
+    let deadline = Instant::now() + STOP_WAIT;
+    while s.phase != Phase::Open && !s.ended && Instant::now() < deadline {
+        seen = watch.wait_change(seen, LOOK);
+        s = handle.status();
     }
     s
 }
@@ -374,14 +429,14 @@ pub fn run(stop: &Stop, mut config: Config) -> Result<Report, Error> {
 }
 
 impl Call {
-    /// Says `text` to the model, as typed.
+    /// Says `text` to the model, as typed; one that is too long for a message in several.
     ///
     /// # Errors
     /// `Ended` once the call is over; `Unavailable` when the call is too busy to take it now.
     pub fn say(&self, text: &str) -> Result<(), Error> {
         let handle = lock(&self.handle);
         let handle = handle.as_ref().ok_or_else(|| Error::new(ErrorKind::Ended, "the call has ended"))?;
-        handle.say(text.to_owned(), TextSource::Typed).map_err(Error::from)
+        say(handle, text)
     }
 
     /// Audio packets submitted on the current call’s outgoing track.

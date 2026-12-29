@@ -113,7 +113,8 @@ Its tasks then count as done. The button does nothing while a person has the dev
 When the model hangs up the call itself, the session ends too, after the same last words: `AGENT_FINISHED`. Nobody
 calls it again. When the model's service ends the call, its reason decides: a call that has lasted as long as one
 can, or that broke, is made again, and so is an idle one unless a flow started the session. A call that was ended for
-a policy, or for a reason that this version does not know, ends the run with `MODEL_REFUSED`.
+a policy, or for a reason that this version does not know, ends the run with `MODEL_REFUSED`. It is the same for a call
+that ends as it opens. A call that is made again after an idle one does not start the ten quiet minutes anew.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
 are a MIDI controller, a notebook and what the agent is told (`crates/droid-apps`). MIDI and Notes are there when

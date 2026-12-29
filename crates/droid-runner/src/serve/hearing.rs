@@ -107,7 +107,12 @@ impl Talk {
             let power: f64 = frame.iter().map(|x| f64::from(*x).powi(2)).sum();
             #[allow(clippy::cast_precision_loss, reason = "960 at most")]
             let level = (power / frame.len() as f64).sqrt();
-            let floor = self.floor.map_or(level, |floor| level.min((floor * RISE).max(1.0)));
+            if level < 1.0 {
+                // The microphone was cut off: that says nothing about where it is.
+                self.loud = 0;
+                continue;
+            }
+            let floor = self.floor.map_or(level, |floor| level.min(floor * RISE)).max(FAINT / ABOVE);
             self.floor = Some(floor);
             self.loud = if level > FAINT.max(floor * ABOVE) { self.loud + 1 } else { 0 };
             speech |= self.loud >= LASTS;
@@ -133,6 +138,7 @@ mod tests {
             assert!(talk.hears(&frames(4000, 20)), "words over the fan");
             assert!(!talk.hears(&frames(600, 5)), "a gap between them");
         }
+        assert!(!talk.hears(&frames(0, 5)) && !talk.hears(&frames(600, 50)), "a gap in the sound is no quiet room");
         assert!(!talk.hears(&frames(100, 5)) && !talk.hears(&frames(150, 50)), "a rustle");
     }
 

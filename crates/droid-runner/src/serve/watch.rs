@@ -452,6 +452,9 @@ impl CallWatch {
                     tracing::warn!(error = %e, "the call to the model failed");
                     self.calling = None;
                     self.retry_at = now + RETRY;
+                    if let ModelError::Closed(ended) = e {
+                        return Ok(Some(CallNews::Ended(ended)));
+                    }
                     if let Some(fatal) = no_use(&e) {
                         return Err(fatal);
                     }
@@ -498,6 +501,6 @@ fn no_use(e: &ModelError) -> Option<Fatal> {
         ModelError::UsageLimit(_) => Some(fatal(ExitReason::UsageLimit, "The ChatGPT plan's allowance is used up")),
         ModelError::Refused(why) => Some(fatal(ExitReason::ModelRefused, format!("The model refused the call: {why}"))),
         ModelError::Setup(why) => Some(fatal(ExitReason::InternalError, format!("The call could not be set up: {why}"))),
-        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended => None,
+        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended | ModelError::Closed(_) => None,
     }
 }

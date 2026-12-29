@@ -147,6 +147,9 @@ pub enum ModelError {
     /// The call has ended, or the stop was set before it opened.
     #[error("the call has ended")]
     Ended,
+    /// The call ended like this before the model was told anything.
+    #[error("the call ended before it opened ({})", .0.reason)]
+    Closed(Ended),
     /// The memory folder cannot be used, or the call was set up wrong.
     #[error("the call could not be set up: {0}")]
     Setup(String),
