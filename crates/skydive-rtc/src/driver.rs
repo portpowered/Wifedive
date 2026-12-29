@@ -247,6 +247,12 @@ impl Driver {
         self.shared.channel_open.store(false, Ordering::Release);
         self.shared.ended.store(true, Ordering::Release);
         if !matches!(end, End::PeerGone) {
+            if self.texts.is_some() {
+                // What was said last is part of the goodbye. str0m makes packets of it as time passes.
+                self.send_texts();
+                let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
+                let _ = self.poll();
+            }
             // `disconnect` tells the other side nothing. A camera finds out by itself, as it always
             // has; a call has to end for its service at once.
             if self.texts.is_none() || self.rtc.close().is_err() {

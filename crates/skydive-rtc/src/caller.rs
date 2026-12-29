@@ -140,8 +140,8 @@ impl CallerSession {
         take(&self.audio)
     }
 
-    /// Sends `text` on the data channel, after those sent before it. One that has not left when the
-    /// session closes is lost.
+    /// Sends `text` on the data channel, after those sent before it. Those that wait when the
+    /// session closes go out before its goodbye, as far as the channel has room.
     ///
     /// # Errors
     /// [`RtcError::Closed`] while the channel isn't open, [`RtcError::Io`] (`WouldBlock`) when too

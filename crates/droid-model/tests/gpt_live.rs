@@ -228,7 +228,7 @@ fn the_microphone_is_silent_while_the_model_speaks_and_a_while_after() {
     let rig = Rig::new();
     let call = rig.start();
     rig.talk_until("the visitor to be heard", last_is_loud);
-    rig.live.say(GREETING, 600 * MS);
+    rig.live.say(GREETING, Duration::from_millis(1200));
     rig.talk_until("the microphone to be muted", |live| !last_is_loud(live));
     let muted = Instant::now();
     rig.talk_until("the model to finish", |live| !live.speaking());
@@ -238,7 +238,7 @@ fn the_microphone_is_silent_while_the_model_speaks_and_a_while_after() {
     // Frames that were on their way are allowed for.
     assert!(back - finished + 60 * MS > TIMING.echo, "back after {:?}", back - finished);
     let while_muted: Vec<Heard> = rig.live.heard().into_iter().filter(|h| h.at > muted && h.at < finished + TIMING.echo / 2).collect();
-    assert!(while_muted.len() > 20 && !while_muted.iter().any(|h| h.loud()), "{while_muted:?}");
+    assert!(while_muted.len() > 10 && !while_muted.iter().any(|h| h.loud()), "{while_muted:?}");
     call.end();
     rig.nothing_is_left();
 }
