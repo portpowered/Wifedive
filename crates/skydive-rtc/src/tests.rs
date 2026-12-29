@@ -13,7 +13,10 @@ use skydive_turn::fake::FakeTurnServer;
 use str0m::Candidate;
 
 use crate::codec::contains_idr;
-use crate::{MediaKind, MediaPacket, PacketPath, Streamer, StreamerSession, UdpPath, Viewer, ViewerOptions, ViewerSession};
+use crate::{
+    Answerer, AnswererSession, Caller, CallerSession, MediaKind, MediaPacket, PacketPath, RtcError, Streamer, StreamerSession, UdpPath,
+    Viewer, ViewerOptions, ViewerSession,
+};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const W: u32 = 320;
@@ -295,4 +298,90 @@ fn a_link_local_socket_answers_the_checks_of_its_peer() {
     media_flows(&session, &streamer);
     session.close();
     streamer.close();
+}
+
+fn call() -> (CallerSession, AnswererSession) {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let (caller, offer) = Caller::offer(Box::new(UdpPath::bind(host).unwrap())).unwrap();
+    let kinds: Vec<_> = offer.lines().filter_map(|l| l.strip_prefix("m=")).filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(kinds, ["audio", "video", "application"]);
+    assert!(offer.contains("a=sendonly") && offer.contains("typ host") && offer.contains("H264/90000"), "{offer}");
+    let (answerer, answer) = Answerer::answer(Box::new(UdpPath::bind(host).unwrap()), &offer).unwrap();
+    (caller.accept(&answer).unwrap(), answerer)
+}
+
+#[test]
+fn a_call_carries_pictures_sound_and_text_and_leaves_no_threads() {
+    let (caller, answerer) = call();
+    // Pushed before the session is up, and never again.
+    caller.push_frame(picture(0), W, H);
+    wait_until("the channel to open", || caller.channel_open() && answerer.channel_open());
+    let (frames, heard, said) = (answerer.frames(), answerer.audio(), caller.audio());
+    let (to_caller, to_answerer) = (caller.texts(), answerer.texts());
+    caller.send_text("one".into()).unwrap();
+    caller.send_text("two".into()).unwrap();
+    answerer.send_text("three".into());
+    assert_eq!(to_answerer.recv_timeout(DEADLINE).unwrap(), "one");
+    assert_eq!(to_answerer.recv_timeout(DEADLINE).unwrap(), "two");
+    assert_eq!(to_caller.recv_timeout(DEADLINE).unwrap(), "three");
+    let first = frames.recv_timeout(DEADLINE).unwrap();
+    assert_eq!((first.width, first.height), (W, H));
+
+    // The picture stands still: a keyframe asked for shows it again.
+    answerer.request_keyframe();
+    assert!(frames.recv_timeout(DEADLINE).is_ok());
+
+    let (mut n, mut by_caller, mut by_answerer) = (0, false, false);
+    wait_until("sound both ways", || {
+        caller.push_audio(&tone(n * 960));
+        answerer.push_audio(&tone(n * 960));
+        n += 1;
+        by_caller |= said.try_iter().any(|c| c.pcm.iter().any(|s| s.abs() > 1000));
+        by_answerer |= heard.try_iter().any(|c| c.pcm.iter().any(|s| s.abs() > 1000));
+        by_caller && by_answerer
+    });
+    let live = caller.live_threads();
+    assert_eq!(live.load(Ordering::SeqCst), 2);
+    caller.close();
+    assert_eq!(live.load(Ordering::SeqCst), 0, "threads left after close");
+    wait_until("the other side to notice", || answerer.gone());
+}
+
+#[test]
+fn a_caller_sends_few_pictures_however_many_it_is_given() {
+    let (caller, answerer) = call();
+    wait_until("both sides to connect", || caller.connected() && answerer.connected());
+    let frames = answerer.frames();
+    let started = Instant::now();
+    let (mut n, mut seen) = (0, 0u32);
+    while started.elapsed() < Duration::from_secs(1) {
+        caller.push_frame(picture(n), W, H);
+        n += 1;
+        seen += frames.try_iter().count() as u32;
+        thread::sleep(Duration::from_millis(5)); // the camera's pace
+    }
+    let most = started.elapsed().as_millis() as u32 / 125 + 2;
+    assert!((1..=most).contains(&seen), "{seen} of {n} pictures");
+}
+
+#[test]
+fn a_caller_learns_that_the_other_side_has_gone_and_keeps_what_it_said() {
+    let (caller, answerer) = call();
+    wait_until("the channel to open", || caller.channel_open() && answerer.channel_open());
+    assert!(!caller.gone());
+    answerer.send_text("goodbye".into());
+    let received = caller.texts();
+    assert_eq!(received.recv_timeout(DEADLINE).unwrap(), "goodbye");
+    drop(answerer);
+    wait_until("the caller to notice", || caller.gone());
+    assert!(!caller.connected() && !caller.channel_open());
+    assert!(matches!(caller.send_text("late".into()), Err(RtcError::Closed)));
+}
+
+#[test]
+fn a_bad_answer_is_an_sdp_error_that_quotes_nothing() {
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let (caller, _offer) = Caller::offer(Box::new(UdpPath::bind(host).unwrap())).unwrap();
+    let error = caller.accept("v=0 s3cret").err().unwrap();
+    assert!(matches!(error, RtcError::Sdp(_)) && !error.to_string().contains("s3cret"), "{error}");
 }

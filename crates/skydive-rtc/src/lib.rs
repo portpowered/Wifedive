@@ -1,22 +1,27 @@
 //! Blocking-thread WebRTC camera peers on str0m.
 //!
-//! Two peers, one per side of a robot's camera session:
+//! Two peers, one per side of a robot's camera session, and one that calls a model:
 //!
 //! - [`Viewer`] (the controller, the offerer): offers H.264 video to receive and Opus audio both
 //!   ways, decodes the robot's video with `OpenH264` and its audio with Opus, and sends audio back.
 //! - [`Streamer`] (the simulated robot, the answerer): answers that offer, encodes the pictures it
 //!   is given with `OpenH264` (constrained baseline, low latency) and sends them with its audio,
 //!   and decodes the audio it receives.
+//! - [`Caller`] (the offerer of a call to a model that watches and talks): sends H.264 video, Opus
+//!   audio both ways and text on a data channel.
 //!
 //! Each peer, once connected, is a network thread that owns the str0m state machine and the
 //! [`PacketPath`] its datagrams go through, plus a codec thread (the viewer's decoder, the
-//! streamer's encoder). Closing a session, or dropping it, stops and joins all of them.
+//! streamer's and the caller's encoder). Closing a session, or dropping it, stops and joins all of them.
 //!
 //! [`UdpPath::bind_with_stun`] adds a server-reflexive candidate learnt from a STUN server, for a
 //! signalling channel without trickle ICE.
 //!
 //! Nothing here logs SDP, ICE credentials or TURN credentials.
 
+#[cfg(any(test, feature = "test-util"))]
+mod answerer;
+mod caller;
 mod codec;
 mod driver;
 mod path;
@@ -31,7 +36,12 @@ use std::fmt;
 use std::io;
 use std::time::Instant;
 
+#[cfg(any(test, feature = "test-util"))]
+pub use answerer::{Answerer, AnswererSession};
+pub use caller::{Caller, CallerSession, EVENTS_CHANNEL};
 pub use path::{PacketPath, UdpPath};
+// In the signature of `PacketPath`.
+pub use str0m::Candidate;
 pub use streamer::{Streamer, StreamerSession};
 pub use viewer::{Viewer, ViewerOptions, ViewerSession};
 

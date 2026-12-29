@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use str0m::channel::ChannelId;
 use str0m::format::{Codec, PayloadParams};
 use str0m::media::{Frequency, KeyframeRequestKind, MediaKind as StrKind, MediaTime, Mid, Pt, Writer};
 use str0m::net::{Protocol, Receive};
@@ -33,6 +34,11 @@ pub(crate) const DECODE_QUEUE: usize = 64;
 /// Decoded audio chunks queued for the consumer (a second).
 pub(crate) const AUDIO_QUEUE: usize = 50;
 
+/// Texts queued for the data channel.
+pub(crate) const TEXTS_OUT: usize = 64;
+/// Received texts queued for the consumer. One that leaves more waiting has stopped reading.
+pub(crate) const TEXTS_IN: usize = 1024;
+
 /// A callback that sees received media.
 pub(crate) type PacketHook = Arc<Mutex<Option<Box<dyn FnMut(MediaPacket) + Send>>>>;
 
@@ -56,6 +62,10 @@ pub(crate) struct Shared {
     pub(crate) started: Instant,
     pub(crate) stop: AtomicBool,
     pub(crate) connected: AtomicBool,
+    /// The data channel can be written to.
+    pub(crate) channel_open: AtomicBool,
+    /// The network thread has ended.
+    pub(crate) ended: AtomicBool,
     /// The viewer wants the other side to send a keyframe (PLI).
     pub(crate) pli_wanted: AtomicBool,
     /// The other side asked the streamer for a keyframe.
@@ -79,6 +89,8 @@ impl Shared {
             started: Instant::now(),
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
+            channel_open: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             pli_wanted: AtomicBool::new(false),
             keyframe_requested: AtomicBool::new(false),
             last_picture_ms: AtomicU64::new(0),
@@ -177,6 +189,17 @@ pub(crate) struct Inbound {
     pub(crate) on_packet: Option<PacketHook>,
 }
 
+/// The session's data channel, on the network thread.
+pub(crate) struct Texts {
+    pub(crate) label: &'static str,
+    /// `None` on the answering side until the channel opens.
+    pub(crate) id: Option<ChannelId>,
+    pub(crate) outgoing: Receiver<String>,
+    /// Taken from `outgoing`, but the channel had no room for it.
+    pub(crate) unsent: Option<String>,
+    pub(crate) incoming: SyncSender<String>,
+}
+
 /// The network thread's state.
 pub(crate) struct Driver {
     pub(crate) role: &'static str,
@@ -187,6 +210,7 @@ pub(crate) struct Driver {
     pub(crate) video_mid: Option<Mid>,
     pub(crate) audio_mid: Option<Mid>,
     pub(crate) inbound: Inbound,
+    pub(crate) texts: Option<Texts>,
     /// The decoder's queue overflowed: the next unit it gets must resync.
     video_gap: bool,
     last_pli: Option<Instant>,
@@ -209,18 +233,25 @@ impl Driver {
             video_mid: None,
             audio_mid: None,
             inbound: Inbound { video: None, audio: None, on_packet: None },
+            texts: None,
             video_gap: false,
             last_pli: None,
         }
     }
 
-    /// Runs the session until it is closed or fails, then says goodbye to the other side.
+    /// Runs the session until it is closed or fails, then says goodbye to the other side of a call.
     pub(crate) fn run(mut self) {
         let end = self.drive();
         tracing::debug!(role = self.role, "skydive-rtc: session ended: {end}");
         self.shared.connected.store(false, Ordering::Relaxed);
+        self.shared.channel_open.store(false, Ordering::Release);
+        self.shared.ended.store(true, Ordering::Release);
         if !matches!(end, End::PeerGone) {
-            self.rtc.disconnect();
+            // `disconnect` tells the other side nothing. A camera finds out by itself, as it always
+            // has; a call has to end for its service at once.
+            if self.texts.is_none() || self.rtc.close().is_err() {
+                self.rtc.disconnect();
+            }
             let _ = self.poll();
         }
     }
@@ -241,6 +272,7 @@ impl Driver {
             }
             if connected {
                 self.send_outgoing();
+                self.send_texts();
                 self.keyframes();
             } else {
                 while self.outgoing.try_recv().is_ok() {}
@@ -344,6 +376,27 @@ impl Driver {
                     }
                 }
             }
+            Event::ChannelOpen(id, label) => {
+                if let Some(texts) = &mut self.texts
+                    && label == texts.label
+                {
+                    texts.id = Some(id);
+                    self.shared.channel_open.store(true, Ordering::Release);
+                }
+            }
+            Event::ChannelData(data) => {
+                if let Some(texts) = &self.texts
+                    && texts.id == Some(data.id)
+                    && let Ok(text) = String::from_utf8(data.data)
+                    && let Err(TrySendError::Full(_)) = texts.incoming.try_send(text)
+                {
+                    // Leaving one out could lose the one that matters.
+                    return Some(End::Failed("nobody reads the data channel".into()));
+                }
+            }
+            Event::ChannelClose(id) if self.texts.as_ref().is_some_and(|t| t.id == Some(id)) => {
+                self.shared.channel_open.store(false, Ordering::Release);
+            }
             Event::KeyframeRequest(_) => self.shared.keyframe_requested.store(true, Ordering::Relaxed),
             Event::PeerStats(stats) => {
                 let ice = stats.selected_candidate_pair.and_then(|pair| pair.current_round_trip_time);
@@ -380,6 +433,22 @@ impl Driver {
                 tracing::debug!(role = self.role, "skydive-rtc: {codec:?} not sent: {e}");
             } else if codec == Codec::Opus {
                 self.shared.outgoing_audio.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    /// Writes the texts that wait, in order, as far as the channel has room.
+    fn send_texts(&mut self) {
+        let Some(texts) = &mut self.texts else { return };
+        let Some(mut channel) = texts.id.and_then(|id| self.rtc.channel(id)) else { return };
+        while let Some(text) = texts.unsent.take().or_else(|| texts.outgoing.try_recv().ok()) {
+            match channel.write(false, text.as_bytes()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    texts.unsent = Some(text);
+                    return;
+                }
+                Err(e) => tracing::debug!(role = self.role, "skydive-rtc: text not sent: {e}"),
             }
         }
     }
