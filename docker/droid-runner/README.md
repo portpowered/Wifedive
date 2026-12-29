@@ -182,7 +182,7 @@ The run holds no key and no address for it. It sends its WebRTC offer to
 the greeting, the first task and the tools. The answer says when the session ends, in place of the time in
 `RUN_CONFIG`. Sound and pictures then go straight to OpenAI. The call has to be open a minute after the run started.
 
-- **Echo.** While the model speaks, and 0.8 seconds longer, it hears silence in place of the microphone.
+- **Echo.** While the model's voice plays, and 0.8 seconds longer, it hears silence in place of the microphone.
 - **Greeting.** The first thing it says must have the words "automated assistant". If not, it is asked once to say
   `greeting`. If it still does not, the run ends with `MODEL_REFUSED`.
 - **Hanging up.** It calls `end_call` with a note, may finish its goodbye (20 seconds at most), and the run ends with
@@ -192,8 +192,9 @@ the greeting, the first task and the tools. The answer says when the session end
 - **One call.** Another call would know nothing of the first, and greet the visitor again. So a call that is lost, or
   that did not open, ends the run (`MODEL_LOST`), and no exit asks for another container: one that is told to stop
   ends with `INTERNAL_ERROR`. A call that OpenAI does not take ends with `MODEL_REFUSED`.
-- **Nothing is recorded.** There is no film, and what is said is neither in the log, the trace nor the events. The
-  note is in `runner.json` only. Between sessions the model remembers nothing.
+- **Nothing is recorded.** There is no film, and what is said is neither in the log, the trace nor the events. Nor are
+  the owner's tasks in the log or the trace. The note is in `runner.json` only. Between sessions the model remembers
+  nothing.
 
 ## The agent's folder
 

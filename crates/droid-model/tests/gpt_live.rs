@@ -86,6 +86,11 @@ impl Rig {
     }
 
     fn with(timing: Timing) -> Rig {
+        Rig::with_speaker(timing, Duration::ZERO)
+    }
+
+    /// One whose speaker still plays for as long as `behind` when it is given something.
+    fn with_speaker(timing: Timing, behind: Duration) -> Rig {
         let live = FakeLive::new();
         let held = Arc::new(());
         let paths = Arc::downgrade(&held);
@@ -110,6 +115,7 @@ impl Rig {
                 // The closure owns it.
                 debug_assert!(Arc::strong_count(&holds) > 1);
                 let _ = play.send(pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+                behind
             })),
             end_call: Some(Box::new(move |note| drop(tell.send(note)))),
             greeting: Some(GREETING.into()),
@@ -233,6 +239,23 @@ fn the_microphone_is_silent_while_the_model_speaks_and_a_while_after() {
     assert!(back - finished + 60 * MS > TIMING.echo, "back after {:?}", back - finished);
     let while_muted: Vec<Heard> = rig.live.heard().into_iter().filter(|h| h.at > muted && h.at < finished + TIMING.echo / 2).collect();
     assert!(while_muted.len() > 20 && !while_muted.iter().any(|h| h.loud()), "{while_muted:?}");
+    call.end();
+    rig.nothing_is_left();
+}
+
+#[test]
+fn a_speaker_that_is_behind_keeps_the_microphone_silent_for_longer() {
+    let behind = 600 * MS;
+    let rig = Rig::with_speaker(TIMING, behind);
+    let call = rig.start();
+    rig.talk_until("the visitor to be heard", last_is_loud);
+    rig.live.say(GREETING, 400 * MS);
+    rig.talk_until("the microphone to be muted", |live| !last_is_loud(live));
+    rig.talk_until("the model to finish", |live| !live.speaking());
+    let finished = Instant::now();
+    rig.talk_until("the visitor to be heard again", last_is_loud);
+    let back = finished.elapsed();
+    assert!(back + 60 * MS > TIMING.echo + behind, "back after {back:?}");
     call.end();
     rig.nothing_is_left();
 }

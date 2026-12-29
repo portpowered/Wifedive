@@ -64,7 +64,7 @@ pub(super) struct Session {
     /// The service has confirmed the end.
     closed: bool,
     channel_was_open: bool,
-    /// When the model's voice last sounded.
+    /// When the model's voice last sounds: what has come may still have to be played.
     voice_at: Option<Instant>,
     /// When the model last spoke, by its voice or its words.
     spoke_at: Option<Instant>,
@@ -202,14 +202,13 @@ impl Session {
     /// Plays the model's voice, and notes when it speaks.
     fn play(&mut self, now: Instant) {
         for chunk in self.sound.try_iter() {
+            let left = self.speaker.as_mut().map_or(Duration::ZERO, |speaker| speaker(&chunk.pcm));
             if level(&chunk.pcm) >= VOICE {
-                self.voice_at = Some(now);
-                self.spoke_at = Some(now);
+                // It sounds until then, and what counts from its end does not begin before.
+                self.voice_at = Some(now + left);
+                self.spoke_at = Some(now + left);
                 self.greeting.spoke();
                 self.shared.state().speech += 1;
-            }
-            if let Some(speaker) = &mut self.speaker {
-                speaker(&chunk.pcm);
             }
         }
     }
@@ -269,7 +268,7 @@ impl Session {
                 }
             }
             ServerEvent::Said(words) => {
-                self.spoke_at = Some(Instant::now());
+                self.spoke_at = self.spoke_at.max(Some(Instant::now()));
                 self.greeting.said(&words);
                 self.shared.state().speech += 1;
             }

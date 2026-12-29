@@ -1150,10 +1150,15 @@ impl<'a> Run<'a> {
         (held.is_some() || music.is_some()).then_some([held, music])
     }
 
+    /// `text` as the trace may have it: nothing of a visit is kept, and a task can name the visitor.
+    fn traced<'t>(&self, text: &'t str) -> Option<&'t str> {
+        (!self.talks).then_some(text)
+    }
+
     /// Says something to the model, if it is there.
     fn tell(&mut self, text: &str) -> bool {
         let ok = self.call.say(text);
-        self.records.trace().row("told", json!({ "text": text, "ok": ok }));
+        self.records.trace().row("told", json!({ "text": self.traced(text), "ok": ok }));
         ok
     }
 
@@ -1267,7 +1272,7 @@ impl<'a> Run<'a> {
         let note = live.slot.held().map(|h| h.why().to_owned()).or(ending).or_else(|| live.speech.as_ref()?.trouble()).or(task);
         if note != self.note {
             live.app.set_note(note.clone());
-            self.records.trace().row("note", json!({ "text": note }));
+            self.records.trace().row("note", json!({ "text": note.as_deref().and_then(|note| self.traced(note)) }));
             self.note = note;
         }
     }

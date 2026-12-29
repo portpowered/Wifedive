@@ -52,7 +52,8 @@ impl Greeting {
 
     /// Some of what the model says, in words.
     pub(super) fn said(&mut self, words: &str) {
-        self.spoke = true;
+        // Words come after the voice: once it was asked again, these may be the last ones of what it said before.
+        self.spoke |= self.stage == Stage::First;
         if self.stage == Stage::Done {
             return;
         }
@@ -103,7 +104,9 @@ mod tests {
         let Verdict::Ask(ask) = greeting.finished() else { panic!("not asked") };
         assert!(ask.ends_with(own), "{ask}");
         assert_eq!(greeting.finished(), Verdict::Fine, "it hasn't answered yet");
-        greeting.said(" Assistant here"); // not joined to what it said before
+        greeting.said(" Assistant here"); // the end of what it said before, and not joined to it
+        assert_eq!(greeting.finished(), Verdict::Fine, "it still hasn't answered");
+        greeting.spoke();
         assert_eq!(greeting.finished(), Verdict::Refuse);
         assert_eq!(greeting.finished(), Verdict::Fine, "refused once");
     }

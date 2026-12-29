@@ -15,6 +15,7 @@ mod skydive_model;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub use gpt_live::{GptLiveModel, OpenPath, PlaceCall, PlacedCall, Timing};
 pub use skydive::{
@@ -31,7 +32,8 @@ pub type Writes = Box<dyn FnMut(&str) + Send>;
 pub type Sent = Box<dyn FnMut(&[u8], bool) + Send>;
 
 /// Is given the model's own voice as it comes: 48 kHz mono, mostly 20 ms at a time, silence included.
-pub type Speaker = Box<dyn FnMut(&[i16]) + Send>;
+/// Says how long it is until all of it so far has been played: what comes late delays the rest.
+pub type Speaker = Box<dyn FnMut(&[i16]) -> Duration + Send>;
 
 /// Is told once that the model wants to hang up, with the note it leaves (empty when it left none).
 /// The call ends by itself, once the model has finished speaking.

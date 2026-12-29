@@ -116,12 +116,11 @@ impl Desk {
     ///
     /// # Errors
     /// [`RobotError::SoundBusy`]: the speaker takes whole sounds only, or its line is down. The piece is lost.
-    pub fn talk(&self, pcm: &[i16]) -> Result<(), RobotError> {
+    pub fn talk(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
         if !self.line.connected() {
             return Err(RobotError::SoundBusy);
         }
-        self.mixer.talk(&self.line, pcm);
-        Ok(())
+        Ok(self.mixer.talk(&self.line, pcm))
     }
 
     fn add(&self, voice: Voice) -> Result<Begun, RobotError> {

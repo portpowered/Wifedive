@@ -181,6 +181,8 @@ fn a_later_task_is_told_and_nothing_is_said_while_a_person_has_the_camera() {
     rig.ends(ExitReason::UserStopped);
     assert_eq!(rig.saved().unwrap().state.note, None);
     assert!(!rig.wrote(EventKind::Error, "could not be heard"));
+    let kept = format!("{:?}{:?}", rig.recorded("logs"), rig.recorded("traces"));
+    assert!(!kept.contains("ask for their name"), "{kept}");
 }
 
 #[test]

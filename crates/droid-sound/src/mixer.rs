@@ -327,14 +327,17 @@ impl Mix {
     }
 
     /// Goes on with speech that is made while it plays. The first of it waits [`SOON`], for the rest to be there in
-    /// time also when it comes a little unevenly; so does what comes after a gap.
-    pub(crate) fn talk(&mut self, samples: &[i16], now: Instant) {
+    /// time also when it comes a little unevenly; so does what comes after a gap. Returns how long it is until all of it
+    /// has been played.
+    pub(crate) fn talk(&mut self, samples: &[i16], now: Instant) -> Duration {
         if let Some(voice) = self.voices.iter_mut().find(|v| v.kind == Kind::Speech && !v.leaving) {
             voice.samples.drain(..voice.cursor);
             voice.cursor = 0;
             voice.samples.extend_from_slice(samples);
+            voice.start.saturating_duration_since(now) + length(&voice.samples)
         } else {
             self.add(Voice::new(Kind::Speech, samples.to_vec(), now + SOON));
+            SOON + length(samples)
         }
     }
 
@@ -477,12 +480,12 @@ impl Mixer {
         state.whole(kind, samples, Instant::now())
     }
 
-    /// Goes on with speech that is made while it plays.
-    pub(crate) fn talk<L: Line + 'static>(&self, line: &Arc<L>, samples: &[i16]) {
+    /// Goes on with speech that is made while it plays. Returns how long it is until all of it has been played.
+    pub(crate) fn talk<L: Line + 'static>(&self, line: &Arc<L>, samples: &[i16]) -> Duration {
         self.work(line);
         let mut state = self.state();
         state.wake(line.as_ref());
-        state.talk(samples, Instant::now());
+        state.talk(samples, Instant::now())
     }
 
     /// Starts the thread, once.
@@ -556,19 +559,25 @@ mod tests {
         let mut mix = Mix::default();
         let start = Instant::now();
         let at = |n: u32| start + PERIOD * n;
-        mix.talk(&[1000; FRAME], at(0));
+        assert_eq!(mix.talk(&[1000; FRAME], at(0)), SOON + PERIOD);
         let mut played = Vec::new();
         for n in 0..12 {
             // The fourth piece comes 60 ms late, with those after it.
             match n {
                 4..=6 => {}
-                7 => (0..4).for_each(|_| mix.talk(&[1000; FRAME], at(n))),
-                _ => mix.talk(&[1000; FRAME], at(n)),
+                7 => (0..4).for_each(|_| {
+                    mix.talk(&[1000; FRAME], at(n));
+                }),
+                _ => {
+                    mix.talk(&[1000; FRAME], at(n));
+                }
             }
             played.push(mix.frame(at(n)).unwrap()[0]);
         }
         assert_eq!(played[..5], [0; 5], "it waits for more");
         assert_eq!(played[5..], [1000; 7]);
+        // Thirteen pieces have come and seven were played: the next one ends well after it comes.
+        assert_eq!(mix.talk(&[1000; FRAME], at(12)), PERIOD * 7);
     }
 
     #[derive(Default)]

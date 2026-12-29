@@ -70,14 +70,14 @@ pub fn speaker(slot: Arc<DeviceSlot>, journal: Journal) -> Speaker {
     let mut phrases = Phrases::default();
     let mut failed = false;
     Box::new(move |pcm| {
-        let Some(piece) = phrases.take(pcm) else { return };
-        if let Err(e) = slot.talk(&piece)
-            && slot.held().is_none()
-            && !std::mem::replace(&mut failed, true)
-        {
-            tracing::warn!(error = %e, "the speaker does not take the agent's voice");
-            journal.note(EventKind::Error, "The agent could not be heard: the device's speaker did not take its voice", None);
-        }
+        let Some(piece) = phrases.take(pcm) else { return Duration::ZERO };
+        slot.talk(&piece).unwrap_or_else(|e| {
+            if slot.held().is_none() && !std::mem::replace(&mut failed, true) {
+                tracing::warn!(error = %e, "the speaker does not take the agent's voice");
+                journal.note(EventKind::Error, "The agent could not be heard: the device's speaker did not take its voice", None);
+            }
+            Duration::ZERO
+        })
     })
 }
 

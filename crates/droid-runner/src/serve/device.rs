@@ -221,11 +221,11 @@ impl DeviceSlot {
         drop(before);
     }
 
-    /// Goes on with speech that is made while it plays ([`Desk::talk`]).
+    /// Goes on with speech that is made while it plays ([`Desk::talk`]), and says how long all of it still plays.
     ///
     /// # Errors
     /// Something silences the device, or its speaker does not take sound as it is made.
-    pub fn talk(&self, pcm: &[i16]) -> Result<(), RobotError> {
+    pub fn talk(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
         self.free_desk()?.talk(pcm)
     }
 
