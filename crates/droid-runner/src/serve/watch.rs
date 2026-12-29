@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use droid_devices::{DeviceDriver, OpenDevice, OpenError};
-use droid_model::{CallSetup, CallState, Model, ModelCall, ModelError, Stop};
+use droid_model::{CallSetup, CallState, EndKind, Ended, Model, ModelCall, ModelError, Stop};
 use portos_cloud::agent_runs::ExitReason;
 
 /// How long either connection may be gone.
@@ -198,8 +198,8 @@ impl CameraWatch {
 /// What changed about the call.
 pub enum CallNews {
     Open,
-    /// The call dropped, for this reason; it is being made again.
-    Dropped(String),
+    /// The call has ended like this. It is made again unless the run ends for it.
+    Ended(Ended),
 }
 
 /// How long the run waits for the call's thread: it answers in much less unless the call is stuck.
@@ -248,7 +248,7 @@ impl Line {
     }
 
     fn gone(&mut self) {
-        self.state.ended.get_or_insert_with(|| "its thread ended".into());
+        self.state.ended.get_or_insert_with(|| Ended { why: EndKind::Lost, reason: "its thread ended".into() });
     }
 
     fn look(&mut self) {
@@ -452,6 +452,9 @@ impl CallWatch {
                     tracing::warn!(error = %e, "the call to the model failed");
                     self.calling = None;
                     self.retry_at = now + RETRY;
+                    if let ModelError::Closed(ended) = e {
+                        return Ok(Some(CallNews::Ended(ended)));
+                    }
                     if let Some(fatal) = no_use(&e) {
                         return Err(fatal);
                     }
@@ -462,11 +465,11 @@ impl CallWatch {
             }
         } else if let Some(call) = &mut self.call {
             call.look();
-            if let Some(reason) = call.state.ended.clone() {
+            if let Some(ended) = call.state.ended.clone() {
                 self.lost_since.get_or_insert(now);
                 self.retry_at = now + RETRY;
                 self.ending = self.call.take().map(Line::end);
-                return Ok(Some(CallNews::Dropped(reason)));
+                return Ok(Some(CallNews::Ended(ended)));
             }
             if call.stalled() {
                 self.lost_since.get_or_insert(now);
@@ -498,6 +501,6 @@ fn no_use(e: &ModelError) -> Option<Fatal> {
         ModelError::UsageLimit(_) => Some(fatal(ExitReason::UsageLimit, "The ChatGPT plan's allowance is used up")),
         ModelError::Refused(why) => Some(fatal(ExitReason::ModelRefused, format!("The model refused the call: {why}"))),
         ModelError::Setup(why) => Some(fatal(ExitReason::InternalError, format!("The call could not be set up: {why}"))),
-        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended => None,
+        ModelError::Unavailable(_) | ModelError::OutcomeUnknown(_) | ModelError::Ended | ModelError::Closed(_) => None,
     }
 }

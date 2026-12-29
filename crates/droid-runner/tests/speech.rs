@@ -56,7 +56,7 @@ fn an_agent_that_ends_the_session_says_goodbye_first() {
     assert!(!rig.over(), "it has not said it yet");
     rig.voice.stick(false);
     until("both sentences", || rig.said(&["Good night.", "Sleep well."]));
-    rig.ends(ExitReason::UserStopped);
+    rig.ends(ExitReason::AgentFinished);
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn an_agent_that_cannot_get_its_goodbye_out_ends_the_session_all_the_same() {
     rig.clicks(PanelButton::EndSession);
     rig.clicks(PanelButton::EndSession);
     rig.pass(SECOND * 21);
-    rig.ends(ExitReason::UserStopped);
+    rig.ends(ExitReason::AgentFinished);
     assert!(rig.said(&[]));
 }
 
@@ -86,7 +86,7 @@ fn a_key_that_runs_out_during_the_goodbye_does_not_keep_the_session_open() {
     until("the voice to be at work", || rig.voice.asked() == ["Good night."]);
     rig.clicks(PanelButton::EndSession);
     rig.clicks(PanelButton::EndSession);
-    rig.ends(ExitReason::UserStopped);
+    rig.ends(ExitReason::AgentFinished);
 }
 
 #[test]
@@ -300,7 +300,9 @@ fn a_run_ends_in_time_with_a_voice_that_hangs() {
 fn a_droid_with_no_voice_is_told_so() {
     let rig = Rig::working(&Plan { speaks: false, ..Plan::default() });
     assert!(rig.model.told()[0].contains("You cannot speak"));
-    assert!(!rig.model.write("Hello."), "nobody listens");
+    rig.writes("Hello.");
+    rig.pass(SECOND * 5);
+    assert!(rig.said(&[]) && rig.voice.asked().is_empty(), "nothing says it");
 }
 
 #[test]

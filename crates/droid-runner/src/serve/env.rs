@@ -47,6 +47,10 @@ struct RawConfig {
     effort: Option<String>,
     #[serde(default)]
     apps: Option<Vec<String>>,
+    #[serde(default)]
+    started_by_flow: bool,
+    #[serde(default)]
+    input: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +78,7 @@ enum Urls {
 
 /// A run's settings and keys.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "independent facts about one run, not one state")]
 pub struct RunEnv {
     pub run_id: String,
     pub run_number: u64,
@@ -92,6 +97,10 @@ pub struct RunEnv {
     pub effort: Option<Effort>,
     /// The names of the apps that are on, as they were sent; `None` from a Port OS that cannot turn any off.
     pub apps: Option<Vec<String>>,
+    /// A flow started the session, and nobody steers it. Otherwise a person did.
+    pub started_by_flow: bool,
+    /// The message that caused the session, as JSON on one line: information for the agent.
+    pub input: Option<String>,
     /// The agent has no name of its own yet.
     pub ask_for_name: bool,
     pub api_url: String,
@@ -194,6 +203,8 @@ impl RunEnv {
             },
             effort,
             apps: config.apps,
+            started_by_flow: config.started_by_flow,
+            input: config.input.and_then(one_line),
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
             model_runtime,
@@ -226,6 +237,17 @@ impl RunEnv {
             all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
         }
         all
+    }
+}
+
+/// The session's input, which is sent as JSON text, without the line breaks that text may have. What is not JSON
+/// becomes a JSON string.
+fn one_line(input: serde_json::Value) -> Option<String> {
+    match input {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) if text.trim().is_empty() => None,
+        serde_json::Value::String(text) => Some(serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)).to_string()),
+        sent_as_it_is => Some(sent_as_it_is.to_string()),
     }
 }
 
@@ -327,6 +349,21 @@ mod tests {
             let error = with(&format!(r#""effort":"{effort}""#)).err().unwrap_or_else(|| unreachable!("{effort} was taken"));
             assert!(error.variable == "RUN_CONFIG" && !error.to_string().contains(effort), "{error}");
         }
+    }
+
+    #[test]
+    fn a_run_knows_whether_a_flow_started_it_and_with_what() {
+        let with = |more: &str| {
+            let mut vars = variables();
+            vars.insert("RUN_CONFIG", format!(r#"{{"sessionExpiresAt":"2026-12-25T18:05:00Z"{more}}}"#));
+            let env = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+            (env.started_by_flow, env.input)
+        };
+        assert_eq!(with(""), (false, None), "a Port OS that does not say so");
+        let sent = r#","startedByFlow":true,"input":"{\n \"body\": {\"value\": \"a\\nb\"}\n}","somethingNew":1"#;
+        assert_eq!(with(sent), (true, Some(r#"{"body":{"value":"a\nb"}}"#.into())), "on one line");
+        assert_eq!(with(r#","input":"not\nJSON""#).1.as_deref(), Some(r#""not\nJSON""#));
+        assert_eq!(with(r#","input":" ""#).1, None);
     }
 
     #[test]

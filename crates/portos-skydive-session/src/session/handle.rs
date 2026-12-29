@@ -165,6 +165,9 @@ impl Watch {
     #[must_use]
     pub fn status(&self) -> SessionStatus {
         let changes = self.cell.changes();
+        // Before the state: once it says that the session has ended, the state read next is the final one, whose reason
+        // is the server's own.
+        let ended = self.cell.ended();
         let last = self.cell.get();
         let state =
             last.map_or(UiState { phase: Phase::Connecting, reason: None, paused: false, busy: false, thinking: false }, |l| l.state);
@@ -184,7 +187,7 @@ impl Watch {
             ink_drawn: self.ink_drawn.as_ref().map_or(0, |count| count.load(Ordering::Relaxed)),
             end_reason: self.flags.end_reason(),
             notice: self.notice,
-            ended: self.cell.ended(),
+            ended,
             opened: self.cell.reached(Phase::Open),
             changes,
             timings: self.timeline.timings(),

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use skydive::{Button, Config, Credentials, Error, ErrorKind, InputError, InputSink, Key, Store};
 
-use crate::{CallSetup, CallState, Model, ModelCall, ModelError};
+use crate::{CallSetup, CallState, EndKind, Ended, Model, ModelCall, ModelError};
 
 /// How to reach Skydive.
 pub enum SkydiveAccess {
@@ -118,7 +118,7 @@ impl ModelCall for SkydiveCall {
             thinking: status.thinking && !status.ended,
             actions: status.actions,
             forgot: self.0.notice().is_some(),
-            ended: status.ended.then(|| status.reason.unwrap_or_else(|| "closed".into())),
+            ended: status.ended.then(|| ended(status.reason.unwrap_or_else(|| "closed".into()))),
         }
     }
 
@@ -127,12 +127,26 @@ impl ModelCall for SkydiveCall {
     }
 }
 
+/// What an end that the library calls `reason` means.
+fn ended(reason: String) -> Ended {
+    let why = match reason.as_str() {
+        "hangup" => EndKind::HungUp,
+        "server_policy" | "server" => EndKind::Refused,
+        "server_idle_timeout" => EndKind::Idle,
+        "server_time_limit" => EndKind::Expired,
+        _ => EndKind::Lost,
+    };
+    Ended { why, reason }
+}
+
 fn model_error(e: &Error) -> ModelError {
     let message = e.to_string();
     let reason = e.reason.as_deref().unwrap_or_default();
     match (e.kind, reason) {
         // The server's own code, which the message quotes; without one a 429 is a busy server.
         (_, "SKYDIVE_BUSY") if message.contains("usage_limit") => ModelError::UsageLimit(message),
+        // A call that was over as it opened. One that was lost can be made again.
+        (ErrorKind::Transport, label) if ended(label.into()).why != EndKind::Lost => ModelError::Closed(ended(label.into())),
         (_, "SKYDIVE_NO_ACCESS" | "SKYDIVE_CLIENT_OUTDATED" | "OFFER_REJECTED" | "ENDPOINT_REFUSED") => ModelError::Refused(message),
         (ErrorKind::NotSignedIn, _) => ModelError::SignInRefused(message),
         (ErrorKind::OutcomeUnknown, _) => ModelError::OutcomeUnknown(message),

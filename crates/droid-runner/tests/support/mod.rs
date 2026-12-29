@@ -146,6 +146,10 @@ pub struct Plan {
     pub effort: Option<Effort>,
     /// The apps that are on, if Port OS says so.
     pub apps: Option<&'static [&'static str]>,
+    /// A flow started the session.
+    pub by_flow: bool,
+    /// What started it, as JSON.
+    pub input: Option<&'static str>,
 }
 
 impl Default for Plan {
@@ -160,6 +164,8 @@ impl Default for Plan {
             replaced: Replaced::default(),
             effort: None,
             apps: None,
+            by_flow: false,
+            input: None,
         }
     }
 }
@@ -186,6 +192,8 @@ impl Rig {
             replaced: plan.replaced.clone(),
             effort: plan.effort,
             apps: plan.apps.map(|on| on.iter().map(|name| (*name).to_owned()).collect()),
+            started_by_flow: plan.by_flow,
+            input: plan.input.map(Into::into),
             ask_for_name: plan.name.is_empty(),
             api_url: String::new(),
             model_runtime: "SCRIPTED".into(),

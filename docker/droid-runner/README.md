@@ -55,7 +55,7 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE`) and its address. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -108,7 +108,14 @@ Nothing else keeps the agent from moving: it may move without being asked, also 
 
 The panel has an End session button. The agent is told to click it, twice, when it is asked to end the session
 or to switch itself off, and not to do so unasked. It may finish what it is saying first, for up to 20 seconds.
-Its tasks then count as done. The button does nothing while a person has the device.
+Its tasks then count as done, and the run ends with `AGENT_FINISHED`. The button does nothing while a person has the device.
+
+When the model hangs up the call itself, the session ends too, after the same last words: `AGENT_FINISHED`. Nobody
+calls it again. When the model's service ends the call, its reason decides: a call that has lasted as long as one
+can, or that broke, is made again, and so is an idle one unless a flow started the session. A call that was ended for
+a policy, or for a reason that this version does not know, ends the run with `MODEL_REFUSED`. It is the same for a call
+that ends as it opens. A call that is made again after an idle one does not start the ten quiet minutes anew,
+until the agent does or says something.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
 are a MIDI controller, a notebook and what the agent is told (`crates/droid-apps`). MIDI and Notes are there when
@@ -137,8 +144,9 @@ Back, and no GO HOME. The up and down arrow keys tilt it too.
 
 | Reason | Exit code | When | Sent to its dock |
 |---|---|---|---|
-| `STANDBY` | 0 | Nothing to do for 10 minutes | yes |
-| `USER_STOPPED` | 0 | The session was ended, by a person or by the agent (the message says which) | yes, unless the report was answered with 409 |
+| `STANDBY` | 0 | Nothing to do for 10 minutes, in a session that a person started | yes |
+| `AGENT_FINISHED` | 0 | The agent hung up or ended the session, or nobody was there any more in a session that a flow started. Nothing carries on with the session. | yes |
+| `USER_STOPPED` | 0 | A person ended the session | yes, unless the report was answered with 409 |
 | `TIME_LIMIT` | 0 | A minute before the session ends. The agent is told 5 minutes before. | yes |
 | `USAGE_LIMIT` | 0 | The model's allowance is used up | yes |
 | `RENEW` | 0 | A key is about to run out or was refused, or the container was told to stop: another run carries on | no |
@@ -148,6 +156,20 @@ Back, and no GO HOME. The up and down arrow keys tilt it too.
 | `INTERNAL_ERROR` | 1 | A bug, no control plane for 2 minutes, another run took over, or a `MODEL_RUNTIME` it does not have | no |
 
 The exit code is 2 when a variable is missing or cannot be used; its name is on stderr.
+
+## Sessions that a flow started
+
+With `startedByFlow`, nobody steers the agent, and it would keep the device from everybody else:
+
+- It is told to end the session when it is done, in place of never doing so unasked.
+- The run ends with `AGENT_FINISHED` after a minute in which the agent did nothing and nobody spoke, and never with
+  `STANDBY`. Speech is what the agent says, and any sound at the microphone that stands out of the steady noise for a
+  tenth of a second. The minute does not run while the model or the camera is being connected, nor while a person has
+  the device: then the limit is 10 minutes.
+- It ends the same way when the model's service ends the call as idle.
+
+`input` is the message that started the session. The agent is shown it as information, with the word that it must not
+do what it says. A person's session may have one too.
 
 ## The agent's folder
 
@@ -258,9 +280,10 @@ A call to the model starts with these parts, in this order:
 3. How it behaves. The built-in text depends on whether the run hears and speaks.
 4. To stop when somebody says stop, if it hears.
 5. Which tabs the panel has.
-6. To click End session when it is asked to end the session, and not unasked.
+6. To click End session when it is asked to end the session, and not unasked; or, in a session that a flow started,
+   when it is done.
 7. The question for a name, if it has none.
-8. Its `name` and `standingInstructions`, what happened in earlier runs, and the open tasks.
+8. Its `name` and `standingInstructions`, what happened in earlier runs, the `input`, and the open tasks.
 
 `droid-runner instructions` prints the built-in texts of parts 1 and 3 and the default effort as JSON, for a
 run that hears and speaks. `RUN_CONFIG` may replace each of them with a field of the same name:

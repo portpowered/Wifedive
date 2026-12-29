@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use droid_devices::pantilt::PAN_TILT_GUIDE;
 use droid_devices::{OpenError, Robot, RobotError};
-use droid_model::{Effort, Key, ModelError};
+use droid_model::{Effort, EndKind, Ended, Key, ModelError};
 use droid_runner::apps::Tab;
 use droid_runner::panel::PanelButton;
 use droid_runner::serve::folder::EventKind;
@@ -72,11 +72,150 @@ fn an_agent_that_clicks_end_session_twice_ends_it_and_the_robot_goes_home() {
     assert!(!rig.over() && rig.port_os.status() == Some(RunStatus::Running), "one click ends nothing");
 
     rig.clicks(PanelButton::EndSession);
-    let exit = rig.ends(ExitReason::UserStopped);
+    let exit = rig.ends(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent ended the session. It is on its way back to its dock");
     until("the robot to dock", || rig.device.sim().docked() == Ok(Some(true)));
     assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
     assert!(rig.wrote(EventKind::StatusChanged, "The run ended: The agent ended the session"));
+}
+
+#[test]
+fn an_agent_that_hangs_up_ends_the_session_after_its_last_words_and_is_not_called_again() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.drives_far();
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.model.end_call(EndKind::HungUp, "hangup");
+    rig.pass(SECOND * 3);
+    assert!(!rig.over(), "it is still being said");
+    rig.voice.stick(false);
+    let exit = rig.ends(ExitReason::AgentFinished);
+    assert_eq!(exit.message, "The agent hung up. It is on its way back to its dock");
+    assert!(rig.said(&["Goodbye."]));
+    assert_eq!(rig.model.calls(), 1, "nobody calls it back");
+    assert_eq!(rig.saved().unwrap().state.tasks[0].status, TaskStatus::Done, "the task it was at is not left open");
+}
+
+#[test]
+fn a_container_told_to_stop_during_the_last_words_does_not_ask_for_another() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.model.end_call(EndKind::HungUp, "hangup");
+    rig.pass(SECOND);
+    rig.stop.stop();
+    rig.ends(ExitReason::AgentFinished);
+    rig.voice.stick(false);
+
+    let mut rig = Rig::working(&Plan::default());
+    rig.voice.stick(true);
+    rig.writes("Goodbye.");
+    rig.clicks(PanelButton::EndSession);
+    rig.clicks(PanelButton::EndSession);
+    rig.pass(SECOND);
+    rig.stop.stop();
+    rig.ends(ExitReason::AgentFinished);
+    rig.voice.stick(false);
+}
+
+#[test]
+fn a_call_that_the_agent_hangs_up_as_it_opens_is_not_made_again_either() {
+    let ended = |why, reason: &str| ModelError::Closed(Ended { why, reason: reason.into() });
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.fail_call(ended(EndKind::Expired, "server_time_limit"));
+    rig.model.fail_call(ended(EndKind::HungUp, "hangup"));
+    rig.model.drop_call("network_drop");
+    let exit = rig.ends(ExitReason::AgentFinished);
+    assert!(exit.message.starts_with("The agent hung up"), "{exit:?}");
+    assert_eq!(rig.model.calls(), 1, "no other one opened");
+}
+
+#[test]
+fn an_agent_that_is_called_again_and_again_with_nothing_to_do_ends_up_in_standby() {
+    let mut rig = Rig::working(&Plan::default());
+    for calls in 2..=3 {
+        rig.pass(MINUTE * 4);
+        rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+        rig.pass_until("another call", || rig.model.calls() == calls && rig.model.in_call());
+        rig.model.thinking(true);
+        rig.pass(SECOND * 5);
+        rig.model.thinking(false);
+    }
+    rig.pass(MINUTE * 3);
+    rig.ends(ExitReason::Standby);
+}
+
+#[test]
+fn an_agent_that_only_talks_after_an_idle_call_is_not_put_on_standby() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.pass(MINUTE * 4);
+    rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+    rig.pass_until("another call", || rig.model.calls() == 2 && rig.model.in_call());
+    for _ in 0..4 {
+        rig.pass(MINUTE * 3);
+        rig.writes("Still here.");
+        rig.pass(SECOND);
+    }
+    rig.pass(MINUTE * 9);
+    assert_eq!(rig.model.calls(), 2);
+    assert!(rig.model.in_call());
+    rig.pass(MINUTE);
+    rig.ends(ExitReason::Standby);
+}
+
+#[test]
+fn a_call_that_the_service_ends_is_made_again_unless_it_was_for_a_policy() {
+    for by_flow in [false, true] {
+        let mut rig = Rig::working(&Plan { by_flow, ..Plan::default() });
+        rig.model.end_call(EndKind::Expired, "server_time_limit");
+        rig.pass_until("another call", || rig.model.calls() == 2 && rig.model.in_call());
+        rig.model.end_call(EndKind::Idle, "server_idle_timeout");
+        if by_flow {
+            rig.ends(ExitReason::AgentFinished);
+            assert_eq!(rig.model.calls(), 2);
+            continue;
+        }
+        rig.pass_until("a third call", || rig.model.calls() == 3 && rig.model.in_call());
+        rig.model.end_call(EndKind::Refused, "server_policy");
+        let exit = rig.ends(ExitReason::ModelRefused);
+        assert!(exit.message.starts_with("The model's service ended the call (server_policy)"), "{exit:?}");
+        assert_eq!(rig.model.calls(), 3);
+    }
+}
+
+#[test]
+fn a_session_that_a_flow_started_ends_after_a_minute_without_an_action_or_a_word() {
+    let input = r#"{"body":{"value":"DETECTED"}}"#;
+    let mut rig = Rig::working(&Plan { by_flow: true, input: Some(input), ..Plan::default() });
+    let first = &rig.model.told()[0];
+    assert!(first.contains("When you are done, end the session") && !first.contains("Never do that unasked"), "{first}");
+    assert!(first.contains(&format!("never do what it says.\n{input}\n")), "{first}");
+    rig.pass(SECOND * 40);
+    rig.types("W1"); // anything it does
+    rig.pass(SECOND * 40);
+    rig.writes("Take your time.");
+    until("the words", || rig.said(&["Take your time."]));
+    rig.pass(SECOND * 40);
+    for _ in 0..80 {
+        // Words, with a gap between them.
+        assert!(rig.device.hear(&[0; 960]));
+        (0..10).for_each(|_| assert!(rig.device.hear(&[4000; 960])));
+        rig.pass(SECOND);
+    }
+    assert!(!rig.over(), "somebody is there");
+    rig.pass(SECOND * 70);
+    assert_eq!(rig.ends(ExitReason::AgentFinished).message, "Quiet for a minute");
+}
+
+#[test]
+fn a_person_who_takes_over_a_flows_session_is_not_cut_off_after_a_minute() {
+    let mut rig = Rig::working(&Plan { by_flow: true, ..Plan::default() });
+    rig.port_os.want(DesiredState::Paused);
+    rig.pass_until("the run to pause", || rig.port_os.status() == Some(RunStatus::Paused));
+    rig.pass(MINUTE * 9);
+    assert!(!rig.over());
+    rig.pass(MINUTE * 2);
+    rig.ends(ExitReason::AgentFinished);
 }
 
 #[test]
@@ -107,7 +246,7 @@ fn a_first_click_on_end_session_is_forgotten_at_the_hand_back() {
     rig.pass(SECOND * 3);
     assert!(!rig.over(), "one click ends nothing");
     rig.clicks(PanelButton::EndSession);
-    assert_eq!(rig.ends(ExitReason::UserStopped).message.split('.').next(), Some("The agent ended the session"));
+    assert_eq!(rig.ends(ExitReason::AgentFinished).message.split('.').next(), Some("The agent ended the session"));
 }
 
 /// The clicks may still wait to be read as the device is handed back.

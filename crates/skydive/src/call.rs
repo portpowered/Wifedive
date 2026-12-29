@@ -8,11 +8,14 @@ use portos_skydive_core::input::bus::CloseReason;
 use portos_skydive_core::input::views::Phase;
 use portos_skydive_core::latency::Stage;
 use portos_skydive_core::systems::guard::QuietPeriods;
+use portos_skydive_core::systems::lifecycle::FATAL_ERRORS;
+use portos_skydive_core::systems::text_input::TEXT_MAX;
 use portos_skydive_core::wire::types::TextSource;
 use portos_skydive_session::edge::PicturesLane;
 use portos_skydive_session::edge::audio::{AudioStart, SourceAudio};
 use portos_skydive_session::edge::overlay::FakeOverlay;
 use portos_skydive_session::edge::store::fallback::{self, Fallback};
+use portos_skydive_session::edge::ui::server_label;
 use portos_skydive_session::session::{OutputOptions, RefusalWatch, Session, SessionDeps, SessionHandle, SessionStatus};
 use portos_skydive_transport::Profile;
 use portos_skydive_transport::str0m_transport::Str0mConfig;
@@ -66,7 +69,9 @@ pub struct Status {
     pub frames_sent: u64,
     pub frames_dropped: u64,
     pub ended: bool,
-    /// Why it ended, once it has: `user_stop`, `hangup`, `connection_lost`, `server`, ...
+    /// Why it ended, once it has: `user_stop`, `hangup` (the model ended the call), `connection_lost`,
+    /// `protocol_error`, ... When the server closed it: `server_idle_timeout`, `server_time_limit` (one call lasts
+    /// no longer), `server_policy`, or `server` for any other reason.
     pub reason: Option<String>,
     /// Where the time of an action goes, once the call has some.
     pub timing: Timing,
@@ -210,9 +215,11 @@ impl Attempts {
             return Err(Attempt::Refused(next));
         }
         if let Some(text) = self.instructions.as_ref().filter(|t| !t.trim().is_empty())
-            && let Err(e) = handle.say(text.clone(), TextSource::Typed)
+            && let Err(e) = say(handle, text)
         {
-            return Err(self.refused_end(handle).map_or_else(|| Attempt::Failed(e.into()), Attempt::Refused));
+            let refused = self.refused_end(handle);
+            let failed = || Attempt::Failed(ending(handle).reason.map_or(e, |reason| ended_early(Some(reason))));
+            return Err(refused.map_or_else(failed, Attempt::Refused));
         }
         Ok(())
     }
@@ -278,6 +285,59 @@ pub fn start(config: Config) -> Result<Call, Error> {
     })
 }
 
+/// Ends each part of a long text but the last.
+const GOES_ON: &str = "\n(This goes on in the next message.)";
+/// Begins each part but the first: a part may begin in the middle of something that was quoted.
+const WENT_BEFORE: &str = "(This goes on where the last message stopped. If that was in the middle of something quoted, so is this.)\n";
+/// How long the rest of a long text waits for the call to have room for it.
+const ROOM_WAIT: Duration = Duration::from_secs(1);
+/// Between the parts of a long text: a call that is given many at once ends as overloaded.
+const PART_PAUSE: Duration = Duration::from_millis(50);
+
+/// `text` in parts that the service takes: it takes no message over [`TEXT_MAX`] bytes. Cut between lines where the
+/// lines are short enough.
+fn parts(text: &str) -> Vec<String> {
+    const ROOM: usize = TEXT_MAX - GOES_ON.len() - WENT_BEFORE.len();
+    if text.len() <= TEXT_MAX {
+        return vec![text.to_owned()];
+    }
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let part = if rest.len() <= ROOM {
+            rest
+        } else {
+            let most = &rest[..rest.floor_char_boundary(ROOM)];
+            // A line break near the start would leave next to nothing in this part.
+            most.rfind('\n').filter(|at| *at >= ROOM / 2).map_or(most, |at| &most[..=at])
+        };
+        rest = &rest[part.len()..];
+        let before = if parts.is_empty() { "" } else { WENT_BEFORE };
+        let after = if rest.is_empty() { "" } else { GOES_ON };
+        parts.push(format!("{before}{part}{after}"));
+    }
+    parts
+}
+
+/// Says `text`, however long it is.
+fn say(handle: &SessionHandle, text: &str) -> Result<(), Error> {
+    for (i, part) in parts(text).into_iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(PART_PAUSE);
+        }
+        let deadline = Instant::now() + ROOM_WAIT;
+        loop {
+            match handle.say(part.clone(), TextSource::Typed).map_err(Error::from) {
+                Ok(()) => break,
+                // Not from the start: that would be said twice.
+                Err(e) if i > 0 && e.kind == ErrorKind::Unavailable && Instant::now() < deadline => std::thread::sleep(LOOK),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Waits for the call to open, giving up when `stop` is set (looking at it every [`WATCH`]).
 fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> Result<(), Error> {
     let deadline = Instant::now() + open_timeout;
@@ -291,8 +351,7 @@ fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> 
             return Ok(());
         }
         if s.ended || s.phase == Phase::Closed {
-            let reason = s.reason.map_or("closed", label);
-            return Err(Error::new(ErrorKind::Transport, format!("the call ended before it opened ({reason})")));
+            return Err(ended_early(ending(handle).reason.or(s.reason)));
         }
         let now = Instant::now();
         if now >= deadline {
@@ -301,6 +360,14 @@ fn open(handle: &SessionHandle, open_timeout: Duration, stop: Option<&Stop>) -> 
         let wait = if stop.is_some() { (deadline - now).min(WATCH) } else { deadline - now };
         seen = handle.watch().wait_change(seen, wait);
     }
+}
+
+/// A call that ended before the model was told anything. [`Error::reason`] says how, as [`Status::reason`] does.
+fn ended_early(reason: Option<CloseReason>) -> Error {
+    let reason = reason.map_or("closed", label);
+    let mut e = Error::new(ErrorKind::Transport, format!("the call ended before it opened ({reason})"));
+    e.reason = Some(reason.into());
+    e
 }
 
 /// Waits while the server may still refuse the offered history ([`RefusalWatch::pending`]). If
@@ -314,12 +381,18 @@ fn await_refusal(handle: &SessionHandle, refusal: &RefusalWatch) -> SessionStatu
         seen = watch.wait_change(seen, LOOK);
         s = handle.status();
     }
-    if s.phase != Phase::Open && !s.ended {
-        let deadline = Instant::now() + STOP_WAIT;
-        while !s.ended && Instant::now() < deadline {
-            seen = watch.wait_change(seen, LOOK);
-            s = handle.status();
-        }
+    ending(handle)
+}
+
+/// The status of a call that is not open any more, once it has ended: why the server closed it is not known before.
+fn ending(handle: &SessionHandle) -> SessionStatus {
+    let watch = handle.watch();
+    let mut seen = 0;
+    let mut s = handle.status();
+    let deadline = Instant::now() + STOP_WAIT;
+    while s.phase != Phase::Open && !s.ended && Instant::now() < deadline {
+        seen = watch.wait_change(seen, LOOK);
+        s = handle.status();
     }
     s
 }
@@ -361,14 +434,14 @@ pub fn run(stop: &Stop, mut config: Config) -> Result<Report, Error> {
 }
 
 impl Call {
-    /// Says `text` to the model, as typed.
+    /// Says `text` to the model, as typed; one that is too long for a message in several.
     ///
     /// # Errors
     /// `Ended` once the call is over; `Unavailable` when the call is too busy to take it now.
     pub fn say(&self, text: &str) -> Result<(), Error> {
         let handle = lock(&self.handle);
         let handle = handle.as_ref().ok_or_else(|| Error::new(ErrorKind::Ended, "the call has ended"))?;
-        handle.say(text.to_owned(), TextSource::Typed).map_err(Error::from)
+        say(handle, text)
     }
 
     /// Audio packets submitted on the current call’s outgoing track.
@@ -561,7 +634,9 @@ fn label(reason: CloseReason) -> &'static str {
         CloseReason::ConnectionLost => "connection_lost",
         CloseReason::TransportOverflow(_) => "transport_overflow",
         CloseReason::HandshakeTimeout(_) => "handshake_timeout",
-        CloseReason::Server(_) => "server",
+        // The server said what this side did wrong, or could not go on with the state it had.
+        CloseReason::Server(Some(said)) if said.as_str() == "protocol_error" || FATAL_ERRORS.contains(&said.as_str()) => "protocol_error",
+        CloseReason::Server(said) => server_label(said),
     }
 }
 

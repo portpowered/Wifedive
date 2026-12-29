@@ -97,6 +97,10 @@ impl Driver {
                     outbox.push(json!({"type": "session.closed", "reason": "server_closed"}).to_string());
                     true
                 }
+                Step::CloseFor(reason) => {
+                    outbox.push(json!({"type": "session.closed", "reason": reason}).to_string());
+                    true
+                }
                 Step::AwaitClient { type_, timeout } => self.await_client(type_, *timeout, since, seen),
                 Step::AwaitHistory { inflate } => self.await_history(*inflate, since, seen, outbox),
                 Step::RefuseHistory => self.refuse_history(true, since, seen, outbox),
