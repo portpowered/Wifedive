@@ -1,0 +1,16 @@
+# Temporary: removed before merge.
+name: diag
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; cd diag && cargo build && ./target/debug/diag
