@@ -27,6 +27,8 @@ const SPEAKER_BITRATE: i32 = 96_000;
 const MAX_DECODED: usize = 5760;
 /// A pause in the outgoing audio longer than this moves its RTP clock to the wall clock.
 const AUDIO_GAP_SAMPLES: u64 = 9_600;
+/// The most lost packets in a row whose sound is made up.
+const MAX_MADE_UP: u32 = 5;
 
 /// One I420 picture with even dimensions, made from RGBA.
 pub(crate) struct I420 {
@@ -287,24 +289,48 @@ fn samples(d: std::time::Duration) -> u64 {
 }
 
 /// Incoming audio: decodes Opus packets on the network thread and hands the PCM over, dropping
-/// it when the consumer is a second behind.
+/// it when the consumer is a second behind. What a few lost packets held is made up, so that the sound goes on.
 pub(crate) struct AudioIn {
     decoder: opus::Decoder,
     pcm: Vec<i16>,
+    /// The RTP time that follows the last packet, and that packet's length in samples.
+    next: Option<(u32, u32)>,
     tx: SyncSender<AudioChunk>,
 }
 
 impl AudioIn {
     pub(crate) fn new(tx: SyncSender<AudioChunk>) -> Result<AudioIn, RtcError> {
-        Ok(AudioIn { decoder: opus_decoder()?, pcm: vec![0; MAX_DECODED], tx })
+        Ok(AudioIn { decoder: opus_decoder()?, pcm: vec![0; MAX_DECODED], next: None, tx })
     }
 
-    pub(crate) fn decode(&mut self, packet: &[u8], received: Instant) {
-        match self.decoder.decode(packet, &mut self.pcm, false) {
+    pub(crate) fn decode(&mut self, packet: &[u8], rtp_time: u32, received: Instant) {
+        if let Some((next, len)) = self.next {
+            let lost = rtp_time.wrapping_sub(next) / len;
+            // More is a pause, or a clock that jumped.
+            if lost <= MAX_MADE_UP {
+                for left in (0..lost).rev() {
+                    // This packet may tell what the one just before it held.
+                    let (from, len) = (if left == 0 { packet } else { &[] }, len as usize);
+                    self.hand_over(from, len, left == 0, received);
+                }
+            }
+        }
+        if let Some(len) = self.hand_over(packet, MAX_DECODED, false, received) {
+            self.next = Some((rtp_time.wrapping_add(len), len));
+        }
+    }
+
+    /// Decodes up to `room` samples; how many came.
+    fn hand_over(&mut self, packet: &[u8], room: usize, lost: bool, received: Instant) -> Option<u32> {
+        match self.decoder.decode(packet, &mut self.pcm[..room], lost) {
             Ok(n) => {
                 let _ = self.tx.try_send(AudioChunk { pcm: self.pcm[..n].to_vec(), received });
+                u32::try_from(n).ok().filter(|n| *n > 0)
             }
-            Err(e) => tracing::debug!("skydive-rtc: Opus decode: {e}"),
+            Err(e) => {
+                tracing::debug!("skydive-rtc: Opus decode: {e}");
+                None
+            }
         }
     }
 }
@@ -392,6 +418,32 @@ mod tests {
         // Skip the codec's start-up.
         let (a, b) = (rms(&tone[AUDIO_FRAME * 5..]), rms(&decoded[AUDIO_FRAME * 5..]));
         assert!((b - a).abs() < a * 0.5, "input RMS {a}, decoded RMS {b}");
+    }
+
+    #[test]
+    fn a_lost_packet_is_made_up_and_a_pause_is_not() {
+        let tone: Vec<i16> =
+            (0..AUDIO_FRAME * 30).map(|i| ((i as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 8000.0) as i16).collect();
+        let mut encoder = opus_encoder().unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let mut incoming = AudioIn::new(tx).unwrap();
+        let mut packet = vec![0u8; 4000];
+        // The clock wraps on the way.
+        let start = u32::MAX - 12 * AUDIO_FRAME as u32;
+        for (i, frame) in tone.as_chunks::<AUDIO_FRAME>().0.iter().enumerate() {
+            let n = encoder.encode(frame, &mut packet).unwrap();
+            // One alone and two in a row are lost, and after the 25th comes a pause.
+            if ![10, 18, 19].contains(&i) {
+                let pause = if i >= 25 { 48_000 } else { 0 };
+                incoming.decode(&packet[..n], start.wrapping_add((i * AUDIO_FRAME) as u32 + pause), Instant::now());
+            }
+        }
+        let decoded: Vec<Vec<i16>> = rx.try_iter().map(|chunk| chunk.pcm).collect();
+        assert_eq!(decoded.len(), 30);
+        for i in [10, 18, 19] {
+            assert_eq!(decoded[i].len(), AUDIO_FRAME);
+            assert!(rms(&decoded[i]) > rms(&tone) * 0.3, "the tone goes on in frame {i}: {}", rms(&decoded[i]));
+        }
     }
 
     #[test]

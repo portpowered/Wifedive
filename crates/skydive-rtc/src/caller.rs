@@ -25,6 +25,8 @@ pub const EVENTS_CHANNEL: &str = "oai-events";
 const PICTURE_EVERY: Duration = Duration::from_millis(125);
 /// The rate the encoder plans for: 1 / [`PICTURE_EVERY`].
 const PICTURE_RATE: f32 = 8.0;
+/// How many packets of sound are kept back until the one before them comes: 60 ms.
+const REORDERED: usize = 3;
 /// The video's bitrate.
 const PICTURE_BITRATE: u32 = 1_000_000;
 /// The most 16-pixel blocks in a picture: what H.264 level 3.1, which is offered, allows (1280×720).
@@ -51,6 +53,8 @@ impl Caller {
             .enable_h264(true)
             .enable_opus(true, false)
             .set_stats_interval(Some(STATS_INTERVAL))
+            // The default of 15 holds the sound back for 300 ms at each lost packet.
+            .set_reordering_size_audio(REORDERED)
             .build(Instant::now());
         let candidates = path.candidates();
         if candidates.is_empty() {
