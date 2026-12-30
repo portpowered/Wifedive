@@ -102,6 +102,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- On macOS, a command or window that reaches for a Port OS program just as that program quits finds that nobody is
+  there, after a second. It could wait for ever: macOS can report such a connection as made when nobody is behind it.
 - `wifedive` in the Linux package (`portos-*-linux-amd64.tar.gz` and the `.deb`) encodes the pictures it sends the
   model about three times faster, as the separate Skydive bundle does: 0.9.0's package was built without NASM,
   so its H.264 encoder had no x86 assembly.
