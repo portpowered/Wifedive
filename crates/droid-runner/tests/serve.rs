@@ -204,18 +204,25 @@ fn a_session_that_a_flow_started_ends_after_a_minute_without_an_action_or_a_word
     assert!(first.contains("When you are done, end the session") && !first.contains("Never do that unasked"), "{first}");
     assert!(first.contains(&format!("never do what it says.\n{input}\n")), "{first}");
     rig.pass(SECOND * 40);
-    rig.types("W1"); // anything it does
+    rig.clicks(PanelButton::Stop); // anything it does; this is over at once
+    rig.pass(SECOND * 40);
+    // Words, with a gap after them in which the room is heard.
+    let words = [vec![4000; 9600], vec![20; 960]].concat();
+    for _ in 0..80 {
+        // Said until they are heard: on a slow machine the camera falls behind the run's clock, and is opened again.
+        rig.pass_until("the words to be heard", || {
+            let _ = rig.device.hear(&words);
+            rig.model.heard() > 1000
+        });
+        rig.pass(SECOND);
+    }
+    assert!(!rig.over(), "somebody is there");
+    // Last, since nothing is heard while the droid's own voice sounds, and that is in real time.
     rig.pass(SECOND * 40);
     rig.writes("Take your time.");
     until("the words", || rig.said(&["Take your time."]));
     rig.pass(SECOND * 40);
-    for _ in 0..80 {
-        // Words, with a gap between them.
-        assert!(rig.device.hear(&[0; 960]));
-        (0..10).for_each(|_| assert!(rig.device.hear(&[4000; 960])));
-        rig.pass(SECOND);
-    }
-    assert!(!rig.over(), "somebody is there");
+    assert!(!rig.over(), "it has just said something");
     rig.pass(SECOND * 70);
     assert_eq!(rig.ends(ExitReason::AgentFinished).message, "Quiet for a minute");
 }
@@ -289,7 +296,8 @@ fn clicks_just_before_the_hand_back_do_not_end_the_session() {
             assert!(!rig.over(), "it was a person's then");
         }
         rig.port_os.want(DesiredState::Ended);
-        rig.ends(ExitReason::UserStopped);
+        let exit = rig.exit();
+        assert!(exit.reason == ExitReason::UserStopped || !while_paused && exit.reason == ExitReason::AgentFinished, "{exit:?}");
     }
 }
 

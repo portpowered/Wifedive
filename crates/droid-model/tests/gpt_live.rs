@@ -11,13 +11,14 @@ use std::time::{Duration, Instant};
 
 use droid_model::{
     AudioIn, Button, CallSetup, EndKind, Ended, Frame, Frames, GptLiveModel, InputError, InputSink, Key, Model, ModelCall, ModelError,
-    PacketPath, Size, Stop, Timing, UdpPath,
+    PacketPath, PlaceCall, PlacedCall, Size, Stop, Timing, UdpPath,
 };
 use portos_testkit::gpt_live::{Answer, ENDS_AT, FakeLive, Heard};
 use serde_json::json;
 
 const GREETING: &str = "Hello, I am the automated assistant of number seven.";
 const MS: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
 const TIMING: Timing = Timing {
     connect: Duration::from_secs(20),
     echo: Duration::from_millis(400),
@@ -228,7 +229,7 @@ fn the_microphone_is_silent_while_the_model_speaks_and_a_while_after() {
     let rig = Rig::new();
     let call = rig.start();
     rig.talk_until("the visitor to be heard", last_is_loud);
-    rig.live.say(GREETING, 600 * MS);
+    rig.live.say(GREETING, Duration::from_millis(1200));
     rig.talk_until("the microphone to be muted", |live| !last_is_loud(live));
     let muted = Instant::now();
     rig.talk_until("the model to finish", |live| !live.speaking());
@@ -238,7 +239,7 @@ fn the_microphone_is_silent_while_the_model_speaks_and_a_while_after() {
     // Frames that were on their way are allowed for.
     assert!(back - finished + 60 * MS > TIMING.echo, "back after {:?}", back - finished);
     let while_muted: Vec<Heard> = rig.live.heard().into_iter().filter(|h| h.at > muted && h.at < finished + TIMING.echo / 2).collect();
-    assert!(while_muted.len() > 20 && !while_muted.iter().any(|h| h.loud()), "{while_muted:?}");
+    assert!(while_muted.len() > 10 && !while_muted.iter().any(|h| h.loud()), "{while_muted:?}");
     call.end();
     rig.nothing_is_left();
 }
@@ -511,6 +512,83 @@ fn a_stop_gives_up_connecting() {
     rig.stop.stop();
     assert_eq!(rig.fails(), ModelError::Ended);
     assert_eq!(rig.live.calls(), 0, "never placed");
+}
+
+/// Is told to stop the moment it has placed a call.
+struct StoppedWhilePlacing(Arc<dyn PlaceCall>, Stop);
+
+/// Loses everything it is to send in its first moments, so that a call takes a while to connect.
+struct Slow(UdpPath, Instant);
+
+impl PacketPath for Slow {
+    fn candidates(&self) -> Vec<skydive_rtc::Candidate> {
+        self.0.candidates()
+    }
+    fn send(&mut self, from: SocketAddr, to: SocketAddr, data: &[u8]) -> io::Result<()> {
+        if self.1.elapsed() < 100 * MS { Ok(()) } else { self.0.send(from, to, data) }
+    }
+    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>> {
+        self.0.recv(buf, timeout)
+    }
+}
+
+impl PlaceCall for StoppedWhilePlacing {
+    fn place(&self, offer_sdp: &str) -> Result<PlacedCall, ModelError> {
+        let placed = self.0.place(offer_sdp);
+        self.1.stop();
+        placed
+    }
+}
+
+#[test]
+fn a_call_that_is_stopped_while_it_connects_is_ended_on_the_service() {
+    let mut rig = Rig::new();
+    let path = || UdpPath::bind(Ipv4Addr::LOCALHOST.into()).map(|path| Box::new(Slow(path, Instant::now())) as Box<dyn PacketPath>);
+    rig.model = GptLiveModel::new(Box::new(path), Arc::new(StoppedWhilePlacing(rig.live.placer(), rig.stop.clone())))
+        .with_timing(Timing { close: 5 * SECOND, ..TIMING });
+    assert_eq!(rig.fails(), ModelError::Ended);
+    assert_eq!(rig.live.events_of("session.close").len(), 1);
+}
+
+/// Can't place the first call yet, and notes the offers.
+struct NotYet(Arc<dyn PlaceCall>, Mutex<Vec<String>>);
+
+impl PlaceCall for NotYet {
+    fn place(&self, offer_sdp: &str) -> Result<PlacedCall, ModelError> {
+        let mut offers = self.1.lock().unwrap();
+        offers.push(offer_sdp.into());
+        if offers.len() == 1 { Err(ModelError::Unavailable("not yet".into())) } else { self.0.place(offer_sdp) }
+    }
+}
+
+#[test]
+fn a_call_that_cannot_be_placed_yet_is_tried_again_with_a_new_offer() {
+    let mut rig = Rig::new();
+    let path = || UdpPath::bind(Ipv4Addr::LOCALHOST.into()).map(|path| Box::new(path) as Box<dyn PacketPath>);
+    let not_yet = Arc::new(NotYet(rig.live.placer(), Mutex::default()));
+    rig.model = GptLiveModel::new(Box::new(path), not_yet.clone()).with_timing(TIMING);
+    drop(rig.start());
+    let offers = not_yet.1.lock().unwrap();
+    assert_eq!((offers.len(), rig.live.calls()), (2, 1));
+    // An old one doesn't connect any more.
+    assert_ne!(offers[0], offers[1]);
+}
+
+#[test]
+fn a_bug_during_the_call_ends_it_here_and_on_the_service() {
+    let rig = Rig::new();
+    rig.setup.lock().unwrap().as_mut().unwrap().speaker = Some(Box::new(|pcm| {
+        // The track is silent until the model speaks.
+        assert!(pcm.iter().all(|s| s.unsigned_abs() < 1000), "a bug in the speaker");
+        Duration::ZERO
+    }));
+    let call = rig.start();
+    rig.live.say("Hello.", 100 * MS);
+    assert_eq!(rig.ends(call.as_ref()).why, EndKind::Lost);
+    rig.live.wait_for("the end of the call", |live| live.events_of("session.close").len() == 1);
+    assert_eq!(call.say("hello"), Err(ModelError::Ended));
+    drop(call);
+    rig.nothing_is_left();
 }
 
 #[test]

@@ -390,9 +390,7 @@ impl Call {
             }
         }
         if state.drop {
-            // What was just queued goes first.
-            drop(state);
-            std::thread::sleep(FRAME_TIME); // the network thread takes it within 5 ms
+            // What was just queued still goes, before the goodbye.
             return false;
         }
         while self.next_frame <= Instant::now() {

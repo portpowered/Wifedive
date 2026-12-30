@@ -105,6 +105,10 @@ impl Run<'_> {
             // A line that is being drawn belongs to the notebook too.
             live.app.hush("the run is ending");
         }
+        if self.talks {
+            // At once: it costs money for as long as it is open, and has nothing to write down.
+            self.call.end();
+        }
         if end.hurry {
             // At the same time: there is none to lose.
             self.save_tabs();
@@ -122,8 +126,7 @@ impl Run<'_> {
         }
         if !end.hurry {
             // An ended call has written down all it remembers.
-            self.call.end();
-            self.wait(HANG_UP, |run| run.call.ended());
+            self.end_call();
             self.save_tabs();
             self.save();
         }
@@ -149,12 +152,22 @@ impl Run<'_> {
             self.report(&exit);
             let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
             self.clean_up((left, left));
+            if self.talks {
+                let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
+                self.wait((left, left), |run| run.call.ended());
+            }
         } else {
             // First, so that nothing of this run reaches the device once another may start.
             self.clean_up(CLEAN_UP);
             self.report(&exit);
         }
         exit
+    }
+
+    /// Ends the call to the model, and waits for that.
+    pub(super) fn end_call(&mut self) {
+        self.call.end();
+        self.wait(HANG_UP, |run| run.call.ended());
     }
 
     /// Notes in the trace how the sound went out, and nothing of what it was.

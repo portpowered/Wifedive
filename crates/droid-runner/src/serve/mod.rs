@@ -192,8 +192,11 @@ pub fn serve(env: &RunEnv, deps: Deps) -> Exit {
         tracing::error!("the run panicked");
         End::now(ExitReason::InternalError, "The runner hit a bug")
     });
-    let exit = catch_unwind(AssertUnwindSafe(|| run.finish(&ended)))
-        .unwrap_or_else(|_| Exit { reason: ExitReason::InternalError, message: "The runner hit a bug while ending".into() });
+    let exit = catch_unwind(AssertUnwindSafe(|| run.finish(&ended))).unwrap_or_else(|_| {
+        // It costs money for as long as it is open.
+        run.end_call();
+        Exit { reason: ExitReason::InternalError, message: "The runner hit a bug while ending".into() }
+    });
     // Reported already, unless something went wrong on the way.
     if let Some(reporter) = run.reporter.take() {
         reporter.exited(exit.clone());
@@ -954,14 +957,16 @@ impl<'a> Run<'a> {
     fn call_model(&mut self, now: Duration) -> Result<(), End> {
         let Some(live) = &self.live else { return Ok(()) };
         let open: Vec<_> = self.tasks.open().cloned().collect();
-        self.told = open.iter().map(|t| t.number).collect();
         if self.talks {
+            // Port OS puts the oldest open task into the call, and nothing that came later.
+            self.told = open.first().map(|t| t.number).into_iter().collect();
             let setup = self.talking()?;
             self.records.trace().row("model", json!({ "what": "calling" }));
             self.hold(Hold::NoModel, false);
             self.call.start(setup, now);
             return Ok(());
         }
+        self.told = open.iter().map(|t| t.number).collect();
         let named = self.saved.named();
         let tabs = live.app.tabs_guide();
         let mut instructions = opening(Facts {

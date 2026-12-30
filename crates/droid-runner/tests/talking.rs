@@ -36,7 +36,8 @@ fn visit(before: impl FnOnce(&Rig)) -> Rig {
 /// The run's end when nobody waits for the call to open.
 fn ends_unopened(answer: Answer, reason: ExitReason) -> Rig {
     let mut rig = Rig::start(&plan(), |rig| rig.live.answer_with(answer));
-    rig.ends(reason);
+    // Another try would come after a second of real time.
+    rig.ends_in_real_time(reason);
     assert_eq!(rig.live.calls(), 1, "never repeated: the first may exist");
     rig
 }
@@ -72,7 +73,7 @@ fn a_visitor_is_seen_heard_and_answered_and_the_note_is_kept() {
     rig.live.say("Goodbye.", SECOND / 2);
     rig.live.end_call("  Said hello ");
     rig.live.wait_for("the goodbye", |live| !live.speaking());
-    let exit = rig.ends(ExitReason::AgentFinished);
+    let exit = rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent hung up");
     assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
     assert_eq!((rig.live.calls(), rig.live.instructions()), (1, vec![]), "Port OS has told it about its first task");
@@ -108,6 +109,9 @@ fn time_counts_from_the_call_and_the_agent_is_told_half_a_minute_before_the_end(
         speaks(&rig);
         rig.pass(SECOND * 5);
         passed += 5;
+        // What the run has just told the agent goes out right after the answer to the first of these.
+        speaks(&rig);
+        speaks(&rig);
         assert!(!rig.over() && passed < 300, "{passed}");
     }
     assert!((265..=275).contains(&passed), "told after {passed} s of 300");
@@ -123,7 +127,7 @@ fn time_counts_from_the_call_and_the_agent_is_told_half_a_minute_before_the_end(
 fn a_call_that_is_lost_or_does_not_open_ends_the_session() {
     let mut rig = visit(|_| {});
     rig.live.drop_connection();
-    rig.ends(ExitReason::ModelLost);
+    rig.ends_in_real_time(ExitReason::ModelLost);
     assert_eq!(rig.live.calls(), 1, "another call would know nothing of the visit");
 
     ends_unopened(Answer::Refuse(ModelError::Refused("no".into())), ExitReason::ModelRefused);
@@ -141,7 +145,7 @@ fn a_service_that_ends_the_call_says_how_the_session_ends() {
     for (why, reason) in [("expired", ExitReason::TimeLimit), ("content", ExitReason::ModelRefused)] {
         let mut rig = visit(|_| {});
         rig.live.close(why);
-        rig.ends(reason);
+        rig.ends_in_real_time(reason);
         assert_eq!(rig.live.calls(), 1);
     }
     let mut rig = visit(|_| {});
@@ -150,7 +154,7 @@ fn a_service_that_ends_the_call_says_how_the_session_ends() {
         rig.live.say("Hi there.", SECOND / 5);
         until("a verdict", || rig.live.instructions().len() > asked || !rig.live.connected());
     }
-    let exit = rig.ends(ExitReason::ModelRefused);
+    let exit = rig.ends_in_real_time(ExitReason::ModelRefused);
     assert!(exit.message.contains("automated assistant"), "{exit:?}");
 }
 
@@ -160,6 +164,37 @@ fn a_container_that_is_told_to_stop_asks_for_no_other() {
     rig.stop.stop();
     let exit = rig.ends(ExitReason::InternalError);
     assert_eq!(exit.message, "The container was told to stop");
+    assert_eq!(rig.live.events_of("session.close").len(), 1, "the call is not left open");
+}
+
+#[test]
+fn a_call_that_port_os_is_not_ready_for_is_asked_for_again() {
+    let rig = visit(|rig| rig.port_os.not_ready(2));
+    assert_eq!((rig.port_os.still_not_ready(), rig.live.calls()), (0, 1));
+
+    let never = || {
+        let rig = Rig::start(&plan(), |rig| rig.port_os.not_ready(usize::MAX));
+        until("the first refusal", || rig.port_os.still_not_ready() < usize::MAX);
+        rig
+    };
+    let mut rig = never();
+    rig.pass(SECOND * 61);
+    rig.ends(ExitReason::ModelLost);
+    assert_eq!(rig.live.calls(), 0);
+    let mut rig = never();
+    rig.port_os.want(DesiredState::Ended);
+    rig.pass(SECOND * 3);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.live.calls(), 0);
+}
+
+#[test]
+fn a_task_that_comes_before_the_call_opens_is_told_once_it_has() {
+    let rig = visit(|rig| rig.port_os.ask("t2", "ask for their name"));
+    rig.pass(SECOND);
+    rig.live.wait_for("the second task", |live| !live.instructions().is_empty());
+    let told = rig.live.instructions();
+    assert!(told.len() == 1 && told[0].contains("ask for their name"), "Port OS has told it about the first: {told:?}");
 }
 
 #[test]
@@ -191,7 +226,7 @@ fn a_speaker_that_takes_whole_sounds_only_is_noted_once() {
     rig.ready();
     rig.live.say(GREETING, SECOND / 2);
     rig.live.end_call("");
-    rig.ends(ExitReason::AgentFinished);
+    rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(rig.events().iter().filter(|e| e.summary.contains("could not be heard")).count(), 1);
     assert_eq!(rig.saved().unwrap().state.note, None, "an empty note is none");
 }

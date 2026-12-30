@@ -390,6 +390,21 @@ impl Rig {
         exit
     }
 
+    /// The run ends with `reason` for something that happens in real time, as what a service on the network does: the
+    /// clock goes no faster until then.
+    pub fn ends_in_real_time(&mut self, reason: ExitReason) -> Exit {
+        let mut last = Instant::now();
+        let deadline = last + DEADLINE;
+        while !self.over() {
+            assert!(last < deadline, "the run does not end");
+            std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+            let now = Instant::now();
+            self.step(now - last);
+            last = now;
+        }
+        self.ends(reason)
+    }
+
     fn port_os_answers(&self) -> bool {
         self.port_os.exit().is_some()
     }

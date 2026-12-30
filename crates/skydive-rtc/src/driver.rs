@@ -25,6 +25,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// How long the viewer goes without a decoded picture before it asks for a keyframe, and how often.
 const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
+/// How long a session that is closed goes on for the other side to get the last texts. Without an answer, a text is sent
+/// again after a second.
+const DELIVERY_LIMIT: Duration = Duration::from_millis(1500);
 /// The biggest datagram read.
 const DATAGRAM: usize = 2048;
 /// Outgoing media queued for the network thread (both kinds).
@@ -247,6 +250,9 @@ impl Driver {
         self.shared.channel_open.store(false, Ordering::Release);
         self.shared.ended.store(true, Ordering::Release);
         if !matches!(end, End::PeerGone) {
+            if matches!(end, End::Requested) && matches!(self.deliver_texts(), Err(End::PeerGone)) {
+                return;
+            }
             // `disconnect` tells the other side nothing. A camera finds out by itself, as it always
             // has; a call has to end for its service at once.
             if self.texts.is_none() || self.rtc.close().is_err() {
@@ -254,6 +260,24 @@ impl Driver {
             }
             let _ = self.poll();
         }
+    }
+
+    /// Goes on until the other side has all the texts, for [`DELIVERY_LIMIT`] at most. What was said last is part of
+    /// the goodbye, and a datagram that is lost has to be sent again.
+    fn deliver_texts(&mut self) -> Result<(), End> {
+        let deadline = Instant::now() + DELIVERY_LIMIT;
+        let mut buf = vec![0u8; DATAGRAM];
+        while Instant::now() < deadline && self.rtc.is_alive() {
+            self.send_texts();
+            let Some(texts) = &self.texts else { return Ok(()) };
+            let Some(mut channel) = texts.id.and_then(|id| self.rtc.channel(id)) else { return Ok(()) };
+            if texts.unsent.is_none() && channel.buffered_amount() == 0 {
+                return Ok(());
+            }
+            let timeout = self.poll()?;
+            self.wait(&mut buf, timeout)?;
+        }
+        Ok(())
     }
 
     fn drive(&mut self) -> End {
@@ -281,27 +305,32 @@ impl Driver {
                 Ok(t) => t,
                 Err(end) => return end,
             };
-            let wait = timeout.saturating_duration_since(Instant::now()).min(POLL_INTERVAL);
-            let input = if wait.is_zero() {
-                Input::Timeout(Instant::now())
-            } else {
-                match self.path.recv(&mut buf, wait) {
-                    Ok(Some((source, destination, n))) => {
-                        self.shared.bytes_in.fetch_add(n as u64, Ordering::Relaxed);
-                        match buf[..n].try_into() {
-                            Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents }),
-                            // Not STUN, DTLS or RTP: ignore it.
-                            Err(_) => continue,
-                        }
-                    }
-                    Ok(None) => Input::Timeout(Instant::now()),
-                    Err(e) => return End::Failed(format!("packet path: {e}")),
-                }
-            };
-            if let Err(e) = self.rtc.handle_input(input) {
-                return End::Failed(format!("rtc: {e}"));
+            if let Err(end) = self.wait(&mut buf, timeout) {
+                return end;
             }
         }
+    }
+
+    /// Hands str0m the next datagram, or the time once it is `timeout` or [`POLL_INTERVAL`] has passed.
+    fn wait(&mut self, buf: &mut [u8], timeout: Instant) -> Result<(), End> {
+        let wait = timeout.saturating_duration_since(Instant::now()).min(POLL_INTERVAL);
+        let input = if wait.is_zero() {
+            Input::Timeout(Instant::now())
+        } else {
+            match self.path.recv(buf, wait) {
+                Ok(Some((source, destination, n))) => {
+                    self.shared.bytes_in.fetch_add(n as u64, Ordering::Relaxed);
+                    match buf[..n].try_into() {
+                        Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents }),
+                        // Not STUN, DTLS or RTP: ignore it.
+                        Err(_) => return Ok(()),
+                    }
+                }
+                Ok(None) => Input::Timeout(Instant::now()),
+                Err(e) => return Err(End::Failed(format!("packet path: {e}"))),
+            }
+        };
+        self.rtc.handle_input(input).map_err(|e| End::Failed(format!("rtc: {e}")))
     }
 
     /// Handles everything str0m has to say; returns its next deadline.

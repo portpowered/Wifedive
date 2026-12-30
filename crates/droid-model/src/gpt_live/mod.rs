@@ -13,12 +13,12 @@ mod session;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fmt, io, path::Path};
 
 use skydive_rtc::{Caller, PacketPath};
 
-use crate::{CallSetup, CallState, Model, ModelCall, ModelError};
+use crate::{CallSetup, CallState, Model, ModelCall, ModelError, Stop};
 use session::{Session, Shared};
 
 /// Opens a network path for one call.
@@ -26,11 +26,13 @@ pub type OpenPath = Box<dyn Fn() -> io::Result<Box<dyn PacketPath>> + Send + Syn
 
 /// Places a call with the model's service.
 pub trait PlaceCall: Send + Sync {
-    /// Hands the offer over and waits for the answer, for a limited time. Asked once for each
-    /// [`Model::start`], and never again: the first call may exist although no answer came.
+    /// Hands the offer over and waits for the answer, for a limited time.
     ///
     /// # Errors
-    /// See [`ModelError`]; it is what [`Model::start`] then returns.
+    /// See [`ModelError`]. [`ModelError::Unavailable`] says that no call exists and one can be placed
+    /// a little later: it is asked again after a second, with a new offer, until the call is stopped.
+    /// Any other is what [`Model::start`] returns, and it is never asked again: the first call may exist
+    /// although no answer came.
     fn place(&self, offer_sdp: &str) -> Result<PlacedCall, ModelError>;
 }
 
@@ -77,6 +79,9 @@ impl Default for Timing {
     }
 }
 
+/// How long after a call could not be placed yet it is tried again.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
 /// GPT-Live.
 pub struct GptLiveModel {
     path: OpenPath,
@@ -97,6 +102,28 @@ impl GptLiveModel {
     }
 }
 
+impl GptLiveModel {
+    /// Has the call placed, as soon as that can be done. Each try has an offer of its own: one doesn't
+    /// connect any more when it is answered after 40 seconds.
+    fn placed(&self, stop: &Stop) -> Result<(Caller, PlacedCall), ModelError> {
+        loop {
+            let path = (self.path)().map_err(|e| ModelError::Unavailable(format!("no network path: {e}")))?;
+            let (caller, offer) = Caller::offer(path).map_err(|e| ModelError::Unavailable(format!("no offer: {e}")))?;
+            match self.place.place(&offer) {
+                Err(ModelError::Unavailable(why)) => tracing::info!(why, "the call can't be placed yet"),
+                placed => return placed.map(|placed| (caller, placed)),
+            }
+            let asked = Instant::now();
+            while asked.elapsed() < ASK_AGAIN {
+                if stop.is_stopped() {
+                    return Err(ModelError::Ended);
+                }
+                std::thread::sleep(Duration::from_millis(20)); // a poll interval inside a deadline loop
+            }
+        }
+    }
+}
+
 impl Model for GptLiveModel {
     fn runtime(&self) -> &'static str {
         "GPT_LIVE"
@@ -109,13 +136,8 @@ impl Model for GptLiveModel {
         if stop.is_stopped() {
             return Err(ModelError::Ended);
         }
-        let path = (self.path)().map_err(|e| ModelError::Unavailable(format!("no network path: {e}")))?;
-        let (caller, offer) = Caller::offer(path).map_err(|e| ModelError::Unavailable(format!("no offer: {e}")))?;
-        let PlacedCall { answer_sdp, ends_at } = self.place.place(&offer)?;
-        if stop.is_stopped() {
-            return Err(ModelError::Ended);
-        }
-        // From here on there may be a call on the service that this side has lost.
+        let (caller, PlacedCall { answer_sdp, ends_at }) = self.placed(&stop)?;
+        // From here on there is a call on the service. Only a session can end it, so a stop is left to that.
         let unknown = |e: &dyn fmt::Display| ModelError::OutcomeUnknown(e.to_string());
         let connection = caller.accept(&answer_sdp).map_err(|e| unknown(&e))?;
         let shared = Arc::new(Shared::new(ends_at));

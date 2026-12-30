@@ -359,7 +359,7 @@ impl ControlPlane for HttpControlPlane {
     fn place_model_call(&self, offer_sdp: &str) -> Result<PlacedModelCall, RunCallError> {
         let body = json!({ "offerSdp": offer_sdp }).to_string();
         let request = self.request(reqwest::Method::POST, "model-call").timeout(MODEL_CALL_TIMEOUT).body(body);
-        let answer = self.send(request, &[404, 409, 502])?;
+        let answer = self.send(request, &[404, 409, 502, 503])?;
         serde_json::from_slice(&answer).map_err(|_| RunCallError::Unavailable("the answer to the model call is not readable".into()))
     }
 }

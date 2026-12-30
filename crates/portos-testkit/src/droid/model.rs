@@ -135,6 +135,16 @@ impl ScriptedModel {
         lock(&self.0).calls.last().cloned().unwrap_or_default()
     }
 
+    /// The loudest sample that the open call has heard since this was last asked.
+    #[must_use]
+    pub fn heard(&self) -> u16 {
+        let mut pcm = Vec::new();
+        if let Some(hears) = lock(&self.0).open.as_mut().and_then(|c| c.setup.hears.as_mut()) {
+            hears.read(&mut pcm);
+        }
+        pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0)
+    }
+
     /// Whether the open call was given something to hear.
     #[must_use]
     pub fn hears(&self) -> bool {

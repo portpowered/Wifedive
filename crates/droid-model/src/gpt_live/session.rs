@@ -1,6 +1,7 @@
 //! The thread of one call.
 
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -103,12 +104,34 @@ impl Session {
         }
     }
 
-    /// Runs the call to its end. Tells `opened` when the service has started it, or why not.
+    /// Runs the call to its end, and ends it on the service whatever happens here. Tells `opened` when
+    /// the service has started it, or why not.
     pub(super) fn run(mut self, stop: &Stop, opened: &SyncSender<Result<(), ModelError>>) {
+        let end = catch_unwind(AssertUnwindSafe(|| self.talk(stop, opened))).unwrap_or_else(|_| {
+            tracing::error!("the GPT-Live call's thread panicked");
+            Ok(Some(ended(EndKind::Lost, "a bug in the runner")))
+        });
+        if let Ok(Some(end)) = &end {
+            tracing::info!(why = ?end.why, reason = end.reason, "the GPT-Live call has ended");
+            self.shared.over.store(true, Ordering::Release);
+            let mut state = self.shared.state();
+            state.thinking = false;
+            state.ended = Some(end.clone());
+        }
+        self.hang_up();
+        drop(self);
+        if let Err(error) = end {
+            let _ = opened.send(Err(error));
+        }
+    }
+
+    /// Talks until the call ends by itself, or is stopped (`None`). The error is that of a call that did
+    /// not open.
+    fn talk(&mut self, stop: &Stop, opened: &SyncSender<Result<(), ModelError>>) -> Result<Option<Ended>, ModelError> {
         let deadline = Instant::now() + self.timing.connect;
-        let end = loop {
+        loop {
             if self.shared.stop.load(Ordering::Acquire) {
-                break None;
+                return Ok(None);
             }
             let was_started = self.started;
             let end = self.step();
@@ -128,28 +151,25 @@ impl Session {
                     (Instant::now() >= deadline).then(|| ModelError::OutcomeUnknown("the call did not open in time".into()))
                 };
                 if let Some(error) = failed {
-                    self.hang_up();
-                    drop(self);
-                    let _ = opened.send(Err(error));
-                    return;
+                    return Err(error);
                 }
             }
             if end.is_some() {
-                break end;
+                return Ok(end);
             }
-        };
-        if let Some(end) = end {
-            tracing::info!(why = ?end.why, reason = end.reason, "the GPT-Live call has ended");
-            self.shared.over.store(true, Ordering::Release);
-            let mut state = self.shared.state();
-            state.thinking = false;
-            state.ended = Some(end);
         }
-        self.hang_up();
     }
 
-    /// Asks the service to end the call, if it can still be asked, and waits a moment for it to.
+    /// Asks the service to end the call, if it can still be asked, and waits a moment for it to. A call
+    /// that is still connecting gets that moment too: the service has it already.
     fn hang_up(&mut self) {
+        let connecting = Instant::now();
+        while !self.channel_was_open && !self.connection.channel_open() && !self.connection.gone() {
+            if connecting.elapsed() >= self.timing.close {
+                return;
+            }
+            std::thread::sleep(TICK); // a poll interval inside a deadline loop
+        }
         let close = self.events.close();
         if self.closed || self.send(vec![close]).is_err() {
             return;
