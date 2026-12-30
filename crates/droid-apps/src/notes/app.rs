@@ -18,7 +18,7 @@ pub const MAX_PICTURES: usize = 100;
 const PICTURE_W: u32 = 480;
 const NOT_STORED: &str = "Not saved yet: your notes are kept for this session only";
 /// Right of the page, in design pixels; the rest is in the panel's own, for a panel of 1024x576 or more.
-const SAVE_PICTURE: Rect = (848, 462, 208, 44);
+const SAVE_PICTURE: Rect = (848, 450, 208, 44);
 const LAYOUT: Layout = Layout {
     page: (8, 8, 648, 350),
     tools: (8, 366),

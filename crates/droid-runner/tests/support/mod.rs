@@ -7,10 +7,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use droid_apps::bench::{Bench, Drawer, spot};
+use droid_apps::bench::{Bench, Drawer, Street, spot};
 use droid_apps::canvas::Canvas;
+use droid_apps::devices::DevicesApp;
+use droid_apps::home::{Device, Marks, People, Person};
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, Running};
+use droid_apps::messages::MessagesApp;
 use droid_apps::midi::{Midi, State};
 use droid_apps::notebook::Notebook;
 use droid_apps::notes::NotesApp;
@@ -125,6 +128,8 @@ pub struct Rig {
     pub live: FakeLive,
     pub device: ScriptedDevice,
     pub voice: ToneVoice,
+    /// The owner's other devices and address book.
+    pub street: Arc<Street>,
     pub stop: Stop,
     pub env: RunEnv,
     /// The log and the trace cannot be written while this is held.
@@ -230,6 +235,7 @@ impl Rig {
             live: FakeLive::new(),
             device: ScriptedDevice::new(),
             voice: ToneVoice::new(),
+            street: neighbours(),
             stop: Stop::new(),
             env,
             records: Arc::default(),
@@ -258,6 +264,7 @@ impl Rig {
             control: Arc::new(rig.port_os.clone()),
             model: if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) },
             driver: Arc::new(rig.device.clone()),
+            home: Arc::clone(&rig.street) as _,
             voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),
             journal,
             time,
@@ -433,9 +440,11 @@ impl Rig {
 
     /// The model opens `tab`.
     pub fn opens(&self, tab: Tab) {
-        let on = |name: &str| self.env.apps.as_ref().is_none_or(|apps| apps.iter().any(|app| app == name));
-        let bar =
-            tabs(false, on("MIDI"), on("NOTES")).draw(&mut Canvas::new(&mut [], 0), Panel::new(1024, 576).scale().rect(BAR), Tab::label);
+        let on = |tab: Tab| match &self.env.apps {
+            Some(apps) => apps.contains(&tab.label().to_uppercase()),
+            None => matches!(tab, Tab::Midi | Tab::Notes),
+        };
+        let bar = tabs(false, on).draw(&mut Canvas::new(&mut [], 0), Panel::new(1024, 576).scale().rect(BAR), Tab::label);
         let ((x, y, ..), _) = *bar.iter().find(|(_, t)| *t == tab).unwrap();
         assert!(self.model.click((x + 5, y + 5)), "no call to click in");
     }
@@ -549,8 +558,18 @@ pub fn middle(button: PanelButton) -> (u32, u32) {
     (x + w / 2, y + h / 2)
 }
 
-/// Where the button of that name is on `tab`, as the tab begins; of the device's tab, also one that is
-/// there once New is clicked.
+/// A home with a lamp in it, and Anna to write to.
+pub fn neighbours() -> Arc<Street> {
+    let street = Arc::new(Street::default());
+    let takes = vec!["power/turn-on".into(), "power/turn-off".into()];
+    street.devices(Ok(vec![Device { id: "lamp".into(), name: "Lamp".into(), kind: "LIGHT".into(), takes }]));
+    let anna = Person { address: "anna's".into(), account: "whatsapp".into(), name: "Anna".into() };
+    street.people(Ok(People { people: vec![anna], missing: None }));
+    street
+}
+
+/// Where the button of that name is on `tab`, as the tab begins; also one that is there once New is clicked, or the
+/// first person or device.
 pub fn place(tab: Tab, name: &str) -> (u32, u32) {
     let scale = Panel::new(1024, 576).scale();
     let found = match tab {
@@ -569,6 +588,22 @@ pub fn place(tab: Tab, name: &str) -> (u32, u32) {
             bench.place(name)
         }
         Tab::Notes => Bench::new(scale, NotesApp::new(scale, (Ok(Notebook::default()), PathBuf::new()))).place(name),
+        Tab::Messages => {
+            let mut bench = Bench::new(scale, MessagesApp::new(scale, neighbours(), Ok(Marks::default()), None));
+            bench.run_ms(20);
+            bench.place(name).or_else(|| {
+                bench.click("Anna");
+                bench.place(name)
+            })
+        }
+        Tab::Devices => {
+            let mut bench = Bench::new(scale, DevicesApp::new(scale, neighbours(), Ok(Marks::default())));
+            bench.run_ms(20);
+            bench.place(name).or_else(|| {
+                bench.click("Lamp");
+                bench.place(name)
+            })
+        }
         Tab::Me => Bench::new(scale, MeApp::new(Running::default(), Arc::new(Drawer::default()))).place(name),
     };
     spot(found.unwrap_or_else(|| panic!("no {name} on {tab:?}")))

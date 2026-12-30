@@ -284,6 +284,40 @@ async fn an_acknowledgement_without_a_message_is_null_and_endpoints_are_read() {
     assert_eq!(bearer(read), format!("Bearer at-{SECRET}-1"));
 }
 
+#[tokio::test]
+async fn all_pages_of_an_owners_endpoints_are_read() {
+    let api = Api::start(|r| {
+        let last = r.target.contains("nextToken=a%2Bb");
+        let context = if last { json!({}) } else { json!({"nextToken": "a+b"}) };
+        Answer::Reply(200, json!({"results": [{"id": if last { "two" } else { "one" }}], "paginationContext": context, "errors": []}))
+    });
+    let h = linked_home();
+    let found = Controller::from_link(&h.home, &api.device_client()).unwrap().endpoints("port1/principals/p1").await.unwrap();
+    assert_eq!(found, [json!({"id": "one"}), json!({"id": "two"})]);
+    assert_eq!(api.requests()[0].target, "/endpoints?owner=port1%2Fprincipals%2Fp1&maxResults=100");
+}
+
+#[tokio::test]
+async fn the_state_of_a_device_that_cannot_be_asked_is_the_last_one_known() {
+    let known = json!({"id": ENDPOINT, "attributes": [{"name": "power", "value": {"value": "ON"}}]});
+    for (status, reply) in
+        [(500, json!({})), (200, json!({"results": [{"id": ENDPOINT, "attributes": []}]})), (200, json!({"results": [known]}))]
+    {
+        let (known, first) = (known.clone(), reply.clone());
+        let api = Api::start(move |r| {
+            if r.target.contains("forceDeviceAttributeQuery=true") {
+                Answer::Reply(status, first.clone())
+            } else {
+                Answer::Reply(200, json!({"results": [known]}))
+            }
+        });
+        let h = linked_home();
+        let state = Controller::from_link(&h.home, &api.device_client()).unwrap().endpoint_state(ENDPOINT).await.unwrap();
+        assert_eq!(state["attributes"][0]["value"]["value"], "ON");
+        assert_eq!(api.requests().len(), if reply["results"][0]["attributes"][0].is_object() { 1 } else { 2 });
+    }
+}
+
 /// Review focus 2: a move during another is refused with the plugin's code;
 /// other refusals keep the Port OS code, and a lost delivery is unknown.
 #[tokio::test]

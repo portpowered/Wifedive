@@ -161,6 +161,14 @@ impl Album {
     }
 }
 
+/// A small one of the picture in that file of a notebook, RGBA8, and its size.
+///
+/// # Errors
+/// It is no picture, or cannot be read.
+pub(crate) fn preview(dir: &Path, name: &str) -> io::Result<(Vec<u8>, Point)> {
+    read(dir, name).map(|picture| (picture.rgba, picture.size))
+}
+
 fn read(dir: &Path, name: &str) -> io::Result<Picture> {
     let invalid = || io::Error::other("invalid picture");
     if Path::new(name).extension() != Some("png".as_ref()) || Path::new(name).file_name() != Some(name.as_ref()) {

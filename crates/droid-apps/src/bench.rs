@@ -6,6 +6,7 @@
 //! `cargo run -p droid-apps --example bench` plays a script on it and writes what came out to files.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use serde_json::Value;
 
 use crate::app::{App, Host, Input, Moves, Report};
 use crate::canvas::{BG, Canvas, Hits, Point, Rect};
+use crate::home::{Device, Home, Media, People, Person, Reading, Reply, Sent};
 use crate::look::Scale;
 use crate::me::{Profile, ProfileStore, Refused, Stored};
 
@@ -362,5 +364,110 @@ impl ProfileStore for Drawer {
     fn save(&self, profile: &Profile) -> Result<Stored, Refused> {
         lock(&self.0).clone_from(profile);
         self.read()
+    }
+}
+
+/// A message as it was sent: to which address, the text, and what went with it.
+pub type Written = (String, String, Option<Media>);
+
+/// A home and its people for the bench. It answers questions at once, and what is sent or told when the test says.
+#[derive(Default)]
+pub struct Street(Mutex<Neighbours>);
+
+#[derive(Default)]
+struct Neighbours {
+    devices: Option<Result<Vec<Device>, String>>,
+    readings: Option<Result<Vec<Reading>, String>>,
+    people: Option<Result<People, String>>,
+    asked: usize,
+    told: Vec<String>,
+    written: Vec<Written>,
+    waiting: Option<Sender<Sent>>,
+}
+
+/// An answer that is there already, or never comes.
+fn at_once<T: Clone>(answer: Option<&T>) -> Reply<T> {
+    let (tell, hear) = channel();
+    if let Some(answer) = answer {
+        let _ = tell.send(answer.clone());
+    }
+    hear
+}
+
+impl Street {
+    pub fn devices(&self, devices: Result<Vec<Device>, String>) {
+        lock(&self.0).devices = Some(devices);
+    }
+
+    /// What every device says of itself.
+    pub fn readings(&self, readings: Result<Vec<Reading>, String>) {
+        lock(&self.0).readings = Some(readings);
+    }
+
+    pub fn people(&self, people: Result<People, String>) {
+        lock(&self.0).people = Some(people);
+    }
+
+    /// Answers the last command or message.
+    pub fn answer(&self, sent: Sent) {
+        if let Some(waiting) = lock(&self.0).waiting.take() {
+            let _ = waiting.send(sent);
+        }
+    }
+
+    /// The last command or message is never answered.
+    pub fn vanish(&self) {
+        lock(&self.0).waiting = None;
+    }
+
+    /// The commands so far: device, message and body.
+    #[must_use]
+    pub fn told(&self) -> Vec<String> {
+        lock(&self.0).told.clone()
+    }
+
+    #[must_use]
+    pub fn written(&self) -> Vec<Written> {
+        lock(&self.0).written.clone()
+    }
+
+    /// How often a device was asked how it is.
+    #[must_use]
+    pub fn asked(&self) -> usize {
+        lock(&self.0).asked
+    }
+
+    fn wait(neighbours: &mut Neighbours) -> Reply<Sent> {
+        let (tell, hear) = channel();
+        neighbours.waiting = Some(tell);
+        hear
+    }
+}
+
+impl Home for Street {
+    fn devices(&self) -> Reply<Result<Vec<Device>, String>> {
+        at_once(lock(&self.0).devices.as_ref())
+    }
+
+    fn readings(&self, _device: &str) -> Reply<Result<Vec<Reading>, String>> {
+        let mut neighbours = lock(&self.0);
+        neighbours.asked += 1;
+        at_once(neighbours.readings.as_ref())
+    }
+
+    fn command(&self, device: &str, message: &str, body: Value) -> Reply<Sent> {
+        let mut neighbours = lock(&self.0);
+        neighbours.told.push(format!("{device} {message} {body}"));
+        Street::wait(&mut neighbours)
+    }
+
+    fn people(&self) -> Reply<Result<People, String>> {
+        at_once(lock(&self.0).people.as_ref())
+    }
+
+    fn write(&self, to: &Person, text: &str, media: Option<Media>) -> Reply<Sent> {
+        let mut neighbours = lock(&self.0);
+        neighbours.written.push((to.address.clone(), text.to_owned(), media));
+        Street::wait(&mut neighbours)
     }
 }

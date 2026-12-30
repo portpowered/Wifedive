@@ -21,7 +21,7 @@ use crate::sounds::Sound;
 const CAMERA_W: u32 = 832;
 const CAMERA_H: u32 = 468;
 /// The camera area while another tab than the device's is open: where the macros are otherwise.
-const SMALL_CAMERA: Rect = (848, 214, 424, 238);
+const SMALL_CAMERA: Rect = (848, 214, 424, 230);
 /// The two button columns on the right, in design pixels.
 const COLUMN_X: [u32; 2] = [848, 1064];
 const BUTTON_W: u32 = 208;

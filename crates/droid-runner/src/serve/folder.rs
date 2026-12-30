@@ -7,6 +7,8 @@
 //! history/{model}/00000031-000007/state.json        what the save is, for Port OS; written last
 //! events/{session}/00000031-1-40.jsonl              what happened, in order
 //! apps/midi/state.json                               the pads and patterns of its MIDI tab
+//! apps/messages/state.json                           whom it wrote to last
+//! apps/devices/state.json                            the devices it has pinned
 //! notebook/notebook.json and its pictures           what the agent wrote on its Notes tab
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
 //! devices/{endpoint}/volume.json                    how loud the agent is on it
@@ -28,6 +30,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use droid_apps::home::Marks;
 use droid_apps::midi::{State as Pads, Unread};
 use droid_apps::notebook::{Notebook, readable};
 use flate2::Compression;
@@ -48,6 +51,7 @@ const RECENT_EVENTS: usize = 30;
 const CONVERSATION: &str = "conversation.gz";
 const RUNNER: &str = "runner.json";
 const STATE: &str = "state.json";
+const APPS: &str = "apps";
 const MIDI: &str = "apps/midi";
 const NOTEBOOK: &str = "notebook";
 const NOTEBOOK_FILE: &str = "notebook.json";
@@ -352,6 +356,34 @@ impl Folder {
         droid_apps::files::write(&dir.join(STATE), &pads.write())
     }
 
+    /// What the tab `app` keeps: `messages` or `devices`. A damaged file is set aside.
+    ///
+    /// # Errors
+    /// As [`Folder::midi`].
+    pub fn marks(&self, app: &str) -> io::Result<Marks> {
+        let file = self.root.join(APPS).join(app).join(STATE);
+        let text = match fs::read(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Marks::default()),
+            Err(e) => return Err(e),
+        };
+        match Marks::read(&text) {
+            Ok(marks) => Ok(marks),
+            Err(Unread::Newer) => Err(io::Error::other("a newer version wrote it")),
+            Err(Unread::Damaged) => self.set_aside(&file).map(|()| Marks::default()),
+        }
+    }
+
+    /// Writes it.
+    ///
+    /// # Errors
+    /// The file could not be written. The one that was there stands.
+    pub fn save_marks(&self, app: &str, marks: &Marks) -> io::Result<()> {
+        let dir = self.root.join(APPS).join(app);
+        fs::create_dir_all(&dir)?;
+        droid_apps::files::write(&dir.join(STATE), &marks.write()?)
+    }
+
     /// The agent's notebook, with its pictures copied to `local`. One that is damaged is set aside and an
     /// empty one taken; `true` then.
     ///
@@ -583,6 +615,23 @@ mod tests {
         assert_eq!((there("port1/endpoints/e1"), there("port1/endpoints/e2")), (30, 100));
         fs::write(tmp.path().join("devices/e1/volume.json"), "{\"volume\":").unwrap();
         assert_eq!(there("port1/endpoints/e1"), 100);
+    }
+
+    #[test]
+    fn what_a_tab_marks_is_kept_and_a_file_that_cannot_be_read_is_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = folder(tmp.path(), 5);
+        let mut marks = run.marks("devices").unwrap();
+        assert_eq!(marks, Marks::default());
+        marks.marked = vec!["lamp".into()];
+        run.save_marks("devices", &marks).unwrap();
+        assert_eq!((run.marks("devices").unwrap(), run.marks("messages").unwrap()), (marks, Marks::default()));
+        let file = tmp.path().join("apps/devices/state.json");
+        fs::write(&file, r#"{"version": 2, "marked": []}"#).unwrap();
+        assert!(run.marks("devices").is_err() && file.exists(), "a newer version wrote it");
+        fs::write(&file, "{").unwrap();
+        assert_eq!(run.marks("devices").unwrap(), Marks::default());
+        assert!(tmp.path().join("apps/devices/damaged-00000005.json").exists());
     }
 
     #[test]

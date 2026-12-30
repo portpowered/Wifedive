@@ -16,6 +16,7 @@ use skydive_rtc::{PacketPath, UdpPath};
 
 use super::env::{GPT_LIVE, RunEnv};
 use super::journal::Journal;
+use super::outside::PortOsHome;
 use super::pocket::PocketVoice;
 use super::records::Records;
 use super::speech::Voice;
@@ -67,13 +68,16 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     let journal = Journal::new(&env.session, env.run_number, time.clone());
     // The token is never refreshed, so the token service is never called.
     let service = DeviceClientSection { api_url: env.api_url.clone(), auth_url: env.api_url.clone(), ..DeviceClientSection::default() };
-    let controller = BlockingController::from_access_token(env.portos_token.clone(), &service)
-        .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))?;
-    let messenger = Arc::new(EndpointMessenger::new(controller, env.endpoint_id.clone(), None));
+    let controller = || {
+        BlockingController::from_access_token(env.portos_token.clone(), &service)
+            .map_err(|e| format!("The device cannot be reached through Port OS: {e}"))
+    };
+    let home = Arc::new(PortOsHome::new(controller()?, &env.session, &env.endpoint_id));
+    let messenger = Arc::new(EndpointMessenger::new(controller()?, env.endpoint_id.clone(), None));
     let driver = PortOsDriver::new(messenger, journal.commands(), media_path(options.stun.clone(), env.loopback));
     let voice = voice(env, &options.work);
     let model = model(env, options.stun, &control)?;
-    Ok(Deps { control, model, driver: Arc::new(driver), voice, journal, time, stop, work: options.work, records: options.records })
+    Ok(Deps { control, model, driver: Arc::new(driver), home, voice, journal, time, stop, work: options.work, records: options.records })
 }
 
 /// The droid's voice. One that cannot be used is no reason not to run.

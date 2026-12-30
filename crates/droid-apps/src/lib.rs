@@ -14,14 +14,18 @@
 mod app;
 pub mod bench;
 pub mod canvas;
+pub mod devices;
 pub mod files;
 pub mod font;
+pub mod home;
 pub mod look;
 pub mod macros;
 pub mod me;
+pub mod messages;
 pub mod midi;
 pub mod notebook;
 pub mod notes;
+mod pick;
 mod player;
 pub mod tabs;
 
