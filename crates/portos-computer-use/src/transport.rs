@@ -6,7 +6,6 @@
 //! on the runtime; `portos_runtime::ipc` re-exports it for its own clients.
 
 use std::io;
-#[cfg(windows)]
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -16,6 +15,11 @@ pub trait IpcStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> IpcStream for T {}
 
 pub type BoxStream = Box<dyn IpcStream>;
+
+/// How long a connected socket may take to become writable. One with a listener behind it is
+/// writable as soon as it is connected.
+#[cfg(unix)]
+const WRITABLE_WITHIN: Duration = Duration::from_secs(1);
 
 /// Dials an endpoint (pipe name or socket path). `Ok(None)` means nothing
 /// is listening there. On Windows a pipe that is not owned by the current
@@ -45,7 +49,13 @@ pub async fn dial(name: &str) -> io::Result<Option<BoxStream>> {
     }
     #[cfg(unix)]
     {
-        match tokio::net::UnixStream::connect(name).await {
+        // On macOS, connecting to a listener as it closes can succeed and leave a socket with nobody
+        // behind it: never writable, never readable, never an error or an end. Waiting for it to
+        // become writable, as tokio's connect does, would wait for ever.
+        let Ok(connected) = tokio::time::timeout(WRITABLE_WITHIN, tokio::net::UnixStream::connect(name)).await else {
+            return Ok(None);
+        };
+        match connected {
             Ok(stream) => Ok(Some(Box::new(stream))),
             // A reset is a listener that closed before it accepted this connection: gone as well.
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset) => {
