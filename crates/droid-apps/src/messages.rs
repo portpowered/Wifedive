@@ -164,7 +164,10 @@ impl MessagesApp {
                 None if names.is_empty() && self.came.is_some() => {
                     "There is nobody to write to: your owner has linked no WhatsApp account, or its address book is empty".to_owned()
                 }
-                _ if !names.is_empty() && self.picker.found(&names).is_empty() => "Nobody has that name".to_owned(),
+                _ if !names.is_empty() && self.picker.found(&names).is_empty() => match &self.missing {
+                    Some(why) => format!("Nobody has that name, but one address book could not be read: {why}"),
+                    None => "Nobody has that name".to_owned(),
+                },
                 _ if self.missing.is_some() => {
                     format!("Not everybody is here. One address book could not be read: {}", self.missing.as_deref().unwrap_or_default())
                 }
@@ -462,7 +465,6 @@ the same message twice."
             }
             Input::Stop => {
                 if let Some(draft) = &mut self.draft {
-                    draft.armed = false;
                     draft.armed = false;
                     let said = draft.end_film();
                     if !said.is_empty() {

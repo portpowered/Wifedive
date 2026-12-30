@@ -17,7 +17,7 @@ use crate::small;
 
 /// The most devices that are pinned.
 pub const MAX_PINNED: usize = 12;
-/// A list older than this is asked for again when the tab is opened.
+/// A list older than this is asked for again when the tab is opened, and a reading older than this is not of now.
 const OLD: Duration = Duration::from_mins(1);
 /// How long a device has to do what it was told before it is asked how it is.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -69,6 +69,8 @@ struct Open {
     /// Why there are none, or none newer.
     why: Option<String>,
     since: Duration,
+    /// When the readings came.
+    heard: Duration,
     asked: Option<Reply<Result<Vec<Reading>, String>>>,
     told: Option<(String, Reply<Sent>)>,
     /// When it is to be asked how it is.
@@ -183,8 +185,16 @@ impl DevicesApp {
             String::new()
         };
         let asked = Some(self.home.readings(&device.id));
-        self.open =
-            Some(Open { device, readings: Vec::new(), why: Some("Asking the device...".into()), since, asked, told: None, ask_at: None });
+        self.open = Some(Open {
+            device,
+            readings: Vec::new(),
+            why: Some("Asking the device...".into()),
+            since,
+            heard: since,
+            asked,
+            told: None,
+            ask_at: None,
+        });
     }
 
     fn click(&mut self, button: Button, host: &Host) {
@@ -223,6 +233,7 @@ impl DevicesApp {
                 open.told = Some((control.label, self.home.command(&open.device.id, control.message, body)));
                 // They are of before it.
                 open.readings.iter_mut().for_each(|r| r.fresh = false);
+                open.asked = None;
             }
             _ => {}
         }
@@ -234,6 +245,7 @@ impl DevicesApp {
         match answer(&mut open.asked) {
             Some(Some(Ok(readings))) => {
                 open.why = None;
+                open.heard = now;
                 open.readings = readings;
             }
             Some(failed) => {
@@ -242,6 +254,9 @@ impl DevicesApp {
                 open.readings.iter_mut().for_each(|r| r.fresh = false);
             }
             None => {}
+        }
+        if now >= open.heard + OLD {
+            open.readings.iter_mut().for_each(|r| r.fresh = false);
         }
         if let Some((label, waiting)) = open.told.take() {
             let mut waiting = Some(waiting);
@@ -513,8 +528,15 @@ mod tests {
             street.answer(Sent::Taken);
             b.run_ms(3000);
         }
+        b.click("Refresh");
+        b.run_ms(20);
+        let fresh = |b: &Bench<DevicesApp>| b.app.open.as_ref().unwrap().readings.iter().all(|r| r.fresh);
+        assert!(fresh(&b));
+        b.run_ms(60_000);
+        assert!(!fresh(&b), "a minute later nobody knows");
         street.readings(Err("it is offline".into()));
         b.click("Refresh");
+        b.run_ms(20);
         b.run_ms(20);
         let open = b.app.open.as_ref().unwrap();
         assert!(open.why.as_ref().unwrap().contains("offline") && open.readings.iter().all(|r| !r.fresh));
