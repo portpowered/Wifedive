@@ -49,6 +49,8 @@ use crate::{Endpoints, FileGrantStore, GrantStore, HttpsClient, TokenSource, Tok
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long [`Controller::endpoint`] waits.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most pages of 100 that [`Controller::endpoints`] reads.
+const MAX_PAGES: usize = 20;
 
 /// Why a controller call failed. Neither `Display` nor `Debug` ever carries
 /// a token.
@@ -316,10 +318,47 @@ impl Controller {
     /// and their configuration (such as the remote-control bounds) and its
     /// routes. Waits at most 30 seconds.
     pub async fn endpoint(&self, endpoint: &str) -> Result<Value, ControllerError> {
+        self.endpoints_page(&[("id", endpoint)]).await?.results.into_iter().next().ok_or_else(not_visible)
+    }
+
+    /// [`endpoint`](Self::endpoint) with its `attributes`: what the device says of itself, asked now
+    /// or, where it does not answer, as last known.
+    pub async fn endpoint_state(&self, endpoint: &str) -> Result<Value, ControllerError> {
+        let state = [("id", endpoint), ("expand", "interfaces.attributes")];
+        let asked = self.endpoints_page(&[&state[..], &[("forceDeviceAttributeQuery", "true")]].concat()).await;
+        // A device that cannot be asked: some answer without it, some fail.
+        let attributes = |page: &Page| page.results.first().is_some_and(|e| e["attributes"].as_array().is_some_and(|a| !a.is_empty()));
+        let page = match asked {
+            Ok(page) if attributes(&page) => page,
+            Ok(_) | Err(ControllerError::Http(_) | ControllerError::Timeout) => self.endpoints_page(&state).await?,
+            Err(e) => return Err(e),
+        };
+        page.results.into_iter().next().ok_or_else(not_visible)
+    }
+
+    /// Every endpoint of the principal `owner` that is on, without its state. Each page may take 30 seconds.
+    pub async fn endpoints(&self, owner: &str) -> Result<Vec<Value>, ControllerError> {
+        let mut found = Vec::new();
+        let mut next: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![("owner", owner), ("maxResults", "100")];
+            query.extend(next.as_deref().map(|token| ("nextToken", token)));
+            let page = self.endpoints_page(&query).await?;
+            found.extend(page.results);
+            next = page.pagination_context.next_token.filter(|token| !token.is_empty());
+            if next.is_none() {
+                return Ok(found);
+            }
+        }
+        tracing::warn!(pages = MAX_PAGES, "there are more endpoints than are read");
+        Ok(found)
+    }
+
+    async fn endpoints_page(&self, query: &[(&str, &str)]) -> Result<Page, ControllerError> {
         let mut url = reqwest::Url::parse(&format!("{}/endpoints", self.api)).map_err(|e| ControllerError::Http(e.to_string()))?;
-        url.query_pairs_mut().append_pair("id", endpoint);
+        url.query_pairs_mut().extend_pairs(query);
         let (status, reply) = self.exchange(url.as_str(), Call::Read, Instant::now() + self.read_timeout).await?;
-        read_reply(status, &reply)
+        read_page(status, &reply)
     }
 
     /// One request, with one refresh and resend after a 401. A token
@@ -526,21 +565,35 @@ fn delivery_error(e: RequestError) -> ControllerError {
     }
 }
 
-fn read_reply(status: u16, body: &[u8]) -> Result<Value, ControllerError> {
+/// A page of `GET /endpoints`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    #[serde(default)]
+    results: Vec<Value>,
+    #[serde(default)]
+    pagination_context: PaginationContext,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaginationContext {
+    #[serde(default)]
+    next_token: Option<String>,
+}
+
+fn read_page(status: u16, body: &[u8]) -> Result<Page, ControllerError> {
     match status {
         200..=299 => {}
         401 => return Err(ControllerError::Unauthorized),
         400..=499 => return Err(refused(status, body)),
         _ => return Err(ControllerError::Http(format!("Port OS Cloud answered HTTP {status}"))),
     }
-    let reply: Value = serde_json::from_slice(body).map_err(|e| ControllerError::Http(format!("an unreadable endpoint reply: {e}")))?;
-    match reply.get("results").and_then(Value::as_array).and_then(|r| r.first()) {
-        Some(endpoint) => Ok(endpoint.clone()),
-        None => Err(ControllerError::Refused {
-            code: "NOT_FOUND".into(),
-            message: "no endpoint with that ID is visible to this computer's link".into(),
-        }),
-    }
+    serde_json::from_slice(body).map_err(|e| ControllerError::Http(format!("an unreadable endpoint reply: {e}")))
+}
+
+fn not_visible() -> ControllerError {
+    ControllerError::Refused { code: "NOT_FOUND".into(), message: "no endpoint with that ID is visible to this computer's link".into() }
 }
 
 /// [`Controller`] for plain threads: it owns a current-thread runtime, and
@@ -624,6 +677,16 @@ impl BlockingController {
     /// See [`Controller::endpoint`].
     pub fn endpoint(&self, endpoint: &str) -> Result<Value, ControllerError> {
         self.block(self.inner.endpoint(endpoint))
+    }
+
+    /// See [`Controller::endpoint_state`].
+    pub fn endpoint_state(&self, endpoint: &str) -> Result<Value, ControllerError> {
+        self.block(self.inner.endpoint_state(endpoint))
+    }
+
+    /// See [`Controller::endpoints`].
+    pub fn endpoints(&self, owner: &str) -> Result<Vec<Value>, ControllerError> {
+        self.block(self.inner.endpoints(owner))
     }
 
     fn block<T>(&self, call: impl Future<Output = Result<T, ControllerError>>) -> Result<T, ControllerError> {

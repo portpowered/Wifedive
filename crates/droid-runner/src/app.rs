@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use droid_apps::canvas::{Canvas, Rect};
+use droid_apps::home::Marks;
 use droid_apps::macros::Macros;
 use droid_apps::midi::State;
 use droid_apps::notebook::Notebook;
@@ -383,6 +384,17 @@ impl App {
     #[must_use]
     pub fn volume_changes(&self) -> Option<u32> {
         self.shared.apps().volume_changes()
+    }
+
+    /// What the tab of the messages or of the devices keeps, if it has changed since the last time.
+    #[must_use]
+    pub fn marks_changes(&self, tab: Tab) -> Option<Marks> {
+        self.shared.apps().marks_changes(tab)
+    }
+
+    /// It could not be written where it is kept: [`App::marks_changes`] tells it again.
+    pub fn marks_unsaved(&self, tab: Tab) {
+        self.shared.apps().marks_unsaved(tab);
     }
 
     /// The volume could not be written where it is kept: [`App::volume_changes`] tells it again.

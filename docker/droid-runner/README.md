@@ -55,7 +55,7 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE` or [`GPT_LIVE`](#agents-that-talk)) and the address of the first. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI` and `NOTES`: missing or null for both, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). Fields that this version does not know are ignored. |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES` and `DEVICES`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -119,15 +119,25 @@ that ends as it opens. A call that is made again after an idle one does not star
 until the agent does or says something.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
-are a MIDI controller, a notebook and what the agent is told (`crates/droid-apps`). MIDI and Notes are there when
-the owner has them on (`apps` in `RUN_CONFIG`): of one that is off the agent is not told, and its file is neither read
-nor changed.
+are a MIDI controller, a notebook, messages, the owner's other devices and what the agent is told
+(`crates/droid-apps`). All but the first and the last are there when the owner has them on (`apps` in `RUN_CONFIG`): of one
+that is off the agent is not told, and its file is neither read nor changed. Messages and Devices are only for an agent
+whose owner has turned them on.
 
 - **MIDI:** pads, a pattern of 16 steps and keys, kept in `apps/midi/state.json`. A key sounds while it is held, for up
   to 4 seconds. A camera takes the sound as it comes, up to 24 keys and sounds at once (one more ends the oldest key; a
   macro and speech play to their end); a robot takes whole sounds only, so there a key is a short note, and a pattern
   plays once, for up to 10 seconds.
 - **Notes:** 50 pages of text, drawings and pictures from the camera, 100 pictures at most.
+- **Messages:** WhatsApp messages of up to 900 letters to the people in the owner's address book, from the owner's own
+  account, each with a picture of the camera or of the notebook, or a film of up to 10 seconds without sound. SEND asks once
+  more before it sends. A message that may have got there or not is never sent again by itself, and the agent is told so.
+  Port OS lets an agent send 10 messages in 10 minutes. Names in letters that the panel cannot draw are counted, not shown.
+  Answers are not shown. Whom it wrote to last is kept in `apps/messages/state.json`.
+- **Devices:** the owner's devices but the agent's own, what each says of itself, and buttons for what it can do: power,
+  light, temperature, music, volume, cleaning, locking and closing. There is none for unlocking, opening or disarming, and
+  Port OS refuses these to agents. After a command the device is asked once how it is. The pinned ones are kept in
+  `apps/devices/state.json`.
 - **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
   and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
 
@@ -138,7 +148,7 @@ container has taken over: the agent has no other sense of time. The volume is th
 What moves the device, STOP and End session are on every tab. Opening another tab lets go of what is held: a
 move, a key, or a line being drawn. STOP and a person taking over also end the music on a camera; a
 robot plays a sound it was sent to its end. What is typed on
-Notes, MIDI or Me goes there; only Esc and the arrow keys do the same on each tab.
+another tab than the first goes there; only Esc and the arrow keys do the same on each tab.
 
 For a pan-tilt camera the panel has Tilt up and Tilt down (20 degrees a click) where a robot has Forward and
 Back, and no GO HOME. The up and down arrow keys tilt it too.
@@ -206,6 +216,7 @@ history/{model}/{run}-{save}/runner.json                           for the next 
 history/{model}/{run}-{save}/state.json                            what the save is; written last
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
 notebook/notebook.json, notebook/{id}.png                          what the agent wrote on its Notes tab
+apps/{midi, messages or devices}/state.json                        what that tab keeps
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
 devices/{endpoint}/volume.json                                     how loud the agent is on it: {"volume": 80}
 logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log

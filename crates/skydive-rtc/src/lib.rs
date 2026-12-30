@@ -24,6 +24,7 @@ mod answerer;
 mod caller;
 mod codec;
 mod driver;
+mod film;
 mod path;
 mod streamer;
 pub mod stun;
@@ -39,6 +40,7 @@ use std::time::Instant;
 #[cfg(any(test, feature = "test-util"))]
 pub use answerer::{Answerer, AnswererSession};
 pub use caller::{Caller, CallerSession, EVENTS_CHANNEL};
+pub use film::{Coded, code_film};
 pub use path::{PacketPath, UdpPath};
 // In the signature of `PacketPath`.
 pub use str0m::Candidate;

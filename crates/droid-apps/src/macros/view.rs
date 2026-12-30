@@ -15,8 +15,8 @@ use crate::small;
 
 /// The two columns of macros, and the rows of them.
 const COLUMN_X: [u32; 2] = [848, 1064];
-const GRID_Y: u32 = 300;
-const ROW_STEP: u32 = 50;
+const GRID_Y: u32 = 292;
+const ROW_STEP: u32 = 41;
 /// The left edge of the row labels and of the help line.
 const LABEL_X: u32 = 12;
 /// The help line under the rows, when the writer is closed.
@@ -69,10 +69,10 @@ impl Button {
             Button::New => (1012, 214, 84, 36),
             Button::Edit => (1100, 214, 84, 36),
             Button::Rec => (1188, 214, 84, 36),
-            Button::Filter(f) => (COLUMN_X[0] + 106 * small(Filter::ALL.iter().position(|x| *x == f).unwrap_or(0)), 258, 100, 34),
-            Button::Macro(i) => (COLUMN_X[i % 2], GRID_Y + small(i / 2) * ROW_STEP, 208, 44),
-            Button::PagePrev => (COLUMN_X[0], 498, 80, 36),
-            Button::PageNext => (1192, 498, 80, 36),
+            Button::Filter(f) => (COLUMN_X[0] + 106 * small(Filter::ALL.iter().position(|x| *x == f).unwrap_or(0)), 254, 100, 34),
+            Button::Macro(i) => (COLUMN_X[i % 2], GRID_Y + small(i / 2) * ROW_STEP, 208, 37),
+            Button::PagePrev => (COLUMN_X[0], 456, 80, 36),
+            Button::PageNext => (1192, 456, 80, 36),
             Button::Field(Field::Move) => (90, 478, 620, 44),
             Button::Field(Field::Notes) => (90, 530, 620, 44),
             Button::Go => (718, 478, 114, 44),

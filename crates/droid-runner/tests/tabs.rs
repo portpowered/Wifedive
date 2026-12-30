@@ -7,6 +7,7 @@ mod support;
 use std::path::PathBuf;
 
 use droid_apps::bench::spot;
+use droid_apps::home::Sent;
 use droid_model::Key;
 use droid_runner::apps::{ACTIVE, QUIETER, Tab};
 use droid_runner::moves::Motion;
@@ -102,6 +103,35 @@ fn an_app_that_is_off_has_no_tab_is_not_spoken_of_and_keeps_its_file() {
     rig.stop.stop();
     rig.ends(ExitReason::Renew);
     assert_eq!(files(&rig).map(|file| std::fs::read(file).unwrap()), [midi, notes]);
+}
+
+#[test]
+fn a_droid_whose_owner_allows_it_reaches_the_home_and_its_people() {
+    let rig = Rig::working(&Plan { apps: Some(&["MESSAGES", "DEVICES"]), ..Plan::default() });
+    let guide = rig.model.told().join(" ");
+    assert!(guide.contains("Messages: WhatsApp") && guide.contains("Devices: what your owner has"), "{guide}");
+
+    // Both lists come while the other tab is open too.
+    rig.opens(Tab::Messages);
+    rig.opens(Tab::Devices);
+    until("the lamp to be there and asked how it is", || {
+        rig.clicks_on(Tab::Devices, "Lamp");
+        rig.street.asked() > 0
+    });
+    rig.clicks_on(Tab::Devices, "Turn on");
+    until("the lamp to be told", || rig.street.told() == ["lamp power/turn-on {}"]);
+    rig.street.answer(Sent::Taken);
+    rig.clicks_on(Tab::Devices, "Pin");
+
+    rig.opens(Tab::Messages);
+    rig.clicks_on(Tab::Messages, "Anna");
+    types(&rig, "The lamp is on.");
+    rig.clicks_on(Tab::Messages, "SEND");
+    rig.clicks_on(Tab::Messages, "SEND");
+    until("the message", || rig.street.written() == [("anna's".to_owned(), "The lamp is on.".to_owned(), None)]);
+    rig.street.answer(Sent::Taken);
+    let kept = |app: &str| std::fs::read_to_string(rig.path().join(format!("apps/{app}/state.json"))).unwrap_or_default();
+    rig.pass_until("both to be kept", || kept("devices").contains("lamp") && kept("messages").contains("anna's"));
 }
 
 #[test]

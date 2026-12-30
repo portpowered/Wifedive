@@ -732,7 +732,7 @@ fn recording_command_and_sound_either_order_recompiles_after_restart() {
         tap(&mut p, 915, 225);
         for sound in [sound_first, !sound_first] {
             if sound {
-                tap(&mut p, 900, 360);
+                tap(&mut p, 900, 340);
             } else {
                 tap(&mut p, 706, 84);
             }
@@ -827,7 +827,7 @@ fn mute_and_assignment_are_per_device_and_broken_cues_do_not_run() {
     let mut p = simulated_panel(&root.path().join("a"));
     tap(&mut p, 912, 490);
     tap(&mut p, 714, 524);
-    tap(&mut p, 680, 325);
+    tap(&mut p, 680, 311);
     let q = simulated_panel(&root.path().join("other"));
     assert_eq!(q.memory.library.muted, [true, false]);
     assert_eq!(q.memory.library.cue(1), "chirp");
@@ -1141,7 +1141,7 @@ fn happy_button_uses_the_speaker_without_cancelling_a_pending_sweep() {
     let root = tempfile::tempdir().unwrap();
     let mut p = simulated_panel(&root.path().join("a"));
     tap(&mut p, 65, 491);
-    tap(&mut p, 714, 324);
+    tap(&mut p, 714, 311);
     assert!(p.head.speaker.busy());
     assert_eq!(p.message, "Playing happy");
     p.head.tick(&mut p.device, &p.memory).unwrap();

@@ -23,6 +23,7 @@ pub mod hearing;
 pub mod instructions;
 pub mod journal;
 mod keeper;
+mod outside;
 pub mod pocket;
 pub mod profile;
 pub mod real;
@@ -45,6 +46,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use droid_apps::home::{self, Home};
 use droid_apps::notes::Found;
 use droid_apps::{me, midi};
 use droid_devices::{DeviceDriver, Robot as _};
@@ -70,7 +72,7 @@ use self::tasks::{OBEY_STOP, Tasks, behavior};
 use self::time::{RunTime, parse};
 use self::watch::{CallNews, CallWatch, CameraNews, CameraWatch, Fatal};
 use crate::app::App;
-use crate::apps::Given;
+use crate::apps::{Given, Tab};
 use crate::panel::Panel;
 use crate::viewers::Viewers;
 
@@ -157,6 +159,8 @@ pub struct Deps {
     pub model: Arc<dyn Model>,
     /// Its command log should be the journal's ([`Journal::commands`]).
     pub driver: Arc<dyn DeviceDriver>,
+    /// The owner's other devices and address book, for the tabs that reach them.
+    pub home: Arc<dyn Home>,
     /// Says aloud what the model writes; without one the droid is silent, and is told so.
     pub voice: Option<Arc<dyn Voice>>,
     pub journal: Journal,
@@ -247,6 +251,8 @@ impl From<Fatal> for End {
 struct Kept {
     midi: Option<midi::Found>,
     notebook: Option<Found>,
+    messages: Option<home::Found>,
+    devices: Option<home::Found>,
     /// How loud the agent is on this device, in percent.
     volume: u32,
     /// When the session began, if an earlier run did that.
@@ -291,6 +297,7 @@ struct Run<'a> {
     memory: PathBuf,
     camera: CameraWatch,
     call: CallWatch,
+    home: Arc<dyn Home>,
     voice: Option<Arc<dyn Voice>>,
     hearing: Hearing,
     frames: Frames,
@@ -366,7 +373,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
-        let Deps { control, model, driver, voice, journal, time, stop, work, records } = deps;
+        let Deps { control, model, driver, home, voice, journal, time, stop, work, records } = deps;
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
         let saved = Arc::new(Saved::new(Arc::clone(&control), journal.clone()));
@@ -374,6 +381,7 @@ impl<'a> Run<'a> {
             env,
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
+            home,
             voice,
             hearing: Hearing::new(env.microphone, records.heard()),
             talks: !model.calls_again(),
@@ -489,14 +497,22 @@ impl<'a> Run<'a> {
 
     /// Reads what the apps that are on have kept. The file of one that is off is left alone.
     fn open_tabs(&mut self) {
-        const APPS: [&str; 2] = ["MIDI", "NOTES"];
+        const APPS: [&str; 4] = ["MIDI", "NOTES", "MESSAGES", "DEVICES"];
+        /// Those that a droid has unless its owner turns them off. What reaches people and the home is only for one whose
+        /// owner has turned it on.
+        const USUAL: [&str; 2] = ["MIDI", "NOTES"];
         for name in self.env.apps.iter().flatten().filter(|name| !APPS.contains(&name.as_str())) {
             tracing::warn!(name, "an app that this version does not have is left out");
         }
-        let [midi, notes] = APPS.map(|app| self.env.apps.as_ref().is_none_or(|on| on.iter().any(|name| name == app)));
+        let [midi, notes, messages, devices] = APPS.map(|app| match &self.env.apps {
+            Some(on) => on.iter().any(|name| name == app),
+            None => USUAL.contains(&app),
+        });
         self.kept = Some(Kept {
             midi: midi.then(|| self.open_midi()),
             notebook: notes.then(|| self.open_notebook()),
+            messages: messages.then(|| self.open_marks(Tab::Messages)),
+            devices: devices.then(|| self.open_marks(Tab::Devices)),
             volume: self.folder.volume(&self.env.endpoint_id),
             began: self.folder.session_began().and_then(|day| parse(&day)),
         });
@@ -516,6 +532,13 @@ impl<'a> Run<'a> {
                 Err("Your pads and patterns could not be read. They are safe, but nothing here is saved in this session.".to_owned())
             }
         }
+    }
+
+    fn open_marks(&self, tab: Tab) -> home::Found {
+        self.folder.marks(&tab.label().to_lowercase()).map_err(|e| {
+            tracing::warn!(?tab, error = %e, "what the tab keeps could not be read: changes are not saved in this run");
+            e.to_string()
+        })
     }
 
     fn open_notebook(&self) -> Found {
@@ -865,12 +888,23 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
-        if let Some(Kept { midi, notebook, volume, began }) = self.kept.take() {
+        if let Some(Kept { midi, notebook, messages, devices, volume, began }) = self.kept.take() {
             let running = self.running(&app, speech.is_some());
             let before = began.map_or(self.time.now(), |day| self.time.since(day));
             app.offer_apps(
                 Arc::clone(slot) as _,
-                Given { midi, notebook, voice: speech.is_some(), volume, before, running, store: Arc::clone(&self.saved) as _ },
+                Given {
+                    midi,
+                    notebook,
+                    messages,
+                    devices,
+                    home: Arc::clone(&self.home),
+                    voice: speech.is_some(),
+                    volume,
+                    before,
+                    running,
+                    store: Arc::clone(&self.saved) as _,
+                },
             );
         }
         self.live = Some(Live { app, slot: Arc::clone(slot), speech });
@@ -1394,7 +1428,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Writes the pads and the notebook if they have changed, unless another run may have them by now: each
+    /// Writes the pads, the notebook and what else the tabs keep if they have changed, unless another run may have them by now: each
     /// is one file, and that run's would be lost. One that cannot be written is tried again, and stays as it is
     /// for this run.
     fn save_tabs(&mut self) {
@@ -1422,6 +1456,17 @@ impl<'a> Run<'a> {
                     app.volume_unsaved();
                 }
             });
+        }
+        for tab in [Tab::Messages, Tab::Devices] {
+            if let Some(marks) = app.marks_changes(tab) {
+                let app = Arc::clone(&app);
+                self.keeper.run(move |folder| {
+                    if let Err(e) = folder.save_marks(&tab.label().to_lowercase(), &marks) {
+                        tracing::warn!(?tab, error = %e, "what the tab keeps could not be written");
+                        app.marks_unsaved(tab);
+                    }
+                });
+            }
         }
         let Some(book) = app.notebook_changes() else { return };
         let (local, journal) = (self.memory.join(NOTEBOOK), self.journal.clone());
