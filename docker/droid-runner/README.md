@@ -244,6 +244,7 @@ the log and the trace.
   move with how long it took and how it went, `visible` the first picture after it, `sound` a sound played,
   `speaker` how the sound went out on a speaker that takes it as it comes, once at the run's end (`frames` of
   20 ms, `late_frames` for the 20 ms periods that stayed silent because the next frame was not there in time,
+  `cut_off` for how often a voice that comes while it plays stopped in the middle, because the rest of it came too late,
   `longest_stall_ms` between two turns of the sender, about 20 when all is well), `macro` and `macros` a macro saved, deleted or not kept, `session` how remote control began and ended,
   `hold` why the device was kept from moving (`on`) or no longer is, and `recording` when a film began.
 - `recordings/`: the pictures the model was sent, and the sound of the device's microphone unless

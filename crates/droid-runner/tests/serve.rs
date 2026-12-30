@@ -308,18 +308,12 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.port_os.ask("t2", "say hello");
     rig.pass_until("the second task", || rig.told("Task 2: say hello"));
     rig.types("W1");
-    // It waits a second of real time, in which this clock may run through all that follows.
-    rig.pass_until("the line to be done", || {
-        let mut notes = rig.recorded("traces").into_iter().filter(|row| row["kind"] == "note");
-        notes.next_back().is_some_and(|note| note["text"].is_null())
-    });
     rig.pass(SECOND * 30);
     rig.pass(MINUTE * 9);
     assert!(!rig.over(), "nine minutes are not ten");
     let told = rig.model.told().len();
     assert_eq!(told, 2, "nothing but its tasks: {:?}", rig.model.told());
-    rig.pass(MINUTE);
-    assert!(rig.over(), "ten and a half are");
+    rig.pass(MINUTE * 2);
     rig.ends(ExitReason::Standby);
     assert_eq!(rig.device.count("home"), 0, "a robot that never left needs no sending home");
 

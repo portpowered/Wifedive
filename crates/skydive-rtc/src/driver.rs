@@ -400,7 +400,7 @@ impl Driver {
                     MediaKind::Audio => {
                         self.shared.audio_packets.fetch_add(1, Ordering::Relaxed);
                         if let Some(audio) = &mut self.inbound.audio {
-                            audio.decode(&data.data, at);
+                            audio.decode(&data.data, rtp_time, at);
                         }
                     }
                 }
