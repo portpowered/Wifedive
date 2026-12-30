@@ -803,6 +803,7 @@ impl<'a> Run<'a> {
             }
             Some(CameraNews::Seeing) => {
                 self.hold(Hold::Blind, false);
+                self.hold(Hold::Lost, false);
                 tracing::info!("the camera is on");
             }
             Some(CameraNews::Frozen) => {
@@ -811,8 +812,9 @@ impl<'a> Run<'a> {
             }
             Some(CameraNews::Stopped(device)) => {
                 self.hold(Hold::Blind, true);
-                // Its speaker goes with it.
-                self.hush("the camera has stopped");
+                // Its speaker goes with it. The next one is not taken to work before its camera shows a picture:
+                // Port OS opens a camera that has just dropped out at once, and may never reach it.
+                self.hold(Hold::Lost, true);
                 self.journal.note(EventKind::Error, "The camera stopped; opening it again", None);
                 let slot = self.live.as_ref().map(|live| Arc::clone(&live.slot));
                 if let Some(slot) = &slot {
@@ -839,10 +841,11 @@ impl<'a> Run<'a> {
     /// Draws the panel over the device, now that it is known what the device can do.
     fn go_live(&mut self, slot: &Arc<DeviceSlot>) -> Result<(), End> {
         slot.hold(Hold::Blind, true);
+        slot.hold(Hold::Lost, true);
         slot.hold(Hold::NoModel, true);
         slot.hold(Hold::TakenOver, self.paused);
         let taken_over = self.paused.then_some(Hold::TakenOver);
-        for hold in [Hold::Blind, Hold::NoModel].into_iter().chain(taken_over) {
+        for hold in [Hold::Blind, Hold::Lost, Hold::NoModel].into_iter().chain(taken_over) {
             self.records.trace().row("hold", json!({ "why": hold.why(), "on": true }));
         }
         let macros = self.folder.device(&self.env.endpoint_id);

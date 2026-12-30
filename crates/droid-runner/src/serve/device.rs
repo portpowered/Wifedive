@@ -20,6 +20,8 @@ pub enum Hold {
     Offline,
     /// The camera shows nothing new.
     Blind,
+    /// The camera was given up, or has shown nothing yet: nobody knows that its speaker is reached.
+    Lost,
     /// The model is not connected.
     NoModel,
     /// A person has taken over.
@@ -35,14 +37,15 @@ impl Hold {
         match self {
             Hold::Offline => "the connection to Port OS is down: moving is off until it is back",
             Hold::Blind => "the camera has stopped: moving is off until it shows a new picture",
+            Hold::Lost => "the camera has stopped: moving and sound are off until it shows a new picture",
             Hold::NoModel => "the agent is reconnecting: moving is off",
             Hold::TakenOver => "a person has taken over: moving is off until they hand back",
             Hold::Ending => "the run is ending: moving is off",
         }
     }
 
-    /// Whether the device makes no sound either. Without a picture it must not move, but nothing speaks against
-    /// music: the picture of a vacuum freezes for some seconds now and then, while its connection stands.
+    /// Whether the device makes no sound either. While the picture is frozen it must not move, but nothing speaks
+    /// against music: that of a vacuum freezes for some seconds now and then, while its connection stands.
     #[must_use]
     pub fn silences(self) -> bool {
         self != Hold::Blind
