@@ -31,6 +31,8 @@ impl PlaceCall for ThroughPortOs {
         match self.0.place_model_call(offer_sdp) {
             Ok(placed) => Ok(PlacedCall { answer_sdp: placed.answer_sdp, ends_at: placed.session_expires_at }),
             Err(RunCallError::Rejected(502)) => Err(ModelError::Refused("its service did not take it".into())),
+            // It has placed none, and will soon be ready to.
+            Err(RunCallError::Rejected(503)) => Err(ModelError::Unavailable("Port OS is not ready".into())),
             // The call may have been placed all the same.
             Err(e @ RunCallError::Unavailable(_)) => Err(ModelError::OutcomeUnknown(e.to_string())),
             Err(e) => Err(ModelError::Setup(e.to_string())),

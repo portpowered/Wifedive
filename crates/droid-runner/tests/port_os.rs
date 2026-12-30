@@ -137,6 +137,8 @@ fn port_os_places_a_call_to_a_model_and_says_why_not() {
     assert_eq!(control.place_model_call("v=0 offer"), Err(RunCallError::Rejected(502)));
     live.answer_with(Answer::Refuse(ModelError::OutcomeUnknown("slow".into())));
     assert_eq!(control.place_model_call("v=0 offer"), Err(RunCallError::Unavailable("HTTP 504".into())));
+    script.not_ready(1);
+    assert_eq!(control.place_model_call("v=0 offer"), Err(RunCallError::Rejected(503)), "no call was placed");
     let stranger = HttpControlPlane::new(&server.url(), "run-1", "device").unwrap();
     assert_eq!(stranger.place_model_call("v=0 offer"), Err(RunCallError::Replaced));
     assert_eq!(live.calls(), 3, "one each");

@@ -29,6 +29,8 @@ struct Script {
     profile_calls: usize,
     /// Places the run's call to its model. Without one the run is not one with such a call.
     placer: Option<Arc<dyn PlaceCall>>,
+    /// How many of the next calls to it come too early.
+    not_ready: usize,
 }
 
 /// What Port OS tells a run, changed by the test as the website and people would. Clones share it.
@@ -61,6 +63,7 @@ impl ScriptedPortOs {
             }),
             profile_calls: 0,
             placer: None,
+            not_ready: 0,
         })))
     }
 
@@ -72,6 +75,17 @@ impl ScriptedPortOs {
     /// Calls to the run's model go to `placer`, as [`crate::gpt_live::FakeLive::placer`] gives one.
     pub fn place_calls_with(&self, placer: Arc<dyn PlaceCall>) {
         lock(&self.0).placer = Some(placer);
+    }
+
+    /// The next `times` a call to the model is asked for, Port OS is not ready for it yet and places none.
+    pub fn not_ready(&self, times: usize) {
+        lock(&self.0).not_ready = times;
+    }
+
+    /// How many more calls to the model come too early.
+    #[must_use]
+    pub fn still_not_ready(&self) -> usize {
+        lock(&self.0).not_ready
     }
 
     /// Takes a task away.
@@ -227,9 +241,13 @@ impl ControlPlane for ScriptedPortOs {
 
     fn place_model_call(&self, offer_sdp: &str) -> Result<PlacedModelCall, RunCallError> {
         let placer = {
-            let script = lock(&self.0);
+            let mut script = lock(&self.0);
             if let Some(e) = &script.failing {
                 return Err(e.clone());
+            }
+            if script.not_ready > 0 {
+                script.not_ready -= 1;
+                return Err(RunCallError::Rejected(503));
             }
             script.placer.clone().ok_or(RunCallError::Rejected(409))?
         };

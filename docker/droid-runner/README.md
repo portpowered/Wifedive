@@ -179,8 +179,9 @@ a camera does. It presses nothing: what it does with other devices goes from Ope
 
 The run holds no key and no address for it. It sends its WebRTC offer to
 `POST {PORTOS_API_URL}/internal/agent-runs/{RUN_ID}/model-call`, and Port OS places the call, with the instructions,
-the greeting, the first task and the tools. The answer says when the session ends, in place of the time in
-`RUN_CONFIG`. Sound and pictures then go straight to OpenAI. The call has to be open a minute after the run started.
+the greeting, the oldest open task and the tools. The run says every other task itself once the call is open. The
+answer says when the session ends, in place of the time in `RUN_CONFIG`. A 503 means that Port OS is not ready yet and
+has placed no call: the run asks again a second later, with a new offer. Sound and pictures then go straight to OpenAI. The call has to be open a minute after the run started.
 
 - **Echo.** While the model's voice plays, and 0.8 seconds longer, it hears silence in place of the microphone.
 - **Greeting.** The first thing it says must have the words "automated assistant". If not, it is asked once to say

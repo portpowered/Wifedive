@@ -36,7 +36,8 @@ fn visit(before: impl FnOnce(&Rig)) -> Rig {
 /// The run's end when nobody waits for the call to open.
 fn ends_unopened(answer: Answer, reason: ExitReason) -> Rig {
     let mut rig = Rig::start(&plan(), |rig| rig.live.answer_with(answer));
-    rig.ends(reason);
+    // Another try would come after a second of real time.
+    rig.ends_in_real_time(reason);
     assert_eq!(rig.live.calls(), 1, "never repeated: the first may exist");
     rig
 }
@@ -163,6 +164,37 @@ fn a_container_that_is_told_to_stop_asks_for_no_other() {
     rig.stop.stop();
     let exit = rig.ends(ExitReason::InternalError);
     assert_eq!(exit.message, "The container was told to stop");
+    assert_eq!(rig.live.events_of("session.close").len(), 1, "the call is not left open");
+}
+
+#[test]
+fn a_call_that_port_os_is_not_ready_for_is_asked_for_again() {
+    let rig = visit(|rig| rig.port_os.not_ready(2));
+    assert_eq!((rig.port_os.still_not_ready(), rig.live.calls()), (0, 1));
+
+    let never = || {
+        let rig = Rig::start(&plan(), |rig| rig.port_os.not_ready(usize::MAX));
+        until("the first refusal", || rig.port_os.still_not_ready() < usize::MAX);
+        rig
+    };
+    let mut rig = never();
+    rig.pass(SECOND * 61);
+    rig.ends(ExitReason::ModelLost);
+    assert_eq!(rig.live.calls(), 0);
+    let mut rig = never();
+    rig.port_os.want(DesiredState::Ended);
+    rig.pass(SECOND * 3);
+    rig.ends(ExitReason::UserStopped);
+    assert_eq!(rig.live.calls(), 0);
+}
+
+#[test]
+fn a_task_that_comes_before_the_call_opens_is_told_once_it_has() {
+    let rig = visit(|rig| rig.port_os.ask("t2", "ask for their name"));
+    rig.pass(SECOND);
+    rig.live.wait_for("the second task", |live| !live.instructions().is_empty());
+    let told = rig.live.instructions();
+    assert!(told.len() == 1 && told[0].contains("ask for their name"), "Port OS has told it about the first: {told:?}");
 }
 
 #[test]
