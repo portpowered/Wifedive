@@ -442,7 +442,8 @@ mod tests {
         assert_eq!(decoded.len(), 30);
         for i in [10, 18, 19] {
             assert_eq!(decoded[i].len(), AUDIO_FRAME);
-            assert!(rms(&decoded[i]) > rms(&tone) * 0.3, "the tone goes on in frame {i}: {}", rms(&decoded[i]));
+            // Opus fades a second one in a row, by how much depends on the processor. Silence would be 0.
+            assert!(rms(&decoded[i]) > rms(&tone) * 0.1, "the tone goes on in frame {i}: {}", rms(&decoded[i]));
         }
     }
 
