@@ -220,6 +220,8 @@ fn a_camera_that_is_open_again_makes_no_sound_before_it_shows_a_picture() {
 
     rig.device.thaw();
     rig.pass(SECOND);
+    rig.writes("Here I am.");
+    until("the words", || rig.voice.asked() == ["Here I am."]);
     rig.clicks_on(Tab::Midi, "PLAY");
     sounds(&rig, before + 48_000 / 2);
 }
