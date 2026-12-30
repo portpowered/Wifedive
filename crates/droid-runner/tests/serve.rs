@@ -310,8 +310,8 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.types("W1");
     // It waits a second of real time, in which this clock may run through all that follows.
     rig.pass_until("the line to be done", || {
-        let notes = rig.recorded("traces").into_iter().filter(|row| row["kind"] == "note");
-        notes.last().is_some_and(|note| note["text"].is_null())
+        let mut notes = rig.recorded("traces").into_iter().filter(|row| row["kind"] == "note");
+        notes.next_back().is_some_and(|note| note["text"].is_null())
     });
     rig.pass(SECOND * 30);
     rig.pass(MINUTE * 9);
