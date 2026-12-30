@@ -201,6 +201,30 @@ fn a_pattern_goes_on_while_the_picture_freezes_and_ends_when_the_camera_is_given
 }
 
 #[test]
+fn a_camera_that_is_open_again_makes_no_sound_before_it_shows_a_picture() {
+    let rig = Rig::working(&Plan::default());
+    rig.device.stream();
+    rig.opens(Tab::Midi);
+    rig.clicks_on(Tab::Midi, "step 1");
+    rig.device.open_dark();
+    rig.device.end_camera();
+    rig.pass_until("the camera to be opened again", || rig.device.opened().0 == 2);
+    rig.pass(SECOND);
+
+    let before = rig.device.streamed().len();
+    rig.clicks_on(Tab::Midi, "PLAY");
+    rig.writes("Jingle bells!");
+    rig.pass(SECOND * 3);
+    assert_eq!(rig.device.streamed().len(), before);
+    assert!(rig.voice.asked().is_empty() && !rig.wrote(EventKind::AgentMessage, "Jingle bells!"), "nobody can have heard it");
+
+    rig.device.thaw();
+    rig.pass(SECOND);
+    rig.clicks_on(Tab::Midi, "PLAY");
+    sounds(&rig, before + 48_000 / 2);
+}
+
+#[test]
 fn a_pattern_plays_on_any_tab_until_it_is_ended_and_is_there_in_the_next_run() {
     let mut rig = Rig::working(&Plan::default());
     rig.device.stream();

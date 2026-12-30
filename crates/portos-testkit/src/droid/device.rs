@@ -67,6 +67,8 @@ struct Shared {
     script: Mutex<Script>,
     frozen: AtomicBool,
     over: AtomicBool,
+    /// It is frozen when it is opened.
+    dark: AtomicBool,
 }
 
 /// A robot in a simulated room, opened as a runner opens a device. Clones share it.
@@ -83,7 +85,13 @@ impl ScriptedDevice {
     #[must_use]
     pub fn new() -> ScriptedDevice {
         let sim = LocalSim::start(World::demo(), Bounds::default());
-        ScriptedDevice(Arc::new(Shared { sim, script: Mutex::default(), frozen: AtomicBool::new(false), over: AtomicBool::new(false) }))
+        ScriptedDevice(Arc::new(Shared {
+            sim,
+            script: Mutex::default(),
+            frozen: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            dark: AtomicBool::new(false),
+        }))
     }
 
     /// The simulated robot itself, for where it is.
@@ -115,6 +123,11 @@ impl ScriptedDevice {
     /// Pictures come again by themselves.
     pub fn thaw(&self) {
         self.0.frozen.store(false, Ordering::Release);
+    }
+
+    /// It opens from now on without showing a picture, until [`ScriptedDevice::thaw`].
+    pub fn open_dark(&self) {
+        self.0.dark.store(true, Ordering::Release);
     }
 
     /// The camera session ends: it shows nothing new until it is opened again, and says so.
@@ -210,7 +223,7 @@ impl DeviceDriver for ScriptedDevice {
             return Err(e);
         }
         script.opened += 1;
-        self.0.frozen.store(false, Ordering::Release);
+        self.0.frozen.store(self.0.dark.load(Ordering::Acquire), Ordering::Release);
         self.0.over.store(false, Ordering::Release);
         Ok(Box::new(Session { shared: Arc::clone(&self.0), pictures: AtomicU64::new(0), closed: AtomicBool::new(false) }))
     }

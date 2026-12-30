@@ -95,7 +95,8 @@ to mend what broke. A camera that stopped may come back by itself for 20 seconds
 Meanwhile the device does not move, but music and speech go on: the picture of a vacuum freezes for some seconds now and
 then, while its connection stands. They end when the camera is given up.
 Then it is opened again. Not before: a robot vacuum that lost its connection for a moment refused a new session for about
-35 seconds more.
+35 seconds more. Music and speech stay off until it shows a picture: a camera that is open but shows nothing may not be
+reached at all.
 
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
 seconds. A device that is on its way to its dock when its run ends goes on.
