@@ -26,6 +26,10 @@ pub const LEAD: Duration = Duration::from_millis(80);
 /// A sound that begins this far ahead, or further, begins exactly when it is due: every frame up to there may
 /// have been handed over by now.
 pub const SOON: Duration = Duration::from_millis(100);
+/// How long speech that is made while it plays is kept back at its start: a piece may come that much later than the
+/// one before it, less [`LEAD`] and a turn of the sender, and none is missed. The rest of an uneven network is heard as
+/// a pause.
+pub const KEPT_BACK: Duration = Duration::from_millis(200);
 /// Fade when a key is let go or a sound makes room for another, in samples (10 ms).
 const RELEASE: usize = 480;
 /// The shortest a key sounds, in samples (120 ms).
@@ -44,6 +48,9 @@ pub struct Delivery {
     /// Periods of 20 ms that passed without their frame because the lead was used up: how long it was silent.
     /// The frames themselves are not lost, they play that much later.
     pub late_frames: u64,
+    /// How often speech that is made while it plays was played to its end: at each pause in it, and wherever it came
+    /// too late.
+    pub dry: u64,
     /// The longest time between two turns of the sender while something sounded; about 20 ms when all is well.
     pub longest_stall: Duration,
 }
@@ -54,6 +61,7 @@ impl Add for Delivery {
         Delivery {
             frames: self.frames + other.frames,
             late_frames: self.late_frames + other.late_frames,
+            dry: self.dry + other.dry,
             longest_stall: self.longest_stall.max(other.longest_stall),
         }
     }
@@ -110,11 +118,13 @@ pub(crate) struct Voice {
     begun: Begun,
     /// It fades out to make room, and no longer counts.
     leaving: bool,
+    /// More of it may come, or not in time: its last samples fade out, and what comes after them fades in.
+    streams: bool,
 }
 
 impl Voice {
     pub(crate) fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
-        Voice { kind, key: None, samples, cursor: 0, start, begun: Begun::default(), leaving: false }
+        Voice { kind, key: None, samples, cursor: 0, start, begun: Begun::default(), leaving: false, streams: false }
     }
 
     /// Ends when `key` is let go.
@@ -133,9 +143,7 @@ impl Voice {
     /// Ends it at sample `end` with a fade.
     fn fade_out(&mut self, end: usize) {
         self.samples.truncate(end);
-        for (i, x) in self.samples.iter_mut().rev().take(RELEASE).enumerate() {
-            *x = i16::try_from(i32::from(*x) * i32::try_from(i).unwrap_or(0) / 480).unwrap_or_default();
-        }
+        fade(self.samples.iter_mut().rev());
     }
 
     fn leave(&mut self) {
@@ -145,6 +153,13 @@ impl Voice {
         if self.left() > RELEASE {
             self.fade_out(self.cursor + RELEASE);
         }
+    }
+}
+
+/// Lets sound begin at nothing, over [`RELEASE`] samples. In reverse it ends so.
+fn fade<'a>(samples: impl Iterator<Item = &'a mut i16>) {
+    for (i, x) in samples.take(RELEASE).enumerate() {
+        *x = i16::try_from(i32::from(*x) * i32::try_from(i).unwrap_or(0) / 480).unwrap_or_default();
     }
 }
 
@@ -194,6 +209,13 @@ impl Mix {
             v.begun.begin();
             speaking |= v.kind.is_voice();
             let n = (FRAME - from).min(v.left());
+            if v.streams && v.left() < n + RELEASE {
+                // Nothing more has come. A voice that stops in the middle of a wave clicks, so it fades out here; what
+                // would be left for the next frame is too short for that.
+                v.samples.truncate(v.cursor + n);
+                fade(v.samples[v.cursor..].iter_mut().rev());
+                self.delivery.dry += 1;
+            }
             let into = if v.kind.is_voice() { &mut speech } else { &mut sum };
             for (total, &x) in into[from..].iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
                 *total += i32::from(x);
@@ -326,8 +348,8 @@ impl Mix {
         Some(through)
     }
 
-    /// Goes on with speech that is made while it plays. The first of it waits [`SOON`], for the rest to be there in
-    /// time also when it comes a little unevenly; so does what comes after a gap. Returns how long it is until all of it
+    /// Goes on with speech that is made while it plays. The first of it waits [`KEPT_BACK`], for the rest to be there in
+    /// time also when it comes unevenly; so does what comes after a gap. Returns how long it is until all of it
     /// has been played.
     pub(crate) fn talk(&mut self, samples: &[i16], now: Instant) -> Duration {
         if let Some(voice) = self.voices.iter_mut().find(|v| v.kind == Kind::Speech && !v.leaving) {
@@ -336,8 +358,11 @@ impl Mix {
             voice.samples.extend_from_slice(samples);
             voice.start.saturating_duration_since(now) + length(&voice.samples)
         } else {
-            self.add(Voice::new(Kind::Speech, samples.to_vec(), now + SOON));
-            SOON + length(samples)
+            let mut samples = samples.to_vec();
+            fade(samples.iter_mut());
+            let through = KEPT_BACK + length(&samples);
+            self.add(Voice { streams: true, ..Voice::new(Kind::Speech, samples, now + KEPT_BACK) });
+            through
         }
     }
 
@@ -559,9 +584,9 @@ mod tests {
         let mut mix = Mix::default();
         let start = Instant::now();
         let at = |n: u32| start + PERIOD * n;
-        assert_eq!(mix.talk(&[1000; FRAME], at(0)), SOON + PERIOD);
+        assert_eq!(mix.talk(&[1000; FRAME], at(0)), KEPT_BACK + PERIOD);
         let mut played = Vec::new();
-        for n in 0..12 {
+        for n in 0..17 {
             // The fourth piece comes 60 ms late, with those after it.
             match n {
                 4..=6 => {}
@@ -572,12 +597,53 @@ mod tests {
                     mix.talk(&[1000; FRAME], at(n));
                 }
             }
-            played.push(mix.frame(at(n)).unwrap()[0]);
+            played.push(mix.frame(at(n)).map_or(0, |frame| frame[FRAME - 1]));
         }
-        assert_eq!(played[..5], [0; 5], "it waits for more");
-        assert_eq!(played[5..], [1000; 7]);
-        // Thirteen pieces have come and seven were played: the next one ends well after it comes.
-        assert_eq!(mix.talk(&[1000; FRAME], at(12)), PERIOD * 7);
+        assert_eq!(played[..10], [0; 10], "it waits for more");
+        assert_eq!(played[10..], [1000; 7]);
+        // Eighteen pieces have come and seven were played: the next one ends well after it comes.
+        assert_eq!(mix.talk(&[1000; FRAME], at(17)), PERIOD * 12);
+    }
+
+    /// Plays one second of a voice whose pieces of 20 ms come `late(n)` ms after they are due; what went out, and how.
+    fn streamed(late: impl Fn(u64) -> u64) -> (Vec<i16>, Delivery) {
+        let (mut mix, line, start) = (Mix::default(), Tape::default(), Instant::now());
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let mut coming: Vec<u64> = (0..50).map(|n| n * 20 + late(n)).collect();
+        // They are played in order: one that is late holds up those after it.
+        for n in 1..coming.len() {
+            coming[n] = coming[n].max(coming[n - 1]);
+        }
+        let mut coming = coming.into_iter().peekable();
+        for now in 0..2000 {
+            while coming.next_if(|due| *due <= now).is_some() {
+                mix.talk(&[1000; FRAME], ms(now));
+            }
+            // The sender's turns fall anywhere between the pieces.
+            if now % 20 == 13 {
+                mix.pump(&line, ms(now));
+            }
+        }
+        (line.0.into_inner().unwrap(), mix.delivery)
+    }
+
+    #[test]
+    fn a_voice_that_comes_unevenly_over_the_network_has_no_holes() {
+        let (out, delivery) = streamed(|n| [0, 45, 10, 90, 0, 30, 70][usize::try_from(n).unwrap() % 7]);
+        let first = out.iter().position(|x| *x != 0).unwrap();
+        let last = out.iter().rposition(|x| *x != 0).unwrap();
+        assert_eq!(out[first..=last].iter().filter(|x| **x == 0).count(), 0, "samples of silence in the voice");
+        assert_eq!(delivery.dry, 1, "at its end");
+    }
+
+    #[test]
+    fn a_voice_that_comes_too_late_pauses_without_a_click() {
+        let (out, delivery) = streamed(|n| if n == 25 { 300 } else { 0 });
+        assert_eq!(delivery.dry, 2, "where it was late, and at its end");
+        let whole = out.iter().filter(|x| **x == 1000).count();
+        assert!((50 * FRAME - 6 * RELEASE..=50 * FRAME - 4 * RELEASE).contains(&whole), "all but its ends is there: {whole}");
+        let steepest = out.windows(2).map(|w| w[0].abs_diff(w[1])).max();
+        assert!(steepest <= Some(3), "it goes from silence to the voice and back in small steps: {steepest:?}");
     }
 
     #[derive(Default)]
@@ -706,7 +772,7 @@ mod tests {
             assert_eq!(b.frames(), b.at.div_ceil(20) + 4, "after a stall of {stall} ms");
             assert!(b.frames() - before <= 4);
         }
-        let Delivery { frames, late_frames, longest_stall } = b.mix.delivery;
+        let Delivery { frames, late_frames, longest_stall, .. } = b.mix.delivery;
         assert_eq!((frames, late_frames, longest_stall), (b.frames(), 0, Duration::from_millis(80)));
     }
 

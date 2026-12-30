@@ -173,9 +173,9 @@ impl Run<'_> {
     /// Notes in the trace how the sound went out, and nothing of what it was.
     fn note_sound(&self) {
         let Some(live) = &self.live else { return };
-        let Delivery { frames, late_frames, longest_stall } = live.slot.delivery();
+        let Delivery { frames, late_frames, dry, longest_stall } = live.slot.delivery();
         let stall = u64::try_from(longest_stall.as_millis()).unwrap_or(u64::MAX);
-        self.records.trace().row("speaker", json!({ "frames": frames, "late_frames": late_frames, "longest_stall_ms": stall }));
+        self.records.trace().row("speaker", json!({ "frames": frames, "late_frames": late_frames, "dry": dry, "longest_stall_ms": stall }));
     }
 
     /// Sends the device to its dock, unless it is there or a person who has taken over keeps it.
