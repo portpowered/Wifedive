@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::app::{App, Host, Input, Moves, Report};
 use crate::canvas::{BG, Canvas, Hits, Point, Rect};
-use crate::home::{Device, Home, Media, Person, Reading, Reply, Sent};
+use crate::home::{Device, Home, Media, People, Person, Reading, Reply, Sent};
 use crate::look::Scale;
 use crate::me::{Profile, ProfileStore, Refused, Stored};
 
@@ -378,7 +378,7 @@ pub struct Street(Mutex<Neighbours>);
 struct Neighbours {
     devices: Option<Result<Vec<Device>, String>>,
     readings: Option<Result<Vec<Reading>, String>>,
-    people: Option<Result<Vec<Person>, String>>,
+    people: Option<Result<People, String>>,
     asked: usize,
     told: Vec<String>,
     written: Vec<Written>,
@@ -404,7 +404,7 @@ impl Street {
         lock(&self.0).readings = Some(readings);
     }
 
-    pub fn people(&self, people: Result<Vec<Person>, String>) {
+    pub fn people(&self, people: Result<People, String>) {
         lock(&self.0).people = Some(people);
     }
 
@@ -461,7 +461,7 @@ impl Home for Street {
         Street::wait(&mut neighbours)
     }
 
-    fn people(&self) -> Reply<Result<Vec<Person>, String>> {
+    fn people(&self) -> Reply<Result<People, String>> {
         at_once(lock(&self.0).people.as_ref())
     }
 

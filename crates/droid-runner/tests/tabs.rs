@@ -118,8 +118,12 @@ fn a_droid_whose_owner_allows_it_reaches_the_home_and_its_people() {
         rig.clicks_on(Tab::Devices, "Lamp");
         rig.street.asked() > 0
     });
-    rig.clicks_on(Tab::Devices, "Turn on");
-    until("the lamp to be told", || rig.street.told() == ["lamp power/turn-on {}"]);
+    // Not at once, as a second click on the list. Once it is told, a click does nothing until it answers.
+    until("the lamp to be told", || {
+        rig.clicks_on(Tab::Devices, "Turn on");
+        !rig.street.told().is_empty()
+    });
+    assert_eq!(rig.street.told(), ["lamp power/turn-on {}"]);
     rig.street.answer(Sent::Taken);
     rig.clicks_on(Tab::Devices, "Pin");
 
@@ -127,6 +131,12 @@ fn a_droid_whose_owner_allows_it_reaches_the_home_and_its_people() {
     rig.clicks_on(Tab::Messages, "Anna");
     types(&rig, "The lamp is on.");
     rig.clicks_on(Tab::Messages, "SEND");
+    // Each takes the first click back: were it not so, the next SEND would send.
+    for beside in [middle(PanelButton::Move(Motion::TurnLeft)), spot(Panel::new(1024, 576).scale().rect(QUIETER))] {
+        assert!(rig.model.click(beside));
+        rig.clicks_on(Tab::Messages, "SEND");
+        assert_eq!(rig.street.written(), []);
+    }
     rig.clicks_on(Tab::Messages, "SEND");
     until("the message", || rig.street.written() == [("anna's".to_owned(), "The lamp is on.".to_owned(), None)]);
     rig.street.answer(Sent::Taken);

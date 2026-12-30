@@ -465,9 +465,12 @@ impl Apps {
         self.beside().is_none() && self.set.macros.typing()
     }
 
-    /// Forgets first clicks on the device's tab that wait for a second one.
+    /// Forgets first clicks that wait for a second one.
     pub fn disarm(&mut self) {
         self.set.macros.disarm();
+        if let Some(messages) = self.set.others.as_mut().and_then(|others| others.messages.as_mut()) {
+            messages.disarm();
+        }
     }
 
     pub fn play_macro(&mut self, name: &str) {

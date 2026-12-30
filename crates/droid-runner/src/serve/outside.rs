@@ -2,14 +2,13 @@
 //! its own, so none holds up the panel. Port OS decides what a droid may do; what is refused here is only what makes no
 //! sense to send.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use droid_apps::home::{Device, Film, Home, Media, Person, Reading, Reply, Sent};
+use droid_apps::home::{Device, Film, Home, Media, People, Person, Reading, Reply, Sent, drawable};
 use portos_cloud::controller::{BlockingController, ControllerError};
 use serde_json::{Value, json};
 
@@ -114,26 +113,28 @@ impl Home for PortOsHome {
         self.ask(move |cloud| sent("a command", cloud.send(&device, &message, body, COMMAND_WITHIN)))
     }
 
-    fn people(&self) -> Reply<Result<Vec<Person>, String>> {
+    fn people(&self) -> Reply<Result<People, String>> {
         let owner = self.owner.clone();
         self.ask(move |cloud| {
             let all = cloud.endpoints(&owner).map_err(|e| told("the accounts", &e))?;
             let accounts: Vec<&Value> = all.iter().filter(|e| writes(e)).collect();
             let mut people = Vec::new();
-            let mut failed = None;
-            for account in &accounts {
+            let mut missing = None;
+            for (i, account) in accounts.iter().enumerate() {
                 let id = text(&account["id"]);
                 match cloud.send(&id, "contacts-provider/list-contacts", json!({}), PEOPLE_WITHIN) {
                     Ok(book) => {
-                        let of = if accounts.len() > 1 { format!(" ({})", text(&account["name"]["value"])) } else { String::new() };
+                        // A name that the panel cannot draw would hide everybody in the book.
+                        let name = || drawable(&text(&account["name"]["value"])).unwrap_or_else(|| format!("account {}", i + 1));
+                        let of = if accounts.len() > 1 { format!(" ({})", name()) } else { String::new() };
                         people.extend(persons(&book, &id, &of));
                     }
-                    Err(e) => failed = Some(told("an address book", &e)),
+                    Err(e) => missing = Some(told("an address book", &e)),
                 }
             }
-            match failed {
+            match missing {
                 Some(why) if people.is_empty() => Err(why),
-                _ => Ok(people),
+                missing => Ok(People { people, missing }),
             }
         })
     }
@@ -184,36 +185,15 @@ fn writes(endpoint: &Value) -> bool {
     has(MESSAGING) && has(CONTACTS)
 }
 
-/// The people in the address book of `account`. Those with the same name are told apart by where they work, or else counted,
-/// so that the droid can see that there are several.
+/// The people in the address book of `account`, each with the company, if there is one, and `of` after the name.
 fn persons(book: &Value, account: &str, of: &str) -> Vec<Person> {
-    let mut people: Vec<(Person, String)> = Vec::new();
-    for contact in book["contacts"].as_array().into_iter().flatten() {
+    let person = |contact: &Value| {
         let [address, first, last, company] = ["uri", "firstName", "lastName", "companyName"].map(|field| text(&contact[field]));
         let full = format!("{first} {last}").trim().to_owned();
-        let name = if full.is_empty() { company.clone() } else { full };
-        if !address.is_empty() && !name.is_empty() {
-            people.push((Person { address, account: account.to_owned(), name }, company));
-        }
-    }
-    let mut named: HashMap<String, usize> = HashMap::new();
-    for (person, _) in &people {
-        *named.entry(person.name.to_lowercase()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let told_apart = |(mut person, company): (Person, String)| {
-        let name = person.name.to_lowercase();
-        let many = named.get(&name).copied().unwrap_or_default();
-        if many > 1 {
-            let i = seen.entry(name).or_default();
-            *i += 1;
-            let at = if company.is_empty() || company == person.name { String::new() } else { format!(", {company}") };
-            person.name = format!("{}{at} ({i} of {many} with this name)", person.name);
-        }
-        person.name.push_str(of);
-        person
+        let name = [full, company].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+        (!address.is_empty() && !name.is_empty()).then(|| Person { address, account: account.to_owned(), name: format!("{name}{of}") })
     };
-    people.into_iter().map(told_apart).collect()
+    book["contacts"].as_array().into_iter().flatten().filter_map(person).collect()
 }
 
 /// A film as an MP4 file.
@@ -344,21 +324,22 @@ mod tests {
     }
 
     #[test]
-    fn people_with_the_same_name_can_be_told_apart() {
+    fn people_have_their_company_and_their_book_after_their_name() {
         let contact = |uri: &str, first: &str, last: &str, company: &str| json!({ "contactId": uri, "uri": uri, "firstName": first, "lastName": last, "companyName": company });
         let book = json!({ "contacts": [
-            contact("1", "Anna", "Lee", ""), contact("2", "anna", "lee", "Acme"), contact("3", "", "", "Pizza"), contact("", "No", "address", ""),
+            contact("1", "Anna", "Lee", ""), contact("2", "Anna", "Lee", "Acme"), contact("3", "", "", "Pizza"), contact("", "No", "address", ""),
             contact("5", "", "", ""),
         ] });
         let names = |accounts: Vec<Value>| -> Vec<String> {
             let (home, _) = home(accounts, Ok(book.clone()));
-            answer(&home.people()).unwrap().unwrap().into_iter().map(|p| format!("{} at {} {}", p.name, p.account, p.address)).collect()
+            let people = answer(&home.people()).unwrap().unwrap().people;
+            people.into_iter().map(|p| format!("{} at {} {}", p.name, p.account, p.address)).collect()
         };
-        assert_eq!(
-            names(vec![account("a"), endpoint("lamp", &[])]),
-            ["Anna Lee (1 of 2 with this name) at a 1", "anna lee, Acme (2 of 2 with this name) at a 2", "Pizza at a 3"]
-        );
-        assert_eq!(names(vec![account("a"), account("b")])[5], "Pizza (My b) at b 3");
+        assert_eq!(names(vec![account("a"), endpoint("lamp", &[])]), ["Anna Lee at a 1", "Anna Lee, Acme at a 2", "Pizza at a 3"]);
+        let mut other = account("b");
+        other["name"]["value"] = "\u{674e}".into();
+        let both = names(vec![account("a"), other]);
+        assert_eq!((both[2].as_str(), both[5].as_str()), ("Pizza (My a) at a 3", "Pizza (account 2) at b 3"));
         assert_eq!(names(vec![]), Vec::<String>::new());
     }
 

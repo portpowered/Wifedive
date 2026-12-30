@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Host, Input};
 use crate::canvas::{Canvas, Hits, Point, Rect, under};
-use crate::home::{Device, Found, Home, Marked, Marks, Reading, Reply, Sent, answer, drawable};
+use crate::home::{Device, Found, Home, Marked, Marks, Reading, Reply, Sent, answer, drawable, tell_apart};
 use crate::look::{
     GREYED_FILL, GREYED_LABEL, HOME_FILL, LABEL, MACRO_FILL, PRESSED_FILL, PRESSED_LABEL, ROW_BUTTON_FILL, ROW_LABEL, Scale,
 };
@@ -21,6 +21,8 @@ pub const MAX_PINNED: usize = 12;
 const OLD: Duration = Duration::from_mins(1);
 /// How long a device has to do what it was told before it is asked how it is.
 const SETTLE: Duration = Duration::from_secs(2);
+/// How long after a device is opened a click on what it can do is still one of a double click on the list.
+const DOUBLE: Duration = Duration::from_millis(500);
 /// In design pixels, as all here.
 const BACK: Rect = (12, 8, 220, 44);
 const REFRESH: Rect = (242, 8, 160, 44);
@@ -48,7 +50,8 @@ const REFUSED: [&str; 8] = [
 struct Control {
     label: String,
     message: &'static str,
-    body: Value,
+    /// `None` while it takes a reading of now that there is none of.
+    body: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,8 +66,9 @@ enum Button {
 struct Open {
     device: Device,
     readings: Vec<Reading>,
-    /// There are none because the device was not asked yet, or because of this.
-    why: String,
+    /// Why there are none, or none newer.
+    why: Option<String>,
+    since: Duration,
     asked: Option<Reply<Result<Vec<Reading>, String>>>,
     told: Option<(String, Reply<Sent>)>,
     /// When it is to be asked how it is.
@@ -143,19 +147,24 @@ impl DevicesApp {
         };
         let pinned = self.pinned.has(&open.device.id);
         let (grey, lit) = ((GREYED_FILL, GREYED_LABEL), (PRESSED_FILL, PRESSED_LABEL));
-        button(canvas, BACK, "< All devices", (ROW_BUTTON_FILL, LABEL), Button::Back);
+        let busy = open.told.is_some();
+        button(canvas, BACK, "< All devices", if busy { grey } else { (ROW_BUTTON_FILL, LABEL) }, Button::Back);
         button(canvas, REFRESH, "Refresh", if open.asked.is_some() { grey } else { (ROW_BUTTON_FILL, LABEL) }, Button::Refresh);
         button(canvas, PIN, if pinned { "*Pinned" } else { "Pin" }, if pinned { lit } else { (ROW_BUTTON_FILL, LABEL) }, Button::Pin);
         canvas.text_within((s.x(NAME.0), s.y(NAME.1)), s.x(820), s.text(3), LABEL, &open.device.name);
-        let state = if open.readings.is_empty() { open.why.clone() } else { described(&open.readings) };
+        let state = match &open.why {
+            None if open.readings.is_empty() => "The device says nothing of itself".to_owned(),
+            None => described(&open.readings),
+            Some(why) if open.readings.is_empty() => why.clone(),
+            Some(why) => format!("{why}. Before that: {}", described(&open.readings)),
+        };
         say(s, canvas, READINGS, ROW_LABEL, &state);
-        let busy = open.told.is_some();
         for (i, control) in controls(open).into_iter().enumerate().take(MOST_BUTTONS) {
             let (x, y, w, h) = BUTTON;
             let r = (x + small(i % COLUMNS) * BUTTON_STEP.0, y + small(i / COLUMNS) * BUTTON_STEP.1, w, h);
             let fill = if control.message.starts_with("robotic") { HOME_FILL } else { MACRO_FILL };
             let label = control.label.clone();
-            button(canvas, r, &label, if busy { grey } else { (fill, LABEL) }, Button::Tell(control));
+            button(canvas, r, &label, if busy || control.body.is_none() { grey } else { (fill, LABEL) }, Button::Tell(control));
         }
         say(s, canvas, SAID, LABEL, &self.said);
         hits
@@ -167,27 +176,29 @@ impl DevicesApp {
         }
     }
 
-    fn open(&mut self, device: Device) {
+    fn open(&mut self, device: Device, since: Duration) {
         self.said = if device.takes.iter().any(|m| REFUSED.iter().any(|refused| m.starts_with(refused))) {
             "Opening, unlocking and disarming: only your owner can do this".to_owned()
         } else {
             String::new()
         };
         let asked = Some(self.home.readings(&device.id));
-        self.open = Some(Open { device, readings: Vec::new(), why: "Asking the device...".into(), asked, told: None, ask_at: None });
+        self.open =
+            Some(Open { device, readings: Vec::new(), why: Some("Asking the device...".into()), since, asked, told: None, ask_at: None });
     }
 
     fn click(&mut self, button: Button, host: &Host) {
         match (button, &mut self.open) {
             (Button::Pick(Pick::Row(row)), _) => {
                 if let Some(device) = self.picker.at(&self.picker.found(&self.names()), row).map(|i| self.devices[i].clone()) {
-                    self.open(device);
+                    self.open(device, host.clock.now());
                 }
             }
             (Button::Pick(pick), _) => {
                 let found = self.picker.found(&self.names()).len();
                 self.picker.turn(pick, found);
             }
+            (Button::Back, Some(Open { told: Some((label, _)), .. })) => self.said = format!("{label}: wait for the answer first"),
             (Button::Back, _) => {
                 self.open = None;
                 self.said.clear();
@@ -202,10 +213,16 @@ impl DevicesApp {
                 }
                 self.sort();
             }
-            (Button::Tell(control), Some(open)) if open.told.is_none() => {
+            (Button::Tell(control), Some(open)) if open.told.is_none() && host.clock.now() >= open.since + DOUBLE => {
+                let Some(body) = control.body else {
+                    self.said = format!("{}: it is not known what the device is at now. Click Refresh first", control.label);
+                    return;
+                };
                 host.report.input(format!("{}: {}", open.device.name, control.label));
                 self.said = format!("{}: sending", control.label);
-                open.told = Some((control.label, self.home.command(&open.device.id, control.message, control.body)));
+                open.told = Some((control.label, self.home.command(&open.device.id, control.message, body)));
+                // They are of before it.
+                open.readings.iter_mut().for_each(|r| r.fresh = false);
             }
             _ => {}
         }
@@ -216,11 +233,14 @@ impl DevicesApp {
         let Some(open) = &mut self.open else { return };
         match answer(&mut open.asked) {
             Some(Some(Ok(readings))) => {
-                open.why = "The device says nothing of itself".into();
+                open.why = None;
                 open.readings = readings;
             }
-            Some(Some(Err(why))) => open.why = why,
-            Some(None) => open.why = "The device did not answer".into(),
+            Some(failed) => {
+                let why = failed.and_then(Result::err).unwrap_or_else(|| "nobody answered".into());
+                open.why = Some(format!("The device could not be asked how it is: {why}"));
+                open.readings.iter_mut().for_each(|r| r.fresh = false);
+            }
             None => {}
         }
         if let Some((label, waiting)) = open.told.take() {
@@ -291,6 +311,7 @@ unlock or open doors or disarm an alarm. Use a device only when your owner's ins
                 for device in &mut self.devices {
                     device.name = drawable(&device.name).unwrap_or_else(|| "A name in other letters".into());
                 }
+                tell_apart(self.devices.iter_mut().map(|d| &mut d.name));
                 self.came = Some(host.clock.now());
                 self.sort();
                 if self.open.is_none() {
@@ -307,9 +328,9 @@ unlock or open doors or disarm an alarm. Use a device only when your owner's ins
     }
 }
 
-/// The value of `of` among the readings.
-fn value<'a>(readings: &'a [Reading], of: &str) -> Option<&'a Value> {
-    readings.iter().find(|r| r.of == of)?.value.as_ref()
+/// The value of `of` among the readings, unless it is an old one.
+fn value_now<'a>(readings: &'a [Reading], of: &str) -> Option<&'a Value> {
+    readings.iter().find(|r| r.of == of && r.fresh)?.value.as_ref()
 }
 
 /// What the readings say, in words for the agent.
@@ -340,48 +361,48 @@ fn described(readings: &[Reading]) -> String {
     readings.iter().filter_map(line).collect::<Vec<_>>().join("  \u{b7}  ")
 }
 
-/// What the open device can be told, as far as this tab has buttons for it.
+/// What the open device can be told, as far as this tab has buttons for it. They stay where they are whatever it says of
+/// itself: a droid clicks where it saw them.
 fn controls(open: &Open) -> Vec<Control> {
     let takes = |message: &str| open.device.takes.iter().any(|m| m == message);
     let mut found = Vec::new();
-    let mut add = |label: &str, message: &'static str, body: Value| {
+    let mut add = |label: &str, message: &'static str, body: Option<Value>| {
         if takes(message) {
             found.push(Control { label: label.to_owned(), message, body });
         }
     };
-    add("Turn on", "power/turn-on", json!({}));
-    add("Turn off", "power/turn-off", json!({}));
+    add("Turn on", "power/turn-on", Some(json!({})));
+    add("Turn off", "power/turn-off", Some(json!({})));
     for percent in [20, 50, 100] {
-        add(&format!("Light {percent}%"), "brightness/set-brightness", json!({ "brightness": percent }));
+        add(&format!("Light {percent}%"), "brightness/set-brightness", Some(json!({ "brightness": percent })));
     }
-    let target = value(&open.readings, "thermostat/target-setpoint");
-    if let Some((now, scale)) = target.and_then(|t| Some((t["value"].as_f64()?, t["scale"].as_str()?))) {
-        for (label, by) in [("Cooler", -1.0), ("Warmer", 1.0)] {
-            add(label, "thermostat/set-target-temperature", json!({ "targetSetpoint": { "value": now + by, "scale": scale } }));
+    let target = value_now(&open.readings, "thermostat/target-setpoint").and_then(|t| Some((t["value"].as_f64()?, t["scale"].as_str()?)));
+    for (label, by) in [("Cooler", -1.0), ("Warmer", 1.0)] {
+        let to = target.map(|(now, scale)| json!({ "targetSetpoint": { "value": now + by, "scale": scale } }));
+        add(label, "thermostat/set-target-temperature", to);
+    }
+    add("Play", "media-player/play", Some(json!({})));
+    add("Pause", "media-player/pause", Some(json!({})));
+    add("Previous", "media-player/previous", Some(json!({})));
+    add("Next", "media-player/next", Some(json!({})));
+    let volume = value_now(&open.readings, "speaker/volume").and_then(|v| v["value"].as_f64());
+    for (label, by) in [("Quieter", -10.0), ("Louder", 10.0)] {
+        if takes("speaker/adjust-volume") {
+            add(label, "speaker/adjust-volume", Some(json!({ "volumeDelta": by })));
+        } else {
+            add(label, "speaker/set-volume", volume.map(|now: f64| json!({ "volume": (now + by).clamp(0.0, 100.0) })));
         }
     }
-    add("Play", "media-player/play", json!({}));
-    add("Pause", "media-player/pause", json!({}));
-    add("Previous", "media-player/previous", json!({}));
-    add("Next", "media-player/next", json!({}));
-    if takes("speaker/adjust-volume") {
-        for (label, by) in [("Quieter", -10), ("Louder", 10)] {
-            add(label, "speaker/adjust-volume", json!({ "volumeDelta": by }));
-        }
-    } else if let Some(now) = value(&open.readings, "speaker/volume").and_then(|v| v["value"].as_f64()) {
-        for (label, by) in [("Quieter", -10.0), ("Louder", 10.0)] {
-            add(label, "speaker/set-volume", json!({ "volume": (now + by).clamp(0.0, 100.0) }));
-        }
-    } else {
-        add("Volume 30%", "speaker/set-volume", json!({ "volume": 30 }));
+    if !takes("speaker/adjust-volume") {
+        add("Volume 30%", "speaker/set-volume", Some(json!({ "volume": 30 })));
     }
-    add("Mute", "speaker/set-mute", json!({ "mute": true }));
-    add("Unmute", "speaker/set-mute", json!({ "mute": false }));
-    add("Clean", "robotic-vacuum-cleaner/start", json!({}));
-    add("Pause clean", "robotic-vacuum-cleaner/pause", json!({}));
-    add("Go to dock", "robotic-vacuum-cleaner/return-to-dock", json!({}));
-    add("Lock", "lock/lock", json!({}));
-    add("Close", "barrier-control/close", json!({}));
+    add("Mute", "speaker/set-mute", Some(json!({ "mute": true })));
+    add("Unmute", "speaker/set-mute", Some(json!({ "mute": false })));
+    add("Clean", "robotic-vacuum-cleaner/start", Some(json!({})));
+    add("Pause clean", "robotic-vacuum-cleaner/pause", Some(json!({})));
+    add("Go to dock", "robotic-vacuum-cleaner/return-to-dock", Some(json!({})));
+    add("Lock", "lock/lock", Some(json!({})));
+    add("Close", "barrier-control/close", Some(json!({})));
     found
 }
 
@@ -418,11 +439,16 @@ mod tests {
         street.readings(Ok(vec![reading("power/power", json!({ "value": "OFF" }))]));
         b.text("\n");
         b.run_ms(20);
+        b.click("Turn on");
+        assert!(street.told().is_empty(), "the second click of a double click on the list");
+        b.run_ms(600);
         assert_eq!(b.names(), ["All devices", "Refresh", "Pin", "Turn on", "Turn off", "Light 20%", "Light 50%", "Light 100%"]);
         b.click("Turn on");
         assert_eq!(b.app.said, "Turn on: sending");
         b.click("Turn off");
         assert_eq!(street.told(), ["id of Kitchen lamp power/turn-on {}"], "one at a time");
+        b.click("All devices");
+        assert_eq!(b.app.said, "Turn on: wait for the answer first");
         street.answer(Sent::Taken);
         b.run_ms(20);
         assert_eq!(b.app.said, "Turn on: accepted");
@@ -436,6 +462,7 @@ mod tests {
     fn what_was_refused_or_is_not_known_is_said_and_never_sent_again() {
         let (mut b, street) = tab(vec![device("Plug", "SMARTPLUG", &["power/turn-on"])]);
         b.click("Plug");
+        b.run_ms(600);
         for (sent, said) in [
             (Some(Sent::Refused("The device is offline".into())), "Turn on: not done. The device is offline"),
             (Some(Sent::Unknown), "Turn on: may have been done. Look at the device before you try again"),
@@ -468,18 +495,29 @@ mod tests {
         let (mut b, street) = tab(vec![device("Both", "OTHER", &messages)]);
         b.click("Both");
         b.run_ms(20);
-        assert_eq!(b.names(), ["All devices", "Refresh", "Pin", "Volume 30%"], "nothing is known yet");
+        b.run_ms(600);
+        let names = b.names();
+        assert_eq!(names, ["All devices", "Refresh", "Pin", "Cooler", "Warmer", "Quieter", "Louder", "Volume 30%"]);
+        b.click("Louder");
+        assert!(street.told().is_empty() && b.app.said.contains("not known"), "from what?");
         street.readings(Ok(vec![
             reading("thermostat/target-setpoint", json!({ "value": 68.0, "scale": "FAHRENHEIT" })),
             reading("speaker/volume", json!({ "value": 95 })),
         ]));
         b.click("Refresh");
         b.run_ms(20);
+        assert_eq!(b.names(), names, "no button moves when the readings come");
         for button in ["Warmer", "Louder"] {
             b.click(button);
+            assert!(b.app.open.as_ref().unwrap().readings.iter().all(|r| !r.fresh), "it may be different now");
             street.answer(Sent::Taken);
-            b.run_ms(20);
+            b.run_ms(3000);
         }
+        street.readings(Err("it is offline".into()));
+        b.click("Refresh");
+        b.run_ms(20);
+        let open = b.app.open.as_ref().unwrap();
+        assert!(open.why.as_ref().unwrap().contains("offline") && open.readings.iter().all(|r| !r.fresh));
         assert_eq!(
             street.told(),
             [

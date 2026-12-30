@@ -2,6 +2,7 @@
 //! [`Home`] and go on; what it answers comes later, and is looked for at every tick. So a slow network never
 //! holds up the panel, and a test answers when it likes.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,14 @@ pub struct Person {
     pub name: String,
 }
 
+/// The owner's address books.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct People {
+    pub people: Vec<Person>,
+    /// Why one of several books is not among them.
+    pub missing: Option<String>,
+}
+
 /// What goes with a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Media {
@@ -84,7 +93,7 @@ pub trait Home: Send + Sync {
     fn command(&self, device: &str, message: &str, body: Value) -> Reply<Sent>;
 
     /// Everybody the agent can write to.
-    fn people(&self) -> Reply<Result<Vec<Person>, String>>;
+    fn people(&self) -> Reply<Result<People, String>>;
 
     /// Sends them `text`, which may be empty beside `media`.
     fn write(&self, to: &Person, text: &str, media: Option<Media>) -> Reply<Sent>;
@@ -217,6 +226,21 @@ pub fn drawable(name: &str) -> Option<String> {
     (lost == 0 && drawn.chars().any(char::is_alphanumeric)).then_some(drawn)
 }
 
+/// Numbers the names that look the same, so that nobody takes one for the other.
+pub(crate) fn tell_apart<'a>(names: impl Iterator<Item = &'a mut String>) {
+    let mut names: Vec<&mut String> = names.collect();
+    let mut many: HashMap<String, (usize, usize)> = HashMap::new();
+    for name in &names {
+        many.entry(name.to_lowercase()).or_default().1 += 1;
+    }
+    for name in &mut names {
+        if let Some((i, of)) = many.get_mut(&name.to_lowercase()).filter(|(_, of)| *of > 1) {
+            *i += 1;
+            **name = format!("{name} ({i} of {of} with this name)");
+        }
+    }
+}
+
 fn plain(c: char) -> Option<&'static str> {
     const PLAIN: [(&str, &str); 50] = [
         ("ÀÁÂÃÅĀĂĄ", "A"),
@@ -276,6 +300,13 @@ fn plain(c: char) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_look_the_same_are_numbered() {
+        let mut names = ["Anna", "Bob", "anna", "Anna"].map(String::from);
+        tell_apart(names.iter_mut());
+        assert_eq!(names, ["Anna (1 of 3 with this name)", "Bob", "anna (2 of 3 with this name)", "Anna (3 of 3 with this name)"]);
+    }
 
     #[test]
     fn a_name_is_written_in_the_letters_of_the_panel_or_not_at_all() {

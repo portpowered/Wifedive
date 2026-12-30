@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use droid_apps::bench::{Bench, Drawer, Street, spot};
 use droid_apps::canvas::Canvas;
 use droid_apps::devices::DevicesApp;
-use droid_apps::home::{Device, Marks, Person};
+use droid_apps::home::{Device, Marks, People, Person};
 use droid_apps::macros::Macros;
 use droid_apps::me::{MeApp, Running};
 use droid_apps::messages::MessagesApp;
@@ -563,7 +563,8 @@ pub fn neighbours() -> Arc<Street> {
     let street = Arc::new(Street::default());
     let takes = vec!["power/turn-on".into(), "power/turn-off".into()];
     street.devices(Ok(vec![Device { id: "lamp".into(), name: "Lamp".into(), kind: "LIGHT".into(), takes }]));
-    street.people(Ok(vec![Person { address: "anna's".into(), account: "whatsapp".into(), name: "Anna".into() }]));
+    let anna = Person { address: "anna's".into(), account: "whatsapp".into(), name: "Anna".into() };
+    street.people(Ok(People { people: vec![anna], missing: None }));
     street
 }
 

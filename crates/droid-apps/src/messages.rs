@@ -10,7 +10,7 @@ use droid_devices::CameraFrame;
 
 use crate::app::{App, Host, Input};
 use crate::canvas::{Canvas, Hits, Point, Rect, under};
-use crate::home::{Film, Found, Home, Marked, Marks, Media, Person, Reply, Sent, answer, drawable};
+use crate::home::{Film, Found, Home, Marked, Marks, Media, People, Person, Reply, Sent, answer, drawable, tell_apart};
 use crate::look::{
     FIELD_FILL, GREYED_FILL, GREYED_LABEL, LABEL, OUTLINE, PRESSED_FILL, PRESSED_LABEL, ROW_BUTTON_FILL, ROW_LABEL, SOUND_FILL, STOP_FILL,
     Scale,
@@ -29,6 +29,7 @@ const PICTURE_W: u32 = 960;
 const FILM_W: u32 = 480;
 const FILM_EACH: Duration = Duration::from_millis(125);
 const FILM_PICTURES: usize = 80;
+const FILM_LONGEST: Duration = Duration::from_secs(10);
 /// An address book older than this is asked for again when the tab is opened.
 const OLD: Duration = Duration::from_mins(10);
 /// In design pixels, as all here.
@@ -77,6 +78,8 @@ struct Filming {
     film: Film,
     /// When the next picture is due.
     due: Duration,
+    /// When it ends, however little the camera showed.
+    until: Duration,
 }
 
 pub struct MessagesApp {
@@ -92,7 +95,9 @@ pub struct MessagesApp {
     people: Vec<Person>,
     /// How many have a name that the panel cannot draw.
     nameless: usize,
-    asked: Option<Reply<Result<Vec<Person>, String>>>,
+    asked: Option<Reply<Result<People, String>>>,
+    /// Why there are people who are not in the list.
+    missing: Option<String>,
     came: Option<Duration>,
     draft: Option<Draft>,
     said: String,
@@ -111,6 +116,7 @@ impl MessagesApp {
             people: Vec::new(),
             nameless: 0,
             asked: None,
+            missing: None,
             came: None,
             draft: None,
             said: String::new(),
@@ -120,6 +126,14 @@ impl MessagesApp {
     /// Those written to last, if they have changed since the last time.
     pub fn changes(&mut self) -> Option<Marks> {
         self.recent.changes()
+    }
+
+    /// Takes back the first click on SEND.
+    pub fn disarm(&mut self) {
+        if let Some(draft) = self.draft.as_mut().filter(|draft| draft.armed) {
+            draft.armed = false;
+            self.said.clear();
+        }
     }
 
     /// They could not be written where they are kept: they are still to be.
@@ -143,11 +157,17 @@ impl MessagesApp {
             let hits = self.picker.draw(s, canvas, &names, "Type a part of a name");
             let said = match self.asked {
                 Some(_) if names.is_empty() => "Asking for the address book...".to_owned(),
-                None if names.is_empty() && self.said.is_empty() && self.came.is_some() => {
+                _ if !self.said.is_empty() => self.said.clone(),
+                None if names.is_empty() && self.nameless > 0 => {
+                    format!("The names of all {} people are in letters that cannot be shown here", self.nameless)
+                }
+                None if names.is_empty() && self.came.is_some() => {
                     "There is nobody to write to: your owner has linked no WhatsApp account, or its address book is empty".to_owned()
                 }
-                _ if !self.said.is_empty() => self.said.clone(),
                 _ if !names.is_empty() && self.picker.found(&names).is_empty() => "Nobody has that name".to_owned(),
+                _ if self.missing.is_some() => {
+                    format!("Not everybody is here. One address book could not be read: {}", self.missing.as_deref().unwrap_or_default())
+                }
                 _ if self.nameless > 0 => format!("{} more have names in letters that cannot be shown here", self.nameless),
                 _ => String::new(),
             };
@@ -242,11 +262,14 @@ impl MessagesApp {
             Button::Notes if draft.filming.is_none() => self.next_picture(),
             Button::Film => {
                 if draft.filming.is_some() {
-                    draft.end_film();
+                    self.said = draft.end_film();
+                } else if seen(host).is_none() {
+                    self.said = "The camera shows nothing".into();
                 } else {
                     draft.attached = None;
                     let film = Film { each_ms: u32::try_from(FILM_EACH.as_millis()).unwrap_or_default(), ..Film::default() };
-                    draft.filming = Some(Filming { film, due: host.clock.now() });
+                    let now = host.clock.now();
+                    draft.filming = Some(Filming { film, due: now, until: now + FILM_LONGEST });
                 }
             }
             Button::Remove => draft.attached = None,
@@ -259,7 +282,9 @@ impl MessagesApp {
             Button::Send => {
                 let media = draft.attached.as_ref().map(|a| a.media.clone());
                 let with = draft.attached.as_ref().map_or_else(String::new, |a| format!(" [{}]", a.what));
-                host.report.input(format!("message to {}: {}{with}", draft.to.name, draft.text.trim()));
+                // What it says is the recipient's, not the log's.
+                let letters = draft.text.trim().chars().count();
+                host.report.input(format!("message of {letters} letters to {}{with}", draft.to.name));
                 self.said = format!("Sending to {}...", draft.to.name);
                 draft.sending = Some(self.home.write(&draft.to, draft.text.trim(), media));
             }
@@ -333,20 +358,24 @@ impl Draft {
         self.attached.is_some() || !self.text.trim().is_empty()
     }
 
-    /// Puts the film with the message, unless nothing was seen.
-    fn end_film(&mut self) {
-        let Some(Filming { film, .. }) = self.filming.take() else { return };
+    /// Puts the film with the message, unless nothing was seen. Answers with what there is to say.
+    fn end_film(&mut self) -> String {
+        let Some(Filming { film, .. }) = self.filming.take() else { return String::new() };
         if let Some(first) = film.pictures.first() {
             let seconds = (film.pictures.len() * film.each_ms as usize).div_ceil(1000);
             let shown = (first.clone(), film.size);
             self.attached = Some(Attached { media: Media::Film(film), what: format!("film of {seconds} s, without sound"), shown });
+            String::new()
+        } else {
+            "The camera showed nothing: there is no film".into()
         }
     }
 
-    /// Takes the picture that is due.
-    fn film(&mut self, host: &Host) {
+    /// Takes the picture that is due. When the film has ended, answers with what there is to say.
+    fn film(&mut self, host: &Host) -> Option<String> {
         let now = host.clock.now();
-        let Some(filming) = self.filming.as_mut().filter(|filming| filming.due <= now) else { return };
+        let filming = self.filming.as_mut().filter(|filming| filming.due <= now)?;
+        let over = filming.until <= now;
         // After a gap it goes on from now: each picture lasts as long as the others.
         filming.due = (filming.due + FILM_EACH).max(now);
         let film = &mut filming.film;
@@ -359,9 +388,7 @@ impl Draft {
             // The camera shows nothing for a moment: the last picture stays.
             _ => film.pictures.extend(film.pictures.last().cloned()),
         }
-        if film.pictures.len() >= FILM_PICTURES {
-            self.end_film();
-        }
+        (over || film.pictures.len() >= FILM_PICTURES).then(|| self.end_film())
     }
 }
 
@@ -436,7 +463,11 @@ the same message twice."
             Input::Stop => {
                 if let Some(draft) = &mut self.draft {
                     draft.armed = false;
-                    draft.end_film();
+                    draft.armed = false;
+                    let said = draft.end_film();
+                    if !said.is_empty() {
+                        self.said = said;
+                    }
                 }
             }
             Input::Key(c, true) => self.input(Input::Text(c.encode_utf8(&mut [0; 4])), host),
@@ -451,10 +482,12 @@ the same message twice."
 
     fn tick(&mut self, host: &Host) {
         match answer(&mut self.asked) {
-            Some(Some(Ok(people))) => {
+            Some(Some(Ok(People { people, missing }))) => {
                 let all = people.len();
                 self.people = people.into_iter().filter_map(|p| Some(Person { name: drawable(&p.name)?, ..p })).collect();
                 self.nameless = all - self.people.len();
+                self.missing = missing;
+                tell_apart(self.people.iter_mut().map(|p| &mut p.name));
                 self.came = Some(host.clock.now());
                 self.sort();
                 if self.draft.is_none() {
@@ -467,8 +500,8 @@ the same message twice."
             }
             None => {}
         }
-        if let Some(draft) = &mut self.draft {
-            draft.film(host);
+        if let Some(said) = self.draft.as_mut().and_then(|draft| draft.film(host)) {
+            self.said = said;
         }
         self.hear();
     }
@@ -487,7 +520,7 @@ mod tests {
 
     fn tab(names: &[&str], pictures: Option<PathBuf>) -> (Bench<MessagesApp>, Arc<Street>) {
         let street = Arc::new(Street::default());
-        street.people(Ok(names.iter().map(|name| person(name)).collect()));
+        street.people(Ok(People { people: names.iter().map(|name| person(name)).collect(), missing: None }));
         let mut bench = Bench::new(PANEL, MessagesApp::new(PANEL, Arc::clone(&street) as _, Ok(Marks::default()), pictures));
         bench.run_ms(20);
         (bench, street)
@@ -523,7 +556,7 @@ mod tests {
         b.click("All people");
         b.click("Clear");
         assert_eq!(b.names()[1], "Anna Lee", "the last one is on top");
-        assert_eq!(b.rows("input"), ["message to Anna Lee: Dinner is ready."]);
+        assert_eq!(b.rows("input"), ["message of 16 letters to Anna Lee"]);
     }
 
     #[test]
@@ -602,6 +635,54 @@ mod tests {
             street.answer(Sent::Taken);
             b.run_ms(20);
         }
+    }
+
+    #[test]
+    fn people_who_look_the_same_are_numbered_and_who_is_not_there_is_said() {
+        let (mut b, street) = tab(&["Anna \u{1f3e0}", "Anna \u{1f4bc}", "Jos\u{e9}", "Jose"], None);
+        assert_eq!(
+            b.names(),
+            [
+                "Clear",
+                "Anna (1 of 2 with this name)",
+                "Anna (2 of 2 with this name)",
+                "Jose (1 of 2 with this name)",
+                "Jose (2 of 2 with this name)"
+            ]
+        );
+        let shown = b.picture();
+        for people in [
+            People { people: vec![person("Bob")], missing: Some("it is offline".into()) },
+            People { people: vec![person("\u{674e}")], missing: None },
+        ] {
+            street.people(Ok(people));
+            b.run_ms(600_000);
+            b.input(Input::Open);
+            b.run_ms(20);
+            assert_ne!(b.picture(), shown);
+        }
+        assert_eq!((b.names().len(), b.app.nameless), (1, 1));
+    }
+
+    #[test]
+    fn a_film_of_nothing_ends_too_and_is_none() {
+        let (mut b, _) = tab(&["Bob"], None);
+        b.click("Bob");
+        b.sees(None);
+        b.click("Film 10 s");
+        assert!(b.app.draft.as_ref().unwrap().filming.is_none() && b.app.said.contains("shows nothing"));
+        let picture = droid_devices::CameraFrame {
+            rgba: Arc::new([90; 4 * 4 * 2].to_vec()),
+            width: 4,
+            height: 2,
+            captured: std::time::Instant::now(),
+        };
+        b.sees(Some(picture));
+        b.click("Film 10 s");
+        b.sees(None);
+        b.run_ms(11_000);
+        let draft = b.app.draft.as_ref().unwrap();
+        assert!(draft.filming.is_none() && draft.attached.is_none() && b.app.said.contains("there is no film"));
     }
 
     #[test]

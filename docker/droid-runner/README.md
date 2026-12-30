@@ -133,7 +133,8 @@ whose owner has turned them on.
   account, each with a picture of the camera or of the notebook, or a film of up to 10 seconds without sound. SEND asks once
   more before it sends. A message that may have got there or not is never sent again by itself, and the agent is told so.
   Port OS lets an agent send 10 messages in 10 minutes. Names in letters that the panel cannot draw are counted, not shown.
-  Answers are not shown. Whom it wrote to last is kept in `apps/messages/state.json`.
+  Answers are not shown. The trace has the name and the number of letters, not the text; the recording shows the tab as the
+  agent saw it. Whom it wrote to last is kept in `apps/messages/state.json`.
 - **Devices:** the owner's devices but the agent's own, what each says of itself, and buttons for what it can do: power,
   light, temperature, music, volume, cleaning, locking and closing. There is none for unlocking, opening or disarming, and
   Port OS refuses these to agents. After a command the device is asked once how it is. The pinned ones are kept in

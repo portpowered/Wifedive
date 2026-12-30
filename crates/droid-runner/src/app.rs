@@ -687,6 +687,9 @@ impl PanelInput {
             other => other.name(),
         };
         s.trace.input(format!("press {name}"));
+        if !matches!(what, Under::Button(_)) {
+            s.apps().disarm();
+        }
         let switched = match what {
             Under::Tab(tab) => s.apps().switch(tab),
             Under::Button(_) => {
