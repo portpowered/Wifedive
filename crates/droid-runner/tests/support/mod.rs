@@ -525,7 +525,10 @@ impl Rig {
     pub fn recorded(&self, what: &str) -> Vec<serde_json::Value> {
         let piece = |n: u32| self.path().join(format!("{what}/4f0d/{:08}-{n:04}.jsonl", self.env.run_number));
         let pieces = (1..).map_while(|n| std::fs::read_to_string(piece(n)).ok());
-        pieces.flat_map(|p| p.lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<_>>()).collect()
+        // The run may be in the middle of its last line.
+        let whole =
+            |p: String| p.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<_>>();
+        pieces.flat_map(whole).collect()
     }
 
     pub fn wrote(&self, kind: EventKind, text: &str) -> bool {
