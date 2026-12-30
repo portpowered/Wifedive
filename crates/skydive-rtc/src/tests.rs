@@ -461,3 +461,44 @@ fn a_bad_answer_is_an_sdp_error_that_quotes_nothing() {
     let error = caller.accept("v=0 s3cret").err().unwrap();
     assert!(matches!(error, RtcError::Sdp(_)) && !error.to_string().contains("s3cret"), "{error}");
 }
+
+#[test]
+fn tmp_lost_datagrams() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let done = Arc::new(AtomicBool::new(false));
+    for _ in 0..6 {
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || while !done.load(SeqCst) { std::hint::spin_loop() });
+    }
+    let (sent, got) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let mut all = Vec::new();
+    for k in 0..6u64 {
+        let (mut to, mut from) = (UdpPath::bind(host).unwrap(), UdpPath::bind(host).unwrap());
+        let (a, b) = (from.local_addr(), to.local_addr());
+        let over = Arc::new(AtomicBool::new(false));
+        let (o, s, g) = (Arc::clone(&over), Arc::clone(&sent), Arc::clone(&got));
+        all.push(std::thread::spawn(move || {
+            let (end, mut r) = (Instant::now() + Duration::from_secs(60), 7 + k);
+            while Instant::now() < end {
+                r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+                from.send(a, b, &[1; 100]).unwrap();
+                s.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_micros(r % 7000));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            o.store(true, SeqCst);
+        }));
+        all.push(std::thread::spawn(move || {
+            let mut buf = [0; 2000];
+            loop {
+                let last = over.load(SeqCst);
+                if to.recv(&mut buf, Duration::from_millis(5)).unwrap().is_some() { g.fetch_add(1, SeqCst); } else if last { break; }
+            }
+        }));
+    }
+    for t in all { t.join().unwrap(); }
+    done.store(true, SeqCst);
+    let (sent, got) = (sent.load(SeqCst), got.load(SeqCst));
+    eprintln!("RESULT sent {sent} lost {}", sent - got);
+}

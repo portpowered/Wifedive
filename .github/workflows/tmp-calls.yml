@@ -12,19 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         path: [before, after]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.path == 'before'
         run: git fetch -q --depth 1 origin main && git checkout FETCH_HEAD -- crates/skydive-rtc/src/path.rs
         shell: bash
-      - run: cargo test -p droid-model --test gpt_live -p droid-runner --test talking --no-run --locked
-      - shell: bash
-        run: |
-          a=$PWD/$(find target/debug -name 'gpt_live-*.exe' | head -1); b=$PWD/$(find target/debug -name 'talking-*.exe' | head -1)
-          for i in 1 2 3; do (while :; do :; done) & done
-          once() { cd "$1"; for k in $(seq 12); do timeout 60 "$2" --exact "$3" 2>&1 | grep -E "test result|left:|right:|timed out" | tr -d '\n'; echo " $3"; done; }
-          once crates/droid-model $a an_ended_call_says_who_ended_it_and_why > /tmp/1 &
-          p1=$!; once crates/droid-runner $b a_call_that_is_lost_or_does_not_open_ends_the_session > /tmp/2 &
-          p2=$!; once crates/droid-model $a an_ended_call_says_who_ended_it_and_why > /tmp/3 &
-          wait $p1 $p2 $!; cat /tmp/1 /tmp/2 /tmp/3
-          exit 0
+      - run: cargo test -p skydive-rtc --lib --locked tmp_lost -- --nocapture
