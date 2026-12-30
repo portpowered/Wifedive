@@ -168,7 +168,7 @@ fn a_sentence_is_said_while_music_plays_which_is_quieter_meanwhile() {
     let speaker: Vec<_> = rig.recorded("traces").into_iter().filter(|row| row["kind"] == "speaker").collect();
     assert_eq!(speaker.len(), 1, "how the sound went out is noted once: {speaker:?}");
     assert_eq!(speaker[0]["frames"], heard.len() / 960);
-    assert!(speaker[0]["late_frames"].is_u64() && speaker[0]["longest_stall_ms"].as_u64() > Some(0));
+    assert!(speaker[0]["late_frames"].is_u64() && speaker[0]["cut_off"].is_u64() && speaker[0]["longest_stall_ms"].as_u64() > Some(0));
 }
 
 #[test]

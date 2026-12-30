@@ -32,6 +32,8 @@ pub const SOON: Duration = Duration::from_millis(100);
 pub const KEPT_BACK: Duration = Duration::from_millis(200);
 /// Fade when a key is let go or a sound makes room for another, in samples (10 ms).
 const RELEASE: usize = 480;
+/// Speech below this is at a pause in it, or at its end (-36 dB).
+const QUIET: u16 = 500;
 /// The shortest a key sounds, in samples (120 ms).
 const SHORTEST: usize = 5760;
 /// How long everything else takes to go down to half its loudness when speech begins, and to come
@@ -48,9 +50,9 @@ pub struct Delivery {
     /// Periods of 20 ms that passed without their frame because the lead was used up: how long it was silent.
     /// The frames themselves are not lost, they play that much later.
     pub late_frames: u64,
-    /// How often speech that is made while it plays was played to its end: at each pause in it, and wherever it came
-    /// too late.
-    pub dry: u64,
+    /// How often speech that is made while it plays stopped while it was still loud, because the rest of it came too
+    /// late. Where it ends by itself it is quiet, and does not count.
+    pub cut_off: u64,
     /// The longest time between two turns of the sender while something sounded; about 20 ms when all is well.
     pub longest_stall: Duration,
 }
@@ -61,7 +63,7 @@ impl Add for Delivery {
         Delivery {
             frames: self.frames + other.frames,
             late_frames: self.late_frames + other.late_frames,
-            dry: self.dry + other.dry,
+            cut_off: self.cut_off + other.cut_off,
             longest_stall: self.longest_stall.max(other.longest_stall),
         }
     }
@@ -213,8 +215,9 @@ impl Mix {
                 // Nothing more has come. A voice that stops in the middle of a wave clicks, so it fades out here; what
                 // would be left for the next frame is too short for that.
                 v.samples.truncate(v.cursor + n);
-                fade(v.samples[v.cursor..].iter_mut().rev());
-                self.delivery.dry += 1;
+                let last = &mut v.samples[v.cursor..];
+                self.delivery.cut_off += u64::from(last.iter().any(|x| x.unsigned_abs() > QUIET));
+                fade(last.iter_mut().rev());
             }
             let into = if v.kind.is_voice() { &mut speech } else { &mut sum };
             for (total, &x) in into[from..].iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
@@ -633,13 +636,24 @@ mod tests {
         let first = out.iter().position(|x| *x != 0).unwrap();
         let last = out.iter().rposition(|x| *x != 0).unwrap();
         assert_eq!(out[first..=last].iter().filter(|x| **x == 0).count(), 0, "samples of silence in the voice");
-        assert_eq!(delivery.dry, 1, "at its end");
+        assert_eq!(delivery.cut_off, 1, "only at its end, which is loud here");
+    }
+
+    #[test]
+    fn a_voice_that_ends_quietly_is_not_cut_off() {
+        let (mut mix, start) = (Mix::default(), Instant::now());
+        mix.talk(&[1000; FRAME], start);
+        mix.talk(&[100; FRAME], start);
+        for n in 0..20 {
+            mix.frame(start + PERIOD * n);
+        }
+        assert_eq!(mix.delivery.cut_off, 0);
     }
 
     #[test]
     fn a_voice_that_comes_too_late_pauses_without_a_click() {
         let (out, delivery) = streamed(|n| if n == 25 { 300 } else { 0 });
-        assert_eq!(delivery.dry, 2, "where it was late, and at its end");
+        assert_eq!(delivery.cut_off, 2, "where it was late, and at its end, which is loud here");
         let whole = out.iter().filter(|x| **x == 1000).count();
         assert!((50 * FRAME - 6 * RELEASE..=50 * FRAME - 4 * RELEASE).contains(&whole), "all but its ends is there: {whole}");
         let steepest = out.windows(2).map(|w| w[0].abs_diff(w[1])).max();
