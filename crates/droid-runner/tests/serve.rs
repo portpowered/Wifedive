@@ -307,7 +307,8 @@ fn ten_quiet_minutes_end_the_run_and_the_next_one_carries_on() {
     rig.model.remember("the ball is red");
     rig.port_os.ask("t2", "say hello");
     rig.pass_until("the second task", || rig.told("Task 2: say hello"));
-    rig.types("W1");
+    // Over at once. A wait would last its second in real time, in which the clock runs on for many minutes.
+    rig.clicks(PanelButton::Stop);
     rig.pass(SECOND * 30);
     rig.pass(MINUTE * 9);
     assert!(!rig.over(), "nine minutes are not ten");
