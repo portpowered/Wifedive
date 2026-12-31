@@ -19,6 +19,7 @@ skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }
 # `check`: the TURN relay's rung.
 skydive-turn = { path = "../skydive-turn" }
+skydive-udp.workspace = true
 # The real robot through Port OS Cloud: the controller client and this computer's stored link.
 portos-cloud.workspace = true
 portos-config.workspace = true

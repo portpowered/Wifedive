@@ -15,6 +15,8 @@ test-util = []
 # share `digest` 0.11, so they compose. There is no MD5 crate in the lock: `src/md5.rs` is
 # hand-written (RFC 1321).
 [dependencies]
+# Receives from the relay without losing datagrams on Windows. Ours, with no dependencies.
+skydive-udp.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 getrandom.workspace = true
