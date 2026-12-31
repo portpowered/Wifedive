@@ -362,13 +362,86 @@ async fn a_late_conflict_retires_only_the_competing_turn_and_does_not_mute_new_w
 #[tokio::test]
 async fn speech_drops_a_queued_user_reply_but_keeps_a_pending_notice() {
     let (tx, _rx) = mpsc::channel(8);
-    for requested in [Some(Instant::now()), None] {
+    for requested in [Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()), None] {
         let mut state = State::default();
         state.handle(&json!({"type":"response.created","response":{"id":"a"}}), &tx).await.unwrap();
         state.input(Input::Text { text: "Queued".into(), requested }).unwrap();
         assert!(state.create.is_some());
         state.handle(&json!({"type":"input_audio_buffer.speech_started"}), &tx).await.unwrap();
         assert_eq!(state.create.is_some(), requested.is_none());
+        state.handle(&json!({"type":"input_audio_buffer.speech_stopped"}), &tx).await.unwrap();
+        state.input(Input::Text { text: "Delayed".into(), requested }).unwrap();
+        assert_eq!(state.create.is_some(), requested.is_none());
+    }
+}
+
+async fn submit_result(session: &Session, peer: &mut Peer, id: &str) {
+    session.input.send(Input::ToolResult { id: id.into(), output: json!(true), respond: true }).await.unwrap();
+    assert_eq!(receive(peer).await.unwrap()["item"], json!({"type":"function_call_output","call_id":id,"output":"true"}));
+}
+
+#[tokio::test]
+async fn a_result_from_before_handback_cannot_claim_the_new_owners_reply() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut state = State::default();
+    state.pending.insert("old".into(), Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()));
+    state.input(Input::ClearAudio).unwrap();
+    state.handle(&json!({"type":"input_audio_buffer.cleared"}), &tx).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap(), Event::InputCleared);
+    let owner = Instant::now();
+    state.input(Input::Text { text: "Fresh task".into(), requested: Some(owner) }).unwrap();
+    let output = state.input(Input::ToolResult { id: "old".into(), output: json!(true), respond: true }).unwrap();
+    assert_eq!(output["item"]["call_id"], "old");
+    let reply = state.create.unwrap();
+    assert_eq!(reply.started, Some(owner));
+    assert!(!reply.returning_result);
+}
+
+#[tokio::test]
+async fn an_interrupted_result_cannot_claim_the_next_spoken_turns_continuation() {
+    for arrival in ["speaking", "committed", "answered", "after-new-result"] {
+        timeout(WITHIN, async {
+            let (mut session, mut peer) = connected().await;
+            let task = |id: &str| json!({"type":"function_call","name":"background_agent","call_id":id,"arguments":"{}"});
+            let done = |id: &str| json!({"type":"response.done","response":{"id":id,"status":"completed","output":[task(id)]}});
+            let old = Instant::now();
+            session.input.send(Input::Text { text: "First task".into(), requested: Some(old) }).await.unwrap();
+            assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+            assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+            send(&mut peer, json!({"type":"response.created","response":{"id":"a"}})).await.unwrap();
+            send(&mut peer, done("a")).await.unwrap();
+            assert!(matches!(session.next().await.unwrap(), Event::ToolCall { id, started: Some(at), .. } if id == "a" && at == old));
+
+            send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+            let Event::SpeechStarted { at, .. } = session.next().await.unwrap() else { unreachable!("speech") };
+            assert_eq!(session.next().await.unwrap(), Event::Clear);
+            if arrival == "speaking" {
+                submit_result(&session, &mut peer, "a").await;
+            }
+            send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+            assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+            if arrival == "committed" {
+                submit_result(&session, &mut peer, "a").await;
+            }
+            send(&mut peer, json!({"type":"response.created","response":{"id":"b"}})).await.unwrap();
+            send(&mut peer, done("b")).await.unwrap();
+            assert!(matches!(session.next().await.unwrap(), Event::ToolCall { id, started: Some(start), .. } if id == "b" && start == at));
+            if arrival == "answered" {
+                submit_result(&session, &mut peer, "a").await;
+            }
+            submit_result(&session, &mut peer, "b").await;
+            if arrival == "after-new-result" {
+                submit_result(&session, &mut peer, "a").await;
+            }
+            assert_eq!(receive(&mut peer).await.unwrap(), json!({"type":"response.create"}));
+            send(&mut peer, json!({"type":"response.created","response":{"id":"next"}})).await.unwrap();
+            send(&mut peer, done("next")).await.unwrap();
+            let Event::ToolCall { id, started, .. } = session.next().await.unwrap() else { unreachable!("continuation") };
+            assert_eq!(id, "next");
+            assert_eq!(started, Some(at), "{arrival}");
+        })
+        .await
+        .unwrap();
     }
 }
 

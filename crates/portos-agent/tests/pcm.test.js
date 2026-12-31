@@ -86,8 +86,8 @@
       const card = window.PortosErrors.describe({ code });
       check(card.known && !!card.fix && !card.what.includes("voice list"), "missing Grok guidance for " + code);
     }
-    check(posted("/v1/call-up", "") && posted("/v1/call-text", "5"), "missing call acknowledgements");
-    check(commands.length === 1 && commands[0].type === "text" && commands[0].text === "Hello", "wrong text");
+    check(posted("/v1/call-up", "") && !posted("/v1/call-text", "5"), "the worker must acknowledge queued PCM text");
+    check(commands.length === 1 && commands[0].type === "text" && commands[0].id === 5 && !("text" in commands[0]), "wrong text");
     await until("the first microphone packet", () => packets.length > 0);
     await until("non-silent microphone samples", () => packets.some((packet) => packet.some((n) => Math.abs(n) > 100)));
     check(packets.every((packet) => packet.length === 320), "wrong 20 ms frame size");

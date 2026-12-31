@@ -2,9 +2,9 @@
 //! alongside the Codex socket, so a slow tool never blocks audio or hangup.
 //! The entire inbox and conversation belong to exactly one call.
 use super::super::{BrainEvent, Owner, RpcError, error_codes, typed};
-use super::{Heard, same_words};
+use super::{Heard, Spoken, same_words};
 use futures_util::future::BoxFuture;
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 pub(crate) struct Answer {
     pub text: String,
@@ -12,12 +12,12 @@ pub(crate) struct Answer {
 }
 
 type Job = BoxFuture<'static, Result<Answer, RpcError>>;
-pub(crate) type Respond = Arc<dyn Fn(String) -> Job + Send + Sync>;
+pub(crate) type Respond = Arc<dyn Fn(String, Instant) -> Job + Send + Sync>;
 
 #[derive(Default)]
 pub(in crate::codex) struct Inbox {
     respond: Option<Respond>,
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Spoken>,
     active: Option<Job>,
     ending: bool,
 }
@@ -33,7 +33,7 @@ impl Inbox {
         self.respond.is_some()
     }
 
-    fn push(&mut self, line: String) -> bool {
+    fn push(&mut self, line: Spoken) -> bool {
         if !self.enabled() || self.waiting.len() + usize::from(self.active.is_some()) >= 8 {
             return false;
         }
@@ -52,13 +52,25 @@ impl Inbox {
         if self.active.is_none()
             && let (Some(respond), Some(line)) = (&self.respond, self.waiting.pop_front())
         {
-            self.active = Some(respond(line));
+            self.active = Some(respond(line.text, line.requested));
         }
         let Some(job) = self.active.as_mut() else { return std::future::pending().await };
         let result = job.as_mut().await;
         self.active = None;
         result
     }
+}
+
+#[tokio::test]
+async fn a_delayed_handoff_keeps_the_original_input_time() {
+    let mut inbox = Inbox::default();
+    let requested = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
+    inbox.set(Some(Arc::new(move |text, at| {
+        assert_eq!(at, requested);
+        Box::pin(async move { Ok(Answer { text, hang_up: false }) })
+    })));
+    assert!(inbox.push(Spoken { text: "resume".into(), requested }));
+    assert_eq!(inbox.next().await.unwrap().text, "resume");
 }
 
 impl Owner {
@@ -69,7 +81,7 @@ impl Owner {
             return None;
         }
         let (Heard::User(line) | Heard::Replace { line: Some(line), .. }) = heard else { return None };
-        let words = same_words(line);
+        let words = same_words(&line.text);
         let words = words.strip_prefix("please ").unwrap_or(&words);
         let words = words.strip_suffix(" please").unwrap_or(words);
         let hang_up = match words {
@@ -91,7 +103,7 @@ impl Owner {
         Some(Answer { text: text.into(), hang_up })
     }
 
-    pub(super) fn enqueue(&mut self, line: String) {
+    pub(super) fn enqueue(&mut self, line: Spoken) {
         if self.inbox.ending {
             return;
         }
@@ -116,6 +128,13 @@ impl Owner {
                     self.inbox.discard();
                     self.inbox.ending = true;
                     let _ = self.forward.send(BrainEvent::HangUp);
+                }
+            }
+            Err(error) if error.code == error_codes::CONFLICT && error.data.as_ref().is_some_and(|d| d["reason"] == "USER_ACTIVE") => {
+                // Refusing a pre-takeover request must not end the call or
+                // discard a fresh request behind it.
+                if self.inbox.waiting.is_empty() {
+                    self.hear(&thread, Heard::Brain("I stopped computer control. Ask again when you're ready.".into())).await;
                 }
             }
             Err(error) => {

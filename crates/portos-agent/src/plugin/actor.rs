@@ -124,7 +124,7 @@ impl Actor {
                 self.try_handle(Event::Join(origin), done)?;
                 self.call_texts += 1;
                 let session = self.machine.session().unwrap_or_default().to_owned();
-                self.call_text = Some((session, CallText { id: self.call_texts, text }));
+                self.call_text = Some((session, CallText { id: self.call_texts, text, requested: Instant::now() }));
                 eprintln!("agent: text waits for the voice call");
             }
             (Voice::Live, Some(text)) if remote => {

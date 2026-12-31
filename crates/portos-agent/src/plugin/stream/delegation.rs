@@ -11,7 +11,7 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 
 type ResultFuture = BoxFuture<'static, Result<String, Error>>;
-type Ask = Arc<dyn Fn(String) -> ResultFuture + Send + Sync>;
+type Ask = Arc<dyn Fn(String, Instant) -> ResultFuture + Send + Sync>;
 
 #[derive(Clone)]
 pub(in crate::plugin) struct Presentation {
@@ -29,16 +29,16 @@ pub(in crate::plugin) struct Agent {
 impl Agent {
     pub(super) fn grok(grok: Grok, avatar: Presentation) -> Self {
         let agent = Arc::new(Mutex::new(grok.with_avatar(avatar.camera, avatar.gestures, avatar.surfaces)));
-        let ask: Ask = Arc::new(move |task| {
+        let ask: Ask = Arc::new(move |task, requested| {
             let agent = Arc::clone(&agent);
-            Box::pin(async move { agent.lock().await.task(task).await })
+            Box::pin(async move { agent.lock().await.task_requested(task, requested).await })
         });
         Self { ask, brain: None }
     }
 
     pub(super) fn chatgpt(brain: Arc<CodexBrain>) -> Self {
         let delegate = Arc::clone(&brain);
-        let ask: Ask = Arc::new(move |task| {
+        let ask: Ask = Arc::new(move |task, _| {
             let brain = Arc::clone(&delegate);
             Box::pin(async move { brain.turn(&task).await.map_err(|_| Error::AgentOutcomeUnknown) })
         });
@@ -53,6 +53,7 @@ impl Agent {
 
 struct Pending {
     id: String,
+    started: Instant,
     result: ResultFuture,
 }
 
@@ -88,6 +89,7 @@ impl Work {
             super::Output::SpeechStarted { at, item } => {
                 self.speech = true;
                 self.latest_speech = Some(*at);
+                self.awaiting_speech = false;
                 self.handoff.speech_started(*at, item.as_deref());
             }
             super::Output::SpeechStopped => self.speech = false,
@@ -134,7 +136,7 @@ impl Work {
         else {
             return Some(refused("A task is required."));
         };
-        self.pending = Some(Pending { id, result: (agent.ask)(self.handoff.prompt(task, started, |_| true)) });
+        self.pending = Some(Pending { id, started, result: (agent.ask)(self.handoff.prompt(task, started, |_| true), started) });
         None
     }
 
@@ -156,7 +158,11 @@ impl Work {
     // Cancel-safe: select! only drops a reborrow of the running future.
     pub(super) async fn completion(&mut self) -> Input {
         let Some(job) = self.pending.as_mut() else { return std::future::pending().await };
-        let output = match job.result.as_mut().await {
+        let answer = job.result.as_mut().await;
+        // Complete the function item, but never resurrect a superseded
+        // response or invite the same turn to retry interrupted input.
+        let respond = self.latest_speech.is_none_or(|at| job.started >= at) && answer != Err(Error::AgentInterrupted);
+        let output = match answer {
             Ok(answer) => {
                 let mut end = answer.len().min(16_384);
                 while !answer.is_char_boundary(end) {
@@ -168,9 +174,45 @@ impl Work {
         };
         let id = job.id.clone();
         self.pending = None;
-        self.awaiting_speech = true;
-        Input::ToolResult { id, output, respond: true }
+        self.awaiting_speech = respond;
+        Input::ToolResult { id, output, respond }
     }
+}
+
+#[tokio::test]
+async fn an_interrupted_delegate_requires_new_input_even_when_the_function_id_changes() {
+    let first = Instant::now();
+    let fresh = first + std::time::Duration::from_secs(1);
+    let agent = Agent::synthetic(Arc::new(move |_, at| {
+        Box::pin(async move { if at == fresh { Ok("new request".into()) } else { Err(Error::AgentInterrupted) } })
+    }));
+    let mut work = Work::new(Some(agent));
+    for (id, at) in [("first", first), ("followup", first), ("new", fresh)] {
+        assert!(work.submit(id.into(), &json!({"task":"act"}), Some(at)).is_none());
+        let Input::ToolResult { output, respond, .. } = work.completion().await else { unreachable!() };
+        assert_eq!(respond, at == fresh);
+        assert_eq!(output["ok"], at == fresh);
+        if !respond {
+            assert_eq!(output["reason"], "USER_ACTIVE");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_result_after_new_speech_closes_the_tool_without_requesting_an_old_reply() {
+    let mut work = Work::new(Some(Agent::synthetic(Arc::new(|_, _| Box::pin(async { Ok("done".into()) })))));
+    let first = Instant::now();
+    let fresh = first + std::time::Duration::from_secs(1);
+    let args = json!({"task":"read"});
+    assert!(work.submit("old".into(), &args, Some(first)).is_none());
+    work.activity(&super::Output::SpeechStarted { at: fresh, item: None });
+    assert!(matches!(work.completion().await, Input::ToolResult { respond: false, .. }));
+    assert_eq!(work.terminal_error(Error::Disconnected), Error::Disconnected);
+    work.activity(&super::Output::SpeechStopped);
+    assert!(work.submit("new".into(), &args, Some(fresh)).is_none());
+    assert!(matches!(work.completion().await, Input::ToolResult { respond: true, .. }));
+    work.activity(&super::Output::SpeechStarted { at: fresh + std::time::Duration::from_secs(1), item: None });
+    assert_eq!(work.terminal_error(Error::Disconnected), Error::Disconnected);
 }
 
 #[test]
@@ -188,7 +230,7 @@ fn speech_blocks_late_actions_and_hangups_from_the_previous_turn() {
 
 #[test]
 fn cancel_blocks_late_actions_including_the_acknowledgement_until_a_new_request() {
-    let agent = Agent::synthetic(Arc::new(|_| Box::pin(std::future::pending())));
+    let agent = Agent::synthetic(Arc::new(|_, _| Box::pin(std::future::pending())));
     let mut work = Work::new(Some(agent));
     let args = json!({"task":"inspect"});
     let old = Instant::now();

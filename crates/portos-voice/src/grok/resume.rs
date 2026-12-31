@@ -67,12 +67,15 @@ pub(super) fn bind_key(identity: &OnceLock<String>, key: &str) -> Result<(), Err
 struct Call {
     id: Option<String>,
     state: State,
-    // Once the host has acted, never resume silently past a lost result
-    // or an unacknowledged request for its spoken reply.
-    returning_result: bool,
 }
 
 impl Call {
+    // A lost result reply is unsafe to retry. An interrupted reply that
+    // was never requested must not block resumption of a later turn.
+    fn returning_result(&self) -> bool {
+        self.state.create.is_some_and(|reply| reply.returning_result) || self.state.requested.is_some_and(|reply| reply.returning_result)
+    }
+
     fn remember(&mut self, event: &Value) -> Result<(), Error> {
         let Some(id) = event["conversation"]["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256) else {
             return Ok(());
@@ -126,7 +129,6 @@ impl Call {
                 } => {
                     let Some(input) = input else { return Ok(()) };
                     let tool = matches!(&input, Input::ToolResult { .. });
-                    self.returning_result |= matches!(&input, Input::ToolResult { respond: true, .. });
                     let message = self.state.input(input)?;
                     if let Err(e) = send(&mut stream, message).await {
                         return Err(if tool { Error::AgentOutcomeUnknown } else { e });
@@ -138,14 +140,10 @@ impl Call {
                         self.remember(&event)?;
                     } else {
                         self.state.handle(&event, events).await?;
-                        if acknowledge_by.is_some() {
-                            if event["type"] == "error" {
-                                // VAD won the race. Wait for a fresh response.create.
-                                acknowledge_by = None;
-                            } else if event["type"] == "response.created" {
-                                self.returning_result = false;
-                                acknowledge_by = None;
-                            }
+                        // Only a matching acknowledgement or conflict consumes
+                        // the request. A replayed event cannot cancel its timer.
+                        if self.state.requested.is_none() {
+                            acknowledge_by = None;
                         }
                     }
                 }
@@ -155,14 +153,14 @@ impl Call {
                 && self.state.spoken.is_empty()
                 && !self.state.flush.pending()
                 && self.state.pending.is_empty()
-                && let Some(origin) = self.state.create.take()
+                && let Some(reply) = self.state.create.take()
             {
+                self.state.requested = Some(reply);
                 send(&mut stream, json!({"type":"response.create"})).await?;
-                if self.returning_result {
+                if reply.returning_result {
                     acknowledge_by = Some(tokio::time::Instant::now() + WITHIN);
                 }
                 self.state.active = true;
-                self.state.requested = Some(origin);
             }
         }
     }
@@ -174,6 +172,7 @@ impl Call {
             delivered: std::mem::take(&mut self.state.delivered),
             announced: std::mem::take(&mut self.state.announced),
             pending: std::mem::take(&mut self.state.pending),
+            interrupted_at: self.state.interrupted_at,
             phase: Phase::Finished,
             ..State::default()
         };
@@ -223,7 +222,7 @@ where
     let mut attempts = 0;
     loop {
         match call.pump(stream, config, &mut inputs, &mut queued, &events).await {
-            Err(Error::Disconnected | Error::Timeout) if call.returning_result => return Err(Error::AgentOutcomeUnknown),
+            Err(Error::Disconnected | Error::Timeout) if call.returning_result() => return Err(Error::AgentOutcomeUnknown),
             Err(Error::Disconnected | Error::Timeout) if call.id.is_some() && attempts < MAX_RETRIES => {}
             done => return done,
         }
@@ -369,10 +368,84 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_interrupted_result_neither_requests_speech_nor_blocks_reconnect() {
+        for arrival in ["queued", "speaking", "answered", "resumed"] {
+            timeout(WITHIN * 2, async {
+                let (mut session, mut peer, mut attempts) = first(Config::default()).await;
+                let task = |id: &str| json!({"type":"function_call","name":"jump","call_id":id,"arguments":"{}"});
+                let answer = || Input::ToolResult { id: "job".into(), output: json!(true), respond: true };
+                session.input.send(Input::request("First task".into())).await.unwrap();
+                assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+                assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+                send(&mut peer, json!({"type":"response.created","response":{"id":"a"}})).await.unwrap();
+                send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[task("job"),task("quiet")]}}))
+                    .await
+                    .unwrap();
+                for expected in ["job", "quiet"] {
+                    assert!(matches!(session.next().await.unwrap(), Event::ToolCall { id, .. } if id == expected));
+                }
+                // A second pending tool keeps the queued reply from being sent.
+                if arrival == "queued" {
+                    session.input.send(answer()).await.unwrap();
+                    assert_eq!(receive(&mut peer).await.unwrap()["item"]["call_id"], "job");
+                }
+                send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+                assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
+                assert_eq!(session.next().await.unwrap(), Event::Clear);
+                if arrival == "speaking" {
+                    session.input.send(answer()).await.unwrap();
+                    assert_eq!(receive(&mut peer).await.unwrap()["item"]["call_id"], "job");
+                }
+                session.input.send(Input::ToolResult { id: "quiet".into(), output: json!(true), respond: false }).await.unwrap();
+                assert_eq!(receive(&mut peer).await.unwrap()["item"]["call_id"], "quiet");
+                send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+                assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+                send(&mut peer, json!({"type":"response.created","response":{"id":"b"}})).await.unwrap();
+                send(&mut peer, json!({"type":"response.audio.delta","item_id":"b","delta":"AQI="})).await.unwrap();
+                send(&mut peer, json!({"type":"response.done","response":{"id":"b","status":"completed"}})).await.unwrap();
+                assert!(matches!(session.next().await.unwrap(), Event::Audio { .. }));
+                assert_eq!(session.next().await.unwrap(), Event::AudioCompleted { item: "b".into() });
+                if arrival == "resumed" {
+                    drop(peer);
+                    peer = resume_call(&mut session, &mut attempts).await;
+                }
+                if matches!(arrival, "answered" | "resumed") {
+                    session.input.send(answer()).await.unwrap();
+                    assert_eq!(receive(&mut peer).await.unwrap()["item"]["call_id"], "job");
+                }
+                // The next input must be the next wire message, with no stale
+                // response.create before it and nothing replayed on reconnect.
+                session.input.send(Input::Audio(vec![0, 1])).await.unwrap();
+                assert_eq!(receive(&mut peer).await.unwrap()["type"], "input_audio_buffer.append", "{arrival}");
+                drop(peer);
+                let mut peer = resume_call(&mut session, &mut attempts).await;
+                session.input.send(Input::request("Fresh task".into())).await.unwrap();
+                assert_eq!(receive(&mut peer).await.unwrap()["item"]["content"][0]["text"], "Fresh task");
+                assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn resume_call(session: &mut Session, attempts: &mut mpsc::UnboundedReceiver<Attempt>) -> Peer {
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+        assert_eq!(session.next().await.unwrap(), Event::Reconnecting(true));
+        let (id, mut peer) = attempts.recv().await.unwrap();
+        assert_eq!(id.as_deref(), Some("conv-1"));
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "session.update");
+        send(&mut peer, json!({"type":"session.updated"})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::Reconnecting(false));
+        peer
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_tool_write_or_lost_reply_is_never_silently_retried() {
         for loss in ["write", "disconnect", "no-ack"] {
             let (mut session, mut peer, mut attempts) = first(Config::default()).await;
             let call = json!({"type":"function_call","name":"background_agent","arguments":"{}","call_id":"job"});
+            send(&mut peer, json!({"type":"response.created","response":{"id":"first"}})).await.unwrap();
             send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[call]}})).await.unwrap();
             assert!(matches!(session.next().await.unwrap(), Event::ToolCall { .. }));
             // A result larger than the pipe blocks until the peer drains it.
@@ -383,6 +456,9 @@ mod tests {
                 assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
                 if loss == "disconnect" {
                     drop(peer);
+                } else {
+                    // A duplicate announcement cannot acknowledge a new request.
+                    send(&mut peer, json!({"type":"response.created","response":{"id":"first"}})).await.unwrap();
                 }
             }
             let terminal = timeout(WITHIN * 2, session.next()).await.unwrap();

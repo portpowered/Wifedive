@@ -153,6 +153,8 @@ Type `DENIED`, exit code 8. The target window belongs to a program running as ad
 
 Type `CONFLICT`. The person is using their own keyboard or mouse (on Linux, an X11 input event that did not come from XTEST), so the agent's input was refused and anything it held was let go. Nothing was sent. The message says how long to wait: steps go through again once the person has been still for 1.5 seconds. Look again before acting, because the screen may have changed. The `wifedive` command line's guarded desktop on Linux answers a model's step with it.
 
+The Grok delegate also reports `USER_ACTIVE` (exit 7) if a follow-up from the same request tries to restart computer control after an interruption. No follow-up ran. A new user request is required even after the quiet period.
+
 #### `SESSION_EXPIRED`
 
 Type `NOT_FOUND`. The session ended, timed out or never existed. Sessions do not survive a helper restart. Start a new one.

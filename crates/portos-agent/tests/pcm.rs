@@ -22,7 +22,7 @@ fn pcm_voice_streams_audio_text_and_interruptions_only_while_connected() {
         pcm: true,
         camera: true, // even with this on a PCM call must request only audio
         session: Some("s-1".into()),
-        call_text: Some(CallText { id: 5, text: "Hello".into() }),
+        call_text: Some(CallText { id: 5, text: "Hello".into(), requested: std::time::Instant::now() }),
         ..Frame::default()
     });
     let dir = tempfile::tempdir().unwrap();

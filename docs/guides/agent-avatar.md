@@ -236,6 +236,9 @@ before reopening it. Independently installed and edited copies stay yours
 to update.
 
 Speaking over a reply stops its audio and blocks late requests from that turn.
+If you take control with your mouse or keyboard while Grok is acting, check
+what it completed. Give a new instruction to resume. A queued request or
+an automatic follow-up cannot restart control.
 To interrupt work already in progress, ask the droid to cancel the task. Hanging up also
 cancels pending work. A delayed reply or an acknowledgment of cancellation
 cannot restart a task. If a request might have reached a device and the result

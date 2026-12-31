@@ -132,7 +132,7 @@ pub(super) fn failure(error: Error) -> RpcError {
         | Error::CredentialChanged
         | Error::PlanRefused
         | Error::Settings => typed(error_codes::UNAVAILABLE, error.reason(), error.to_string()),
-        Error::CallActive => typed(error_codes::CONFLICT, error.reason(), error.to_string()),
+        Error::CallActive | Error::AgentInterrupted => typed(error_codes::CONFLICT, error.reason(), error.to_string()),
         Error::Timeout => typed(error_codes::TIMEOUT, "CALL_TIMEOUT", error.to_string()),
         _ => typed(error_codes::UNAVAILABLE, "CALL_FAILED", error.to_string()),
     }
@@ -151,6 +151,7 @@ impl Actor {
         // A published assistant route cannot grant remote callers access
         // to local devices through the droid's MCP connection.
         let avatar = self.presentation();
+        let mut queued = self.avatar.queued_text(session.clone());
         let mut meter = crate::grok_usage::Meter::new(self.data.clone());
         let mut checking_account = self.settings.grok_auth == "account";
         self.stream_task = Some(AbortOnDrop(tokio::spawn(async move {
@@ -173,7 +174,7 @@ impl Actor {
                             enqueue(&call, result)?;
                             notify(Update::Working(work.active())).await.map_err(|_| Error::Disconnected)?;
                         }
-                        input = socket.read() => {
+                        input = socket.read(&mut queued) => {
                             let Some(input) = input? else { return Ok(()) };
                             work.input(&input);
                             enqueue(&call, input)?;

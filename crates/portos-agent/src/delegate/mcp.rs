@@ -3,7 +3,12 @@
 use portos_jsonrpc::{Limits, NoopHandler, Peer, RpcError, error_codes};
 use portos_voice::grok::agent::Output;
 use serde_json::{Value, json};
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
@@ -16,7 +21,34 @@ pub(super) struct Client {
     // id copied out of a screenshot, another conversation or a tool answer.
     sessions: Vec<(String, String)>,
     uncertain: bool,
+    takeover: Takeover,
+}
+
+/// A provider can issue several tool calls with different IDs for a single
+/// request. Only input that arrived after the person took over can resume.
+#[derive(Default)]
+struct Takeover {
+    stopped_at: Option<Instant>,
     interrupted: bool,
+}
+
+impl Takeover {
+    fn observe(&mut self, result: &Value) {
+        let reason = &result["data"]["reason"];
+        let halt = &result["response"]["body"]["stopReason"];
+        if [reason, halt].iter().any(|v| matches!(v.as_str(), Some("USER_ACTIVE" | "STOP_REQUESTED"))) {
+            self.stopped_at = Some(Instant::now());
+            self.interrupted = true;
+        }
+    }
+
+    fn begin(&mut self, requested: Instant) -> bool {
+        if self.stopped_at.is_some_and(|at| requested <= at) {
+            return false;
+        }
+        self.interrupted = false;
+        true
+    }
 }
 
 /// Cancelling a task drops its future. End only its own input session
@@ -60,7 +92,7 @@ impl Client {
         let input = child.stdout.take().ok_or_else(failure)?;
         let output = child.stdin.take().ok_or_else(failure)?;
         let peer = Peer::spawn(input, output, "droid", Arc::new(NoopHandler), Limits::default());
-        let mut client = Self { peer, child, sessions: Vec::new(), uncertain: false, interrupted: false };
+        let mut client = Self { peer, child, sessions: Vec::new(), uncertain: false, takeover: Takeover::default() };
         client.initialize().await?;
         Ok(client)
     }
@@ -116,7 +148,7 @@ impl Client {
             if self.uncertain && !cleanup {
                 return super::text("OUTCOME_UNKNOWN. Do not send another command. Ask the user to verify the previous result.");
             }
-            if self.interrupted && !cleanup {
+            if self.takeover.interrupted && !cleanup {
                 return super::text("The person interrupted the last action. Stop and ask before continuing.");
             }
         }
@@ -145,10 +177,10 @@ impl Client {
         let structured = &result["structuredContent"];
         self.uncertain |= risky && (structured["error"] == "OUTCOME_UNKNOWN" || structured["data"]["type"] == "OUTCOME_UNKNOWN");
         if let Some((route, action, id)) = operation {
+            self.takeover.observe(structured);
             if action == "perform-actions" {
                 let outcome = &structured["response"]["body"];
                 self.uncertain |= unsafe_input_state(outcome);
-                self.interrupted = matches!(outcome["stopReason"].as_str(), Some("USER_ACTIVE" | "STOP_REQUESTED"));
             }
             if action == "start-session" && result["isError"] == false {
                 if let Some(session) = structured["response"]["body"]["sessionId"].as_str() {
@@ -168,8 +200,8 @@ impl Client {
         convert(&result)
     }
 
-    pub(super) fn begin_task(&mut self) {
-        self.interrupted = false;
+    pub(super) fn begin_task(&mut self, requested: Instant) -> bool {
+        self.takeover.begin(requested)
     }
 
     pub(super) fn uncertain(&self) -> bool {
@@ -218,6 +250,28 @@ fn convert(result: &Value) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tool_id_cannot_resume_control_after_a_takeover() {
+        for refusal in [
+            json!({"response":{"body":{"stopReason":"USER_ACTIVE"}}}),
+            json!({"response":{"body":{"stopReason":"STOP_REQUESTED"}}}),
+            json!({"data":{"reason":"USER_ACTIVE"}}),
+        ] {
+            let mut gate = Takeover::default();
+            let first = Instant::now();
+            assert!(gate.begin(first));
+            gate.observe(&refusal);
+            let at = gate.stopped_at.unwrap();
+            gate.observe(&json!({"response":{"body":{"ended":true}}}));
+            assert!(!gate.begin(first));
+            assert!(!gate.begin(at));
+            assert!(gate.interrupted);
+            assert!(gate.begin(at + Duration::from_secs(1)));
+            assert!(!gate.interrupted);
+            assert!(!gate.begin(first));
+        }
+    }
 
     #[test]
     fn cancelling_a_screen_read_does_not_prevent_the_next_task() {

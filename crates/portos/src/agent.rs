@@ -99,7 +99,7 @@ fn grok_error(error: portos_voice::Error) -> portos_jsonrpc::RpcError {
     use portos_jsonrpc::error_codes;
     use portos_voice::Error;
     let code = match error {
-        Error::CallActive => error_codes::CONFLICT,
+        Error::CallActive | Error::AgentInterrupted => error_codes::CONFLICT,
         Error::AgentOutcomeUnknown => error_codes::OUTCOME_UNKNOWN,
         Error::InvalidInput => error_codes::INVALID_PARAMS,
         Error::Timeout => error_codes::TIMEOUT,

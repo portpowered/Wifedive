@@ -57,6 +57,12 @@ the worker finishes saving any rotated grant privately. Its normal shutdown
 allows 35 seconds for an in-flight exchange and the atomic save. A forced
 kill or power loss during rotation can still require another sign-in.
 
+When playback ends the avatar releases a pending line over that socket
+with `{"type":"text","id":5}`, using the ID in `call_text`. The worker
+checks the active session, uses the original text and receipt time, and
+acknowledges each item once. Only the direct Realtime connection still
+uses the separate `/v1/call-text` acknowledgement.
+
 An account lookup allows 65 seconds for a concurrent rotation or a refresh.
 Each socket handshake has its own 10-second limit. Only a 401 permits a
 second lookup and handshake, followed by up to 10 seconds for session setup.

@@ -105,6 +105,8 @@ pub enum Error {
     AgentRefused,
     #[error("The Grok agent stopped after starting a tool. Check what happened before repeating the task.")]
     AgentOutcomeUnknown,
+    #[error("The person stopped computer control. Wait for a new request before continuing.")]
+    AgentInterrupted,
     #[error("Sign in to your Grok account in Droid settings.")]
     SignInExpired,
     #[error("Grok account sign-in was denied.")]

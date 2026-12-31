@@ -25,7 +25,7 @@ impl Owner {
         self.screen_session = None;
     }
 
-    fn track_turn(&mut self, method: &str, params: &Value) -> Option<String> {
+    fn track_turn(&mut self, method: &str, params: &Value) -> Option<Spoken> {
         let turn_id = || params.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned);
         let mut resumed = None;
         match method {
@@ -75,7 +75,7 @@ impl Owner {
             && !text.trim().is_empty()
         {
             // GPT-Live handed this line over already, sooner.
-            return self.lines.first_time(&text, Source::Transcript).then_some((thread, Heard::User(text)));
+            return self.lines.first_time(&text, Source::Transcript).then_some((thread, Heard::User(Spoken::new(text))));
         }
         if !self.inbox.enabled()
             && method == "item/agentMessage/delta"
@@ -101,7 +101,7 @@ impl Owner {
                 // with the window in front, or not at all when the line was
                 // heard already.
                 if let Some(turn) = self.turn.clone().filter(|_| fresh && (self.inbox.enabled() || self.direct_screen || !first)) {
-                    return Some((thread, Heard::Replace { turn, line: first.then_some(line) }));
+                    return Some((thread, Heard::Replace { turn, line: first.then(|| Spoken::new(line)) }));
                 }
             }
         }
@@ -152,7 +152,7 @@ impl Owner {
             _ => None,
         };
         let (method, params) = match &heard {
-            Heard::User(text) if self.turn_running => {
+            Heard::User(Spoken { text, .. }) if self.turn_running => {
                 let mut content = vec![json!({"type": "input_text", "text": text})];
                 if let Some(seen) = &seen {
                     content.push(json!({"type": "input_text", "text": seen.note}));
@@ -160,7 +160,7 @@ impl Owner {
                 }
                 ("thread/inject_items", json!({"threadId": thread, "items": [{"type": "message", "role": "user", "content": content}]}))
             }
-            Heard::User(text) => {
+            Heard::User(Spoken { text, .. }) => {
                 let mut input = vec![json!({"type": "text", "text": text})];
                 if let Some(seen) = &seen {
                     input.push(json!({"type": "text", "text": seen.note}));
@@ -327,16 +327,30 @@ fn find_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     find(v, key).and_then(Value::as_str)
 }
 
+/// A handoff may wait for interruption acknowledgement or an earlier job.
+/// Neither wait can turn old instructions into a new request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Spoken {
+    text: String,
+    requested: std::time::Instant,
+}
+
+impl Spoken {
+    fn new(text: String) -> Self {
+        Self { text, requested: std::time::Instant::now() }
+    }
+}
+
 /// What a direct call passes on ([`Owner::watch`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Heard {
     /// A line the user said, for the brain.
-    User(String),
+    User(Spoken),
     /// A message the brain wrote, for GPT-Live to say.
     Brain(String),
     /// A turn Codex started for a line GPT-Live handed over: it is
     /// interrupted, and the line, if any, heard again when it ends.
-    Replace { turn: String, line: Option<String> },
+    Replace { turn: String, line: Option<Spoken> },
 }
 
 /// Where a line the user said came from ([`Lines`]).

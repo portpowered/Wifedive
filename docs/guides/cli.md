@@ -968,6 +968,9 @@ Typed tasks respect the droid's local app grants.
 Press Ctrl-C to stop a typed task. The CLI asks the computer-use worker to end
 its sessions and release any held keys or buttons before exiting.
 In a Grok call, ask the droid to cancel the task or use **Stop** to hang up.
+If your keyboard or mouse interrupts a computer action, check the result
+and give a fresh instruction before resuming. Grok cannot restart the action
+from a follow-up to the interrupted request.
 A completed action can still have taken effect. Check the device or app before
 asking the droid to repeat it.
 The Skydive application and display sessions below have separate controls.
