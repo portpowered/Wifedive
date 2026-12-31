@@ -23,6 +23,10 @@ const VOICE: u16 = 100;
 /// How much quiet belongs to the voice before it, in samples: half a second, for the pauses between words.
 const PAUSE: usize = 24_000;
 
+/// How much later than here the voice sounds on a viewer's page: the relay, what a browser holds back against
+/// jitter, and a television's own delay. The microphone stays off for that much longer.
+const PAGE_LATER: Duration = Duration::from_millis(500);
+
 /// Has Port OS place the call, which keeps the key for it.
 pub struct ThroughPortOs(pub Arc<dyn ControlPlane>);
 
@@ -67,12 +71,17 @@ impl Phrases {
     }
 }
 
-/// Plays the model's voice on `slot`'s speaker. What it says while the device is held is lost.
-pub fn speaker(slot: Arc<DeviceSlot>, journal: Journal) -> Speaker {
+/// Plays the model's voice on `slot`'s speaker, or on the page of a viewer that has it. Whoever listens gets it either
+/// way, silence too: a page plays best what comes without a break. What it says while the device is held is lost.
+pub fn speaker(slot: Arc<DeviceSlot>, viewers: Arc<Viewers>, journal: Journal) -> Speaker {
     let mut phrases = Phrases::default();
     let mut failed = false;
     Box::new(move |pcm| {
+        let on_a_page = !slot.silenced() && viewers.push_voice(pcm);
         let Some(piece) = phrases.take(pcm) else { return Duration::ZERO };
+        if on_a_page {
+            return PAGE_LATER;
+        }
         slot.talk(&piece).unwrap_or_else(|e| {
             if slot.held().is_none() && !std::mem::replace(&mut failed, true) {
                 tracing::warn!(error = %e, "the speaker does not take the agent's voice");

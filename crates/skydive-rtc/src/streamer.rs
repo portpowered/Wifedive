@@ -24,9 +24,10 @@ const ENCODE_WAIT: Duration = Duration::from_millis(100);
 pub struct Streamer;
 
 impl Streamer {
-    /// Answers `offer_sdp`: sends H.264 video and Opus audio, receives Opus audio. Starts the
-    /// session's threads (`skydive-rtc-streamer` and `skydive-rtc-encode`) and returns the session
-    /// and the SDP answer, which carries the path's candidates.
+    /// Answers `offer_sdp`: sends H.264 video and Opus audio, receives Opus audio, each as far as the
+    /// offer has it. Starts the session's threads (`skydive-rtc-streamer`, and `skydive-rtc-encode`
+    /// when video was offered) and returns the session and the SDP answer, which carries the path's
+    /// candidates.
     pub fn answer(path: Box<dyn PacketPath>, offer_sdp: &str) -> Result<(StreamerSession, String), RtcError> {
         let mut rtc = RtcConfig::new()
             .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
@@ -46,7 +47,9 @@ impl Streamer {
         let offer = SdpOffer::from_sdp_string(offer_sdp).map_err(|_| RtcError::Sdp("the offer is not valid SDP".into()))?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| RtcError::Sdp(format!("cannot answer the offer: {e}")))?.to_sdp_string();
 
-        let encoder = VideoEncoder::new()?;
+        let offered = |kind: &str| offer_sdp.lines().any(|line| line.starts_with(kind));
+        let encoder = offered("m=video").then(VideoEncoder::new).transpose()?;
+        let audio_out = |out| offered("m=audio").then(|| AudioOut::new(out)).transpose();
         let shared = Shared::new();
         let (out_tx, out_rx) = mpsc::sync_channel(OUTGOING_QUEUE);
         let (audio_tx, audio_rx) = mpsc::sync_channel::<AudioChunk>(AUDIO_QUEUE);
@@ -55,14 +58,18 @@ impl Streamer {
             shared: Arc::clone(&shared),
             slot: Arc::clone(&slot),
             audio: Mutex::new(Some(audio_rx)),
-            audio_out: Mutex::new(AudioOut::new(out_tx.clone())?),
+            audio_out: Mutex::new(audio_out(out_tx.clone())?),
+            video: encoder.is_some(),
             threads: Vec::new(),
         };
         let mut driver = Driver::new("streamer", rtc, path, Arc::clone(&shared), out_rx);
         driver.inbound = Inbound { video: None, audio: Some(AudioIn::new(audio_tx)?), on_packet: None };
         let encode_shared = Arc::clone(&shared);
         // On failure the session drops here, which stops and joins what did start.
-        session.threads.push(driver::spawn("skydive-rtc-encode", &shared, move || encode(&slot, encoder, &encode_shared, &out_tx, None))?);
+        if let Some(encoder) = encoder {
+            let encoding = move || encode(&slot, encoder, &encode_shared, &out_tx, None);
+            session.threads.push(driver::spawn("skydive-rtc-encode", &shared, encoding)?);
+        }
         session.threads.push(driver::spawn("skydive-rtc-streamer", &shared, move || driver.run())?);
         Ok((session, answer))
     }
@@ -198,26 +205,31 @@ pub struct StreamerSession {
     shared: Arc<Shared>,
     slot: Arc<FrameSlot>,
     audio: Mutex<Option<Receiver<AudioChunk>>>,
-    audio_out: Mutex<AudioOut>,
+    /// `None` when the viewer takes no sound.
+    audio_out: Mutex<Option<AudioOut>>,
+    /// Whether the viewer takes pictures.
+    video: bool,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl StreamerSession {
     /// Sends a picture of `width * height` RGBA pixels (row by row, no padding). The encoder
     /// takes the newest picture when it is free; older ones it has not started are dropped, as are
-    /// pictures before the session is connected. An odd last column or row is left out; a buffer
+    /// pictures before the session is connected, and all when the viewer offered no video. An odd last column or row is left out; a buffer
     /// shorter than the size says is dropped.
     pub fn push_frame(&self, rgba: &[u8], width: u32, height: u32) {
-        if !self.shared.connected() {
+        if !self.video || !self.shared.connected() {
             return;
         }
         self.slot.put(RawFrame { rgba: rgba.to_vec(), width, height, at: Instant::now() });
     }
 
     /// Sends 48 kHz mono PCM, in 20 ms Opus frames (a remainder waits for the next call).
-    /// Dropped before the session is connected.
-    pub fn push_audio(&self, pcm: &[i16]) {
-        self.audio_out.lock().unwrap_or_else(PoisonError::into_inner).push(pcm, self.shared.connected());
+    /// Dropped before the session is connected, and always when the viewer offered no audio. Whether
+    /// all of it went out.
+    pub fn push_audio(&self, pcm: &[i16]) -> bool {
+        let mut out = self.audio_out.lock().unwrap_or_else(PoisonError::into_inner);
+        out.as_mut().is_some_and(|out| out.push(pcm, self.shared.connected()))
     }
 
     /// The decoded audio from the viewer: 48 kHz mono, 20 ms chunks, dropped when a second is

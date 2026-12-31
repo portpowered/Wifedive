@@ -29,6 +29,10 @@ Each release also calls out every change to permissions, data retention, network
 - A droid can run on GPT-Live (`MODEL_RUNTIME=GPT_LIVE`): it watches a camera, listens, and talks with its own voice
   through the camera's speaker, for a visit of some minutes. It leaves a note when it hangs up. Port OS places the
   call and keeps the key.
+- Somebody can listen to a droid on GPT-Live, not only watch it: a viewer whose offer has audio gets the droid's voice
+  through the same relay as the picture, and never the visitor's. With `voice` set to `SCREEN` in the offer, the
+  camera stays silent while that viewer is connected, and speaks again within five seconds of it going away. A viewer
+  that takes no pictures costs no video encoder.
 - A droid whose session may last less than ten minutes (`maxSeconds`) is told 30 seconds before the end, not five
   minutes.
 - A droid that hangs up ends its session (`AGENT_FINISHED`). Until now it was called again. One that clicks End session

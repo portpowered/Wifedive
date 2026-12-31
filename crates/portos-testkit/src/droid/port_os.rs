@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use droid_model::{ModelError, PlaceCall, PlacedCall};
 use portos_cloud::agent_runs::{
     AgentProfile, AgentSettings, AgentTask, ControlPlane, DesiredState, Directions, Exit, PlacedModelCall, Report, RunCallError, RunStatus,
-    TaskStatus, ViewerOffer,
+    TaskStatus, ViewerOffer, VoicePlace,
 };
 
 use super::lock;
@@ -104,7 +104,12 @@ impl ScriptedPortOs {
 
     /// Somebody wants to watch. The offer stays listed until it is answered.
     pub fn offer(&self, viewer: &str, sdp: &str) {
-        lock(&self.0).offers.push(ViewerOffer { viewer_id: viewer.into(), offer_sdp: sdp.into() });
+        self.offer_with_voice(viewer, sdp, VoicePlace::default());
+    }
+
+    /// The same, with the agent's voice at `voice`.
+    pub fn offer_with_voice(&self, viewer: &str, sdp: &str, voice: VoicePlace) {
+        lock(&self.0).offers.push(ViewerOffer { viewer_id: viewer.into(), offer_sdp: sdp.into(), voice });
     }
 
     /// What the runner answered `viewer`.

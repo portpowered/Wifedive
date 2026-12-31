@@ -1,11 +1,14 @@
-//! The people watching a run. Each sends an offer to receive the panel's picture and gets an answer;
-//! they come and go while the run goes on, and a viewer that comes back is a new one.
+//! The people watching a run, or listening to it. Each sends an offer to receive the panel's picture, the
+//! agent's voice or both, and gets an answer; they come and go while the run goes on, and a viewer that
+//! comes back is a new one.
 //!
-//! Every viewer has a relay connection and an encoder of its own, so one on a bad network slows
+//! Every viewer has a relay connection and encoders of its own, so one on a bad network slows
 //! nobody else. Watching is all a viewer can do: nothing it sends reaches the model or the device.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use portos_cloud::agent_runs::VoicePlace;
 
 use crate::relay::{AnswerSession, Answerer, LOST_AFTER, Link, RelayConfig, RelayError, SWAP_TIMEOUT};
 
@@ -14,6 +17,9 @@ pub const MAX_VIEWERS: usize = 4;
 /// How often viewers get a picture. The panel is drawn three times as often for the model, but four
 /// more encoders at that rate would not leave the run's one core enough time.
 const PICTURE_EVERY: Duration = Duration::from_millis(95);
+/// A page that is to play the agent's voice and has not been heard from for this long no longer has it: the
+/// camera speaks again. A browser is heard from every two or three seconds, so one lost packet changes nothing.
+const VOICE_LOST_AFTER: Duration = Duration::from_secs(4);
 
 /// Why a viewer got no answer.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +46,7 @@ struct Viewer {
 struct Watching {
     session: Arc<AnswerSession>,
     since: Instant,
+    voice: VoicePlace,
 }
 
 #[derive(Default)]
@@ -67,8 +74,8 @@ impl Viewers {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Answers viewer `id`'s offer and returns the SDP answer; the viewer gets pictures once it has
-    /// connected. A later offer of the same viewer replaces its session once that offer is answered,
+    /// Answers viewer `id`'s offer and returns the SDP answer; the viewer gets what it offered to
+    /// receive once it has connected, and from then on the agent's voice sounds at `voice`. A later offer of the same viewer replaces its session once that offer is answered,
     /// so a bad one leaves the session alone; an earlier offer still being answered is given up
     /// either way. Blocks for as long as the relay takes: moments, or up to
     /// [`crate::relay::RELAY_TIMEOUT`] for each thing asked of a relay that does not answer.
@@ -76,12 +83,12 @@ impl Viewers {
     /// # Errors
     /// Too many viewers, no relay, a relay that refused or did not answer, an unusable offer, or a
     /// viewer that left or sent another offer in the meantime.
-    pub fn answer(&self, id: &str, offer_sdp: &str) -> Result<String, ViewerError> {
+    pub fn answer(&self, id: &str, offer_sdp: &str, voice: VoicePlace) -> Result<String, ViewerError> {
         let relay = self.relay.as_ref().ok_or(ViewerError::NoRelay)?;
         self.tidy();
         let place = self.take_place(id)?;
         let (session, sdp) = Answerer::answer_sdp(relay, offer_sdp)?;
-        place.keep(session)?;
+        place.keep(session, voice)?;
         Ok(sdp)
     }
 
@@ -141,6 +148,22 @@ impl Viewers {
         }
     }
 
+    /// Sends the agent's voice (48 kHz mono) to everyone who offered to hear it. Whether it now sounds on a
+    /// viewer's page, so that the camera is to be silent. Returns quickly: it is called for each piece as it comes.
+    #[must_use]
+    pub fn push_voice(&self, pcm: &[i16]) -> bool {
+        let sessions: Vec<(Arc<AnswerSession>, VoicePlace)> = {
+            let state = self.state();
+            state.viewers.iter().filter_map(|v| v.watching.as_ref()).map(|w| (Arc::clone(&w.session), w.voice)).collect()
+        };
+        let mut on_a_page = false;
+        for (session, voice) in sessions {
+            let sent = session.push_audio(pcm);
+            on_a_page |= sent && voice == VoicePlace::Screen && session.link_after(VOICE_LOST_AFTER) == Link::Up;
+        }
+        on_a_page
+    }
+
     /// How many people are connected.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -158,8 +181,8 @@ struct Place<'a> {
 
 impl Place<'_> {
     /// Makes `session` the viewer's, in place of the one it had.
-    fn keep(self, session: AnswerSession) -> Result<(), ViewerError> {
-        let new = Watching { session: Arc::new(session), since: Instant::now() };
+    fn keep(self, session: AnswerSession, voice: VoicePlace) -> Result<(), ViewerError> {
+        let new = Watching { session: Arc::new(session), since: Instant::now(), voice };
         let mut state = self.viewers.state();
         let (old, kept) = match state.viewers.iter_mut().find(|v| v.id == self.id && v.answering == Some(self.offer)) {
             Some(viewer) => (viewer.watching.replace(new), Ok(())),
@@ -187,7 +210,7 @@ impl Drop for Place<'_> {
 /// lock the painter needs, nor happen on the painter's thread when it had the last hold of one.
 fn close(sessions: impl IntoIterator<Item = Watching>) {
     for Watching { mut session, .. } in sessions {
-        // The painter holds a session only while it hands over one picture.
+        // The painter and the voice hold a session only while they hand over one picture or piece.
         loop {
             match Arc::try_unwrap(session) {
                 Ok(last) => break drop(last),
@@ -228,7 +251,7 @@ mod tests {
 
     fn join(viewers: &Viewers, relay: &RelayConfig, id: &str) -> ViewerSession {
         let (viewer, sdp) = offer(relay);
-        let answer = viewers.answer(id, &sdp).unwrap_or_else(|e| unreachable!("{e}"));
+        let answer = viewers.answer(id, &sdp, VoicePlace::Camera).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(answer.contains("typ relay") && !answer.contains("typ host"), "only the relayed address is given out");
         viewer.accept(&answer).unwrap_or_else(|e| unreachable!("{e}"))
     }
@@ -278,11 +301,11 @@ mod tests {
         let viewers = Viewers::new(Some(relay.clone()));
         let (_viewer, sdp) = offer(&relay);
         for id in ["a", "b", "c", "d", "a"] {
-            viewers.answer(id, &sdp).unwrap_or_else(|e| unreachable!("{id}: {e}"));
+            viewers.answer(id, &sdp, VoicePlace::Camera).unwrap_or_else(|e| unreachable!("{id}: {e}"));
         }
-        assert!(matches!(viewers.answer("e", &sdp), Err(ViewerError::Full)));
+        assert!(matches!(viewers.answer("e", &sdp, VoicePlace::Camera), Err(ViewerError::Full)));
         viewers.leave("b");
-        assert!(viewers.answer("e", &sdp).is_ok());
+        assert!(viewers.answer("e", &sdp, VoicePlace::Camera).is_ok());
     }
 
     #[test]
@@ -296,9 +319,9 @@ mod tests {
 
         let (first, last) = (place("a"), place("a"));
         let others = [place("b"), place("c"), place("d")];
-        assert!(matches!(viewers.answer("e", &sdp), Err(ViewerError::Full)));
-        assert!(last.keep(answered()).is_ok());
-        assert!(matches!(first.keep(answered()), Err(ViewerError::Gone)), "the older offer was answered last");
+        assert!(matches!(viewers.answer("e", &sdp, VoicePlace::Camera), Err(ViewerError::Full)));
+        assert!(last.keep(answered(), VoicePlace::Camera).is_ok());
+        assert!(matches!(first.keep(answered(), VoicePlace::Camera), Err(ViewerError::Gone)), "the older offer was answered last");
         drop(others);
         let state = viewers.state();
         assert_eq!(state.viewers.iter().map(|v| (v.id.as_str(), v.watching.is_some())).collect::<Vec<_>>(), [("a", true)]);
@@ -313,7 +336,7 @@ mod tests {
         let place = viewers.take_place("a").unwrap_or_else(|e| unreachable!("{e}"));
         viewers.leave("a");
         let (session, _) = Answerer::answer_sdp(&relay, &sdp).unwrap_or_else(|e| unreachable!("{e}"));
-        assert!(matches!(place.keep(session), Err(ViewerError::Gone)));
+        assert!(matches!(place.keep(session, VoicePlace::Camera), Err(ViewerError::Gone)));
         assert_eq!(viewers.state().viewers.len(), 0);
     }
 
@@ -325,7 +348,7 @@ mod tests {
         let session = join(&viewers, &relay, "a");
         let frames = session.frames();
         sees_picture(&viewers, &frames, 60);
-        assert!(viewers.answer("a", "not an offer").is_err());
+        assert!(viewers.answer("a", "not an offer", VoicePlace::Camera).is_err());
         assert_eq!(viewers.count(), 1);
         sees_picture(&viewers, &frames, 200);
     }
@@ -342,7 +365,7 @@ mod tests {
         drop(sessions);
         let (_viewer, sdp) = offer(&relay);
         let deadline = Instant::now() + DEADLINE;
-        while let Err(e) = viewers.answer("e", &sdp) {
+        while let Err(e) = viewers.answer("e", &sdp, VoicePlace::Camera) {
             assert!(matches!(e, ViewerError::Full), "{e}");
             assert!(Instant::now() < deadline, "no place came free");
             viewers.tidy_after(SWAP_TIMEOUT, Duration::from_secs(1)); // lost sooner
@@ -356,7 +379,7 @@ mod tests {
         let relay = relay(&fake);
         let viewers = Viewers::new(Some(relay.clone()));
         let (_viewer, sdp) = offer(&relay);
-        assert!(viewers.answer("a", &sdp).is_ok());
+        assert!(viewers.answer("a", &sdp, VoicePlace::Camera).is_ok());
         viewers.tidy();
         assert_eq!(viewers.state().viewers.len(), 1, "it still has time");
         viewers.tidy_after(Duration::ZERO, LOST_AFTER);
@@ -368,9 +391,61 @@ mod tests {
         let fake = FakeTurnServer::spawn_tcp("user", "pass");
         let viewers = Viewers::new(Some(relay(&fake)));
         for _ in 0..=MAX_VIEWERS {
-            let e = viewers.answer("v", "SECRETSDP").err().unwrap_or_else(|| unreachable!("refused"));
+            let e = viewers.answer("v", "SECRETSDP", VoicePlace::Camera).err().unwrap_or_else(|| unreachable!("refused"));
             assert!(matches!(e, ViewerError::Relay(_)) && !e.to_string().contains("SECRETSDP"), "{e}");
         }
-        assert!(matches!(Viewers::new(None).answer("v", "x"), Err(ViewerError::NoRelay)));
+        assert!(matches!(Viewers::new(None).answer("v", "x", VoicePlace::Camera), Err(ViewerError::NoRelay)));
+    }
+
+    /// Joins as a page that only listens.
+    fn listen(viewers: &Viewers, relay: &RelayConfig, id: &str, voice: VoicePlace) -> ViewerSession {
+        let path = TurnPath::allocate(relay).unwrap_or_else(|e| unreachable!("{e}"));
+        let options = ViewerOptions { video: false, audio: true };
+        let (viewer, sdp) = Viewer::offer_with_speaker(Box::new(path), options, false).unwrap_or_else(|e| unreachable!("{e}"));
+        let answer = viewers.answer(id, &sdp, voice).unwrap_or_else(|e| unreachable!("{e}"));
+        viewer.accept(&answer).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// Speaks until `done`, which is told whether the voice is on a page.
+    fn speaks(viewers: &Viewers, what: &str, mut done: impl FnMut(bool) -> bool) {
+        let loud: Vec<i16> = (0..960).map(|i| if i / 48 % 2 == 0 { 8000 } else { -8000 }).collect();
+        let deadline = Instant::now() + DEADLINE;
+        while !done(viewers.push_voice(&loud)) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20)); // a voice comes at its own pace
+        }
+    }
+
+    #[test]
+    fn everyone_who_listens_hears_the_voice_and_it_is_on_a_page_only_while_one_that_has_it_is_there() {
+        let fake = FakeTurnServer::spawn_tcp("user", "pass");
+        let relay = relay(&fake);
+        let viewers = Viewers::new(Some(relay.clone()));
+        assert!(!viewers.push_voice(&[8000; 960]), "nobody is there");
+        let hears = |session: &ViewerSession| {
+            let audio = session.audio();
+            move || audio.try_iter().any(|c| c.pcm.iter().any(|s| s.abs() > 1000))
+        };
+
+        // One that watches takes no voice, wherever it says that belongs.
+        let (viewer, sdp) = offer(&relay);
+        let answer = viewers.answer("watcher", &sdp, VoicePlace::Screen).unwrap_or_else(|e| unreachable!("{e}"));
+        let watcher = viewer.accept(&answer).unwrap_or_else(|e| unreachable!("{e}"));
+        sees_picture(&viewers, &watcher.frames(), 120);
+
+        let muted = listen(&viewers, &relay, "muted", VoicePlace::Camera);
+        let heard = hears(&muted);
+        speaks(&viewers, "the muted page to hear it", |on_a_page| {
+            assert!(!on_a_page, "the camera has the voice");
+            heard()
+        });
+
+        let page = listen(&viewers, &relay, "page", VoicePlace::Screen);
+        let heard = hears(&page);
+        speaks(&viewers, "the page to have the voice", |on_a_page| on_a_page && heard());
+        drop(page);
+        let gone = Instant::now();
+        speaks(&viewers, "the voice to be back", |on_a_page| !on_a_page);
+        assert!(gone.elapsed() < Duration::from_secs(5), "back after {:?}", gone.elapsed());
     }
 }

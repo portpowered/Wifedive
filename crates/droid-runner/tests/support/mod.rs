@@ -26,6 +26,7 @@ use droid_runner::controls::Clock;
 use droid_runner::log::{Log, LogFormat};
 use droid_runner::macros::Book;
 use droid_runner::panel::{Panel, PanelButton};
+use droid_runner::relay::RelayConfig;
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
 use droid_runner::serve::instructions::Replaced;
@@ -45,7 +46,7 @@ pub const SECOND: Duration = Duration::from_secs(1);
 pub const MINUTE: Duration = Duration::from_mins(1);
 
 /// Waits in real time, without moving the run's clock.
-pub fn until(what: &str, f: impl Fn() -> bool) {
+pub fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + DEADLINE;
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -164,6 +165,8 @@ pub struct Plan {
     pub greeting: Option<&'static str>,
     /// The model is GPT-Live, not the scripted one.
     pub talks: bool,
+    /// What viewers are reached through.
+    pub relay: Option<RelayConfig>,
 }
 
 impl Default for Plan {
@@ -183,6 +186,7 @@ impl Default for Plan {
             max_time: None,
             greeting: None,
             talks: false,
+            relay: None,
         }
     }
 }
@@ -222,7 +226,7 @@ impl Rig {
             report_token: String::new(),
             chatgpt_token: String::new(),
             chatgpt_account: String::new(),
-            relay: None,
+            relay: plan.relay.clone(),
             voice_folder: None,
             microphone: plan.microphone,
             recording: !plan.talks,

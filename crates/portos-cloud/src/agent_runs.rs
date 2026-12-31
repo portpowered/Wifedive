@@ -107,17 +107,35 @@ pub struct AgentTask {
     pub note: Option<String>,
 }
 
-/// Somebody who wants to watch, waiting for an answer.
+/// Where a talking agent's voice is to sound while a viewer that hears it is connected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum VoicePlace {
+    /// The viewer's page, and the camera is silent.
+    Screen,
+    /// The camera, as without a viewer. Also what a place that this version does not know is taken for.
+    #[default]
+    #[serde(other)]
+    Camera,
+}
+
+/// Somebody who wants to watch or listen, waiting for an answer.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerOffer {
     pub viewer_id: String,
     pub offer_sdp: String,
+    #[serde(default)]
+    pub voice: VoicePlace,
 }
 
 impl std::fmt::Debug for ViewerOffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ViewerOffer").field("viewer_id", &self.viewer_id).field("offer_sdp", &"<hidden>").finish()
+        f.debug_struct("ViewerOffer")
+            .field("viewer_id", &self.viewer_id)
+            .field("offer_sdp", &"<hidden>")
+            .field("voice", &self.voice)
+            .finish()
     }
 }
 
@@ -366,4 +384,22 @@ impl ControlPlane for HttpControlPlane {
 
 fn read_profile(answer: &[u8]) -> Result<AgentProfile, RunCallError> {
     serde_json::from_slice(answer).map_err(|_| RunCallError::Unavailable("what is saved about the agent is not readable".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_viewers_offer_says_where_the_voice_sounds_and_anything_unknown_is_the_camera() {
+        let place = |voice: &str| {
+            let offer = format!(r#"{{"viewerId":"v","offerSdp":"x"{voice}}}"#);
+            serde_json::from_str::<ViewerOffer>(&offer).map(|o| o.voice).ok()
+        };
+        assert_eq!(place(""), Some(VoicePlace::Camera), "a Port OS that does not say");
+        assert_eq!(place(r#","voice":"CAMERA""#), Some(VoicePlace::Camera));
+        assert_eq!(place(r#","voice":"SCREEN""#), Some(VoicePlace::Screen));
+        assert_eq!(place(r#","voice":"NEXT_DOOR""#), Some(VoicePlace::Camera), "a later Port OS");
+        assert_eq!(serde_json::to_string(&VoicePlace::Camera).ok().as_deref(), Some(r#""CAMERA""#));
+    }
 }
