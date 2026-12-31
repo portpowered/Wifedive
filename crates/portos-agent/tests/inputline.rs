@@ -93,7 +93,8 @@ fn the_droid_page_shows_the_line_with_wifedive_only() {
     page.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).unwrap();
     page.call("Emulation.setDeviceMetricsOverride", json!({"width": 360, "height": 480, "deviceScaleFactor": 1, "mobile": false})).unwrap();
     page.open_with(IPC, &server.url()).unwrap();
-    until(&mut page, "the page's first frame", "document.body.dataset.state === 'idle' && !!window.DroidInputLine");
+    // Page.navigate can complete before the new document has a body.
+    until(&mut page, "the page's first frame", "document.body?.dataset.state === 'idle' && !!window.DroidInputLine");
     assert_eq!(page.eval("document.getElementById('line') === null").unwrap(), json!(true), "no line with another voice");
     assert_eq!(page.eval("document.body.classList.contains('has-line')").unwrap(), json!(false));
 
@@ -139,7 +140,7 @@ fn grok_line_posts_scoped_tasks_and_displays_the_answer_without_media() {
         "window.mediaCalls = 0; navigator.mediaDevices.getUserMedia = async () => { window.mediaCalls++; throw new Error('Unexpected media'); };",
         &server.url(),
     ).unwrap();
-    until(&mut page, "the local line", "document.body.classList.contains('local-line')");
+    until(&mut page, "the local line", "document.body?.classList.contains('local-line') === true");
     assert_eq!(page.eval("document.body.classList.contains('wifedive')").unwrap(), false);
     assert_eq!(page.eval("document.querySelector('.line-mic').hidden").unwrap(), false);
     page.eval(
