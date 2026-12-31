@@ -1,6 +1,7 @@
 // The droid's page: shows the character (a character pack through
 // characters.js, else Echo's VRM runtime, else glowing eyes), follows the worker's state over SSE, and carries
-// the voice call over WebRTC. During a call it reads the realtime events on
+// the voice call over WebRTC or streams PCM to the local worker (pcm.js).
+// During a WebRTC call it reads the realtime events on
 // the `oai-events` data channel: the droid's transcript becomes subtitles
 // (captions.js), and when the server cuts the droid off because the user
 // talked over it (barge-in), its mouth closes and the rest of the cut reply
@@ -55,11 +56,10 @@
     earcon("wake");
   }
 
-  // Another agent's text for a Realtime API call (`voice = "realtime"`): once
-  // the session's call is up and the droid is not speaking, it goes on the
-  // call's `oai-events` channel as the user's item, then `response.create`
-  // (Codex's appendText asks for no reply), and the voice answers it. The
-  // worker hears it was sent (`/v1/call-text`) and stops sending it.
+  // Another agent's text waits for the voice to be ready and quiet. For PCM
+  // the worker translates it. On WebRTC the page asks for a reply itself
+  // (Codex's appendText asks for none). The worker hears it was sent
+  // (`/v1/call-text`) and stops sending it.
   let callTextSent = 0; // the last text sent, by id
   let callText = null; // {id, text, session}: waiting for the call
   function setCallText(t, session) {
@@ -72,17 +72,21 @@
     const c = call;
     const t = callText;
     if (!t || !c || c.closed || !c.up || c.speaking || c.session !== t.session) return;
-    if (!c.channel || c.channel.readyState !== "open") return;
+    if (!c.channel || c.channel.readyState !== (c.pcm ? WebSocket.OPEN : "open")) return;
     callText = null;
     callTextSent = t.id;
     try {
-      c.channel.send(
-        JSON.stringify({
-          type: "conversation.item.create",
-          item: { type: "message", role: "user", content: [{ type: "input_text", text: t.text }] },
-        }),
-      );
-      c.channel.send(JSON.stringify({ type: "response.create" }));
+      if (c.pcm) {
+        c.channel.send(JSON.stringify({ type: "text", text: t.text }));
+      } else {
+        c.channel.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: { type: "message", role: "user", content: [{ type: "input_text", text: t.text }] },
+          }),
+        );
+        c.channel.send(JSON.stringify({ type: "response.create" }));
+      }
     } catch (err) {
       console.warn("droid: the text did not go into the call:", err);
       return;
@@ -251,6 +255,7 @@
     show(frame.show);
     say(frame.say);
     woke(frame.wake);
+    pcmVoice = frame.pcm === true;
     camera = frame.camera === true;
     cameraStills = camera && frame.camera_stills === true;
     setState(frame.state);
@@ -267,10 +272,10 @@
     if (session && session !== current && hangUpPending) {
       stopHangUpPending();
       hungUp = session;
-      post("/v1/ended", "hang-up", "text/plain");
+      post("/v1/ended", pcmVoice ? session : "hang-up", "text/plain");
     }
     // The worker ended the session (or moved to another): close quietly.
-    if (call && (frame.state === "idle" || !session || session !== call.session)) endCall(call, false);
+    if (call && (frame.state === "idle" || !session || session !== call.session || pcmVoice !== call.pcm)) endCall(call, false);
     // A session that ended: briefly say so, unless it failed (the error
     // card says why).
     if (current && current !== session && !(problem && problem.session === current)) {

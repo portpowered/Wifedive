@@ -54,16 +54,17 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `ENDPOINT_ID` | The device. |
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
-| `MODEL_RUNTIME`, `MODEL_URL` | The model (`SKYDIVE` or [`GPT_LIVE`](#agents-that-talk)) and the address of the first. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
+| `MODEL_RUNTIME`, `MODEL_URL` | Choose `SKYDIVE`, [`GPT_LIVE`](#agents-that-talk) or [`GROK_VOICE`](#grok-voice). Only `SKYDIVE` needs `MODEL_URL`. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
 | `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES` and `DEVICES`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
 | `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in, for `SKYDIVE` only. Never refreshed. |
+| `XAI_API_KEY` | Secret. Required for `GROK_VOICE` with the default `GROK_AUTH=api_key`. Supply it through the container's secret environment. |
 | `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 | `MICROPHONE` | Optional: `on` (as when unset) or `off`. Whether the model hears the device's microphone. |
-| `RECORDING` | Optional: `on` (as when unset) or `off`. Whether what the model sees and hears is kept in the agent's folder. Always off for `GPT_LIVE`. |
+| `RECORDING` | Optional. Defaults to `on` for `SKYDIVE`. Always off for `GPT_LIVE` and `GROK_VOICE`. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
@@ -208,6 +209,37 @@ has placed no call: the run asks again a second later, with a new offer. Sound a
 - **Nothing is recorded.** There is no film, and what is said is neither in the log, the trace nor the events. Nor are
   the owner's tasks in the log or the trace. The note is in `runner.json` only. Between sessions the model remembers
   nothing.
+
+### Grok Voice
+
+Set `MODEL_RUNTIME=GROK_VOICE` for one audio-only visit. The runner connects directly to xAI over
+an authenticated WebSocket. It sends the device's microphone audio (unless disabled), the greeting,
+name, standing and behavior instructions, session input and tasks. The local camera session still
+provides the microphone and streaming speaker. Camera pictures stay on the runner and the run accepts
+no viewer. Grok has no device controls. It can hang up with the same `end_call` note as GPT-Live.
+
+The same greeting, echo, silence and one-call limits apply. The runner uses the session expiry in
+`RUN_CONFIG`, skips Pocket TTS and ChatGPT, and never resumes the visitor's conversation. A dropped
+connection ends the run. The `--loopback` test mode rejects Grok to keep tests offline.
+
+The default `GROK_AUTH=api_key` reads only `XAI_API_KEY`. For a trusted installation serving a single
+account, you can instead use `GROK_AUTH=account`. Sign in with Port OS first, then mount that profile's
+private `xai` directory at e.g. `/run/grok/xai` and set `GROK_ACCOUNT_DIR=/run/grok`. This absolute
+path must contain `xai/credential`. Give the runner write access to the mounted directory so it can
+lock and refresh the grant. Keep this directory separate from the agent folder and logs. Never print
+the credential, add it to the image or share the mount with another user's runner.
+
+Set only one credential source. The runner rejects `XAI_API_KEY` in account mode and
+`GROK_ACCOUNT_DIR` in API key mode. It never falls back to the other account on failure.
+
+| Optional variable | Values |
+|---|---|
+| `GROK_MODEL` | `grok-voice-latest` (default) or `grok-voice-3.0` |
+| `GROK_VOICE` | A built-in name such as `eve` (default) or `ara`, or a custom voice ID |
+| `GROK_SPEED` | 0.7 to 1.5, default 1.0 |
+| `GROK_REASONING_EFFORT` | `none` (default) or `high` |
+| `GROK_LIVE_TRANSCRIPT` | `on` (default) or `off` for transcription of the visitor's speech |
+| `GROK_WEB_SEARCH`, `GROK_X_SEARCH` | Each defaults to `off` for visitors. Set to `on` to let xAI search the web or X during a visit. |
 
 ## The agent's folder
 

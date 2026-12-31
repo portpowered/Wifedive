@@ -28,6 +28,7 @@ use portos_config::Home;
 use portos_testkit::browser::{self, Browser, Cdp};
 use portos_testkit::{TestHome, workspace_bin};
 use portos_tray::agents::Agents;
+use portos_tray::first_run;
 use portos_tray::portos::Cli;
 use portos_tray::settings::{self, Command as SettingsCommand};
 use portos_tray::wifedive::{self, STATISTICS_PAGE};
@@ -226,6 +227,34 @@ fn save(page: &mut Cdp) {
     eval(page, "document.getElementById('save').click()");
 }
 
+/// Neither an unconfirmed display grant nor an unsaved recording choice
+/// follows the user into another provider's settings.
+fn switch_without_applying_hidden_changes(page: &mut Cdp, home: &Home) {
+    let before = config(home);
+    set(page, "wd-display", &json!("primary"));
+    set(page, "wd-record", &json!(true));
+    set(page, "voice", &json!("grok"));
+    assert_eq!(eval(page, "document.getElementById('wd-record').getClientRects().length"), 0);
+    assert_eq!(eval(page, "document.getElementById('save').disabled"), true, "Grok needs a verified key");
+    // Off has no external credential requirement.
+    set(page, "voice", &json!("off"));
+    eval(
+        page,
+        "window.mics = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (...args) => { window.mics++; return gum(...args); }; true",
+    );
+    save(page);
+    until(page, "document.getElementById('status').textContent.startsWith('Saved')", WAIT);
+    assert_eq!(first_run::droid_config(home).unwrap()["voice"], "off");
+    assert_eq!(eval(page, "window.mics"), 0, "hidden microphone list didn't request permission");
+    assert_eq!(config(home), before);
+    set(page, "voice", &json!("wifedive"));
+    assert_eq!(eval(page, "window.mics"), 1);
+    save(page);
+    until(page, "document.getElementById('status').textContent.startsWith('Saved')", WAIT);
+    assert_eq!(eval(page, "document.getElementById('wd-display').value"), "off");
+    assert_eq!(eval(page, "document.getElementById('wd-record').checked"), false);
+}
+
 /// A new grant: the tick shows, and without it nothing is saved. **Screen...** brings the display
 /// setting into focus.
 fn grants_the_screen_with_the_tick(page: &mut Cdp, home: &Home) {
@@ -308,6 +337,7 @@ fn the_wifedive_section_grants_the_screen_with_the_tick_and_saves_the_rest_toget
     let rows: Vec<u64> = serde_json::from_value(rows).unwrap();
     assert!(rows.iter().all(|h| *h == rows[0]), "the section's rows are the window's height: {rows:?}");
 
+    switch_without_applying_hidden_changes(&mut page, &th.home);
     grants_the_screen_with_the_tick(&mut page, &th.home);
     saves_the_rest_in_one_save(&mut page, &th.home);
     eval(&mut page, "document.getElementById('wd-open-folder').click()");

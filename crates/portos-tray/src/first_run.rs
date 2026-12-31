@@ -38,6 +38,13 @@ pub fn needs_setup(home: &Home) -> bool {
     !marker(home).exists()
 }
 
+/// A standalone provider uses its own validated key. Other providers
+/// must have linked the computer before closing setup counts as done.
+#[must_use]
+pub fn can_finish(state: &Value) -> bool {
+    state["grokActivated"] == true || state["cloud"]["state"] == "linked"
+}
+
 pub fn mark_done(home: &Home) -> std::io::Result<()> {
     std::fs::create_dir_all(home.state_dir())?;
     std::fs::write(marker(home), "The Port OS Wifedive setup page was finished. Delete this file to see it again at the next start.\n")
@@ -161,20 +168,23 @@ pub fn update_droid(portos: &dyn Portos, home: &Home, reason: &'static str, set:
 
 /// Everything the setup page shows.
 pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
+    let config = droid_config(home);
+    // A voice-only provider needs no Codex launch, sign-in or camera check.
+    if config.as_ref().and_then(|c| c.get("voice")).and_then(Value::as_str) == Some("grok") {
+        return json!({"droid": true, "standaloneVoice": true, "skipCodex": true});
+    }
     let doctor = portos.run(&["--json", "agent", "doctor"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
     let frame = read_frame(home, Duration::from_secs(3));
     let codex = match &doctor {
         Some(d) => codex_step(d, frame.as_ref()),
         None => json!({"state": "error", "message": "portos agent doctor did not run.", "login": null}),
     };
-    let config = droid_config(home);
     let skip_codex = skips_codex(config.as_ref(), home, own_codex_home().as_deref());
-    json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "skipCodex": skip_codex})
+    json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "standaloneVoice": false, "skipCodex": skip_codex})
 }
 
 /// Whether a Skydive droid's setup leaves out the Codex step: it has a sign-in already, the
-/// droid's own or the person's (`own`, their Codex home), which its calls then use. GPT-Live and
-/// the other voices always show the step: their Codex is the droid's.
+/// droid's own or the person's (`own`, their Codex home), which its calls then use.
 fn skips_codex(config: Option<&serde_json::Map<String, Value>>, home: &Home, own: Option<&std::path::Path>) -> bool {
     let skydive = config.is_some_and(|config| config.get("voice").and_then(Value::as_str) == Some("wifedive"));
     let signed_in = |dir: &std::path::Path| dir.join("auth.json").is_file();
@@ -204,6 +214,8 @@ mod tests {
     fn setup_opens_until_it_is_done_once() {
         let (_dir, home) = home();
         assert!(needs_setup(&home));
+        assert!(!can_finish(&json!({"standaloneVoice": false})));
+        assert!(can_finish(&json!({"cloud": {"state": "linked"}})));
         mark_done(&home).unwrap();
         assert!(!needs_setup(&home));
         assert!(marker(&home).starts_with(home.state_dir()));
@@ -275,6 +287,19 @@ mod tests {
         fn start_daemon(&self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn grok_setup_needs_neither_codex_nor_the_camera() {
+        let (_dir, home) = home();
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"grok\"\ncamera = true\n").unwrap();
+        let portos = Recorder(RefCell::new(vec![]), 0);
+        let state = page_state(&portos, &home);
+        assert_eq!(state, json!({"droid": true, "standaloneVoice": true, "skipCodex": true}));
+        assert!(!can_finish(&state), "a stored selection still needs its key checked");
+        assert!(can_finish(&json!({"grokActivated": true})));
+        assert!(portos.0.borrow().is_empty());
     }
 
     #[test]

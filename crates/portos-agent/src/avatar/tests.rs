@@ -289,6 +289,7 @@ async fn events_stream_latest_frame() {
         caption_spoken: false,
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,
+        pcm: false,
         camera: false,
         camera_stills: false,
         wake_word: false,

@@ -52,6 +52,11 @@ impl Tray {
         let Some(command) = settings::Command::parse(body) else { return };
         match command {
             settings::Command::Load => self.load_settings(),
+            settings::Command::GrokAccount(action) => self.grok_action(None, action),
+            settings::Command::GrokKey(key) => {
+                let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
+                std::thread::spawn(move || proxy.send(User::SettingsState(settings::grok::verify(&cli, &home, &key))));
+            }
             settings::Command::ForgetHistory => {
                 let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
                 std::thread::spawn(move || proxy.send(User::SettingsState(portos_tray::wifedive_settings::forget_history(&cli))));

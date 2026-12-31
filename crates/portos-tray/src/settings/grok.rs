@@ -1,0 +1,267 @@
+//! Grok authentication for both setup and settings. No credential goes into
+//! the instance config, a command line, the page state or debug output.
+
+use portos_config::Home;
+use portos_plugin_host::SecretResolver as _;
+use portos_runtime::FileSecrets;
+use portos_voice::grok;
+use serde_json::{Value, json};
+
+use super::editable::GROK_KEY;
+use crate::portos::{Cli, INSTANCE};
+
+/// Explicit actions only. The page never supplies the OAuth client, the
+/// verification URL or a token. Sign-out is a separate confirmed action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountAction {
+    SignIn,
+    Verify,
+    Open,
+    Cancel,
+    Commit(u64),
+    SignOut,
+}
+
+impl AccountAction {
+    #[must_use]
+    pub fn parse(msg: &Value) -> Option<Self> {
+        Some(match msg["cmd"].as_str()? {
+            "grok-sign-in" => Self::SignIn,
+            "grok-verify-account" => Self::Verify,
+            "grok-open" => Self::Open,
+            "grok-cancel" => Self::Cancel,
+            "grok-commit" => Self::Commit(msg["request"].as_u64()?),
+            "grok-sign-out" if msg["confirmed"] == true => Self::SignOut,
+            _ => return None,
+        })
+    }
+}
+
+/// The grant stays in native memory until the initiating window acknowledges
+/// this exact attempt. Cancelling or closing before then drops it unchanged.
+pub struct Approved {
+    grant: Option<grok::account::Account>,
+    voices: Vec<String>,
+}
+
+impl Approved {
+    #[must_use]
+    pub fn commit(self, home: &Home, setup: Option<&Cli>) -> Value {
+        if let Some(grant) = self.grant
+            && let Err(e) = grok::profile::save(&home.private_dir(), &grant)
+        {
+            return failure(&e);
+        }
+        match setup {
+            Some(cli) => activate_verified(cli, true),
+            None => json!({"grokAccount":{"phase":"ready","voices":self.voices}}),
+        }
+    }
+}
+
+fn failure(e: &portos_voice::Error) -> Value {
+    json!({"grokAccount":{"phase":"error","reason":e.reason(),"message":e.to_string()}})
+}
+
+/// The one-time user code and public verification page are all the UI
+/// needs. A successful verification still needs a separate commit.
+pub async fn authenticate(home: &Home, action: AccountAction, present: impl FnOnce(&str, &str)) -> Result<Approved, Value> {
+    let private = home.private_dir();
+    match action {
+        AccountAction::Verify => grok::profile::validate_account(&private).await.map(|voices| Approved { grant: None, voices }),
+        AccountAction::SignIn => sign_in(present).await,
+        _ => Err(portos_voice::Error::InvalidInput),
+    }
+    .map_err(|e| failure(&e))
+}
+
+#[must_use]
+pub fn sign_out(home: &Home) -> Value {
+    match grok::profile::sign_out(&home.private_dir()) {
+        Ok(()) => json!({"grokAccount":{"phase":"signed-out"}}),
+        Err(e) => failure(&e),
+    }
+}
+
+/// Recheck the URL immediately before it can reach the browser.
+#[must_use]
+pub fn verification_url(url: &str) -> bool {
+    crate::page::is_plain_https(url) && (url.starts_with("https://auth.x.ai/") || url.starts_with("https://accounts.x.ai/"))
+}
+
+async fn sign_in(present: impl FnOnce(&str, &str)) -> Result<Approved, portos_voice::Error> {
+    let client = grok::profile::client_id().ok_or(portos_voice::Error::ClientRefused)?;
+    let device = grok::account::begin(client).await?;
+    if !verification_url(&device.url) {
+        return Err(portos_voice::Error::Protocol);
+    }
+    present(&device.url, &device.user_code);
+    let account = device.poll().await?;
+    let (account, voices) = grok::profile::verify_grant(account).await?;
+    Ok(Approved { grant: Some(account), voices })
+}
+
+/// An IPC body or candidate key. The tray's event enum derives Debug.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Private(String);
+
+impl From<String> for Private {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::ops::Deref for Private {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Private {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// An empty field asks to check the stored key. Only a successful check
+/// can replace it. A rejected replacement leaves existing calls alone.
+#[must_use]
+pub fn verify(cli: &Cli, home: &Home, key: &Private) -> Value {
+    let result = check(home, key, grok::validate_key, |key| cli.store_grok_key(key));
+    json!({"grokKey": result})
+}
+
+fn check(
+    home: &Home,
+    candidate: &str,
+    validate: impl FnOnce(&str) -> Result<Vec<String>, portos_voice::Error>,
+    store: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Value {
+    let candidate = candidate.trim();
+    let existing;
+    let key = if candidate.is_empty() {
+        existing = FileSecrets::new(home).get(INSTANCE, GROK_KEY).unwrap_or_default();
+        existing.as_str()
+    } else {
+        candidate
+    };
+    let voices = match validate(key) {
+        Ok(voices) => voices,
+        Err(e) => return json!({"reason": e.reason(), "message": e.to_string()}),
+    };
+    if !candidate.is_empty() && store(key).is_err() {
+        return json!({"reason": "SETTINGS_NOT_SAVED", "message": "Could not store the xAI key in this Port OS profile."});
+    }
+    json!({"ok": true, "voices": voices})
+}
+
+/// Setup can make this the active voice only after a successful check.
+/// The CLI repeats its own guard against a stale key or a call in progress.
+#[must_use]
+pub fn activate(cli: &Cli, home: &Home, key: &Private) -> Value {
+    let checked = verify(cli, home, key);
+    if checked["grokKey"]["ok"] != true {
+        return checked;
+    }
+    activate_verified(cli, false)
+}
+
+/// Apply the credential selection and provider together, only after verification.
+#[must_use]
+fn activate_verified(cli: &Cli, account: bool) -> Value {
+    let auth = if account { "account" } else { "api_key" };
+    let changes = serde_json::Map::from_iter([("voice".into(), json!("grok")), ("grok_auth".into(), json!(auth))]);
+    if let Err(failure) = super::save_droid(cli, &changes) {
+        if account {
+            return json!({"grokAccount":{"phase":"error","reason":failure["error"]["reason"],"message":failure["error"]["message"]}});
+        }
+        return json!({"grokKey": failure["error"]});
+    }
+    json!({"grokActivated": true, "standaloneVoice": true, "skipCodex": true})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_committed_grants_are_saved_and_the_page_gets_no_tokens() {
+        let th = portos_testkit::TestHome::new();
+        let private = th.home.private_dir();
+        let approved = || Approved {
+            grant: Some(grok::account::Account {
+                id: "test".into(),
+                client_id: "test".into(),
+                access_token: "test-bearer".into(),
+                refresh_token: "test-refresh".into(),
+                expires_at: u64::MAX,
+            }),
+            voices: vec!["eve".into()],
+        };
+        drop(approved());
+        assert!(!grok::profile::account_set(&private));
+        let state = approved().commit(&th.home, None);
+        assert!(grok::profile::account_set(&private));
+        assert_eq!(state, json!({"grokAccount":{"phase":"ready","voices":["eve"]}}));
+        assert_eq!(sign_out(&th.home), json!({"grokAccount":{"phase":"signed-out"}}));
+        assert!(!grok::profile::account_set(&private));
+    }
+
+    #[test]
+    fn only_native_xai_links_can_open_and_sign_out_requires_confirmation() {
+        assert!(verification_url("https://auth.x.ai/device"));
+        assert!(verification_url("https://accounts.x.ai/device?user_code=EXAMPLE"));
+        for url in ["http://auth.x.ai/", "https://auth.x.ai.evil.test/", "https://auth.x.ai@evil.test/", "https://auth.x.ai/ bad"] {
+            assert!(!verification_url(url));
+        }
+        assert_eq!(AccountAction::parse(&json!({"cmd":"grok-open", "url":"https://elsewhere.test"})), Some(AccountAction::Open));
+        assert_eq!(AccountAction::parse(&json!({"cmd":"grok-commit"})), None);
+        assert_eq!(AccountAction::parse(&json!({"cmd":"grok-sign-out"})), None);
+        assert_eq!(AccountAction::parse(&json!({"cmd":"grok-sign-out", "confirmed":true})), Some(AccountAction::SignOut));
+    }
+
+    #[test]
+    fn stores_a_verified_key_through_the_cli_and_checks_it_again_without_rewriting() {
+        let th = portos_testkit::TestHome::new();
+        let cli = Cli { exe: portos_testkit::workspace_bin("portos"), home_arg: Some(th.path().into()), home: th.path().into() };
+        let validate = |key: &str| {
+            assert_eq!(key, "test-replacement");
+            Ok(vec!["eve".to_owned()])
+        };
+        let stored = check(&th.home, "test-replacement", validate, |key| cli.store_grok_key(key));
+        assert_eq!(stored["ok"], true, "{stored}");
+        let read = check(&th.home, "", validate, |_| panic!("rewrote the saved key"));
+        assert_eq!(read, stored);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = th.home.private_dir().join("secrets").join(INSTANCE).join(GROK_KEY);
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn verifies_before_replacing_and_never_returns_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path());
+        let input = Private::from("fake-api-key".to_owned());
+        assert!(!format!("{input:?}").contains("fake-api-key"));
+        let rejected = check(&home, &input, |_| Err(portos_voice::Error::Rejected), |_| panic!("replaced a working key"));
+        assert_eq!(rejected["reason"], "GROK_KEY_REJECTED");
+        assert!(!rejected.to_string().contains("fake-api-key"));
+        let mut saved = None;
+        let accepted = check(
+            &home,
+            &input,
+            |_| Ok(vec!["eve".into()]),
+            |key| {
+                saved = Some(key.to_owned());
+                Ok(())
+            },
+        );
+        assert_eq!(accepted, json!({"ok": true, "voices": ["eve"]}));
+        assert_eq!(saved.as_deref(), Some("fake-api-key"));
+    }
+}

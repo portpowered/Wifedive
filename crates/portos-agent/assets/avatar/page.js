@@ -138,6 +138,7 @@
 
   function liveStatus() {
     if (current && current === hungUp) return ["Call ended", "ended"];
+    if (current && call?.reconnecting) return ["Reconnecting…", "busy"];
     if (current && CALL_STATUS[callPhase]) return CALL_STATUS[callPhase];
     if (!current) return connecting ? [starting ? "Connecting… (Codex is starting)" : "Connecting…", "busy"] : null;
     if (state === "thinking") return ["Thinking", "live"];

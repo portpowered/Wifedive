@@ -21,6 +21,16 @@ const PLUGIN: &str = "agent";
 pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), Failure> {
     match cmd {
         AgentCmd::Usage => usage::run(home, out).await,
+        AgentCmd::GrokLogin => grok_login(home, ne, out).await,
+        AgentCmd::GrokLogout => {
+            portos_voice::grok::profile::sign_out(&home.private_dir()).map_err(grok_error)?;
+            if out.json {
+                out.value(&json!({"signedOut":true}));
+            } else {
+                println!("Removed the Grok account from this profile.");
+            }
+            Ok(())
+        }
         AgentCmd::Doctor => {
             let d = doctor_for(home);
             print_doctor(&d, out);
@@ -38,7 +48,7 @@ pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), F
         }
         AgentCmd::Settings { cmd: None | Some(AgentSettingsCmd::Show) } => {
             let config = current_config(home)?.ok_or_else(no_droid)?;
-            if voices::current(&home.instance_data_dir(INSTANCE)).stale() {
+            if config.get("voice").and_then(Value::as_str) != Some("grok") && voices::current(&home.instance_data_dir(INSTANCE)).stale() {
                 refresh_voices(home).await;
             }
             print_settings(&settings_view(home, &config), out);
@@ -46,6 +56,33 @@ pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), F
         }
         AgentCmd::Settings { cmd: Some(AgentSettingsCmd::Set { pairs }) } => set_settings(home, ne, &pairs, out).await,
     }
+}
+
+fn grok_error(error: portos_voice::Error) -> portos_jsonrpc::RpcError {
+    let code = if error == portos_voice::Error::CallActive {
+        portos_jsonrpc::error_codes::CONFLICT
+    } else {
+        portos_jsonrpc::error_codes::UNAVAILABLE
+    };
+    portos_jsonrpc::RpcError::new(code, error.to_string()).with_data("reason", json!(error.reason()))
+}
+
+async fn grok_login(home: &Home, ne: bool, out: Out) -> Result<(), Failure> {
+    use portos_voice::grok::{account, profile};
+    current_config(home)?.ok_or_else(no_droid)?;
+    let client_id = profile::client_id().ok_or_else(|| {
+        portos_jsonrpc::RpcError::new(
+            portos_jsonrpc::error_codes::UNAVAILABLE,
+            "This build has no xAI account client configured. Use an xAI API key or a build with account sign-in enabled.",
+        )
+        .with_data("reason", json!("GROK_ACCOUNT_UNAVAILABLE"))
+    })?;
+    let device = account::begin(client_id).await.map_err(grok_error)?;
+    eprintln!("Open {} and enter {}. Do not share this code.", device.url, device.user_code);
+    let grant = device.poll().await.map_err(grok_error)?;
+    let (grant, _) = profile::verify_grant(grant).await.map_err(grok_error)?;
+    profile::save(&home.private_dir(), &grant).map_err(grok_error)?;
+    set_settings(home, ne, &["voice=grok".into(), "grok_auth=account".into()], out).await
 }
 
 /// The longest `portos agent settings` waits for the droid to list Codex's
@@ -96,7 +133,7 @@ fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
         model: None,
         unattended: true,
         name: config.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("Droid").to_owned(),
-        // Only a Codex voice call sees and speaks (not wifedive, not off).
+        // Only a Codex voice call needs Codex's camera and call tools.
         camera: config.get("camera") == Some(&Value::Bool(true)) && matches!(voice, "live" | "realtime"),
         voice: matches!(voice, "live" | "realtime"),
         effort: None,
@@ -109,12 +146,20 @@ fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
         "defaults": defaults,
         "limits": {
             "live_instructions": editable::LIVE_INSTRUCTIONS_MAX,
+            "grok_instructions": editable::GROK_INSTRUCTIONS_MAX,
+            "grok_speed": [editable::GROK_SPEED_MIN, editable::GROK_SPEED_MAX],
             "codex_instructions": editable::CODEX_INSTRUCTIONS_MAX,
+            "grok_session_idle_seconds": [editable::SESSION_IDLE_MIN, editable::SESSION_IDLE_MAX],
             "session_idle_seconds": [editable::SESSION_IDLE_MIN, editable::SESSION_IDLE_MAX],
         },
         "voice": voice,
         "voices": voice_list,
         "voicesFrom": voices_from,
+        "grokModels": editable::GROK_MODELS,
+        "grokEfforts": editable::GROK_EFFORTS,
+        "grokAccountAvailable": portos_voice::grok::profile::client_id().is_some(),
+        "grokAccountSet": portos_voice::grok::profile::account_set(&home.private_dir()),
+        "grokKeySet": portos_runtime::FileSecrets::new(home).is_set(INSTANCE, portos_agent::settings::GROK_KEY),
         "efforts": editable::REASONING_EFFORTS,
         "models": codex_models(&home.instance_data_dir(INSTANCE).join("codex").join("models_cache.json")),
         "codexBase": portos_agent::codex::home::base_agents_md(&spec),
@@ -146,7 +191,7 @@ fn print_settings(v: &Value, out: Out) {
     for key in portos_agent::editable::SETTINGS.iter().map(|s| s.key) {
         let shown = match &v["settings"][key] {
             Value::Null => match &v["defaults"][key] {
-                Value::Null => "(not set: Codex or GPT-Live decides)".to_owned(),
+                Value::Null => "(not set: provider decides)".to_owned(),
                 d => format!("(not set: {})", if d == "" { "none".to_owned() } else { d.to_string() }),
             },
             Value::String(text) => {
@@ -170,10 +215,19 @@ fn print_settings(v: &Value, out: Out) {
 async fn set_settings(home: &Home, ne: bool, pairs: &[String], out: Out) -> Result<(), Failure> {
     let mut set: Vec<(String, Value)> = Vec::new();
     let mut remove: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for pair in pairs {
         let (key, text) = pair
             .split_once('=')
             .ok_or_else(|| Failure::new(exit::USAGE, format!("{pair:?} is not KEY=VALUE (an empty VALUE puts the default back)")))?;
+        if !seen.insert(key.trim()) {
+            return Err(portos_agent::settings::invalid_setting(portos_agent::editable::Invalid {
+                key: key.trim().to_owned(),
+                reason: "SETTING_DUPLICATE",
+                message: "Give each setting only once.".into(),
+            })
+            .into());
+        }
         match portos_agent::editable::parse(key.trim(), text).map_err(portos_agent::settings::invalid_setting)? {
             Some(value) => set.push((key.trim().to_owned(), value)),
             None => remove.push(key.trim().to_owned()),
@@ -181,7 +235,99 @@ async fn set_settings(home: &Home, ne: bool, pairs: &[String], out: Out) -> Resu
     }
     let set: Vec<(&str, Value)> = set.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+    if seen.contains("voice") || seen.contains("grok_auth") {
+        let old = current_config(home)?.ok_or_else(no_droid)?;
+        let previous = old.get("voice").and_then(Value::as_str).unwrap_or("live");
+        let previous_auth = old.get("grok_auth").and_then(Value::as_str).unwrap_or("api_key");
+        let choice = |key: &str| set.iter().find(|(k, _)| *k == key).and_then(|(_, v)| v.as_str());
+        let target = choice("voice").unwrap_or(if remove.contains(&"voice") { "live" } else { previous });
+        let auth = choice("grok_auth").unwrap_or(if remove.contains(&"grok_auth") { "api_key" } else { previous_auth });
+        if previous != target || (target == "grok" && auth != previous_auth) {
+            check_switch(home, &old, previous, target, auth).await?;
+        }
+    }
     edit_config(home, ne, &set, &remove, out).await
+}
+
+/// Check before writing any part of the patch. A failed sign-in must leave
+/// the working runtime and all of its settings intact.
+async fn check_switch(home: &Home, old: &Map<String, Value>, previous: &str, target: &str, auth: &str) -> Result<(), Failure> {
+    use portos_jsonrpc::{RpcError, error_codes};
+    use portos_plugin_host::SecretResolver;
+    use portos_voice::Error;
+    if target == "grok" {
+        let refused = |e: Error| {
+            let message = if e == Error::Credential {
+                "Save an xAI API key in Droid settings or with `portos secrets set agent xai-api-key` first.".to_string()
+            } else {
+                e.to_string()
+            };
+            RpcError::new(error_codes::UNAVAILABLE, message).with_data("reason", json!(e.reason()))
+        };
+        if auth == "account" {
+            portos_voice::grok::profile::validate_account(&home.private_dir()).await.map_err(refused)?;
+        } else {
+            let key = portos_runtime::FileSecrets::new(home)
+                .get(INSTANCE, portos_agent::settings::GROK_KEY)
+                .map_err(|_| refused(Error::Credential))?;
+            portos_voice::grok::validate_key_async(&key).await.map_err(refused)?;
+        }
+    }
+    if previous == "grok" && matches!(target, "live" | "realtime") && !codex_ready(home, old).await {
+        return Err(RpcError::new(
+            error_codes::UNAVAILABLE,
+            "Sign in to Codex and run `portos agent setup --copy-codex-auth` for this profile before switching to ChatGPT.",
+        )
+        .with_data("reason", json!("CODEX_SIGN_IN_REQUIRED"))
+        .into());
+    }
+    // Skydive runs independently. Losing its controls would leave capture
+    // running even after the droid restarts with the new provider.
+    let client = match Client::connect(home, true, Need::Nothing).await {
+        Ok(client) => client,
+        Err(e) if e.code == exit::NO_DAEMON => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let in_call = if previous == "wifedive" {
+        client
+            .call("message/dispatch", json!({"target":"wifedive/wifedive","message":"wifedive/get-status","body":{}}))
+            .await
+            .map(|v| v["response"]["body"]["callState"] != "idle")
+    } else {
+        client
+            .call("attributes/query", json!({"target":format!("{INSTANCE}/{}",portos_agent::plugin::ROUTE_ID)}))
+            .await
+            .map(|v| !v["attributes"]["session-id"].is_null())
+    };
+    client.close().await;
+    match in_call {
+        Ok(false) => Ok(()),
+        Err(e) if e.code == error_codes::NOT_FOUND => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(true) => Err(RpcError::new(error_codes::CONFLICT, "End the current call before switching voice providers.")
+            .with_data("reason", json!("VOICE_CALL_ACTIVE"))
+            .into()),
+    }
+}
+
+/// Ask the bundled or configured app-server about the target profile without
+/// starting a thread, writing a new profile or replacing the running droid.
+async fn codex_ready(home: &Home, old: &Map<String, Value>) -> bool {
+    let profile = home.instance_data_dir(INSTANCE).join("codex");
+    if !profile.join("auth.json").is_file() {
+        return false;
+    }
+    let configured = old.get("codex_path").and_then(Value::as_str).map(Path::new);
+    let Some(program) = portos_agent::plugin::find_codex(configured, installed_bin_dir(home).as_deref()) else {
+        return false;
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let Ok(brain) = portos_agent::codex::CodexBrain::start(&program, &profile, tx, None, None, None, false).await else {
+        return false;
+    };
+    let signed_in = brain.signed_in().await.unwrap_or(false);
+    brain.stop().await;
+    signed_in
 }
 
 fn instance_file(home: &Home) -> PathBuf {
@@ -258,6 +404,12 @@ async fn call(home: &Home, ne: bool, method: &str, params: Value, out: Out) -> R
 
 fn doctor_for(home: &Home) -> doctor::Doctor {
     let config = current_config(home).ok().flatten();
+    if config.as_ref().and_then(|c| c.get("voice")).and_then(Value::as_str) == Some("grok") {
+        let key = portos_runtime::FileSecrets::new(home).is_set(INSTANCE, portos_agent::settings::GROK_KEY);
+        let account = config.as_ref().and_then(|c| c.get("grok_auth")).and_then(Value::as_str) == Some("account");
+        let set = if account { portos_voice::grok::profile::account_set(&home.private_dir()) } else { key };
+        return doctor::grok(set, account, plugin_check(home));
+    }
     let codex_path = config.as_ref().and_then(|c| c.get("codex_path")).and_then(Value::as_str).map(PathBuf::from);
     let beside = installed_bin_dir(home);
     let realtime = config.as_ref().and_then(|c| c.get("voice")).and_then(Value::as_str) == Some("realtime");
@@ -308,19 +460,25 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
         out.value(&serde_json::to_value(d).unwrap_or(Value::Null));
         return;
     }
-    match &d.codex {
-        Some(c) => {
-            let version = c.version.as_deref().unwrap_or("does not run");
-            let source = match c.source {
-                doctor::CodexSource::Bundled => "bundled with Port OS",
-                doctor::CodexSource::Configured => "codex_path",
-                doctor::CodexSource::Path => "from PATH",
-            };
-            println!("Codex:   {} {version} ({source})", c.path.display());
+    if let Some(set) = d.grok_account_set {
+        println!("Grok account: {}", if set { "stored (not verified)" } else { "sign-in needed" });
+    } else if let Some(set) = d.grok_key_set {
+        println!("Grok Voice API key: {}", if set { "stored (not verified)" } else { "missing" });
+    } else {
+        match &d.codex {
+            Some(c) => {
+                let version = c.version.as_deref().unwrap_or("does not run");
+                let source = match c.source {
+                    doctor::CodexSource::Bundled => "bundled with Port OS",
+                    doctor::CodexSource::Configured => "codex_path",
+                    doctor::CodexSource::Path => "from PATH",
+                };
+                println!("Codex:   {} {version} ({source})", c.path.display());
+            }
+            None => println!("Codex:   not found"),
         }
-        None => println!("Codex:   not found"),
+        println!("Claude:  {}", d.claude.as_ref().map_or_else(|| "not found".to_owned(), |p| p.display().to_string()));
     }
-    println!("Claude:  {}", d.claude.as_ref().map_or_else(|| "not found".to_owned(), |p| p.display().to_string()));
     println!("Droid:   {}", if d.instance { "set up" } else { "not set up" });
     if let Some(p) = &d.plugin {
         println!("Plugin:  agent {} ({})", p.version, p.trust);

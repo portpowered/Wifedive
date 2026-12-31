@@ -335,6 +335,10 @@ enum Done {
     /// Codex answered the page's call, or failed to; with a problem for the
     /// droid's status when the failure is one the user must fix.
     CallSettled(Option<String>),
+    Stream {
+        session: String,
+        event: stream::Update,
+    },
 }
 
 struct Actor {
@@ -342,6 +346,8 @@ struct Actor {
     settings: Settings,
     avatar: AvatarServer,
     brain: Option<Arc<CodexBrain>>,
+    stream: Option<stream::Factory>,
+    stream_task: Option<AbortOnDrop>,
     /// The startup account check, cancelled with the droid.
     usage_task: Option<AbortOnDrop>,
     login_check: sign_in::LoginCheck,
@@ -568,6 +574,7 @@ mod line;
 mod sign_in;
 mod startup;
 mod state;
+mod stream;
 mod worker;
 
 pub use worker::AgentPlugin;

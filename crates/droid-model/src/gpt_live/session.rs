@@ -11,9 +11,9 @@ use skydive::Pictures;
 use skydive_rtc::{AudioChunk, CallerSession};
 
 use super::events::{ClientEvents, ServerEvent};
-use super::greeting::{Greeting, Verdict};
-use super::microphone::Microphone;
 use super::{Timing, lock};
+use crate::greeting::{Greeting, Verdict};
+use crate::microphone::Microphone;
 use crate::{CallSetup, CallState, EndKind, Ended, ModelError, OnEndCall, Speaker, Stop};
 
 /// How often the call looks at everything when the service says nothing.

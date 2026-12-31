@@ -19,6 +19,8 @@ startup_timeout_ms = 20000
 shutdown_timeout_ms = 5000
 max_concurrent_requests = 8
 [permissions]
+# Only requested when opening a Grok voice session.
+secrets = ["xai-api-key"]
 local_network = true
 # Not a desktop plugin for the [desktop]/[mcp] policy, so `portos mcp`
 # clients (Claude) can reach the droid. Its Codex runs unattended with full

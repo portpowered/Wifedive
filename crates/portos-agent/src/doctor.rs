@@ -129,8 +129,13 @@ fn realtime_check(data: Option<&Path>, codex: Option<&Path>) -> RealtimeCheck {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Doctor {
-    /// Codex is found and runs: the droid can start.
+    /// The selected runtime has its required credentials or executable.
     pub ready: bool,
+    /// Only present when Grok is selected. A local presence check, never a network probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grok_key_set: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grok_account_set: Option<bool>,
     pub codex: Option<CodexInfo>,
     /// The Codex version this Port OS ships beside the agent worker
     /// (`codex.release`).
@@ -173,6 +178,35 @@ fn version_of(path: &Path) -> Option<String> {
 fn on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| p.is_file())
+}
+
+/// A Grok call uses the instance credential directly. Do not start Codex,
+/// even to inspect its version, or access the user's ChatGPT credentials.
+#[must_use]
+pub fn grok(set: bool, account: bool, plugin: Option<PluginCheck>) -> Doctor {
+    let mut advice = Vec::new();
+    if !set && account {
+        advice.push("Sign in to your X or Grok account in Droid settings.".to_owned());
+    } else if !set {
+        advice.push("Store the xAI API key with `portos secrets set agent xai-api-key` (read from stdin).".to_owned());
+    }
+    if let Some(why) = plugin.as_ref().and_then(|p| p.refusal.as_ref()) {
+        advice.push(format!("{why}. Run `portos agent setup` to reinstall the bundled release."));
+    } else if plugin.is_none() {
+        advice.push("Run `portos agent setup` to install the agent plugin.".to_owned());
+    }
+    Doctor {
+        ready: advice.is_empty(),
+        grok_key_set: (!account).then_some(set),
+        grok_account_set: account.then_some(set),
+        codex: None,
+        bundled_codex: None,
+        claude: None,
+        instance: true,
+        plugin,
+        realtime: None,
+        advice,
+    }
 }
 
 /// Runs the checks. Runs `codex --version`, nothing else: whether
@@ -232,7 +266,18 @@ pub fn run(input: &DoctorInput) -> Doctor {
     if claude.is_none() {
         advice.push("Optional: install Claude Code (`claude`) so the droid can hand work to it".to_owned());
     }
-    Doctor { ready, codex, bundled_codex, claude, instance: input.instance, plugin: input.plugin.clone(), realtime, advice }
+    Doctor {
+        ready,
+        grok_key_set: None,
+        grok_account_set: None,
+        codex,
+        bundled_codex,
+        claude,
+        instance: input.instance,
+        plugin: input.plugin.clone(),
+        realtime,
+        advice,
+    }
 }
 
 #[cfg(test)]

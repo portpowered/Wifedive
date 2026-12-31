@@ -81,7 +81,13 @@
      the displays as thumbnails, usage statistics. */
   #view-mic h2, #view-screen h2, #view-stats h2 { font: var(--type-heading); }
   .field { display: flex; flex-direction: column; gap: var(--space-2); font: var(--type-label); }
-  select { font: var(--type-body); padding: var(--space-2); border-radius: var(--radius); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-foreground); }
+  select, input[type="password"] { font: var(--type-body); padding: var(--space-2); border-radius: var(--radius); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-foreground); }
+  #view-grok { overflow-y: auto; }
+  #grok-choice { justify-content: center; }
+  #grok-account, #grok-key-block { display: flex; flex-direction: column; gap: var(--space-3); }
+  #grok-url, #grok-code { user-select: text; overflow-wrap: anywhere; }
+  #grok-url { font: var(--type-caption); margin: 0 0 var(--space-2); }
+  #grok-code { font: var(--type-heading); letter-spacing: 0.08em; align-self: center; }
   .meter { height: 8px; border-radius: var(--radius-pill); background: var(--color-muted); overflow: hidden; }
   .meter span { display: block; height: 100%; width: 0; background: var(--portos-brand-gold); transition: width 0.1s; }
   .displays { display: flex; gap: var(--space-4); flex-wrap: wrap; }
@@ -310,6 +316,30 @@
   <p class="sr-only" id="boot-live" role="status" aria-live="polite"></p>
 </section>
 
+<div id="grok-choice" class="row" hidden><button id="grok-start">Use Grok Voice (xAI)</button></div>
+<section id="view-grok" aria-labelledby="h-grok">
+  <h2 id="h-grok">Set up Grok Voice</h2>
+  <p>Grok sends microphone audio, text and instructions to xAI. It has no camera or screen access. Web and X search are on by default. xAI usage charges may apply.</p>
+  <label class="field" id="grok-login" hidden>Sign in with
+    <select id="grok_auth">
+      <option value="account">X or Grok account</option>
+      <option value="api_key" selected>API key (advanced)</option>
+    </select>
+  </label>
+  <div id="grok-account" hidden></div>
+  <div id="grok-key-block">
+    <label class="field">xAI API key
+      <input type="password" id="grok-key" autocomplete="off" spellcheck="false" maxlength="2048" aria-describedby="grok-help grok-result">
+    </label>
+    <p class="note" id="grok-help">Enter a key or leave blank to check the stored key. Port OS checks with xAI before storing a new key and switching your voice.</p>
+    <p id="grok-result" role="status" class="error"></p>
+  </div>
+  <div class="row">
+    <button id="grok-activate" class="primary">Verify and use Grok</button>
+    <button id="grok-cancel">Cancel</button>
+  </div>
+</section>
+
 <section id="view-agents" aria-labelledby="h-agents">
   <h2 id="h-agents" class="sr-only">Choose your agent</h2>
   <div class="carousel" id="carousel" role="region" aria-roledescription="carousel" aria-label="Agents">
@@ -414,6 +444,7 @@
 
 <section id="view-done" aria-labelledby="h-done">
   <h2 id="h-done">Done!</h2>
+  <p id="voice-ready" hidden>Grok Voice is ready. Choose a voice in Droid settings.</p>
   <p id="try-it" hidden>Click your agent, or press Talk, and say: <em>Circle the clock on my screen.</em></p>
   <p id="screen-later" hidden>Choose a screen in Settings to start a call</p>
   <p id="practice-result" role="status" class="note" hidden></p>
@@ -437,6 +468,7 @@
 <script src="oobe.js"></script>
 <script src="carousel-slides.js"></script>
 <script src="carousel.js"></script>
+<script src="grok-auth.js"></script>
 <script src="setup.js"></script>
 </body>
 </html>

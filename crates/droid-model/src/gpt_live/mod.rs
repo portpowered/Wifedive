@@ -6,8 +6,6 @@
 //! that the agent says what it is.
 
 mod events;
-mod greeting;
-mod microphone;
 mod session;
 
 use std::sync::mpsc::{self, SyncSender, TrySendError};

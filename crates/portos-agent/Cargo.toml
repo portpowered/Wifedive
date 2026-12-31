@@ -16,6 +16,9 @@ name = "portos-avatar"
 path = "src/bin/avatar.rs"
 
 [dependencies]
+portos-voice.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 portos-domain.workspace = true
 portos-jsonrpc.workspace = true
 portos-plugin-sdk.workspace = true

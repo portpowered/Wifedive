@@ -211,7 +211,7 @@ The SDKs send it with `Context::progress` (Rust) and `ctx.progress` (Python), fr
 
 ### `secret/get`
 
-Worker → host, request. The host answers `{value}` for a secret the manifest declares under `[secrets]` and that is stored for this instance (`portos secrets set`). Another instance's secret, or a name the manifest does not declare, is `DENIED`.
+Worker → host, request. The host answers `{value}` for a secret the manifest declares in `[permissions].secrets` and that is stored for this instance (`portos secrets set`). Another instance's secret, or a name the manifest does not declare, is `DENIED`.
 
 | Params field | Type | Meaning |
 |---|---|---|

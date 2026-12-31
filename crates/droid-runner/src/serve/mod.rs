@@ -703,8 +703,10 @@ impl<'a> Run<'a> {
 
     fn follow(&mut self, directions: Directions, now: Duration) -> Result<(), End> {
         let Directions { desired_state, tasks, viewer_offers, .. } = directions;
-        for offer in viewer_offers {
-            self.greet(offer);
+        if !self.model.audio_only() {
+            for offer in viewer_offers {
+                self.greet(offer);
+            }
         }
         let called_off = self.tasks.listed(&tasks);
         for task in called_off {
@@ -750,7 +752,15 @@ impl<'a> Run<'a> {
     fn tell_handed_back(&mut self) {
         // One it has not been told about yet is handed out after this.
         let tasks: Vec<_> = self.tasks.open().filter(|t| t.status == TaskStatus::InProgress).map(tasks::Task::line).collect();
-        let text = if tasks.is_empty() { HANDED_BACK_IDLE.to_owned() } else { format!("{HANDED_BACK}\n{}", tasks.join("\n")) };
+        let text = if tasks.is_empty() {
+            HANDED_BACK_IDLE.to_owned()
+        } else if self.model.audio_only() {
+            // One continuous call already has these tasks. Combined they may exceed a single message.
+            "The person has handed the device back. Resume the tasks still in progress. Ignore other requests made while they had it."
+                .into()
+        } else {
+            format!("{HANDED_BACK}\n{}", tasks.join("\n"))
+        };
         self.back_untold = !self.tell(&text);
     }
 
@@ -995,8 +1005,10 @@ impl<'a> Run<'a> {
         let Some(live) = &self.live else { return Ok(()) };
         let open: Vec<_> = self.tasks.open().cloned().collect();
         if self.talks {
-            // Port OS puts the oldest open task into the call, and nothing that came later.
-            self.told = open.first().map(|t| t.number).into_iter().collect();
+            // Only calls placed by Port OS already include the oldest open task.
+            if !self.model.audio_only() {
+                self.told = open.first().map(|t| t.number).into_iter().collect();
+            }
             let setup = self.talking()?;
             self.records.trace().row("model", json!({ "what": "calling" }));
             self.hold(Hold::NoModel, false);
@@ -1050,11 +1062,31 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// The call to a model that talks. Port OS tells it what to do, also about the tasks there are now.
+    /// A call placed by Port OS already has instructions. A direct voice call needs ours.
     fn talking(&mut self) -> Result<CallSetup, End> {
         let Some(live) = &self.live else { return Err(End::now(ExitReason::InternalError, "There is no device to talk through")) };
-        let (eyes, surface) = Eyes::open(Arc::clone(&live.slot), Arc::clone(&self.viewers))
-            .map_err(|e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}")))?;
+        let (surface, instructions) = if self.model.audio_only() {
+            // The device session carries the microphone and speaker. No pictures leave the runner.
+            let profile =
+                me::Profile { name: self.env.name.clone(), instructions: self.env.standing_instructions.clone(), ..Default::default() };
+            let mut text = format!(
+                "You are an automated assistant on an audio-only call. You cannot see or control devices. \
+                Greet the visitor as instructed. When finished or asked to stop, say goodbye and call end_call.{}",
+                profile.told()
+            );
+            if let Some(behavior) = &self.env.replaced.behavior {
+                let _ = write!(text, "\n\n{behavior}");
+            }
+            if let Some(input) = &self.env.input {
+                text.push_str(&started_by(input));
+            }
+            (droid_model::surface(Size::new(2, 2)).0, text)
+        } else {
+            let (eyes, surface) = Eyes::open(Arc::clone(&live.slot), Arc::clone(&self.viewers))
+                .map_err(|e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}")))?;
+            self.eyes = Some(eyes);
+            (surface, String::new())
+        };
         let hanging_up = self.hanging_up.0.clone();
         let setup = CallSetup {
             surface,
@@ -1065,12 +1097,11 @@ impl<'a> Run<'a> {
             speaker: Some(speaker(Arc::clone(&live.slot), Arc::clone(&self.viewers), self.journal.clone())),
             end_call: Some(Box::new(move |note| _ = hanging_up.send(note))),
             greeting: self.env.greeting.clone(),
-            instructions: String::new(),
+            instructions,
             effort: None,
             memory: None,
             stop: Stop::new(),
         };
-        self.eyes = Some(eyes);
         Ok(setup)
     }
 
@@ -1235,7 +1266,16 @@ impl<'a> Run<'a> {
             && self.call.open()
             && let Some(task) = self.tasks.next()
         {
-            if !self.tell(&task.line()) {
+            // Check the complete instruction (including the task number) before queuing it.
+            // A permanent refusal would otherwise block this task and everything behind it.
+            let line = task.line();
+            if line.len() > self.model.max_text_bytes() {
+                self.tasks.reject(task.number);
+                self.journal.note(EventKind::TaskChanged, "A task was too long for the model and was dropped", Some(&task.id));
+                self.due.save_wanted.get_or_insert(now);
+                continue;
+            }
+            if !self.tell(&line) {
                 return;
             }
             self.started(task.number, now);

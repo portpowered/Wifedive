@@ -117,11 +117,11 @@ impl Catalogue {
         self.live.iter().any(|v| v == name)
     }
 
-    /// What `portos agent settings --json` shows: `voices` `{live,
-    /// realtime}` and where they came from (`voicesFrom`).
+    /// What `portos agent settings --json` shows: the Live and Realtime
+    /// lists with their source (`voicesFrom`), plus Grok's static catalogue.
     #[must_use]
     pub fn view(&self) -> (Value, Value) {
-        (json!({"live": self.live, "realtime": self.realtime}), json!(self.source))
+        (json!({"live": self.live, "realtime": self.realtime, "grok": portos_voice::grok::VOICES}), json!(self.source))
     }
 }
 

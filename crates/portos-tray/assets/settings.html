@@ -59,7 +59,7 @@
   .block { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0 var(--space-3); }
   .block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
 
-  textarea, select, input[type="number"] {
+  textarea, select, input[type="number"], input[type="password"], input[type="text"] {
     font: inherit; color: var(--color-foreground); background: var(--control-bg);
     border: 1px solid var(--control-border); border-radius: var(--control-radius); padding: var(--space-2) var(--space-3);
   }
@@ -84,7 +84,7 @@
   .stepper button { width: var(--control-height); height: 100%; padding: 0; border: none; border-radius: var(--control-radius); background: none; display: grid; place-items: center; }
   .stepper button:hover { background: var(--color-muted); }
 
-  textarea:focus-visible, select:focus-visible, input[type="number"]:focus-visible, button:focus-visible, a:focus-visible,
+  textarea:focus-visible, select:focus-visible, input:not([type="checkbox"]):focus-visible, button:focus-visible, a:focus-visible,
   summary:focus-visible, input:focus-visible + .track {
     outline: 2px solid var(--portos-brand-gold); outline-offset: 2px;
   }
@@ -180,9 +180,23 @@
   .build { margin: 0; padding: 0 var(--gutter) var(--space-2); background: var(--color-background); text-align: center; font: var(--type-caption); color: var(--color-tertiary-foreground); user-select: text; font-variant-numeric: tabular-nums; }
   .build:empty { display: none; }
   [hidden] { display: none !important; }
-  /* The voice model decides what the page shows: GPT Live's own settings
-     with GPT Live, the Skydive section with Skydive. */
-  body[data-voice="wifedive"] .gpt-live, body:not([data-voice="wifedive"]) .wd { display: none !important; }
+  /* The calling runtimes keep separate settings while sharing the character and sounds. */
+  body:not([data-voice="live"]) .gpt-live,
+  body:not([data-voice="live"], [data-voice="realtime"]) .codex-call,
+  body:is([data-voice="wifedive"], [data-voice="grok"]) .codex,
+  body[data-voice="grok"] .quiet-time,
+  body[data-voice="wifedive"] .quiet-time, body:not([data-voice="wifedive"]) .wd { display: none !important; }
+  #grok-privacy { margin-top: var(--space-1); }
+  #grok-key, #grok-custom { flex: 1; min-width: 0; }
+  #grok-key-status { color: var(--color-muted-foreground); font: var(--type-caption); }
+  #grok-key-setup summary { cursor: pointer; font: var(--type-caption); color: var(--color-muted-foreground); }
+  #grok-key-setup .help { margin-top: var(--space-2); }
+  #grok-key-command { overflow-wrap: anywhere; }
+  #grok-account .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  #grok-account .note { color: var(--color-muted-foreground); font: var(--type-caption); }
+  #grok-url, #grok-code { user-select: text; overflow-wrap: anywhere; }
+  #grok-url { font: var(--type-caption); margin: 0 0 var(--space-2); }
+  #grok-code { font: var(--type-heading); letter-spacing: 0.08em; }
   @media (prefers-reduced-motion: reduce) { .track, .track::after, summary .chevron { transition: none; } }
 </style>
 </head>
@@ -201,11 +215,12 @@
         <label for="voice">Talk to</label>
         <span class="about">
           <button type="button" class="info" aria-label="About Voice model" aria-describedby="voice-model-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
-          <span class="tip" role="tooltip" id="voice-model-note">Skydive sees your screen and uses it for you. GPT Live talks and hands tasks to Codex.</span>
+          <span class="tip" role="tooltip" id="voice-model-note">Skydive sees your screen and uses it for you. GPT Live talks and hands tasks to Codex. Grok Voice talks directly with xAI.</span>
         </span>
       </span>
-      <div class="control"><span class="select"><select id="voice" aria-describedby="voice-error"></select></span></div>
+      <div class="control"><span class="select"><select id="voice" aria-describedby="voice-requirement voice-error"></select></span></div>
     </div>
+    <p class="help" id="voice-requirement" role="status"></p>
     <p class="error" id="voice-error" role="alert"></p>
   </section>
 
@@ -220,7 +235,7 @@
         </button>
       </div>
     </div>
-    <div class="setting gpt-live">
+    <div class="setting codex-call">
       <span class="name">
         <label for="voice_name">Voice</label>
         <span class="about">
@@ -230,12 +245,12 @@
       </span>
       <div class="control">
         <span class="select"><select id="voice_name" aria-describedby="voice_name-error"></select></span>
-        <button class="icon" id="voice-play" aria-label="Play a sample of this voice" title="Play a sample">
+        <button class="icon gpt-live" id="voice-play" aria-label="Play a sample of this voice" title="Play a sample">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>
         </button>
       </div>
     </div>
-    <p class="error gpt-live" id="voice_name-error" role="alert"></p>
+    <p class="error codex-call" id="voice_name-error" role="alert"></p>
     <audio id="player" preload="none"></audio>
     <div class="block gpt-live">
       <div class="block-head">
@@ -258,7 +273,100 @@
     </div>
   </section>
 
-  <section aria-labelledby="h-codex" class="gpt-live">
+  <section aria-labelledby="h-grok" id="grok-section" hidden>
+    <h2 id="h-grok">Grok Voice</h2>
+    <p class="help" id="grok-privacy">Calls send microphone audio, text and your Grok instructions to xAI. Grok has no camera or screen access. Calls and searches may incur xAI charges.</p>
+    <div class="setting" id="grok-login" hidden>
+      <label class="name" for="grok_auth">Sign in with</label>
+      <div class="control"><span class="select"><select id="grok_auth" aria-describedby="grok_auth-error">
+        <option value="account">X or Grok account</option>
+        <option value="api_key" selected>API key (advanced)</option>
+      </select></span></div>
+    </div>
+    <p class="error" id="grok_auth-error" role="alert"></p>
+    <div class="block" id="grok-account" hidden></div>
+    <div class="block" id="grok-key-block">
+      <div class="block-head">
+        <label for="grok-key">xAI API key</label>
+        <span id="grok-key-status" role="status"></span>
+      </div>
+      <div class="control">
+        <input type="password" id="grok-key" autocomplete="off" spellcheck="false" maxlength="2048" aria-describedby="grok-key-status grok-key-error">
+        <button id="grok-verify">Verify and store</button>
+      </div>
+      <p class="error" id="grok-key-error" role="alert"></p>
+      <details id="grok-key-setup">
+        <summary>Set or replace the key in a terminal</summary>
+        <p class="help">Set XAI_API_KEY, run this command and reopen settings.</p>
+        <pre id="grok-key-command" tabindex="0" aria-label="Store the xAI API key"></pre>
+      </details>
+    </div>
+    <div class="setting">
+      <label class="name" for="grok_model">Model</label>
+      <div class="control"><span class="select"><select id="grok_model" aria-describedby="grok_model-error"></select></span></div>
+    </div>
+    <p class="error" id="grok_model-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="grok_voice">Voice</label>
+      <div class="control"><span class="select"><select id="grok_voice" aria-describedby="grok_voice-error"></select></span></div>
+    </div>
+    <div class="setting" id="grok-custom-row" hidden>
+      <label class="name" for="grok-custom">Custom voice ID</label>
+      <input id="grok-custom" type="text" maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="grok_voice-error">
+    </div>
+    <p class="error" id="grok_voice-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="grok_speed">Speed (0.7–1.5×)</label>
+      <input class="short" id="grok_speed" type="number" inputmode="decimal" step="0.05" aria-describedby="grok_speed-error">
+    </div>
+    <p class="error" id="grok_speed-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="grok_reasoning_effort">Reasoning effort</label>
+      <div class="control"><span class="select"><select id="grok_reasoning_effort" aria-describedby="grok_reasoning_effort-error"></select></span></div>
+    </div>
+    <p class="error" id="grok_reasoning_effort-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Search the web</span>
+      <input type="checkbox" id="grok_web_search" role="switch" aria-describedby="grok_web_search-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="error" id="grok_web_search-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Search X</span>
+      <input type="checkbox" id="grok_x_search" role="switch" aria-describedby="grok_x_search-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="error" id="grok_x_search-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Transcribe as you speak</span>
+      <input type="checkbox" id="grok_live_transcript" role="switch" aria-describedby="grok_live_transcript-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="error" id="grok_live_transcript-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Resume after a dropped connection</span>
+      <input type="checkbox" id="grok_resumption" role="switch" aria-describedby="grok_resumption-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="error" id="grok_resumption-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="grok_session_idle_seconds">End call after this many seconds of quiet</label>
+      <input class="short" id="grok_session_idle_seconds" type="number" inputmode="numeric" step="1" aria-describedby="grok_session_idle_seconds-error">
+    </div>
+    <p class="error" id="grok_session_idle_seconds-error" role="alert"></p>
+    <div class="block">
+      <label class="name" for="grok_instructions">Grok instructions</label>
+      <textarea id="grok_instructions" rows="4" spellcheck="true" aria-describedby="grok_instructions-count grok_instructions-error"
+        placeholder="Speak softly, keep answers brief and ask one question at a time."></textarea>
+      <div class="meta">
+        <span class="count" id="grok_instructions-count"></span>
+        <button class="link" data-reset="grok_instructions">Reset to default</button>
+      </div>
+      <p class="error" id="grok_instructions-error" role="alert"></p>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-codex" class="codex">
     <h2 id="h-codex">Delegate agent</h2>
     <div class="block">
       <div class="block-head">
@@ -306,19 +414,19 @@
 
   <section aria-labelledby="h-behaviour">
     <h2 id="h-behaviour">Behaviour</h2>
-    <label class="setting toggle gpt-live">
+    <label class="setting toggle codex-call">
       <span class="name">Let the droid see through your camera during calls</span>
       <input type="checkbox" id="camera" role="switch" aria-describedby="camera-error">
       <span class="track" aria-hidden="true"></span>
     </label>
-    <p class="error gpt-live" id="camera-error" role="alert"></p>
+    <p class="error codex-call" id="camera-error" role="alert"></p>
     <label class="setting toggle">
       <span class="name">Play a sound when a call starts, connects and ends</span>
       <input type="checkbox" id="sounds" role="switch" aria-describedby="sounds-error">
       <span class="track" aria-hidden="true"></span>
     </label>
     <p class="error" id="sounds-error" role="alert"></p>
-    <div class="setting gpt-live">
+    <div class="setting quiet-time">
       <label class="name" for="session_idle_seconds">End a conversation after this many seconds of quiet</label>
       <div class="stepper">
         <button type="button" data-step="-5" aria-label="5 seconds less"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
@@ -326,7 +434,7 @@
         <button type="button" data-step="5" aria-label="5 seconds more"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
     </div>
-    <p class="error gpt-live" id="session_idle_seconds-error" role="alert"></p>
+    <p class="error quiet-time" id="session_idle_seconds-error" role="alert"></p>
   </section>
 
   <!-- With a wifedive instance and the Skydive voice model only (settings-wifedive.js): the screen and microphone,
@@ -449,6 +557,7 @@
 <script src="errors.js"></script>
 <script src="build.js"></script>
 <script src="settings-wifedive.js"></script>
+<script src="grok-auth.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

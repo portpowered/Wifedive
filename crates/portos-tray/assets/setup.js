@@ -12,13 +12,13 @@
   const BASE = ["view-agents", "view-codex", "view-devices", "view-done"];
   let SETUP = BASE;
   const oobe = window.PortosOobe;
-  // Other than Wifedive, the setup alone has Sign in to Port OS, and it is required: the agent's
+  // Other than Wifedive and standalone voice, setup requires Sign in to Port OS: the agent's
   // steps come once this computer is linked (the droid starts meanwhile).
   // Not so with Wifedive: it needs no Port OS account, so the start there is
   // one line, "Starting Port OS Wifedive", with no steps and no sign-in. Until
   // the tray has said whether there is a wifedive instance, the page assumes it.
   const wifedive = () => document.body.classList.contains("wifedive") || oobe.checking();
-  const signInRequired = () => view === "setup" && !wifedive();
+  const signInRequired = () => view === "setup" && !wifedive() && !oobe.standaloneVoice();
   const stages = () => (signInRequired() ? ["daemon", "cloud", "droid", "ready"] : ["daemon", "droid", "ready"]);
 
   let step = 0; // the setup view's step, in SETUP
@@ -31,7 +31,13 @@
   let cloudPoll = null; // the next look while the daemon waits for the sign-in
   let login = null;
   let choosing = false;
-  const carousel = window.createPortosCarousel($, render, () => !wifedive());
+  let settingUpGrok = false;
+  let grokActivated = false;
+  const auth = window.createGrokAuth({
+    send, setup: true, changed: render, verified: () => {},
+    select: () => { $("grok-result").textContent = ""; },
+  });
+  const carousel = window.createPortosCarousel($, render, () => !wifedive() && !oobe.standaloneVoice());
 
   // ---- Views ------------------------------------------------------------
 
@@ -49,6 +55,16 @@
     document.body.classList.toggle("failed", failed);
     const starting = !ready || view === "boot" || !signedIn();
     const checking = view === "setup" && oobe.checking();
+    const grok = view === "setup" && ready && (settingUpGrok || (oobe.standaloneVoice() && !grokActivated));
+    $("grok-choice").hidden = view !== "setup" || !ready || grok || checking || oobe.standaloneVoice() || choosing || step !== 0;
+    if (grok) {
+      $("grok-activate").hidden = auth.account();
+      $("grok-cancel").hidden = auth.busy();
+      $("title").textContent = "Set up Port OS Wifedive";
+      $("progress").hidden = $("footer").hidden = true;
+      show("view-grok");
+      return;
+    }
     $("progress").hidden = starting || checking || view !== "setup";
     $("footer").hidden = starting || checking;
     if (starting) {
@@ -214,6 +230,20 @@
 
   // Called by the tray (see page.rs).
   window.portosSetup = (state) => {
+    if ("grokAccountAvailable" in state && !auth.busy() && !$("grok-activate").disabled) {
+      auth.fill(state, state.grokAuth, false);
+    }
+    if (state.grokAccount) auth.receive(state.grokAccount);
+    if (state.grokActivated || state.grokKey) {
+      $("grok-activate").disabled = $("grok-cancel").disabled = $("grok-key").disabled = false;
+      $("grok_auth").disabled = false;
+      $("grok-result").textContent = state.grokKey?.message || "";
+      if (state.grokActivated) {
+        if (auth.account()) auth.receive({ phase: "ready" });
+        settingUpGrok = false;
+        grokActivated = true;
+      }
+    }
     if (state.boot) {
       boot = state.boot;
       if (stages().includes(boot.stage) && boot.stage !== "ready") lastStage = boot.stage;
@@ -271,6 +301,27 @@
 
   // ---- To the tray ---------------------------------------------------------
 
+  $("grok-start").onclick = () => {
+    carousel.quiet();
+    settingUpGrok = true;
+    render();
+    $(auth.account() ? "grok_auth" : "grok-key").focus();
+  };
+  $("grok-cancel").onclick = () => {
+    auth.cancel();
+    $("grok-key").value = $("grok-result").textContent = "";
+    if (oobe.standaloneVoice()) return send({ cmd: "done" });
+    settingUpGrok = false;
+    render();
+  };
+  $("grok-activate").onclick = () => {
+    if (auth.account()) return;
+    $("grok_auth").disabled = true;
+    $("grok-activate").disabled = $("grok-cancel").disabled = $("grok-key").disabled = true;
+    $("grok-result").textContent = "Checking with xAI…";
+    send({ cmd: "grok-activate", key: $("grok-key").value });
+    $("grok-key").value = "";
+  };
   $("boot-retry").onclick = () => {
     boot = { stage: "daemon" };
     lastStage = "daemon";

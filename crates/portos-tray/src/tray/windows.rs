@@ -101,6 +101,7 @@ impl View {
 }
 
 pub(super) struct Setup {
+    pub(super) grok: Option<super::grok::Job>,
     pub(super) window: Window,
     pub(super) webview: WebView,
     /// Kept as long as the webview (dropped after it): its data folder,
@@ -168,11 +169,11 @@ pub(super) fn open_setup(
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(Setup { window, webview, _context: context, view })
+    Ok(Setup { window, webview, _context: context, view, grok: None })
 }
 
 fn setup_ipc(generation: u64, post: impl Fn(User)) -> impl Fn(Request<String>) {
-    move |request| post(User::PageCommand(generation, request.into_body()))
+    move |request| post(User::PageCommand(generation, request.into_body().into()))
 }
 
 #[cfg(test)]
@@ -180,6 +181,7 @@ mod setup_tests;
 
 /// The Droid settings window ([`settings`]), beside the setup window.
 pub(super) struct SettingsWindow {
+    pub(super) grok: Option<super::grok::Job>,
     pub(super) window: Window,
     pub(super) webview: WebView,
     _context: WebContext,
@@ -196,6 +198,7 @@ pub(super) fn open_settings(
     screen: bool,
 ) -> Result<SettingsWindow, String> {
     let window = window_builder("Droid settings", settings::WINDOW).build(target).map_err(|e| e.to_string())?;
+    let id = window.id();
     let proxy = proxy.clone();
     let agents = agents.clone();
     let mut context = WebContext::new(Some(first_run::webview_data_dir(home)));
@@ -207,9 +210,9 @@ pub(super) fn open_settings(
             PermissionKind::Microphone => PermissionResponse::Allow,
             _ => PermissionResponse::Deny,
         })
-        .with_ipc_handler(move |request| proxy.send(User::SettingsCommand(request.body().clone())))
+        .with_ipc_handler(move |request| proxy.send(User::SettingsCommand(id, request.into_body().into())))
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(SettingsWindow { window, webview, _context: context, asked: Instant::now() })
+    Ok(SettingsWindow { window, webview, _context: context, asked: Instant::now(), grok: None })
 }

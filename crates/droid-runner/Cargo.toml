@@ -20,6 +20,7 @@ droid-devices = { path = "../droid-devices" }
 # The move line, the macros and the queue that sends the moves.
 droid-moves = { path = "../droid-moves" }
 droid-model = { path = "../droid-model" }
+portos-voice.workspace = true
 skydive = { path = "../skydive" }
 skydive-rtc = { path = "../skydive-rtc" }
 skydive-sim = { path = "../skydive-sim" }

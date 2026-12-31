@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use droid_devices::portos::EndpointMessenger;
 use droid_devices::{OpenPath, PortOsDriver};
-use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop};
+use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop, VoiceModel};
 use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
+use portos_voice::grok;
 use skydive_rtc::{PacketPath, UdpPath};
 
-use super::env::{GPT_LIVE, RunEnv};
+use super::env::{GPT_LIVE, GROK_VOICE, GrokAuth, RunEnv};
 use super::journal::Journal;
 use super::outside::PortOsHome;
 use super::pocket::PocketVoice;
@@ -82,7 +83,7 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
 
 /// The droid's voice. One that cannot be used is no reason not to run.
 fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
-    if env.model_runtime == GPT_LIVE {
+    if matches!(env.model_runtime.as_str(), GPT_LIVE | GROK_VOICE) {
         // It has its own.
         return None;
     }
@@ -99,6 +100,18 @@ fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Re
     if env.model_runtime == GPT_LIVE {
         let place = Arc::new(ThroughPortOs(Arc::clone(control)));
         return Ok(Arc::new(GptLiveModel::new(media_path(stun, env.loopback), place)));
+    }
+    if env.model_runtime == GROK_VOICE {
+        let settings = env.grok.clone().ok_or("Grok Voice has no credentials")?;
+        let config = move |instructions, tools| grok::Config { instructions: Some(instructions), tools, ..settings.config.clone() };
+        return match settings.auth {
+            GrokAuth::ApiKey(key) => Ok(Arc::new(VoiceModel::new(GROK_VOICE, move |instructions, tools| {
+                grok::Grok::new(key.clone(), config(instructions, tools))
+            }))),
+            GrokAuth::Account(private) => Ok(Arc::new(VoiceModel::new(GROK_VOICE, move |instructions, tools| {
+                grok::profile::AccountVoice::new(private.clone(), config(instructions, tools))
+            }))),
+        };
     }
     let access = if let Some(address) = env.loopback {
         SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }

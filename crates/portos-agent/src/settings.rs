@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use crate::editable;
 
+pub use crate::editable::GROK_KEY;
+
 /// A typed error: `data.type` from the code, and `data.reason`.
 pub(crate) fn typed(code: ErrorCode, reason: &str, message: impl Into<String>) -> RpcError {
     RpcError::new(code, message).with_data("reason", json!(reason))
@@ -38,6 +40,8 @@ pub enum Voice {
     Live,
     /// The Realtime API (v2); needs the patched Codex.
     Realtime,
+    /// xAI Grok Voice over the shared realtime voice runtime.
+    Grok,
     /// No voice call: text turns and captions only.
     Off,
     /// `wifedive`: a call with the Skydive worker (`portos-skydive`), which
@@ -87,6 +91,17 @@ pub struct Settings {
     /// The voice the droid speaks in (`voice_name`), such as `juniper`;
     /// `None` keeps GPT-Live's account voice (and the Realtime API's `marin`).
     pub voice_name: Option<String>,
+    /// Kept separately so changing the voice provider preserves each choice.
+    pub grok_auth: String,
+    pub grok_voice: Option<String>,
+    pub grok_model: Option<String>,
+    pub grok_instructions: Option<String>,
+    pub grok_reasoning_effort: Option<String>,
+    pub grok_speed: f64,
+    pub grok_live_transcript: bool,
+    pub grok_resumption: bool,
+    pub grok_web_search: bool,
+    pub grok_x_search: bool,
     pub wake_engine: WakeEngine,
     pub wake_model: Option<PathBuf>,
     pub wake_threshold: f32,
@@ -178,9 +193,12 @@ impl Settings {
         let voice = match text(config, "voice").as_deref() {
             None | Some("live") => Voice::Live,
             Some("realtime") => Voice::Realtime,
+            Some("grok") => Voice::Grok,
             Some("off") => Voice::Off,
             Some("wifedive") => Voice::Wifedive,
-            Some(other) => return Err(invalid_config("VOICE_INVALID", format!("voice {other:?} is not live, realtime, wifedive or off"))),
+            Some(other) => {
+                return Err(invalid_config("VOICE_INVALID", format!("voice {other:?} is not live, realtime, grok, wifedive or off")));
+            }
         };
         let voice_name = text(config, "voice_name");
         if let Some(name) = &voice_name
@@ -226,9 +244,10 @@ impl Settings {
             Some("none") => AvatarMode::None,
             Some(other) => return Err(invalid_config("AVATAR_INVALID", format!("avatar {other:?} is not window or none"))),
         };
-        let idle = config.get("session_idle_seconds").and_then(Value::as_u64).unwrap_or(30);
+        let (idle_key, default_idle) = if voice == Voice::Grok { ("grok_session_idle_seconds", 20) } else { ("session_idle_seconds", 30) };
+        let idle = config.get(idle_key).and_then(Value::as_u64).unwrap_or(default_idle);
         if !(5..=3600).contains(&idle) {
-            return Err(invalid_config("SESSION_IDLE_INVALID", "session_idle_seconds must be from 5 to 3600"));
+            return Err(invalid_config("SESSION_IDLE_INVALID", format!("{idle_key} must be from 5 to 3600")));
         }
         let avatar_port = match config.get("avatar_port").and_then(Value::as_u64) {
             None => 0,
@@ -237,6 +256,11 @@ impl Settings {
         let live_instructions = checked_text(config, "live_instructions")?;
         let codex_instructions = checked_text(config, "codex_instructions")?;
         let reasoning_effort = checked_text(config, "codex_reasoning_effort")?;
+        for key in
+            ["grok_session_idle_seconds", "grok_speed", "grok_live_transcript", "grok_resumption", "grok_web_search", "grok_x_search"]
+        {
+            editable::check(key, &config[key]).map_err(|e| invalid_config(e.reason, e.message))?;
+        }
         let service_tier = text(config, "codex_service_tier");
         if let Some(tier) = &service_tier
             && !SERVICE_TIERS.contains(&tier.as_str())
@@ -253,6 +277,17 @@ impl Settings {
             model: text(config, "model"),
             voice,
             voice_name,
+            grok_auth: checked_text(config, "grok_auth")?.unwrap_or_else(|| "api_key".into()),
+            grok_voice: checked_text(config, "grok_voice")?,
+            grok_model: checked_text(config, "grok_model")?,
+            grok_instructions: checked_text(config, "grok_instructions")?,
+            grok_reasoning_effort: checked_text(config, "grok_reasoning_effort")?
+                .or_else(|| portos_voice::grok::Config::default().reasoning_effort),
+            grok_speed: config["grok_speed"].as_f64().unwrap_or(1.0),
+            grok_live_transcript: config["grok_live_transcript"].as_bool().unwrap_or(true),
+            grok_resumption: config["grok_resumption"].as_bool().unwrap_or(true),
+            grok_web_search: config["grok_web_search"].as_bool().unwrap_or(true),
+            grok_x_search: config["grok_x_search"].as_bool().unwrap_or(true),
             wake_engine,
             wake_model,
             wake_threshold,
@@ -273,7 +308,7 @@ impl Settings {
             service_tier,
             direct_speech: config.get("direct_speech").and_then(Value::as_bool).unwrap_or(false),
             direct_screen: config.get("direct_screen").and_then(Value::as_bool).unwrap_or(false),
-            hang_up_when_quiet: config.get("hang_up_when_quiet").and_then(Value::as_bool).unwrap_or(false),
+            hang_up_when_quiet: voice == Voice::Grok || config.get("hang_up_when_quiet").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -292,6 +327,10 @@ mod tests {
         let s = Settings::from_config(&json!({"wake_model": "computer.wake.json"})).unwrap();
         assert_eq!(s.name, "Droid");
         assert_eq!(s.voice, Voice::Live);
+        assert!(s.grok_live_transcript && s.grok_resumption && s.grok_web_search && s.grok_x_search);
+        assert_eq!(s.grok_auth, "api_key");
+        assert_eq!(s.grok_reasoning_effort.as_deref(), Some("none"));
+        assert!((s.grok_speed - 1.0).abs() < f64::EPSILON);
         assert_eq!(s.wake_engine, WakeEngine::Template);
         assert_eq!(s.avatar, AvatarMode::Window);
         assert_eq!(s.session_idle, Duration::from_secs(30));
@@ -311,6 +350,32 @@ mod tests {
         assert!(!mute.sees() && !mute.stills(), "no call, no camera");
         assert!((s.wake_threshold - 0.5).abs() < f32::EPSILON);
         assert_eq!((s.live_instructions, s.codex_instructions, s.reasoning_effort), (None, None, None));
+    }
+
+    #[test]
+    fn grok_has_its_own_voice_and_never_opens_the_codex_camera() {
+        let config = json!({
+            "wake_engine": "off", "voice": "grok", "camera": true, "direct_speech": true,
+            "voice_name": "juniper", "model": "gpt-test", "live_instructions": "GPT Live only.",
+            "grok_voice": "ara", "grok_model": "grok-voice-latest", "grok_instructions": "Speak softly.\n",
+            "grok_reasoning_effort": "high", "grok_auth": "account",
+            "grok_speed": 1.2, "grok_web_search": false, "grok_x_search": false, "grok_resumption": false, "grok_live_transcript": false,
+        });
+        let s = Settings::from_config(&config).unwrap();
+        assert_eq!(s.voice, Voice::Grok);
+        assert_eq!(s.grok_auth, "account");
+        assert!(!s.voice.codex_call() && !s.sees() && !s.stills() && !s.direct());
+        assert!(s.hang_up_when_quiet);
+        assert_eq!(s.session_idle, Duration::from_secs(20));
+        assert_eq!(s.grok_voice.as_deref(), Some("ara"));
+        assert_eq!(s.grok_model.as_deref(), Some("grok-voice-latest"));
+        assert_eq!(s.grok_instructions.as_deref(), Some("Speak softly."));
+        assert_eq!(s.grok_reasoning_effort.as_deref(), Some("high"));
+        assert!((s.grok_speed - 1.2).abs() < f64::EPSILON);
+        assert!(!s.grok_live_transcript && !s.grok_resumption && !s.grok_web_search && !s.grok_x_search);
+        assert_eq!(s.voice_name.as_deref(), Some("juniper"));
+        assert_eq!(s.model.as_deref(), Some("gpt-test"));
+        assert_eq!(s.live_instructions.as_deref(), Some("GPT Live only."));
     }
 
     #[test]
@@ -367,6 +432,14 @@ mod tests {
         for (config, why) in [
             (json!({"wake_engine": "off", "voice": "loud"}), "VOICE_INVALID"),
             (json!({"wake_engine": "off", "voice_name": "Juniper; rm"}), "VOICE_NAME_INVALID"),
+            (json!({"wake_engine": "off", "grok_voice": "juniper"}), "GROK_VOICE_INVALID"),
+            (json!({"wake_engine": "off", "grok_auth": "env"}), "GROK_AUTH_INVALID"),
+            (json!({"wake_engine": "off", "grok_speed": 1.7}), "GROK_SPEED_INVALID"),
+            (json!({"wake_engine": "off", "grok_x_search": "true"}), "SETTING_TYPE_INVALID"),
+            (json!({"wake_engine": "off", "grok_model": "gpt-test"}), "GROK_MODEL_INVALID"),
+            (json!({"wake_engine": "off", "grok_reasoning_effort": "low"}), "GROK_REASONING_EFFORT_INVALID"),
+            (json!({"wake_engine": "off", "grok_instructions": "é".repeat(4001)}), "GROK_INSTRUCTIONS_TOO_LONG"),
+            (json!({"wake_engine": "off", "grok_model": 1}), "SETTING_TYPE_INVALID"),
             (json!({"wake_engine": "nope"}), "WAKE_ENGINE_INVALID"),
             (json!({"wake_engine": "off", "avatar": "huge"}), "AVATAR_INVALID"),
             (json!({"wake_engine": "off", "session_idle_seconds": 1}), "SESSION_IDLE_INVALID"),

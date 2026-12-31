@@ -13,6 +13,7 @@
 
   let call = null; // the one call, from its first step to teardown
   let refused = null; // a session whose call failed: no retry for it
+  let pcmVoice = false; // the worker takes PCM instead of a WebRTC offer
   let camera = false; // the `camera` setting, from the worker's frame
   let cameraStills = false; // also frames on the data channel (Realtime API)
 
@@ -142,20 +143,21 @@
     return {
       session,
       closed: false,
-      camera,
-      stills: cameraStills,
+      pcm: pcmVoice,
+      camera: !pcmVoice && camera,
+      stills: !pcmVoice && cameraStills,
       mic: null,
       video: null,
       canvas: null,
       lastFrame: -Infinity,
       frames: [], // the ids of the frames still in the conversation
       framing: false, // a frame is being encoded
-      reply: null, // GPT-Live: the droid's current reply (this page's id)
+      reply: null, // the droid's current reply (this page's id)
       pc: null,
       channel: null,
       audio: null,
       raf: 0,
-      up: false, // the WebRTC connection is up: the user can talk
+      up: false, // the voice is ready: the user can talk
       speaking: false,
       again: 0, // sends the speaking flag again while it is on
       since: 0,
@@ -165,6 +167,15 @@
       slow: false, // the worker has not answered the call for SLOW_CALL_MS
       slowTimer: 0,
     };
+  }
+
+  function callUp(c) {
+    if (c.closed || c.up) return;
+    c.up = true;
+    earcon("connect");
+    renderStatus();
+    post("/v1/call-up", "", "text/plain");
+    sendCallText();
   }
 
   function openPeer(c) {
@@ -181,13 +192,7 @@
     c.pc = pc;
     pc.ontrack = (e) => hear(c, e.streams[0] || new MediaStream([e.track]));
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected" && !c.closed && !c.up) {
-        c.up = true;
-        earcon("connect");
-        renderStatus();
-        post("/v1/call-up", "", "text/plain");
-        sendCallText();
-      }
+      if (pc.connectionState === "connected") callUp(c);
       if (pc.connectionState === "failed" || pc.connectionState === "closed") {
         if (!c.closed && !c.up) fail("the call's connection failed", c.session, "CALL_FAILED");
         endCall(c, true);
@@ -210,6 +215,10 @@
       c.mic = await openMedia(c);
       // The worker ended the session while the user was asked for the mic.
       if (c.closed) return c.mic.getTracks().forEach((t) => t.stop());
+      if (c.pcm) {
+        await openPcm(c);
+        return;
+      }
       const pc = openPeer(c);
       // GPT-Live's rules, for the gestures and the camera, come with the
       // call's start (the worker's `thread/realtime/start`), not from here.
@@ -241,7 +250,7 @@
         refused = session;
         fail(callFailure(err), session, callCode(err));
       }
-      endCall(c, true);
+      endCall(c, !c.pcm || !c.channel);
     }
   }
 
@@ -271,6 +280,7 @@
     clearTimeout(c.slowTimer);
     cancelAnimationFrame(c.raf);
     clearInterval(c.again);
+    c.closePcm?.();
     try {
       c.mic?.getTracks().forEach((t) => t.stop());
       c.pc?.close();
@@ -287,7 +297,7 @@
     renderSubtitle();
     renderCaption();
     renderStatus();
-    if (report) post("/v1/ended", report === "hang-up" ? report : "", "text/plain");
+    if (report) post("/v1/ended", c.pcm ? c.session : report === "hang-up" ? report : "", "text/plain");
   }
 
   // Whether the droid is audible, to the worker (its "speaking" state).
@@ -575,37 +585,41 @@
       analyser.fftSize = 1024;
       // Not connected to the destination: the <audio> element plays it.
       audio.createMediaStreamSource(stream).connect(analyser);
-      const data = new Float32Array(analyser.fftSize);
-      let smooth = 0;
-      let quietSince = -Infinity; // the voice has been inaudible since then
-      const frame = (now) => {
-        if (c.closed) return;
-        c.raf = requestAnimationFrame(frame);
-        analyser.getFloatTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-        const rms = Math.sqrt(sum / data.length);
-        // Fast attack, slower release, so the mouth does not flutter.
-        smooth = rms > smooth ? rms : smooth * 0.8 + rms * 0.2;
-        const next = c.hush || smooth < HALF_AT ? "closed" : smooth < OPEN_AT ? "half" : "open";
-        setMouth(next, c.hush ? 0 : Math.min(1, smooth / (OPEN_AT * 2)));
-        speaking(c, rms >= SPEAK_AT, now);
-        // The voice audible after a pause: on GPT-Live, whose words run
-        // ahead of its voice, a sentence or clause is heard from now.
-        if (rms < SPEAK_AT) {
-          if (quietSince === null) quietSince = now;
-        } else {
-          if (quietSince !== null && now - quietSince >= VOICE_PAUSE_MS) {
-            captions.audible();
-            renderSubtitle();
-          }
-          quietSince = null;
-        }
-      };
-      c.raf = requestAnimationFrame(frame);
+      watchVoice(c, analyser);
     } catch (err) {
       console.warn("droid: no voice analyser:", err);
     }
+  }
+
+  function watchVoice(c, analyser) {
+    const data = new Float32Array(analyser.fftSize);
+    let smooth = 0;
+    let quietSince = -Infinity; // the voice has been inaudible since then
+    const frame = (now) => {
+      if (c.closed) return;
+      c.raf = requestAnimationFrame(frame);
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+      const rms = Math.sqrt(sum / data.length);
+      // Fast attack, slower release, so the mouth does not flutter.
+      smooth = rms > smooth ? rms : smooth * 0.8 + rms * 0.2;
+      const next = c.hush || smooth < HALF_AT ? "closed" : smooth < OPEN_AT ? "half" : "open";
+      setMouth(next, c.hush ? 0 : Math.min(1, smooth / (OPEN_AT * 2)));
+      speaking(c, rms >= SPEAK_AT, now);
+      // The voice audible after a pause: on GPT-Live, whose words run
+      // ahead of its voice, a sentence or clause is heard from now.
+      if (rms < SPEAK_AT) {
+        if (quietSince === null) quietSince = now;
+      } else {
+        if (quietSince !== null && now - quietSince >= VOICE_PAUSE_MS) {
+          captions.audible();
+          renderSubtitle();
+        }
+        quietSince = null;
+      }
+    };
+    c.raf = requestAnimationFrame(frame);
   }
 
   // Hysteresis: on after SPEAK_ON_MS above the threshold, off after

@@ -3,7 +3,7 @@
 //! A [`Model`] starts a [`ModelCall`]: the runner pushes pictures into a [`Surface`], says
 //! instructions, and the model answers with pointer and key actions on an [`InputSink`]. Nothing
 //! here knows a device, a panel or Port OS, so another model can be added behind the same trait.
-//! [`SkydiveModel`] works with a pointer and keys, [`GptLiveModel`] watches and talks.
+//! [`SkydiveModel`] works with a pointer and keys, [`GptLiveModel`] watches and talks, and [`VoiceModel`] only talks.
 //!
 //! What a model remembers between calls lives in a folder the runner names
 //! ([`CallSetup::memory`]). Only the model knows what is in it: the runner copies it out and back in
@@ -11,7 +11,10 @@
 #![forbid(unsafe_code)]
 
 mod gpt_live;
+mod greeting;
+mod microphone;
 mod skydive_model;
+mod voice;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +26,7 @@ pub use skydive::{
 };
 pub use skydive_model::{SkydiveAccess, SkydiveModel};
 pub use skydive_rtc::{PacketPath, UdpPath};
+pub use voice::VoiceModel;
 
 /// Is told what the model writes.
 pub type Writes = Box<dyn FnMut(&str) + Send>;
@@ -84,6 +88,16 @@ pub trait Model: Send + Sync {
     /// nothing of what was said.
     fn calls_again(&self) -> bool {
         true
+    }
+
+    /// A direct voice session takes its instructions and tasks here and receives no pictures.
+    fn audio_only(&self) -> bool {
+        false
+    }
+
+    /// Maximum length of one instruction passed to [`ModelCall::say`], in UTF-8 bytes.
+    fn max_text_bytes(&self) -> usize {
+        usize::MAX
     }
 
     /// What the model remembers in `memory`, as one block of bytes; `None` when there is nothing.

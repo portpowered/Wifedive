@@ -39,7 +39,7 @@ impl AgentPlugin {
         self.lock().settings.as_ref().map(|s| s.voice)
     }
 
-    async fn start_droid(&self, params: &InstanceStartParams) -> Result<(Settings, Droid), RpcError> {
+    async fn start_droid(&self, params: &InstanceStartParams, ctx: &Context) -> Result<(Settings, Droid), RpcError> {
         let settings = Settings::from_config(&params.config)?;
         let detector = wake::detector(&settings)?;
         let data = PathBuf::from(&params.data_directory);
@@ -68,8 +68,11 @@ impl AgentPlugin {
         if settings.camera && !settings.sees() {
             eprintln!("agent: the camera needs the window's voice call (voice = \"live\" or \"realtime\"); it stays off");
         }
-        home::write(&codex_home, &spec)
-            .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;
+        if settings.voice != Voice::Grok {
+            home::write(&codex_home, &spec).map_err(|e| {
+                typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display()))
+            })?;
+        }
         let codex = find_codex(settings.codex_path.as_deref(), worker_dir.as_deref()).unwrap_or_else(|| PathBuf::from(exe("codex")));
         let avatar_window = worker_dir.map_or_else(|| PathBuf::from(exe("portos-avatar")), |d| d.join(exe("portos-avatar")));
         let avatar_data = webview_data_dir(&data);
@@ -79,7 +82,11 @@ impl AgentPlugin {
         // Codex home when they are signed in there.
         let own_codex_home = if settings.voice == Voice::Wifedive { own_codex_sign_in() } else { None };
         let paths = Paths { codex_home, own_codex_home, codex, portos, portos_home, avatar_window, avatar_data, character };
-        let droid = Droid::start(settings.clone(), paths, detector).await?;
+        // Settings and setup provision an account for the profile's named
+        // droid. Other agent instances must never inherit its account.
+        let private = (params.instance_id == "agent").then(|| paths.portos_home.join("private"));
+        let stream = super::stream::factory(&settings, Some(ctx.clone()), private);
+        let droid = Droid::launch(settings.clone(), paths, detector, super::Deadlines::default(), stream).await?;
         // The page's URL (with its token), for opening it in another
         // webview or browser; readable only by this user, like the home.
         if let Some(url) = droid.url() {
@@ -96,7 +103,7 @@ impl Plugin for AgentPlugin {
     }
 
     async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
-        let (settings, droid) = self.start_droid(&params).await?;
+        let (settings, droid) = self.start_droid(&params, &ctx).await?;
         let mut changes = droid.watch();
         let publisher = tokio::spawn(async move {
             let mut revision = 1;
@@ -202,6 +209,13 @@ impl AgentPlugin {
             // does not start for another agent: refused, typed, before the
             // droid is touched.
             "start-session" if self.voice() == Some(Voice::Wifedive) => return Err(crate::wifedive::not_available()),
+            "start-session"
+                if self.voice() == Some(Voice::Grok)
+                    && body["initialText"].as_str().is_some_and(|s| s.trim().len() > portos_voice::MAX_TEXT_BYTES) =>
+            {
+                return Err(typed(error_codes::INVALID_PARAMS, "VOICE_TEXT_TOO_LONG", "initialText exceeds 65536 bytes")
+                    .with_data("type", json!("INVALID_PARAMS")));
+            }
             "start-session" => Some(droid.start_session_response(h, body).await?),
             "end-session" => {
                 let id = body

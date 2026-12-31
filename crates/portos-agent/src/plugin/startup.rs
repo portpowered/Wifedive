@@ -22,6 +22,17 @@ impl Droid {
         detector: Option<Box<dyn wake::Detector>>,
         deadlines: Deadlines,
     ) -> Result<Droid, RpcError> {
+        let stream = super::stream::factory(&settings, None, None);
+        Self::launch(settings, paths, detector, deadlines, stream).await
+    }
+
+    pub(super) async fn launch(
+        settings: Settings,
+        paths: Paths,
+        detector: Option<Box<dyn wake::Detector>>,
+        deadlines: Deadlines,
+        stream: Option<super::stream::Factory>,
+    ) -> Result<Droid, RpcError> {
         let (requests_tx, requests) = mpsc::channel(32);
         let mut problems = Vec::new();
         let avatar = start_avatar(&settings, &paths, requests_tx, &mut problems).await?;
@@ -31,7 +42,7 @@ impl Droid {
         let window = open_window(&settings, &paths, url.clone());
         let (link, link_events) = call::link(&settings, &paths);
         // A signed-in Wifedive droid never waits for the account reader.
-        let needs_setup = link.is_none() || !paths.sign_in_home().join("auth.json").is_file();
+        let needs_setup = stream.is_none() && (link.is_none() || !paths.sign_in_home().join("auth.json").is_file());
         let (paused_tx, paused) = watch::channel(false);
         let (wake_tx, wakes) = mpsc::channel(4);
         #[cfg(test)]
@@ -48,6 +59,7 @@ impl Droid {
             starting_click: deadlines.starting_click,
         };
         let mut actor = Actor::new(settings, avatar, problems, wake_loop, launch);
+        actor.stream = stream;
         if needs_setup {
             actor.starting = Some((1, None));
             actor.handle(Event::SetupNeeded("Starting Codex".into()));
@@ -129,6 +141,8 @@ impl Actor {
             settings,
             avatar,
             brain: None,
+            stream: None,
+            stream_task: None,
             usage_task: None,
             login_check: super::sign_in::LoginCheck::Automatic,
             login: None,

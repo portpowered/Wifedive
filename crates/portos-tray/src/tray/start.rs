@@ -130,7 +130,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         boot: page::starting(Stage::Daemon),
         ready: false,
         show_when_ready: None,
-        signed_in: false,
+        setup_unlocked: false,
         setup_commands,
         quitting: None,
         started: Instant::now(),

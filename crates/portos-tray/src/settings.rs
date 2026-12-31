@@ -34,6 +34,7 @@ use crate::wifedive_settings;
 #[path = "../../portos-agent/src/editable.rs"]
 #[allow(dead_code)]
 pub mod editable;
+pub mod grok;
 
 /// The Realtime prompting guide, for the droid's live voice: linked beside
 /// "Voice agent instructions".
@@ -56,6 +57,9 @@ pub const WINDOW: Window = Window { size: (600.0, 780.0), min_size: (420.0, 480.
 pub enum Command {
     /// The settings as they are.
     Load,
+    /// Check a stored credential or verify and replace it.
+    GrokKey(grok::Private),
+    GrokAccount(grok::AccountAction),
     /// Refresh shortcut activation without resetting unsaved fields.
     Hotkey,
     /// Separately confirmed, never part of Save.
@@ -80,8 +84,12 @@ impl Command {
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
         let msg = serde_json::from_str::<Value>(body).ok()?;
+        if let Some(action) = grok::AccountAction::parse(&msg) {
+            return Some(Self::GrokAccount(action));
+        }
         Some(match msg["cmd"].as_str()? {
             "settings-load" => Self::Load,
+            "grok-key" => Self::GrokKey(grok::Private::from(msg["key"].as_str()?.to_owned())),
             "settings-hotkey" => Self::Hotkey,
             "settings-forget-history" if msg["confirmed"] == true => Self::ForgetHistory,
             "settings-delete-data" if msg["confirmed"] == true => Self::DeleteData,
@@ -100,7 +108,21 @@ fn problem(reason: &str, message: &str) -> Value {
     json!({"error": {"reason": reason, "message": message}})
 }
 
-/// The page's state: `{loaded, character, samples, wifedive}`, where `loaded` is
+/// Show a command for this installation and profile, even if the user has
+/// another `portos` on PATH. No actual key is interpolated here.
+fn grok_key_command(home: &Home) -> String {
+    let tray = std::env::current_exe().ok();
+    let exe = crate::portos::find_portos(tray.as_deref().and_then(std::path::Path::parent)).unwrap_or_else(|| "portos".into());
+    let root = std::path::absolute(home.root()).unwrap_or_else(|_| home.root().to_owned());
+    let quote = |path: &std::path::Path| {
+        let escape = if cfg!(windows) { "''" } else { "'\\''" };
+        format!("'{}'", path.to_string_lossy().replace('\'', escape))
+    };
+    let pipe = if cfg!(windows) { "$env:XAI_API_KEY | &" } else { r#"printf '%s' "$XAI_API_KEY" |"# };
+    format!("{pipe} {} --home {} secrets set agent xai-api-key", quote(&exe), quote(&root))
+}
+
+/// The page's state: `{loaded, character, samples, wifedive, grokKeyCommand}`, where `loaded` is
 /// `portos agent settings --json`, `character` the agent the droid is now
 /// (`{id, name}`, or `null` for a character of the user's own) and
 /// `samples` a recording in each voice that has one (`{voice: url}`). Or
@@ -127,7 +149,11 @@ pub fn load(portos: &dyn Portos, home: &Home, agents: &Agents) -> Value {
             clip(&path).map(|_| (a.voice.as_str(), format!("{DIR}/{path}")))
         })
         .collect();
-    json!({"loaded": loaded, "character": character, "samples": samples, "wifedive": wifedive_settings::state(portos, home)})
+    json!({
+        "loaded": loaded, "character": character, "samples": samples,
+        "wifedive": wifedive_settings::state(portos, home),
+        "grokKeyCommand": grok_key_command(home),
+    })
 }
 
 /// `value` as `portos agent settings set` takes it: empty for the default.
@@ -209,7 +235,25 @@ fn save_droid(portos: &dyn Portos, changes: &Map<String, Value>) -> Result<(), V
     let o = portos.run(&args).map_err(|e| problem("PORTOS_FAILED", &format!("cannot run portos: {e}")))?;
     if o.code != 0 {
         let why = if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() };
-        return Err(problem("SETTINGS_NOT_SAVED", &format!("The settings were not saved: {}", why.trim_start_matches("error: "))));
+        if let Some(error) = why.lines().rev().filter_map(|s| serde_json::from_str::<Value>(s).ok()).find_map(|v| {
+            let err = &v["error"];
+            match err["reason"].as_str()? {
+                reason @ ("VOICE_CALL_ACTIVE"
+                | "CODEX_SIGN_IN_REQUIRED"
+                | "GROK_KEY_REQUIRED"
+                | "GROK_KEY_REJECTED"
+                | "GROK_PLAN_REFUSED"
+                | "GROK_SIGNIN_EXPIRED"
+                | "GROK_SIGNIN_DENIED"
+                | "GROK_ACCOUNT_STORE"
+                | "GROK_UNREACHABLE") => Some(problem(reason, err["message"].as_str()?)),
+                _ => None,
+            }
+        }) {
+            return Err(error);
+        }
+        let message = why.lines().next().unwrap_or_default().trim_start_matches("error: ");
+        return Err(problem("SETTINGS_NOT_SAVED", &format!("The settings were not saved: {message}")));
     }
     Ok(())
 }

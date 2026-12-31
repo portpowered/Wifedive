@@ -70,6 +70,7 @@ impl Actor {
 
     pub(super) fn done(&mut self, d: Done, done: &mpsc::Sender<Done>) {
         match d {
+            Done::Stream { session, event } => self.stream_update(&session, event),
             Done::CallSettled(problem) => {
                 self.calls_pending = self.calls_pending.saturating_sub(1);
                 if let Some(problem) = problem

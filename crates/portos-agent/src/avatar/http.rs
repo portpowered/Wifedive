@@ -28,6 +28,8 @@ pub struct Head {
     pub content_length: usize,
     /// Body bytes read together with the headers.
     pub rest: Vec<u8>,
+    /// Original bytes for the WebSocket handshake, on the voice route only.
+    pub upgrade: Vec<u8>,
 }
 
 /// Why a request could not be read; each maps to a response (or none).
@@ -64,7 +66,13 @@ pub async fn read_head<R: AsyncRead + Unpin>(stream: &mut R) -> Result<Head, Rea
     let rest = buf.split_off(end + 4);
     buf.truncate(end);
     let text = std::str::from_utf8(&buf).map_err(|_| ReadError::Bad)?;
-    parse_head(text, rest)
+    let mut head = parse_head(text, rest)?;
+    if head.path == "/v1/voice" {
+        buf.extend_from_slice(b"\r\n\r\n");
+        buf.append(&mut head.rest);
+        head.upgrade = buf;
+    }
+    Ok(head)
 }
 
 fn find_end(buf: &[u8]) -> Option<usize> {
@@ -108,6 +116,7 @@ fn parse_head(text: &str, rest: Vec<u8>) -> Result<Head, ReadError> {
         host,
         content_length: content_length.unwrap_or(0),
         rest,
+        upgrade: Vec::new(),
     })
 }
 

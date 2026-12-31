@@ -1,0 +1,395 @@
+//! Grok Speech to Speech. The endpoint is fixed so credentials cannot be
+//! redirected by instance configuration or sent over an insecure socket.
+use super::{Error, Event, Input, Provider, SAMPLE_RATE};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig};
+use tokio_tungstenite::{Connector, WebSocketStream, connect_async_tls_with_config};
+
+pub mod account;
+mod credential;
+pub mod profile;
+pub use credential::{valid_voice, validate_key, validate_key_async};
+
+pub const DEFAULT_VOICE: &str = "eve";
+pub const DEFAULT_MODEL: &str = "grok-voice-latest";
+pub const MODELS: &[&str] = &[DEFAULT_MODEL, "grok-voice-3.0"];
+pub const VOICES: &[&str] = &[
+    DEFAULT_VOICE,
+    "ara",
+    "leo",
+    "rex",
+    "sal",
+    "carina",
+    "zagan",
+    "helix",
+    "orion",
+    "luna",
+    "iris",
+    "altair",
+    "zenith",
+    "perseus",
+    "helios",
+    "lux",
+    "kepler",
+    "rigel",
+    "cosmo",
+    "celeste",
+    "ursa",
+    "sirius",
+    "lumen",
+    "castor",
+    "naksh",
+    "atlas",
+    "aurora",
+    "liora",
+];
+
+const WITHIN: Duration = Duration::from_secs(10);
+
+/// The host supplies each function's name, description and JSON Schema.
+#[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent provider options.
+pub struct Config {
+    pub voice: Option<String>,
+    pub model: Option<String>,
+    pub instructions: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub tools: Vec<Value>,
+    pub speed: f64,
+    pub web_search: bool,
+    pub x_search: bool,
+    pub live_transcript: bool,
+    pub resumption: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            voice: None,
+            model: None,
+            instructions: None,
+            reasoning_effort: Some("none".into()),
+            tools: Vec::new(),
+            speed: 1.0,
+            web_search: true,
+            x_search: true,
+            live_transcript: true,
+            resumption: true,
+        }
+    }
+}
+
+pub struct Grok {
+    key: String,
+    config: Config,
+}
+
+impl Grok {
+    #[must_use]
+    pub fn new(key: String, config: Config) -> Self {
+        Self { key, config }
+    }
+
+    fn request(&self) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, Error> {
+        let model = self.config.model.as_deref().unwrap_or(DEFAULT_MODEL);
+        if !MODELS.contains(&model)
+            || self.config.voice.as_deref().is_some_and(|v| !valid_voice(v))
+            || !(0.7..=1.5).contains(&self.config.speed)
+            || self.config.reasoning_effort.as_deref().is_some_and(|v| !matches!(v, "none" | "high"))
+        {
+            return Err(Error::Settings);
+        }
+        let key = self.key.trim();
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Credential);
+        }
+        let mut auth = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| Error::Credential)?;
+        auth.set_sensitive(true);
+        let mut request = format!("wss://api.grok.com/v1/realtime?model={model}").into_client_request().map_err(|_| Error::Settings)?;
+        request.headers_mut().insert("Authorization", auth);
+        Ok(request)
+    }
+}
+
+// Select ring explicitly, including when the embedding process has its own
+// default TLS provider. Trust the same OS roots as the rest of Port OS.
+fn connector() -> Result<Connector, Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    if roots.is_empty() {
+        return Err(Error::Disconnected);
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Error::Disconnected)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Connector::Rustls(tls.into()))
+}
+
+mod resume;
+
+impl Provider for Grok {
+    async fn run(self, inputs: mpsc::Receiver<Input>, events: mpsc::Sender<Event>) -> Result<(), Error> {
+        Box::pin(Self::with_key_resolver(self.config, move || std::future::ready(Ok(self.key.clone()))).run(inputs, events)).await
+    }
+}
+
+impl Grok {
+    async fn connect(
+        &self,
+        conversation: Option<String>,
+    ) -> Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Error> {
+        let limit = 2 * 1024 * 1024;
+        let config = WebSocketConfig::default().max_frame_size(Some(limit)).max_message_size(Some(limit));
+        let mut request = self.request()?;
+        if let Some(id) = conversation {
+            // The server supplies an opaque id. Encode it as one query value.
+            let mut url = reqwest::Url::parse(&request.uri().to_string()).map_err(|_| Error::Settings)?;
+            url.query_pairs_mut().append_pair("conversation_id", &id);
+            *request.uri_mut() = url.as_str().parse().map_err(|_| Error::Protocol)?;
+        }
+        let tls = tokio::task::spawn_blocking(connector).await.map_err(|_| Error::Disconnected)??;
+        let (stream, _) = connect_async_tls_with_config(request, Some(config), true, Some(tls)).await.map_err(|e| match e {
+            tokio_tungstenite::tungstenite::Error::Http(r) => match r.status().as_u16() {
+                401 => Error::Rejected,
+                403 => Error::PlanRefused,
+                _ => Error::Refused,
+            },
+            _ => Error::Disconnected,
+        })?;
+        Ok(stream)
+    }
+}
+
+fn update(config: &Config) -> Value {
+    let format = json!({"type":"audio/pcm","rate":SAMPLE_RATE});
+    let mut session = json!({
+        "voice":config.voice.as_deref().unwrap_or(DEFAULT_VOICE),
+        "output_modalities":["audio"],
+        "turn_detection":{"type":"server_vad","threshold":0.85,"prefix_padding_ms":333,"silence_duration_ms":500},
+        "audio":{
+            "input":{"format":format,"transcription":{"model":"grok-transcribe"}},
+            "output":{"format":format,"speed":config.speed}
+        }
+    });
+    if let Some(text) = &config.instructions {
+        session["instructions"] = json!(text);
+    }
+    if let Some(effort) = &config.reasoning_effort {
+        session["reasoning"] = json!({"effort":effort});
+    }
+    if !config.live_transcript
+        && let Some(input) = session["audio"]["input"].as_object_mut()
+    {
+        input.remove("transcription");
+    }
+    if config.resumption {
+        session["resumption"] = json!({"enabled":true});
+    }
+    let mut tools = config.tools.clone();
+    if config.web_search {
+        tools.push(json!({"type":"web_search"}));
+    }
+    if config.x_search {
+        tools.push(json!({"type":"x_search"}));
+    }
+    if !tools.is_empty() {
+        session["tools"] = json!(tools);
+        session["tool_choice"] = json!("auto");
+    }
+    json!({"type":"session.update","session":session})
+}
+
+async fn send<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut WebSocketStream<S>, message: Value) -> Result<(), Error> {
+    timeout(WITHIN, stream.send(Message::Text(message.to_string().into())))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Disconnected)
+}
+
+async fn receive<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut WebSocketStream<S>) -> Result<Value, Error> {
+    loop {
+        match stream.next().await {
+            Some(Ok(Message::Text(text))) => {
+                let value: Value = serde_json::from_str(&text).map_err(|_| Error::Protocol)?;
+                return match value["type"].as_str() {
+                    Some(_) => Ok(value),
+                    None => Err(Error::Protocol),
+                };
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            _ => return Err(Error::Disconnected),
+        }
+    }
+}
+
+async fn emit(events: &mpsc::Sender<Event>, event: Event) -> Result<(), Error> {
+    timeout(WITHIN, events.send(event)).await.map_err(|_| Error::Backpressure)?.map_err(|_| Error::Disconnected)
+}
+
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    Waiting,
+    Playing,
+    Interrupted,
+    Finished,
+}
+
+#[derive(Default)]
+struct State {
+    active: bool,
+    create: bool,
+    response: Option<String>,
+    phase: Phase,
+    // Multiple event types can report the same call. Wait for successful
+    // response completion and only execute each call id once.
+    calls: Vec<Value>,
+    delivered: HashSet<String>,
+    pending: HashSet<String>,
+}
+
+impl State {
+    fn input(&mut self, input: Input) -> Result<Value, Error> {
+        match input {
+            Input::Audio(pcm) if !pcm.is_empty() && pcm.len() <= 96_000 && pcm.len().is_multiple_of(2) => {
+                Ok(json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(pcm)}))
+            }
+            Input::Text(text) if !text.trim().is_empty() && text.len() <= super::MAX_TEXT_BYTES => {
+                self.create = true;
+                Ok(
+                    json!({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
+                )
+            }
+            Input::ToolResult { id, output, respond } if self.pending.remove(&id) => {
+                self.create = respond;
+                Ok(
+                    json!({"type":"conversation.item.create","item":{"type":"function_call_output","call_id":id,"output":output.to_string()}}),
+                )
+            }
+            Input::Truncate { item, played_ms } if !item.is_empty() && item.len() <= 256 => {
+                Ok(json!({"type":"conversation.item.truncate","item_id":item,"content_index":0,"audio_end_ms":played_ms}))
+            }
+            _ => Err(Error::InvalidInput),
+        }
+    }
+
+    fn collect(&mut self, item: &Value) -> Result<(), Error> {
+        if item["status"].as_str().is_some_and(|s| s != "completed") {
+            return Ok(());
+        }
+        if self.calls.len() >= 128 || item.to_string().len() > 65_536 {
+            return Err(Error::Protocol);
+        }
+        self.calls.push(item.clone());
+        Ok(())
+    }
+
+    async fn finish(&mut self, response: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+        self.active = false;
+        let interrupted = self.phase == Phase::Interrupted;
+        self.phase = Phase::Finished;
+        if interrupted || matches!(response["status"].as_str(), Some("cancelled" | "canceled")) {
+            self.calls.clear();
+            return Ok(());
+        }
+        if response["status"] != "completed" {
+            return Err(Error::Refused);
+        }
+        for item in response["output"].as_array().into_iter().flatten().filter(|i| i["type"] == "function_call") {
+            self.collect(item)?;
+        }
+        for item in self.calls.drain(..) {
+            let id = item["call_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).ok_or(Error::Protocol)?.to_owned();
+            if self.delivered.len() >= 4096 || self.pending.len() >= 128 {
+                return Err(Error::Protocol);
+            }
+            if !self.delivered.insert(id.clone()) {
+                continue;
+            }
+            let name = item["name"].as_str().ok_or(Error::Protocol)?.to_owned();
+            let arguments: Value = serde_json::from_str(item["arguments"].as_str().ok_or(Error::Protocol)?).map_err(|_| Error::Protocol)?;
+            if !arguments.is_object() {
+                return Err(Error::Protocol);
+            }
+            self.pending.insert(id.clone());
+            emit(events, Event::ToolCall { id, name, arguments }).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle(&mut self, e: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+        let kind = e["type"].as_str().ok_or(Error::Protocol)?;
+        let response = e["response_id"].as_str().or_else(|| e["response"]["id"].as_str());
+        if kind.starts_with("response.") && kind != "response.created" {
+            let stale = matches!((response, self.response.as_deref()), (Some(a), Some(b)) if a != b);
+            if stale || self.phase == Phase::Finished || (self.phase == Phase::Interrupted && kind != "response.done") {
+                return Ok(());
+            }
+        }
+        let event = match kind {
+            "error" => {
+                // Text or tool results can race an automatic VAD response.
+                // Defer only response creation. Never resend the original item.
+                let message = e["error"]["message"].as_str().or_else(|| e["error"].as_str()).unwrap_or_default();
+                if message.starts_with("Conversation already has an active response in progress:") {
+                    self.active = true;
+                    self.create = true;
+                    return Ok(());
+                }
+                return Err(Error::Refused);
+            }
+            "response.created" => {
+                self.calls.clear();
+                self.phase = Phase::Playing;
+                self.response = response.map(str::to_owned);
+                self.active = true;
+                return Ok(());
+            }
+            "input_audio_buffer.speech_started" => {
+                // Server VAD already cancels the response. Its late audio and
+                // tool calls must not reach the next turn.
+                if self.active {
+                    self.phase = Phase::Interrupted;
+                }
+                self.calls.clear();
+                emit(events, Event::Speech(true)).await?;
+                Event::Clear
+            }
+            "input_audio_buffer.speech_stopped" => Event::Speech(false),
+            "response.output_audio.delta" | "response.audio.delta" => {
+                let delta = e["delta"].as_str().or_else(|| e["data"].as_str()).ok_or(Error::Protocol)?;
+                let pcm = STANDARD.decode(delta).map_err(|_| Error::Protocol)?;
+                if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
+                    return Err(Error::Protocol);
+                }
+                Event::Audio { item: e["item_id"].as_str().map(str::to_owned), pcm }
+            }
+            "response.output_audio_transcript.delta" | "response.audio_transcript.delta" => {
+                Event::TranscriptDelta(e["delta"].as_str().ok_or(Error::Protocol)?.to_owned())
+            }
+            "response.output_audio_transcript.done"
+            | "response.audio_transcript.done"
+            | "conversation.item.input_audio_transcription.completed" => {
+                let Some(text) = e["transcript"].as_str() else { return Ok(()) };
+                Event::Transcript { assistant: kind.starts_with("response."), text: text.to_owned() }
+            }
+            "response.function_call_arguments.done" if e.get("name").is_some() => return self.collect(e),
+            "response.output_item.done" if e["item"]["type"] == "function_call" => return self.collect(&e["item"]),
+            "response.done" => return self.finish(&e["response"], events).await,
+            _ => return Ok(()),
+        };
+        emit(events, event).await
+    }
+}
+
+#[cfg(test)]
+mod tests;

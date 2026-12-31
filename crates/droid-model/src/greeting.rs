@@ -50,6 +50,10 @@ impl Greeting {
         self.spoke = true;
     }
 
+    pub(super) fn prompt(&self) -> String {
+        format!("Say this now, word for word, and nothing else: {}", self.text)
+    }
+
     /// Some of what the model says, in words.
     pub(super) fn said(&mut self, words: &str) {
         // Words come after the voice: once it was asked again, these may be the last ones of what it said before.
@@ -76,7 +80,7 @@ impl Greeting {
         self.stage = Stage::Second;
         self.spoke = false;
         self.heard.clear();
-        Verdict::Ask(format!("Say this now, word for word, and nothing else: {}", self.text))
+        Verdict::Ask(self.prompt())
     }
 }
 

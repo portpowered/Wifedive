@@ -167,6 +167,8 @@ pub struct Plan {
     pub talks: bool,
     /// What viewers are reached through.
     pub relay: Option<RelayConfig>,
+    /// A voice provider in place of GPT-Live.
+    pub voice_model: Option<Arc<dyn Model>>,
 }
 
 impl Default for Plan {
@@ -187,6 +189,7 @@ impl Default for Plan {
             greeting: None,
             talks: false,
             relay: None,
+            voice_model: None,
         }
     }
 }
@@ -219,7 +222,7 @@ impl Rig {
             greeting: plan.greeting.map(Into::into),
             ask_for_name: plan.name.is_empty(),
             api_url: String::new(),
-            model_runtime: if plan.talks { "GPT_LIVE" } else { "SCRIPTED" }.into(),
+            model_runtime: plan.voice_model.as_ref().map_or(if plan.talks { "GPT_LIVE" } else { "SCRIPTED" }, |m| m.runtime()).into(),
             model_url: String::new(),
             folder: folder.path().to_owned(),
             portos_token: String::new(),
@@ -227,6 +230,7 @@ impl Rig {
             chatgpt_token: String::new(),
             chatgpt_account: String::new(),
             relay: plan.relay.clone(),
+            grok: None,
             voice_folder: None,
             microphone: plan.microphone,
             recording: !plan.talks,
@@ -266,7 +270,7 @@ impl Rig {
         rig.port_os.place_calls_with(rig.live.placer());
         let deps = Deps {
             control: Arc::new(rig.port_os.clone()),
-            model: if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) },
+            model: plan.voice_model.clone().unwrap_or_else(|| if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) }),
             driver: Arc::new(rig.device.clone()),
             home: Arc::clone(&rig.street) as _,
             voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),

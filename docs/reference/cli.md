@@ -65,7 +65,9 @@ Usage: portos agent [OPTIONS] <COMMAND>
 
 Commands:
   usage        Show ChatGPT plan usage, reset times and credits from the running droid
-  doctor       Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
+  grok-login   Sign in to Grok with an X or Grok account, then select Grok Voice
+  grok-logout  Remove the Grok account credential from this profile
+  doctor       Check the selected voice runtime and plugin. Exit 69 if a requirement is missing
   setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
   avatar       Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
   wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
@@ -93,10 +95,38 @@ Options:
   -h, --help          Print help
 ```
 
+## `portos agent grok-login`
+
+```text
+Sign in to Grok with an X or Grok account, then select Grok Voice
+
+Usage: portos agent grok-login [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent grok-logout`
+
+```text
+Remove the Grok account credential from this profile
+
+Usage: portos agent grok-logout [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
 ## `portos agent doctor`
 
 ```text
-Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
+Check the selected voice runtime and plugin. Exit 69 if a requirement is missing
 
 Usage: portos agent doctor [OPTIONS]
 

@@ -8,6 +8,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- [Grok Voice](docs/guides/agent-avatar.md#grok-voice) in setup and Droid settings. Choose the model,
+  voice, speed, instructions and search options. The headless droid runner can use the same voice
+  implementation with `MODEL_RUNTIME=GROK_VOICE`.
+
 - The Skydive protocol is written down for clients in other languages: `api/skydive/` has an OpenAPI file for the
   call that creates or re-establishes a session, an AsyncAPI file for every message on the data channel, and a
   profile of the WebRTC connection, with a description of every field. There is a
@@ -132,6 +136,15 @@ Each release also calls out every change to permissions, data retention, network
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
+
+- Selecting Grok authorizes direct connections to xAI for key verification and speech. The agent
+  plugin uses either the instance secret `xai-api-key` or a refreshable device authorization
+  grant stored in `private/xai/credential`. Account sign-in contacts `auth.x.ai` and requires
+  a configured public client. Grok receives microphone audio, typed prompts,
+  voice instructions and tool results. Camera and screen input stay off. Web and X search and
+  conversation resumption are enabled by default on Desktop. Resumption allows up to 30 minutes
+  of server-side context retention. The shared Rust provider uses the workspace's existing HTTPS,
+  TLS, WebSocket and audio encoding dependencies. No Port OS Cloud link is required.
 
 - With `transport=tcp`, `skydive-roborock` opens a TCP connection to the TURN relay you name. It is
   not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password

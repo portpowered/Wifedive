@@ -33,6 +33,13 @@ pub fn offline_checks(home: &Home) -> Vec<Value> {
             let secrets = FileSecrets::new(home);
             for (id, inst) in desired.instances.iter().filter(|(_, i)| i.spec.instance.enabled) {
                 for name in &inst.plugin.manifest.permissions.secrets {
+                    // The agent only requests the xAI credential for Grok calls.
+                    if inst.plugin.manifest.plugin.id == "agent"
+                        && name == "xai-api-key"
+                        && (inst.config["voice"] != "grok" || inst.config["grok_auth"] == "account")
+                    {
+                        continue;
+                    }
                     if secrets.is_set(id, name) {
                         checks.push(check("secrets", "ok", format!("{id}: {name} is set")));
                     } else {

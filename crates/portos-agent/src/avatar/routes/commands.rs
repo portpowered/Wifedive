@@ -31,6 +31,9 @@ pub(super) async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut 
         "/v1/ended" => match body.trim_ascii() {
             b"" => AvatarRequest::Ended,
             b"hang-up" => AvatarRequest::HangUp,
+            id if id.starts_with(b"s-") && id.len() <= 24 && id[2..].iter().all(u8::is_ascii_digit) => {
+                AvatarRequest::StreamEnded(String::from_utf8_lossy(id).into_owned())
+            }
             _ => {
                 http::status(stream, 400).await;
                 return Done::Respond;

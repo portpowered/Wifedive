@@ -21,6 +21,9 @@ use http::{Head, ReadError};
 pub(super) async fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = stream.set_nodelay(true);
     match http::read_head(&mut stream).await {
+        Ok(head) if head.path == "/v1/voice" && shared.authorized(&head) => {
+            super::voice::upgrade(stream, shared, head).await;
+        }
         Ok(head) => {
             if route(&mut stream, shared, head).await == Done::Respond {
                 linger(&mut stream).await;

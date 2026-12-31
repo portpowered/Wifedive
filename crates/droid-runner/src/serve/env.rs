@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use droid_model::Effort;
 use portos_cloud::Endpoints;
+use portos_voice::grok;
 use serde::Deserialize;
 use time::OffsetDateTime;
 
@@ -29,6 +30,83 @@ fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
 
 /// The runtime whose calls Port OS places.
 pub const GPT_LIVE: &str = "GPT_LIVE";
+/// An audio-only session authenticated by the runner.
+pub const GROK_VOICE: &str = "GROK_VOICE";
+
+#[derive(Clone)]
+pub struct GrokSettings {
+    pub(super) auth: GrokAuth,
+    pub(super) config: grok::Config,
+}
+
+#[derive(Clone)]
+pub(super) enum GrokAuth {
+    ApiKey(String),
+    Account(PathBuf),
+}
+
+impl GrokAuth {
+    fn read(get: impl Fn(&str) -> Option<String>) -> Result<Self, EnvError> {
+        let key = get("XAI_API_KEY").filter(|v| !v.trim().is_empty());
+        let dir = get("GROK_ACCOUNT_DIR").filter(|v| !v.trim().is_empty());
+        match get("GROK_AUTH").as_deref().map(str::trim) {
+            None | Some("" | "api_key") => {
+                if dir.is_some() {
+                    return Err(wrong("GROK_ACCOUNT_DIR", "requires GROK_AUTH=account"));
+                }
+                key.map(Self::ApiKey).ok_or_else(|| wrong("XAI_API_KEY", "is not set"))
+            }
+            Some("account") => {
+                if key.is_some() {
+                    return Err(wrong("XAI_API_KEY", "must be unset with GROK_AUTH=account"));
+                }
+                let private = PathBuf::from(dir.ok_or_else(|| wrong("GROK_ACCOUNT_DIR", "is not set"))?);
+                if !private.is_absolute() || !grok::profile::account_set(&private) {
+                    return Err(wrong("GROK_ACCOUNT_DIR", "must be an absolute path to a signed-in Grok profile"));
+                }
+                Ok(Self::Account(private))
+            }
+            _ => Err(wrong("GROK_AUTH", "must be api_key or account")),
+        }
+    }
+}
+
+fn switch(value: Option<String>, variable: &'static str, default: bool) -> Result<bool, EnvError> {
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(default),
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(_) => Err(wrong(variable, "must be on or off")),
+    }
+}
+
+impl GrokSettings {
+    fn read(get: impl Fn(&str) -> Option<String>) -> Result<Self, EnvError> {
+        let choice = |name, valid: fn(&str) -> bool, default: &str| {
+            let value = get(name).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| default.to_owned());
+            if valid(&value) { Ok(value) } else { Err(wrong(name, "is not a supported Grok option")) }
+        };
+        let auth = GrokAuth::read(&get)?;
+        let speed = get("GROK_SPEED")
+            .filter(|s| !s.trim().is_empty())
+            .map_or(Some(1.0), |s| s.trim().parse::<f64>().ok())
+            .filter(|v| (0.7..=1.5).contains(v))
+            .ok_or_else(|| wrong("GROK_SPEED", "must be between 0.7 and 1.5"))?;
+        let config = grok::Config {
+            model: Some(choice("GROK_MODEL", |v| grok::MODELS.contains(&v), grok::DEFAULT_MODEL)?),
+            voice: Some(choice("GROK_VOICE", grok::valid_voice, grok::DEFAULT_VOICE)?),
+            reasoning_effort: Some(choice("GROK_REASONING_EFFORT", |v| matches!(v, "none" | "high"), "none")?),
+            speed,
+            // Each visit is one call. Search may send visitor details out of the conversation.
+            resumption: false,
+            web_search: switch(get("GROK_WEB_SEARCH"), "GROK_WEB_SEARCH", false)?,
+            x_search: switch(get("GROK_X_SEARCH"), "GROK_X_SEARCH", false)?,
+            live_transcript: switch(get("GROK_LIVE_TRANSCRIPT"), "GROK_LIVE_TRANSCRIPT", true)?,
+            ..grok::Config::default()
+        };
+        Ok(Self { auth, config })
+    }
+}
 
 /// `RUN_CONFIG`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -123,6 +201,7 @@ pub struct RunEnv {
     pub report_token: String,
     pub chatgpt_token: String,
     pub chatgpt_account: String,
+    pub grok: Option<GrokSettings>,
     pub relay: Option<RelayConfig>,
     /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
     pub voice_folder: Option<PathBuf>,
@@ -170,11 +249,7 @@ impl RunEnv {
                 (false, false) => Err(wrong(variable, "must be an https address")),
             }
         };
-        let on = |variable: &'static str| match get(variable).as_deref().map(str::trim) {
-            None | Some("" | "on") => Ok(true),
-            Some("off") => Ok(false),
-            Some(_) => Err(wrong(variable, "must be on or off")),
-        };
+        let on = |variable: &'static str| switch(get(variable), variable, true);
         let config: RawConfig =
             serde_json::from_str(&need("RUN_CONFIG")?).map_err(|e| wrong("RUN_CONFIG", format!("is not readable ({:?})", e.classify())))?;
         let effort = match config.effort.as_deref().filter(|name| !name.is_empty()) {
@@ -199,9 +274,16 @@ impl RunEnv {
         if !file_name(&model_runtime) {
             return Err(wrong("MODEL_RUNTIME", "is not a model's name"));
         }
-        // Port OS places its calls: the run gets neither an address nor a sign-in for it.
-        let through_port_os = model_runtime == GPT_LIVE;
-        let sign_in = |variable| if through_port_os { Ok(String::new()) } else { need(variable) };
+        let talks = matches!(model_runtime.as_str(), GPT_LIVE | GROK_VOICE);
+        let sign_in = |variable| if talks { Ok(String::new()) } else { need(variable) };
+        let grok = if model_runtime == GROK_VOICE {
+            if loopback.is_some() {
+                return Err(wrong("MODEL_RUNTIME", "would contact an external voice service in a loopback test"));
+            }
+            Some(GrokSettings::read(&get)?)
+        } else {
+            None
+        };
         Ok(RunEnv {
             run_id: need("RUN_ID")?,
             run_number: need("RUN_NUMBER")?.parse().map_err(|_| wrong("RUN_NUMBER", "is not a number"))?,
@@ -224,18 +306,19 @@ impl RunEnv {
             greeting: written(config.greeting),
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
-            model_url: if through_port_os { String::new() } else { address("MODEL_URL")? },
+            model_url: if talks { String::new() } else { address("MODEL_URL")? },
             model_runtime,
             folder: need("AGENT_FOLDER")?.into(),
             portos_token: need("PORTOS_TOKEN")?,
             report_token: need("PORTOS_REPORT_TOKEN")?,
             chatgpt_token: sign_in("CHATGPT_ACCESS_TOKEN")?,
             chatgpt_account: sign_in("CHATGPT_ACCOUNT_ID")?,
+            grok,
             relay: relay(&need("RELAY_CREDENTIALS")?)?,
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             microphone: on("MICROPHONE")?,
             // What a visitor says and does is not kept.
-            recording: on("RECORDING")? && !through_port_os,
+            recording: on("RECORDING")? && !talks,
             loopback,
         })
     }
@@ -253,6 +336,12 @@ impl RunEnv {
         ];
         if let Some(relay) = &self.relay {
             all.extend([relay.credentials.username.as_str(), relay.credentials.password.as_str()]);
+        }
+        if let Some(settings) = &self.grok {
+            match &settings.auth {
+                GrokAuth::ApiKey(key) => all.push(key),
+                GrokAuth::Account(private) => all.extend(private.to_str()),
+            }
         }
         // One that this run was not given.
         all.retain(|secret| !secret.is_empty());
@@ -399,6 +488,78 @@ mod tests {
         assert!(!env.recording && env.chatgpt_token.is_empty());
         vars.insert("MODEL_RUNTIME", "SKYDIVE".into());
         assert!(read(&vars, false).is_err(), "another one needs them");
+    }
+
+    #[test]
+    fn grok_uses_only_its_own_credentials_and_voice_settings() {
+        let mut vars = variables();
+        for name in ["MODEL_URL", "CHATGPT_ACCESS_TOKEN", "CHATGPT_ACCOUNT_ID"] {
+            vars.remove(name);
+        }
+        vars.extend([("MODEL_RUNTIME", GROK_VOICE.into()), ("RECORDING", "on".into())]);
+        assert_eq!(read(&vars, false).unwrap_err().variable, "XAI_API_KEY");
+        vars.insert("XAI_API_KEY", "SECRETvoice".into());
+        let env = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(env.secrets().contains(&"SECRETvoice") && !format!("{env:?}").contains("SECRET"));
+        assert!(!env.recording && env.model_url.is_empty() && env.chatgpt_token.is_empty() && env.chatgpt_account.is_empty());
+        let selected = |env: RunEnv| env.grok.unwrap_or_else(|| unreachable!("no Grok config")).config;
+        let config = selected(env);
+        assert_eq!(config.model.as_deref(), Some(grok::DEFAULT_MODEL));
+        assert_eq!(config.voice.as_deref(), Some(grok::DEFAULT_VOICE));
+        assert!(config.live_transcript && !config.resumption && !config.web_search && !config.x_search);
+        vars.extend([
+            ("GROK_AUTH", "api_key".into()),
+            ("GROK_VOICE", "ara".into()),
+            ("GROK_MODEL", "grok-voice-3.0".into()),
+            ("GROK_SPEED", "0.75".into()),
+            ("GROK_WEB_SEARCH", "on".into()),
+            ("GROK_REASONING_EFFORT", "high".into()),
+            ("GROK_LIVE_TRANSCRIPT", "off".into()),
+        ]);
+        let config = selected(read(&vars, false).unwrap_or_else(|e| unreachable!("{e}")));
+        assert_eq!(config.voice.as_deref(), Some("ara"));
+        assert_eq!(config.model.as_deref(), Some("grok-voice-3.0"));
+        assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
+        assert!(!config.live_transcript && config.web_search && !config.x_search);
+        assert_eq!(config.speed.to_bits(), 0.75f64.to_bits());
+        assert_eq!(read(&vars, true).unwrap_err().variable, "MODEL_RUNTIME");
+        for variable in ["GROK_AUTH", "GROK_MODEL", "GROK_VOICE", "GROK_SPEED", "GROK_REASONING_EFFORT", "GROK_X_SEARCH"] {
+            let mut bad = vars.clone();
+            bad.insert(variable, "SECRET".into());
+            let error = read(&bad, false).unwrap_err();
+            assert!(error.variable == variable && !error.to_string().contains("SECRET"));
+        }
+    }
+
+    #[test]
+    fn a_grok_account_requires_an_explicit_profile_and_never_falls_back_to_a_key() {
+        let mut vars = variables();
+        vars.extend([("MODEL_RUNTIME", GROK_VOICE.into()), ("GROK_AUTH", "account".into())]);
+        assert_eq!(read(&vars, false).unwrap_err().variable, "GROK_ACCOUNT_DIR");
+        let root = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        let private = root.path().join("SECRETprofile");
+        let path = private.to_str().unwrap_or_else(|| unreachable!("profile path"));
+        vars.insert("GROK_ACCOUNT_DIR", path.into());
+        let missing = read(&vars, false).unwrap_err();
+        assert!(missing.variable == "GROK_ACCOUNT_DIR" && !missing.to_string().contains("SECRET"));
+        let grant = grok::account::Account {
+            id: "test".into(),
+            client_id: "test-client".into(),
+            access_token: "SECRETaccess".into(),
+            refresh_token: "SECRETrefresh".into(),
+            expires_at: u64::MAX,
+        };
+        grok::profile::save(&private, &grant).unwrap_or_else(|e| unreachable!("{e}"));
+        let env = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(env.secrets().contains(&path) && !format!("{env:?}").contains("SECRET"));
+        assert!(matches!(env.grok.map(|s| s.auth), Some(GrokAuth::Account(dir)) if dir == private));
+        vars.insert("XAI_API_KEY", "SECRETkey".into());
+        let conflict = read(&vars, false).unwrap_err();
+        assert!(conflict.variable == "XAI_API_KEY" && !conflict.to_string().contains("SECRET"));
+        vars.remove("GROK_AUTH");
+        assert_eq!(read(&vars, false).unwrap_err().variable, "GROK_ACCOUNT_DIR");
+        vars.remove("XAI_API_KEY");
+        assert_eq!(read(&vars, false).unwrap_err().variable, "GROK_ACCOUNT_DIR");
     }
 
     #[test]

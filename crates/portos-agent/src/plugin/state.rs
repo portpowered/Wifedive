@@ -56,7 +56,7 @@ impl Actor {
         for effect in effects {
             match effect {
                 Effect::Show(state) => {
-                    if matches!(state, State::Idle | State::Thinking) {
+                    if matches!(state, State::Idle | State::Thinking) || (self.stream.is_some() && self.frame.state == "error") {
                         self.frame.caption = None;
                         self.frame.caption_spoken = false;
                     }
@@ -126,7 +126,8 @@ impl Actor {
         self.frame.session = self.machine.session().map(str::to_owned);
         self.frame.reason = if matches!(state, State::Error(_)) { self.failure.clone() } else { None };
         self.frame.login = self.login.clone();
-        self.frame.voice = self.settings.voice.codex_call() && self.brain.is_some();
+        self.frame.pcm = self.stream.is_some();
+        self.frame.voice = self.frame.pcm || (self.settings.voice.codex_call() && self.brain.is_some());
         self.frame.camera = self.settings.sees();
         self.frame.camera_stills = self.settings.stills();
         self.frame.wake_word = self.wake_loop.is_some();

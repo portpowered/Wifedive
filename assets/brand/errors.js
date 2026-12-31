@@ -147,6 +147,36 @@
       what: "Port OS Wifedive couldn't save whether the droid may use the camera.",
       fix: "Try again. If it keeps failing, update Port OS Wifedive: an older droid can't take the change.",
     },
+    VOICE_CALL_ACTIVE: {
+      title: "A call is still running",
+      what: "Your current voice is still selected.",
+      fix: "End the call, then save your settings again.",
+    },
+    CODEX_SIGN_IN_REQUIRED: {
+      title: "Sign in to ChatGPT first",
+      what: "Grok is still selected.",
+      fix: "Sign in to Codex and run `portos agent setup --copy-codex-auth` for this profile, then save again.",
+    },
+    GROK_SIGNIN_EXPIRED: {
+      title: "Sign in to Grok",
+      what: "Grok needs a new sign-in for this profile.",
+      fix: "Open Droid settings and sign in with your X or Grok account.",
+    },
+    GROK_SIGNIN_DENIED: {
+      title: "Grok sign-in was declined",
+      what: "Your previous sign-in is unchanged.",
+      fix: "Start sign-in again when you're ready.",
+    },
+    GROK_ACCOUNT_STORE: {
+      title: "Couldn't access the Grok account",
+      what: "The private account file is unavailable.",
+      fix: "Close other sign-in attempts and check the profile's permissions.",
+    },
+    GROK_UNREACHABLE: {
+      title: "Couldn't reach xAI",
+      what: "Port OS couldn't verify the voice list.",
+      fix: "Check your connection and verify the key again.",
+    },
     SETTINGS_NOT_SAVED: {
       title: "Couldn't save your settings",
       what: "Port OS Wifedive couldn't save the droid's settings. Your changes are still here.",
@@ -320,6 +350,26 @@
       title: "The droid took too long",
       what: "Codex didn't finish its answer in time.",
       fix: "Check whether the droid already did what you asked, then try again.",
+    },
+    GROK_KEY_REQUIRED: {
+      title: "Grok Voice needs an API key",
+      what: "The xAI key is missing or the service rejected it.",
+      fix: "Open Droid settings to check the key setup, then try calling again.",
+    },
+    GROK_KEY_REJECTED: {
+      title: "The xAI key was rejected",
+      what: "Grok couldn't authenticate with this key.",
+      fix: "Replace the API key in Droid settings.",
+    },
+    GROK_KEY_CHANGED: {
+      title: "The xAI key changed",
+      what: "The previous call ended to keep its conversation private.",
+      fix: "Start a new call to use the new key.",
+    },
+    GROK_PLAN_REFUSED: {
+      title: "Grok Voice access denied",
+      what: "The xAI account or key lacks voice access.",
+      fix: "Check your plan or use another key in Droid settings.",
     },
     CALL_FAILED: {
       title: "Couldn't connect",

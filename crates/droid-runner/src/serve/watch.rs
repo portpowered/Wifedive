@@ -393,10 +393,10 @@ impl CallWatch {
         self.calling.is_some()
     }
 
-    /// Says something to the model; false when there is nobody to hear it. One that the call is too
+    /// Says something to the model; false when it cannot fit or there is nobody to hear it. One that the call is too
     /// slow to take now is said as soon as it can be.
     pub fn say(&mut self, text: &str) -> bool {
-        self.call.as_mut().is_some_and(|c| c.say(text))
+        text.len() <= self.model.max_text_bytes() && self.call.as_mut().is_some_and(|c| c.say(text))
     }
 
     /// How the open call was when it last answered.

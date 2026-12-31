@@ -3,7 +3,7 @@
 //! default, the limits, the voices and reasoning efforts offered, and the
 //! check made before a value is written.
 //!
-//! Plain data and `serde_json` only: the tray compiles this file too
+//! Plain data, the shared voice catalogue and `serde_json`: the tray compiles this file too
 //! (`#[path]`), so it checks a change field by field without linking the
 //! droid's crate. `Settings::from_config` makes the same
 //! checks on what it reads.
@@ -13,7 +13,19 @@
 //! changed): it applies from the next call, thread or turn. A call that is
 //! up when it changes ends.
 
+use portos_voice::grok;
 use serde_json::{Value, json};
+
+/// This credential is an instance secret, never an editable setting.
+pub const GROK_KEY: &str = "xai-api-key";
+
+/// The Grok Voice models and reasoning levels offered in Droid settings.
+pub const GROK_MODELS: &[&str] = grok::MODELS;
+pub const GROK_AUTH: &[&str] = &["account", "api_key"];
+pub const GROK_EFFORTS: &[&str] = &["none", "high"];
+pub const GROK_INSTRUCTIONS_MAX: usize = 4000;
+pub const GROK_SPEED_MIN: f64 = 0.7;
+pub const GROK_SPEED_MAX: f64 = 1.5;
 
 /// The most characters `live_instructions` may have.
 pub const LIVE_INSTRUCTIONS_MAX: usize = 4000;
@@ -49,6 +61,7 @@ pub const FALLBACK_REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral
 pub enum Kind {
     Text,
     Bool,
+    Number,
     /// A whole number of seconds.
     Seconds,
 }
@@ -66,11 +79,22 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "voice", kind: Kind::Text },
     Setting { key: "voice_name", kind: Kind::Text },
     Setting { key: "live_instructions", kind: Kind::Text },
+    Setting { key: "grok_auth", kind: Kind::Text },
+    Setting { key: "grok_model", kind: Kind::Text },
+    Setting { key: "grok_voice", kind: Kind::Text },
+    Setting { key: "grok_reasoning_effort", kind: Kind::Text },
+    Setting { key: "grok_instructions", kind: Kind::Text },
+    Setting { key: "grok_speed", kind: Kind::Number },
+    Setting { key: "grok_live_transcript", kind: Kind::Bool },
+    Setting { key: "grok_resumption", kind: Kind::Bool },
+    Setting { key: "grok_web_search", kind: Kind::Bool },
+    Setting { key: "grok_x_search", kind: Kind::Bool },
     Setting { key: "codex_instructions", kind: Kind::Text },
     Setting { key: "model", kind: Kind::Text },
     Setting { key: "codex_reasoning_effort", kind: Kind::Text },
     Setting { key: "camera", kind: Kind::Bool },
     Setting { key: "sounds", kind: Kind::Bool },
+    Setting { key: "grok_session_idle_seconds", kind: Kind::Seconds },
     Setting { key: "session_idle_seconds", kind: Kind::Seconds },
 ];
 
@@ -86,9 +110,15 @@ pub fn setting(key: &str) -> Option<Setting> {
 pub fn default(key: &str) -> Value {
     match key {
         "voice" => json!("live"),
-        "live_instructions" | "codex_instructions" => json!(""),
+        "grok_auth" => json!("api_key"),
+        "grok_model" => json!(grok::DEFAULT_MODEL),
+        "grok_voice" => json!(grok::DEFAULT_VOICE),
+        "grok_reasoning_effort" => json!("none"),
+        "grok_speed" => json!(1.0),
+        "live_instructions" | "grok_instructions" | "codex_instructions" => json!(""),
         "camera" => json!(false),
-        "sounds" => json!(true),
+        "sounds" | "grok_live_transcript" | "grok_resumption" | "grok_web_search" | "grok_x_search" => json!(true),
+        "grok_session_idle_seconds" => json!(20),
         "session_idle_seconds" => json!(30),
         _ => Value::Null,
     }
@@ -141,6 +171,7 @@ pub fn check(key: &str, value: &Value) -> Result<(), Invalid> {
     match setting.kind {
         Kind::Text if !value.is_string() => return Err(invalid(key, "SETTING_TYPE_INVALID", format!("{key} must be text"))),
         Kind::Bool if !value.is_boolean() => return Err(invalid(key, "SETTING_TYPE_INVALID", format!("{key} must be true or false"))),
+        Kind::Number if !value.is_number() => return Err(invalid(key, "SETTING_TYPE_INVALID", format!("{key} must be a number"))),
         Kind::Seconds if !value.is_u64() => {
             return Err(invalid(key, "SETTING_TYPE_INVALID", format!("{key} must be a whole number of seconds")));
         }
@@ -148,9 +179,25 @@ pub fn check(key: &str, value: &Value) -> Result<(), Invalid> {
     }
     let text = value.as_str().unwrap_or_default();
     match key {
-        "voice" if !matches!(text, "live" | "realtime" | "wifedive" | "off") => {
-            Err(invalid(key, "VOICE_INVALID", format!("voice {text:?} is not live, realtime, wifedive or off")))
+        "voice" if !matches!(text, "live" | "realtime" | "grok" | "wifedive" | "off") => {
+            Err(invalid(key, "VOICE_INVALID", format!("voice {text:?} is not live, realtime, grok, wifedive or off")))
         }
+        "grok_auth" if !GROK_AUTH.contains(&text) => {
+            Err(invalid(key, "GROK_AUTH_INVALID", "Choose account or api_key for Grok authentication."))
+        }
+        "grok_model" if !GROK_MODELS.contains(&text) => {
+            Err(invalid(key, "GROK_MODEL_INVALID", format!("Choose a Grok Voice model from {}.", GROK_MODELS.join(", "))))
+        }
+        "grok_voice" if !grok::valid_voice(text) => {
+            Err(invalid(key, "GROK_VOICE_INVALID", "Choose a Grok voice or enter a valid custom voice ID."))
+        }
+        "grok_speed" if !(GROK_SPEED_MIN..=GROK_SPEED_MAX).contains(&value.as_f64().unwrap_or_default()) => {
+            Err(invalid(key, "GROK_SPEED_INVALID", format!("Grok speed must be from {GROK_SPEED_MIN} to {GROK_SPEED_MAX}.")))
+        }
+        "grok_reasoning_effort" if !GROK_EFFORTS.contains(&text) => {
+            Err(invalid(key, "GROK_REASONING_EFFORT_INVALID", "Choose none or high for Grok reasoning effort."))
+        }
+        "grok_instructions" => too_long(key, "GROK_INSTRUCTIONS_TOO_LONG", text, GROK_INSTRUCTIONS_MAX),
         "voice_name" if !is_voice_name(text) => {
             Err(invalid(key, "VOICE_NAME_INVALID", format!("voice_name {text:?} is not a voice name (lowercase letters, such as juniper)")))
         }
@@ -164,8 +211,10 @@ pub fn check(key: &str, value: &Value) -> Result<(), Invalid> {
             "REASONING_EFFORT_INVALID",
             format!("codex_reasoning_effort {text:?} is not one of {}", REASONING_EFFORTS.join(", ")),
         )),
-        "session_idle_seconds" if !(SESSION_IDLE_MIN..=SESSION_IDLE_MAX).contains(&value.as_u64().unwrap_or(0)) => {
-            Err(invalid(key, "SESSION_IDLE_INVALID", format!("session_idle_seconds must be from {SESSION_IDLE_MIN} to {SESSION_IDLE_MAX}")))
+        "session_idle_seconds" | "grok_session_idle_seconds"
+            if !(SESSION_IDLE_MIN..=SESSION_IDLE_MAX).contains(&value.as_u64().unwrap_or(0)) =>
+        {
+            Err(invalid(key, "SESSION_IDLE_INVALID", format!("{key} must be from {SESSION_IDLE_MIN} to {SESSION_IDLE_MAX}")))
         }
         _ => Ok(()),
     }
@@ -187,6 +236,11 @@ pub fn parse(key: &str, text: &str) -> Result<Option<Value>, Invalid> {
     }
     let value = match setting.kind {
         Kind::Text => json!(text),
+        Kind::Number => json!(text.trim().parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| invalid(
+            key,
+            "SETTING_TYPE_INVALID",
+            format!("{key} must be a number")
+        ))?),
         Kind::Bool => match text.trim() {
             "true" | "on" | "yes" => json!(true),
             "false" | "off" | "no" => json!(false),
@@ -219,6 +273,16 @@ mod tests {
         assert_eq!(parse("voice_name", "  ").unwrap(), None);
         assert_eq!(parse("voice", "").unwrap(), None);
         assert_eq!(parse("voice", "wifedive").unwrap(), Some(json!("wifedive")));
+        assert_eq!(parse("voice", "grok").unwrap(), Some(json!("grok")));
+        assert_eq!(parse("grok_auth", "account").unwrap(), Some(json!("account")));
+        assert_eq!(default("grok_auth"), "api_key");
+        assert_eq!(parse("grok_voice", "ara").unwrap(), Some(json!("ara")));
+        assert_eq!(parse("grok_voice", "custom_A1Bb98").unwrap(), Some(json!("custom_A1Bb98")));
+        assert_eq!(parse("grok_speed", "0.7").unwrap(), Some(json!(0.7)));
+        assert_eq!(parse("grok_speed", "1.5").unwrap(), Some(json!(1.5)));
+        assert_eq!(parse("grok_x_search", "off").unwrap(), Some(json!(false)));
+        assert_eq!(parse("grok_model", "").unwrap(), None);
+        assert_eq!(parse("grok_reasoning_effort", "none").unwrap(), Some(json!("none")));
         assert!(check("live_instructions", &json!("a".repeat(LIVE_INSTRUCTIONS_MAX))).is_ok());
         // Characters, not bytes.
         assert!(check("codex_instructions", &json!("é".repeat(CODEX_INSTRUCTIONS_MAX))).is_ok());
@@ -234,6 +298,14 @@ mod tests {
             ("codex_reasoning_effort", "extreme", "REASONING_EFFORT_INVALID"),
             ("voice_name", "Juniper", "VOICE_NAME_INVALID"),
             ("voice", "unsupported", "VOICE_INVALID"),
+            ("grok_model", "gpt-live", "GROK_MODEL_INVALID"),
+            ("grok_auth", "auto", "GROK_AUTH_INVALID"),
+            ("grok_voice", "juniper", "GROK_VOICE_INVALID"),
+            ("grok_speed", "1.51", "GROK_SPEED_INVALID"),
+            ("grok_speed", "0.69", "GROK_SPEED_INVALID"),
+            ("grok_speed", "NaN", "SETTING_TYPE_INVALID"),
+            ("grok_reasoning_effort", "medium", "GROK_REASONING_EFFORT_INVALID"),
+            ("grok_api_key", "secret", "SETTING_UNKNOWN"),
             ("model", "gpt 6", "MODEL_INVALID"),
             ("session_idle_seconds", "1", "SESSION_IDLE_INVALID"),
             ("session_idle_seconds", "soon", "SETTING_TYPE_INVALID"),
@@ -261,11 +333,20 @@ mod tests {
             let kind = match s.kind {
                 Kind::Text => "string",
                 Kind::Bool => "boolean",
+                Kind::Number => "number",
                 Kind::Seconds => "integer",
             };
             assert_eq!(p[s.key]["type"], kind, "{}", s.key);
         }
         assert_eq!(p["live_instructions"]["maxLength"], LIVE_INSTRUCTIONS_MAX);
+        assert!(p["voice"]["enum"].as_array().unwrap().contains(&json!("grok")));
+        assert_eq!(p["grok_model"]["enum"], json!(GROK_MODELS));
+        assert_eq!(p["grok_auth"]["enum"], json!(GROK_AUTH));
+        assert_eq!(p["grok_speed"]["minimum"], GROK_SPEED_MIN);
+        assert_eq!(p["grok_speed"]["maximum"], GROK_SPEED_MAX);
+        assert!(grok::VOICES.iter().all(|name| grok::valid_voice(name)));
+        assert_eq!(p["grok_reasoning_effort"]["enum"], json!(GROK_EFFORTS));
+        assert_eq!(p["grok_instructions"]["maxLength"], GROK_INSTRUCTIONS_MAX);
         assert_eq!(p["codex_instructions"]["maxLength"], CODEX_INSTRUCTIONS_MAX);
         assert_eq!(p["codex_reasoning_effort"]["enum"], json!(REASONING_EFFORTS));
         assert_eq!(p["session_idle_seconds"]["minimum"], SESSION_IDLE_MIN);

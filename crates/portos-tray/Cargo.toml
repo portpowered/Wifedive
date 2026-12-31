@@ -13,10 +13,12 @@ name = "portos-tray"
 path = "src/main.rs"
 
 [dependencies]
+portos-voice.workspace = true
 portos-config.workspace = true
 # Only for the per-home, user-only IPC endpoint a second launch finds the
 # first through (`ipc::tray_endpoint`, `listen`, `dial`).
 portos-runtime.workspace = true
+portos-plugin-host.workspace = true
 # The agents list (assets/agents/agents.json).
 serde.workspace = true
 serde_json.workspace = true

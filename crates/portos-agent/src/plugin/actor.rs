@@ -17,7 +17,12 @@ impl Actor {
     ) {
         let (done_tx, mut done) = mpsc::channel::<Done>(16);
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
-        self.start_codex(paths, deadlines, events_tx, &done_tx);
+        if self.stream.is_some() {
+            self.tray = Some(crate::tray::Tray::beside(&paths.portos, &paths.portos_home));
+            self.publish();
+        } else {
+            self.start_codex(paths, deadlines, events_tx, &done_tx);
+        }
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -33,7 +38,7 @@ impl Actor {
                 }
                 _ = tick.tick() => {
                     self.settle_clicks(&done_tx);
-                    if self.calls_pending > 0 {
+                    if self.calls_pending > 0 || (self.stream_task.is_some() && !self.call_connected) {
                         self.handle(Event::Activity);
                     }
                     let _ = self.try_handle(Event::Tick, &done_tx);
@@ -46,7 +51,7 @@ impl Actor {
     pub(super) fn command(&mut self, cmd: Cmd, done: &mpsc::Sender<Done>) {
         match cmd {
             Cmd::Start { text, origin, reply } => {
-                if self.brain.is_none() {
+                if self.brain.is_none() && self.stream.is_none() {
                     let _ = reply.send(Err(MachineError::NotReady));
                     return;
                 }
@@ -62,13 +67,16 @@ impl Actor {
                 let _ = reply.send(self.try_handle(Event::EndSession(id), done));
             }
             Cmd::Show { sign_in, reply } => {
-                if sign_in {
+                if sign_in && self.stream.is_none() {
                     self.request_sign_in(done);
                 }
                 self.shown += 1;
                 self.next_show = Some(self.shown);
                 self.apply(Vec::new(), None);
                 let _ = reply.send(());
+            }
+            Cmd::ListVoices { reply } if self.stream.is_some() => {
+                let _ = reply.send(Ok(super::Catalogue::fallback()));
             }
             Cmd::ListVoices { reply } => match self.brain.clone() {
                 Some(brain) => {
@@ -98,14 +106,14 @@ impl Actor {
         done: &mpsc::Sender<Done>,
     ) -> Result<(String, String), MachineError> {
         let voice = self.settings.voice;
-        let remote = origin == Origin::PortOs && voice.codex_call();
+        let remote = self.stream.is_some() || (origin == Origin::PortOs && voice.codex_call());
         let asleep = self.machine.session().is_none();
         // The last text is still waiting for its call.
         if remote && text.is_some() && self.waiting_for_call() {
             return Err(MachineError::Busy);
         }
         match (voice, text) {
-            (Voice::Realtime, Some(text)) if remote => {
+            (Voice::Realtime | Voice::Grok, Some(text)) if remote => {
                 self.try_handle(Event::Join(origin), done)?;
                 self.call_texts += 1;
                 let session = self.machine.session().unwrap_or_default().to_owned();
@@ -148,7 +156,9 @@ impl Actor {
         match req {
             // A click on a surface's button: a turn, as if the user said it.
             AvatarRequest::Action { text, reply } => {
-                let started = if self.brain.is_some() {
+                let started = if self.stream.is_some() {
+                    self.start(Some(text), Origin::User, done).map(|_| ())
+                } else if self.brain.is_some() {
                     self.try_handle(Event::StartSession { text: Some(text), origin: Origin::User }, done)
                 } else {
                     Err(MachineError::NotReady)
@@ -183,6 +193,12 @@ impl Actor {
             AvatarRequest::Speaking(on) => self.handle(Event::Speaking(on)),
             AvatarRequest::CallTextSent(id) => self.call_text_sent(id),
             AvatarRequest::CallUp => self.on_call_up(),
+            AvatarRequest::Stream { session, socket } => self.start_stream(session, *socket, done),
+            AvatarRequest::StreamEnded(session) => {
+                if self.stream.is_some() && self.machine.session() == Some(&session) {
+                    self.hung_up();
+                }
+            }
             AvatarRequest::Ended => {
                 // The peer going away does not end Codex's side of the call.
                 self.end_call();
@@ -310,6 +326,7 @@ impl Actor {
 
     pub(super) fn end_call(&mut self) {
         self.call_connected = false;
+        self.stream_task = None;
         if std::mem::take(&mut self.call_up)
             && let Some(brain) = self.brain.clone()
         {
@@ -353,7 +370,11 @@ impl Actor {
             self.call_start(None, None);
             return Ok(());
         }
-        let taken = if self.brain.is_some() { self.try_handle(Event::Wake(origin), done) } else { Err(MachineError::NotReady) };
+        let taken = if self.brain.is_some() || self.stream.is_some() {
+            self.try_handle(Event::Wake(origin), done)
+        } else {
+            Err(MachineError::NotReady)
+        };
         taken.map_err(|_| {
             let why = match self.machine.state() {
                 State::Setup(_) if self.brain.is_some() => "Sign in to ChatGPT first",

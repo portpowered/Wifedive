@@ -565,6 +565,120 @@ fn avatar_packs(th: &TestHome, good: &Path) {
     assert!(config().get("character").is_none() && config().get("vrm").is_some(), "the VRM replaces the pack");
 }
 
+#[test]
+fn changing_voice_waits_until_the_current_session_has_ended() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let home = th.path();
+    let _daemon = start_daemon(home);
+    wait_state(home, "idle");
+    let started = control(home, "start-session", &json!({}));
+    assert!(started.status.success(), "{}", text(&started));
+    let session = wait_state(home, "listening")["session-id"].clone();
+    let switch = || portos(home).env("PORTOS_ERROR_FORMAT", "json").args(["agent", "settings", "set", "voice=live"]).output().unwrap();
+    let refused = switch();
+    assert_eq!(refused.status.code(), Some(7), "{}", text(&refused));
+    assert!(text(&refused).contains("VOICE_CALL_ACTIVE"));
+    assert_eq!(droid(home)["session-id"], session);
+    let end = control(home, "end-session", &json!({"sessionId":session}));
+    assert!(end.status.success(), "{}", text(&end));
+    wait_state(home, "idle");
+    let switched = switch();
+    assert!(switched.status.success(), "{}", text(&switched));
+}
+
+#[test]
+fn grok_settings_are_independent_and_never_show_the_key() {
+    let th = home_with_droid("wake_engine = \"off\"\nvoice_name = \"juniper\"\n");
+    let settings = || {
+        let o = run(th.path(), &["--json", "agent", "settings"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert!(!text(&o).contains("test-secret-value"));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let before = settings();
+    assert_eq!(before["grokKeySet"], false);
+    assert_eq!(before["grokAccountSet"], false);
+    assert_eq!(before["defaults"]["grok_auth"], "api_key");
+    assert_eq!(before["defaults"]["grok_voice"], "eve");
+    assert_eq!(before["defaults"]["grok_model"], "grok-voice-latest");
+    assert_eq!(before["limits"]["grok_instructions"], 4000);
+    assert_eq!(before["grokEfforts"], json!(["none", "high"]));
+    assert!(before["grokModels"].as_array().unwrap().contains(&json!("grok-voice-3.0")));
+    assert!(before["voices"]["grok"].as_array().unwrap().contains(&json!("ara")));
+    let invalid = run(th.path(), &["agent", "settings", "set", "voice=grok", "grok_voice=juniper"]);
+    assert_eq!(invalid.status.code(), Some(2), "{}", text(&invalid));
+    assert_eq!(settings()["voice"], "off", "a rejected change is atomic");
+
+    for first in ["voice=off", " voice ="] {
+        let duplicate = run(th.path(), &["agent", "settings", "set", first, "voice=grok"]);
+        assert_eq!(duplicate.status.code(), Some(2), "{}", text(&duplicate));
+        assert_eq!(settings()["voice"], "off");
+    }
+    let missing = portos(th.path())
+        .env("PORTOS_ERROR_FORMAT", "json")
+        .args(["agent", "settings", "set", "voice=grok", "grok_voice=ara"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{}", text(&missing));
+    assert!(text(&missing).contains("GROK_KEY_REQUIRED"));
+    assert_eq!(settings()["voice"], "off");
+    assert_eq!(settings()["settings"]["grok_voice"], Value::Null);
+
+    // Simulate a previously verified profile. Tests never send a key over the network.
+    let changed = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok"}"#]);
+    assert!(changed.status.success(), "{}", text(&changed));
+    let mut secret =
+        portos(th.path()).args(["secrets", "set", "agent", "xai-api-key"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    secret.stdin.take().unwrap().write_all(b"test-secret-value\n").unwrap();
+    let stored = secret.wait_with_output().unwrap();
+    assert!(stored.status.success() && !text(&stored).contains("test-secret-value"));
+    let o = run(
+        th.path(),
+        &[
+            "agent",
+            "settings",
+            "set",
+            "voice=grok",
+            "grok_voice=ara",
+            "grok_model=grok-voice-3.0",
+            "grok_reasoning_effort=none",
+            "grok_instructions=Use short sentences.",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    // Neither path may silently use the other one's credential.
+    let no_account =
+        portos(th.path()).env("PORTOS_ERROR_FORMAT", "json").args(["agent", "settings", "set", "grok_auth=account"]).output().unwrap();
+    assert!(text(&no_account).contains("GROK_SIGNIN_EXPIRED"), "{}", text(&no_account));
+    let grok = settings();
+    assert_eq!(grok["settings"]["grok_auth"], Value::Null);
+    assert_eq!(grok["voice"], "grok");
+    assert_eq!(grok["grokKeySet"], true);
+    assert_eq!(grok["settings"]["voice_name"], "juniper");
+    assert_eq!(grok["settings"]["grok_model"], "grok-voice-3.0");
+    assert_eq!(grok["settings"]["grok_reasoning_effort"], "none");
+    assert_eq!(grok["settings"]["grok_instructions"], "Use short sentences.");
+    let no_sign_in =
+        portos(th.path()).env("PORTOS_ERROR_FORMAT", "json").args(["agent", "settings", "set", "voice=live"]).output().unwrap();
+    assert!(text(&no_sign_in).contains("CODEX_SIGN_IN_REQUIRED"), "{}", text(&no_sign_in));
+    assert_eq!(settings()["voice"], "grok");
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("auth.json"), "{}").unwrap();
+    std::fs::write(codex.join("fake-signed-out"), "").unwrap();
+    let refused = run(th.path(), &["agent", "settings", "set", "voice=live"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert_eq!(settings()["voice"], "grok");
+    std::fs::remove_file(codex.join("fake-signed-out")).unwrap();
+    let o = run(th.path(), &["agent", "settings", "set", "voice=live", "grok_reasoning_effort="]);
+    assert!(o.status.success(), "{}", text(&o));
+    let live = settings();
+    assert_eq!(live["voice"], "live");
+    assert_eq!(live["settings"]["voice_name"], "juniper");
+    assert_eq!(live["settings"]["grok_voice"], "ara");
+    assert_eq!(live["settings"]["grok_reasoning_effort"], Value::Null);
+}
+
 /// `portos agent settings`: checked before anything is written, saved in
 /// the droid's instance, and given to its Codex (`AGENTS.md` and
 /// `config.toml` in its `CODEX_HOME`) when the droid starts, and again,
@@ -625,7 +739,9 @@ fn settings_from_the_cli_reach_the_droids_codex() {
     };
     let v = settings();
     assert_eq!(v["voicesFrom"], "codex");
-    assert_eq!(v["voices"], json!({"live": ["juniper", "himari", "miko", "hanul", "haetsal"], "realtime": ["marin", "cedar"]}));
+    assert_eq!(v["voices"]["live"], json!(["juniper", "himari", "miko", "hanul", "haetsal"]));
+    assert_eq!(v["voices"]["realtime"], json!(["marin", "cedar"]));
+    assert!(v["voices"]["grok"].as_array().unwrap().contains(&json!("ara")));
     // A list gone stale is asked for again as the settings open.
     std::fs::write(codex.join("fake-voices"), json!({"v2": ["marin"], "v3": ["himari", "leher"]}).to_string()).unwrap();
     let mut stale: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();

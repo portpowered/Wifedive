@@ -1154,6 +1154,7 @@ name = "droid-model"
 version = "0.9.0"
 dependencies = [
  "portos-testkit",
+ "portos-voice",
  "serde_json",
  "skydive",
  "skydive-rtc",
@@ -1194,6 +1195,7 @@ dependencies = [
  "portos-config",
  "portos-jsonrpc 0.9.0",
  "portos-testkit",
+ "portos-voice",
  "rustix",
  "serde",
  "serde_json",
@@ -3285,8 +3287,10 @@ dependencies = [
  "portos-domain",
  "portos-jsonrpc 0.9.0",
  "portos-local-mcp",
+ "portos-plugin-host",
  "portos-runtime",
  "portos-testkit",
+ "portos-voice",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
@@ -3304,6 +3308,7 @@ version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "cpal",
+ "futures-util",
  "getrandom 0.4.3",
  "portos-codex",
  "portos-domain",
@@ -3312,6 +3317,7 @@ dependencies = [
  "portos-plugin-sdk",
  "portos-ruby",
  "portos-testkit",
+ "portos-voice",
  "portos-windows-desktop",
  "rustfft",
  "serde",
@@ -3320,6 +3326,7 @@ dependencies = [
  "tao",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "toml 0.8.23",
  "wry",
 ]
@@ -3711,8 +3718,10 @@ dependencies = [
  "portos-config",
  "portos-ipc-security",
  "portos-jsonrpc 0.9.0",
+ "portos-plugin-host",
  "portos-runtime",
  "portos-testkit",
+ "portos-voice",
  "serde",
  "serde_json",
  "tao",
@@ -3732,6 +3741,24 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "portos-voice"
+version = "0.9.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

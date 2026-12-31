@@ -283,3 +283,141 @@ fn a_page_that_has_the_voice_hears_all_of_it_and_the_camera_nothing_until_the_pa
     });
     assert!(gone.elapsed() < SECOND * 6, "after {:?}", gone.elapsed());
 }
+
+mod audio_only {
+    use std::sync::{Arc, mpsc};
+    use std::time::Instant;
+
+    use droid_model::VoiceModel;
+    use droid_runner::serve::env::GROK_VOICE;
+    use portos_cloud::agent_runs::TaskStatus;
+    use portos_voice::{Error, Event, Input, Provider};
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc::{Receiver, Sender};
+
+    use super::*;
+
+    /// A service in memory. Its channels are the real session's for the duration of the call.
+    struct Fake(mpsc::Sender<(Receiver<Input>, Sender<Event>)>);
+    impl Provider for Fake {
+        async fn run(self, input: Receiver<Input>, events: Sender<Event>) -> Result<(), Error> {
+            self.0.send((input, events)).unwrap();
+            std::future::pending().await
+        }
+    }
+
+    fn direct() -> (Rig, Receiver<Input>, Sender<Event>) {
+        let (give, take) = mpsc::channel();
+        let model = VoiceModel::new(GROK_VOICE, move |instructions: String, tools: Vec<Value>| {
+            assert!(instructions.contains("Be kind to the cat.") && instructions.contains("audio-only"));
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["name"], "end_call");
+            Fake(give.clone())
+        });
+        let plan = Plan { voice_model: Some(Arc::new(model)), speaks: false, ..plan() };
+        let rig = Rig::start(&plan, |rig| {
+            rig.device.drives(false);
+            rig.device.stream();
+            rig.port_os.ask("t1", "greet the visitor");
+        });
+        let (input, events) = take.recv_timeout(10 * SECOND).unwrap();
+        (rig, input, events)
+    }
+
+    fn next(input: &mut Receiver<Input>, wanted: impl Fn(&Input) -> bool) -> Input {
+        let end = Instant::now() + 5 * SECOND;
+        loop {
+            assert!(Instant::now() < end, "no matching voice input");
+            match input.try_recv() {
+                Ok(item) if wanted(&item) => return item,
+                Ok(_) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => std::thread::park_timeout(Duration::from_millis(5)),
+                Err(e) => panic!("voice input ended: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_hears_the_device_plays_its_voice_and_hangs_up_without_a_second_call() {
+        let (mut rig, mut inputs, events) = direct();
+        events.blocking_send(Event::Ready).unwrap();
+        rig.ready();
+        let is_text = |i: &Input| matches!(i, Input::Text(_));
+        assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains(GREETING)));
+        assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains("greet the visitor")));
+        assert!(rig.device.hear(&vec![6000; 48_000]));
+        let mic = next(&mut inputs, |i| matches!(i, Input::Audio(pcm) if pcm.iter().any(|b| *b != 0)));
+        assert!(matches!(mic, Input::Audio(pcm) if pcm.len() == 640 && pcm.ends_with(&6000i16.to_le_bytes())));
+        let say = |e| events.blocking_send(e).unwrap();
+        say(Event::Speech(true));
+        say(Event::Speech(false));
+        say(Event::Transcript { assistant: true, text: GREETING.into() });
+        say(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) });
+        say(Event::ToolCall { id: "hangup".into(), name: "end_call".into(), arguments: json!({"note":"Said hello"}) });
+        let result = next(&mut inputs, |i| matches!(i, Input::ToolResult { .. }));
+        assert!(matches!(result, Input::ToolResult {id, respond:false, ..} if id == "hangup"));
+        rig.ends_in_real_time(ExitReason::AgentFinished);
+        assert!(loudest(&rig) > 3000);
+        assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
+        assert!(!rig.path().join("recordings").exists());
+        assert!(events.is_closed());
+        assert_eq!(rig.live.calls(), 0);
+        let kept = format!("{:?}{:?}{:?}", rig.recorded("logs"), rig.recorded("traces"), rig.events());
+        for private in ["automated", "greet the visitor", "Said hello", "Be kind to the cat"] {
+            assert!(!kept.contains(private), "{private} in {kept}");
+        }
+    }
+
+    #[test]
+    fn a_voice_hangup_survives_a_closed_microphone_and_no_acknowledgement() {
+        let (mut rig, mut inputs, events) = direct();
+        events.blocking_send(Event::Ready).unwrap();
+        rig.ready();
+        next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
+        // The provider stopped reading. Its last audio and end_call may still be in flight.
+        drop(inputs);
+        events.blocking_send(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) }).unwrap();
+        until("the last words", || loudest(&rig) > 3000);
+        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({"note":"Bye"}) }).unwrap();
+        drop(events);
+        rig.ends_in_real_time(ExitReason::AgentFinished);
+        assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Bye"));
+    }
+
+    #[test]
+    fn a_voice_task_too_long_with_its_prefix_is_dropped_once_and_the_next_arrives() {
+        let (mut rig, mut inputs, events) = direct();
+        events.blocking_send(Event::Ready).unwrap();
+        rig.ready();
+        next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
+        rig.port_os.ask("long", &"x".repeat(portos_voice::MAX_TEXT_BYTES));
+        rig.port_os.ask("short", "ask their name");
+        rig.pass(3 * SECOND);
+        let told = next(&mut inputs, |i| matches!(i, Input::Text(_)));
+        assert_eq!(told, Input::Text("Task 3: ask their name".into()));
+        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
+        rig.ends_in_real_time(ExitReason::AgentFinished);
+        assert_eq!(rig.events().iter().filter(|e| e.summary.contains("too long for the model")).count(), 1);
+        let tasks = rig.saved().unwrap().state.tasks;
+        assert_eq!(tasks[1].status, TaskStatus::Dropped);
+        assert_eq!(tasks[2].status, TaskStatus::Done);
+    }
+
+    #[test]
+    fn a_visit_does_not_resume_after_losing_the_voice_connection() {
+        let (mut rig, _inputs, events) = direct();
+        events.blocking_send(Event::Ready).unwrap();
+        rig.ready();
+        events.blocking_send(Event::Reconnecting(true)).unwrap();
+        rig.ends_in_real_time(ExitReason::ModelLost);
+        assert!(events.is_closed());
+    }
+
+    #[test]
+    fn a_stop_cancels_a_voice_session_waiting_to_open() {
+        let (mut rig, _inputs, events) = direct();
+        rig.stop.stop();
+        rig.ends_in_real_time(ExitReason::InternalError);
+        assert!(events.is_closed());
+    }
+}

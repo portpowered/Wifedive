@@ -173,6 +173,31 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 
 Not traced yet, with what each waits for: F07 (provisioning the managed Python runtime, M6); M12 (the installed service, M4); C14 and DOC07 (the desktop app's release-candidate run); I01–I06, I08–I11, I13–I15, I17, I18 and I20 (installers, the installed service, package managers and the Raspberry Pi target, L4); R02–R07 (promotion, the backend in staging and production, upgrade and rollback drills and the public smoke test, L5–L7).
 
+### Grok Voice
+
+Build the workspace before the process tests. Use `cargo test -p portos-voice` for synthetic
+session, device grant and refresh tests. The avatar browser test (`cargo test -p portos-agent --test pcm`)
+uses a synthetic microphone and verifies playback, interruption, reconnect and teardown.
+`cargo test -p droid-runner --test talking audio_only` exercises the same provider boundary through
+a simulated device. Neither path needs a user account.
+
+To enable device authorization, set `PORTOS_XAI_CLIENT_ID` to the registered public client ID
+**when building** the tray, CLI and worker. Without it, new sign-ins use the API-key path.
+The ignored test `cargo test -p portos-voice live_device_code -- --ignored` uses that environment
+variable to request a live code from xAI. It prints no code, approves no grant and starts no call.
+
+To test a saved grant, set `PORTOS_GROK_LIVE_PRIVATE` to the absolute path of that test profile's
+`private` directory. With approval to incur charges, run
+`cargo test -p portos-voice --test grok_live -- --ignored --nocapture`. It validates the voice
+catalogue, opens one call capped at 15 seconds and sends a fixed text prompt. It checks for
+non-silent 16 kHz PCM without accessing the microphone, recording sound or playing it back.
+Search and session resumption are off.
+
+For a manual test, use an isolated profile and `portos agent grok-login` or the first-run sign-in.
+Check that the profile still uses its original voice after cancellation, then approve a new code,
+speak, interrupt a reply, change the voice and start another call. A live call can incur charges.
+Never check in client credentials, device codes, transcripts or captured audio.
+
 ### The real-audio test (local only)
 
 `agent_l3` talks to the real Codex with your own sign-in, so it runs on your computer, never in CI. Run it before a release and after changes to the droid's voice path:

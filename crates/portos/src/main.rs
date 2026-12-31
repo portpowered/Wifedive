@@ -257,7 +257,11 @@ pub enum DevicesCmd {
 pub enum AgentCmd {
     #[command(about = "Show ChatGPT plan usage, reset times and credits from the running droid")]
     Usage,
-    /// Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing.
+    /// Sign in to Grok with an X or Grok account, then select Grok Voice.
+    GrokLogin,
+    /// Remove the Grok account credential from this profile.
+    GrokLogout,
+    /// Check the selected voice runtime and plugin. Exit 69 if a requirement is missing.
     Doctor,
     /// Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor.
     Setup {

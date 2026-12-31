@@ -8,8 +8,11 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
-  const KEYS = ["voice", "voice_name", "live_instructions", "codex_instructions", "model", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"];
-  const TEXTS = ["live_instructions", "codex_instructions"];
+  const TEXTS = ["live_instructions", "grok_instructions", "codex_instructions"];
+  const GROK_SELECTS = ["grok_voice", "grok_model", "grok_reasoning_effort"];
+  const GROK_SWITCHES = ["grok_web_search", "grok_x_search", "grok_live_transcript", "grok_resumption"];
+  const IDLES = ["session_idle_seconds", "grok_session_idle_seconds"];
+  const KEYS = ["voice", "voice_name", "grok_auth", ...GROK_SELECTS, ...GROK_SWITCHES, "grok_speed", ...TEXTS, "model", "codex_reasoning_effort", "camera", "sounds", ...IDLES];
   const post = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
   // The Wifedive section (settings-wifedive.js), with a wifedive instance.
   const wifedive = window.PortosWifediveSettings;
@@ -19,6 +22,19 @@
   // The saved values, as the form shows them.
   let saved = {};
   let saving = false;
+  let verifying = false;
+  let grokVerified = false;
+  const grokVoices = {};
+  const auth = window.createGrokAuth({
+    send: post, setup: false, changed: update, select: selectedCredential,
+    verified(voices) {
+      grokVoices.account = voices;
+      fillGrokVoices(grokVoice());
+    },
+  });
+  // Live and Realtime use one persisted voice_name. Changing the runtime
+  // alone must not erase it when the new catalogue lacks the saved voice.
+  let codexVoices = {};
   // The model the page shows for an unset `voice` (the droid's default).
   let unsetVoice;
 
@@ -29,28 +45,102 @@
     select.append(o);
   }
 
-  function fillVoices(current) {
+  function fillVoices(mode) {
     const select = $("voice_name");
     select.replaceChildren();
-    const mode = loaded.voice || "live";
-    const voices = (loaded.voices && loaded.voices[mode === "realtime" ? "realtime" : "live"]) || [];
+    if (mode !== "live" && mode !== "realtime") return;
+    const voices = loaded.voices?.[mode] || [];
     option(select, "", mode === "realtime" ? "Default (marin)" : "Your ChatGPT account's voice");
     // Every voice the droid's Codex lists (Japanese, Korean and the rest
     // too), by name: Codex gives no language or description to show.
     for (const v of voices) option(select, v, v[0].toUpperCase() + v.slice(1));
-    if (current && !voices.includes(current)) option(select, current, current);
-    select.value = current || "";
-    select.disabled = mode === "off";
+    select.value = voices.includes(codexVoices[mode]) ? codexVoices[mode] : "";
     const from =
       loaded.voicesFrom === "fallback"
         ? " Codex could not be asked for its voices, so these are Port OS Wifedive's built-in ones."
         : "";
     $("voice-note").textContent =
-      mode === "off"
-        ? "The droid has no voice now (voice = \"off\"): it answers in text."
-        : mode === "realtime"
-          ? `The Realtime API voices your Codex lists. Choosing an agent sets its voice too.${from}`
-          : `The GPT-Live voices your Codex lists. Choosing an agent sets its voice too; your ChatGPT account's own voice is not changed.${from}`;
+      mode === "realtime"
+        ? `The Realtime API voices your Codex lists. Choosing an agent sets its voice too.${from}`
+        : `The GPT-Live voices your Codex lists. Choosing an agent sets its voice too; your ChatGPT account's own voice is not changed.${from}`;
+  }
+
+  // The bundled catalogue works offline. A successful key check supplies
+  // the current catalogue without resetting other pending changes.
+  function fillGrokVoices(current) {
+    const select = $("grok_voice");
+    const fallback = loaded.defaults.grok_voice;
+    const voices = grokVoices[$("grok_auth").value] || loaded.voices.grok;
+    select.replaceChildren();
+    for (const voice of voices) {
+      const label = voice[0].toUpperCase() + voice.slice(1);
+      option(select, voice, voice === fallback ? label + " (default)" : label);
+    }
+    option(select, "custom", "Custom voice ID…");
+    select.value = voices.includes(current) ? current : "custom";
+    $("grok-custom").value = select.value === "custom" ? current : "";
+    $("grok-custom-row").hidden = select.value !== "custom";
+  }
+
+  function grokVoice() {
+    return $("grok_voice").value === "custom" ? $("grok-custom").value.trim() : $("grok_voice").value;
+  }
+
+  function fillGrok(settings) {
+    auth.fill(loaded, settings.grok_auth, loaded.voice === "grok");
+    fillGrokVoices(settings.grok_voice || loaded.defaults.grok_voice);
+    const options = {
+      grok_model: loaded.grokModels || [],
+      grok_reasoning_effort: loaded.grokEfforts || [],
+    };
+    for (const key of Object.keys(options)) {
+      const select = $(key);
+      const fallback = loaded.defaults[key];
+      select.replaceChildren();
+      if (!fallback) option(select, "", "Grok's default");
+      for (const value of options[key]) {
+        const label = key === "grok_model" ? value : value[0].toUpperCase() + value.slice(1);
+        option(select, value, value === fallback ? label + " (default)" : label);
+      }
+      select.value = settings[key] || fallback || "";
+    }
+    for (const key of GROK_SWITCHES) $(key).checked = settings[key] ?? loaded.defaults[key];
+    const speed = $("grok_speed");
+    [speed.min, speed.max] = loaded.limits.grok_speed;
+    speed.value = settings.grok_speed ?? loaded.defaults.grok_speed;
+    $("grok-key").value = "";
+    $("grok-key-error").textContent = "";
+    grokVerified = loaded.grokKeySet && loaded.voice === "grok" && settings.grok_auth !== "account";
+    $("grok-key-status").textContent = loaded.grokKeySet ? "Stored" : "Key required";
+  }
+
+  function selectedCredential() {
+    fillGrokVoices(grokVoice());
+    if (auth.account()) auth.verifyStored();
+    else if (loaded.grokKeySet && !grokVerified) checkGrokKey();
+  }
+
+  function checkGrokKey() {
+    if (verifying || saving || auth.account()) return;
+    verifying = true;
+    $("grok-key-status").textContent = "Checking with xAI…";
+    $("grok-key-error").textContent = "";
+    post({ cmd: "grok-key", key: $("grok-key").value });
+    $("grok-key").value = "";
+    update();
+  }
+
+  function checkedGrokKey(result) {
+    verifying = false;
+    grokVerified = !!result.ok;
+    if (result.ok) {
+      loaded.grokKeySet = true;
+      grokVoices.api_key = result.voices;
+      fillGrokVoices(grokVoice());
+    }
+    $("grok-key-status").textContent = result.ok ? "Verified and stored" : "Could not verify";
+    $("grok-key-error").textContent = result.message || "";
+    update();
   }
 
   function fillModels(current) {
@@ -90,52 +180,67 @@
   // default, and a number below or above the range is its end. The page
   // does this when the field is left and on Save, so the droid's own check
   // (5 to 3600) never has to refuse it.
-  function clampIdle() {
-    const el = $("session_idle_seconds");
-    const [min, max] = loaded.limits.session_idle_seconds;
+  function clampIdle(key) {
+    const el = $(key);
+    const [min, max] = loaded.limits[key];
     const n = Math.round(Number(el.value.trim() === "" ? NaN : el.value));
-    const value = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : loaded.defaults.session_idle_seconds;
+    const value = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : loaded.defaults[key];
     if (el.value !== String(value)) el.value = String(value);
   }
 
-  // The voice models the page offers, by the droid's `voice` value. Another
-  // saved value (realtime, off) is shown as it is, so Save keeps it.
-  const VOICES = { wifedive: "Skydive", live: "GPT Live" };
-  const OTHER_VOICES = { realtime: "GPT Realtime", off: "Off" };
+  function quietSeconds(key) {
+    const seconds = $(key).value.trim();
+    if (seconds === "" || seconds === String(loaded.defaults[key])) return null;
+    return /^\d+$/.test(seconds) ? Number(seconds) : seconds;
+  }
+
+  // All supported runtimes stay selectable after saving a switch.
+  const VOICES = { wifedive: "Skydive", live: "GPT Live", realtime: "GPT Realtime", grok: "Grok Voice (xAI)", off: "Off" };
 
   function fillVoiceModels(current) {
     const select = $("voice");
     select.textContent = "";
     for (const [value, label] of Object.entries(VOICES)) option(select, value, label);
-    if (current && !VOICES[current]) option(select, current, OTHER_VOICES[current] || current);
+    if (current && !VOICES[current]) option(select, current, current);
     select.value = current || loaded.defaults.voice || "live";
     unsetVoice = current ? undefined : select.value;
     showVoice();
   }
 
-  // GPT Live's own settings show with GPT Live only; the Skydive section
-  // with Skydive only (settings.html's CSS reads `data-voice`).
+  // Switching changes visibility only. Each provider keeps its own choices.
   function showVoice() {
-    document.body.dataset.voice = $("voice").value;
+    const mode = $("voice").value;
+    document.body.dataset.voice = mode;
+    $("grok-section").hidden = mode !== "grok";
+    $("voice-requirement").textContent =
+      mode === "realtime" ? "GPT Realtime requires a patched Codex build." :
+      mode === "off" ? "The droid answers in text only." : "";
+    $("player").pause();
+    fillVoices(mode);
   }
 
   // What the form shows now, each key as it would be saved (null: default).
   function current() {
     const text = (key) => ($(key).value.trim() ? $(key).value : null);
-    let idle = $("session_idle_seconds").value.trim();
-    if (idle === String(loaded.defaults.session_idle_seconds)) idle = "";
     const voice = $("voice").value;
     return {
       // Unset stays unset until another model is picked.
       voice: voice === unsetVoice ? null : voice || null,
-      voice_name: $("voice_name").value || null,
+      voice_name: voice === "live" || voice === "realtime" ? codexVoices[voice] : loaded.settings.voice_name || null,
+      grok_auth: $("grok_auth").value,
+      grok_voice: grokVoice(),
+      grok_speed: $("grok_speed").value === "" ? null : Number($("grok_speed").value),
+      ...Object.fromEntries(GROK_SWITCHES.map((key) => [key, $(key).checked])),
+      grok_model: $("grok_model").value || null,
+      grok_reasoning_effort: $("grok_reasoning_effort").value || null,
+      grok_instructions: text("grok_instructions"),
       live_instructions: text("live_instructions"),
       codex_instructions: text("codex_instructions"),
       model: $("model").value || null,
       codex_reasoning_effort: $("codex_reasoning_effort").value || null,
       camera: $("camera").checked,
       sounds: $("sounds").checked,
-      session_idle_seconds: idle === "" ? null : /^\d+$/.test(idle) ? Number(idle) : idle,
+      ...Object.fromEntries(IDLES.map((key) => [key, quietSeconds(key)])),
     };
   }
 
@@ -144,9 +249,11 @@
     const out = {};
     for (const key of KEYS) {
       const was = saved[key] === undefined ? null : saved[key];
-      if (JSON.stringify(now[key]) !== JSON.stringify(was)) out[key] = now[key];
+      // Keep drafts when browsing providers. Only the settings visible for
+      // the final selection are applied or can block Save with an error.
+      if (JSON.stringify(now[key]) !== JSON.stringify(was) && $(key).getClientRects().length) out[key] = now[key];
     }
-    const wd = wifedive.changes();
+    const wd = $("voice").value === "wifedive" && wifedive.changes();
     if (wd) out.wifedive = wd;
     return out;
   }
@@ -160,7 +267,15 @@
   function update() {
     if (!loaded) return;
     const dirty = Object.keys(changes()).length > 0;
-    $("save").disabled = saving || wifedive.deleting() || !dirty;
+    const newKey = !!$("grok-key").value.trim();
+    const needsLogin = $("voice").value === "grok" && (auth.account() ? !auth.usable() : !grokVerified || newKey);
+    $("grok_auth").disabled = saving || verifying || auth.committing();
+    $("voice").disabled = $("cancel").disabled = $("choose-agent").disabled = auth.committing();
+    $("grok-key").placeholder = loaded.grokKeySet ? "Enter a replacement key" : "Paste your xAI key";
+    $("grok-key").disabled = saving || verifying;
+    $("grok-verify").disabled = saving || verifying || (!newKey && !loaded.grokKeySet);
+    $("grok-verify").textContent = newKey || !loaded.grokKeySet ? "Verify and store" : "Verify stored key";
+    $("save").disabled = saving || verifying || auth.busy() || needsLogin || wifedive.deleting() || !dirty;
     for (const action of ["delete", "forget"]) {
       $("wd-" + action).disabled = $("wd-confirm-" + action).disabled = saving || wifedive.deleting();
     }
@@ -192,8 +307,10 @@
     const s = loaded.settings;
     const name = state.character ? state.character.name : "Your own character";
     $("character-name").textContent = name;
+    codexVoices = { live: s.voice_name || null, realtime: s.voice_name || null };
     fillVoiceModels(s.voice);
-    fillVoices(s.voice_name);
+    fillGrok(s);
+    $("grok-key-command").textContent = state.grokKeyCommand;
     for (const key of TEXTS) {
       $(key).value = s[key] || "";
       count(key);
@@ -202,20 +319,31 @@
     fillEfforts(s.codex_reasoning_effort);
     $("camera").checked = s.camera === true;
     $("sounds").checked = s.sounds !== false;
-    const [min, max] = loaded.limits.session_idle_seconds;
-    const idle = $("session_idle_seconds");
-    idle.min = min;
-    idle.max = max;
-    idle.value = s.session_idle_seconds === null ? loaded.defaults.session_idle_seconds : s.session_idle_seconds;
-    idle.placeholder = String(loaded.defaults.session_idle_seconds);
+    for (const key of IDLES) {
+      const idle = $(key);
+      [idle.min, idle.max] = loaded.limits[key];
+      idle.value = s[key] ?? loaded.defaults[key];
+      idle.placeholder = String(loaded.defaults[key]);
+    }
     $("codex-base").textContent = loaded.codexBase || "";
     saved = current();
+    // The first-use card can suggest account sign-in. Until Save, a legacy
+    // profile still uses API-key authentication.
+    saved.grok_auth = s.grok_auth || "api_key";
     wifedive.fill(state.wifedive);
     $("form").setAttribute("aria-busy", "false");
     showErrors(null);
   }
 
   window.portosSettings = (state) => {
+    if (state.grokAccount) {
+      auth.receive(state.grokAccount);
+      return;
+    }
+    if (state.grokKey) {
+      checkedGrokKey(state.grokKey);
+      return;
+    }
     if (state.deleteResult) {
       wifedive.deleted(state.deleteResult);
       update();
@@ -228,6 +356,7 @@
     saving = false;
     if (state.error) {
       window.PortosErrors.show($("settings-error"), { code: state.error.reason, message: state.error.message });
+      $("settings-error").scrollIntoView({ block: "nearest" });
     } else {
       window.PortosErrors.hide($("settings-error"));
     }
@@ -252,13 +381,27 @@
   }
   $("voice").addEventListener("change", () => {
     showVoice();
+    if ($("voice").value === "wifedive") wifedive.shown();
+    if ($("voice").value !== "grok") {
+      auth.cancel();
+      $("grok-key").value = "";
+    } else selectedCredential();
     update();
+  });
+  $("grok-key").addEventListener("input", update);
+  $("grok-verify").addEventListener("click", checkGrokKey);
+  $("grok_voice").addEventListener("change", () => {
+    $("grok-custom-row").hidden = $("grok_voice").value !== "custom";
   });
   $("model").addEventListener("change", () => {
     fillEfforts($("codex_reasoning_effort").value);
     update();
   });
-  for (const id of ["voice_name", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"]) {
+  $("voice_name").addEventListener("change", () => {
+    codexVoices[$("voice").value] = $("voice_name").value || null;
+    update();
+  });
+  for (const id of [...GROK_SELECTS, ...GROK_SWITCHES, "grok-custom", "grok_speed", "codex_reasoning_effort", "camera", "sounds", ...IDLES]) {
     $(id).addEventListener("input", update);
     $(id).addEventListener("change", update);
   }
@@ -282,18 +425,20 @@
       () => status("The sample did not play.", "bad"),
     );
   });
-  $("session_idle_seconds").addEventListener("change", () => {
-    if (!loaded) return;
-    clampIdle();
-    update();
-  });
+  for (const key of IDLES) {
+    $(key).addEventListener("change", () => {
+      if (!loaded) return;
+      clampIdle(key);
+      update();
+    });
+  }
   for (const button of document.querySelectorAll("[data-step]")) {
     button.addEventListener("click", () => {
       if (!loaded) return;
       const el = $("session_idle_seconds");
       const now = Number(el.value.trim() === "" ? loaded.defaults.session_idle_seconds : el.value);
       el.value = String((Number.isFinite(now) ? Math.round(now) : loaded.defaults.session_idle_seconds) + Number(button.dataset.step));
-      clampIdle();
+      clampIdle("session_idle_seconds");
       update();
     });
   }
@@ -324,7 +469,7 @@
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
   wifedive.init(update, () => post({ cmd: "settings-hotkey" }), (cmd) => post({ cmd, confirmed: true }), () => $("save").click());
   $("save").addEventListener("click", () => {
-    if (loaded) clampIdle();
+    if (loaded) IDLES.forEach(clampIdle);
     wifedive.clamp();
     const out = changes();
     if (!Object.keys(out).length) return;
