@@ -29,8 +29,6 @@ const REASON_MAX: usize = 200;
 const CAPABILITY: &str = "port1/systems/zero/capability-interfaces/";
 const MESSAGING: &str = "messaging";
 const CONTACTS: &str = "contacts-provider";
-/// The letters of a name with the end of its number: both fit on the message sheet's first line.
-const NAME_BY_NUMBER: usize = 26;
 
 /// What is asked of Port OS.
 trait Cloud: Send + Sync + 'static {
@@ -204,17 +202,10 @@ fn persons(book: &Value, account: &str, of: &str) -> Vec<Person> {
     book["contacts"].as_array().into_iter().flatten().filter_map(person).collect()
 }
 
-/// `name` with the last four digits of the phone number, which tell an old number from the new one. A long name gives way
-/// to them, because the panel cuts a line at its end.
+/// `name` with the last four digits of the phone number, which tell an old number from the new one.
 fn numbered(name: String, ending: &str) -> String {
-    if ending.len() != 4 || !ending.bytes().all(|b| b.is_ascii_digit()) {
-        return name;
-    }
-    if name.chars().count() <= NAME_BY_NUMBER {
-        return format!("{name} ...{ending}");
-    }
-    let start: String = name.chars().take(NAME_BY_NUMBER - 2).collect();
-    format!("{}.. ...{ending}", start.trim_end())
+    let digits = ending.len() == 4 && ending.bytes().all(|b| b.is_ascii_digit());
+    if digits { format!("{name} ...{ending}") } else { name }
 }
 
 /// A film as an MP4 file.
@@ -369,14 +360,6 @@ mod tests {
         assert_eq!(both[4], "Anna Lee ...0123 (account 2) at b 1");
         assert_eq!((both[2].as_str(), both[6].as_str()), ("Pizza (My a) at a 3", "Pizza (account 2) at b 3"));
         assert_eq!(names(vec![]), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_long_name_gives_way_to_the_end_of_its_number() {
-        let long = "Anna Maria Lee of the Third Floor";
-        assert_eq!(numbered(long.into(), "0123"), "Anna Maria Lee of the Th.. ...0123");
-        assert_eq!(numbered(long[..26].into(), "0123"), "Anna Maria Lee of the Thir ...0123");
-        assert_eq!(numbered(long.into(), ""), long);
     }
 
     #[test]

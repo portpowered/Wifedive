@@ -13,7 +13,7 @@ use crate::canvas::{Canvas, Hits, Point, Rect, under};
 use crate::home::{Film, Found, Home, Marked, Marks, Media, People, Person, Reply, Sent, answer, drawable, tell_apart};
 use crate::look::{
     FIELD_FILL, GREYED_FILL, GREYED_LABEL, LABEL, OUTLINE, PRESSED_FILL, PRESSED_LABEL, ROW_BUTTON_FILL, ROW_LABEL, SOUND_FILL, STOP_FILL,
-    Scale,
+    Scale, fitting,
 };
 use crate::pick::{Pick, Picker, SAID, say, tail};
 use crate::{files, notebook, typed};
@@ -187,7 +187,9 @@ impl MessagesApp {
         let busy = draft.sending.is_some();
         let plain = if busy { grey } else { (ROW_BUTTON_FILL, LABEL) };
         button(canvas, BACK, "< All people", plain, Button::Back);
-        canvas.text_within((s.x(NAME.0), s.y(NAME.1)), s.x(580), s.text(3), LABEL, &format!("To {}", draft.to.name));
+        // Smaller rather than cut: the end of a phone number is in it.
+        let (to, room) = (format!("To {}", draft.to.name), s.x(580));
+        canvas.text_within((s.x(NAME.0), s.y(NAME.1)), room, fitting(&to, room, s.text(3)), LABEL, &to);
         s.outlined(canvas, s.rect(FIELD), OUTLINE, FIELD_FILL);
         let field = (FIELD.0 + 12, FIELD.1 + 12, FIELD.2 - 24, FIELD.3 - 24);
         if draft.text.is_empty() {
@@ -562,12 +564,15 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_a_number_is_seen_after_the_longest_name_it_comes_with() {
+    fn the_end_of_a_number_is_seen_after_a_long_name_that_can_be_searched() {
         let sheet = |ending: &str| {
-            let name = format!("Anna Maria Lee of the Thir ...{ending}, Acme");
-            let (mut b, _) = tab(&[&name], None);
+            let name = format!("Hans-J\u{fc}rgen M\u{fc}ller-L\u{fc}denscheidt of the Third Floor ...{ending}, Acme");
+            let (mut b, _) = tab(&[&name, "Bob"], None);
+            b.text("floor");
             let list = b.picture();
-            b.click(&name);
+            assert_eq!(b.names().len(), 2, "only one is found");
+            b.text("\n");
+            assert!(b.app.draft.is_some());
             (list, b.picture())
         };
         let (one, other) = (sheet("0123"), sheet("0124"));
