@@ -5,13 +5,16 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use droid_devices::Camera as _;
 use droid_model::ModelError;
+use droid_runner::relay::{RelayConfig, RelayTransport, TurnCredentials, TurnPath};
 use droid_runner::serve::folder::EventKind;
-use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus};
+use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus, VoicePlace};
 use portos_testkit::gpt_live::Answer;
+use skydive_rtc::{Viewer, ViewerOptions};
+use skydive_turn::fake::FakeTurnServer;
 use support::{MINUTE, Plan, Rig, SECOND, until};
 use time::format_description::well_known::Rfc3339;
 
@@ -229,4 +232,54 @@ fn a_speaker_that_takes_whole_sounds_only_is_noted_once() {
     rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(rig.events().iter().filter(|e| e.summary.contains("could not be heard")).count(), 1);
     assert_eq!(rig.saved().unwrap().state.note, None, "an empty note is none");
+}
+
+#[test]
+fn a_page_that_has_the_voice_hears_all_of_it_and_the_camera_nothing_until_the_page_is_gone() {
+    let turn = FakeTurnServer::spawn_tcp("user", "pass");
+    let relay = RelayConfig {
+        server: turn.addr(),
+        transport: RelayTransport::Tcp,
+        credentials: TurnCredentials { username: "user".into(), password: "pass".into() },
+    };
+    let mut plan = plan();
+    plan.relay = Some(relay.clone());
+    let rig = Rig::start(&plan, |rig| {
+        rig.device.drives(false);
+        rig.device.stream();
+    });
+    rig.ready();
+    let path = TurnPath::allocate(&relay).unwrap();
+    let (viewer, offer) = Viewer::offer_with_speaker(Box::new(path), ViewerOptions { video: false, audio: true }, false).unwrap();
+    rig.port_os.offer_with_voice("page", &offer, VoicePlace::Screen);
+    rig.pass(SECOND * 3);
+    until("the page to be answered", || rig.port_os.answer("page").is_some());
+    let page = viewer.accept(&rig.port_os.answer("page").unwrap()).unwrap();
+    until("the page to be connected", || page.connected() && rig.port_os.answer("page").is_some());
+    let sound = page.audio();
+    let loud = |pcm: &[i16]| pcm.iter().filter(|x| x.unsigned_abs() > 1000).count();
+
+    // The visitor is loud all the while: a page hears the agent and nobody else.
+    assert!(rig.device.hear(&vec![6000; 48_000]));
+    rig.live.wait_for("the visitor to be heard", |live| live.heard().iter().any(|h| h.loud()));
+    assert_eq!(sound.try_iter().map(|c| loud(&c.pcm)).sum::<usize>(), 0);
+
+    rig.live.say(GREETING, SECOND);
+    let mut heard = 0;
+    until("the page to hear the greeting", || {
+        heard += sound.try_iter().map(|c| loud(&c.pcm)).sum::<usize>();
+        heard > 24_000
+    });
+    rig.live.wait_for("the greeting's end", |live| !live.speaking());
+    assert_eq!(loud(&rig.device.streamed()), 0, "the camera is silent");
+
+    drop(page);
+    let gone = Instant::now();
+    until("the camera to speak again", || {
+        if !rig.live.speaking() {
+            rig.live.say("Are you there?", SECOND / 5);
+        }
+        loudest(&rig) > 3000
+    });
+    assert!(gone.elapsed() < SECOND * 6, "after {:?}", gone.elapsed());
 }

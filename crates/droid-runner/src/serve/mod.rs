@@ -792,8 +792,8 @@ impl<'a> Run<'a> {
         }
         let (viewers, control) = (Arc::clone(&self.viewers), Arc::clone(&self.control));
         let greeting = move || {
-            let ViewerOffer { viewer_id, offer_sdp } = offer;
-            let answered = match viewers.answer(&viewer_id, &offer_sdp) {
+            let ViewerOffer { viewer_id, offer_sdp, voice } = offer;
+            let answered = match viewers.answer(&viewer_id, &offer_sdp, voice) {
                 Ok(answer) => answer,
                 Err(e) => return tracing::warn!(error = %e, "a viewer could not be answered"),
             };
@@ -1062,7 +1062,7 @@ impl<'a> Run<'a> {
             input: Box::new(live.app.input()),
             writes: None,
             sent: None,
-            speaker: Some(speaker(Arc::clone(&live.slot), self.journal.clone())),
+            speaker: Some(speaker(Arc::clone(&live.slot), Arc::clone(&self.viewers), self.journal.clone())),
             end_call: Some(Box::new(move |note| _ = hanging_up.send(note))),
             greeting: self.env.greeting.clone(),
             instructions: String::new(),

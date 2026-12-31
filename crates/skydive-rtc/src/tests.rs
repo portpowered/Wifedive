@@ -106,6 +106,36 @@ fn video_and_audio_flow_over_loopback_and_close_leaves_no_threads() {
 }
 
 #[test]
+fn a_viewer_gets_only_what_it_offered_and_no_encoder_runs_for_pictures_it_does_not_take() {
+    let host = || Box::new(UdpPath::bind(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap());
+    let join = |options| {
+        let (viewer, offer) = Viewer::offer_with_speaker(host(), options, false).unwrap();
+        let (streamer, answer) = Streamer::answer(host(), &offer).unwrap();
+        let session = viewer.accept(&answer).unwrap();
+        wait_until("both sides to connect", || session.connected() && streamer.connected());
+        (session, streamer)
+    };
+    let (listener, streamer) = join(ViewerOptions { video: false, audio: true });
+    assert_eq!(streamer.live_threads().load(Ordering::SeqCst), 1, "no encoder's thread");
+    let heard = listener.audio();
+    let mut n = 0;
+    wait_until("the listener to hear it", || {
+        streamer.push_frame(&picture(0), W, H);
+        assert!(streamer.push_audio(&tone(n * 960)));
+        n += 1;
+        heard.try_iter().any(|c| c.pcm.iter().any(|s| s.abs() > 1000))
+    });
+
+    let (watcher, streamer) = join(ViewerOptions { video: true, audio: false });
+    let frames = watcher.frames();
+    assert!(!streamer.push_audio(&tone(0)), "it did not ask for sound");
+    wait_until("the watcher to see it", || {
+        streamer.push_frame(&picture(0), W, H);
+        frames.try_recv().is_ok()
+    });
+}
+
+#[test]
 fn stats_count_and_report_a_round_trip() {
     let (session, streamer) = pair();
     let frames = session.frames();

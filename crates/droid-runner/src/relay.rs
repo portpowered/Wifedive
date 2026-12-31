@@ -591,6 +591,12 @@ impl AnswerSession {
         self.session.push_frame(rgba, width, height);
     }
 
+    /// Sends sound (48 kHz mono); dropped before media connects. Whether it went out: never to a far
+    /// side that offered no audio.
+    pub fn push_audio(&self, pcm: &[i16]) -> bool {
+        self.session.push_audio(pcm)
+    }
+
     /// Whether ICE and DTLS are up through the relay.
     #[must_use]
     pub fn connected(&self) -> bool {
