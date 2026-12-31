@@ -185,3 +185,32 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
         assert_eq!(serde_json::from_slice::<Value>(&result.stdout).unwrap(), status());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn relative_profiles_are_absolute_before_the_worker_changes_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let profile = TestHome::new();
+    let root = profile.path().join("package");
+    fs::create_dir_all(root.join("plugins/agent")).unwrap();
+    fs::write(root.join("plugins/agent/plugin.toml"), "").unwrap();
+    let exe = root.join("wifedive");
+    fs::copy(env!("CARGO_BIN_EXE_wifedive"), &exe).unwrap();
+    let cli = root.join("portos");
+    fs::write(&cli, "#!/bin/sh\ncd /; test \"$1\" = --home && test \"$2\" = \"$PORTOS_HOME\" && printf '%s' \"$2\"\n").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    for explicit in [false, true] {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(profile.path()).env("PORTOS_HOME", "./from env").args(["grok", "--status"]);
+        if explicit {
+            cmd.args(["--home", "./from args"]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let expected = profile.path().canonicalize().unwrap().join(if explicit { "from args" } else { "from env" });
+        let selected = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(Path::new(&selected), expected);
+        assert!(!expected.exists(), "A status query must not initialize the profile");
+    }
+}

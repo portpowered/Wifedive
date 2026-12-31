@@ -95,9 +95,12 @@ pub(super) fn run(options: &Options) -> Result<ExitCode, Failure> {
         }
     });
     let home = Home::resolve(profile).map_err(|e| Failure::usage(e.to_string()))?;
+    // The worker changes directory before opening the account and launching MCP.
+    // Anchor relative profiles here, while still in the caller's directory.
+    let root = std::path::absolute(home.root()).map_err(super::io_failure)?;
     let command = |program: &Path| {
         let mut cmd = Command::new(program);
-        cmd.arg("--home").arg(home.root());
+        cmd.env(portos_config::HOME_ENV, &root).arg("--home").arg(&root);
         if program == portos && std::env::var("SKYDIVE_ERROR_FORMAT").is_ok_and(|value| value == "json") {
             cmd.env("PORTOS_ERROR_FORMAT", "json");
         }

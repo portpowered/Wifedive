@@ -38,10 +38,19 @@ impl Package {
     }
 
     fn run(&self, args: &[&str], exit: i32) -> Value {
+        self.command(&["agent", "computer-access"], args, exit)
+    }
+
+    fn startup(&self, exit: i32) -> Value {
+        self.command(&["wifedive", "setup-bundled"], &[], exit)
+    }
+
+    fn command(&self, command: &[&str], args: &[&str], exit: i32) -> Value {
         let output = Command::new(&self.cli)
             .arg("--home")
             .arg(self.profile.path())
-            .args(["--json", "agent", "computer-access"])
+            .arg("--json")
+            .args(command)
             .args(args)
             .env("PORTOS_ERROR_FORMAT", "json")
             .stdin(Stdio::null())
@@ -256,5 +265,69 @@ printf '%s\n' '{"available":true,"screen":true,"input":false}'
     while daemon.0.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "daemon did not stop");
         std::thread::yield_now();
+    }
+}
+
+#[test]
+fn an_idle_package_upgrade_preserves_the_app_grant_and_the_off_switch() {
+    let p = Package::new();
+    let home = &p.profile.home;
+    let config = home.config_file();
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace("allow_unsigned = true", "allow_unsigned = false")).unwrap();
+    assert_eq!(p.startup(0)["changed"], false);
+    assert!(!p.instance().exists());
+    assert_eq!(p.run(&["--app", "firefox"], 0)["enabled"], true);
+    let settings = fs::read(p.instance()).unwrap();
+    let installed = home.plugin_dir("computer-use", "0.1.0").join("build");
+    for (build, enabled) in [("second", true), ("third", false)] {
+        if !enabled {
+            p.run(&["--off"], 0);
+        }
+        let grant = fs::read(&config).unwrap();
+        fs::write(p.bundle.join("build"), build).unwrap();
+        let owner = portos_runtime::HomeLock::try_acquire(home).unwrap();
+        let problem = p.startup(1);
+        assert_eq!(problem["error"]["reason"], "WIFEDIVE_SETUP_FAILED", "{problem}");
+        assert!(problem["error"]["message"].as_str().unwrap().contains("daemon"));
+        assert_ne!(fs::read_to_string(&installed).ok().as_deref(), Some(build));
+        drop(owner);
+        assert_eq!(p.startup(0)["changed"], true);
+        assert_eq!(fs::read_to_string(&installed).unwrap(), build);
+        assert_eq!(p.startup(0)["changed"], false);
+        assert_eq!(fs::read(&config).unwrap(), grant);
+        assert_eq!(fs::read(p.instance()).unwrap(), settings);
+        let state = p.run(&[], 0);
+        assert_eq!(state["enabled"], enabled, "{state}");
+        assert_eq!(state["allowedApps"], json!(["firefox"]));
+    }
+}
+
+#[test]
+fn upgrades_leave_independent_or_modified_computer_releases_alone() {
+    for kind in ["independent", "local edit", "signed", "moved"] {
+        let mut p = Package::new();
+        let home = &p.profile.home;
+        if kind == "independent" {
+            portos_config::install_plugin(home, &p.bundle, false).unwrap();
+        }
+        p.run(&["--app", "firefox"], 0);
+        let copy = home.plugin_dir("computer-use", "0.1.0");
+        if kind == "local edit" {
+            fs::write(copy.join("notes"), "keep").unwrap();
+        } else if kind == "signed" {
+            fs::write(copy.join(portos_config::signing::SIGNATURE_FILE), "preserve even a damaged signature").unwrap();
+        } else if kind == "moved" {
+            let old = p.cli.parent().unwrap();
+            let new = p.profile.path().join("other");
+            fs::rename(old, &new).unwrap();
+            p.cli = new.join(p.cli.file_name().unwrap());
+            p.bundle = new.join("plugins/computer-use");
+        }
+        fs::write(p.bundle.join("build"), "new").unwrap();
+        assert_eq!(p.startup(0)["changed"], false, "{kind}");
+        assert!(!copy.join("build").exists(), "{kind}");
+        if kind == "local edit" {
+            assert_eq!(fs::read_to_string(copy.join("notes")).unwrap(), "keep");
+        }
     }
 }

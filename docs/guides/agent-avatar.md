@@ -174,6 +174,14 @@ portos agent grok-ask "What windows can you see in TextEdit?"
 portos agent computer-access --off
 ```
 
+When you grant access for the first time, the desktop app can install
+its bundled computer-control helper. Wifedive refreshes that copy on a
+same-version upgrade if its files still match the installation receipt.
+It preserves the apps you chose and any later revocation. If the daemon
+is using the old copy, quit Wifedive and stop that profile's daemon
+before reopening it. Independently installed and edited copies stay yours
+to update.
+
 To interrupt work, ask the droid to cancel the task. Hanging up also
 cancels pending work. If a request may have reached a device, inspect
 its state before trying it again. The local **Grok Voice** usage estimate

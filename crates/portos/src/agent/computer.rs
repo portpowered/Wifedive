@@ -10,7 +10,7 @@ fn failure(error: Error) -> RpcError {
         Error::MissingBundle => (codes::UNAVAILABLE, "COMPUTER_PLUGIN_MISSING"),
         Error::Conflict => (codes::CONFLICT, "COMPUTER_ACCESS_CONFLICT"),
         Error::InvalidConfig => (codes::INVALID_CONFIG, "COMPUTER_ACCESS_CONFIG"),
-        Error::Write => (codes::UNAVAILABLE, "COMPUTER_ACCESS_WRITE"),
+        Error::Write | Error::InUse => (codes::UNAVAILABLE, "COMPUTER_ACCESS_WRITE"),
         Error::Restore => (codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN"),
     };
     let mut rpc = RpcError::new(code, error.to_string()).with_data("reason", json!(reason));

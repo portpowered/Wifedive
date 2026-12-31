@@ -24,6 +24,8 @@ pub enum ComputerAccessError {
     InvalidConfig,
     #[error("This profile has a different computer-use setup. Check its instances and MCP permissions before changing access.")]
     Conflict,
+    #[error("Quit Wifedive and stop this profile's daemon before updating computer access. Then reopen Wifedive.")]
+    InUse,
     #[error("Could not update the computer access files. Check the profile's file permissions.")]
     Write,
     #[error("Could not restore the application list. Check the instance and MCP settings before trying again.")]
@@ -138,7 +140,7 @@ fn save_grant(path: &Path, previous: Option<&str>, next: &str, config: &Path, se
     Ok(())
 }
 
-fn ensure_native(home: &Home, release: &Path, existing: Option<&DesiredInstance>) -> Result<String, Error> {
+fn native_version(release: &Path) -> Result<String, Error> {
     let bundle = read_plugin(release, &[]).map_err(|_| Error::MissingBundle)?;
     let manifest = bundle.manifest;
     if manifest.plugin.id != PLUGIN
@@ -149,7 +151,11 @@ fn ensure_native(home: &Home, release: &Path, existing: Option<&DesiredInstance>
     {
         return Err(Error::MissingBundle);
     }
-    let version = manifest.plugin.version;
+    Ok(manifest.plugin.version)
+}
+
+fn ensure_native(home: &Home, release: &Path, existing: Option<&DesiredInstance>) -> Result<String, Error> {
+    let version = native_version(release)?;
     if let Some(i) = existing
         && (!i.spec.instance.enabled
             || i.spec.instance.version != version
@@ -162,13 +168,75 @@ fn ensure_native(home: &Home, release: &Path, existing: Option<&DesiredInstance>
         return Err(Error::Conflict);
     }
     let installed = home.plugin_dir(PLUGIN, &version);
-    if !installed.try_exists()? {
+    let fresh = !installed.try_exists()?;
+    if fresh {
+        check_paths(home, &installed)?;
         install_plugin(home, release, false).map_err(|_| Error::Write)?;
     }
-    if !matches!((signing::statement(release),signing::statement(&installed)),(Ok(a),Ok(b)) if a == b) {
+    let files = signing::statement(release).map_err(|_| Error::MissingBundle)?;
+    if signing::statement(&installed).ok().as_ref() != Some(&files) {
         return Err(Error::Conflict);
     }
+    // Only a copy installed by this command belongs to the package. Do
+    // not adopt an identical copy the user installed independently.
+    if fresh && !installed.join(signing::SIGNATURE_FILE).try_exists()? {
+        atomic_write(&home.state_dir().join("bundled-computer-use").join(&version), receipt(&files)?.as_bytes())?;
+    }
     Ok(version)
+}
+
+fn check_paths(home: &Home, installed: &Path) -> Result<(), Error> {
+    if home.plugins_dir().is_symlink()
+        || home.plugins_dir().join(PLUGIN).is_symlink()
+        || installed.is_symlink()
+        || home.state_dir().join("bundled-computer-use").is_symlink()
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+fn receipt(files: &str) -> Result<String, Error> {
+    let path = fs::canonicalize(std::env::current_exe()?)?;
+    Ok(serde_json::json!({"portos": path.to_str().ok_or(Error::Write)?, "statement": files}).to_string())
+}
+
+/// Refresh only an unmodified package copy made by this installation. The CLI
+/// supplies exclusive runtime ownership before any swap. Keep the version pin,
+/// app list, MCP scope and off switch exactly as the user left them.
+pub fn refresh_computer_bundle<L>(home: &Home, acquire: impl FnOnce() -> Option<L>) -> Result<bool, Error> {
+    let receipts = home.state_dir().join("bundled-computer-use");
+    if !receipts.is_dir() {
+        return Ok(false);
+    }
+    let Some(release) = bundled_plugin(PLUGIN) else { return Ok(false) };
+    let version = native_version(&release)?;
+    let record = receipts.join(&version);
+    let installed = home.plugin_dir(PLUGIN, &version);
+    if !record.is_file() || record.is_symlink() || !installed.is_dir() {
+        return Ok(false);
+    }
+    check_paths(home, &installed)?;
+    let files = signing::statement(&release).map_err(|_| Error::MissingBundle)?;
+    let previous = signing::statement(&installed).map_err(|_| Error::Conflict)?;
+    if files == previous || installed.join(signing::SIGNATURE_FILE).try_exists()? || fs::read_to_string(&record)? != receipt(&previous)? {
+        return Ok(false);
+    }
+    let _owner = acquire().ok_or(Error::InUse)?;
+    let _instances = crate::instances::edit_lock(home).map_err(|_| Error::Write)?;
+    // A competing setup or a local edit may have won the race for the lock.
+    check_paths(home, &installed)?;
+    if record.is_symlink()
+        || installed.join(signing::SIGNATURE_FILE).try_exists()?
+        || signing::statement(&installed).ok().as_ref() != Some(&previous)
+        || fs::read_to_string(&record)? != receipt(&previous)?
+        || signing::statement(&release).ok().as_ref() != Some(&files)
+    {
+        return Err(Error::Conflict);
+    }
+    install_plugin(home, &release, true).map_err(|_| Error::Write)?;
+    atomic_write(&record, receipt(&files)?.as_bytes())?;
+    Ok(true)
 }
 
 #[cfg(test)]

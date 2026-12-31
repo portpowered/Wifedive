@@ -26,7 +26,7 @@ pub mod signing;
 pub mod statement_cache;
 mod write;
 
-pub use computer::{ComputerAccessError, computer_instance, set_computer_access, valid_app_ids};
+pub use computer::{ComputerAccessError, computer_instance, refresh_computer_bundle, set_computer_access, valid_app_ids};
 pub use dev_trust::{DevTrustError, enable_dev_plugin_trust};
 pub use edit::{set_instance_enabled, set_instance_publish};
 pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};

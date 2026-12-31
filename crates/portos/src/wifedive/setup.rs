@@ -17,9 +17,12 @@ use crate::output::Out;
 const BUNDLE_HISTORY: &str = include_str!("../../../../packaging/windows/wifedive-history.json");
 
 pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
-    let Some(bundle) = bundle()? else {
+    let package = bundle()?;
+    let computer = portos_config::refresh_computer_bundle(home, || portos_runtime::HomeLock::try_acquire(home).ok())
+        .map_err(|e| failed(&e.to_string()))?;
+    let Some(bundle) = package else {
         // The macOS packages ship the droid without the Skydive plugin.
-        let changed = cfg!(target_os = "macos") && refresh_mac_droid(home)?;
+        let changed = (cfg!(target_os = "macos") && refresh_mac_droid(home)?) || computer;
         out.value(&json!({"configured": false, "changed": changed, "defaultVoice": false}));
         return Ok(());
     };
@@ -27,7 +30,7 @@ pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
     let (changed, default_voice) = provision(home, &bundle, BUNDLE_HISTORY)?;
     // The droid draws the call controls: a rebuilt agent release under the same version must
     // replace the installed copy too, not only on the first run.
-    let changed = refresh_bundled_droid(home, &bundle) || changed;
+    let changed = refresh_bundled_droid(home, &bundle) || changed || computer;
     let version = current_instance(home)?.ok_or_else(|| failed("Could not read the configured wifedive version."))?.instance.version;
     out.value(&json!({"configured": true, "changed": changed, "defaultVoice": default_voice, "version": version}));
     Ok(())
