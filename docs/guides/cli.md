@@ -403,6 +403,15 @@ counts lost correlations.
 Set `slow_action_threshold_ms` under the instance's `config` to a whole number from 0 to
 600000. Set it to `0` to turn off the warnings.
 
+### Hosted droid visits
+
+The [headless droid runner](../../docker/droid-runner/README.md) can use
+`GROK_VOICE` for audio or `GROK_AGENT` for a visit with camera access.
+The service supplies the credentials and device permissions for a visit.
+Signing into the local tray does not grant the runner access. If the host
+sends `SIGTERM`, all shutdown steps share the deadline set by the first
+signal. The runner stops the device and reserves time for its final report.
+
 ### Call performance
 
 `portos wifedive status --json` also gives `perf` for the current or last call: how much the agent

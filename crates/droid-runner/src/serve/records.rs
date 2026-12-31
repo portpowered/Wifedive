@@ -57,8 +57,6 @@ struct Inner {
     writer: Mutex<Option<Sender<Ask>>>,
     /// A write was asked for and has not begun.
     asked: Arc<AtomicBool>,
-    /// When the container was told to stop, as far as the run noticed.
-    told_to_stop: Mutex<Option<Instant>>,
 }
 
 /// A run's log and trace on their way to the agent's folder. Clones share them.
@@ -88,7 +86,6 @@ impl Records {
                 put,
                 writer: Mutex::new(None),
                 asked: Arc::default(),
-                told_to_stop: Mutex::new(None),
             }),
         }
     }
@@ -149,15 +146,6 @@ impl Records {
         }
     }
 
-    /// When `stop` was set, as far as anybody who asked here noticed.
-    pub(super) fn told_to_stop(&self, stop: &Stop) -> Option<Instant> {
-        let mut told = self.inner.told_to_stop.lock().unwrap_or_else(PoisonError::into_inner);
-        if stop.is_stopped() {
-            told.get_or_insert_with(Instant::now);
-        }
-        *told
-    }
-
     /// Writes the rest, as long as there is time: less once `stop` is set, before or meanwhile. Whether all
     /// of it is in the folder; a run that never [began](Records::begin) leaves nothing there.
     #[must_use]
@@ -169,7 +157,7 @@ impl Records {
         let until = Instant::now() + patience;
         let wait = |told: &Receiver<bool>| {
             loop {
-                let until = self.told_to_stop(stop).map_or(until, |told| until.min(told + leave_by));
+                let until = stop.stopped_at().map_or(until, |told| until.min(told + leave_by));
                 let left = until.saturating_duration_since(Instant::now());
                 match told.recv_timeout(left.min(LOOK_EVERY)) {
                     Ok(written) => return written,

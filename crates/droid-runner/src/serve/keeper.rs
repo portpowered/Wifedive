@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use droid_model::Model;
+use droid_model::{Model, Stop};
 
 use super::folder::{EventKind, Folder, SavedState};
 use super::journal::Journal;
@@ -22,6 +22,7 @@ pub struct Keeper {
     jobs: Sender<Job>,
     done: Receiver<()>,
     left: usize,
+    stop: Stop,
 }
 
 impl Keeper {
@@ -29,7 +30,7 @@ impl Keeper {
     ///
     /// # Errors
     /// The thread could not be started.
-    pub fn start(mut folder: Folder) -> std::io::Result<Keeper> {
+    pub fn start(mut folder: Folder, stop: Stop) -> std::io::Result<Keeper> {
         let (jobs, todo) = channel::<Job>();
         let (tell, done) = channel();
         std::thread::Builder::new().name("droid-keeper".into()).spawn(move || {
@@ -42,7 +43,7 @@ impl Keeper {
                 }
             }
         })?;
-        Ok(Keeper { jobs, done, left: 0 })
+        Ok(Keeper { jobs, done, left: 0, stop })
     }
 
     /// Whether everything asked for is done.
@@ -55,7 +56,9 @@ impl Keeper {
     pub fn run(&mut self, job: impl FnOnce(&mut Folder) + Send + 'static) {
         let waits = self.idle();
         self.queue(job);
-        if waits && self.left != 0 && self.done.recv_timeout(GRACE).is_ok() {
+        // Shutdown waits for the whole queue against one deadline. A grace period per write
+        // could otherwise add time even after that deadline, especially for the final events.
+        if waits && self.left != 0 && !self.stop.is_stopped() && self.done.recv_timeout(GRACE).is_ok() {
             self.left -= 1;
         }
     }
