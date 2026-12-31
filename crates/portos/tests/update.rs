@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
+const TRAY: &str = if cfg!(windows) { "portos-tray.exe" } else { "portos-tray" };
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -47,6 +48,10 @@ struct Release {
 
 impl Release {
     fn new(version: &str) -> Self {
+        Self::archive(version, cfg!(any(windows, target_os = "macos")))
+    }
+
+    fn archive(version: &str, include_tray: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let root = format!("portos-{version}-{}", platform());
@@ -58,6 +63,9 @@ impl Release {
         std::fs::write(tree.join("plugins/computer-use/plugin.toml"), format!("new {version}")).unwrap();
         std::fs::write(tree.join(format!("wifedive{EXE}")), "new wifedive").unwrap();
         std::fs::write(tree.join("WIFEDIVE.md"), "new guide").unwrap();
+        if include_tray {
+            std::fs::write(tree.join(TRAY), "new tray").unwrap();
+        }
         if cfg!(target_os = "macos") {
             std::fs::write(tree.join("portos-mac-backend"), "new helper").unwrap();
         }
@@ -138,6 +146,9 @@ impl Install {
         std::fs::write(dir.path().join("plugins/computer-use/plugin.toml"), "old").unwrap();
         std::fs::write(dir.path().join(format!("wifedive{EXE}")), "old wifedive").unwrap();
         std::fs::write(dir.path().join("WIFEDIVE.md"), "old guide").unwrap();
+        if cfg!(any(windows, target_os = "macos")) {
+            std::fs::write(dir.path().join(TRAY), "old tray").unwrap();
+        }
         if cfg!(target_os = "macos") {
             std::fs::write(dir.path().join("portos-mac-backend"), "old helper").unwrap();
         }
@@ -168,6 +179,10 @@ impl Install {
         assert!(!self.exe.with_file_name(".portos-download").exists(), "no download left behind");
         assert_eq!(self.read("plugins/computer-use/plugin.toml"), "old", "the bundled plugins are untouched");
         assert!(!self.exe.with_file_name("plugins.old").exists());
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(self.read(TRAY), "old tray");
+            assert!(!self.exe.with_file_name(format!("{TRAY}.old")).exists());
+        }
         if cfg!(windows) {
             assert_eq!(self.read("portosw.exe"), "old portosw");
             assert!(!self.exe.with_file_name("portosw.exe.old").exists());
@@ -275,9 +290,9 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
 
     // The archive's companions came with it, each keeping the previous one.
     let companions: &[&str] = if cfg!(windows) {
-        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md"]
+        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md", TRAY]
     } else if cfg!(target_os = "macos") {
-        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend"]
+        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend", TRAY]
     } else {
         &["plugins", "wifedive", "WIFEDIVE.md"]
     };
@@ -285,6 +300,10 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     assert_eq!(report["replaced"], json!(companions));
     assert_eq!(install.read("plugins/computer-use/plugin.toml"), "new 99.0.0");
     assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "old");
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(install.read(TRAY), "new tray");
+        assert_eq!(install.read(&format!("{TRAY}.old")), "old tray");
+    }
     if cfg!(windows) {
         assert_eq!((install.read("portosw.exe").as_str(), install.read("portosw.exe.old").as_str()), ("new portosw", "old portosw"));
     }
@@ -300,9 +319,35 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "new 99.0.0");
     assert_eq!(install.read(&format!("wifedive{EXE}")), "old wifedive");
     assert_eq!(install.read("WIFEDIVE.md"), "old guide");
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(install.read(TRAY), "old tray");
+        assert_eq!(install.read(&format!("{TRAY}.old")), "new tray");
+    }
     if cfg!(windows) {
         assert_eq!(install.read("portosw.exe"), "old portosw");
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn an_archive_without_a_tray_leaves_the_installed_tray_alone() {
+    let install = Install::new();
+    let release = Release::archive("99.0.0", false);
+    // Simulate the backups from a previous update that did replace the tray.
+    std::fs::write(install.exe.with_file_name(format!("portos{EXE}.old")), "previous portos").unwrap();
+    std::fs::write(install.exe.with_file_name(format!("{TRAY}.old")), "previous tray").unwrap();
+    let o = install.update(&release, Some(&release.public_key()), &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(install.read(&format!("wifedive{EXE}")), "new wifedive");
+    assert_eq!(install.read(TRAY), "old tray");
+    assert!(!install.exe.with_file_name(format!("{TRAY}.old")).exists());
+
+    write_exe(&install.exe, &install.original); // the stand-in cannot run
+    let o = install.portos(None, &["update", "--rollback"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(install.read(&format!("wifedive{EXE}")), "old wifedive");
+    assert_eq!(install.read(TRAY), "old tray");
+    assert!(!install.exe.with_file_name(format!("{TRAY}.old")).exists());
 }
 
 #[cfg(windows)]

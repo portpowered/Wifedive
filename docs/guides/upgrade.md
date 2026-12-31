@@ -80,10 +80,13 @@ The update unpacks the archive beside the binary and swaps in the new files. The
 | `plugins/` | `plugins.old/` |
 | `wifedive` or `wifedive.exe` | `wifedive.old` or `wifedive.exe.old` |
 | `WIFEDIVE.md` | `WIFEDIVE.md.old` |
+| `portos-tray` (macOS) or `portos-tray.exe` (Windows) | `portos-tray.old` or `portos-tray.exe.old` |
 | `portos-mac-backend` (macOS) | `portos-mac-backend.old` |
 | `portosw.exe` (Windows) | `portosw.exe.old` |
 
-They are replaced together: if one of them cannot be replaced, none is. The next update replaces the `.old` files.
+If any replacement fails, the updater restores the original files. Each update keeps `.old` copies only for the files it replaces.
+
+On Windows and macOS, the updater replaces the tray alongside `wifedive` when the archive includes it. If the tray was running during an update or rollback, quit it before running `wifedive grok --settings` to open settings with the newly installed tray.
 
 If you run the daemon as a per-user service from `portos service install`, the update restarts it on the new version. A daemon you started in a terminal keeps running the old version until you restart it:
 

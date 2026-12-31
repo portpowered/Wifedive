@@ -138,6 +138,9 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- Archive updates and rollbacks keep the Windows and macOS tray in sync with Wifedive.
+  Restart the tray to use the updated settings.
+
 - The Google Cast plugin plays DASH streams (`.mpd`) with `play-uri`: they were loaded as MP3 audio. HLS streams
   (`.m3u8`) get the same type whatever Python and system the plugin runs on.
 - On macOS, a command or window that reaches for a Port OS program just as that program quits finds that nobody is
