@@ -21,7 +21,11 @@ struct Package {
 impl Package {
     fn new() -> Self {
         let profile = TestHome::new();
-        let root = profile.path().join("package");
+        let (cli, bundle) = Self::copy_into(&profile.path().join("package"));
+        Self { profile, cli, bundle }
+    }
+
+    fn copy_into(root: &Path) -> (PathBuf, PathBuf) {
         let bundle = root.join("plugins/computer-use");
         fs::create_dir_all(bundle.join("bin")).unwrap();
         let cli = root.join(format!("portos{}", std::env::consts::EXE_SUFFIX));
@@ -34,7 +38,7 @@ impl Package {
         fs::copy(&worker, bundle.join("bin").join(worker.file_name().unwrap())).unwrap();
         #[cfg(target_os = "macos")]
         fs::write(bundle.join("bin/portos-mac-backend"), b"offline fixture").unwrap();
-        Self { profile, cli, bundle }
+        (cli, bundle)
     }
 
     fn run(&self, args: &[&str], exit: i32) -> Value {
@@ -317,11 +321,9 @@ fn upgrades_leave_independent_or_modified_computer_releases_alone() {
         } else if kind == "signed" {
             fs::write(copy.join(portos_config::signing::SIGNATURE_FILE), "preserve even a damaged signature").unwrap();
         } else if kind == "moved" {
-            let old = p.cli.parent().unwrap();
-            let new = p.profile.path().join("other");
-            fs::rename(old, &new).unwrap();
-            p.cli = new.join(p.cli.file_name().unwrap());
-            p.bundle = new.join("plugins/computer-use");
+            // Ownership is tied to the CLI's canonical path. Windows can still
+            // hold a just-exited executable open, so leave the first copy in place.
+            (p.cli, p.bundle) = Package::copy_into(&p.profile.path().join("other"));
         }
         fs::write(p.bundle.join("build"), "new").unwrap();
         assert_eq!(p.startup(0)["changed"], false, "{kind}");
