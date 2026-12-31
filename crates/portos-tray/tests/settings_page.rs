@@ -426,8 +426,15 @@ fn picks_background_agent(page: &mut Cdp) {
     assert_eq!(eval(page, visible), json!([true, true, true, true, false, false, true]));
     set(page, "delegate_provider", &json!("chatgpt"));
     assert_eq!(eval(page, visible), json!([false, false, false, true, true, false, true]));
+    set(page, "voice", &json!("realtime"));
+    set(page, "voice", &json!("grok"));
+    assert_eq!(eval(page, "document.getElementById('delegate_provider').value"), "chatgpt");
     set(page, "delegate_provider", &json!("off"));
     assert_eq!(eval(page, visible), json!([false, false, false, true, false, false, true]));
+    set(page, "voice", &json!("live"));
+    assert_eq!(eval(page, "document.getElementById('delegate_provider').value"), "auto");
+    set(page, "voice", &json!("grok"));
+    assert_eq!(eval(page, "document.getElementById('delegate_provider').value"), "off");
     set(page, "delegate_provider", &json!("grok"));
     set(page, "voice", &json!("live"));
     assert_eq!(eval(page, visible), json!([true, true, true, false, false, false, true]));
@@ -508,6 +515,22 @@ fn links_open_in_the_browser(page: &mut Cdp) {
     assert_eq!(guides, want);
 }
 
+fn check_grok_agent_only_catalogue(page: &mut Cdp) {
+    set(page, "voice", &json!("off"));
+    set(page, "delegate_provider", &json!("grok"));
+    let check = eval(page, "window.outgoing.at(-1)");
+    assert_eq!(check["cmd"], "grok-verify-account");
+    assert_eq!(check["speech"], false);
+    assert!(check["agentModel"].is_string());
+    eval(page, "window.portosSettings({grokAccount:{phase:'ready', voices:[]}})");
+    set(page, "voice", &json!("grok"));
+    let menu = eval(page, "[...document.getElementById('grok_voice').options].map(o => o.value)");
+    for name in ["eve", "ara", "custom"] {
+        assert!(menu.as_array().unwrap().contains(&json!(name)), "missing {name}");
+    }
+    assert_eq!(eval(page, "document.getElementById('grok_voice').value"), "eve");
+}
+
 /// Exercise the public device-flow messages without a real account, a
 /// system browser launch or a request to xAI.
 #[test]
@@ -577,6 +600,10 @@ fn grok_account_checks_before_switching_and_discards_cancelled_approvals() {
     state["loaded"]["settings"]["grok_auth"] = json!("account");
     eval(&mut page, &format!("window.portosSettings({state})"));
     assert_eq!(eval(&mut page, "document.getElementById('grok-account-status').innerText"), "Grok account saved");
+    // Verifying only the background agent must not replace the voice menu with
+    // an empty catalogue. Switching back works without reopening Settings.
+    check_grok_agent_only_catalogue(&mut page);
+    eval(&mut page, &format!("window.portosSettings({state})"));
     set(&mut page, "grok_voice", &json!("ara"));
     assert_eq!(eval(&mut page, save), false, "editing a voice with the existing account can work offline");
     eval(&mut page, "document.getElementById('grok-sign-out').click()");

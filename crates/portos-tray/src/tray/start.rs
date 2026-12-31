@@ -18,8 +18,7 @@ fn launch_setup(home: &Home, request: instance::Request) -> bool {
     matches!(request, instance::Request::Setup | instance::Request::Choose)
         || (first_run::needs_setup(home)
             && !(request == instance::Request::Show && first_run::grok_ready(home))
-            && !(request == instance::Request::Settings
-                && first_run::droid_config(home).is_some_and(|c| c.get("voice").is_some_and(|v| v == "grok"))))
+            && !(request == instance::Request::Settings && first_run::droid_config(home).as_ref().is_some_and(first_run::grok_selected)))
 }
 
 /// Runs the tray for `home` until Quit. If a tray already runs for it,

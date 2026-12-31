@@ -134,14 +134,22 @@ pub fn droid_config(home: &Home) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
+/// Profiles opened by the Grok launcher, including a text-only delegate.
+#[must_use]
+pub fn grok_selected(config: &serde_json::Map<String, Value>) -> bool {
+    match config.get("voice").and_then(Value::as_str) {
+        Some("grok") => true,
+        Some("off") => config.get("delegate_provider").is_some_and(|v| v == "grok"),
+        _ => false,
+    }
+}
+
 /// A returning owner can go straight to the droid. Check the selected
 /// credential locally without making a model request or starting a call.
 #[must_use]
 pub fn grok_ready(home: &Home) -> bool {
     let Some(config) = droid_config(home) else { return false };
-    let voice = config.get("voice").and_then(Value::as_str);
-    let agent = config.get("delegate_provider").and_then(Value::as_str);
-    if voice != Some("grok") && !(voice == Some("off") && agent == Some("grok")) {
+    if !grok_selected(&config) {
         return false;
     }
     if config.get("grok_auth").is_some_and(|v| v == "account") {
@@ -187,14 +195,7 @@ pub fn update_droid(portos: &dyn Portos, home: &Home, reason: &'static str, set:
 pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
     let config = droid_config(home);
     // A Grok-only profile needs no Codex launch, sign-in or camera check.
-    if config.as_ref().is_some_and(|c| {
-        let agent = c.get("delegate_provider").and_then(Value::as_str).unwrap_or("auto");
-        match c.get("voice").and_then(Value::as_str) {
-            Some("grok") => agent != "chatgpt",
-            Some("off") => agent == "grok",
-            _ => false,
-        }
-    }) {
+    if config.as_ref().is_some_and(|c| grok_selected(c) && !c.get("delegate_provider").is_some_and(|v| v == "chatgpt")) {
         return json!({"droid": true, "standaloneVoice": true, "skipCodex": true});
     }
     let doctor = portos.run(&["--json", "agent", "doctor"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());

@@ -29,13 +29,17 @@
     send: (msg) => post(["grok-sign-in", "grok-verify-account"].includes(msg.cmd) ? { ...msg, ...grokAccess() } : msg),
     setup: false, changed: update, select: selectedCredential,
     verified(voices) {
-      grokVoices.account = voices;
+      // An agent-only check returns no speech catalogue. Keep the bundled
+      // choices available if the user enables Grok Voice next.
+      grokVoices.account = voices?.length ? voices : undefined;
       fillGrokVoices(grokVoice());
     },
   });
   // Live and Realtime use one persisted voice_name. Changing the runtime
   // alone must not erase it when the new catalogue lacks the saved voice.
   let codexVoices = {};
+  // Keep the user's selection while browsing a voice with a fixed delegate.
+  let delegateDraft = "auto";
   // The model the page shows for an unset `voice` (the droid's default).
   let unsetVoice;
 
@@ -242,7 +246,7 @@
     const fixed = mode === "wifedive" || mode === "realtime";
     $("delegate-row").hidden = fixed;
     picker.querySelector('[value="off"]').disabled = mode !== "grok";
-    if (fixed || (mode !== "grok" && picker.value === "off")) picker.value = "auto";
+    picker.value = fixed || (mode !== "grok" && delegateDraft === "off") ? "auto" : delegateDraft;
     const agent = picker.value === "auto" ? (mode === "grok" ? "grok" : "chatgpt") : picker.value;
     document.body.dataset.agent = mode === "wifedive" ? "skydive" : agent;
     $("grok-section").hidden = !usesGrok();
@@ -359,7 +363,7 @@
     const name = state.character ? state.character.name : "Your own character";
     $("character-name").textContent = name;
     codexVoices = { live: s.voice_name || null, realtime: s.voice_name || null };
-    $("delegate_provider").value = s.delegate_provider || "auto";
+    delegateDraft = s.delegate_provider || "auto";
     fillVoiceModels(s.voice, !!state.wifedive);
     fillGrok(s);
     $("grok-key-command").textContent = state.grokKeyCommand;
@@ -445,7 +449,10 @@
     update();
   }
   $("voice").addEventListener("change", changedRuntime);
-  $("delegate_provider").addEventListener("change", changedRuntime);
+  $("delegate_provider").addEventListener("change", () => {
+    delegateDraft = $("delegate_provider").value;
+    changedRuntime();
+  });
   $("grok-key").addEventListener("input", update);
   $("grok-verify").addEventListener("click", checkGrokKey);
   $("grok_voice").addEventListener("change", () => {

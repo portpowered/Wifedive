@@ -77,17 +77,20 @@ fn the_install_ping_goes_once_the_instance_is_ready_with_no_restart() {
 
 #[test]
 fn explicit_grok_settings_do_not_silently_finish_first_run() {
-    let home = TestHome::new();
-    assert!(launch_setup(&home.home, instance::Request::Settings));
-    std::fs::write(home.home.instances_dir().join("agent.toml"), "[config]\nvoice = \"grok\"\n").unwrap();
-    assert!(!launch_setup(&home.home, instance::Request::Settings));
-    assert!(launch_setup(&home.home, instance::Request::Setup));
-    assert!(first_run::needs_setup(&home.home));
-    assert!(launch_setup(&home.home, instance::Request::Show));
-    let dir = home.home.private_dir().join("secrets/agent");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("xai-api-key"), "fake").unwrap();
-    assert!(!launch_setup(&home.home, instance::Request::Show));
-    assert!(launch_setup(&home.home, instance::Request::Setup));
-    assert!(first_run::needs_setup(&home.home));
+    for config in ["voice = 'grok'", "voice = 'off'\ndelegate_provider = 'grok'"] {
+        let home = TestHome::new();
+        assert!(launch_setup(&home.home, instance::Request::Settings));
+        std::fs::write(home.home.instances_dir().join("agent.toml"), format!("[config]\n{config}\n")).unwrap();
+        assert!(!launch_setup(&home.home, instance::Request::Settings));
+        assert!(launch_setup(&home.home, instance::Request::Setup));
+        assert!(first_run::needs_setup(&home.home));
+        assert!(launch_setup(&home.home, instance::Request::Show));
+        let dir = home.home.private_dir().join("secrets/agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("xai-api-key"), "fake").unwrap();
+        assert!(!launch_setup(&home.home, instance::Request::Show));
+        assert!(!launch_setup(&home.home, instance::Request::Settings));
+        assert!(launch_setup(&home.home, instance::Request::Setup));
+        assert!(first_run::needs_setup(&home.home));
+    }
 }
