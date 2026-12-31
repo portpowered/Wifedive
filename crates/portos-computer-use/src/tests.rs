@@ -42,7 +42,7 @@ mod helper_protocol {
     use portos_jsonrpc::{BoxFuture, Handler, Peer, RpcError};
     use serde_json::{Value, json};
 
-    use crate::backend::{BackendErrorKind, Button, Input, Rect, ValidatedAction, WindowRef};
+    use crate::backend::{BackendErrorKind, Button, Input, Point, Rect, ValidatedAction, WindowRef};
     use crate::remote::{HELPER_PROTOCOL_VERSION, helper_limits};
     use crate::*;
 
@@ -55,8 +55,11 @@ mod helper_protocol {
     async fn types_round_trip_through_json() {
         let window = WindowRef { window_id: "w".into(), app_id: "a".into(), title: "t".into(), epoch: 7 };
         for input in [
-            Input::Click { x: 1, y: 2, button: Button::Right, count: 2 },
-            Input::ElementAction { element_id: "e".into(), action: "press".into() },
+            Input::Click { at: Some(Point { x: 1, y: 2 }), button: Button::Right, count: 2 },
+            Input::MovePointer { to: Point { x: 1, y: 2 }, dragging: true },
+            Input::ButtonDown(Button::Middle),
+            Input::Scroll { at: None, dx: 0, dy: -3 },
+            Input::KeyUp("shift".into()),
             Input::TypeText("hi".into()),
             Input::PressKeys(vec!["ctrl".into(), "a".into()]),
         ] {
@@ -64,8 +67,8 @@ mod helper_protocol {
             let v = serde_json::to_value(&action).unwrap();
             assert_eq!(serde_json::from_value::<ValidatedAction>(v).unwrap(), action);
         }
-        let v = serde_json::to_value(Input::Click { x: 1, y: 2, button: Button::Left, count: 1 }).unwrap();
-        assert_eq!(v, json!({"type": "click", "args": {"x": 1, "y": 2, "button": "left", "count": 1}}));
+        let v = serde_json::to_value(Input::Click { at: Some(Point { x: 1, y: 2 }), button: Button::Left, count: 1 }).unwrap();
+        assert_eq!(v, json!({"type": "click", "args": {"at": {"x": 1, "y": 2}, "button": "left", "count": 1}}));
         let v = serde_json::to_value(Input::TypeText("hi".into())).unwrap();
         assert_eq!(v, json!({"type": "type-text", "args": "hi"}));
         assert!(Rect { x: 0, y: 0, width: 2, height: 2 }.contains(1, 1));
@@ -186,12 +189,10 @@ mod broker {
         assert_eq!(broker.sessions(), status(generation, true));
         let e = Engine::new(remote, Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
         let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].clone();
-        let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
-        let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
-        let pos = json!({"x": 20, "y": 20});
-        e.computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "position": pos}))
-            .await
-            .unwrap();
+        let o = e.computer_use("observe", &json!({"sessionId": sid})).await.unwrap()["observation"].clone();
+        let click = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+        let body = json!({"sessionId": sid, "observationId": o["observationId"], "actions": click});
+        assert_eq!(e.computer_use("perform-actions", &body).await.unwrap()["outcome"], "COMPLETED");
         assert_eq!(fake.with_state(|s| s.counter), 1, "the click crossed the broker to the helper's backend");
     }
 
@@ -378,46 +379,68 @@ mod native_linux {
         let e = Engine::new(backend, settings);
 
         let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].as_str().unwrap().to_owned();
-        let apps = e.computer_use("list-applications", &json!({"sessionId": sid})).await.unwrap();
-        assert_eq!(apps["applications"].as_array().unwrap().len(), 1, "only the allowed app: {apps}");
         let listed = e.computer_use("list-windows", &json!({"sessionId": sid})).await.unwrap();
         let windows = listed["windows"].as_array().unwrap();
-        assert_eq!(windows.len(), 1, "{listed}");
-        let target = json!({"appId": "Disposable", "windowId": windows[0]["windowId"]});
+        assert_eq!(windows.len(), 1, "only the allowed app's: {listed}");
+        let look = json!({"sessionId": sid, "windowId": windows[0]["windowId"]});
+        let observe = async || e.computer_use("observe", &look).await.unwrap()["observation"].clone();
 
         let started = Instant::now();
-        let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
+        let o = observe().await;
         eprintln!("observe: {} ms", started.elapsed().as_millis());
-        assert_eq!((o["geometry"]["pixelWidth"].as_u64(), o["geometry"]["pixelHeight"].as_u64()), (Some(400), Some(300)), "{o}");
+        assert_eq!((o["pixelWidth"].as_u64(), o["pixelHeight"].as_u64()), (Some(400), Some(300)), "{o}");
         assert_eq!(o["image"]["mimeType"], "image/jpeg");
-        let input = |extra: Value| {
-            let mut body = json!({"sessionId": sid, "observationId": o["observationId"], "target": target});
-            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            body
+        let act = async |o: &Value, actions: Value| {
+            let body = json!({"sessionId": sid, "observationId": o["observationId"], "actions": actions});
+            e.computer_use("perform-actions", &body).await.unwrap()
         };
-        let r = e.computer_use("click", &input(json!({"position": {"x": 50, "y": 40}}))).await.unwrap();
-        assert_eq!(r["status"], "executed");
-        e.computer_use("type-text", &input(json!({"text": "ok"}))).await.unwrap();
-        e.computer_use("press-key", &input(json!({"keys": ["Enter"]}))).await.unwrap();
-        let (clicks, keys) = events(&conn, win, |c, k| !c.is_empty() && k.len() >= 3);
-        assert_eq!(clicks, [(50, 40)], "the click lands on the capture pixel");
-        assert_eq!(keys, [u32::from(b'o'), u32::from(b'k'), 0xff0d]);
+        let started = Instant::now();
+        let r = act(
+            &o,
+            json!([
+                {"type": "CLICK", "position": {"x": 50, "y": 40}},
+                {"type": "TYPE_TEXT", "text": "ok"},
+                {"type": "KEY_PRESS", "key": "Enter"},
+                {"type": "CLICK", "position": {"x": 60, "y": 50}, "holdMs": 100},
+                {"type": "KEY_DOWN", "key": "a"},
+                {"type": "KEY_UP", "key": "a"},
+                {"type": "DRAG", "path": [{"x": 10, "y": 10}, {"x": 200, "y": 150}], "durationMs": 200},
+            ]),
+        )
+        .await;
+        eprintln!("seven actions: {} ms", started.elapsed().as_millis());
+        assert_eq!((&r["outcome"], &r["completedActions"]), (&json!("COMPLETED"), &json!(7)), "{r}");
+        let (clicks, keys) = events(&conn, win, |c, k| c.len() >= 3 && k.len() >= 4);
+        assert_eq!(clicks, [(50, 40), (60, 50), (10, 10)], "each press lands on its picture pixel");
+        assert_eq!(keys, [u32::from(b'o'), u32::from(b'k'), 0xff0d, u32::from(b'a')]);
+        let root = conn.setup().roots[0].root;
+        let p = conn.query_pointer(root).unwrap().reply().unwrap();
+        assert_eq!((p.root_x, p.root_y), (300, 230), "the drag ended where its path does");
+        assert!(!p.mask.contains(xproto::KeyButMask::BUTTON1), "and let go");
+
+        // Another window covers the point: nothing is sent.
+        let cover = app_window(&conn, "Elsewhere", (120, 100, 60, 60), 0x80_20_20);
+        until("the cover is on top", || conn.query_pointer(root).unwrap().reply().is_ok());
+        let r = act(&o, json!([{"type": "MOVE", "position": {"x": 390, "y": 290}}])).await;
+        assert_eq!(r["outcome"], "COMPLETED", "beside the cover: {r}");
+        conn.destroy_window(cover).unwrap();
+        conn.flush().unwrap();
 
         // The window moves: the old observation is stale and nothing is sent.
         conn.configure_window(win, &xproto::ConfigureWindowAux::new().x(150)).unwrap();
         conn.flush().unwrap();
         until("the window moved", || conn.get_geometry(win).unwrap().reply().unwrap().x == 150);
-        let err = e.computer_use("click", &input(json!({"position": {"x": 50, "y": 40}}))).await.unwrap_err();
-        assert_eq!(reason(&err), "STALE_OBSERVATION", "{err:?}");
-        // A window of an app the session does not allow cannot be targeted.
-        let err =
-            e.computer_use("observe", &json!({"sessionId": sid, "target": {"appId": "Elsewhere", "windowId": "w2"}})).await.unwrap_err();
-        assert_ne!(err.code, 0);
-        // A fresh observation works again; the session ends.
-        let o2 = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
-        let body = json!({"sessionId": sid, "observationId": o2["observationId"], "target": target, "position": {"x": 10, "y": 10}});
-        assert_eq!(e.computer_use("click", &body).await.unwrap()["status"], "executed");
+        let r = act(&o, json!([{"type": "CLICK", "position": {"x": 50, "y": 40}}])).await;
+        assert_eq!((&r["outcome"], &r["stopReason"]), (&json!("STOPPED"), &json!("STALE_OBSERVATION")), "{r}");
+        // A fresh observation works again; held input goes up with the session.
+        let o2 = observe().await;
+        let body = json!({"sessionId": sid, "observationId": o2["observationId"], "keepHeldMs": 10_000,
+            "actions": [{"type": "MOVE", "position": {"x": 10, "y": 10}}, {"type": "BUTTON_DOWN"}]});
+        assert_eq!(e.computer_use("perform-actions", &body).await.unwrap()["heldButtons"], json!(["LEFT"]));
+        let down = || conn.query_pointer(root).unwrap().reply().unwrap().mask.contains(xproto::KeyButMask::BUTTON1);
+        assert!(down());
         e.computer_use("end-session", &json!({"sessionId": sid})).await.unwrap();
+        assert!(!down());
     }
 
     #[tokio::test]

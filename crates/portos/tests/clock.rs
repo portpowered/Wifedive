@@ -31,8 +31,10 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 /// times: a recording's age) and in `skydive::sessions` (a run's start and a session's dates, as
 /// written to disk); neither sets a deadline. `droid-runner` reads it once as it starts, to put the
 /// times of day it is given on its monotonic clock, and to stamp the lines of its log and trace.
-const ALLOWED_RUST: [&str; 5] = [
+/// Computer use writes when a session or picture expires on its reply; what ends it is an `Instant`.
+const ALLOWED_RUST: [&str; 6] = [
     "rfc3339(SystemTime::now())",
+    "rfc3339(SystemTime::now() + ttl)",
     "SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)",
     "fn wall_now() -> SystemTime { SystemTime::now() }",
     "OffsetDateTime::now_utc() - clock.now()",

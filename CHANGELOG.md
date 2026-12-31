@@ -8,6 +8,13 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- **Computer use: lists of actions.** `computer-use/perform-actions` does up to 50 mouse and keyboard actions in order
+  in an observed window: clicks, double clicks, held clicks, button and key down and up, timed moves and drags,
+  scrolling, key presses, text and pauses. `observeAfter` returns the window once it has settled, and `keepHeldMs`
+  leaves input down for the next list. The answer says how many actions were done and why a list ended early. See
+  [the actions](docs/how-it-works/computer-use.md#the-actions).
+- `computer-use/stop-actions` stops a running list at once, and so does `end-session`: neither waits behind it any more.
+- Computer use on macOS opens applications by name or bundle ID, and web pages, with `open`.
 - The Skydive protocol is written down for clients in other languages: `api/skydive/` has an OpenAPI file for the
   call that creates or re-establishes a session, an AsyncAPI file for every message on the data channel, and a
   profile of the WebRTC connection, with a description of every field. There is a
@@ -85,6 +92,12 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Changed
 
+- **Computer use: one interface for input (breaking for development builds).** `perform-actions` replaces `click`,
+  `move-pointer`, `drag`, `scroll`, `type-text`, `press-key` and `wait`, which are refused with
+  `UNSUPPORTED_OPERATION`. `list-applications`, `launch-application` (use `open`), `perform-element-action`,
+  `set-element-value` and accessibility elements are gone. `observe` and `focus-window` take a `windowId` instead of a
+  `target`, and `observe` answers with an `observation`. The helper protocol is version 3, so the worker and helper must
+  be of the same version.
 - The desktop panel (`wifedive run`) has the MIDI tab of a droid in the place of its piano: drums, the sound macros of
   the session, patterns and two octaves of keys, on this computer, the camera or both. A beat goes on only on the
   camera; this computer plays a pattern once, up to 10 s. Its pads do not move a device. They are kept in the
@@ -133,6 +146,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- **Computer use stops when you use the computer.** While a session is open, Port OS watches for your own mouse and
+  keyboard, and keeps only when they were last used. Using them stops a running list of actions, and a new one waits
+  until you have been still for 1.5 seconds.
+- **Computer use is offered to Port OS Cloud** when its instance is published. As before, nothing is accepted from
+  there unless `[device_client] enabled`, the publication and `[desktop] remote_control` are all on.
 - With `transport=tcp`, `skydive-roborock` opens a TCP connection to the TURN relay you name. It is
   not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password
   is never sent, only a hash made with it. The relay's username is readable on the way, as it is over

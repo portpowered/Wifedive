@@ -16,14 +16,17 @@
 //! | `backend/observe` | `{windowId}` | observation (`image` is base64 PNG or JPEG) |
 //! | `backend/capture-display` | — | observation |
 //! | `backend/act` | `{window, input}` | `{}` |
-//! | `backend/launch` | `{appId}` | `{}` |
 //! | `backend/resolve-application` | `{name}` | `{appId, name}` |
 //! | `backend/default-browser` | — | `{appId, name}` |
 //! | `backend/open` | `{appId, url}` (`url` may be null) | `{}` |
 //! | `backend/focus` | `{windowId}` | `{}` |
+//! | `backend/watch-person` | `{watch}` | `{}` |
+//! | `backend/person-idle` | — | `{idleMs}` (null when unknown) |
 //! | `backend/release-input` | — | `{}` |
 //!
 //! Version 2 added `resolve-application`, `default-browser` and `open`.
+//! Version 3 split input into steps that can hold keys and buttons down,
+//! added `watch-person` and `person-idle`, and removed `launch` and elements.
 //!
 //! Backend errors carry `data.reason`: `NOT_FOUND`, `UNSUPPORTED`,
 //! `PERMISSION` or `FAILED`. A lost connection is `FAILED`, which the engine
@@ -47,7 +50,7 @@ use crate::backend::{
     WindowRef,
 };
 
-pub const HELPER_PROTOCOL_VERSION: u32 = 2;
+pub const HELPER_PROTOCOL_VERSION: u32 = 3;
 
 /// Observations carry whole screenshots, so this link allows large frames.
 #[must_use]
@@ -156,6 +159,12 @@ struct Windows {
     windows: Vec<WindowRef>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonIdle {
+    idle_ms: Option<u64>,
+}
+
 impl ComputerBackend for RemoteBackend {
     fn capabilities(&self) -> BackendCapabilities {
         (*self.capabilities).clone()
@@ -188,10 +197,6 @@ impl ComputerBackend for RemoteBackend {
         self.call_unit("backend/act", params, SLOW).await
     }
 
-    async fn launch(&self, app_id: &str) -> BackendResult<()> {
-        self.call_unit("backend/launch", json!({"appId": app_id}), SLOW).await
-    }
-
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
         self.call("backend/resolve-application", json!({"name": name}), QUICK).await
     }
@@ -206,6 +211,15 @@ impl ComputerBackend for RemoteBackend {
 
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         self.call_unit("backend/focus", json!({"windowId": window_id}), QUICK).await
+    }
+
+    async fn watch_person(&self, watch: bool) {
+        // A lost helper shows on the next call.
+        let _ = self.call_unit("backend/watch-person", json!({"watch": watch}), QUICK).await;
+    }
+
+    async fn person_idle(&self) -> Option<u64> {
+        self.call::<PersonIdle>("backend/person-idle", Value::Null, QUICK).await.ok()?.idle_ms
     }
 
     async fn release_input(&self) -> BackendResult<()> {
@@ -250,10 +264,6 @@ impl<B: ComputerBackend> Handler for HelperHandler<B> {
                     b.act(action).await.map_err(to_rpc)?;
                     Ok(json!({}))
                 }
-                "backend/launch" => {
-                    b.launch(param(&params, "appId")?).await.map_err(to_rpc)?;
-                    Ok(json!({}))
-                }
                 "backend/resolve-application" => encode(&b.resolve_application(param(&params, "name")?).await.map_err(to_rpc)?),
                 "backend/default-browser" => encode(&b.default_browser().await.map_err(to_rpc)?),
                 "backend/open" => {
@@ -265,6 +275,11 @@ impl<B: ComputerBackend> Handler for HelperHandler<B> {
                     b.focus(param(&params, "windowId")?).await.map_err(to_rpc)?;
                     Ok(json!({}))
                 }
+                "backend/watch-person" => {
+                    b.watch_person(params.get("watch").and_then(Value::as_bool) == Some(true)).await;
+                    Ok(json!({}))
+                }
+                "backend/person-idle" => Ok(json!({"idleMs": b.person_idle().await})),
                 "backend/release-input" => {
                     b.release_input().await.map_err(to_rpc)?;
                     Ok(json!({}))

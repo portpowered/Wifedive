@@ -233,7 +233,7 @@ fn clicked_while_another_window_has_the_keyboard(page: &Page, home: &TestHome, d
     let log = Arc::clone(&seen);
     let watch = portos_windows_desktop::watch_foreground(move |w| log.lock().unwrap().push(w)).unwrap();
     let started = Instant::now();
-    portos_windows_desktop::click(x, y, portos_windows_desktop::Button::Left, 1).unwrap();
+    portos_windows_desktop::click(Some((x, y)), portos_windows_desktop::Button::Left, 1).unwrap();
     // Settled: the holder has the keyboard again after an activation, or
     // has had it for OBSERVE without one.
     let activated = until("the keyboard back in the holder", || {

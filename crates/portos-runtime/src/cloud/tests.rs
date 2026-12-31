@@ -88,9 +88,15 @@ fn shared_routes_are_declared_in_a_profile_of_the_device_plugin() {
     assert_eq!((declared.get("manufacturer"), &declared["model"]), (None, &json!({"type": "PLAIN", "value": "BRAVIA 4K VH2"})));
 
     // The computer: only the interfaces its profile admits.
-    let computer = declaration(&route(&["COMPUTER"], &["snapshot", "computer-use"], json!({}))).unwrap();
+    let computer = declaration(&route(&["COMPUTER"], &["snapshot", "computer-use", "power"], json!({}))).unwrap();
     assert_eq!(computer["pluginProfileId"], "computer");
-    assert_eq!(computer["interfaces"], json!([{"name": format!("{CAPABILITY_PREFIX}snapshot"), "version": "1.0"}]));
+    assert_eq!(
+        computer["interfaces"],
+        json!([
+            {"name": format!("{CAPABILITY_PREFIX}snapshot"), "version": "1.0"},
+            {"name": format!("{CAPABILITY_PREFIX}computer-use"), "version": "1.0"},
+        ])
+    );
 
     // The RTC receiver: a computer that takes WebRTC sessions, with what it sends and receives.
     let mut receiver = route(&["COMPUTER"], &["rtc-session"], json!({}));

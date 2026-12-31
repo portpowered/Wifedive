@@ -34,7 +34,7 @@ impl LocalBackend {
             #[cfg(target_os = "linux")]
             "native" => Some(Self::Native(LinuxBackend::new())),
             #[cfg(target_os = "macos")]
-            "native" => Some(Self::Native(crate::native_macos::MacBackend)),
+            "native" => Some(Self::Native(crate::native_macos::MacBackend::default())),
             _ => None,
         }
     }
@@ -84,10 +84,6 @@ impl ComputerBackend for LocalBackend {
         each!(self, b => b.act(action).await)
     }
 
-    async fn launch(&self, app_id: &str) -> BackendResult<()> {
-        each!(self, b => b.launch(app_id).await)
-    }
-
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
         each!(self, b => b.resolve_application(name).await)
     }
@@ -102,6 +98,14 @@ impl ComputerBackend for LocalBackend {
 
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         each!(self, b => b.focus(window_id).await)
+    }
+
+    async fn watch_person(&self, watch: bool) {
+        each!(self, b => b.watch_person(watch).await);
+    }
+
+    async fn person_idle(&self) -> Option<u64> {
+        each!(self, b => b.person_idle().await)
     }
 
     async fn release_input(&self) -> BackendResult<()> {

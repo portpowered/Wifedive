@@ -124,12 +124,8 @@ that `sessionId` and `app` (an application's name, such as `chrome` or `notepad`
 the default browser), or both (the page in that browser), then `computer-use/end-session`. TARGET_NOT_ALLOWED means the \
 person has not allowed that application in Port OS (`allowed_apps` in the computer-use settings): tell them. \
 UNKNOWN_APPLICATION means it is not installed.{fallback}\n\
-- **Look at and use an application's window:** in the same session, `computer-use/list-windows` with `appId` (such as \
-`chrome.exe`) gives its windows. `computer-use/observe` with `target` `{{\"appId\": ..., \"windowId\": ...}}` gives a \
-screenshot, its elements and an `observationId`. `click` (an `elementId`, or `position` `{{\"x\": ..., \"y\": ...}}` in the \
-screenshot's pixels), `type-text` (`text`) and `press-key` (`keys`, such as `[\"ctrl+l\"]`) take the same `target` and \
-that `observationId`: observe again after anything changes the window. In a browser, open the page's address with `open` \
-rather than typing it.\n\
+- **Look at and use an application's window:** see \"Working on the screen\" below. In a browser, open the page's address with \
+`open` rather than typing it.\n\
 - **Hand coding work to an agent:** run `codex exec --cd <repo> \"<task>\"` or `claude -p \"<task>\"` in the repository, in the \
 background when it will take a while, and tell the person you started it. Check on it later by reading its output.\n\
 - **Ask Claude what it has done:** run `claude -p --continue \"<question>\"` in the repository (the most recent Claude Code \
@@ -155,20 +151,27 @@ Computer use goes through the `control` tool with target `computer` (no need to 
 
 - `computer-use/start-session` `{}` gives the `sessionId` every other body needs. Keep using it, and never end it: start \
 another only when one is said to have expired.
-- To see what is on the screen, `computer-use/observe` `{sessionId}` gives the window in front: its image, `target` and \
-`observationId`. `computer-use/list-windows` `{sessionId}` lists the open windows, the one in front first, with titles.
+- To see what is on the screen, `computer-use/observe` `{sessionId}` gives the window in front as `observation`: its image, \
+`window` and `observationId`. `computer-use/list-windows` `{sessionId}` lists the open windows, the one in front first, with \
+titles; `observe` `{sessionId, windowId}` shows that one.
 - `computer-use/open` `{sessionId, app}` or `{sessionId, url}` (and `app` for a named browser) starts it.
-- `computer-use/focus-window` `{sessionId, target: {appId}, \"observe\": true}` brings its window to the front and gives `observation`: its image and an `observationId`. Do it before the first input.
-- Inputs, each with `sessionId`, `observationId` (its window is the target) and `\"observe\": true`: `click` `{position: {x, y}}`, \
-`drag` `{path: [{x, y}, ...]}` (2 to 64 points), `scroll` `{position, deltaY}`, `type-text` `{text}`, \
-`press-key` `{keys: [\"ctrl+n\"]}`.
+- `computer-use/focus-window` `{sessionId, windowId}` brings a window to the front.
+- `computer-use/perform-actions` `{sessionId, observationId, actions, \"observeAfter\": {}}` does a list of actions in the \
+observed window, in order: `{type: \"CLICK\", position: {x, y}}` (and `count`, `button`, `holdMs`), \
+`{type: \"TYPE_TEXT\", text}`, `{type: \"KEY_PRESS\", key: \"n\", modifiers: [\"CONTROL\"]}` (keys such as `Enter`, `Tab`, \
+`ArrowDown`), `{type: \"DRAG\", path: [{x, y}, ...]}` (2 to 64 points), `{type: \"SCROLL\", position, deltaY}`, \
+`{type: \"MOVE\", position}` and `{type: \"WAIT\", durationMs}`. Put steps you are sure of in one list, such as a click into a \
+field, its text and Enter. Stop the list where you need to look before you go on.
+- `computer-use/stop-actions` `{sessionId}` stops a list that is running.
 
-The result of every input with `\"observe\": true` has `observation`: the window once it has stopped changing, with its \
-image and the `observationId` for your next input. So after an input never call `computer-use/observe`; look at that image instead. \
-Positions are pixels in the latest image. Type a whole text with one `type-text`, and draw a shape with one `drag` along its \
+Its answer has `outcome` and, with `observeAfter`, `observation`: the window once it has stopped changing, with its \
+image and the `observationId` for your next input. So after actions do not call `computer-use/observe`; look at that image instead. \
+Positions are pixels in the latest image. Type a whole text with one `TYPE_TEXT`, and draw a shape with one `DRAG` along its \
 path: with a pencil or freehand tool, or the app's own shape tools (rectangle, ellipse) for boxes and circles. A line tool draws \
 one straight segment from a drag's first point to its last, so use one drag per segment with it. Check the image after drawing \
-and fix what did not come out. If an input says another window covers the point, `focus-window` and go on. Before anything that cannot be undone, \
+and fix what did not come out. An `outcome` of `STOPPED` or `UNKNOWN` means the list ended early, after \
+`completedActions` of them: with `STALE_OBSERVATION` the window moved or another covers it, so `focus-window`, observe and go on; with \
+`USER_ACTIVE` the person is using the mouse or keyboard, so ask before you go on. Look before you repeat anything after `UNKNOWN`. Before anything that cannot be undone, \
 such as sending a message, buying, or deleting, ask the person and wait for their yes.
 ";
 
@@ -313,7 +316,7 @@ mod tests {
         let v: toml::Value = toml::from_str(&std::fs::read_to_string(dir.path().join("config.toml")).unwrap()).unwrap();
         assert_eq!(v["model_reasoning_effort"].as_str(), Some("high"));
         let md = agents_md(&spec(true));
-        assert!(md.contains("## Working on the screen") && md.contains("\"observe\": true"));
+        assert!(md.contains("## Working on the screen") && md.contains("\"observeAfter\": {}"));
         assert!(!md.contains("## Hearing the call yourself"));
         assert!(agents_md(&HomeSpec { direct: true, ..spec(true) }).contains("## Hearing the call yourself"));
         let tier = HomeSpec { service_tier: Some("priority".into()), ..spec(true) };

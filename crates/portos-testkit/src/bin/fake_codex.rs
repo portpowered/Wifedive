@@ -246,7 +246,7 @@ fn open_app(home: &Path, what: &str) -> String {
     match result {
         Ok(body) => {
             append(home, "opened.jsonl", &json!({"success": true, "body": body, "error": null}).to_string());
-            format!("Opened {}.", body["name"].as_str().unwrap_or("it"))
+            format!("Opened {}.", body["appName"].as_str().unwrap_or("it"))
         }
         Err(e) => {
             append(home, "opened.jsonl", &json!({"success": false, "body": null, "error": e}).to_string());

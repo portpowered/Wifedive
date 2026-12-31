@@ -1,16 +1,17 @@
 //! The bundled computer-use plugin (architecture plan Phase A,
 //! computer-use contract §3–5).
 //!
-//! Implements `snapshot` 1.0 (`get-snapshot`) and the proposed
-//! `computer-use` 1.0 interface: sessions with an app allowlist and expiry,
-//! `observe` producing an observation bound to a window and its geometry
-//! epoch, and input (`click`, `type-text`, `press-key`) that is revalidated
-//! against the live window immediately before it is applied. A stale target
-//! is a typed error that requires a fresh observation; input is never
-//! retried. `open` starts an installed application by the name a person
-//! would use, optionally with an `http`/`https` page: the backend reports
-//! which application that is, and the engine allows it only if the session
-//! does.
+//! Implements `snapshot` 1.0 (`get-snapshot`) and `computer-use` 1.0:
+//! sessions with an app allowlist and expiry, `observe` producing an
+//! observation bound to a window and its geometry epoch, and
+//! `perform-actions`, the one way to send input: an ordered list of mouse
+//! and keyboard actions, checked whole before the first one runs and tied to
+//! an observation that is revalidated against the live window as they run
+//! ([`actions`]). Input is never retried. `stop-actions` and the person's
+//! own mouse or keyboard end a running list. `open` starts an installed
+//! application by the name a person would use, optionally with an
+//! `http`/`https` page: the backend reports which application that is, and
+//! the engine allows it only if the session does.
 //!
 //! The OS work sits behind [`ComputerBackend`]. This build has the
 //! deterministic [`FakeBackend`] and native backends on Windows, Linux and macOS.
@@ -21,9 +22,9 @@
 //! [`RemoteBackend`] (the helper protocol in [`remote`]), which the daemon
 //! connects via the user-session [`broker`].
 //!
-//! Live desktop input outside a session is guarded by policy that lives
-//! here too: the display grant ([`grant`]) and physical takeover
-//! ([`takeover`]); a backend's activity monitor only reports.
+//! Two more policies live here: the display grant ([`grant`]), which guards
+//! live desktop input outside a session, and physical takeover
+//! ([`takeover`]). A backend's activity monitor only reports.
 //!
 //! Not yet: UI Automation elements on Windows,
 //! AT-SPI elements on Linux, and the consent prompt, session indicator and
@@ -47,11 +48,13 @@ pub mod native_macos;
 pub mod native_windows;
 mod open;
 pub mod remote;
+mod run;
 pub mod takeover;
 pub mod transport;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use portos_domain::CAPABILITY_PREFIX;
@@ -60,7 +63,7 @@ use portos_plugin_sdk::Context;
 use serde_json::{Map, Value, json};
 
 pub use crate::backend::ComputerBackend;
-use crate::backend::{BackendError, BackendErrorKind, Element, WindowRef};
+use crate::backend::{BackendError, BackendErrorKind, WindowRef};
 pub use crate::fake::FakeBackend;
 pub use crate::grant::{DisplayGrant, DisplaySelection};
 pub use crate::local::LocalBackend;
@@ -68,41 +71,18 @@ pub use crate::remote::{RemoteBackend, serve_backend};
 pub use crate::takeover::{Takeover, UserActive};
 
 pub const ROUTE_ID: &str = "computer";
-/// Every `computer-use` operation the engine implements.
-pub const OPERATIONS: [&str; 17] = [
-    "start-session",
-    "end-session",
-    "list-applications",
-    "list-windows",
-    "launch-application",
-    "open",
-    "focus-window",
-    "observe",
-    "click",
-    "move-pointer",
-    "drag",
-    "scroll",
-    "type-text",
-    "press-key",
-    "wait",
-    "perform-element-action",
-    "set-element-value",
-];
+/// Every `computer-use` message the engine implements.
+pub const OPERATIONS: [&str; 8] =
+    ["start-session", "end-session", "list-windows", "open", "focus-window", "observe", "perform-actions", "stop-actions"];
 const MAX_SESSIONS: usize = 4;
 const MAX_OBSERVATIONS_PER_SESSION: usize = 16;
 /// Inline base64 ceiling, below the plugin protocol's 1 MiB frame. Backends
 /// keep captures inside it ([`encode::fit_image`]).
 pub(crate) const MAX_INLINE_MEDIA: usize = 512 * 1024;
-const MAX_TEXT: usize = 10_000;
-/// The longest `wait` (contract §3: bounded, not a long blocking operation).
-const MAX_WAIT_MS: u64 = 10_000;
-const MAX_DRAG_POINTS: usize = 64;
-/// The largest scroll per call, in lines, on either axis.
-const MAX_SCROLL: i32 = 100;
-/// How long an input message's `observe` waits, by default, for the
-/// window to stop changing before it captures it anyway.
+/// How long `observeAfter` waits, by default, for the window to stop
+/// changing before it is captured anyway.
 const DEFAULT_SETTLE_MS: u64 = 1500;
-/// The longest `observe.settleMs` an input message takes.
+/// The longest `observeAfter.settleMs`.
 const MAX_SETTLE_MS: u64 = 5000;
 /// The pause before the first capture after input, and between captures
 /// while the window settles.
@@ -175,7 +155,6 @@ struct Binding {
     window: WindowRef,
     width: u32,
     height: u32,
-    elements: Vec<Element>,
     taken: Instant,
 }
 
@@ -197,51 +176,117 @@ impl Session {
     }
 }
 
-/// Policy and state, independent of the plugin transport.
+/// What a session's running actions listen to.
+#[derive(Debug, Clone, Copy, Default)]
+struct Signal {
+    /// The session is over, not only its current actions.
+    ended: bool,
+}
+
+/// A session and the signal that reaches it while an operation holds it.
+struct Entry {
+    signal: tokio::sync::watch::Sender<Signal>,
+    state: Arc<tokio::sync::Mutex<Session>>,
+}
+
+impl Entry {
+    fn end(&self) {
+        self.signal.send_modify(|s| s.ended = true);
+    }
+}
+
+/// The plugin's engine: policy and state, independent of the transport.
 pub struct Engine<B> {
+    core: Arc<Core<B>>,
+}
+
+/// What an [`Engine`] shares with its timers (a session's end, held input's).
+pub struct Core<B> {
     backend: B,
     settings: Settings,
-    sessions: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Session>>>>,
+    sessions: Mutex<HashMap<String, Arc<Entry>>>,
     /// One writer per desktop (contract C08): input from every session goes
     /// through this lock, in arrival order, from the final check against
     /// the live window to the end of the injection.
     input: tokio::sync::Mutex<()>,
+    /// What `perform-actions` left down. Changed only with `input` locked.
+    held: Mutex<run::Held>,
     /// The host connection, for `responseFormat: URL` media.
     host: Option<Context>,
 }
 
+impl<B> Deref for Engine<B> {
+    type Target = Arc<Core<B>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl<B: ComputerBackend> Engine<B> {
     pub fn new(backend: B, settings: Settings) -> Self {
-        Self { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()), host: None }
+        Self::build(backend, settings, None)
     }
 
-    /// Stores `URL` media with this host (architecture plan §10).
-    #[must_use]
-    pub fn with_host(mut self, host: Context) -> Self {
-        self.host = Some(host);
-        self
+    /// An engine that stores `URL` media with this host (architecture plan §10).
+    pub fn with_host(backend: B, settings: Settings, host: Context) -> Self {
+        Self::build(backend, settings, Some(host))
     }
 
-    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<Session>>>> {
-        match self.sessions.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        }
+    fn build(backend: B, settings: Settings, host: Option<Context>) -> Self {
+        let core = Core { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()), held: Mutex::default(), host };
+        Self { core: Arc::new(core) }
+    }
+}
+
+impl<B: ComputerBackend> Core<B> {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Entry>>> {
+        lock(&self.sessions)
+    }
+
+    fn entry(&self, body: &Value) -> Result<(String, Arc<Entry>), RpcError> {
+        let id = str_field(body, "sessionId")?.to_owned();
+        let entry = self.sessions().get(&id).cloned();
+        entry.map(|e| (id, e)).ok_or_else(|| fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "no such session; start a new one"))
     }
 
     /// Locks a live session: one operation at a time per session.
     async fn session(&self, body: &Value) -> Result<(String, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
-        let id = str_field(body, "sessionId")?.to_owned();
-        let s = self.sessions().get(&id).cloned();
-        let s = s.ok_or_else(|| fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "no such session; start a new one"))?;
-        let guard = s.lock_owned().await;
-        if Instant::now() >= guard.expires {
-            self.sessions().remove(&id);
-            drop(guard);
-            let _ = self.backend.release_input().await;
-            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session expired; start a new one"));
-        }
+        let (id, entry) = self.entry(body)?;
+        let guard = self.locked(&id, &entry).await?;
         Ok((id, guard))
+    }
+
+    async fn locked(&self, id: &str, entry: &Entry) -> Result<tokio::sync::OwnedMutexGuard<Session>, RpcError> {
+        let guard = entry.state.clone().lock_owned().await;
+        if entry.signal.borrow().ended || Instant::now() >= guard.expires {
+            drop(guard);
+            self.end(id).await;
+            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session ended or expired; start a new one"));
+        }
+        Ok(guard)
+    }
+
+    /// Ends a session: its running actions stop, and what they held is let
+    /// go before this returns.
+    async fn end(&self, id: &str) {
+        let entry = self.sessions().remove(id);
+        if let Some(entry) = entry {
+            entry.end();
+            let _running = entry.state.lock().await;
+            self.let_go_of(id).await;
+        }
+        self.unwatch_when_idle().await;
+    }
+
+    async fn unwatch_when_idle(&self) {
+        if self.sessions().is_empty() {
+            self.backend.watch_person(false).await;
+        }
     }
 
     /// Refuses work up front when the interactive session is unreachable:
@@ -252,7 +297,7 @@ impl<B: ComputerBackend> Engine<B> {
         if self.backend.interactive_session_available() {
             return Ok(());
         }
-        self.sessions().clear();
+        self.sessions().drain().for_each(|(_, e)| e.end());
         Err(fail(
             error_codes::UNAVAILABLE,
             "SESSION_UNAVAILABLE",
@@ -260,19 +305,40 @@ impl<B: ComputerBackend> Engine<B> {
         ))
     }
 
-    fn target(body: &Value, session: &Session) -> Result<(String, String), RpcError> {
-        let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
-        let app = str_field(t, "appId")?.to_owned();
-        let window = str_field(t, "windowId")?.to_owned();
-        if !session.permits(&app) {
-            return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+    /// The window an ID names, as it is now, if the session may use it.
+    async fn window(&self, id: &str, session: &Session) -> Result<WindowRef, RpcError> {
+        let windows = self.backend.all_windows().await.map_err(backend_error)?;
+        let window = windows.into_iter().find(|w| w.window_id == id).ok_or_else(|| stale("the window is gone"))?;
+        if session.permits(&window.app_id) {
+            return Ok(window);
         }
-        Ok((app, window))
+        Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{} is not allowed in this session", window.app_id)))
     }
 
-    async fn live_window(&self, app: &str, window: &str) -> Result<WindowRef, RpcError> {
-        let windows = self.backend.windows(app).await.map_err(backend_error)?;
-        windows.into_iter().find(|w| w.window_id == window).ok_or_else(|| stale("the window is gone"))
+    /// The interface configuration this computer declares.
+    #[must_use]
+    pub fn configuration(&self) -> Map<String, Value> {
+        let platform = if cfg!(windows) {
+            "WINDOWS"
+        } else if cfg!(target_os = "macos") {
+            "MACOS"
+        } else {
+            "LINUX"
+        };
+        let mut m = Map::new();
+        m.insert("platform".into(), json!(platform));
+        m.insert("supportedActions".into(), json!(actions::KINDS));
+        m.insert("maxBatchActions".into(), json!(actions::MAX_ACTIONS));
+        m.insert("maxBatchDuration".into(), json!(actions::MAX_DURATION_MS));
+        m
+    }
+
+    /// The messages this computer implements, when it lacks some: `None`
+    /// means all of the interface's.
+    #[must_use]
+    pub fn messages(&self) -> Option<Vec<String>> {
+        let operations = self.backend.capabilities().operations;
+        (operations.len() < OPERATIONS.len()).then_some(operations)
     }
 
     /// Attributes for `attributes/query` (contract §4, negotiation).
@@ -285,7 +351,14 @@ impl<B: ComputerBackend> Engine<B> {
             (true, 0) => "idle",
             (true, _) => "active",
         };
+        let readiness = match (available, caps.screen_capture_permission && caps.input_control_permission) {
+            (false, _) => "UNAVAILABLE",
+            (true, false) => "PERMISSION_REQUIRED",
+            (true, true) => "READY",
+        };
         let mut m = Map::new();
+        // The interface's own attribute; the others stay on this computer.
+        m.insert("readiness".into(), json!({"value": readiness}));
         m.insert("interactive-session-available".into(), json!(available));
         m.insert("session-state".into(), json!(state));
         m.insert("screen-capture-permission".into(), json!(if caps.screen_capture_permission { "granted" } else { "denied" }));
@@ -346,71 +419,55 @@ impl<B: ComputerBackend> Engine<B> {
     }
 
     /// One `computer-use` message.
-    pub async fn computer_use(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
+    pub async fn computer_use(self: &Arc<Self>, name: &str, body: &Value) -> Result<Value, RpcError> {
         if !self.backend.capabilities().operations.iter().any(|o| o == name) {
-            return Err(fail(
-                error_codes::UNSUPPORTED,
-                "UNSUPPORTED_OPERATION",
-                format!("computer-use/{name} is not supported by this backend"),
-            ));
+            let message = if actions::RETIRED.contains(&name) {
+                format!("computer-use/{name} is now an action of computer-use/perform-actions")
+            } else {
+                format!("computer-use/{name} is not supported by this backend")
+            };
+            return Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", message));
         }
         self.admit()?;
         match name {
-            "start-session" => self.start_session(body),
+            "start-session" => self.start_session(body).await,
+            // Both reach a session whose actions are running, so neither
+            // waits for it before asking it to stop.
             "end-session" => {
-                let id = str_field(body, "sessionId")?;
-                let removed = self.sessions().remove(id).is_some();
-                self.backend.release_input().await.map_err(backend_error)?;
-                Ok(json!({"sessionId": id, "ended": removed}))
+                self.end(str_field(body, "sessionId")?).await;
+                Ok(json!({}))
             }
-            "list-applications" => self.list_applications(body).await,
+            "stop-actions" => self.stop_actions(body).await,
             "list-windows" => self.list_windows(body).await,
-            "launch-application" => {
-                let (sid, s) = self.session(body).await?;
-                let app = str_field(body, "appId")?;
-                if !s.permits(app) {
-                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
-                }
-                let _writer = self.input.lock().await;
-                self.backend.launch(app).await.map_err(backend_error)?;
-                Ok(json!({"sessionId": sid, "appId": app, "status": "executed"}))
-            }
             "open" => self.open(body).await,
             "focus-window" => self.focus(body).await,
-            "observe" => self.observe(&self.in_front(body).await?).await,
-            "wait" => self.wait(body).await,
-            "click" | "move-pointer" | "drag" | "scroll" | "type-text" | "press-key" | "perform-element-action" | "set-element-value" => {
-                self.act(name, body).await
-            }
+            "observe" => self.observe(body).await,
+            "perform-actions" => self.perform_actions(body).await,
             other => Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{other}"))),
         }
     }
 
-    async fn list_applications(&self, body: &Value) -> Result<Value, RpcError> {
-        let (_, s) = self.session(body).await?;
-        let apps = self.backend.applications().await.map_err(backend_error)?;
-        let list: Vec<Value> =
-            apps.into_iter().filter(|a| s.permits(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
-        Ok(json!({"applications": list}))
-    }
-
+    /// Every allowed window, the one in front first.
     async fn list_windows(&self, body: &Value) -> Result<Value, RpcError> {
         let (_, s) = self.session(body).await?;
-        let windows = if body.get("appId").is_some() {
-            let app = str_field(body, "appId")?;
-            if !s.permits(app) {
-                return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
-            }
-            self.backend.windows(app).await.map_err(backend_error)?
-        } else {
-            // Without `appId`: every allowed window, the one in front first.
-            self.backend.all_windows().await.map_err(backend_error)?.into_iter().filter(|w| s.permits(&w.app_id)).collect()
-        };
-        let list: Vec<Value> = windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
+        let windows = self.backend.all_windows().await.map_err(backend_error)?;
+        // Names are a convenience: without them the IDs still do.
+        let apps = self.backend.applications().await.unwrap_or_default();
+        let list: Vec<Value> = windows
+            .into_iter()
+            .filter(|w| s.permits(&w.app_id))
+            .map(|w| {
+                let mut out = window_json(&w);
+                if let Some(app) = apps.iter().find(|a| a.app_id == w.app_id) {
+                    out["appName"] = json!(app.name);
+                }
+                out
+            })
+            .collect();
         Ok(json!({"windows": list}))
     }
 
-    fn start_session(&self, body: &Value) -> Result<Value, RpcError> {
+    async fn start_session(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         let configured = &self.settings.allowed_apps;
         let any_app = configured.contains(ANY_APP);
         let allowed: BTreeSet<String> = match body.get("allowedApps").and_then(Value::as_array) {
@@ -434,11 +491,27 @@ impl<B: ComputerBackend> Engine<B> {
             .get("ttlSeconds")
             .and_then(Value::as_u64)
             .map_or(self.settings.session_ttl, |s| Duration::from_secs(s).min(self.settings.session_ttl));
+        let list: Vec<String> = allowed.iter().cloned().collect();
+        let id = self.add_session(Session {
+            allowed,
+            expires: Instant::now() + ttl,
+            observations: HashMap::new(),
+            order: VecDeque::new(),
+            taken: 0,
+        })?;
+        // Watched for the whole session, so that a list of actions starts
+        // knowing whether the person is busy.
+        self.backend.watch_person(true).await;
+        self.end_after(&id, ttl);
+        Ok(json!({"sessionId": id, "allowedApps": list, "expiresAt": encode::rfc3339(SystemTime::now() + ttl)}))
+    }
+
+    fn add_session(&self, session: Session) -> Result<String, RpcError> {
         let mut sessions = self.sessions();
         // Expired sessions nobody ended do not count against the limit. A
         // session being used now is locked and kept; it expires on its own.
         let now = Instant::now();
-        sessions.retain(|_, s| s.try_lock().map_or(true, |s| s.expires > now));
+        sessions.retain(|_, e| e.state.try_lock().map_or(true, |s| s.expires > now));
         if sessions.len() >= MAX_SESSIONS {
             return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
         }
@@ -449,20 +522,30 @@ impl<B: ComputerBackend> Engine<B> {
                 break id;
             }
         };
-        let list: Vec<&String> = allowed.iter().collect();
-        let out = json!({"sessionId": id, "expiresInSeconds": ttl.as_secs(), "allowedApps": list});
-        sessions.insert(
-            id,
-            Arc::new(tokio::sync::Mutex::new(Session {
-                allowed,
-                expires: Instant::now() + ttl,
-                observations: HashMap::new(),
-                order: VecDeque::new(),
-                taken: 0,
-            })),
-        );
-        Ok(out)
+        let entry = Entry { signal: tokio::sync::watch::Sender::default(), state: Arc::new(tokio::sync::Mutex::new(session)) };
+        sessions.insert(id.clone(), Arc::new(entry));
+        Ok(id)
     }
+
+    /// Ends the session when its time is up, even if nobody asks for it
+    /// again: running actions stop and the person is no longer watched.
+    fn end_after(self: &Arc<Self>, id: &str, ttl: Duration) {
+        let (core, id) = (Arc::downgrade(self), id.to_owned());
+        let entry = self.sessions().get(&id).map_or_else(Weak::new, Arc::downgrade);
+        tokio::spawn(async move {
+            tokio::time::sleep(ttl).await;
+            let Some(core) = core.upgrade() else { return };
+            // The ID may name a newer session by now.
+            let same = core.sessions().get(&id).is_some_and(|e| std::ptr::eq(Arc::as_ptr(e), entry.as_ptr()));
+            if same {
+                core.end(&id).await;
+            }
+        });
+    }
+}
+
+fn window_json(w: &WindowRef) -> Value {
+    json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})
 }
 
 /// Opaque, unguessable-enough IDs without another dependency.

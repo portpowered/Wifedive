@@ -1,5 +1,4 @@
 use super::*;
-use crate::backend::Point;
 
 #[test]
 fn captures_fit_the_limit_and_keep_their_shape() {
@@ -57,17 +56,16 @@ fn capture_pixels_map_to_the_centre_of_their_screen_block() {
 #[test]
 fn steps_are_planned_in_screen_coordinates_before_anything_is_sent() {
     let c = Capture { epoch: 1, left: 50, top: 60, span: (200, 100), scaled: (100, 50) };
-    let click = Step::plan(Input::Click { x: 10, y: 5, button: Button::Right, count: 2 }, &c);
-    assert_eq!(click, Ok(Step::Click { at: (71, 71), button: win::Button::Right, count: 2 }));
-    let drag = Step::plan(Input::Drag { path: vec![Point { x: 0, y: 0 }, Point { x: 99, y: 49 }], button: Button::Left }, &c);
-    assert_eq!(drag.as_ref().map(Step::points), Ok(vec![(51, 61), (249, 159)]));
+    let click = Step::plan(Input::Click { at: Some(Point { x: 10, y: 5 }), button: Button::Right, count: 2 }, &c);
+    assert_eq!(click, Ok(Step::Click { at: Some((71, 71)), button: win::Button::Right, count: 2 }));
+    let moved = Step::plan(Input::MovePointer { to: Point { x: 99, y: 49 }, dragging: true }, &c);
+    assert_eq!(moved.map(|s| s.point()), Ok(Some((249, 159))));
     let keys = Step::plan(Input::PressKeys(vec!["ctrl+a".into(), "Backspace".into()]), &c);
     assert!(matches!(&keys, Ok(Step::Keys(k)) if k.len() == 2 && k[0].len() == 2), "{keys:?}");
-    assert!(keys.is_ok_and(|k| k.points().is_empty()));
+    assert!(keys.is_ok_and(|k| k.point().is_none()));
+    assert!(Step::plan(Input::KeyUp("shift".into()), &c).is_ok_and(|s| s.is_release()));
     let unknown = Step::plan(Input::PressKeys(vec!["ctrl+hyper".into()]), &c);
     assert!(matches!(unknown, Err(e) if e.kind == BackendErrorKind::Unsupported && e.message.contains("hyper")));
-    let element = Step::plan(Input::ElementAction { element_id: "e".into(), action: "press".into() }, &c);
-    assert!(matches!(element, Err(e) if e.kind == BackendErrorKind::Unsupported));
 }
 
 #[test]
@@ -87,10 +85,15 @@ fn an_older_observation_cannot_click_with_a_new_jpeg_scale() {
     let second = Capture::new(frame, screen, (640, 400));
     let click = |capture: Capture| ValidatedAction {
         window: WindowRef { window_id: "w1".into(), app_id: "app".into(), title: String::new(), epoch: capture.epoch },
-        input: Input::Click { x: 100, y: 50, button: Button::Left, count: 1 },
+        input: Input::Click { at: Some(Point { x: 100, y: 50 }), button: Button::Left, count: 1 },
     };
-    assert_eq!(first.plan(frame, screen, click(first)).unwrap().points(), [(110, 70)]);
-    assert_eq!(second.plan(frame, screen, click(second)).unwrap().points(), [(211, 121)]);
+    assert_eq!(first.plan(frame, screen, click(first)).unwrap().point(), Some((110, 70)));
+    assert_eq!(second.plan(frame, screen, click(second)).unwrap().point(), Some((211, 121)));
+    // A drag goes on in the picture it began in, though the window moved.
+    let elsewhere = ScreenRect { left: 500, ..frame };
+    let drag = ValidatedAction { input: Input::MovePointer { to: Point { x: 100, y: 50 }, dragging: true }, ..click(first) };
+    assert_eq!(first.plan(elsewhere, screen, drag).unwrap().point(), Some((110, 70)));
+    assert!(first.plan(elsewhere, screen, click(first)).is_err());
     let error = crate::backend_error(second.plan(frame, screen, click(first)).unwrap_err());
     assert_eq!(error.code, crate::error_codes::CONFLICT);
     assert_eq!(error.data.unwrap()["reason"], "STALE_OBSERVATION");

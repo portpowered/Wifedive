@@ -115,10 +115,10 @@ mod tests {
         let remote = RemoteBackend::connect_streams(r, w).await.unwrap();
         let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
         let sid = e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].clone();
-        let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
-        let o = e.computer_use("observe", &json!({"sessionId": sid, "target": target})).await.unwrap();
-        let click = json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "position": {"x": 20, "y": 20}});
-        assert_eq!(e.computer_use("click", &click).await.unwrap()["status"], "executed");
+        let o = e.computer_use("observe", &json!({"sessionId": sid})).await.unwrap()["observation"].clone();
+        let actions = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+        let click = json!({"sessionId": sid, "observationId": o["observationId"], "actions": actions});
+        assert_eq!(e.computer_use("perform-actions", &click).await.unwrap()["outcome"], "COMPLETED");
         assert_eq!(fake.with_state(|s| s.counter), 1, "the click went daemon IPC -> broker -> helper backend");
 
         let seen = script.seen.lock().unwrap().clone();
@@ -215,14 +215,12 @@ mod tests {
             host.request(methods::MESSAGE_DISPATCH, params, t).await.unwrap()["response"]["body"].clone()
         };
         let sid = send("start-session", json!({})).await["sessionId"].clone();
-        let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
-        let o = send("observe", json!({"sessionId": sid, "target": target})).await;
-        let field = json!({"x": 20, "y": 60});
-        send("click", json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "position": field})).await;
-        send("type-text", json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "text": "hi"})).await;
-        let o2 = send("observe", json!({"sessionId": sid, "target": target})).await;
-        let names: Vec<&str> = o2["elements"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"Name: hi"), "the helper process applied the input: {names:?}");
+        let o = send("observe", json!({"sessionId": sid})).await["observation"].clone();
+        let actions = json!([{"type": "CLICK", "position": {"x": 20, "y": 60}}, {"type": "TYPE_TEXT", "text": "hi"}]);
+        let r = send("perform-actions", json!({"sessionId": sid, "observationId": o["observationId"], "actions": actions})).await;
+        assert_eq!((&r["outcome"], &r["completedActions"]), (&json!("COMPLETED"), &json!(2)));
+        let o2 = send("observe", json!({"sessionId": sid})).await["observation"].clone();
+        assert_ne!(o["image"]["data"], o2["image"]["data"], "the helper process applied the input");
 
         // The worker going away ends the single-use attachment; the helper exits.
         worker.kill().await.unwrap();

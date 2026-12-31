@@ -70,6 +70,12 @@ pub fn chords(chords: &[Vec<Key>], target: WindowHandle, pace: Duration, deadlin
     typist.finish()
 }
 
+/// Presses or lets go of one key. The caller has checked which window has
+/// the keyboard.
+pub fn key(key: Key, down: bool) -> io::Result<()> {
+    send(&[if down { key_down(key.vk, key.extended) } else { key_up(key.vk, key.extended) }])
+}
+
 /// Sends keys to one window at the pace it reads them: after each step it
 /// waits `pace`, then until the window's thread has dispatched its input,
 /// before the next. It stops, saying how far it got,

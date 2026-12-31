@@ -158,19 +158,27 @@ Type `UNAVAILABLE`. No interactive desktop session is reachable, usually because
 
 #### `STALE_OBSERVATION`
 
-Type `CONFLICT`. The window or element from your last observation is gone or has changed. On Windows a newer capture of the same window with different JPEG dimensions also invalidates the old coordinates. Observe again and act on the new observation.
+Type `CONFLICT`. The observation is unknown or too old, or the window is gone. A window that changes while `perform-actions` runs is not an error: the answer has `outcome: STOPPED` with this as its `stopReason`. On Windows a newer capture of the same window with different JPEG dimensions also invalidates the old coordinates. Observe again and act on the new observation.
 
 #### `UNSUPPORTED_OPERATION`
 
-Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked for `URL` media from a host without a media store. Check the `supported-operations` attribute, or request `BASE64` media.
+Type `UNSUPPORTED`. This backend cannot do the operation, the message is one that `perform-actions` replaced (the error says so), or the request asked for `URL` media from a host without a media store. Check the `supported-operations` attribute, or request `BASE64` media.
 
 #### `BACKEND_UNAVAILABLE`
 
-Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows and for Linux under X11 so far; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
+Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows, macOS and Linux under X11; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
+
+#### `ACTION_INVALID`
+
+Type `INVALID_PARAMS` (exit code 2). An action in a `perform-actions` list is wrong: an unknown type or field, a position outside the observed picture, a key this computer cannot press, or a value out of range. The message names the action, counting from 0. The whole list is refused and nothing was sent.
+
+#### `BATCH_TOO_LONG`
+
+Type `INVALID_PARAMS` (exit code 2). A `perform-actions` list has more actions, or would take longer, than one list may. `data.maxBatchActions` and `data.maxBatchDuration` (milliseconds) are the limits. Nothing was sent: split it into several lists.
 
 #### `OBSERVE_INVALID`
 
-Type `INVALID_PARAMS` (exit code 2). The `observe` option on an input or `focus-window` has an invalid shape, unknown key, unsupported `include` or `responseFormat`, or a `settleMs` outside 0–5000. Validation happens before the action.
+Type `INVALID_PARAMS` (exit code 2). `observeAfter` in a `perform-actions` is not an object, has an unknown key, or a `settleMs` outside 0–5000. `responseFormat` goes beside it, not in it. Nothing was sent.
 
 #### `MEDIA_TOO_LARGE`
 

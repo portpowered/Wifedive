@@ -353,15 +353,12 @@ fn opening_chrome_goes_through_computer_use_not_the_shell() {
     let s = ask("Open Chrome");
     let r = opened(1);
     assert_eq!(r["success"], true, "{r}");
-    assert_eq!(
-        (&r["body"]["appId"], &r["body"]["name"], &r["body"]["status"]),
-        (&json!("chrome.exe"), &json!("Google Chrome"), &json!("executed"))
-    );
+    assert_eq!((&r["body"]["appId"], &r["body"]["appName"]), (&json!("chrome.exe"), &json!("Google Chrome")));
     done(s);
 
     let s = ask("open https://www.youtube.com/ in chrome");
     let r = opened(2);
-    assert_eq!((&r["body"]["appId"], &r["body"]["url"]), (&json!("chrome.exe"), &json!("https://www.youtube.com/")), "{r}");
+    assert_eq!((&r["success"], &r["body"]["appId"]), (&json!(true), &json!("chrome.exe")), "{r}");
     done(s);
 
     // Installed, but not in `allowed_apps`: refused, and the droid can say why.

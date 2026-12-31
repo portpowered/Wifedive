@@ -39,6 +39,7 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("color", "color"),
     ("color-temperature", "color-temperature-in-kelvin"),
     ("color-temperature", "relative-color-temperature"),
+    ("computer-use", "readiness"),
     ("connectivity", "network-throughput"),
     ("connectivity", "radio-diagnostics"),
     ("connectivity", "reachability"),

@@ -247,6 +247,9 @@ pub const LOCAL_EVENT_BUFFER: usize = 1024;
 /// How often a running worker is asked for its health.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
+/// Messages that end what an earlier command to the same route is doing, so
+/// they cannot wait behind it.
+const STOPS: [(&str, &str); 2] = [("computer-use", "stop-actions"), ("computer-use", "end-session")];
 const WIFEDIVE_TASKS: (&str, &str) = ("wifedive", "get-tasks");
 /// Messages offered only to clients on this computer through the local API
 /// (`portos devices control`, the tray): Port OS Desktop's own additions to
