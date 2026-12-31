@@ -13,8 +13,12 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # Print the output of failing tests when they fail and again at the end.
 failure-output = "immediate-final"
 
-# A day in the life of a droid, 25,000 steps of the test's clock: 25 s on a
-# fast machine, and up to 2 minutes on a busy Windows runner.
+# A day in the life of a droid, 34,000 steps of the test's clock, each handed
+# from thread to thread: 20 to 45 s on a machine of its own. Beside other tests
+# each step waits for a free processor, and on Windows the day once took more
+# than 5 minutes. So it runs alone, and first, when nothing has to end for it.
 [[profile.ci.overrides]]
 filter = "test(=a_run_lasts_a_whole_day)"
+threads-required = "num-cpus"
+priority = 100
 slow-timeout = { period = "60s", terminate-after = 5 }
