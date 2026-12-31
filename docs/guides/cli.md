@@ -1279,7 +1279,10 @@ End with `end-session`. This interface uses the computer-use plugin engine
 and targets the front window of an allowed app. macOS must grant screen
 recording and accessibility to the invoking application. Check `status`
 for both permissions. The signed helper uses ScreenCaptureKit for the
-selected window. Whole-desktop model control remains disabled.
+selected window. Using your keyboard, mouse or tablet stops a running
+list with `USER_ACTIVE`. The helper checks hardware event times so its own
+typing and clicks do not interrupt the list. Whole-desktop model control
+remains disabled.
 Run [the opt-in smoke test](../../scripts/test_mac_computer.py) with
 `python3 scripts/test_mac_computer.py` in an unlocked interactive session
 to capture, type and click in a disposable AppKit window.

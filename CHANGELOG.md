@@ -138,6 +138,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- On macOS, the computer-use helper's own typing and clicks no longer
+  interrupt a list of actions with `USER_ACTIVE`.
 - Archive updates and rollbacks keep the Windows and macOS tray in sync with Wifedive.
   Restart the tray to use the updated settings.
 

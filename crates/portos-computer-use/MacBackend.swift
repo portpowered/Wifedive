@@ -270,9 +270,19 @@ func identity(_ url: URL?) -> Never {
             finish(["available":active(), "screen":CGPreflightScreenCaptureAccess(), "input":AXIsProcessTrusted() && CGPreflightPostEventAccess()])
         }
         if req["op"] as? String == "idle" {
-            // Any event type. Only hardware input moves this clock.
-            guard let any = CGEventType(rawValue: ~0) else { fail("unsupported") }
-            finish(["seconds": CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: any)])
+            // Even in HID state, the all-events clock resets when we post text
+            // to a PID. The individual hardware clocks distinguish those posts
+            // from physical input, including input concurrent with our own.
+            let inputs: [CGEventType] = [
+                .keyDown, .keyUp, .flagsChanged, .mouseMoved, .scrollWheel,
+                .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+                .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+                .tabletPointer, .tabletProximity,
+            ]
+            let times = inputs.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
+            guard let idle = times.min() else { fail("unsupported") }
+            finish(["seconds": idle])
         }
         if req["op"] as? String == "release" {
             release(req["buttons"] as? [String] ?? [], req["keys"] as? [String] ?? [])
