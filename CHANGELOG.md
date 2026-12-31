@@ -140,7 +140,8 @@ Each release also calls out every change to permissions, data retention, network
 ### Fixed
 
 - Grok account renewal has a separate timeout from the voice connection. The droid
-  shows progress while it checks the account. You can cancel before capture starts.
+  shows progress while it checks the account. You can cancel before Wifedive sends
+  microphone audio to xAI.
 - Replacing the active Grok key or account in settings checks both the saved
   configuration and the proposed changes before overwriting credentials.
 - Revoking desktop access can interrupt a busy worker even when all four sessions

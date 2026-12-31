@@ -146,6 +146,10 @@ or the call ends.
 3. Pick a voice such as **Eve** or **Ara**, or enter a custom voice ID. Select a speech model and speed, set your instructions, and review the search and reconnect options. **Save** applies your choices to the next call.
 4. Click the microphone next to **Ask Grok** (or **Talk** if you chose a different delegate) and allow microphone access. Talk over a reply to interrupt it. Click **Stop**, end the call or ask Grok to hang up.
 
+Your system's microphone indicator may turn on while the call connects.
+Wifedive waits for the voice service to be ready before sending microphone
+audio. You can cancel while the droid checks your account.
+
 A successful replacement of your current key or account takes effect when you
 verify it. Closing settings does not undo that replacement. To keep the saved
 configuration usable, Wifedive checks both your existing and proposed voice
