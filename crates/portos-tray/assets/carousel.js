@@ -404,7 +404,10 @@ window.createPortosCarousel = ($, render, greets = () => true) => {
       t.play.textContent = "❚❚";
       t.play.setAttribute("aria-label", "Stop");
     }
-    shown?.character?.state("speaking");
+    // A pack can have a handle while its portrait is still decoding.
+    // Keep its poster pose queued for the first draw. drawn() picks up
+    // a line already playing as soon as that frame is on the canvas.
+    if (shown && (shown.agent.format !== "character" || shown.ready)) shown.character?.state("speaking");
     cancelAnimationFrame(frame);
     tick();
   });

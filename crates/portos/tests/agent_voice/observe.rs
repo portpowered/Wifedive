@@ -6,11 +6,9 @@ pub(super) fn call(page: &mut browser::Cdp, th: &TestHome, codex: &Path, call: &
     let scripted_gesture = fake_files.iter().any(|(name, _)| *name == "fake-gesture-in-call");
     let probe = wait_for_script(page, th.path(), codex, voice, gated, scripted_gesture);
     wait_for_listening(page, th.path());
-    let probe = page.eval("window.__probe").unwrap_or(probe);
 
-    let opening = body["initialText"].as_str();
-    let text_reply = (text_reply || opening.is_some()).then(|| text_in_call(th.path(), codex, voice, opening));
-
+    // Finish the scripted voice tool before starting a text turn. A camera
+    // request received during a text turn is refused with NO_CAMERA.
     let camera_answers = || -> Vec<Value> {
         let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
         text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
@@ -20,6 +18,10 @@ pub(super) fn call(page: &mut browser::Cdp, th: &TestHome, codex: &Path, call: &
     } else {
         camera_answers()
     };
+    let probe = page.eval("window.__probe").unwrap_or(probe);
+    let opening = body["initialText"].as_str();
+    let text_reply = (text_reply || opening.is_some()).then(|| text_in_call(th.path(), codex, voice, opening));
+
     let gesture_answers = if scripted_gesture {
         wait_for(Duration::from_secs(15), "the gesture tool's answer", || Some(jsonl(codex, "gesture.jsonl")).filter(|a| !a.is_empty()))
     } else {

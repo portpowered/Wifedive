@@ -115,9 +115,24 @@
     check(stream.getTracks().every((track) => track.readyState === "ended") && voice.readyState === 3, "call leaked resources");
     return "passed";
   }
+  let earlyResize = false;
   window.readyForSnapshot = async () => {
     await until("the last session", () => voice?.onmessage && voice.url.searchParams.get("session") === "s-4");
     check(!stream.getVideoTracks().length && !snapshots.length, "opened the camera without a request");
+    // Deliver a resize during startup, before the video has a frame. Restore
+    // the actual browser track after the waiting code has handled that event.
+    const play = HTMLVideoElement.prototype.play;
+    HTMLVideoElement.prototype.play = async function () {
+      HTMLVideoElement.prototype.play = play;
+      const source = this.srcObject;
+      this.srcObject = null;
+      await Promise.resolve();
+      earlyResize = this.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
+      this.dispatchEvent(new Event("resize"));
+      await Promise.resolve();
+      this.srcObject = source;
+      return play.call(this);
+    };
     voice.emit({ type: "ready" });
     return "ready";
   };
@@ -125,6 +140,7 @@
     await until("another voice connection", () => voice?.onmessage && voice.url.searchParams.get("session") === session);
     const problem = document.getElementById("problem");
     if (session === "s-4") {
+      check(earlyResize, "did not exercise a resize before the first camera frame");
       check(snapshots.length === 1 && snapshots[0].getVideoTracks()[0].readyState === "ended", "snapshot leaked camera");
       check(stream.getAudioTracks()[0].readyState === "live", "snapshot stopped speech");
       voice.emit(new Int16Array(3200).fill(5000).buffer);

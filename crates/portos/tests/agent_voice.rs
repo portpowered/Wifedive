@@ -871,6 +871,7 @@ fn no_video(seen: &Seen) {
 fn the_tool_saw(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
+    assert_eq!(seen.probe["cameraReadyAtLook"], true, "the fake camera must have a frame when the tool asks");
     assert!(
         seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture,end_call")),
         "threads: {}",
@@ -1046,6 +1047,7 @@ fn live_the_camera_tool_without_a_camera() {
         "threads: {}",
         seen.threads
     );
+    assert_eq!(seen.probe["cameraReadyAtLook"], false);
     assert_eq!(seen.camera[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
     assert!(notes(&seen.messages()).is_empty(), "the page sent a note");
     gesture_rule(&seen, true);

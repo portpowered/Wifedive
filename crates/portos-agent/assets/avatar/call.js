@@ -443,7 +443,7 @@
   // held up while it is made.
   async function sendFrame(c) {
     const v = c.video;
-    if (!c.stills || c.framing || !v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
+    if (!c.stills || c.framing || !hasVideoFrame(v) || !c.channel || c.channel.readyState !== "open") return;
     const now = performance.now();
     if (now - c.lastFrame < FRAME_EVERY_MS) return;
     c.lastFrame = now;
@@ -504,19 +504,29 @@
     return null;
   }
 
+  // A resize can report the track's dimensions before there are pixels to draw.
+  function hasVideoFrame(v) {
+    return v && v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && v.videoWidth > 0 && v.videoHeight > 0;
+  }
+
   // Waits until the camera has shown a frame, for at most `ms`.
   function videoReady(v, ms) {
-    if (v.videoWidth) return Promise.resolve();
+    if (hasVideoFrame(v)) return Promise.resolve();
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        v.removeEventListener("loadeddata", done);
-        v.removeEventListener("resize", done);
+        v.removeEventListener("loadeddata", check);
+        v.removeEventListener("resize", check);
+        v.removeEventListener("playing", check);
         resolve();
       };
+      const check = () => {
+        if (hasVideoFrame(v)) done();
+      };
       const timer = setTimeout(done, ms);
-      v.addEventListener("loadeddata", done);
-      v.addEventListener("resize", done);
+      v.addEventListener("loadeddata", check);
+      v.addEventListener("resize", check);
+      v.addEventListener("playing", check);
     });
   }
 
@@ -544,7 +554,7 @@
           if (!c.closed && performance.now() < deadline) openCamera(c, c.snapshot);
         }
         if (c.video) await videoReady(c.video, Math.max(0, deadline - performance.now()));
-        if (!c.closed && c.video && c.video.videoWidth && performance.now() < deadline) {
+        if (!c.closed && hasVideoFrame(c.video) && performance.now() < deadline) {
           picture = await encode(c, canvas, FRAME_MAX_SIDE, (blob) => blob.size <= PICTURE_MAX);
         }
       } catch (err) {

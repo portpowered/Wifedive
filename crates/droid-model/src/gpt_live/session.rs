@@ -79,6 +79,27 @@ fn ended(why: EndKind, reason: &str) -> Ended {
     Ended { why, reason: reason.into() }
 }
 
+/// Whether to report a successful opening. A stop and `session.started` can arrive in the same step.
+fn check_opening(stop: &Stop, started: bool, end: Option<&Ended>, deadline: Instant) -> Result<bool, ModelError> {
+    if stop.is_stopped() {
+        return Err(ModelError::Ended);
+    }
+    if started {
+        return Ok(true);
+    }
+    if let Some(Ended { why, reason }) = end {
+        return Err(if *why == EndKind::Refused {
+            ModelError::Refused(reason.clone())
+        } else {
+            ModelError::OutcomeUnknown(reason.clone())
+        });
+    }
+    if Instant::now() >= deadline {
+        return Err(ModelError::OutcomeUnknown("the call did not open in time".into()));
+    }
+    Ok(false)
+}
+
 impl Session {
     pub(super) fn new(connection: CallerSession, setup: CallSetup, said: Receiver<String>, timing: Timing, shared: Arc<Shared>) -> Session {
         Session {
@@ -129,35 +150,15 @@ impl Session {
     /// not open.
     fn talk(&mut self, stop: &Stop, opened: &SyncSender<Result<(), ModelError>>) -> Result<Option<Ended>, ModelError> {
         let deadline = Instant::now() + self.timing.connect;
-        loop {
-            if self.shared.stop.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            let was_started = self.started;
-            let end = self.step();
-            if !was_started {
-                let failed = if self.started {
-                    let _ = opened.send(Ok(()));
-                    None
-                } else if stop.is_stopped() {
-                    Some(ModelError::Ended)
-                } else if let Some(Ended { why, reason }) = &end {
-                    Some(if *why == EndKind::Refused {
-                        ModelError::Refused(reason.clone())
-                    } else {
-                        ModelError::OutcomeUnknown(reason.clone())
-                    })
-                } else {
-                    (Instant::now() >= deadline).then(|| ModelError::OutcomeUnknown("the call did not open in time".into()))
-                };
-                if let Some(error) = failed {
-                    return Err(error);
-                }
-            }
-            if end.is_some() {
-                return Ok(end);
-            }
+        let mut end = None;
+        while !check_opening(stop, self.started, end.as_ref(), deadline)? {
+            end = self.step();
         }
+        let _ = opened.send(Ok(()));
+        while end.is_none() && !self.shared.stop.load(Ordering::Acquire) {
+            end = self.step();
+        }
+        Ok(end)
     }
 
     /// Asks the service to end the call, if it can still be asked, and waits a moment for it to. A call
@@ -330,4 +331,18 @@ fn level(pcm: &[i16]) -> f64 {
     #[allow(clippy::cast_precision_loss)] // at most a few thousand samples
     let mean = sum / pcm.len().max(1) as f64;
     mean.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_wins_when_the_service_starts_in_the_same_step() {
+        let stop = Stop::new();
+        let deadline = Instant::now() + Timing::default().connect;
+        assert_eq!(check_opening(&stop, true, None, deadline), Ok(true));
+        stop.stop();
+        assert_eq!(check_opening(&stop, true, None, deadline), Err(ModelError::Ended));
+    }
 }
