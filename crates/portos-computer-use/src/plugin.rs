@@ -88,6 +88,13 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
         Ok(())
     }
 
+    async fn stop(&self) {
+        let running = self.engine.write().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some((engine, _)) = running {
+            engine.shutdown().await;
+        }
+    }
+
     async fn routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
         let (engine, name) = self.engine()?;
         Ok(RoutesEnumerateResult {

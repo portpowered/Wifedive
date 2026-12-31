@@ -689,3 +689,60 @@ async fn ending_a_session_cancels_open_and_focus_waiting_for_the_desktop() {
         assert!(fake.with_state(|s| s.effects.is_empty()));
     }
 }
+
+#[tokio::test]
+async fn replacing_a_computer_worker_releases_input_and_stops_all_sessions() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let other = session(&e).await;
+    let o = observe(&e, &sid).await;
+    let long = json!([{"type":"KEY_DOWN","key":"Shift"},{"type":"WAIT","durationMs":10_000},click()]);
+    let run = async {
+        tokio::join!(act(&e, &sid, &o, long), async {
+            until("a held key", &fake, |s| !s.held.is_empty()).await;
+            e.shutdown().await;
+            assert!(fake.with_state(|s| s.held.is_empty() && !s.watched));
+        })
+    };
+    let (r, ()) = tokio::time::timeout(Duration::from_secs(6), run).await.unwrap();
+    assert_eq!(done(&r), ("STOPPED", 1, "SESSION_ENDED"));
+    assert_eq!(fake.with_state(|s| s.counter), 0);
+    let stale = e.computer_use("list-windows", &json!({"sessionId":other})).await.unwrap_err();
+    assert_eq!(reason(&stale), "SESSION_EXPIRED");
+    assert_eq!(reason(&e.computer_use("start-session", &json!({})).await.unwrap_err()), "SESSION_UNAVAILABLE");
+}
+
+#[tokio::test]
+async fn revoking_during_capture_withholds_pixels_but_keeps_the_action_result() {
+    for after_action in [false,true] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let (name, body) = if after_action {
+            let mut request = list(&id,&observe(&e,&id).await,json!([click()]));
+            request["observeAfter"] = json!({"settleMs":0});
+            ("perform-actions",request)
+        } else {
+            ("observe",json!({"sessionId":id,"windowId":"win-1"}))
+        };
+        let (_, entry) = e.entry(&body).unwrap();
+        let mut ended = entry.signal.subscribe();
+        let resume = Arc::new(tokio::sync::Notify::new());
+        fake.with_state(|s| s.pause_capture = Some(resume.clone()));
+        let cancel = async {
+            until("a pending capture",&fake,|s| s.pause_capture.is_none()).await;
+            tokio::join!(e.end(&id),async {
+                ended.changed().await.unwrap();
+                resume.notify_one();
+            });
+        };
+        let run = async { tokio::join!(e.computer_use(name,&body),cancel) };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(6),run).await.unwrap();
+        if after_action {
+            let completed = result.unwrap();
+            assert_eq!(done(&completed), ("COMPLETED", 1, ""));
+            assert!(completed.get("observation").is_none());
+        } else {
+            assert_eq!(reason(&result.unwrap_err()), "SESSION_EXPIRED");
+        }
+    }
+}

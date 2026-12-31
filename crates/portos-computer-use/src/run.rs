@@ -117,20 +117,27 @@ impl<B: ComputerBackend> Core<B> {
     /// so that "what is on my screen?" is one call.
     pub(super) async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
         let format = response_format(body)?;
-        let (_, mut s) = self.session(body).await?;
+        let (entry, mut s) = self.session(body).await?;
         let window = if body.get("windowId").is_some() {
             self.window(str_field(body, "windowId")?, &s).await?
         } else {
             let all = self.backend.all_windows().await.map_err(backend_error)?;
             all.into_iter().find(|w| s.permits(&w.app_id)).ok_or_else(|| stale("no allowed window is open"))?
         };
+        entry.require_active(&s)?;
         let seen = self.backend.observe(&window.window_id).await.map_err(backend_error)?;
-        Ok(json!({"observation": self.bind(&mut s, seen, format.as_deref()).await?}))
+        entry.require_active(&s)?;
+        let observation = self.bind(&mut s, seen, format.as_deref()).await?;
+        entry.require_active(&s)?;
+        Ok(json!({"observation": observation}))
     }
 
     /// Remembers what was captured, so that actions can name it.
     async fn bind(&self, s: &mut Session, seen: NativeObservation, format: Option<&str>) -> Result<Value, RpcError> {
         let window = seen.window.ok_or_else(|| RpcError::internal("backend returned no window for a window observation"))?;
+        if !s.permits(&window.app_id) {
+            return Err(stale("the observed window no longer belongs to an allowed app"));
+        }
         let image = self.media(&seen.image, format).await?;
         s.taken += 1;
         let id = format!("o{}", s.taken);
@@ -211,7 +218,7 @@ impl<B: ComputerBackend> Core<B> {
 
     /// Lets go of everything held, with `input` locked. What a backend could
     /// not release stays on record, for the next try and for the answer.
-    async fn let_go(&self) {
+    pub(super) async fn let_go(&self) {
         if lock(&self.held).is_empty() || self.backend.release_input().await.is_err() {
             return;
         }
@@ -302,10 +309,20 @@ impl<B: ComputerBackend> Core<B> {
         if let Some(settle) = after.settle.filter(|_| halt != Some(Halt::SessionEnded)) {
             // Without a picture the answer still says what was done: a
             // failed capture (the window closed) must not hide that.
-            if let Ok(seen) = self.settled(&run.window.window_id, settle).await
-                && let Ok(observation) = self.bind(&mut s, seen, after.format.as_deref()).await
-            {
-                out["observation"] = observation;
+            if entry.require_active(&s).is_ok() {
+                let seen = tokio::select! {
+                    biased;
+                    _ = run.stop.changed() => None,
+                    () = tokio::time::sleep_until(s.expires.into()) => None,
+                    capture = self.settled(&run.window.window_id, settle) => capture.ok(),
+                };
+                if let Some(seen) = seen
+                    && entry.require_active(&s).is_ok()
+                    && let Ok(observation) = self.bind(&mut s, seen, after.format.as_deref()).await
+                    && entry.require_active(&s).is_ok()
+                {
+                    out["observation"] = observation;
+                }
             }
         }
         Ok(out)

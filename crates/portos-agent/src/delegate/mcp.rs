@@ -188,7 +188,7 @@ impl Client {
 }
 
 fn may_act(name: &str, computer_operation: Option<&str>) -> bool {
-    name == "control" && !matches!(computer_operation, Some("observe" | "list-windows" | "stop-actions" | "end-session"))
+    name == "control" && !matches!(computer_operation, Some("observe" | "list-windows" | "start-session" | "stop-actions" | "end-session"))
 }
 
 fn unsafe_input_state(body: &Value) -> bool {
@@ -221,10 +221,10 @@ mod tests {
 
     #[test]
     fn cancelling_a_screen_read_does_not_prevent_the_next_task() {
-        for action in ["list-windows", "observe", "end-session", "stop-actions"] {
+        for action in ["list-windows", "observe", "start-session", "end-session", "stop-actions"] {
             assert!(!may_act("control", Some(action)));
         }
-        for action in ["open", "focus-window", "perform-actions", "start-session"] {
+        for action in ["open", "focus-window", "perform-actions"] {
             assert!(may_act("control", Some(action)));
         }
         assert!(may_act("control", None));

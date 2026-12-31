@@ -354,3 +354,29 @@ fn url_snapshots_are_stored_by_the_host_and_read_with_media_get() {
     assert_eq!(s.call_raw("media/get", json!({"mediaId": url}))["error"]["code"], -32007, "removed with the instance");
     assert_eq!(std::fs::read_dir(&objects).unwrap().count(), 0);
 }
+
+#[test]
+fn mcp_cannot_borrow_or_end_a_local_computer_session() {
+    let home = TestHome::new();
+    install_computer_use(&home, "allow_computer_use = true");
+    let mut server = Mcp::app_server(home.home.root());
+    let start = server.call(
+        "message/dispatch",
+        json!({
+            "target":"computer/computer","message":"computer-use/start-session","body":{}
+        }),
+    );
+    let id = &start["response"]["body"]["sessionId"];
+    assert!(id.is_string(), "{start}");
+    let request = |message: &str, origin: &str| {
+        json!({
+            "target":"computer/computer","origin":origin,"message":message,"body":{"sessionId":id}
+        })
+    };
+    for action in ["computer-use/list-windows", "computer-use/end-session"] {
+        let rejected = server.call_raw("message/dispatch", request(action, "mcp"));
+        assert_eq!(rejected["error"]["data"]["reason"], "SESSION_EXPIRED", "{rejected}");
+    }
+    let works = server.call("message/dispatch", request("computer-use/list-windows", "local"));
+    assert!(works["response"]["body"]["windows"].is_array(), "{works}");
+}

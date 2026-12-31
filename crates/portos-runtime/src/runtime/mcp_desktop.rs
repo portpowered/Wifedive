@@ -4,6 +4,7 @@
 
 use super::{Arc, DispatchParams, Origin, PortosConfig, RpcError, Runtime, Weak, Worker, json, now_rfc3339};
 use portos_domain::protocol::DispatchResult;
+use portos_jsonrpc::error_codes;
 
 pub(super) struct Session {
     worker: Weak<Worker>,
@@ -29,6 +30,16 @@ impl Runtime {
         origin: Origin,
     ) -> Result<DispatchResult, RpcError> {
         let name = params.message.header.name.as_str();
+        // An MCP client must not borrow a local or cloud session. That
+        // would put its actions outside the scope of an MCP revocation.
+        if origin == Origin::Mcp
+            && name != "start-session"
+            && let Some(id) = params.message.body["sessionId"].as_str()
+            && !self.owns_mcp_session(worker, &params.local_route_id, id)
+        {
+            return Err(RpcError::new(error_codes::NOT_FOUND, "no such MCP computer session; start a new one")
+                .with_data("reason", json!("SESSION_EXPIRED")));
+        }
         if name != "start-session" && name != "end-session" {
             return worker.dispatch(params).await;
         }
@@ -82,6 +93,15 @@ impl Runtime {
             session.stop().await;
         }
         Ok(result)
+    }
+
+    fn owns_mcp_session(&self, worker: &Arc<Worker>, route: &str, id: &str) -> bool {
+        let owner = Arc::downgrade(worker);
+        self.mcp_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|s| s.worker.ptr_eq(&owner) && s.end.local_route_id == route && s.end.message.body["sessionId"] == id)
     }
 
     /// Apply removals before a slow reconcile. Grants still require a complete

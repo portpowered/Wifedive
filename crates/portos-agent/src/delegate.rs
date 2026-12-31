@@ -74,6 +74,11 @@ impl Grok {
 
     pub async fn task(&mut self, task: String) -> Result<String, Error> {
         if let Some(client) = &mut self.tools.client {
+            if client.uncertain() {
+                // A new call creates a fresh delegate. While this one is
+                // frozen, do not charge for a turn that cannot complete.
+                return Err(Error::AgentOutcomeUnknown);
+            }
             client.begin_task();
         }
         let result = self.conversation.turn(task, &mut self.tools).await;
