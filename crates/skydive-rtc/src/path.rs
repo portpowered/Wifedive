@@ -2,7 +2,7 @@
 
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::Candidate;
 
@@ -22,11 +22,6 @@ pub trait PacketPath: Send + 'static {
     /// session.
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>>;
 }
-
-/// Windows can lose a datagram that arrives just as a receive times out: on a busy machine, one in some hundred
-/// timeouts did. So no receive has a timeout there. The socket does not block, and is looked at this often.
-const POLLED: bool = cfg!(windows);
-const POLL: Duration = Duration::from_millis(1);
 
 /// Stands for a link-local socket address in ICE: an address for documentation (RFC 5737), which no
 /// network routes, so nothing meant for it can reach anybody.
@@ -50,23 +45,15 @@ pub struct UdpPath {
     /// What ICE knows the socket by ([`ice_addr`]).
     ice: SocketAddr,
     reflexive: Option<SocketAddr>,
-    read_timeout: Option<Duration>,
 }
 
 impl UdpPath {
     /// Binds a UDP socket on `host` (any free port). `host` must be a concrete address (such as
     /// 127.0.0.1 or the default route's interface address): an unspecified one makes no candidate.
     pub fn bind(host: IpAddr) -> io::Result<UdpPath> {
-        let path = Self::open(host)?;
-        path.socket.set_nonblocking(POLLED)?;
-        Ok(path)
-    }
-
-    /// [`UdpPath::bind`] with a socket that still blocks.
-    fn open(host: IpAddr) -> io::Result<UdpPath> {
         let socket = UdpSocket::bind(SocketAddr::new(host, 0))?;
         let local = socket.local_addr()?;
-        Ok(UdpPath { socket, local, ice: ice_addr(local), reflexive: None, read_timeout: None })
+        Ok(UdpPath { socket, local, ice: ice_addr(local), reflexive: None })
     }
 
     /// This path as if its socket had the address `ip`.
@@ -87,7 +74,7 @@ impl UdpPath {
     /// private host address. No answer from any server is not an error: the path then has only
     /// its host candidate. Servers of the other IP family than `host` are skipped.
     pub fn bind_with_stun(host: IpAddr, servers: &[SocketAddr], timeout: Duration) -> io::Result<UdpPath> {
-        let mut path = Self::open(host)?;
+        let mut path = Self::bind(host)?;
         for server in servers.iter().filter(|s| s.is_ipv4() == host.is_ipv4()) {
             match crate::stun::query(&path.socket, *server, timeout) {
                 Ok(Some(mapped)) => {
@@ -98,9 +85,6 @@ impl UdpPath {
                 Err(e) => tracing::warn!(server = %server, "skydive-rtc: STUN failed: {e}"),
             }
         }
-        // `query` changed the read timeout.
-        path.socket.set_read_timeout(None)?;
-        path.socket.set_nonblocking(POLLED)?;
         Ok(path)
     }
 
@@ -116,28 +100,6 @@ impl UdpPath {
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.local
-    }
-
-    /// Waits up to `timeout` for a datagram; the error says so when none came.
-    fn wait(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<(usize, SocketAddr)> {
-        if POLLED {
-            let deadline = Instant::now() + timeout;
-            loop {
-                let got = self.socket.recv_from(buf);
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() || !got.as_ref().is_err_and(|e| e.kind() == ErrorKind::WouldBlock) {
-                    return got;
-                }
-                std::thread::sleep(left.min(POLL)); // a poll interval inside a deadline loop
-            }
-        }
-        // A zero timeout means "block forever" to the socket.
-        let timeout = timeout.max(Duration::from_millis(1));
-        if self.read_timeout != Some(timeout) {
-            self.socket.set_read_timeout(Some(timeout))?;
-            self.read_timeout = Some(timeout);
-        }
-        self.socket.recv_from(buf)
     }
 }
 
@@ -163,7 +125,7 @@ impl PacketPath for UdpPath {
     }
 
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<(SocketAddr, SocketAddr, usize)>> {
-        match self.wait(buf, timeout) {
+        match skydive_udp::recv_from(&self.socket, buf, timeout) {
             Ok((n, source)) => Ok(Some((source, self.ice, n))),
             // Windows reports an ICMP port unreachable from an earlier send as a reset on the next
             // receive: the peer is gone or not there yet, which ICE finds out by itself.
@@ -182,6 +144,8 @@ impl PacketPath for UdpPath {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]

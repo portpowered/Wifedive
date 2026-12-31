@@ -3516,6 +3516,7 @@ dependencies = [
  "portos-jsonrpc 0.9.0",
  "portos-plugin-sdk",
  "serde_json",
+ "skydive-udp",
  "socket2",
  "str0m",
  "tempfile",
@@ -3703,6 +3704,7 @@ dependencies = [
  "serde_json",
  "skydive-rtc",
  "skydive-turn",
+ "skydive-udp",
  "socket2",
  "str0m",
  "tempfile",
@@ -4751,6 +4753,7 @@ dependencies = [
  "skydive-rtc",
  "skydive-sim",
  "skydive-turn",
+ "skydive-udp",
  "tempfile",
  "tokio",
  "toml 0.8.23",
@@ -4766,6 +4769,7 @@ dependencies = [
  "openh264",
  "opus",
  "skydive-turn",
+ "skydive-udp",
  "str0m",
  "thiserror 2.0.21",
  "tracing",
@@ -4797,9 +4801,14 @@ dependencies = [
  "hmac",
  "sha1 0.11.0",
  "skydive-turn",
+ "skydive-udp",
  "thiserror 2.0.21",
  "tracing",
 ]
+
+[[package]]
+name = "skydive-udp"
+version = "0.9.0"
 
 [[package]]
 name = "skydive-windows"

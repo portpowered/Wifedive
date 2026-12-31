@@ -9,6 +9,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# Receives a peer's datagrams without losing any on Windows. Ours, with no dependencies.
+skydive-udp.workspace = true
 getrandom.workspace = true
 # WebRTC (ICE, DTLS, SRTP, RTP packetizing) as a sans-IO state machine, driven here by one
 # blocking thread per peer. Pure-Rust crypto. Already in Cargo.lock.

@@ -803,6 +803,7 @@ The validation client connects directly, refuses redirects and uses a five-secon
 - **Prefer the lowest level that proves the behaviour.** Policy and planning belong in L0/L1. Use a process test only when the process boundary is the point: framing, exit codes, stdio, locking.
 - **Test real code with fake edges.** Tests use the production runtime, engine and config loader, and replace only the outside world: spawner, backend, network.
 - **Wait on conditions, not sleeps.** Poll with a deadline, for example the `wait_exit` helper in `run_modes.rs`. When a test does need a fixed delay, it should be because the behaviour under test is time-based, such as a TTL.
+- **Receive UDP through `skydive_udp::recv_from`.** A fake or a test that waits on a UDP socket again and again must not use a short `set_read_timeout`: on Windows a datagram that arrives just as the wait times out can be lost.
 - **Every test gets its own `TestHome`.** Tests run in parallel, so never touch the user's real home or a fixed path.
 - **Process tests must not leak children.** Kill and wait on spawned processes, including on failure; the `Guard` in `run_modes.rs` does this.
 - **Assert outcomes, not log text.** Exit codes, JSON fields and error `data.type` / `data.reason` are the contract.
