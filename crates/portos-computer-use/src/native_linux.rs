@@ -45,7 +45,7 @@ use crate::encode::{fit_image, shrink};
 /// Captures are scaled down to fit inside this.
 const MAX_WIDTH: u32 = 1280;
 const MAX_HEIGHT: u32 = 800;
-/// How long one X operation may take before the call gives up on it.
+/// Limit for reads and the time available to start input after native lookups.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The pause after each typed character or key change.
 const KEY_PACE: Duration = Duration::from_millis(5);
@@ -88,6 +88,11 @@ struct Display {
     observer: Observer,
     screen: Screen,
     injector: Injector,
+}
+
+enum Access {
+    Read,
+    Write,
 }
 
 #[derive(Default)]
@@ -158,11 +163,12 @@ impl LinuxBackend {
         Self { session, state: Arc::default(), person: Arc::default() }
     }
 
-    /// Runs `f` with the open display, off the async thread, within `limit`.
+    /// Only reads may time out in the background. A blocking X request can
+    /// outlive a dropped `JoinHandle`, so retain the writer until it returns.
     async fn with_display<T: Send + 'static>(
         &self,
         what: &'static str,
-        limit: Duration,
+        access: Access,
         f: impl FnOnce(&mut Display, &mut State) -> BackendResult<T> + Send + 'static,
     ) -> BackendResult<T> {
         let session = self.session.clone().map_err(|e| session_error(&e))?;
@@ -177,11 +183,13 @@ impl LinuxBackend {
             s.display = Some(display);
             out
         });
-        match tokio::time::timeout(limit, task).await {
-            Ok(Ok(v)) => v,
-            Ok(Err(_)) => Err(failed(format!("{what} failed unexpectedly"))),
-            Err(_) => Err(failed(format!("{what} did not finish within {}s", limit.as_secs()))),
-        }
+        let result = match access {
+            Access::Read => tokio::time::timeout(CALL_TIMEOUT, task)
+                .await
+                .map_err(|_| failed(format!("{what} did not finish within {}s", CALL_TIMEOUT.as_secs())))?,
+            Access::Write => task.await,
+        };
+        result.map_err(|_| failed(format!("{what} failed unexpectedly")))?
     }
 }
 
@@ -284,10 +292,10 @@ impl Step {
         })
     }
 
-    fn time_limit(&self) -> Duration {
-        let n = match self {
-            Self::Type(text) => text.chars().count(),
-            Self::Keys(chords) => chords.len() * 4,
+    fn time_limit(input: &Input) -> Duration {
+        let n = match input {
+            Input::TypeText(text) => text.chars().count(),
+            Input::PressKeys(chords) => chords.len() * 4,
             _ => 0,
         };
         (CALL_TIMEOUT + KEY_PACE * 4 * u32::try_from(n).unwrap_or(u32::MAX)).min(MAX_TYPING)
@@ -349,7 +357,7 @@ impl ComputerBackend for LinuxBackend {
 
     /// In stacking order: the window in front first.
     async fn all_windows(&self) -> BackendResult<Vec<WindowRef>> {
-        self.with_display("listing windows", CALL_TIMEOUT, |d, s| {
+        self.with_display("listing windows", Access::Read, |d, s| {
             let screen = d.observer.screen_size().map_err(x_failed("reading the screen"))?;
             let own = std::process::id();
             let all = d.observer.top_level().map_err(x_failed("listing windows"))?;
@@ -360,7 +368,7 @@ impl ComputerBackend for LinuxBackend {
 
     async fn observe(&self, window_id: &str) -> BackendResult<NativeObservation> {
         let id = window_id.to_owned();
-        self.with_display("capturing the window", CALL_TIMEOUT, move |d, s| {
+        self.with_display("capturing the window", Access::Read, move |d, s| {
             let window = current(d, s, &id)?;
             let screen = d.observer.screen_size().map_err(x_failed("reading the screen"))?;
             let image = d.screen.grab_rect(window.rect).map_err(|e| not_found(format!("the window is not on the screen: {e}")))?;
@@ -376,7 +384,7 @@ impl ComputerBackend for LinuxBackend {
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
-        self.with_display("capturing the display", CALL_TIMEOUT, |d, _| {
+        self.with_display("capturing the display", Access::Read, |d, _| {
             let image = d.screen.grab().map_err(x_failed("capturing the display"))?;
             let (width, height, image) = encode(&image);
             Ok(NativeObservation { window: None, width, height, image })
@@ -385,12 +393,10 @@ impl ComputerBackend for LinuxBackend {
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
-        let limit = match &action.input {
-            Input::TypeText(t) => Step::Type(t.clone()).time_limit(),
-            Input::PressKeys(k) => (CALL_TIMEOUT + KEY_PACE * 16 * u32::try_from(k.len()).unwrap_or(u32::MAX)).min(MAX_TYPING),
-            _ => CALL_TIMEOUT,
-        };
-        self.with_display("sending input", limit + CALL_TIMEOUT, move |d, s| {
+        // Queueing behind a capture or a slow window query consumes the same
+        // deadline as injection. Releases must still run when it has elapsed.
+        let deadline = Instant::now() + Step::time_limit(&action.input);
+        self.with_display("sending input", Access::Write, move |d, s| {
             // A release is sent wherever the pointer and the window are.
             match &action.input {
                 Input::ButtonUp(b) => return d.injector.button(button(*b), false).map_err(|e| failed(e.to_string())),
@@ -402,14 +408,14 @@ impl ComputerBackend for LinuxBackend {
             let capture = s.captures.get(id).copied().ok_or_else(|| not_found("observe the window first"))?;
             // Positions are of the picture it was dragged in, wherever the window is by now.
             if matches!(action.input, Input::MovePointer { dragging: true, .. }) {
-                return send(d, &window, &Step::plan(action.input, capture)?, Instant::now() + CALL_TIMEOUT);
+                return send(d, &window, &Step::plan(action.input, capture)?, deadline);
             }
             let screen = d.observer.screen_size().map_err(x_failed("reading the screen"))?;
             if capture.epoch != action.window.epoch || epoch(window.rect, screen, capture.scaled) != action.window.epoch {
                 return Err(not_found("the window, screen or capture size changed since the observation"));
             }
             let step = Step::plan(action.input, capture)?;
-            send(d, &window, &step, Instant::now() + step.time_limit())
+            send(d, &window, &step, deadline)
         })
         .await
     }
@@ -427,9 +433,11 @@ impl ComputerBackend for LinuxBackend {
     }
 
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
+        let deadline = Instant::now() + CALL_TIMEOUT;
         let id = window_id.to_owned();
-        self.with_display("focusing the window", CALL_TIMEOUT, move |d, s| {
+        self.with_display("focusing the window", Access::Write, move |d, s| {
             let window = current(d, s, &id)?;
+            before_deadline(deadline).map_err(x_failed("focusing the window"))?;
             match d.observer.focus(window.id) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(BackendError::new(BackendErrorKind::Permission, "the window did not take the keyboard")),
@@ -465,20 +473,41 @@ impl ComputerBackend for LinuxBackend {
     }
 
     async fn release_input(&self) -> BackendResult<()> {
-        if self.session.is_err() || lock(&self.state).display.is_none() {
-            return Ok(());
-        }
-        self.with_display("releasing input", CALL_TIMEOUT, |d, _| {
-            d.injector.release_all();
-            Ok(())
+        // Wait for the display lock off the worker's event loop. Opening a
+        // fresh connection would have no record of the keys to release.
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let mut state = lock(&state);
+            let Some(display) = state.display.as_mut() else { return Ok(()) };
+            display.injector.try_release_all().map_err(x_failed("releasing input"))
         })
         .await
+        .map_err(|_| failed("releasing input failed unexpectedly"))?
     }
+}
+
+fn before_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "the deadline for sending input expired"));
+    }
+    Ok(())
+}
+
+/// Every click or wheel notch has its own pair of edges. Always finish
+/// the up edge, even if the press took the rest of the input budget.
+fn taps(count: u32, deadline: Instant, mut button: impl FnMut(bool) -> io::Result<()>) -> io::Result<()> {
+    for _ in 0..count {
+        before_deadline(deadline)?;
+        button(true)?;
+        button(false)?;
+    }
+    Ok(())
 }
 
 /// Brings the window to the front, checks it is on top where the pointer acts, and sends the
 /// step. Nothing is sent unless every check passes. While dragging, the focus is left alone.
 fn send(d: &mut Display, window: &TopWindow, step: &Step, deadline: Instant) -> BackendResult<()> {
+    before_deadline(deadline).map_err(x_failed("sending input"))?;
     if !matches!(step, Step::Move { dragging: true, .. }) {
         match d.observer.focus(window.id) {
             Ok(true) => {}
@@ -502,17 +531,17 @@ fn send(d: &mut Display, window: &TopWindow, step: &Step, deadline: Instant) -> 
             return Err(not_found(format!("another window covers ({x}, {y}) on screen; nothing was sent")));
         }
     }
+    // A slow focus or hit test cannot authorize a late press.
+    before_deadline(deadline).map_err(x_failed("sending input"))?;
     let go = |inj: &Injector, at: &Option<(i32, i32)>| at.map_or(Ok(()), |(x, y)| inj.move_to(x, y));
     let sent = match step {
-        Step::Click { at, button, count } => {
-            go(inj, at).and_then(|()| (0..*count).try_for_each(|_| inj.button(*button, true).and_then(|()| inj.button(*button, false))))
-        }
+        Step::Click { at, button, count } => go(inj, at).and_then(|()| taps(u32::from(*count), deadline, |down| inj.button(*button, down))),
         Step::Move { to, .. } => inj.move_to(to.0, to.1),
         Step::Button { button, down } => inj.button(*button, *down),
         Step::Wheel { at, dx, dy } => go(inj, at).and_then(|()| {
             // Positive dy scrolls down (button 5), positive dx right (button 7); a line a notch.
-            inj.wheel(if *dy > 0 { 5 } else { 4 }, dy.unsigned_abs())
-                .and_then(|()| inj.wheel(if *dx > 0 { 7 } else { 6 }, dx.unsigned_abs()))
+            taps(dy.unsigned_abs(), deadline, |down| inj.button(if *dy > 0 { 5 } else { 4 }, down))?;
+            taps(dx.unsigned_abs(), deadline, |down| inj.button(if *dx > 0 { 7 } else { 6 }, down))
         }),
         Step::Type(text) => type_text(inj, text, deadline),
         Step::Keys(chords) => press_chords(inj, chords, deadline),
@@ -537,11 +566,11 @@ fn key(inj: &mut Injector, keysym: u32, down: bool) -> io::Result<()> {
     inj.key(place.keycode, down)
 }
 
-fn type_text(inj: &Injector, text: &str, deadline: Instant) -> io::Result<()> {
+fn type_text(inj: &mut Injector, text: &str, deadline: Instant) -> io::Result<()> {
     let mut borrowed = None;
     let mut result = Ok(());
     for (typed, c) in text.chars().enumerate() {
-        if Instant::now() > deadline {
+        if Instant::now() >= deadline {
             result = Err(io::Error::other(format!("typing took too long; {typed} characters went in")));
             break;
         }
@@ -563,19 +592,21 @@ fn type_text(inj: &Injector, text: &str, deadline: Instant) -> io::Result<()> {
 
 fn press_chords(inj: &mut Injector, chords: &[Vec<u32>], deadline: Instant) -> io::Result<()> {
     for chord in chords {
-        if Instant::now() > deadline {
-            return Err(io::Error::other("the keys took too long"));
-        }
+        before_deadline(deadline)?;
         let codes: Vec<u8> =
             chord.iter().map(|sym| inj.place(*sym).map(|p| p.keycode).ok_or_else(|| no_key(*sym))).collect::<io::Result<_>>()?;
+        let mut attempted = 0;
         let pressed = codes.iter().try_for_each(|k| {
             std::thread::sleep(KEY_PACE); // the key pace, not a wait for state
+            before_deadline(deadline)?;
+            attempted += 1;
             inj.key(*k, true)
         });
-        for k in codes.iter().rev() {
-            let _ = inj.key(*k, false);
+        let mut result = pressed;
+        for k in codes[..attempted].iter().rev() {
+            result = result.and(inj.key(*k, false));
         }
-        pressed?;
+        result?;
     }
     Ok(())
 }
@@ -583,6 +614,20 @@ fn press_chords(inj: &mut Injector, chords: &[Vec<u32>], deadline: Instant) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_and_wheel_notches_respect_the_original_deadline() {
+        let mut edges = Vec::new();
+        let mut record = |down| {
+            edges.push(down);
+            Ok(())
+        };
+        taps(2, Instant::now() + CALL_TIMEOUT, &mut record).unwrap();
+        let error = taps(2, Instant::now(), record).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(input_error(&error).kind, BackendErrorKind::Failed);
+        assert_eq!(edges, [true, false, true, false]);
+    }
 
     #[test]
     fn capture_pixels_map_to_the_centre_of_their_screen_pixels() {

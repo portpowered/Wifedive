@@ -56,8 +56,7 @@ use crate::encode::{fit_image, shrink};
 /// Captures are scaled down to fit inside this.
 const MAX_WIDTH: u32 = 1280;
 const MAX_HEIGHT: u32 = 800;
-/// How long one Win32 operation may take before the call gives up on it (a
-/// window that does not respond can hold up capture or focus).
+/// Limit for reads and the time available to start an input after native lookups.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The pause after each key change (a key going down and up, or a modifier
 /// going down or up). Programs that read the keyboard's state when they get
@@ -146,6 +145,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Clone, Default)]
 pub struct WindowsBackend {
     state: Arc<Mutex<State>>,
+    /// Kept across blocking calls, including a typing call that times out.
+    typing: Arc<Mutex<win::TypingState>>,
     person: Arc<Mutex<Person>>,
     inventory: ApplicationInventory,
 }
@@ -272,19 +273,24 @@ impl Step {
     }
 }
 
-/// Runs a blocking Win32 operation off the async thread, within
-/// `CALL_TIMEOUT`.
-async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
-    blocking_within(what, CALL_TIMEOUT, f).await
+/// A slow read can safely finish in the background.
+async fn read<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
+    tokio::time::timeout(CALL_TIMEOUT, blocking(what, f))
+        .await
+        .map_err(|_| failed(format!("{what} did not finish within {}s (is the window responding?)", CALL_TIMEOUT.as_secs())))?
 }
 
-/// [`blocking`] with its own time limit.
-async fn blocking_within<T: Send + 'static>(what: &str, limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
-    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(_)) => Err(failed(format!("{what} failed unexpectedly"))),
-        Err(_) => Err(failed(format!("{what} did not finish within {}s (is the window responding?)", limit.as_secs()))),
+/// A timed-out `JoinHandle` detaches the Win32 call. The engine needs to own
+/// the writer until the call returns, even when the host has given up.
+async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|_| failed(format!("{what} failed unexpectedly")))
+}
+
+fn before_deadline(deadline: Instant) -> BackendResult<()> {
+    if Instant::now() >= deadline {
+        return Err(failed("the deadline for sending input expired"));
     }
+    Ok(())
 }
 
 impl WindowsBackend {
@@ -344,18 +350,17 @@ impl WindowsBackend {
         let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
         let program = launcher_for(app_id).to_owned();
         let inventory = self.inventory;
-        let launched = blocking("launching", move || {
-            if let Some(shell_id) = remembered {
-                return win::launch_start_app(&shell_id);
-            }
-            if (inventory.find_program)(&program).is_none()
-                && let Some(entry) = inventory.find_start_app(&program)?
-            {
-                return win::launch_start_app(&entry.shell_id);
-            }
-            win::launch(&program)
-        });
-        launched.await?.map_err(|e| not_found(e.to_string()))
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        blocking("launching", move || {
+            let shell_id = if remembered.is_none() && (inventory.find_program)(&program).is_none() {
+                inventory.find_start_app(&program).map_err(|e| not_found(e.to_string()))?.map(|entry| entry.shell_id)
+            } else {
+                remembered
+            };
+            before_deadline(deadline)?;
+            shell_id.as_deref().map_or_else(|| win::launch(&program), win::launch_start_app).map_err(|e| not_found(e.to_string()))
+        })
+        .await?
     }
 }
 
@@ -411,7 +416,7 @@ impl ComputerBackend for WindowsBackend {
         }
         let app = window.exe.as_deref().and_then(app_id).ok_or_else(|| not_found("the window's program is gone"))?;
         let handle = window.handle;
-        let captured = blocking("capturing the window", move || {
+        let captured = read("capturing the window", move || {
             win::capture_window(handle).map(|(frame, pixels)| {
                 let (w, h, image) = encode(&pixels);
                 (frame, (w, h), image)
@@ -430,42 +435,21 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
-        let captured = blocking("capturing the display", || win::capture_screen().map(|(_, pixels)| encode(&pixels))).await?;
+        let captured = read("capturing the display", || win::capture_screen().map(|(_, pixels)| encode(&pixels))).await?;
         let (width, height, image) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
         Ok(NativeObservation { window: None, width, height, image })
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
+        let started = Instant::now();
         let id = &action.window.window_id;
         let window = self.current(id)?;
         let capture = self.with_state(|s| s.captures.get(id).copied()).ok_or_else(|| not_found("observe the window first"))?;
         let step = capture.plan(window.rect, win::virtual_screen(), action)?;
-        // On record before it is sent: a press that may have gone in is let go.
-        self.with_state(|s| match step {
-            Step::Button { button, down: true } => s.buttons.push(button),
-            Step::Key { key, down: true } => s.keys.push(key),
-            _ => {}
-        });
         let handle = window.handle;
-        let limit = step.time_limit();
-        // The input stops itself at the deadline; the limit only catches a
-        // call that hangs.
-        let deadline = Instant::now() + limit;
-        let sent = step.clone();
-        let result = blocking_within("sending input", limit + CALL_TIMEOUT, move || send(handle, &sent, deadline)).await.flatten();
-        // Released, or refused before anything was sent: not held.
-        let gone = match &result {
-            Ok(()) => step.is_release(),
-            Err(e) => !step.is_release() && e.kind != BackendErrorKind::Failed,
-        };
-        if gone {
-            self.with_state(|s| match step {
-                Step::Button { button, .. } => s.buttons.retain(|b| *b != button),
-                Step::Key { key, .. } => s.keys.retain(|k| *k != key),
-                _ => {}
-            });
-        }
-        result
+        let deadline = started + step.time_limit();
+        let backend = self.clone();
+        blocking("sending input", move || send(&backend, handle, &step, deadline)).await?
     }
 
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
@@ -473,7 +457,7 @@ impl ComputerBackend for WindowsBackend {
         let inventory = self.inventory;
         // A program the Run dialog finds (App Paths, the search path), else
         // an app the Start menu lists (store apps, per-user installs).
-        let found = blocking("finding the application", move || inventory.installed_app(&said))
+        let found = read("finding the application", move || inventory.installed_app(&said))
             .await?
             .map_err(|e| failed(format!("could not read the Start menu: {e}")))?;
         let (app, shell_id) = found.ok_or_else(|| not_found(format!("no installed application is called {name:?}")))?;
@@ -485,14 +469,14 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn default_browser(&self) -> BackendResult<AppRef> {
-        let path = blocking("finding the default browser", self.inventory.default_browser).await?;
+        let path = read("finding the default browser", self.inventory.default_browser).await?;
         let path = path.ok_or_else(|| not_found("Windows has no default browser for https links"))?;
         let app_id = app_id(&path)
             .filter(|id| launchable(id))
             .ok_or_else(|| not_found("the default browser is not a program this backend opens"))?;
         let p = path.clone();
         let program_name = self.inventory.program_name;
-        let friendly = blocking("finding the default browser", move || program_name(&p)).await?;
+        let friendly = read("finding the default browser", move || program_name(&p)).await?;
         Ok(AppRef { app_id, name: friendly.unwrap_or_else(|| app_name(&path)) })
     }
 
@@ -506,19 +490,29 @@ impl ComputerBackend for WindowsBackend {
         }
         // The default browser opens the link through its registration, as
         // a click on it would; another browser gets it as its argument.
-        let default = blocking("finding the default browser", self.inventory.default_browser).await?;
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        let default = read("finding the default browser", self.inventory.default_browser).await?;
         let program = (default.as_deref().and_then(self::app_id).as_deref() != Some(app_id)).then(|| launcher_for(app_id).to_owned());
         let url = url.to_owned();
-        blocking("opening the page", move || win::open_url(program.as_deref(), &url)).await?.map_err(|e| not_found(e.to_string()))
+        blocking("opening the page", move || {
+            before_deadline(deadline)?;
+            win::open_url(program.as_deref(), &url).map_err(|e| not_found(e.to_string()))
+        })
+        .await?
     }
 
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
+        let deadline = Instant::now() + CALL_TIMEOUT;
         let handle = self.current(window_id)?.handle;
-        match blocking("focusing the window", move || win::focus(handle)).await? {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(BackendError::new(BackendErrorKind::Permission, "Windows did not bring the window to the front")),
-            Err(e) => Err(not_found(e.to_string())),
-        }
+        blocking("focusing the window", move || {
+            before_deadline(deadline)?;
+            match win::focus(handle) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(BackendError::new(BackendErrorKind::Permission, "Windows did not bring the window to the front")),
+                Err(e) => Err(not_found(e.to_string())),
+            }
+        })
+        .await?
     }
 
     async fn watch_person(&self, watch: bool) {
@@ -546,29 +540,41 @@ impl ComputerBackend for WindowsBackend {
     }
 
     async fn release_input(&self) -> BackendResult<()> {
-        let (buttons, held) = self.with_state(|s| (s.buttons.clone(), s.keys.clone()));
-        if buttons.is_empty() && held.is_empty() {
-            return Ok(());
-        }
-        blocking("releasing input", move || {
-            let keys = held.iter().rev().map(|k| win::key(*k, false));
-            keys.chain(buttons.iter().map(|b| win::release(*b))).collect::<io::Result<()>>()
+        let (mut buttons, mut held) = self.with_state(|s| (s.buttons.clone(), s.keys.clone()));
+        // A partial batch may have left a key down only in the typist.
+        let typing = Arc::clone(&self.typing);
+        let (buttons, held, result) = blocking("releasing input", move || {
+            // One failed release must not strand the other keys and buttons.
+            let mut result = Ok(());
+            let mut unconfirmed = |sent: io::Result<()>| match sent {
+                Ok(()) => false,
+                Err(error) => {
+                    result = Err(error);
+                    true
+                }
+            };
+            held.reverse();
+            held.retain(|k| unconfirmed(win::key(*k, false)));
+            held.reverse();
+            buttons.retain(|b| unconfirmed(win::release(*b)));
+            let typed = lock(&typing).release();
+            (buttons, held, result.and(typed))
         })
-        .await?
-        .map_err(|e| input_error(&e))?;
+        .await?;
         self.with_state(|s| {
-            s.buttons.clear();
-            s.keys.clear();
+            s.buttons = buttons;
+            s.keys = held;
         });
-        Ok(())
+        result.map_err(|e| failed(e.to_string()))
     }
 }
 
 /// Brings the window to the front, checks it is where the pointer acts,
 /// and sends the step. Nothing is sent unless every check passes. While
 /// dragging, the focus is left alone; a release is sent as it is.
-fn send(handle: WindowHandle, step: &Step, deadline: Instant) -> BackendResult<()> {
+fn send(backend: &WindowsBackend, handle: WindowHandle, step: &Step, deadline: Instant) -> BackendResult<()> {
     if !step.is_release() {
+        before_deadline(deadline)?;
         if !matches!(step, Step::Move { dragging: true, .. }) {
             match win::focus(handle) {
                 Ok(true) => {}
@@ -584,18 +590,40 @@ fn send(handle: WindowHandle, step: &Step, deadline: Instant) -> BackendResult<(
         if let Some((x, y)) = step.point().filter(|&(x, y)| win::root_at(x, y) != Some(handle)) {
             return Err(not_found(format!("another window covers ({x}, {y}) on screen; nothing was sent")));
         }
+        // Focus and hit testing can block. A late check cannot start a fresh press.
+        before_deadline(deadline)?;
     }
+    // Track a press only after preflight. Otherwise a failed preflight
+    // could cause cleanup to release a key belonging to the user.
+    backend.with_state(|s| match step {
+        Step::Button { button, down: true } => s.buttons.push(*button),
+        Step::Key { key, down: true } => s.keys.push(*key),
+        _ => {}
+    });
     let sent = match step {
         Step::Click { at, button, count } => win::click(*at, *button, *count),
         Step::Move { to, .. } => win::move_to(to.0, to.1),
         Step::Button { button, down: true } => win::press(*button),
         Step::Button { button, down: false } => win::release(*button),
         Step::Wheel { at, dx, dy } => win::wheel(*at, *dx, *dy),
-        Step::Type(text) => win::type_text(text, handle, KEY_PACE, deadline),
-        Step::Keys(chords) => win::chords(chords, handle, KEY_PACE, deadline),
+        Step::Type(text) => win::type_text_tracked(text, handle, KEY_PACE, deadline, &mut lock(&backend.typing)),
+        Step::Keys(chords) => win::chords_tracked(chords, handle, KEY_PACE, deadline, &mut lock(&backend.typing)),
         Step::Key { key, down } => win::key(*key, *down),
     };
-    sent.map_err(|e| input_error(&e))
+    let result = sent.map_err(|e| input_error(&e));
+    // Released, or refused before anything was sent: not held.
+    let gone = match &result {
+        Ok(()) => step.is_release(),
+        Err(e) => !step.is_release() && e.kind != BackendErrorKind::Failed,
+    };
+    backend.with_state(|s| match step {
+        Step::Button { button, .. } if gone => s.buttons.retain(|b| b != button),
+        Step::Key { key, .. } if gone => s.keys.retain(|k| k != key),
+        // A partial SendInput batch can end with the button down.
+        Step::Click { button, .. } if !gone && result.is_err() && !s.buttons.contains(button) => s.buttons.push(*button),
+        _ => {}
+    });
+    result
 }
 
 #[cfg(test)]

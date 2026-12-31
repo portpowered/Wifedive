@@ -45,7 +45,10 @@ fn failed(e: impl std::fmt::Display) -> BackendError {
 fn unsupported() -> BackendError {
     BackendError::new(BackendErrorKind::Unsupported, "operation unavailable on macOS")
 }
-fn request<T: DeserializeOwned>(body: &Value) -> BackendResult<T> {
+fn request<T: DeserializeOwned>(mut body: Value) -> BackendResult<T> {
+    // The helper must refuse fresh input if this worker dies while it is
+    // starting or waiting for an Accessibility response.
+    body["workerPid"] = json!(std::process::id());
     let path = std::env::current_exe().and_then(std::fs::canonicalize).map_err(failed)?.with_file_name("portos-mac-backend");
     let mut child = Command::new(path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(failed)?;
     let sent = child
@@ -70,10 +73,10 @@ fn request<T: DeserializeOwned>(body: &Value) -> BackendResult<T> {
     }
 }
 async fn ask<T: DeserializeOwned + Send + 'static>(body: Value) -> BackendResult<T> {
-    tokio::task::spawn_blocking(move || request(&body)).await.map_err(failed)?
+    tokio::task::spawn_blocking(move || request(body)).await.map_err(failed)?
 }
 fn status() -> Value {
-    request(&json!({"op":"status"})).unwrap_or_default()
+    request(json!({"op":"status"})).unwrap_or_default()
 }
 
 impl ComputerBackend for MacBackend {
@@ -120,6 +123,8 @@ impl ComputerBackend for MacBackend {
         let mut held = lock(&self.held);
         let refused = result.as_ref().is_err_and(|e| e.kind != BackendErrorKind::Failed);
         match (&input, &result) {
+            // The helper can exit between the down and up edges of a click.
+            (Input::Click { button, .. }, Err(_)) if !refused && !held.buttons.contains(button) => held.buttons.push(*button),
             (Input::ButtonDown(_), Ok(done)) => held.origin = done["origin"].clone(),
             (Input::ButtonDown(b), Err(_)) if refused => held.buttons.retain(|h| h != b),
             (Input::KeyDown(k), Err(_)) if refused => held.keys.retain(|h| h != k),

@@ -11,8 +11,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
 
+use crate::input_batch::{TypedKey, TypingState};
 use crate::keys::Key;
 
+use super::send_input::send_count;
 use super::{WindowHandle, foreground, keyboard, send};
 
 /// Types text into `target`, which must be the foreground window. A
@@ -25,6 +27,11 @@ use super::{WindowHandle, foreground, keyboard, send};
 /// when they get round to a key, so a burst sent while they are busy comes
 /// out with the wrong modifiers, or as the last character repeated.
 pub fn type_text(text: &str, target: WindowHandle, pace: Duration, deadline: Instant) -> io::Result<()> {
+    type_text_tracked(text, target, pace, deadline, &mut TypingState::default())
+}
+
+/// Like [`type_text`], keeping any failed releases in `state` for cleanup.
+pub fn type_text_tracked(text: &str, target: WindowHandle, pace: Duration, deadline: Instant, state: &mut TypingState) -> io::Result<()> {
     const VK_RETURN: u16 = 0x0D;
     const VK_TAB: u16 = 0x09;
     const VK_CAPITAL: i32 = 0x14;
@@ -32,7 +39,7 @@ pub fn type_text(text: &str, target: WindowHandle, pace: Duration, deadline: Ins
     // SAFETY: takes a key code; no pointers.
     let caps_lock = unsafe { GetKeyState(VK_CAPITAL) } & 1 != 0;
     let normalized = text.replace("\r\n", "\n");
-    let mut typist = Typist::new(target, pace, deadline, normalized.chars().count(), "characters");
+    let mut typist = Typist::new(target, pace, deadline, normalized.chars().count(), "characters", state)?;
     for ch in normalized.chars() {
         match ch {
             '\n' | '\r' => typist.press(&[], VK_RETURN, false)?,
@@ -42,10 +49,10 @@ pub fn type_text(text: &str, target: WindowHandle, pace: Duration, deadline: Ins
                     typist.press(&stroke.modifiers(), stroke.vk, false)?;
                 } else {
                     let mut units = [0u16; 2];
-                    let packets: Vec<INPUT> = ch
+                    let packets: Vec<_> = ch
                         .encode_utf16(&mut units)
                         .iter()
-                        .flat_map(|&unit| [keyboard(0, unit, KEYEVENTF_UNICODE), keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+                        .flat_map(|&unit| [(TypedKey::Unicode(unit), true), (TypedKey::Unicode(unit), false)])
                         .collect();
                     typist.hold(&[])?;
                     typist.step(&packets)?;
@@ -60,7 +67,18 @@ pub fn type_text(text: &str, target: WindowHandle, pace: Duration, deadline: Ins
 /// Presses chords one after another into `target`, which must be the
 /// foreground window, at the pace it reads them.
 pub fn chords(chords: &[Vec<Key>], target: WindowHandle, pace: Duration, deadline: Instant) -> io::Result<()> {
-    let mut typist = Typist::new(target, pace, deadline, chords.len(), "keys");
+    chords_tracked(chords, target, pace, deadline, &mut TypingState::default())
+}
+
+/// Like [`chords`], keeping any failed releases in `state` for cleanup.
+pub fn chords_tracked(
+    chords: &[Vec<Key>],
+    target: WindowHandle,
+    pace: Duration,
+    deadline: Instant,
+    state: &mut TypingState,
+) -> io::Result<()> {
+    let mut typist = Typist::new(target, pace, deadline, chords.len(), "keys", state)?;
     for keys in chords {
         let Some((last, held)) = keys.split_last() else { continue };
         let held: Vec<(u16, bool)> = held.iter().map(|k| (k.vk, k.extended)).collect();
@@ -76,58 +94,88 @@ pub fn key(key: Key, down: bool) -> io::Result<()> {
     send(&[if down { key_down(key.vk, key.extended) } else { key_up(key.vk, key.extended) }])
 }
 
+fn send_keys(events: &[(TypedKey, bool)]) -> io::Result<usize> {
+    let inputs: Vec<_> = events
+        .iter()
+        .map(|&(key, down)| match key {
+            TypedKey::Virtual(vk, ext) if down => key_down(vk, ext),
+            TypedKey::Virtual(vk, ext) => key_up(vk, ext),
+            TypedKey::Unicode(unit) => keyboard(0, unit, KEYEVENTF_UNICODE | if down { 0 } else { KEYEVENTF_KEYUP }),
+        })
+        .collect();
+    send_count(&inputs)
+}
+
+impl TypingState {
+    /// Attempts all outstanding key ups. A blocked release can leave prior
+    /// input down, even if Windows accepts nothing from this attempt.
+    pub fn release(&mut self) -> io::Result<()> {
+        self.release_with(send_keys).map_err(io::Error::other)
+    }
+}
+
 /// Sends keys to one window at the pace it reads them: after each step it
 /// waits `pace`, then until the window's thread has dispatched its input,
 /// before the next. It stops, saying how far it got,
 /// when the window stops being the foreground window, so no key reaches
 /// another one, or at `deadline`.
-struct Typist {
+struct Typist<'a> {
     target: WindowHandle,
     pace: Duration,
     deadline: Instant,
     done: usize,
     total: usize,
     unit: &'static str,
-    /// Modifiers down now, in the order they went down. They stay down
-    /// between keys that need them: every change is a chance for a busy
-    /// program to misread a key, so there are as few as possible.
-    held: Vec<(u16, bool)>,
+    /// Modifiers stay down between keys that need them. A partial step can
+    /// also leave its final key or Unicode unit down.
+    state: &'a mut TypingState,
 }
 
-impl Typist {
-    fn new(target: WindowHandle, pace: Duration, deadline: Instant, total: usize, unit: &'static str) -> Self {
-        Self { target, pace, deadline, done: 0, total, unit, held: Vec::new() }
+impl<'a> Typist<'a> {
+    fn new(
+        target: WindowHandle,
+        pace: Duration,
+        deadline: Instant,
+        total: usize,
+        unit: &'static str,
+        state: &'a mut TypingState,
+    ) -> io::Result<Self> {
+        state.release()?;
+        Ok(Self { target, pace, deadline, done: 0, total, unit, state })
     }
 
     /// Presses and releases `vk` with exactly `modifiers` held.
     fn press(&mut self, modifiers: &[(u16, bool)], vk: u16, extended: bool) -> io::Result<()> {
         self.hold(modifiers)?;
-        self.step(&[key_down(vk, extended), key_up(vk, extended)])
+        let key = TypedKey::Virtual(vk, extended);
+        self.step(&[(key, true), (key, false)])
     }
 
     /// Releases the held modifiers `modifiers` lacks, then presses the ones
     /// it adds, one change per step.
     fn hold(&mut self, modifiers: &[(u16, bool)]) -> io::Result<()> {
-        while let Some(&(m, ext)) = self.held.iter().rev().find(|k| !modifiers.contains(k)) {
-            self.step(&[key_up(m, ext)])?;
-            self.held.retain(|&k| k != (m, ext));
+        while let Some(&key) = self.state.down.iter().rev().find(|&&k| match k {
+            TypedKey::Virtual(vk, ext) => !modifiers.contains(&(vk, ext)),
+            TypedKey::Unicode(_) => true,
+        }) {
+            self.step(&[(key, false)])?;
         }
         for &(m, ext) in modifiers {
-            if !self.held.contains(&(m, ext)) {
-                self.step(&[key_down(m, ext)])?;
-                self.held.push((m, ext));
+            let key = TypedKey::Virtual(m, ext);
+            if !self.state.down.contains(&key) {
+                self.step(&[(key, true)])?;
             }
         }
         Ok(())
     }
 
-    /// Releases every held modifier. Done on drop too, so none stays down
-    /// after an error.
+    /// Releases held modifiers at the normal typing pace. Drop also tries
+    /// any remaining releases if the target lost focus or a step failed.
     fn finish(&mut self) -> io::Result<()> {
         self.hold(&[])
     }
 
-    fn step(&self, inputs: &[INPUT]) -> io::Result<()> {
+    fn step(&mut self, inputs: &[(TypedKey, bool)]) -> io::Result<()> {
         if inputs.is_empty() {
             return Ok(());
         }
@@ -138,8 +186,12 @@ impl Typist {
         if now >= self.deadline {
             return Err(self.stopped("the time limit ran out"));
         }
-        send(inputs).map_err(|e| {
-            if self.done == 0 { e } else { io::Error::other(format!("{e} after {} of {} {}", self.done, self.total, self.unit)) }
+        self.state.submit(inputs, send_keys).map_err(|e| {
+            if self.done == 0 && self.state.down.is_empty() {
+                e
+            } else {
+                io::Error::other(format!("{e} after {} of {} {}", self.done, self.total, self.unit))
+            }
         })?;
         let pacing = crate::input_timing::start();
         std::thread::sleep(self.pace);
@@ -161,7 +213,7 @@ impl Typist {
     }
 
     fn stopped(&self, why: &str) -> io::Error {
-        if self.done == 0 {
+        if self.done == 0 && self.state.down.is_empty() {
             io::Error::new(io::ErrorKind::PermissionDenied, format!("{why} before any input"))
         } else {
             io::Error::other(format!("{why} after {} of {} {}; the rest was not sent", self.done, self.total, self.unit))
@@ -169,11 +221,11 @@ impl Typist {
     }
 }
 
-impl Drop for Typist {
+impl Drop for Typist<'_> {
     fn drop(&mut self) {
-        // Best effort, whatever window is in front: a release harms none.
-        let ups: Vec<INPUT> = self.held.drain(..).rev().map(|(m, ext)| key_up(m, ext)).collect();
-        let _ = send(&ups);
+        // Runs even after a failed step. A blocked release remains in the
+        // caller's state so the backend can report it and try again.
+        let _ = self.state.release();
     }
 }
 

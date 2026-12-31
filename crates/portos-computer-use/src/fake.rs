@@ -36,14 +36,24 @@ pub struct FakeState {
     pub pointer: Option<(u32, u32)>,
     /// Total scroll in lines (right and down are positive).
     pub scrolled: (i64, i64),
+    /// Simulate a lost desktop during an active session.
+    pub unavailable: bool,
     /// Operations this backend claims not to support.
     pub unsupported: Vec<String>,
     /// How long each input takes to inject, to expose overlapping input.
     pub act_delay_ms: u64,
     /// Gate one observation until the test has revoked its session.
     pub pause_capture: Option<Arc<tokio::sync::Notify>>,
+    /// Gate one native app or window activation after dispatch.
+    pub pause_activation: Option<Arc<tokio::sync::Notify>>,
     /// Keys and buttons down now.
     pub held: Vec<String>,
+    /// Simulate an interrupted click with no matching button up.
+    pub interrupt_click: bool,
+    /// Pause one release after the native operation has started.
+    pub pause_release: Option<Arc<tokio::sync::Notify>>,
+    /// Simulate a backend error while input is still down.
+    pub release_error: Option<BackendErrorKind>,
     /// Whether the plugin is watching the person.
     pub watched: bool,
     /// When the person last used the keyboard or mouse.
@@ -110,6 +120,10 @@ fn not_found(what: &str) -> BackendError {
 }
 
 impl ComputerBackend for FakeBackend {
+    fn interactive_session_available(&self) -> bool {
+        self.with_state(|s| !s.unavailable)
+    }
+
     fn capabilities(&self) -> BackendCapabilities {
         let unsupported = self.with_state(|s| s.unsupported.clone());
         BackendCapabilities {
@@ -190,6 +204,9 @@ impl ComputerBackend for FakeBackend {
         if !INSTALLED.iter().any(|(id, _)| *id == app_id) {
             return Err(not_found("application"));
         }
+        if let Some(resume) = self.with_state(|s| s.pause_activation.take()) {
+            resume.notified().await;
+        }
         self.with_state(|s| s.effects.push(format!("Open({app_id}, {url:?})")));
         Ok(())
     }
@@ -197,6 +214,9 @@ impl ComputerBackend for FakeBackend {
     async fn focus(&self, window_id: &str) -> BackendResult<()> {
         if window_id != "win-1" && window_id != "win-2" {
             return Err(not_found("window"));
+        }
+        if let Some(resume) = self.with_state(|s| s.pause_activation.take()) {
+            resume.notified().await;
         }
         self.with_state(|s| s.effects.push(format!("Focus({window_id})")));
         Ok(())
@@ -212,11 +232,17 @@ impl ComputerBackend for FakeBackend {
     }
 
     async fn release_input(&self) -> BackendResult<()> {
+        if let Some(resume) = self.with_state(|s| s.pause_release.take()) {
+            resume.notified().await;
+        }
         self.with_state(|s| {
+            if let Some(kind) = s.release_error {
+                return Err(BackendError::new(kind, "input release failed"));
+            }
             s.held.clear();
             s.effects.push("release".into());
-        });
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -241,6 +267,10 @@ fn apply(s: &mut FakeState, action: &ValidatedAction) -> BackendResult<()> {
     }
     s.effects.push(format!("{:?}", action.input));
     match &action.input {
+        Input::Click { button, .. } if s.interrupt_click => {
+            s.held.push(format!("{button:?}"));
+            return Err(BackendError::new(BackendErrorKind::Failed, "click interrupted"));
+        }
         Input::Click { count, .. } => press_at(s, u32::from(*count)),
         Input::MovePointer { .. } => {}
         Input::ButtonDown(b) => {

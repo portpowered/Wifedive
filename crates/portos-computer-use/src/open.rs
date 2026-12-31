@@ -1,9 +1,14 @@
 //! Both app-allowlist sessions and display sessions use the same name resolver
 //! and open operation. A display grant never accepts a URL or command line.
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{ComputerBackend, Core, MAX_APP_NAME, MAX_URL, RpcError, Value, backend_error, error_codes, fail, json};
-use crate::backend::{AppRef, BackendErrorKind};
+use tokio::sync::{OwnedMutexGuard, oneshot};
+
+use super::{
+    ComputerBackend, Core, Entry, MAX_APP_NAME, MAX_URL, RpcError, Session, Value, backend_error, error_codes, fail, json, str_field,
+    window_json,
+};
+use crate::backend::{AppRef, BackendErrorKind, WindowRef};
 use crate::grant::DisplayGrant;
 
 /// An optional, non-empty string field.
@@ -50,11 +55,16 @@ fn check_url(url: &str) -> Result<(), RpcError> {
     }
 }
 
+enum Activation {
+    Open(AppRef, Option<String>),
+    Focus(WindowRef),
+}
+
 impl<B: ComputerBackend> Core<B> {
     /// `open`: an installed application by name (`app`), a web page in the
     /// default browser (`url`), or a page in a named browser (both). The
     /// backend says which application that is; the session must allow it.
-    pub(super) async fn open(&self, body: &Value) -> Result<Value, RpcError> {
+    pub(super) async fn open(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         let (id, entry) = self.entry(body)?;
         let s = self.locked(&id, &entry).await?;
         let name = optional_str(body, "app")?;
@@ -76,10 +86,62 @@ impl<B: ComputerBackend> Core<B> {
                 format!("{} ({}) is not allowed in this session; add it to allowed_apps in the instance config", app.app_id, app.name),
             ));
         }
-        let _writer = self.input.lock().await;
-        entry.require_active(&s)?;
-        open(&self.backend, &app, url).await?;
-        Ok(json!({"appId": app.app_id, "appName": app.name}))
+        let writer = self.input.clone().lock_owned().await;
+        self.activate(id, entry, s, writer, Activation::Open(app, url.map(str::to_owned))).await
+    }
+
+    /// `focus-window`: brings a window to the front.
+    pub(super) async fn focus(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
+        let (session, entry) = self.entry(body)?;
+        let s = self.locked(&session, &entry).await?;
+        let id = str_field(body, "windowId")?;
+        let writer = self.input.clone().lock_owned().await;
+        let window = self.window(id, &s).await?;
+        self.activate(session, entry, s, writer, Activation::Focus(window)).await
+    }
+
+    // The OS may still be activating an app after request/cancel. Keep both
+    // locks until the native call returns so end-session waits for it, and
+    // no input from another session can be redirected to that app.
+    async fn activate(
+        self: &Arc<Self>,
+        id: String,
+        entry: Arc<Entry>,
+        session: OwnedMutexGuard<Session>,
+        writer: OwnedMutexGuard<()>,
+        action: Activation,
+    ) -> Result<Value, RpcError> {
+        let core = self.clone();
+        let (reply, answer) = oneshot::channel();
+        tokio::spawn(async move {
+            let _writer = writer;
+            if reply.is_closed() {
+                return;
+            }
+            let result = async {
+                entry.require_active(&session)?;
+                core.prepare_input(&id).await?;
+                entry.require_active(&session)?;
+                if reply.is_closed() {
+                    return Ok(Value::Null);
+                }
+                match action {
+                    Activation::Open(app, url) => {
+                        open(&core.backend, &app, url.as_deref()).await?;
+                        Ok(json!({"appId": app.app_id, "appName": app.name}))
+                    }
+                    Activation::Focus(window) => {
+                        core.backend.focus(&window.window_id).await.map_err(backend_error)?;
+                        Ok(json!({"window": window_json(&window)}))
+                    }
+                }
+            }
+            .await;
+            let _ = reply.send(result);
+        });
+        answer
+            .await
+            .map_err(|_| fail(error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", "the desktop activation did not report its outcome"))?
     }
 }
 
