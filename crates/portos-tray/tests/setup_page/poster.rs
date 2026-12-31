@@ -40,10 +40,31 @@ const STAND_INS: &str = r##"
 /// drawn (`live`): her first frame, before the next one replaces it. Runs
 /// before the page's own scripts.
 const KEEP_FIRST_FRAME: &str = r#"
+// With motion, start the real greeting after the pack has a handle, but
+// hold the portrait's decode promise until the player has fired 'playing'.
+// With reduced motion, let the browser choose the order.
+if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+  const play = HTMLMediaElement.prototype.play;
+  const decode = HTMLImageElement.prototype.decode;
+  let start, greeting;
+  const portrait = new Promise((resolve) => { start = resolve; });
+  HTMLMediaElement.prototype.play = function () {
+    if (this.id !== "player") return play.call(this);
+    greeting = portrait.then(() => play.call(this));
+    return greeting;
+  };
+  HTMLImageElement.prototype.decode = async function () {
+    await decode.call(this);
+    if (!this.src.endsWith("/agents/claudia/portrait.png")) return;
+    start();
+    await greeting;
+  };
+}
 window.firstFrame = null;
 new MutationObserver((_, watch) => {
   const pane = document.querySelector(".pane[data-agent=claudia]");
   if (!pane?.classList.contains("live")) return;
+  window.greeted = document.querySelector(".toast[data-agent=claudia]")?.dataset.played === "true";
   const live = pane.querySelector(".view canvas");
   const copy = document.createElement("canvas");
   copy.width = live.width;
@@ -154,6 +175,9 @@ fn claudia_s_poster_is_her_first_frame() {
         until(&mut page, "!!document.querySelector('.pane[data-agent=claudia] .poster')", Duration::from_secs(30));
         until(&mut page, "!!window.firstFrame", Duration::from_secs(30));
 
+        if motion == "no-preference" {
+            assert_eq!(text(&mut page, "window.greeted"), true, "the greeting started before Claudia's first frame");
+        }
         let seen = text(&mut page, POSTER_AGAINST_LIVE);
         assert!(seen["url"].as_str().unwrap().ends_with("/agents/claudia/poster.png"), "{motion}: her poster, not her art: {seen}");
         for (p, l) in seen["poster"].as_array().unwrap().iter().zip(seen["live"].as_array().unwrap()) {
