@@ -125,7 +125,7 @@ pub(super) fn run(options: &Options) -> Result<ExitCode, Failure> {
     if !options.login && !tray.is_file() {
         return Err(missing("This install has no tray. Use wifedive grok --login or install the full desktop archive."));
     }
-    let first = !home.instances_dir().join("agent.toml").is_file();
+    let first = portos_config::needs_droid_setup(&home).map_err(|e| Failure(RpcError::new(error_codes::INVALID_CONFIG, e.to_string())))?;
     // Reconcile the macOS droid even for login or an already-open tray.
     // Never provision a Skydive call plugin as part of Grok setup.
     let reconcile = cfg!(target_os = "macos") && !plugins.iter().any(|d| d.join("wifedive").exists());

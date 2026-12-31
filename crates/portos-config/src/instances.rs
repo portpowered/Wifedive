@@ -210,6 +210,10 @@ pub fn repin_instance(home: &Home, id: &str, plugin: &str, from: &str, to: &str)
 /// The instance file whose `[instance] id` is `id`, valid or not. A file
 /// that cannot be parsed might be it, so it stops the search.
 pub fn find_instance(home: &Home, id: &str) -> Result<Option<PathBuf>, InstanceEditError> {
+    find_instance_with(home, id, |_, _| {})
+}
+
+fn find_instance_with(home: &Home, id: &str, mut other: impl FnMut(&Path, Option<&str>)) -> Result<Option<PathBuf>, InstanceEditError> {
     let mut issues = ConfigIssues::default();
     let files = crate::load::instance_files(&home.instances_dir(), &mut issues);
     if let Some(issue) = issues.0.first() {
@@ -218,11 +222,30 @@ pub fn find_instance(home: &Home, id: &str) -> Result<Option<PathBuf>, InstanceE
     for file in files {
         let text = std::fs::read_to_string(&file).map_err(|e| unreadable(id, &file, e.to_string()))?;
         let value: toml::Value = toml::from_str(&text).map_err(|e| unreadable(id, &file, e.message().to_owned()))?;
-        if value.get("instance").and_then(|i| i.get("id")).and_then(toml::Value::as_str) == Some(id) {
+        let name = value.get("instance").and_then(|i| i.get("id")).and_then(toml::Value::as_str);
+        if name == Some(id) {
             return Ok(Some(file));
         }
+        other(&file, name);
     }
     Ok(None)
+}
+
+/// Only offer to create a droid in a profile that has none. The normal
+/// lookup tolerates TOML without an ID. An automatic setup must not infer
+/// a fresh profile from a damaged instance or an occupied destination.
+pub fn needs_droid_setup(home: &Home) -> Result<bool, InstanceEditError> {
+    let destination = home.instances_dir().join("agent.toml");
+    let mut invalid = None;
+    let existing = find_instance_with(home, "agent", |file, id| {
+        if file == destination || id.is_none_or(|id| portos_domain::validate_name("instance id", id).is_err()) {
+            invalid = Some(unreadable("agent", file, "missing or unexpected instance.id"));
+        }
+    })?;
+    if existing.is_some() {
+        return Ok(false);
+    }
+    invalid.map_or(Ok(true), Err)
 }
 
 #[cfg(test)]
@@ -264,6 +287,25 @@ config_schema = \"config.schema.json\"
         )
         .unwrap();
         (dir, home)
+    }
+
+    #[test]
+    fn automatic_droid_setup_needs_a_certain_absence() {
+        let (_dir, home) = home();
+        let unknown = home.instances_dir().join("custom.toml");
+        let destination = home.instances_dir().join("agent.toml");
+        assert!(needs_droid_setup(&home).unwrap());
+        for text in ["[instance", "[config]\n", "[instance]\nid = 1\n", "[instance]\nid = ''\n"] {
+            std::fs::write(&unknown, text).unwrap();
+            assert!(matches!(needs_droid_setup(&home), Err(InstanceEditError::Unreadable { .. })));
+        }
+        assert!(find_instance(&home, "agent").unwrap().is_none(), "ordinary lookups still use the ID alone");
+        std::fs::write(&unknown, "[instance]\nid = 'lamp'\n").unwrap();
+        assert!(needs_droid_setup(&home).unwrap());
+        std::fs::write(&destination, "[instance]\nid = 'desk'\n").unwrap();
+        assert!(needs_droid_setup(&home).is_err());
+        std::fs::write(&unknown, "[instance]\nid = 'agent'\n").unwrap();
+        assert!(!needs_droid_setup(&home).unwrap());
     }
 
     #[test]

@@ -62,7 +62,8 @@ fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_s
     let signed_only = fs::read_to_string(&config).unwrap().replace("allow_unsigned = true", "allow_unsigned = false");
     fs::write(&config, &signed_only).unwrap();
     invoke(&profile, &exe, &[], 2);
-    let instance = profile.home.instances_dir().join("agent.toml");
+    let instance = profile.home.instances_dir().join("custom-droid.toml");
+    fs::rename(profile.home.instances_dir().join("agent.toml"), &instance).unwrap();
     let edited = fs::read_to_string(&instance).unwrap().replace("voice = \"grok\"", "voice = \"off\" # my choice");
     fs::write(&instance, &edited).unwrap();
     let installed = profile.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
@@ -172,17 +173,57 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
         assert_eq!(error["error"]["reason"], "GROK_TASK_INVALID");
         assert_eq!(error["error"]["type"], "INVALID_PARAMS");
     }
-    let edited = initial.replace("voice = \"grok\"", "voice = \"off\"");
-    fs::write(&instance, &edited).unwrap();
+    // Running agent setup again would overwrite this path, even if the
+    // file and provider otherwise survived.
+    let edited = initial.replace("voice = \"grok\"", "voice = \"off\"").replace("portos_path = ", "portos_path = '/custom/portos' # ");
+    assert!(edited.contains("/custom/portos"));
+    let renamed = profile.home.instances_dir().join("my-droid.toml");
+    fs::rename(&instance, &renamed).unwrap();
+    fs::write(&renamed, &edited).unwrap();
     invoke(&profile, &exe, &["--settings"], 2);
-    assert_eq!(fs::read_to_string(&instance).unwrap(), edited);
-    assert!(status()["codex"].is_null());
+    assert!(!instance.exists());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), edited);
+    let returning = status();
+    assert_eq!(returning["instance"], true);
+    assert!(returning["codex"].is_null());
     #[cfg(unix)]
     {
         let alias = profile.path().join("link");
         std::os::unix::fs::symlink(&exe, &alias).unwrap();
         let result = invoke(&profile, &alias, &["--status", "--json"], 69);
         assert_eq!(serde_json::from_slice::<Value>(&result.stdout).unwrap(), status());
+    }
+}
+
+#[test]
+fn a_damaged_instance_does_not_start_fresh_grok_setup() {
+    let profile = TestHome::new();
+    let root = profile.path().join("package");
+    package(&root);
+    let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(&exe, root.join(format!("portos-tray{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    let file = profile.home.instances_dir().join("my-droid.toml");
+    for damaged in ["[instance", "[config]\nvoice = 'grok'\n"] {
+        fs::write(&file, damaged).unwrap();
+        let result = invoke(&profile, &exe, &[], 2);
+        let error = String::from_utf8(result.stderr).unwrap();
+        let line: Value = serde_json::from_str(error.lines().last().unwrap()).unwrap();
+        assert_eq!(line["error"]["type"], "INVALID_CONFIG");
+        let setup = Command::new(root.join(format!("portos{}", std::env::consts::EXE_SUFFIX)))
+            .arg("--home")
+            .arg(profile.path())
+            .args(["agent", "setup", "--grok-default"])
+            .env("PORTOS_ERROR_FORMAT", "json")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(setup.status.code(), Some(3), "{setup:?}");
+        let stderr = String::from_utf8(setup.stderr).unwrap();
+        let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(error["error"]["type"], "INVALID_CONFIG");
+        assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
+        assert!(!profile.home.instances_dir().join("agent.toml").exists());
+        assert!(!profile.home.plugins_dir().join("agent").exists());
     }
 }
 

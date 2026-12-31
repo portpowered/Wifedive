@@ -485,19 +485,12 @@ async fn codex_ready(home: &Home, old: &Map<String, Value>, skydive: bool) -> bo
     signed_in
 }
 
-fn instance_file(home: &Home) -> PathBuf {
-    home.instances_dir().join(format!("{INSTANCE}.toml"))
-}
-
 /// The instance's `[config]`, or `None` when there is no instance.
 fn current_config(home: &Home) -> Result<Option<Map<String, Value>>, Failure> {
-    let file = instance_file(home);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Failure::new(exit::FAILURE, format!("{}: {e}", file.display()))),
-    };
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("{}: {e}", file.display())))?;
+    let invalid = |message| portos_jsonrpc::RpcError::new(portos_jsonrpc::error_codes::INVALID_CONFIG, message);
+    let Some(file) = portos_config::find_instance(home, INSTANCE).map_err(|e| invalid(e.to_string()))? else { return Ok(None) };
+    let text = std::fs::read_to_string(&file).map_err(|e| invalid(format!("{}: {e}", file.display())))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| invalid(format!("{}: {}", file.display(), e.message())))?;
     let config = doc.get("config").map(|c| serde_json::to_value(c).unwrap_or(Value::Null));
     Ok(Some(match config {
         Some(Value::Object(m)) => m,
@@ -597,8 +590,9 @@ fn doctor_for(home: &Home) -> doctor::Doctor {
 /// The release the instance names (the newest installed one before there is
 /// an instance), as the trust check sees it.
 fn plugin_check(home: &Home) -> Option<PluginCheck> {
-    let named = std::fs::read_to_string(instance_file(home))
-        .ok()
+    let named = portos_config::find_instance(home, INSTANCE)
+        .ok()?
+        .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
         .and_then(|v| v.get("instance")?.get("version")?.as_str().map(str::to_owned));
     let dir = match named {
@@ -697,6 +691,10 @@ async fn setup(
     out: Out,
 ) -> Result<(), Failure> {
     home.init()?;
+    // Resolve the instance before installing anything. A damaged file is
+    // not permission to replace an existing release or create a new droid.
+    let existing = !portos_config::needs_droid_setup(home)
+        .map_err(|e| portos_jsonrpc::RpcError::new(portos_jsonrpc::error_codes::INVALID_CONFIG, e.to_string()))?;
     let from = from
         .or_else(|| portos_config::bundled_plugin(PLUGIN))
         .ok_or_else(|| Failure::new(exit::FAILURE, "the agent plugin is not bundled with this portos; pass --from <plugin dir>"))?;
@@ -715,7 +713,7 @@ async fn setup(
     if let Some(c) = &codex {
         set.push(("codex_path", json!(c.display().to_string())));
     }
-    if current_config(home)?.is_some() {
+    if existing {
         set_config(home, ne, &set, out).await?;
     } else {
         let mut config: Map<String, Value> = set.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();

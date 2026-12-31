@@ -60,11 +60,13 @@ fn refresh_mac_droid(home: &Home) -> Result<bool, RpcError> {
     };
     let _provision = provision_lock(home)?;
     let owner = portos_runtime::HomeLock::try_acquire(home);
-    let file = home.instances_dir().join("agent.toml");
-    let instance = match fs::read_to_string(&file) {
-        Ok(text) => Some(toml::from_str::<InstanceFile>(&text).map_err(|_| failed("Could not read the droid's instance configuration."))?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err(failed("Could not read the droid's instance configuration.")),
+    let unreadable = || failed("Could not read the droid's instance configuration.");
+    let instance = match find_instance(home, "agent").map_err(|_| unreadable())? {
+        Some(file) => {
+            let text = fs::read_to_string(file).map_err(|_| unreadable())?;
+            Some(toml::from_str::<InstanceFile>(&text).map_err(|_| unreadable())?)
+        }
+        None => None,
     };
     if let Some(pin) = &instance {
         if pin.instance.id != "agent" || pin.instance.plugin != "agent" || !pin.instance.enabled || pin.instance.version != *version {
