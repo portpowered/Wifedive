@@ -121,6 +121,8 @@ From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#
    wifedive stream --endpoint-id "$RING_ID" --to 192.168.1.30
    ```
 
+   Some Chromecasts play 720p at most, and refuse a larger picture with `LOAD_FAILED`. A Ring camera can send 1080p. Add `--max-size 1280x720` to have this computer scale it down, which costs some processor time: run a release build (`cargo build --release -p skydive-cli`), as a debug one may not keep up.
+
 3. In another terminal, play that address:
 
    ```sh

@@ -417,10 +417,10 @@ fn fetch(method: &str, url: &str) -> (String, Vec<u8>) {
 }
 
 /// `wifedive stream` until its stream is ready: the running program and the stream's address.
-fn streaming(to: &str) -> (Child, std::io::BufReader<std::process::ChildStdout>, String) {
+fn streaming(to: &str, more: &[&str]) -> (Child, std::io::BufReader<std::process::ChildStdout>, String) {
     use std::io::BufRead as _;
     let mut c = bin();
-    c.args(["stream", "--simulate", "--host", "127.0.0.1", "--to", to, "--seconds", "20"]);
+    c.args(["stream", "--simulate", "--host", "127.0.0.1", "--to", to, "--seconds", "20"]).args(more);
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
@@ -433,7 +433,7 @@ fn streaming(to: &str) -> (Child, std::io::BufReader<std::process::ChildStdout>,
 
 #[test]
 fn a_camera_is_served_as_an_hls_stream() {
-    let (mut child, _out, url) = streaming("127.0.0.1");
+    let (mut child, _out, url) = streaming("127.0.0.1", &[]);
     let (head, list) = fetch("GET", &url);
     let list = String::from_utf8(list).unwrap();
     assert!(head.starts_with("HTTP/1.1 200") && head.contains("Access-Control-Allow-Origin: *"), "{head}");
@@ -459,7 +459,7 @@ fn a_camera_is_served_as_an_hls_stream() {
 
 #[test]
 fn a_stream_answers_only_the_player_it_is_for() {
-    let (mut child, _out, url) = streaming("192.0.2.7");
+    let (mut child, _out, url) = streaming("192.0.2.7", &["--max-size", "320x180"]);
     assert_eq!(fetch("GET", &url), (String::new(), Vec::new()));
     child.kill().unwrap();
     child.wait().unwrap();
