@@ -55,7 +55,8 @@ impl<B: ComputerBackend> Core<B> {
     /// default browser (`url`), or a page in a named browser (both). The
     /// backend says which application that is; the session must allow it.
     pub(super) async fn open(&self, body: &Value) -> Result<Value, RpcError> {
-        let (_, s) = self.session(body).await?;
+        let (id, entry) = self.entry(body)?;
+        let s = self.locked(&id, &entry).await?;
         let name = optional_str(body, "app")?;
         let url = optional_str(body, "url")?;
         if name.is_none() && url.is_none() {
@@ -76,6 +77,7 @@ impl<B: ComputerBackend> Core<B> {
             ));
         }
         let _writer = self.input.lock().await;
+        entry.require_active(&s)?;
         open(&self.backend, &app, url).await?;
         Ok(json!({"appId": app.app_id, "appName": app.name}))
     }

@@ -177,10 +177,12 @@ impl<B: ComputerBackend> Core<B> {
 
     /// `focus-window`: brings a window to the front.
     pub(super) async fn focus(&self, body: &Value) -> Result<Value, RpcError> {
-        let (_, s) = self.session(body).await?;
+        let (session, entry) = self.entry(body)?;
+        let s = self.locked(&session, &entry).await?;
         let id = str_field(body, "windowId")?;
         let _writer = self.input.lock().await;
         let window = self.window(id, &s).await?;
+        entry.require_active(&s)?;
         self.backend.focus(id).await.map_err(backend_error)?;
         Ok(json!({"window": window_json(&window)}))
     }
@@ -417,7 +419,8 @@ impl<B: ComputerBackend> Run<'_, B> {
 
     async fn look(&mut self) -> Result<(), Halt> {
         self.halted()?;
-        if self.person_still().await { Ok(()) } else { Err(Halt::UserActive) }
+        // A stop can arrive during a native idle check, including a helper RPC.
+        if self.person_still().await { self.halted() } else { Err(Halt::UserActive) }
     }
 
     /// Lets a person who is typing or moving the mouse finish: the key press

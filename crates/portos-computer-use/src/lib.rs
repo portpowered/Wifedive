@@ -190,6 +190,15 @@ struct Entry {
 }
 
 impl Entry {
+    // A session can end while a request already owns its state lock but
+    // is waiting for the input writer or a backend lookup.
+    fn require_active(&self, session: &Session) -> Result<(), RpcError> {
+        if self.signal.borrow().ended || Instant::now() >= session.expires {
+            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session ended or expired; start a new one"));
+        }
+        Ok(())
+    }
+
     fn end(&self) {
         self.signal.send_modify(|s| s.ended = true);
     }
@@ -263,10 +272,10 @@ impl<B: ComputerBackend> Core<B> {
 
     async fn locked(&self, id: &str, entry: &Entry) -> Result<tokio::sync::OwnedMutexGuard<Session>, RpcError> {
         let guard = entry.state.clone().lock_owned().await;
-        if entry.signal.borrow().ended || Instant::now() >= guard.expires {
+        if let Err(error) = entry.require_active(&guard) {
             drop(guard);
             self.end(id).await;
-            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session ended or expired; start a new one"));
+            return Err(error);
         }
         Ok(guard)
     }

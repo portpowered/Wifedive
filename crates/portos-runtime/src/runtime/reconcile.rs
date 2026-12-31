@@ -88,10 +88,8 @@ impl Runtime {
                 // after the user turns access off. Accept only a revocation
                 // from a valid portos.toml. A grant still needs a valid snapshot.
                 let home = self.home.clone();
-                if off_thread(move || portos_config::load_config(&home).is_ok_and(|c| !c.mcp.allow_computer_use)).await
-                    && let Some(active) = self.last_desired.write().await.as_mut()
-                {
-                    active.config.mcp.allow_computer_use = false;
+                if let Ok(config) = off_thread(move || portos_config::load_config(&home)).await {
+                    self.restrict_mcp_desktop(&config).await;
                 }
                 return Err(issues);
             }
@@ -146,6 +144,7 @@ impl Runtime {
     /// Converges running instances onto `desired`. The caller holds the
     /// reconcile lock.
     pub(super) async fn apply(&self, desired: DesiredState, only: Option<&BTreeSet<String>>) -> ReconcileReport {
+        self.restrict_mcp_desktop(&desired.config).await;
         let the_plan = plan(&desired, &self.observed().await, only);
         // Stops first, one at a time; then the starts, replacements and
         // keeps, each of a different instance, all at once: a plugin that

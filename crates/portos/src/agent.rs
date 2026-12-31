@@ -148,7 +148,10 @@ async fn grok_ask(home: &Home, ne: bool, task: Option<String>, out: Out) -> Resu
     if !ne {
         agent.allow_ephemeral();
     }
-    let answer = agent.task(task).await;
+    let answer = tokio::select! {
+        result = agent.task(task) => result,
+        () = crate::serve::terminate_signal() => Err(Error::AgentOutcomeUnknown),
+    };
     agent.close().await;
     let answer = answer.map_err(grok_error)?;
     if out.json {

@@ -660,3 +660,32 @@ async fn the_display_grant_leaves_app_allowlist_sessions_unchanged() {
     let err = Settings::from_config(&json!({"backend": "fake", "display_grant": "DISPLAY2"})).unwrap_err();
     assert_eq!(reason(&err), "DISPLAY_INVALID");
 }
+
+#[tokio::test]
+async fn ending_a_session_cancels_open_and_focus_waiting_for_the_desktop() {
+    for (operation, mut body) in [
+        ("open", json!({"app": FIXTURE_APP})),
+        ("focus-window", json!({"windowId":"win-1"})),
+    ] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        body["sessionId"] = json!(id);
+        let (_, entry) = e.entry(&body).unwrap();
+        let mut ended = entry.signal.subscribe();
+        let writer = e.input.lock().await;
+        let cancel = async {
+            while entry.state.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            let release = async {
+                ended.changed().await.unwrap();
+                drop(writer);
+            };
+            tokio::join!(e.end(&id), release);
+        };
+        let run = async { tokio::join!(e.computer_use(operation, &body), cancel) };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+        assert_eq!(reason(&result.unwrap_err()), "SESSION_EXPIRED");
+        assert!(fake.with_state(|s| s.effects.is_empty()));
+    }
+}

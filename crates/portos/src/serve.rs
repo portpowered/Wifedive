@@ -94,7 +94,7 @@ async fn apply_at_start(runtime: &Runtime) {
 }
 
 /// Ctrl-C, or SIGTERM on Unix.
-async fn terminate_signal() {
+pub(crate) async fn terminate_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
