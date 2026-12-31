@@ -46,6 +46,7 @@ portos-domain.workspace = true
 portos-plugin-sdk.workspace = true
 portos-config.workspace = true
 portos-plugin-host.workspace = true
+skydive-udp.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 toml.workspace = true

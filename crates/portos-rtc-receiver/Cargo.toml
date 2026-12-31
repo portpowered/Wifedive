@@ -15,6 +15,8 @@ path = "src/bin/worker.rs"
 portos-domain.workspace = true
 portos-jsonrpc.workspace = true
 portos-plugin-sdk.workspace = true
+# Receives the video's datagrams without losing any on Windows. Ours, with no dependencies.
+skydive-udp.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 # WebRTC (ICE, DTLS, SRTP, RTP depacketizing) as a sans-IO state machine, so

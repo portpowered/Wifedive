@@ -430,10 +430,7 @@ fn turn_rung(relay: &str) -> Outcome {
         let _ = socket.send_to(&request, server);
         let resend = (Instant::now() + Duration::from_millis(250)).min(deadline);
         while let Some(wait) = Some(resend.saturating_duration_since(Instant::now())).filter(|w| !w.is_zero()) {
-            if socket.set_read_timeout(Some(wait)).is_err() {
-                break;
-            }
-            if let Ok((n, from)) = socket.recv_from(&mut buf)
+            if let Ok((n, from)) = skydive_udp::recv_from(&socket, &mut buf, wait)
                 && from == server
                 && let Some(answer) = buf.get(..n).and_then(|d| allocate_answer(d, &id))
             {

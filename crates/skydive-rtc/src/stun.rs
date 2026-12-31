@@ -112,7 +112,8 @@ fn address(value: &[u8], xor: Option<&TransactionId>) -> Option<SocketAddr> {
 
 /// Asks `server` for `socket`'s public address, sending the request again every 250 ms, for up
 /// to `timeout`. `Ok(None)` when no answer came. Datagrams from anyone else are dropped (the
-/// socket is not in use yet). Leaves the socket's read timeout changed.
+/// socket is not in use yet). Changes how the socket waits, as
+/// [`skydive_udp::recv_from`] does.
 pub fn query(socket: &UdpSocket, server: SocketAddr, timeout: Duration) -> io::Result<Option<SocketAddr>> {
     let id = transaction_id();
     let request = binding_request(&id);
@@ -126,8 +127,7 @@ pub fn query(socket: &UdpSocket, server: SocketAddr, timeout: Duration) -> io::R
             if wait.is_zero() {
                 break;
             }
-            socket.set_read_timeout(Some(wait))?;
-            match socket.recv_from(&mut buf) {
+            match skydive_udp::recv_from(socket, &mut buf, wait) {
                 Ok((n, from)) if from == server => {
                     if let Some(addr) = mapped_address(&buf[..n], &id) {
                         return Ok(Some(addr));

@@ -37,16 +37,13 @@ impl Wire {
     /// Waits up to `wait` for one message; `None` when none came. An error is final.
     pub(crate) fn recv(&self, buf: &mut [u8], wait: Duration) -> io::Result<Option<(usize, SocketAddr)>> {
         match self {
-            Wire::Udp(socket) => {
-                socket.set_read_timeout(Some(wait))?;
-                match socket.recv_from(buf) {
-                    Ok(got) => Ok(Some(got)),
-                    // A Windows UDP socket reports an ICMP port unreachable from an earlier send as
-                    // ConnectionReset.
-                    Err(e) if quiet(&e) || e.kind() == ErrorKind::ConnectionReset => Ok(None),
-                    Err(e) => Err(e),
-                }
-            }
+            Wire::Udp(socket) => match skydive_udp::recv_from(socket, buf, wait) {
+                Ok(got) => Ok(Some(got)),
+                // A Windows UDP socket reports an ICMP port unreachable from an earlier send as
+                // ConnectionReset.
+                Err(e) if quiet(&e) || e.kind() == ErrorKind::ConnectionReset => Ok(None),
+                Err(e) => Err(e),
+            },
             Wire::Tcp(tcp) => tcp.recv(buf, wait).inspect_err(|_| tcp.abandon()),
         }
     }

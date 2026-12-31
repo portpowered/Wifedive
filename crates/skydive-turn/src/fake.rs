@@ -340,7 +340,6 @@ impl FakeTurnServer {
     /// Like [`FakeTurnServer::spawn`], returning the bind error.
     pub fn try_spawn(username: impl Into<String>, password: impl Into<String>) -> io::Result<FakeTurnServer> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
-        socket.set_read_timeout(Some(Duration::from_millis(2)))?;
         let addr = socket.local_addr()?;
         FakeTurnServer::run(addr, Front::Udp(socket), FakeTurn::new(username, password))
     }
@@ -422,7 +421,7 @@ impl Front {
     /// What clients sent since the last call; waits 2 ms for something.
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
         match self {
-            Front::Udp(socket) => match socket.recv_from(buf) {
+            Front::Udp(socket) => match skydive_udp::recv_from(socket, buf, Duration::from_millis(2)) {
                 Ok((n, from)) => Ok(vec![(from, buf[..n].to_vec())]),
                 Err(e) if transient(&e) => Ok(Vec::new()),
                 Err(e) => Err(e),

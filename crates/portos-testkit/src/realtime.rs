@@ -509,10 +509,7 @@ impl Call {
 
     fn receive_datagram(&mut self, timeout: Instant, buf: &mut [u8]) -> Result<(), String> {
         let wait = timeout.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), PUMP);
-        if let Err(e) = self.socket.set_read_timeout(Some(wait)) {
-            return Err(format!("socket timeout: {e}"));
-        }
-        let input = match self.socket.recv_from(buf) {
+        let input = match skydive_udp::recv_from(&self.socket, buf, wait) {
             Ok((n, source)) => match buf[..n].try_into() {
                 Ok(contents) => {
                     if self.received == 0 {

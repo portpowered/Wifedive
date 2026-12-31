@@ -38,14 +38,13 @@ struct Udp {
 impl Udp {
     fn start(answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> Udp {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let addr = socket.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
             let mut buf = [0u8; 1500];
             while !stopped.load(Ordering::SeqCst) {
-                if let Ok((n, from)) = socket.recv_from(&mut buf)
+                if let Ok((n, from)) = skydive_udp::recv_from(&socket, &mut buf, Duration::from_millis(50))
                     && let Some(reply) = answer(&buf[..n])
                 {
                     let _ = socket.send_to(&reply, from);

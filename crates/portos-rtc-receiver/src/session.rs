@@ -385,10 +385,7 @@ fn run(
         };
 
         let wait = timeout.saturating_duration_since(Instant::now()).min(PUMP_INTERVAL).max(Duration::from_millis(1));
-        if socket.set_read_timeout(Some(wait)).is_err() {
-            return SessionEnd::Failed("cannot wait on the UDP socket".into());
-        }
-        let input = match socket.recv_from(&mut buf) {
+        let input = match skydive_udp::recv_from(socket, &mut buf, wait) {
             Ok((n, source)) => match buf[..n].try_into() {
                 Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }),
                 Err(_) => continue, // not STUN, DTLS or RTP: ignore it
