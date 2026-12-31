@@ -54,6 +54,8 @@ tracing-subscriber.workspace = true
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+# Only the rehearsal (examples/visit.rs) calls OpenAI itself; already in Cargo.lock.
+reqwest = { workspace = true, features = ["json"] }
 portos-testkit = { workspace = true, features = ["droid", "skydive"] }
 tempfile.workspace = true
 skydive-turn = { path = "../skydive-turn", features = ["test-util"] }

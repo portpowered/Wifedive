@@ -35,6 +35,21 @@ Run `cargo test -p droid-runner --test grok --test talking --test port_os` for t
 They use in-memory providers and loopback WebRTC, including a simulated vacuum behind the Port OS API.
 No Grok account, API key or physical device is needed.
 
+## Rehearse a visit
+
+`crates/droid-runner/examples/visit.rs` is a whole visit of a GPT-Live agent with nobody at a door: the real
+runner and a real call to OpenAI, at a simulated camera with a visitor who says the lines you give them. It prints the
+runner's log and trace, what the agent said (transcribed from what the camera's speaker got), and how often its
+voice broke off. A visit costs a few cents. The same input ends differently each time, so compare several runs.
+
+```sh
+cargo build --release -p droid-runner --example visit
+OPENAI_API_KEY=... VISIT="$(cat visit.json)" target/release/examples/visit
+```
+
+The file's first lines say what `VISIT` holds. The media goes over UDP, which a Claude cloud session does not let out:
+run it as a Cloud Run job there, with the CPU and memory of the runner's own job.
+
 ## Release
 
 The `droid-container` job on main keeps the tested Linux image for one day.
@@ -217,6 +232,11 @@ the greeting, the oldest open task and the tools. The run says every other task 
 answer says when the session ends, in place of the time in `RUN_CONFIG`. A 503 means that Port OS is not ready yet and
 has placed no call: the run asks again a second later, with a new offer. Sound and pictures then go straight to OpenAI. The call has to be open a minute after the run started.
 
+- **Asides.** The model sometimes says aloud what it hands to the model behind it, such as that nobody is waiting, or its
+  note after the goodbye. So its voice is heard once its words have come in the transcript, and first of all those of the
+  greeting. A voice without words is not played.
+- **An uneven voice.** OpenAI's sound falls behind bit by bit while it speaks. The reserve against that is filled again in
+  the pauses between words, which get a little longer, and not in the middle of one.
 - **Echo.** While the model's voice plays, and 0.8 seconds longer, it hears silence in place of the microphone.
 - **Greeting.** The first thing it says must have the words "automated assistant". If not, it is asked once to say
   `greeting`. If it still does not, the run ends with `MODEL_REFUSED`.

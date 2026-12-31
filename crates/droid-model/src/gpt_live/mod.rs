@@ -6,6 +6,7 @@
 //! that the agent says what it is.
 
 mod events;
+mod gate;
 mod session;
 
 use std::sync::mpsc::{self, SyncSender, TrySendError};

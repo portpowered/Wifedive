@@ -27,8 +27,8 @@ pub const LEAD: Duration = Duration::from_millis(80);
 /// have been handed over by now.
 pub const SOON: Duration = Duration::from_millis(100);
 /// How long speech that is made while it plays is kept back at its start: a piece may come that much later than the
-/// one before it, less [`LEAD`] and a turn of the sender, and none is missed. The rest of an uneven network is heard as
-/// a pause.
+/// one before it, less [`LEAD`] and a turn of the sender, and none is missed. A service that falls behind while it speaks
+/// uses this up bit by bit, so it is filled again at each pause between words, which gets longer by what is missing.
 pub const KEPT_BACK: Duration = Duration::from_millis(200);
 /// Fade when a key is let go or a sound makes room for another, in samples (10 ms).
 const RELEASE: usize = 480;
@@ -122,11 +122,29 @@ pub(crate) struct Voice {
     leaving: bool,
     /// More of it may come, or not in time: its last samples fade out, and what comes after them fades in.
     streams: bool,
+    /// When the last piece of it came, if it comes in pieces.
+    came: Option<Instant>,
+    /// It waits at a pause for more to come.
+    waiting: bool,
+    /// The last sample that was played.
+    last: i16,
 }
 
 impl Voice {
     pub(crate) fn new(kind: Kind, samples: Vec<i16>, start: Instant) -> Voice {
-        Voice { kind, key: None, samples, cursor: 0, start, begun: Begun::default(), leaving: false, streams: false }
+        Voice {
+            kind,
+            key: None,
+            samples,
+            cursor: 0,
+            start,
+            begun: Begun::default(),
+            leaving: false,
+            streams: false,
+            came: None,
+            waiting: false,
+            last: 0,
+        }
     }
 
     /// Ends when `key` is let go.
@@ -140,6 +158,17 @@ impl Voice {
 
     fn left(&self) -> usize {
         self.samples.len() - self.cursor
+    }
+
+    /// Whether speech that comes in pieces is at a pause that can be made longer, for the frame at `at`: too little is
+    /// kept back, and more is still coming.
+    fn waits(&self, at: Instant) -> bool {
+        self.streams
+            && !self.leaving
+            && self.begun.get()
+            && length(&self.samples[self.cursor..]) < KEPT_BACK
+            && self.came.is_some_and(|came| at < came + KEPT_BACK)
+            && self.samples[self.cursor..].iter().take(FRAME).all(|x| x.unsigned_abs() <= QUIET)
     }
 
     /// Ends it at sample `end` with a fade.
@@ -208,8 +237,21 @@ impl Mix {
             if from >= FRAME {
                 return true;
             }
-            v.begun.begin();
             speaking |= v.kind.is_voice();
+            if v.waits(at) {
+                if !std::mem::replace(&mut v.waiting, true) {
+                    // From where it was to nothing, so that it makes no click.
+                    let mut down = [v.last; RELEASE];
+                    fade(down.iter_mut().rev());
+                    speech.iter_mut().zip(down).for_each(|(total, x)| *total += i32::from(x));
+                }
+                return true;
+            }
+            if std::mem::take(&mut v.waiting) {
+                let cursor = v.cursor;
+                fade(v.samples[cursor..].iter_mut());
+            }
+            v.begun.begin();
             let n = (FRAME - from).min(v.left());
             if v.streams && v.left() < n + RELEASE {
                 // Nothing more has come. A voice that stops in the middle of a wave clicks, so it fades out here; what
@@ -224,6 +266,7 @@ impl Mix {
                 *total += i32::from(x);
             }
             v.cursor += n;
+            v.last = v.samples[..v.cursor].last().copied().unwrap_or_default();
             v.left() > 0
         });
         if ready {
@@ -359,12 +402,13 @@ impl Mix {
             voice.samples.drain(..voice.cursor);
             voice.cursor = 0;
             voice.samples.extend_from_slice(samples);
+            voice.came = Some(now);
             voice.start.saturating_duration_since(now) + length(&voice.samples)
         } else {
             let mut samples = samples.to_vec();
             fade(samples.iter_mut());
             let through = KEPT_BACK + length(&samples);
-            self.add(Voice { streams: true, ..Voice::new(Kind::Speech, samples, now + KEPT_BACK) });
+            self.add(Voice { streams: true, came: Some(now), ..Voice::new(Kind::Speech, samples, now + KEPT_BACK) });
             through
         }
     }
@@ -687,6 +731,30 @@ mod tests {
         assert!((50 * FRAME - 6 * RELEASE..=50 * FRAME - 4 * RELEASE).contains(&whole), "all but its ends is there: {whole}");
         let steepest = out.windows(2).map(|w| w[0].abs_diff(w[1])).max();
         assert!(steepest <= Some(3), "it goes from silence to the voice and back in small steps: {steepest:?}");
+    }
+
+    #[test]
+    fn a_service_that_falls_behind_bit_by_bit_is_heard_between_the_words_and_not_in_them() {
+        // Words of 400 ms with 80 ms between them. After every 300 ms, all that follows comes 40 ms later: over
+        // half a second in the end, and more than is kept back.
+        let (mut mix, line, start) = (Mix::default(), Tape::default(), Instant::now());
+        let word = |n: u64| n % 24 < 20;
+        let mut coming = (0..240).map(|n: u64| (n, n * 20 + n / 15 * 40)).peekable();
+        for now in 0..6500 {
+            let at = start + Duration::from_millis(now);
+            while let Some((n, _)) = coming.next_if(|(_, due)| *due <= now) {
+                mix.talk(&[if word(n) { 2000 } else { 100 }; FRAME], at);
+            }
+            if now % 20 == 13 {
+                mix.pump(&line, at);
+            }
+        }
+        let out = line.0.into_inner().unwrap();
+        // The first one fades in.
+        let words: Vec<usize> = out.split(|x| *x <= 100).map(<[i16]>::len).filter(|len| *len > 0).skip(1).collect();
+        assert_eq!(words, vec![20 * FRAME; 9], "each word is whole");
+        assert_eq!((mix.delivery.cut_off, mix.delivery.late_frames), (0, 0));
+        assert!(mix.idle(), "it does not wait for ever");
     }
 
     #[derive(Default)]
