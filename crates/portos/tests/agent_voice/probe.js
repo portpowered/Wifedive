@@ -5,6 +5,7 @@
   let scriptedChannel = null;
   let acknowledged = 0;
   let cameraReady = false;
+  let cameraPlaying;
   let firstImageSent = false;
   function syncVoiceStates() {
     const gates = window.__gatedBargeIn;
@@ -25,15 +26,13 @@
   }
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) {
-    if (window.__gatedBargeIn?.camera && this instanceof HTMLVideoElement) {
-      const ready = () => {
-        cameraReady = true;
-        syncVoiceStates();
-      };
-      if (this.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) ready();
-      else this.addEventListener("loadeddata", ready, { once: true });
-    }
-    return play.apply(this, args);
+    const playing = play.apply(this, args);
+    if (!(this instanceof HTMLVideoElement && this.srcObject instanceof MediaStream)) return playing;
+    cameraPlaying = playing.then(() => {
+      cameraReady = this.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && this.videoWidth > 0 && this.videoHeight > 0;
+      syncVoiceStates();
+    });
+    return cameraPlaying;
   };
   let read = false;
   // While the page's own `onmessage` runs: the index in `p.events` of the
@@ -47,8 +46,12 @@
   }
   const fetchLog = window.fetch;
   window.fetch = (u, o) => {
-    const r = fetchLog(u, o);
-    if (/^\/v1\/call(\?|$)/.test(String(u))) {
+    const offer = /^\/v1\/call(\?|$)/.test(String(u));
+    // The fake Codex asks for a picture immediately after answering the offer.
+    // Start its script once the Y4M video is playing. An audio-only call,
+    // including the missing-camera case, has no video to wait for.
+    const r = offer && cameraPlaying ? cameraPlaying.then(() => fetchLog(u, o)) : fetchLog(u, o);
+    if (offer) {
       log.push({ at: now(), k: "call" });
       r.then((res) => log.push({ at: now(), k: "call answered", text: String(res.status) }), (e) => log.push({ at: now(), k: "call failed", text: String(e) }));
     }
@@ -135,7 +138,10 @@
       try { p.frames.push({ at: now(), state: JSON.parse(e.data).state }); } catch {}
       syncVoiceStates();
     });
-    s.addEventListener("look", (e) => log.push({ at: now(), k: "look", text: e.data }));
+    s.addEventListener("look", (e) => {
+      p.cameraReadyAtLook = cameraReady;
+      log.push({ at: now(), k: "look", text: e.data });
+    });
     return s;
   };
   // Each line as the page sets it on the strip: before the page lays it out
