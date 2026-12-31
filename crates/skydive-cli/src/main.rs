@@ -7,6 +7,7 @@
 //! wifedive run --desktop --display-grant primary       # the model drives the primary monitor (Linux X11)
 //! wifedive run --grid --session practice               # save the agent's session
 //! wifedive run --race --seconds 60 --report race.json  # the click race, timed hit by hit
+//! wifedive stream --endpoint-id <ID> --to <ADDRESS>    # a camera as HLS, for a Chromecast
 //! wifedive check                                       # what this computer can run
 //! wifedive test [--input] [--takeover]                 # live checks of this desktop
 //! wifedive sessions [show <name> | rm <name> [--yes]]  # saved sessions
@@ -19,6 +20,7 @@ mod apps;
 #[cfg(all(target_os = "macos", feature = "mac-computer"))]
 mod computer;
 mod grok;
+mod stream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +65,8 @@ enum Command {
     },
     /// Operate an application, run a game, or drive the desktop.
     Run(Box<RunArgs>),
+    /// Serve a camera's live picture as an HLS stream on this network, for a player such as a Chromecast.
+    Stream(stream::StreamArgs),
     /// Say what this computer can run, and what this check does not cover yet.
     Check {
         #[arg(long)]
@@ -249,6 +253,11 @@ fn main() -> ExitCode {
                 check(cli.store.as_deref());
             }
             Ok(())
+        }
+        Command::Stream(args) => {
+            let stop = Stop::new();
+            watch_ctrl_c(&stop);
+            stream::run(args, &|| stop.is_stopped())
         }
         Command::Test(args) => test_command(args),
         Command::Sessions { action } => sessions_command(cli.store.as_deref(), action.as_ref()),

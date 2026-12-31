@@ -954,6 +954,10 @@ Type `CONFLICT`. `play` or `pause` was sent while nothing plays on the device. N
 
 When a Cast device refuses a command, the reason is the device's own refusal type, such as `INVALID_REQUEST`, `LAUNCH_ERROR` or `LOAD_FAILED`, with type `UNAVAILABLE`; the device changed nothing. `INVALID_PLAYER_STATE` comes with type `CONFLICT`: the player could not do that in its current state, for example pausing while it loads.
 
+#### Refusals from the live view page
+
+The [live view page](../guides/google-cast.md#show-a-live-stream) can refuse too. With type `CONFLICT`: `NO_VIEW` (no view with that `viewId` waits for an answer; ask for a new offer) and `REPLACED` (a newer view took over). With type `UNAVAILABLE`: `NO_WEBRTC` and `NO_H264` (the device cannot play such a stream), `ANSWER_REJECTED` (the answer does not fit the offer) and `VIEW_FAILED` (anything else).
+
 ### IPP printers
 
 These come from the [IPP printer plugin](../guides/ipp-printer.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (the plugin could not connect to the printer; nothing was printed), as described for Google Cast.

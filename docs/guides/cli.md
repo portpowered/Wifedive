@@ -952,6 +952,7 @@ wifedive run --desktop --no-agent                    # one capture of the screen
 wifedive run --desktop --display-grant primary       # the model drives one monitor, guarded (Linux X11)
 wifedive run --grid --session practice               # save the agent's session
 wifedive run --race --seconds 60 --report race.json  # the click race: the model's reaction time, measured
+wifedive stream --endpoint-id ID --to ADDRESS        # a Ring camera as HLS on this network, for a Chromecast
 wifedive check                                       # what this computer can run; writes nothing
 wifedive test [--input] [--takeover]                 # live checks of this desktop, one line each
 wifedive sessions [show NAME | rm NAME [--yes]]      # saved sessions

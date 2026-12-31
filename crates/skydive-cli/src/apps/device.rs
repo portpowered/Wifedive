@@ -80,6 +80,13 @@ fn camera_path() -> Result<Box<dyn skydive_rtc::PacketPath>, Failure> {
         .map_err(|e| Failure::failed(e.to_string()))
 }
 
+/// A Ring camera's shared live view for `seconds`, to watch only: it takes no speaker and moves nothing.
+pub fn watch(id: &str, seconds: u32) -> Result<PortOsCamera, Failure> {
+    let (service, _) = messenger(id, false)?;
+    let opts = CameraOptions { session_secs: seconds, session: portos::CameraSession::Shared, ..CameraOptions::default() };
+    PortOsCamera::open_with_speaker(service, camera_path()?, &opts, false).map_err(failure)
+}
+
 #[cfg(test)]
 pub(super) fn stationary_robot(id: &str) -> Result<Device, Failure> {
     let (service, _) = messenger(id, false)?;

@@ -14,6 +14,7 @@ mod tests;
 
 use super::{Ended, Failure, RunArgs, Session, connect, io_failure, sessions};
 use device::Device;
+pub use device::watch as watch_camera;
 use input::Action;
 use memory::Memory;
 use panel::Panel;

@@ -88,14 +88,19 @@ impl Scale {
     /// A button at `r`, in panel pixels.
     pub fn button(self, canvas: &mut Canvas<'_>, r: Rect, text: &str, (fill, ink): (Color, Color)) {
         self.outlined(canvas, r, OUTLINE, fill);
-        // The largest scale at which the label fits inside the outline, with a little room.
+        // Inside the outline, with a little room.
         let room = r.2.saturating_sub(4 * self.border());
-        let scale = (1..=self.text(LABEL_SCALE)).rev().find(|s| font::text_width(text, *s) <= room).unwrap_or(1);
+        let scale = fitting(text, room, self.text(LABEL_SCALE));
         // A label too long even at the smallest scale is cut, never drawn past the outline.
         let fits = (room / scale + 1) / font::ADVANCE;
         let shown: String = text.chars().take(fits as usize).collect();
         canvas.label(r, scale, ink, &shown);
     }
+}
+
+/// The largest scale up to `most` at which `text` is no wider than `room`, or the smallest there is.
+pub(crate) fn fitting(text: &str, room: u32, most: u32) -> u32 {
+    (1..=most).rev().find(|s| font::text_width(text, *s) <= room).unwrap_or(1)
 }
 
 /// A `u64` known to fit (a coordinate scaled down from a `u32`) as a `u32`.
