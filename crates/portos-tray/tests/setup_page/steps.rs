@@ -172,10 +172,20 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let dir = th.path().join("browser");
     let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
     let mut page = browser.page();
-    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    // This fixture has a fixed first snapshot. Wait for the page to request it,
+    // then deliver the tray's answer in the page, as the native window does.
+    // Subsequent commands still go through the loopback server.
+    let capture = "window.setupCommands = []; window.ipc = { postMessage: body => window.setupCommands.push(body) };";
+    page.open_with(capture, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    until(&mut page, "window.setupCommands?.length > 0", Duration::from_secs(30));
+    let commands = text(&mut page, "window.setupCommands");
+    let [Value::String(body)] = commands.as_array().unwrap().as_slice() else { panic!("expected one initial command") };
+    assert_eq!(PageCommand::parse(body), Some(PageCommand::Refresh));
+    let snapshot = tray.command(body);
+    text(&mut page, &format!("{IPC}\nwindow.portosSetup({snapshot});"));
+    assert_eq!(text(&mut page, "document.querySelector('section.on')?.id"), "view-agents");
 
     // The agent, chosen: the tray says so, and the page goes on to Codex.
-    until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
     has_one_header(&mut page, "Set up Port OS Wifedive", "the agent step");
     text(&mut page, "document.getElementById('grok-start').click()");
     assert_eq!(text(&mut page, "document.getElementById('view-grok').classList.contains('on')"), true);
