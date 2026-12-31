@@ -488,5 +488,5 @@ fn a_camera_is_served_as_an_hls_stream() {
 #[test]
 fn a_stream_answers_only_the_player_it_is_for() {
     let (_server, url) = streaming("192.0.2.7", &["--max-size", "320x180"]);
-    assert!(request("GET", &url).is_empty());
+    assert_eq!(request("GET", &url), Vec::<u8>::new());
 }
