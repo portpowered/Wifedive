@@ -14,13 +14,18 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 ## Methods
 
+If a configuration change, instance edit or restart retires a computer-use
+worker, the runtime first ends its tracked MCP sessions. A failed stop can
+return [`OUTCOME_UNKNOWN`](errors.md#outcome_unknown) after a change has
+already taken effect. Check `config/get` and `instances/list` before trying again.
+
 | Method | Params | Result |
 |---|---|---|
 | `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
 | `initialized` | — | `null` (optional acknowledgement) |
 | `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}`. In the status, `starting` is `true` while a daemon or app-server that is already listening has not finished starting its instances (until then its instance counts are not final), and `lastKnownGood` is `true` while a runtime that started with an invalid configuration runs the last one it accepted ([configuration](../how-it-works/configuration.md#when-a-bad-edit-lands)). `lastApply` is `null` or `{finishedAt, lastKnownGood, changes, failed}` for the last full apply on the home, `failed` being its failed steps as `{action, instance, ok, error}` |
 | `config/validate`, `config/plan` | — | validation, plan |
-| `config/apply` (alias `config/reload`) | — | reconcile report |
+| `config/apply` (alias `config/reload`) | — | Reconcile report. An unconfirmed [MCP session stop](../how-it-works/computer-use.md#sessions) reports [`OUTCOME_UNKNOWN`](errors.md#outcome_unknown) even if the watcher started revocation. Check `config/get` before continuing. |
 | `instances/list` | — | `{instances}`, each `{id, plugin, version, status, generationId?, routes, lastError?, revision, pluginDescription?}`; `pluginDescription` is what the running worker said about itself (`plugin/describe` in the [plugin protocol](plugin-protocol.md#plugindescribe)) |
 | `daemon/diagnostics` | — | `{ok, checks}`: the checks `portos doctor --json` prints, without its daemon check, plus a `runtime` check, a `warn` for each degraded or backing-off instance with its last error, and a `warn` while the last known good configuration runs. `ok` is `false` when any check is `fail`. Never includes a secret value |
 | `events/subscribe` | `{types?}` | `{subscription, seq}`; sends this connection an `events/event` notification `{subscription, event}` for each later local event, until `events/unsubscribe` or the connection closes. `types` limits it to those event types. Events after `seq` follow; one may arrive before this reply. Only over a connection to a daemon or app-server (`UNSUPPORTED` otherwise); at most 32 subscriptions at once (`OVERLOADED`) |

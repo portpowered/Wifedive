@@ -247,9 +247,24 @@ impl Worker {
     /// `OUTCOME_UNKNOWN`: the side effect may have happened, so callers must
     /// not blindly retry.
     pub async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
+        self.dispatch_inner(params, false).await
+    }
+
+    /// Dispatches a control message using the reserved capacity of this
+    /// worker. Admission and completion share one deadline.
+    pub async fn dispatch_priority(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
+        self.dispatch_inner(params, true).await
+    }
+
+    async fn dispatch_inner(&self, params: DispatchParams, priority: bool) -> Result<DispatchResult, RpcError> {
         let budget = Duration::from_millis(params.timeout_ms) + Duration::from_millis(500);
         let value = serde_json::to_value(&params).map_err(|e| RpcError::internal(e.to_string()))?;
-        let raw = match self.peer.request(methods::MESSAGE_DISPATCH, value, Some(budget)).await {
+        let reply = if priority {
+            self.peer.request_priority(methods::MESSAGE_DISPATCH, value, budget).await
+        } else {
+            self.peer.request(methods::MESSAGE_DISPATCH, value, Some(budget)).await
+        };
+        let raw = match reply {
             Ok(raw) => raw,
             Err(e) => {
                 let reason = if matches!(e, CallError::NotSent | CallError::Closed) { self.exit_reason().await } else { None };
@@ -281,7 +296,13 @@ impl Worker {
     pub async fn stop(&self) {
         let budget = self.spec.shutdown_timeout;
         if !self.peer.is_closed() {
-            if self.peer.request(methods::INSTANCE_STOP, json!(self.instance_ref()), Some(budget)).await.is_ok() {
+            let params = json!(self.instance_ref());
+            let stopped = if self.spec.limits.reserved_outgoing > 0 {
+                self.peer.request_priority(methods::INSTANCE_STOP, params, budget).await
+            } else {
+                self.peer.request(methods::INSTANCE_STOP, params, Some(budget)).await
+            };
+            if stopped.is_ok() {
                 self.process.acknowledge_stop();
             }
             let _ = self.peer.request(methods::SHUTDOWN, Value::Null, Some(budget)).await;

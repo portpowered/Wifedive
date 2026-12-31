@@ -25,7 +25,9 @@ Policy lives in the engine. A backend only lists applications and windows, captu
 
 ## Consent
 
-There is no consent prompt yet. Consent is what you configure:
+Choose [Computer access](../guides/agent-avatar.md#grok-voice) in Droid settings
+or grant access with [`portos agent computer-access`](../guides/cli.md#commands).
+The app picker requires explicit confirmation. These settings govern each request.
 
 - `[desktop] enabled` (default `true`) is the master switch. When it is `false`, every request to a desktop plugin is refused, local ones included.
 - The instance's `allowed_apps` lists the applications sessions may observe and control. With an empty list, every session is refused with [`CONSENT_REQUIRED`](../reference/errors.md#consent_required). `["*"]` allows every application.
@@ -33,15 +35,39 @@ There is no consent prompt yet. Consent is what you configure:
 - `[mcp] allow_computer_use` (default off) offers computer use to local MCP clients.
 - Port OS Cloud needs three more settings; see [remote use](#remote-use).
 
-Windows and X11 have no per-application permission for screen capture or input: the native backend can reach whatever the signed-in user's desktop shows, which is why `allowed_apps` matters. It reports both permissions as granted, as the fake does. macOS asks the person to grant Screen Recording and Accessibility. A visible indicator while a session is active, a local stop control, and ending sessions when the screen locks are planned, not built.
+Windows and X11 have no per-application permission for screen capture or input: the native backend can reach whatever the signed-in user's desktop shows, which is why `allowed_apps` matters. It reports both permissions as granted, as the fake does. On macOS, grant Screen Recording and Accessibility in System Settings. The app can open the relevant panes and show the verified helper in Finder. A visible indicator while a session is active, a local stop control, and ending sessions when the screen locks are planned, not built.
+
+The Mac helper checks that its original worker is still running just before sending
+new input or activating an app. Accessibility hit tests have a half-second timeout.
+A delayed result cannot start a new input event after the helper's two-second
+deadline. Cleanup still attempts every key and button release.
 
 ## Sessions
 
 A local MCP client can only act in sessions started through MCP on the same
 worker and route. Removing MCP access ends those sessions and stops pending
-input. A separate CLI or cloud session can keep running. Replacing the worker,
+input. A separate CLI or cloud session normally keeps running. Replacing the worker,
 for example after changing the app list, ends all its sessions and releases
 held input. A revoked session cannot return a pending observation.
+
+The worker reserves one of its four request slots for stopping input or
+ending sessions, so a busy desktop can still be stopped. On revocation the
+daemon first tries to end the session sending input. If the worker cannot
+confirm an end, the daemon asks that worker to shut down and terminates it
+if necessary. Other sessions on that worker can be interrupted. The daemon
+reports an unconfirmed stop as [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown)
+on the next explicit configuration apply, even if the file watcher noticed
+the change first. The access change can already be in effect. Check the
+active grant and whether any keys or mouse buttons remain down before
+resuming work. The same checks apply when replacing the app list, disabling or
+removing the instance, or restarting its worker.
+
+An expired session immediately loses its authority to send input. The daemon
+keeps up to four cleanup records per worker until it confirms release. If all
+slots have records, a new session first clears expired ones. A worker that
+disappears with outstanding sessions also leaves the outcome unconfirmed.
+Ending a session waits for any dispatched app launch, focus change or input
+release to finish, even if the requesting client disconnected.
 
 `start-session` opens a session. It may name some of the instance's `allowed_apps`, never others ([`TARGET_NOT_ALLOWED`](../reference/errors.md#target_not_allowed)). It lasts `session_ttl_seconds` (300 by default); a request may ask for less time, not more. At most four sessions are open at once. A session handles one message at a time.
 
@@ -137,8 +163,10 @@ All input to the computer, from every session, goes through one lock, in the ord
 
 Input is never sent twice:
 
-- If the backend fails partway through an input, held keys and buttons are let go and the `outcome` is `UNKNOWN`: the input may have been applied. Observe before trying again.
+- If an input fails partway through, the worker tries to release all keys and buttons. The list reports `UNKNOWN` and keeps the count of actions already completed. Observe the result before trying again.
+- If the backend cannot confirm a release, `stop-actions` and `end-session` report `OUTCOME_UNKNOWN`. The worker remembers the pending release and blocks new input until cleanup succeeds. An ended session stays closed.
 - If the connection to the helper is lost during a list, the `outcome` is also `UNKNOWN`.
+- If the calling client cancels an action list, the worker waits for the current native operation to finish and drops the remaining actions. It releases any input the cancelled list would have left down.
 - If the worker stops during a message, the runtime reports [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown) and restarts the worker without replaying it.
 - A command from Port OS Cloud that arrives twice runs once; see [remote commands](cloud-connection.md#remote-commands).
 

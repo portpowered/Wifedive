@@ -207,7 +207,7 @@ pub struct Runtime {
     reconcile_lock: Mutex<()>,
     lanes: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     snapshot_lane: Arc<Mutex<()>>,
-    mcp_sessions: std::sync::Mutex<Vec<mcp_desktop::Session>>,
+    mcp_sessions: Arc<std::sync::Mutex<mcp_desktop::Sessions>>,
     events_tx: mpsc::Sender<WorkerEvent>,
     shared_tx: broadcast::Sender<SharedAttributes>,
     /// Bumped when any instance's routes or sharing change.
@@ -307,7 +307,7 @@ impl Runtime {
             reconcile_lock: Mutex::new(()),
             lanes: std::sync::Mutex::new(HashMap::new()),
             snapshot_lane: Arc::default(),
-            mcp_sessions: std::sync::Mutex::default(),
+            mcp_sessions: Arc::default(),
             events_tx,
             shared_tx: broadcast::channel(256).0,
             routes_rev: tokio::sync::watch::channel(0).0,

@@ -137,6 +137,14 @@ impl LocalApi {
         Ok(json!({"subscription": p.subscription}))
     }
 
+    /// Explicit applies and instance edits must report a failed MCP stop,
+    /// even when a neighboring instance also makes the snapshot invalid.
+    async fn apply_config(&self) -> Result<crate::ReconcileReport, RpcError> {
+        let result = self.runtime.reconcile(None).await;
+        self.runtime.check_mcp_cleanup()?;
+        result.map_err(config_error)
+    }
+
     /// Calls one method directly (one-shot commands, tests).
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let rt = &self.runtime;
@@ -166,7 +174,7 @@ impl LocalApi {
             "config/plan" => rt.plan().await.map(|p| json!(p)).map_err(config_error),
             "config/get" => Ok(rt.applied_config().await),
             m if m.starts_with("plugins/") => self.plugins(m, params).await,
-            "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
+            "config/apply" | "config/reload" => self.apply_config().await.map(|r| json!(r)),
             "instances/list" => Ok(json!({"instances": rt.instances().await})),
             "instances/enable" | "instances/disable" => self.set_instance_enabled(method == "instances/enable", params).await,
             "instances/create" | "instances/update" | "instances/delete" => self.edit_instance(method, params).await,

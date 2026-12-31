@@ -62,6 +62,11 @@ The Skydive server can cause it too: [`OFFER_REJECTED`](#offer_rejected) with a 
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
+If the desktop worker cannot confirm [session cleanup](../how-it-works/computer-use.md#sessions),
+check whether input is still held and review `portos agent computer-access`.
+A grant change, instance edit or restart may have taken effect even when
+a key or mouse button release failed. Do not repeat input blindly.
+
 If `portos instances update` loses its reply from the daemon, check the instance file before trying again. The change may already be on disk. For `portos instances restart`, check `portos instances list` before retrying. The restart may have succeeded. The CLI reports [`DAEMON_DISCONNECTED`](#daemon_disconnected) when the connection closes and [`DAEMON_REPLY_TIMEOUT`](#daemon_reply_timeout) when the reply deadline expires.
 
 Reasons: [`INSTANCE_CREATE_UNCONFIRMED`](#instance_create_unconfirmed), Skydive's [`OFFER_OUTCOME_UNKNOWN`](#offer_outcome_unknown), [`SKYDIVE_OUTCOME_UNKNOWN`](#skydive_outcome_unknown) and [`SKYDIVE_OVERLAY_TEARDOWN_FAILED`](#skydive_overlay_teardown_failed), [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled), [`WIFEDIVE_OUTCOME_UNKNOWN`](#wifedive_outcome_unknown). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
