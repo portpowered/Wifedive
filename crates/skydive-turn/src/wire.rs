@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::stun;
 
@@ -18,6 +18,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long closing waits for what is still queued (the release of the allocation).
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const READ_CHUNK: usize = 16 * 1024;
+/// On Windows a read that times out just as data arrives can fail the connection, with an error that
+/// means nothing ("Overlapped I/O operation is in progress"). So no read has a timeout there: the
+/// connection does not block, and is looked at this often. (A thread that reads without a timeout
+/// would not do: closing the connection does not wake it there while the server is silent.)
+const POLLED: bool = cfg!(windows);
+const POLL: Duration = Duration::from_millis(1);
 
 /// The way to the server.
 pub(crate) enum Wire {
@@ -71,12 +77,14 @@ impl TcpWire {
         // Media goes out as it comes, not gathered into full segments.
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        // For the writing thread too: it shares the connection.
+        stream.set_nonblocking(POLLED)?;
         let queue = Arc::new(Queue::default());
         let writer = std::thread::Builder::new().name("skydive-turn-tcp".into()).spawn({
             let (queue, mut stream) = (Arc::clone(&queue), stream.try_clone()?);
             move || {
                 while let Some(message) = queue.next() {
-                    if let Err(e) = stream.write_all(&message) {
+                    if let Err(e) = if POLLED { write_polled(&mut stream, &message) } else { stream.write_all(&message) } {
                         // Part of a message may have gone out: the stream cannot be used any more.
                         tracing::warn!("TURN over TCP: write failed: {e}");
                         let _ = stream.shutdown(Shutdown::Both);
@@ -105,9 +113,8 @@ impl TcpWire {
         if let Some(n) = take_message(&mut partial, buf)? {
             return Ok(Some((n, self.server)));
         }
-        self.stream.set_read_timeout(Some(wait))?;
         let mut chunk = [0u8; READ_CHUNK];
-        match (&self.stream).read(&mut chunk) {
+        match self.read(&mut chunk, wait) {
             Ok(0) => Err(io::Error::new(ErrorKind::UnexpectedEof, "the TURN server closed the connection")),
             Ok(n) => {
                 partial.extend_from_slice(&chunk[..n]);
@@ -117,6 +124,41 @@ impl TcpWire {
             Err(e) => Err(e),
         }
     }
+
+    /// Waits up to `wait` for some bytes; the error is a [`quiet`] one when none came.
+    fn read(&self, chunk: &mut [u8], wait: Duration) -> io::Result<usize> {
+        if !POLLED {
+            self.stream.set_read_timeout(Some(wait))?;
+            return (&self.stream).read(chunk);
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            let got = (&self.stream).read(chunk);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || !got.as_ref().is_err_and(|e| e.kind() == ErrorKind::WouldBlock) {
+                return got;
+            }
+            std::thread::sleep(left.min(POLL)); // a poll interval inside a deadline loop
+        }
+    }
+}
+
+/// `write_all` for a connection that does not block. It fails once nothing could be written for
+/// [`WRITE_TIMEOUT`].
+pub(crate) fn write_polled(stream: &mut TcpStream, mut data: &[u8]) -> io::Result<()> {
+    let mut moved = Instant::now();
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => (data, moved) = (&data[n..], Instant::now()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock && moved.elapsed() < WRITE_TIMEOUT => {
+                std::thread::sleep(POLL); // a poll interval inside a deadline loop
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 impl Drop for TcpWire {
@@ -277,6 +319,57 @@ mod tests {
             let _ = relay.read_to_end(&mut got);
             assert!(!got.windows(5).any(|w| w == b"after"));
         }
+    }
+
+    #[test]
+    fn a_wait_that_ends_in_the_middle_of_a_message_loses_nothing_of_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let wire = TcpWire::connect(listener.local_addr().unwrap(), Duration::from_secs(10)).unwrap();
+        let (mut relay, _) = listener.accept().unwrap();
+        let (message, mut buf) = (stun::channel_data(0x4000, b"in two parts"), [0; 64]);
+        assert!(wire.recv(&mut buf, Duration::from_millis(1)).unwrap().is_none());
+        relay.write_all(&message[..5]).unwrap();
+        assert!(wire.recv(&mut buf, Duration::from_millis(20)).unwrap().is_none());
+        relay.write_all(&message[5..]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let n = loop {
+            assert!(Instant::now() < deadline, "the message did not come");
+            if let Some((n, _)) = wire.recv(&mut buf, Duration::from_millis(5)).unwrap() {
+                break n;
+            }
+        };
+        assert_eq!(buf[..n], message);
+    }
+
+    #[test]
+    fn a_message_larger_than_the_connection_holds_is_written_whole() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut here = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut there, _) = listener.accept().unwrap();
+        here.set_nonblocking(true).unwrap();
+        let data: Vec<u8> = (0..20_000_000u32).map(|n| (n % 251) as u8).collect();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            there.read_to_end(&mut got).unwrap();
+            got
+        });
+        write_polled(&mut here, &data).unwrap();
+        drop(here);
+        assert!(reader.join().unwrap() == data);
+    }
+
+    #[test]
+    fn a_connection_to_a_silent_server_closes_while_it_is_read() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let wire = TcpWire::connect(listener.local_addr().unwrap(), Duration::from_secs(10)).unwrap();
+        let (_relay, _) = listener.accept().unwrap();
+        assert!(wire.recv(&mut [0; 64], Duration::from_millis(5)).unwrap().is_none());
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(wire);
+            done.send(()).unwrap();
+        });
+        closed.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
     #[test]

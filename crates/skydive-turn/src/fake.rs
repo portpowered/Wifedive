@@ -9,7 +9,7 @@
 //! thread, with one UDP relay socket per allocation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::stun::{self, Builder, Class, Message};
-use crate::wire::{quiet, take_message};
+use crate::wire::{quiet, take_message, write_polled};
 
 /// How many requests of each kind the fake has seen (after authentication passed or not).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -418,7 +418,7 @@ enum Front {
 }
 
 impl Front {
-    /// What clients sent since the last call; waits 2 ms for something.
+    /// What clients sent since the last call; waits a millisecond or two for something.
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
         match self {
             Front::Udp(socket) => match skydive_udp::recv_from(socket, buf, Duration::from_millis(2)) {
@@ -428,13 +428,10 @@ impl Front {
             },
             Front::Tcp { listener, clients } => {
                 while let Ok((stream, from)) = listener.accept() {
-                    stream.set_nonblocking(false)?;
+                    // No read timeout: on Windows one can fail the connection (see `wire::POLLED`).
+                    stream.set_nonblocking(true)?;
                     stream.set_nodelay(true)?;
-                    stream.set_read_timeout(Some(Duration::from_millis(1)))?;
                     clients.insert(from, (stream, Vec::new()));
-                }
-                if clients.is_empty() {
-                    std::thread::sleep(Duration::from_millis(2));
                 }
                 let mut got = Vec::new();
                 clients.retain(|from, (stream, partial)| {
@@ -452,6 +449,9 @@ impl Front {
                         }
                     }
                 });
+                if got.is_empty() {
+                    std::thread::sleep(Duration::from_millis(1)); // the interval at which the sockets are looked at
+                }
                 Ok(got)
             }
         }
@@ -461,7 +461,7 @@ impl Front {
         match self {
             Front::Udp(socket) => socket.send_to(data, client),
             Front::Tcp { clients, .. } => match clients.get_mut(&client) {
-                Some((stream, _)) => stream.write_all(data).map(|()| data.len()),
+                Some((stream, _)) => write_polled(stream, data).map(|()| data.len()),
                 None => Ok(0),
             },
         }
