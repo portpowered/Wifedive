@@ -1,6 +1,6 @@
 //! Apply droid state transitions and publish the resulting page and route state.
 
-use super::{Actor, Done, Effect, Event, Frame, Instant, MachineError, State, Status, mpsc, refusal_over};
+use super::{Actor, Done, Effect, Event, Frame, Instant, MachineError, Origin, State, Status, mpsc, refusal_over};
 use crate::codex::CODEX_LOST;
 
 impl Actor {
@@ -67,7 +67,9 @@ impl Actor {
                     self.frame.caption_spoken = false;
                 }
                 Effect::RunTurn { session, text } => {
-                    if let (Some(brain), Some(done)) = (self.brain.clone(), done) {
+                    if let (Some(agent), Some(done)) = (self.delegate(), done) {
+                        self.external_turn(agent, session, text, done.clone());
+                    } else if let (Some(brain), Some(done)) = (self.brain.clone(), done) {
                         let done = done.clone();
                         tokio::spawn(async move {
                             let result = brain.turn(&text).await;
@@ -110,6 +112,10 @@ impl Actor {
     pub(super) fn publish(&mut self) {
         // What waited for a session's call goes with the session.
         let session = self.machine.session().map(str::to_owned);
+        if session.is_none() {
+            self.conversation = None;
+            self.external_job = None;
+        }
         let this = |s: &String| Some(s) == session.as_ref();
         if !self.answer_in_call.as_ref().is_some_and(|(s, _)| this(s)) {
             self.answer_in_call = None;
@@ -121,14 +127,22 @@ impl Actor {
             self.call_text = None;
         }
         self.frame.call_text = self.call_text.as_ref().map(|(_, t)| t.clone());
+        if self.frame.session != session
+            && let Some(scope) = &mut self.line.scope
+        {
+            *scope += 1;
+        }
         let state = self.machine.state();
         self.frame.state = state.as_str().to_owned();
-        self.frame.session = self.machine.session().map(str::to_owned);
+        self.frame.session = session;
         self.frame.reason = if matches!(state, State::Error(_)) { self.failure.clone() } else { None };
         self.frame.login = self.login.clone();
-        self.frame.pcm = self.stream.is_some();
+        // The page starts a call on any listening frame. A text-only
+        // session stays silent even after its caption's hold expires.
+        self.frame.pcm = self.stream.is_some() && !self.text_session();
         self.frame.voice = self.frame.pcm || (self.settings.voice.codex_call() && self.brain.is_some());
-        self.frame.camera = self.settings.sees();
+        let external = self.settings.grok_agent() && self.machine.origin() == Some(Origin::PortOs);
+        self.frame.camera = self.settings.sees() && !self.text_session() && !external;
         self.frame.camera_stills = self.settings.stills();
         self.frame.wake_word = self.wake_loop.is_some();
         self.frame.sounds = self.settings.sounds;

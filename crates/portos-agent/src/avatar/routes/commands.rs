@@ -24,7 +24,7 @@ pub(super) async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut 
             return Done::Respond;
         }
     };
-    if answer(stream, shared, &head.path, &body).await || line::answer(stream, shared, &head.path, &body).await {
+    if answer(stream, shared, &head.path, &body).await || line::answer(stream, shared, head, &body).await {
         return Done::Respond;
     }
     let request = match head.path.as_str() {

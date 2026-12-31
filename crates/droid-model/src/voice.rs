@@ -1,10 +1,11 @@
-//! Run an audio-only provider on a call thread. The runner owns the device, including its
-//! 48 kHz microphone and speaker. Only 16 kHz mono PCM, instructions and the hangup tool cross
-//! the provider boundary. There is no camera, panel or saved conversation on that side.
+//! Run a voice provider on a call thread. The runner owns the device, including its
+//! 48 kHz microphone and speaker. Only the optional background agent gets host-authorized
+//! tools. Camera frames never cross the voice socket.
 
 use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,7 +14,8 @@ use portos_voice::{Error, Event, Input, Provider, Session};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::greeting::{Greeting, Verdict};
+use crate::delegate::{self, Background, Delegate, VoiceTools};
+use crate::greeting::{Greeting, Verdict, identifies_assistant};
 use crate::microphone::Microphone;
 use crate::{CallSetup, CallState, EndKind, Ended, Model, ModelCall, ModelError, Stop, Timing};
 
@@ -25,12 +27,23 @@ const _: () = assert!(portos_voice::SAMPLE_RATE * 3 == 48_000);
 /// choice of voice belong to the host, as does the model's stable runtime name.
 pub struct VoiceModel<P> {
     name: &'static str,
+    delegate: Option<Delegate>,
     provider: Box<dyn Fn(String, Vec<Value>) -> P + Send + Sync>,
 }
 
 impl<P: Provider> VoiceModel<P> {
     pub fn new(name: &'static str, provider: impl Fn(String, Vec<Value>) -> P + Send + Sync + 'static) -> Self {
-        Self { name, provider: Box::new(provider) }
+        Self { name, provider: Box::new(provider), delegate: None }
+    }
+
+    /// Opt into a background agent on this model. The host must also give the call a device.
+    #[must_use]
+    pub fn with_agent<F>(mut self, run: impl Fn(String, VoiceTools) -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = Result<String, Error>> + Send + 'static,
+    {
+        self.delegate = Some(Arc::new(move |task, tools| Box::pin(run(task, tools))));
+        self
     }
 }
 
@@ -52,7 +65,11 @@ impl<P: Provider> Model for VoiceModel<P> {
     }
 
     fn audio_only(&self) -> bool {
-        true
+        self.delegate.is_none()
+    }
+
+    fn voice_agent(&self) -> bool {
+        self.delegate.is_some()
     }
 
     fn max_text_bytes(&self) -> usize {
@@ -72,7 +89,16 @@ impl<P: Provider> Model for VoiceModel<P> {
         if stop.is_stopped() {
             return Err(ModelError::Ended);
         }
-        let provider = (self.provider)(std::mem::take(&mut setup.instructions), vec![end_call()]);
+        let mut tools = vec![end_call()];
+        let background = match (&self.delegate, &setup.voice_device) {
+            (Some(delegate), Some(device)) => {
+                tools.extend(delegate::functions());
+                Some(Background::new(Arc::clone(device), Arc::clone(delegate)))
+            }
+            (Some(_), None) => return Err(ModelError::Setup("No device for the voice agent".into())),
+            (None, _) => None,
+        };
+        let provider = (self.provider)(std::mem::take(&mut setup.instructions), tools);
         let (opened, opening) = sync_channel(1);
         let (state, latest) = watch::channel(Status::default());
         let run = move || {
@@ -80,7 +106,7 @@ impl<P: Provider> Model for VoiceModel<P> {
                 tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Disconnected).and_then(|rt| {
                     // The transport's trace includes entire frames. Never put those in a run's log.
                     let result = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-                        rt.block_on(talk(provider, setup, &opened, &state))
+                        rt.block_on(talk(provider, setup, background, &opened, &state))
                     });
                     rt.shutdown_background();
                     result
@@ -171,6 +197,7 @@ impl Drop for Call {
 /// Queue short frames, as the provider can produce speech much faster than the device plays it.
 #[derive(Default)]
 struct Playback {
+    permit: Option<u64>,
     item: Option<String>,
     samples: usize,
     queued: VecDeque<i16>,
@@ -214,10 +241,50 @@ impl Playback {
         Some(Input::Truncate { item: old.item?, played_ms })
     }
 
-    fn play(&mut self, now: Instant, setup: &mut CallSetup) {
+    fn interrupt(
+        &mut self,
+        setup: &CallSetup,
+        background: &mut Option<Background>,
+        state: &watch::Sender<Status>,
+        send: impl Fn(Input) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if let Some(device) = &setup.voice_device {
+            device.clear_audio();
+        }
+        if let Some(cancelled) = background.as_mut().and_then(Background::interrupt) {
+            send(cancelled)?;
+            state.send_modify(|s| s.call.thinking = false);
+        }
+        if let Some(cut) = self.clear(Instant::now()) {
+            send(cut)?;
+        }
+        Ok(())
+    }
+
+    /// Discard old speech even if the person has already handed control back.
+    fn paused(&mut self, now: Instant, setup: &CallSetup, send: impl Fn(Input) -> Result<(), Error>) -> Result<bool, Error> {
+        let Some(device) = &setup.voice_device else { return Ok(false) };
+        let permit = device.permit();
+        if (permit.is_none() || self.permit.is_some() && self.permit != permit)
+            && let Some(cut) = self.clear(now)
+        {
+            send(cut)?;
+        }
+        self.permit = permit;
+        Ok(permit.is_none())
+    }
+
+    /// None means the speaker rejected a frame. Silence is not evidence
+    /// that the device played a disclosure.
+    fn play(&mut self, now: Instant, setup: &mut CallSetup) -> Option<bool> {
+        if self.queued.is_empty() {
+            return Some(false);
+        }
         let frame: Vec<_> = self.queued.drain(..FRAME.min(self.queued.len())).collect();
-        let left = setup.speaker.as_mut().map_or(Duration::ZERO, |speaker| speaker(&frame));
-        self.through = Some(now + left);
+        let left = setup.speaker.as_mut()?(&frame)?;
+        let through = now + left;
+        self.through = Some(self.through.map_or(through, |at| at.max(through)));
+        Some(frame.iter().any(|s| s.unsigned_abs() >= 100))
     }
 }
 
@@ -248,26 +315,150 @@ async fn ready(session: &mut Session, stop: &Stop, within: Duration) -> Result<b
     }
 }
 
-async fn talk(provider: impl Provider, mut setup: CallSetup, opened: &Opened, state: &watch::Sender<Status>) -> Result<Ended, Error> {
+fn enqueue(input: &mpsc::Sender<Input>, message: Input) -> Result<(), Error> {
+    // An end_call may be in flight when the service closes the microphone.
+    // Let Session::next drain its remaining events and report the terminal error.
+    match input.try_send(message) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
+        Err(mpsc::error::TrySendError::Full(_)) => Err(Error::Backpressure),
+    }
+}
+
+fn listen(microphone: &mut Microphone, now: Instant, muted: bool, send: impl Fn(Input) -> Result<(), Error>) -> Result<(), Error> {
+    let mut sent = Ok(());
+    microphone.frames(now, muted, |frame| {
+        if sent.is_ok() {
+            let pcm = frame.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| mean(a, b, c).to_le_bytes()).collect();
+            sent = send(Input::Audio(pcm));
+        }
+    });
+    sent
+}
+
+fn hangup(
+    background: &mut Option<Background>,
+    setup: &mut CallSetup,
+    state: &watch::Sender<Status>,
+    id: String,
+    arguments: &Value,
+) -> Input {
+    if let Some(agent) = background {
+        let _ = agent.stop();
+    }
+    state.send_modify(|s| {
+        s.hanging_up = true;
+        s.call.thinking = false;
+    });
+    if let Some(mut tell) = setup.end_call.take() {
+        tell(arguments["note"].as_str().unwrap_or_default().trim().chars().take(500).collect());
+    }
+    Input::ToolResult { id, output: json!({"ok":true}), respond: false }
+}
+
+/// The final transcript and every audible frame of the introduction must
+/// belong to one provider item. The order of arrival is immaterial.
+fn matches_intro(current: &mut Option<String>, prior: Option<&str>, item: Option<&str>) -> bool {
+    let Some(id) = item.filter(|id| !id.is_empty() && id.len() <= 256) else { return false };
+    Some(id) != prior && current.get_or_insert_with(|| id.to_owned()) == id
+}
+
+/// No microphone, visitor tasks, viewers or device tools while this is in
+/// progress. The RTC writer must drain the greeting on the device itself.
+async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing) -> Result<bool, Error> {
+    let Some(device) = setup.voice_device.clone() else { return Ok(false) };
+    let Some(permit) = device.permit() else { return Ok(false) };
+    let mut clock = tokio::time::interval(TICK);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let deadline = Instant::now() + timing.connect;
+    let mut greeting = Greeting::for_visit(setup.greeting.take());
+    let mut item_id = None;
+    let mut prior_item = None;
+    enqueue(&session.input, Input::Text(greeting.prompt()))?;
+    let mut playback = Playback::default();
+    let mut audible = false;
+    loop {
+        tokio::select! {
+            event = session.next() => match event? {
+                Event::Ready => return Err(Error::Protocol),
+                Event::Reconnecting(_) => return Err(Error::Disconnected),
+                Event::Audio { item, pcm } => {
+                    if !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) { return Ok(false) }
+                    playback.push(item, &pcm)?;
+                }
+                Event::Transcript { item, assistant: true, text } => {
+                    if !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) || !identifies_assistant(&text) {
+                        return Ok(false);
+                    }
+                    greeting.said(&text);
+                }
+                Event::ToolCall { id, .. } => enqueue(&session.input, Input::ToolResult {
+                    id, output: json!({"error":"Wait for the automated assistant greeting to finish."}), respond: false,
+                })?,
+                Event::Clear => return Ok(false),
+                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::Speech(_) => {}
+            },
+            _ = clock.tick() => {
+                let now = Instant::now();
+                if setup.stop.is_stopped() || now >= deadline || device.permit() != Some(permit) {
+                    return Ok(false);
+                }
+                let Some(played) = playback.play(now, setup) else { return Ok(false) };
+                if played {
+                    audible = true;
+                    greeting.spoke();
+                }
+                if !playback.queued.is_empty() || playback.through.is_none_or(|end| now < end) {
+                    continue;
+                }
+                if audible && greeting.disclosed() {
+                    match device.greeting_drained() {
+                        Some(true) => return Ok(true),
+                        Some(false) => continue,
+                        None => return Ok(false),
+                    }
+                }
+                if playback.through.is_some_and(|end| now.duration_since(end) >= timing.quiet) {
+                    match greeting.finished() {
+                        Verdict::Ask(text) => {
+                            enqueue(&session.input, Input::Text(text))?;
+                            prior_item = item_id.take();
+                            playback = Playback::default();
+                            audible = false;
+                        }
+                        Verdict::Refuse | Verdict::Fine => return Ok(false),
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn talk(
+    provider: impl Provider,
+    mut setup: CallSetup,
+    mut background: Option<Background>,
+    opened: &Opened,
+    state: &watch::Sender<Status>,
+) -> Result<Ended, Error> {
     let timing = Timing::default();
     let mut session = Session::start(provider);
     if !ready(&mut session, &setup.stop, timing.connect).await? {
         let _ = opened.send(Err(ModelError::Ended));
         return Ok(hung_up());
     }
+    if !disclose(&mut session, &mut setup, &timing).await? {
+        let why = "The automated assistant greeting could not be confirmed on the device speaker";
+        let _ = opened.send(Err(if setup.stop.is_stopped() { ModelError::Ended } else { ModelError::Refused(why.into()) }));
+        return Ok(Ended { why: EndKind::Refused, reason: why.into() });
+    }
     let mut clock = tokio::time::interval(TICK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let input = session.input.clone();
-    // The provider may have sent end_call just before closing. Let Session::next drain its
-    // events and report the terminal error rather than losing the note on a microphone write.
-    let send = |message| match input.try_send(message) {
-        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
-        Err(mpsc::error::TrySendError::Full(_)) => Err(Error::Backpressure),
-    };
-    let mut greeting = Greeting::new(setup.greeting.take());
-    send(Input::Text(greeting.prompt()))?;
-    let _ = opened.send(Ok(session.input.clone()));
+    let send = |message| enqueue(&input, message);
     let mut microphone = Microphone::new(setup.hears.take(), Instant::now());
+    // Throw away every sample that arrived before confirmed disclosure.
+    microphone.frames(Instant::now(), true, |_| {});
+    let _ = opened.send(Ok(session.input.clone()));
     let mut playback = Playback::default();
     let mut speaking = false;
     let mut goodbye = None;
@@ -278,42 +469,51 @@ async fn talk(provider: impl Provider, mut setup: CallSetup, opened: &Opened, st
                 // A visit must not reconnect after the connection is lost.
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
                 Event::Audio { item, pcm } => playback.push(item, &pcm)?,
-                Event::Clear => {
-                    if let Some(cut) = playback.clear(Instant::now()) {
-                        send(cut)?;
-                    }
-                }
+                Event::Clear => playback.interrupt(&setup, &mut background, state, send)?,
                 Event::Speech(on) => {
                     speaking = on;
+                    if on && let Some(cancelled) = background.as_mut().and_then(Background::interrupt) {
+                        send(cancelled)?;
+                        state.send_modify(|s| s.call.thinking = false);
+                    }
                     state.send_modify(|s| s.call.speech += 1);
                 }
-                Event::TranscriptDelta(text) => greeting.said(&text),
-                Event::Transcript { assistant, text } => {
-                    if assistant { greeting.said(&text); }
-                    state.send_modify(|s| s.call.speech += 1);
-                }
+                Event::TranscriptDelta(_) => {}
+                Event::Transcript { .. } => state.send_modify(|s| s.call.speech += 1),
                 Event::ToolCall { id, name, arguments } => {
                     if name == "end_call" {
-                        state.send_modify(|s| s.hanging_up = true);
                         goodbye = Some(Instant::now());
-                        if let Some(mut tell) = setup.end_call.take() {
-                            tell(arguments["note"].as_str().unwrap_or_default().trim().chars().take(500).collect());
-                        }
-                        let _ = send(Input::ToolResult { id, output: json!({"ok":true}), respond: false });
+                        let _ = send(hangup(&mut background, &mut setup, state, id, &arguments));
                     } else {
-                        send(Input::ToolResult { id, output: json!({"error":"unknown tool"}), respond: true })?;
+                        let was_busy = background.as_ref().is_some_and(Background::busy);
+                        Background::handle(&mut background, id, &name, &arguments, send)?;
+                        state.send_modify(|s| {
+                            s.call.thinking = background.as_ref().is_some_and(Background::busy);
+                            s.call.actions += u64::from(!was_busy && s.call.thinking);
+                        });
                     }
                 }
             },
+            reply = Background::next(&mut background) => {
+                state.send_modify(|s| s.call.thinking = false);
+                send(reply)?;
+            }
             _ = clock.tick() => {
+                if let Some(agent) = &mut background && agent.invalidated() && let Some(cancelled) = agent.cancel() {
+                    send(cancelled)?;
+                    state.send_modify(|s| s.call.thinking = false);
+                }
                 if setup.stop.is_stopped() {
                     return Ok(hung_up());
                 }
                 let now = Instant::now();
+                let paused = playback.paused(now, &setup, send)?;
                 let playing = !playback.queued.is_empty();
-                if playing {
-                    playback.play(now, &mut setup);
-                    greeting.spoke();
+                if playback.play(now, &mut setup).is_none() {
+                    if let Some(agent) = &mut background {
+                        let _ = agent.stop();
+                    }
+                    return Err(Error::Refused);
                 }
                 if playing || speaking {
                     state.send_modify(|s| s.call.speech += 1);
@@ -325,21 +525,13 @@ async fn talk(provider: impl Provider, mut setup: CallSetup, opened: &Opened, st
                     }
                     continue;
                 }
-                if !playing && quiet.is_some_and(|since| since >= timing.quiet) {
-                    match greeting.finished() {
-                        Verdict::Fine => {}
-                        Verdict::Ask(text) => send(Input::Text(text))?,
-                        Verdict::Refuse => return Ok(Ended { why: EndKind::Refused, reason: "Missing automated assistant greeting".into() }),
-                    }
+                // With motion enabled the visitor must be able to interrupt
+                // even during the agent's own speech. Use the RTC echo canceller.
+                let duplex = setup.voice_device.as_ref().is_some_and(|d| d.duplex());
+                listen(&mut microphone, now, paused || !duplex && quiet.is_some_and(|since| since < timing.echo), send)?;
+                if let Some(device) = &setup.voice_device {
+                    device.listening(if input.is_closed() { None } else { microphone.heard });
                 }
-                let mut sent = Ok(());
-                microphone.frames(now, quiet.is_some_and(|since| since < timing.echo), |frame| {
-                    let pcm = frame.as_chunks::<3>().0.iter().flat_map(|&[a,b,c]| mean(a,b,c).to_le_bytes()).collect();
-                    if sent.is_ok() {
-                        sent = send(Input::Audio(pcm));
-                    }
-                });
-                sent?;
             }
         }
     }

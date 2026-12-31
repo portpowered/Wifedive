@@ -307,6 +307,13 @@ mod audio_only {
     }
 
     fn direct() -> (Rig, Receiver<Input>, Sender<Event>) {
+        direct_with(false, |rig| {
+            rig.device.drives(false);
+            rig.device.stream();
+        })
+    }
+
+    fn direct_with(allow_talkback: bool, prepare: impl FnOnce(&Rig)) -> (Rig, Receiver<Input>, Sender<Event>) {
         let (give, take) = mpsc::channel();
         let model = VoiceModel::new(GROK_VOICE, move |instructions: String, tools: Vec<Value>| {
             assert!(instructions.contains("Be kind to the cat.") && instructions.contains("audio-only"));
@@ -314,14 +321,21 @@ mod audio_only {
             assert_eq!(tools[0]["name"], "end_call");
             Fake(give.clone())
         });
-        let plan = Plan { voice_model: Some(Arc::new(model)), speaks: false, ..plan() };
+        let plan = Plan { voice_model: Some(Arc::new(model)), speaks: false, allow_talkback, ..plan() };
         let rig = Rig::start(&plan, |rig| {
-            rig.device.drives(false);
-            rig.device.stream();
+            prepare(rig);
             rig.port_os.ask("t1", "greet the visitor");
         });
         let (input, events) = take.recv_timeout(10 * SECOND).unwrap();
         (rig, input, events)
+    }
+
+    fn greet(rig: &Rig, events: &Sender<Event>) {
+        events.blocking_send(Event::Ready).unwrap();
+        events.blocking_send(Event::Audio { item: Some("intro".into()), pcm: 900i16.to_le_bytes().repeat(3200) }).unwrap();
+        events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
+        rig.ready();
+        until("the greeting on the device", || loudest(rig) >= 500);
     }
 
     fn next(input: &mut Receiver<Input>, wanted: impl Fn(&Input) -> bool) -> Input {
@@ -340,8 +354,7 @@ mod audio_only {
     #[test]
     fn a_provider_hears_the_device_plays_its_voice_and_hangs_up_without_a_second_call() {
         let (mut rig, mut inputs, events) = direct();
-        events.blocking_send(Event::Ready).unwrap();
-        rig.ready();
+        greet(&rig, &events);
         let is_text = |i: &Input| matches!(i, Input::Text(_));
         assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains(GREETING)));
         assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains("greet the visitor")));
@@ -351,7 +364,7 @@ mod audio_only {
         let say = |e| events.blocking_send(e).unwrap();
         say(Event::Speech(true));
         say(Event::Speech(false));
-        say(Event::Transcript { assistant: true, text: GREETING.into() });
+        say(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         say(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) });
         say(Event::ToolCall { id: "hangup".into(), name: "end_call".into(), arguments: json!({"note":"Said hello"}) });
         let result = next(&mut inputs, |i| matches!(i, Input::ToolResult { .. }));
@@ -369,10 +382,43 @@ mod audio_only {
     }
 
     #[test]
+    fn an_audio_only_visit_rejects_even_unsolicited_agent_calls() {
+        let (mut rig, mut inputs, events) = direct();
+        greet(&rig, &events);
+        events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
+        for name in ["background_agent", "view_camera", "move_device", "stop_device"] {
+            events
+                .blocking_send(Event::ToolCall { id: name.into(), name: name.into(), arguments: json!({"task":"look and move"}) })
+                .unwrap();
+            assert_eq!(
+                next(&mut inputs, |i| matches!(i, Input::ToolResult { .. })),
+                Input::ToolResult { id: name.into(), output: json!({"error":"unknown tool"}), respond: true }
+            );
+        }
+        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
+        rig.ends_in_real_time(ExitReason::AgentFinished);
+        assert_eq!((rig.moves(), rig.device.count("start"), rig.device.count("home")), (0, 0, 0));
+    }
+
+    #[test]
+    fn an_audio_only_visit_cannot_fall_back_to_a_second_camera_preview() {
+        for enabled in [false, true] {
+            let (mut rig, mut inputs, events) = direct_with(enabled, |_| {});
+            events.blocking_send(Event::Ready).unwrap();
+            next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains(GREETING)));
+            events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
+            events.blocking_send(Event::Audio { item: Some("intro".into()), pcm: 4000i16.to_le_bytes().repeat(3200) }).unwrap();
+            rig.ends_in_real_time(ExitReason::ModelRefused);
+            assert_eq!(rig.device.played().len(), 0);
+            assert!(inputs.try_recv().is_err(), "no microphone or tasks without disclosure");
+            assert_eq!((rig.moves(), rig.device.count("start"), rig.device.count("home")), (0, 0, 0));
+        }
+    }
+
+    #[test]
     fn a_voice_hangup_survives_a_closed_microphone_and_no_acknowledgement() {
         let (mut rig, mut inputs, events) = direct();
-        events.blocking_send(Event::Ready).unwrap();
-        rig.ready();
+        greet(&rig, &events);
         next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
         // The provider stopped reading. Its last audio and end_call may still be in flight.
         drop(inputs);
@@ -387,8 +433,7 @@ mod audio_only {
     #[test]
     fn a_voice_task_too_long_with_its_prefix_is_dropped_once_and_the_next_arrives() {
         let (mut rig, mut inputs, events) = direct();
-        events.blocking_send(Event::Ready).unwrap();
-        rig.ready();
+        greet(&rig, &events);
         next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
         rig.port_os.ask("long", &"x".repeat(portos_voice::MAX_TEXT_BYTES));
         rig.port_os.ask("short", "ask their name");
@@ -406,8 +451,7 @@ mod audio_only {
     #[test]
     fn a_visit_does_not_resume_after_losing_the_voice_connection() {
         let (mut rig, _inputs, events) = direct();
-        events.blocking_send(Event::Ready).unwrap();
-        rig.ready();
+        greet(&rig, &events);
         events.blocking_send(Event::Reconnecting(true)).unwrap();
         rig.ends_in_real_time(ExitReason::ModelLost);
         assert!(events.is_closed());

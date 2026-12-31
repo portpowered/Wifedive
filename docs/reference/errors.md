@@ -566,6 +566,58 @@ Type `UNSUPPORTED`. The pack's `format` is newer than this droid's, or its `kind
 
 Type `DENIED`. The pack is a `script` pack: its code runs in the droid's window. `portos agent avatar` installs one only with `--trust`. Pass it if you trust where the pack came from ([trust](character-pack.md#trust)).
 
+#### `GROK_TASK_INVALID`
+
+Type `INVALID_PARAMS`, exit code 2. Supply nonempty text, at most 65,536 UTF-8 bytes, to `agent grok-ask` or `wifedive grok --ask`.
+
+#### `GROK_AGENT_MODEL_INVALID`
+
+Type `INVALID_CONFIG` or `INVALID_PARAMS` when saving. Use a Grok text and vision model ID such as `grok-4.7`.
+
+#### `GROK_AGENT_INSTRUCTIONS_TOO_LONG`
+
+Type `INVALID_CONFIG` or `INVALID_PARAMS` when saving. Keep the agent instructions within 4,000 characters.
+
+#### `GROK_AGENT_REFUSED`
+
+Type `UNAVAILABLE`, exit code 1. Check the selected model, account plan and API key permissions.
+
+#### `GROK_AGENT_BUSY`
+
+Type `OUTCOME_UNKNOWN`, exit code 6. The background agent queue is full. Check pending actions before asking again.
+
+#### `DELEGATE_PROVIDER_INVALID`
+
+Type `INVALID_CONFIG` or `INVALID_PARAMS` when saving. Use `auto` to follow the selected voice or choose a supported [voice and agent pair](../guides/agent-avatar.md#grok-voice).
+
+#### `DROID_NOT_INSTALLED`
+
+Type `UNAVAILABLE`, exit code 1. Install the full desktop package with the agent plugin and tray beside the CLI.
+
+#### `COMPUTER_APP_INVALID`
+
+Type `INVALID_PARAMS`, exit code 2. Choose 1 to 64 distinct application identifiers. Paths, commands and wildcards are refused.
+
+#### `DESKTOP_DISABLED`
+
+Type `DENIED`, exit code 8. The desktop master switch in `portos.toml` prevents granting computer access.
+
+#### `COMPUTER_PLUGIN_MISSING`
+
+Type `UNAVAILABLE`, exit code 1. Install a desktop package with the native computer-use plugin.
+
+#### `COMPUTER_ACCESS_CONFLICT`
+
+Type `CONFLICT`, exit code 7. An existing desktop instance or permission scope conflicts with the requested grant. Review `portos agent computer-access` before changing it.
+
+#### `COMPUTER_ACCESS_CONFIG`
+
+Type `INVALID_CONFIG`, exit code 3. Check the profile with `portos config validate`.
+
+#### `COMPUTER_ACCESS_WRITE`
+
+Type `UNAVAILABLE`, exit code 1. Check the profile's file permissions. If rollback or live activation cannot be confirmed, the command reports `OUTCOME_UNKNOWN`. Inspect both saved and running permissions before trying again.
+
 #### `GROK_AUTH_INVALID`
 
 Type `INVALID_CONFIG` or `INVALID_PARAMS` when saving. Choose `account` or `api_key` for `grok_auth`.
@@ -604,7 +656,7 @@ Type `UNAVAILABLE`. xAI denied voice access (HTTP 403). Check the account plan a
 
 #### `GROK_UNREACHABLE`
 
-Type `UNAVAILABLE`. The voice list check failed. Check connectivity and try again. The voice selection is unchanged.
+Type `UNAVAILABLE`. The request to xAI failed or returned an invalid response. Check connectivity and try again. The voice selection is unchanged.
 
 #### `CODEX_SIGN_IN_REQUIRED`
 

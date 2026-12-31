@@ -230,3 +230,20 @@ fn the_configuration_lists_what_the_page_draws() {
         assert!(all["display"].get(key).is_some(), "{key}");
     }
 }
+
+#[test]
+fn grok_delegate_preserves_the_source_of_a_surface_and_its_updates() {
+    let s = Surfaces::new();
+    let external = s.external_writer();
+    let changed = update(json!([{"version":"1.0","updateDataModel":{"surfaceId":"kitchen", "path":"/light/status","value":"Off"}}]));
+    s.show(&kitchen()).unwrap();
+    assert!(!s.scoped_action("kitchen", "off").unwrap().1);
+    external.update(&changed).unwrap();
+    assert!(s.scoped_action("kitchen", "off").unwrap().1);
+    s.update(&changed).unwrap();
+    assert!(s.scoped_action("kitchen", "off").unwrap().1);
+    external.show(&kitchen()).unwrap();
+    assert!(s.scoped_action("kitchen", "off").unwrap().1);
+    s.show(&kitchen()).unwrap();
+    assert!(!s.scoped_action("kitchen", "off").unwrap().1);
+}

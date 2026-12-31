@@ -29,7 +29,7 @@ pub const GESTURE_TOOL: &str = "gesture";
 
 /// The `gesture` tool as `thread/start`'s `dynamicTools` declares it: the
 /// gestures there are now, each with what it means.
-pub(super) fn gesture_tool(gestures: &Gestures) -> Value {
+pub(crate) fn gesture_tool(gestures: &Gestures) -> Value {
     let all = gestures.all();
     let list: Vec<String> = all.iter().map(|g| format!("{} ({})", g.name, g.description.trim_end_matches('.'))).collect();
     let names: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
@@ -91,7 +91,7 @@ pub(super) fn end_call_answer(in_call: bool) -> Value {
 pub const SURFACE_TOOLS: [&str; 3] = ["show_surface", "update_surface", "close_surface"];
 
 /// The surface tools as `thread/start`'s `dynamicTools` declares them.
-pub(super) fn surface_tools() -> Vec<Value> {
+pub(crate) fn surface_tools() -> Vec<Value> {
     let a2ui = json!({
         "type": "array",
         "description": "A2UI 1.0 messages, applied in order. Each is {\"version\": \"1.0\"} plus one of createSurface {surfaceId, catalogId}, \
@@ -130,7 +130,7 @@ pub(super) fn surface_tools() -> Vec<Value> {
 
 /// A surface tool's call, answered as text: what changed, or the typed
 /// error (as JSON) for the brain to correct its surface.
-pub(super) fn surface_answer(surfaces: &Surfaces, tool: &str, arguments: &Value) -> Value {
+pub(crate) fn surface_answer(surfaces: &Surfaces, tool: &str, arguments: &Value) -> Value {
     let done = match tool {
         "show_surface" => surfaces.show(arguments).map(|sequence| format!("Shown, sequence {sequence}.")),
         "update_surface" => surfaces.update(arguments).map(|sequence| format!("Updated, sequence {sequence}.")),

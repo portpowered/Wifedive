@@ -117,7 +117,7 @@
   // leaves the call voice only.
   async function openMedia(c) {
     const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-    if (c.camera) {
+    if (c.camera && !c.pcm) {
       try {
         return await navigator.mediaDevices.getUserMedia({
           audio,
@@ -144,7 +144,7 @@
       session,
       closed: false,
       pcm: pcmVoice,
-      camera: !pcmVoice && camera,
+      camera,
       stills: !pcmVoice && cameraStills,
       mic: null,
       video: null,
@@ -178,8 +178,8 @@
     sendCallText();
   }
 
-  function openPeer(c) {
-    const cam = c.mic.getVideoTracks()[0];
+  function openCamera(c, stream = c.mic) {
+    const cam = stream.getVideoTracks()[0];
     if (cam) {
       // Frames are drawn from this element when needed; it is never shown.
       c.video = document.createElement("video");
@@ -188,6 +188,9 @@
       c.video.srcObject = new MediaStream([cam]);
       c.video.play().catch(() => undefined);
     }
+  }
+
+  function openPeer(c) {
     const pc = new RTCPeerConnection();
     c.pc = pc;
     pc.ontrack = (e) => hear(c, e.streams[0] || new MediaStream([e.track]));
@@ -215,6 +218,7 @@
       c.mic = await openMedia(c);
       // The worker ended the session while the user was asked for the mic.
       if (c.closed) return c.mic.getTracks().forEach((t) => t.stop());
+      if (c.camera) openCamera(c);
       if (c.pcm) {
         await openPcm(c);
         return;
@@ -282,6 +286,7 @@
     clearInterval(c.again);
     c.closePcm?.();
     try {
+      c.snapshot?.getTracks().forEach((t) => t.stop());
       c.mic?.getTracks().forEach((t) => t.stop());
       c.pc?.close();
       c.audio?.close();
@@ -523,20 +528,38 @@
     if (!Number.isSafeInteger(id) || id < 0) return;
     const c = call;
     let picture = null;
-    if (c && !c.closed && c.video) {
+    // A PCM session only needs the microphone. An explicitly permitted
+    // snapshot opens a separate camera track for this one tool request.
+    const snapshot = c?.pcm && c.camera && c.up;
+    if (c && !c.closed && !c.looking && (c.video || snapshot)) {
+      c.looking = true;
       const canvas = document.createElement("canvas");
+      const deadline = performance.now() + LOOK_WAIT_MS;
       try {
-        await videoReady(c.video, LOOK_WAIT_MS);
-        if (!c.closed && c.video && c.video.videoWidth) {
+        if (snapshot) {
+          c.snapshot = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { width: { ideal: FRAME_MAX_SIDE }, height: { ideal: 480 }, facingMode: "user" },
+          });
+          if (!c.closed && performance.now() < deadline) openCamera(c, c.snapshot);
+        }
+        if (c.video) await videoReady(c.video, Math.max(0, deadline - performance.now()));
+        if (!c.closed && c.video && c.video.videoWidth && performance.now() < deadline) {
           picture = await encode(c, canvas, FRAME_MAX_SIDE, (blob) => blob.size <= PICTURE_MAX);
         }
       } catch (err) {
         console.warn("droid: no camera picture:", err);
       } finally {
+        if (snapshot) {
+          c.snapshot?.getTracks().forEach((t) => t.stop());
+          if (c.video) c.video.srcObject = null;
+          c.video = c.snapshot = null;
+        }
+        c.looking = false;
         canvas.width = canvas.height = 0;
       }
     }
-    if (picture) post(`/v1/look/${id}`, picture, "image/jpeg");
+    if (picture && !c.closed) post(`/v1/look/${id}`, picture, "image/jpeg");
     else post(`/v1/look/${id}/none`);
   }
 

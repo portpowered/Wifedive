@@ -21,6 +21,7 @@ pub const GROK_KEY: &str = "xai-api-key";
 
 /// The Grok Voice models and reasoning levels offered in Droid settings.
 pub const GROK_MODELS: &[&str] = grok::MODELS;
+pub const DELEGATES: &[&str] = &["auto", "grok", "chatgpt", "off"];
 pub const GROK_AUTH: &[&str] = &["account", "api_key"];
 pub const GROK_EFFORTS: &[&str] = &["none", "high"];
 pub const GROK_INSTRUCTIONS_MAX: usize = 4000;
@@ -79,6 +80,11 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "voice", kind: Kind::Text },
     Setting { key: "voice_name", kind: Kind::Text },
     Setting { key: "live_instructions", kind: Kind::Text },
+    Setting { key: "delegate_provider", kind: Kind::Text },
+    Setting { key: "grok_agent_model", kind: Kind::Text },
+    Setting { key: "grok_agent_instructions", kind: Kind::Text },
+    Setting { key: "grok_local_tools", kind: Kind::Bool },
+    Setting { key: "grok_camera", kind: Kind::Bool },
     Setting { key: "grok_auth", kind: Kind::Text },
     Setting { key: "grok_model", kind: Kind::Text },
     Setting { key: "grok_voice", kind: Kind::Text },
@@ -110,6 +116,11 @@ pub fn setting(key: &str) -> Option<Setting> {
 pub fn default(key: &str) -> Value {
     match key {
         "voice" => json!("live"),
+        "delegate_provider" => json!("auto"),
+        "grok_agent_model" => json!(grok::agent::DEFAULT_MODEL),
+        "grok_agent_instructions" => json!(""),
+        "grok_local_tools" => json!(true),
+        "grok_camera" => json!(false),
         "grok_auth" => json!("api_key"),
         "grok_model" => json!(grok::DEFAULT_MODEL),
         "grok_voice" => json!(grok::DEFAULT_VOICE),
@@ -182,6 +193,13 @@ pub fn check(key: &str, value: &Value) -> Result<(), Invalid> {
         "voice" if !matches!(text, "live" | "realtime" | "grok" | "wifedive" | "off") => {
             Err(invalid(key, "VOICE_INVALID", format!("voice {text:?} is not live, realtime, grok, wifedive or off")))
         }
+        "delegate_provider" if !DELEGATES.contains(&text) => {
+            Err(invalid(key, "DELEGATE_PROVIDER_INVALID", "Choose auto, grok, chatgpt or off for the background agent."))
+        }
+        "grok_agent_model" if !grok::agent::valid_model(text) => {
+            Err(invalid(key, "GROK_AGENT_MODEL_INVALID", "Enter a Grok text and vision model such as grok-4.7."))
+        }
+        "grok_agent_instructions" => too_long(key, "GROK_AGENT_INSTRUCTIONS_TOO_LONG", text, GROK_INSTRUCTIONS_MAX),
         "grok_auth" if !GROK_AUTH.contains(&text) => {
             Err(invalid(key, "GROK_AUTH_INVALID", "Choose account or api_key for Grok authentication."))
         }

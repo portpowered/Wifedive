@@ -47,6 +47,9 @@ impl Owner {
     pub(super) async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut answers: mpsc::UnboundedReceiver<Answer>) {
         loop {
             tokio::select! {
+                // Drain an already buffered stop or hangup before polling
+                // the next tool or beginning another queued task.
+                biased;
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
                     None => break,
@@ -74,7 +77,8 @@ impl Owner {
                         self.alive = false;
                         let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
                     }
-                }
+                },
+                answer = self.inbox.next() => self.external_answer(answer).await,
             }
             self.check_usage();
             if let Some(method) = self.late.take()
@@ -116,11 +120,14 @@ impl Owner {
         let _ = reply.send(r);
     }
 
-    async fn run_turn(&mut self, text: &str) -> Result<String, RpcError> {
+    async fn run_turn(&mut self, text: &str, generation: u64, reply: &mut Reply<String>) -> Result<String, RpcError> {
         // Only a turn that was never sent is late (`NotSent`).
         // A sent turn is `OUTCOME_UNKNOWN` and never resent.
+        if reply.is_closed() || *self.cancel.borrow() != generation {
+            return Err(turn_error(super::TurnError::OutcomeUnknown(Error::Cancelled), std::time::Duration::ZERO));
+        }
         let thread = self.thread().await?;
-        let r = self.turn(&thread, text).await;
+        let r = self.turn(&thread, text, generation, reply).await;
         self.noted("turn/start", r)
     }
 
@@ -129,14 +136,20 @@ impl Owner {
             Cmd::Usage(usage, reply) => self.request_usage(usage, reply),
             Cmd::SignedIn(reply) => self.read_account(reply).await,
             Cmd::Login(reply) => self.login(reply).await,
-            Cmd::Turn(text, reply) => {
-                let _ = reply.send(self.run_turn(&text).await);
+            Cmd::Turn(text, generation, mut reply) => {
+                let result = self.run_turn(&text, generation, &mut reply).await;
+                if reply.send(result).is_err() {
+                    self.reset_thread();
+                }
             }
-            Cmd::Call(offer, voice, speaker, opening, reply) => {
+            Cmd::Call(offer, voice, speaker, opening, agent, reply) => {
                 self.reset_direct();
                 let r = match self.thread().await {
                     Ok(thread) => {
                         let r = self.call(&thread, &offer, voice, speaker.as_deref(), opening.as_ref()).await;
+                        if self.direct_call.is_some() {
+                            self.inbox.set(agent);
+                        }
                         self.noted("thread/realtime/start", r)
                     }
                     Err(e) => Err(e),
@@ -238,7 +251,7 @@ impl Owner {
         if slot.stopped {
             return Err(exited());
         }
-        eprintln!("agent: codex did not answer {method}; restarting it");
+        eprintln!("agent: codex could not complete {method}; restarting it");
         if let Some(old) = slot.child.take() {
             kill_tree(old).await;
         }
@@ -348,10 +361,18 @@ impl Owner {
             .map_err(|_| typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"))
     }
 
-    async fn turn(&mut self, thread: &str, text: &str) -> Result<String, RpcError> {
+    async fn turn(&mut self, thread: &str, text: &str, generation: u64, reply: &mut Reply<String>) -> Result<String, RpcError> {
         let mut cancel = self.cancel.subscribe();
+        // Starting a thread can take longer than the call. Do not submit
+        // work cancelled while queued or while thread/start was in flight.
+        if reply.is_closed() || *cancel.borrow() != generation {
+            return Err(turn_error(super::TurnError::OutcomeUnknown(Error::Cancelled), std::time::Duration::ZERO));
+        }
         let cancelled = async move {
-            let _ = cancel.changed().await;
+            tokio::select! {
+                _ = cancel.changed() => {},
+                () = reply.closed() => {},
+            }
         };
         let started = Instant::now();
         let forward = self.forward.clone();

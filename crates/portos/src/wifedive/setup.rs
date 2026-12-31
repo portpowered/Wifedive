@@ -18,7 +18,9 @@ const BUNDLE_HISTORY: &str = include_str!("../../../../packaging/windows/wifediv
 
 pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
     let Some(bundle) = bundle()? else {
-        out.value(&json!({"configured": false, "changed": false, "defaultVoice": false}));
+        // The macOS packages ship the droid without the Skydive plugin.
+        let changed = cfg!(target_os = "macos") && refresh_mac_droid(home)?;
+        out.value(&json!({"configured": false, "changed": changed, "defaultVoice": false}));
         return Ok(());
     };
     let _lock = provision_lock(home)?;
@@ -29,6 +31,83 @@ pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
     let version = current_instance(home)?.ok_or_else(|| failed("Could not read the configured wifedive version."))?.instance.version;
     out.value(&json!({"configured": true, "changed": changed, "defaultVoice": default_voice, "version": version}));
     Ok(())
+}
+
+/// Reconcile rebuilds under the same version without running agent setup,
+/// which would also edit the user's instance. Older installs have no receipt,
+/// so a mismatch there needs an explicit choice to replace the release.
+fn refresh_mac_droid(home: &Home) -> Result<bool, RpcError> {
+    let Some(bundle) = portos_config::bundled_plugin("agent") else { return Ok(false) };
+    let invalid = || failed("The bundled droid release is incomplete or invalid.");
+    let plugin = read_plugin(&bundle, &[]).map_err(|_| invalid())?;
+    if plugin.manifest.plugin.id != "agent" {
+        return Err(invalid());
+    }
+    let version = &plugin.manifest.plugin.version;
+    let installed = home.plugin_dir("agent", version);
+    let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(|_| invalid())?;
+    let repair = || {
+        let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+        failed(&format!(
+            "Could not verify the installed droid as a copy of this package. To replace it with the bundled droid, quit Wifedive, \
+             stop this profile's daemon and run {} --home {} agent setup",
+            quote(&exe),
+            quote(home.root()),
+        ))
+    };
+    let _provision = provision_lock(home)?;
+    let owner = portos_runtime::HomeLock::try_acquire(home);
+    let file = home.instances_dir().join("agent.toml");
+    let instance = match fs::read_to_string(&file) {
+        Ok(text) => Some(toml::from_str::<InstanceFile>(&text).map_err(|_| failed("Could not read the droid's instance configuration."))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(failed("Could not read the droid's instance configuration.")),
+    };
+    if let Some(pin) = &instance {
+        if pin.instance.id != "agent" || pin.instance.plugin != "agent" || !pin.instance.enabled || pin.instance.version != *version {
+            return Ok(false);
+        }
+    } else if !installed.try_exists().map_err(|_| repair())? {
+        return Ok(false);
+    }
+    if home.plugins_dir().is_symlink() || home.plugins_dir().join("agent").is_symlink() || installed.is_symlink() {
+        return Err(repair());
+    }
+    let contents = statement(&bundle).map_err(|_| invalid())?;
+    let actual = statement(&installed).map_err(|_| repair())?;
+    let changed = actual != contents;
+    let same_install = instance
+        .as_ref()
+        .and_then(|pin| pin.config.get("portos_path"))
+        .and_then(toml::Value::as_str)
+        .and_then(|path| fs::canonicalize(path).ok())
+        .as_ref()
+        == Some(&exe);
+    // The signature is deliberately outside the statement. A signed
+    // release may have been supplied independently by the user.
+    if !same_install || installed.join(portos_config::signing::SIGNATURE_FILE).try_exists().map_err(|_| repair())? {
+        return if changed { Err(repair()) } else { Ok(false) };
+    }
+    let receipt = home.state_dir().join("bundled-agent").join(version);
+    let path = exe.to_str().ok_or_else(invalid)?;
+    let record = |files: &str| json!({"portos": path, "statement": files}).to_string();
+    let known = fs::read_to_string(&receipt).ok();
+    if changed && known != Some(record(&actual)) {
+        return Err(repair());
+    }
+    let _owner = match owner {
+        Ok(lock) => lock,
+        Err(portos_runtime::LockError::Busy(_)) if !changed => return Ok(false),
+        Err(_) => return Err(failed("Quit Wifedive and stop this profile's daemon before updating the droid. Then retry Wifedive.")),
+    };
+    if changed {
+        install_plugin(home, &bundle, true).map_err(|_| repair())?;
+    }
+    let current = record(&contents);
+    if known.as_ref() != Some(&current) {
+        atomic_write(&receipt, current.as_bytes()).map_err(|_| failed("Could not record the installed droid bundle."))?;
+    }
+    Ok(changed)
 }
 
 fn bundle() -> Result<Option<PathBuf>, RpcError> {
@@ -156,6 +235,19 @@ pub(crate) fn finish_voice_default(home: &Home) -> Result<(), RpcError> {
 
 fn voice_marker(home: &Home) -> PathBuf {
     home.state_dir().join("tray-wifedive-voice-default")
+}
+
+/// Before pointing the droid at Skydive, check the saved route and its
+/// installed worker. If the daemon is up the caller also checks its live route.
+pub(crate) fn require_route(home: &Home) -> Result<(), RpcError> {
+    if let Some(file) = current_instance(home)? {
+        let pin = &file.instance;
+        if pin.id == TARGET && pin.plugin == TARGET && pin.enabled && home.plugin_dir(TARGET, &pin.version).join("plugin.toml").is_file() {
+            return Ok(());
+        }
+    }
+    Err(RpcError::new(error_codes::UNAVAILABLE, "Install and enable the Wifedive plugin before selecting Skydive.")
+        .with_data("reason", json!("WIFEDIVE_NOT_AVAILABLE")))
 }
 
 fn current_instance(home: &Home) -> Result<Option<InstanceFile>, RpcError> {

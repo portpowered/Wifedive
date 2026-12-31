@@ -2,11 +2,14 @@
 
 The bundled `agent` plugin puts a small animated character, the droid, on your desktop. Say its wake word or click it, and talk. You can also use [Grok Voice](#grok-voice) without signing in to ChatGPT. By default its brain is [Codex](https://developers.openai.com/codex): the plugin runs `codex app-server` as a child process, and Codex's agent does the work with the shell and with Port OS (`portos mcp`), so it can control your devices, open applications and hand coding jobs to Codex or Claude Code.
 
-> **Safeguards are off.** By default (`unattended = true`) the droid's Codex runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`: it runs any command it decides to, as you, without asking. Anything that can reach the droid can ask it to do things: your voice, a click, and any program that can send it a Port OS message, including MCP clients such as Claude Code. The plugin's manifest does not set `permissions.desktop`, so the `[desktop]` and `[mcp]` policy does not gate it. Set `unattended = false` to keep Codex's workspace sandbox and approvals. The droid cannot show an approval request yet and refuses it, so commands that need approval do not run.
+> **Check Codex permissions if you choose a ChatGPT delegate.** By default (`unattended = true`) the droid's Codex runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`: it runs any command it decides to, as you, without asking. Anything that can reach the droid can ask it to do things: your voice, a click, and any program that can send it a Port OS message, including MCP clients such as Claude Code. The plugin's manifest does not set `permissions.desktop`, so the `[desktop]` and `[mcp]` policy does not gate it. Set `unattended = false` to keep Codex's workspace sandbox and approvals. The droid cannot show an approval request yet and refuses it, so commands that need approval do not run.
 
 > **Platforms.** Windows and macOS. The window is a native webview: WebView2 on Windows, WKWebView on macOS. The plugin is not shipped on Linux.
 
 ## 1. Set it up
+
+For Grok alone, run `wifedive grok` from a full desktop install. Continue
+at [Grok Voice](#grok-voice). The setup below describes the ChatGPT path.
 
 For Wifedive from a local Windows build, use the [development setup script](cli.md#try-wifedive-from-a-build). It sets `voice = "wifedive"` in the development home's droid settings and opens setup. Rerunning it keeps the droid's other settings. Grant the display in **Your screen** before using **Talk**.
 
@@ -139,13 +142,46 @@ or the call ends.
 ### Grok Voice
 
 1. End any current call. Open **Droid settings…** and choose **Grok Voice (xAI)** under **Talk to**. You can also choose Grok during initial setup.
-2. Choose **Sign in with your X or Grok account** when available. Follow the link and confirm the device code on xAI's page. Alternatively, choose **API key** and verify your xAI key. The tray checks voice access before saving the credential. A failed check leaves the selected voice unchanged.
+2. Choose **Sign in with your X or Grok account** when available. Follow the link and confirm the device code on xAI's page. Alternatively, choose **API key** and verify your xAI key. The tray checks the voice catalogue for calls and the selected model for background tasks before storing the credential. Model availability and actual billing depend on the xAI account. A failed check leaves the selected voice unchanged.
 3. Pick a voice such as **Eve** or **Ara**, or enter a custom voice ID. Select a speech model and speed, set your instructions, and review the search and reconnect options. **Save** applies your choices to the next call.
-4. Click **Talk** and allow microphone access. Talk over a reply to interrupt it. End a call with the call button or ask Grok to hang up.
+4. Click the microphone next to **Ask Grok** (or **Talk** if you chose a different delegate) and allow microphone access. Talk over a reply to interrupt it. Click **Stop**, end the call or ask Grok to hang up.
 
 Grok receives the microphone audio, typed prompts, voice instructions and tool results directly over an encrypted connection. It can use web and X search by default. xAI may charge for calls and searches. Grok hangs up after 20 seconds of quiet by default. Turning on resumption lets xAI keep conversation context for up to 30 minutes. If the connection drops during a call, Port OS tries up to five times to resume it when a conversation ID is available. Ending a call or switching providers discards that ID.
 
-Desktop gives this voice gesture and hangup tools. It has no camera, screen sharing, ChatGPT apps or Codex delegate. It never switches providers automatically. To go back, choose **GPT Live** or another configured voice in **Talk to**. If this profile needs ChatGPT sign-in, sign in with Codex and use `portos agent setup --copy-codex-auth` first. Your previous GPT voice stays separate.
+**Background agent** defaults to **Same as voice**. Grok Voice delegates tasks
+to Grok. Tasks can use Port OS device tools, show results on the droid and
+act on permitted windows while the call stays open. The Grok agent has
+no shell or ChatGPT apps. Choose **Off** to keep speech and search only.
+A Grok voice with a ChatGPT agent or GPT Live with a Grok agent requires
+both accounts. GPT Realtime and Skydive keep their own agents. A call
+keeps its selected provider even if its network connection drops.
+
+**Computer access** starts off on a new profile. Choose apps and grant
+access explicitly. This affects every local Port OS MCP client. It does
+not turn on remote control. On Mac use bundle IDs such as `com.apple.TextEdit`.
+On Windows use executable names such as `notepad.exe`. Check the status
+after granting native screen capture and input permissions. **Grok camera**
+is separate and off by default. During a Grok Voice call, the camera opens
+only for a requested snapshot and closes after capture. App-window images, requested camera images
+and tool output can reach xAI when permitted. A session started by a
+published Port OS assistant route cannot authorize the Grok delegate to use
+your local MCP tools.
+
+```sh
+portos agent computer-access --app com.apple.TextEdit
+portos agent computer-access
+portos agent grok-ask "What windows can you see in TextEdit?"
+portos agent computer-access --off
+```
+
+To interrupt work, ask the droid to cancel the task. Hanging up also
+cancels pending work. If a request may have reached a device, inspect
+its state before trying it again. The local **Grok Voice** usage estimate
+counts completed calls in the UTC month they ended. It excludes time
+spent reconnecting. It can miss time if the process stops unexpectedly.
+Refer to xAI for charges, including text, search and image inputs.
+
+End a call before changing providers. To go back, choose **GPT Live** or another configured voice in **Talk to**. If this profile needs ChatGPT sign-in, sign in with Codex and use `portos agent setup --copy-codex-auth` first. Your previous GPT voice stays separate.
 
 For terminal sign-in, run `portos agent grok-login` and follow the browser prompt. Account sign-in requires a build configured with an xAI OAuth client. A sign-in stores a refreshable grant under `private/xai/credential`. Port OS reads it at connection time and renews it near expiry. To remove the local grant, end your call and sign out in Settings or run `portos agent grok-logout`. This leaves the separate API key in the profile's secret store untouched.
 
@@ -153,13 +189,33 @@ To configure Grok in a shell where `XAI_API_KEY` is already set, run the followi
 
 ```sh
 printf '%s' "$XAI_API_KEY" | portos secrets set agent xai-api-key
-portos agent settings set voice=grok grok_auth=api_key grok_voice=ara grok_speed=1.1
+portos agent settings set voice=grok delegate_provider=auto grok_auth=api_key grok_voice=ara grok_speed=1.1
 portos agent doctor
 ```
 
+Use `portos agent settings set voice=off delegate_provider=grok` for
+Grok tasks without speech. `wifedive grok --ask` and `portos agent grok-ask`
+also run one-off tasks without changing the selected voice. Both can
+use a model-scoped key. **Local tools** can disable Port OS tools for
+Grok without changing permissions for other clients.
+
+### Ask Grok
+
+When both voice and background tasks use Grok, type under the character and
+press **Enter** or click **Send**. From idle this starts a text conversation
+without opening a voice connection, microphone or camera. You can ask follow-up
+questions after each answer. Computer access still requires a grant for each app.
+During your own voice call, a typed message goes into that call instead.
+
+**Stop** ends the conversation and cancels any pending task. An action already
+sent to an app may still have taken effect. The line also works with voice off
+and Grok selected for tasks. It stays hidden during sessions another agent started.
+The local page includes the current session scope (`line`) in its authenticated
+`/v1/say` and `/v1/stop` requests. A stale scope returns HTTP 409.
+
 ### The input line (wifedive)
 
-With `voice = "wifedive"` a light, rounded line runs the full width of the window under the character, for typing and talking to the call alike. It is the call's only control: there is no separate **Talk** button. Its microphone starts a call when there is none, as Talk does, and its **Stop** ends the call, as End call does. The call shortcut still starts and ends calls. With any other voice there is no line, and the window has the call button as before.
+With `voice = "wifedive"` a light, rounded line runs the full width of the window under the character, for typing and talking to the call alike. It is the call's only control: there is no separate **Talk** button. Its microphone starts a call when there is none, as Talk does, and its **Stop** ends the call, as End call does. The call shortcut still starts and ends calls. [Ask Grok](#ask-grok) has its own controls. Other voices keep the call button.
 
 | State | Left | Right |
 |---|---|---|
@@ -366,6 +422,11 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `model` | string | the default of the models Codex lists for your account | The Codex model for agent turns. Unset, the droid asks Codex which models your account has and uses the one Codex marks as its default (the daemon log says which). |
 | `voice` | `"live"`, `"realtime"`, `"grok"`, `"wifedive"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). `wifedive` needs the `wifedive` plugin ([the wifedive call](#the-wifedive-call)). |
 | `voice_name` | string | the voice's own | The voice it speaks in, such as `juniper` or `himari` on `live` or `cedar` on `realtime`: any voice the droid's Codex lists (see [the voices offered](#5-settings)). The tray's Choose agent… sets it. Your ChatGPT account's voice is not changed. |
+| `delegate_provider` | `"auto"`, `"grok"`, `"chatgpt"` or `"off"` | `"auto"` | Follow the voice. Grok Voice accepts any choice. GPT Live and Off can select either agent. GPT Realtime keeps ChatGPT and Skydive uses its own agent. |
+| `grok_agent_model` | Grok text and vision model ID | `"grok-4.7"` | Model for delegated and typed tasks. The speech model stays separate. |
+| `grok_agent_instructions` | string, at most 4,000 characters | none | Extra instructions for the Grok agent. |
+| `grok_local_tools` | bool | `true` | Offer local Port OS device tools to the Grok agent. App windows still require explicit computer access. |
+| `grok_camera` | bool | `false` | Allow the Grok agent to request a camera snapshot during a local voice call. This is separate from `camera` for ChatGPT. |
 | `grok_auth` | `"account"` or `"api_key"` | `"api_key"` | Choose the saved Grok account grant or the `agent` instance secret `xai-api-key`. There is no implicit fallback between them. |
 | `grok_model` | `"grok-voice-latest"` or `"grok-voice-3.0"` | `"grok-voice-latest"` | Speech-to-speech model for Grok. |
 | `grok_voice` | string | `"eve"` | Built-in voice name or a custom voice ID. Stored separately from `voice_name`. |
@@ -374,8 +435,8 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `grok_instructions` | string, up to 4,000 characters | none | Persona and instructions sent only to Grok. |
 | `grok_reasoning_effort` | `"none"` or `"high"` | `"none"` | Reasoning effort during the call. |
 | `grok_live_transcript` | bool | `true` | Ask Grok for partial input transcripts. |
-| `grok_web_search` | bool | `true` | Allow Grok to search the web during a call. |
-| `grok_x_search` | bool | `true` | Allow Grok to search X during a call. |
+| `grok_web_search` | bool | `true` | Allow Grok voice and background tasks to search the web. |
+| `grok_x_search` | bool | `true` | Allow Grok voice and background tasks to search X. |
 | `grok_resumption` | bool | `true` | On a lost connection, try to resume the same call using a conversation ID held in memory. xAI can retain conversation context for up to 30 minutes after disconnection. |
 | `live_instructions` | string, at most 4,000 characters | none | Your persona and instructions for the voice: the first thing GPT-Live is told on each call (`voice = "live"`), before Port OS's own rules, which stay. Not used on `realtime` or `off`. |
 | `codex_instructions` | string, at most 8,000 characters | none | More instructions for the droid's Codex brain, added to the end of its `AGENTS.md`. Where they disagree with how its tools work, the tools' rules win. |

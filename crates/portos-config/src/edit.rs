@@ -37,7 +37,7 @@ fn set_bool(file: &Path, section: &str, key: &str, on: bool) -> io::Result<bool>
     Ok(changed)
 }
 
-fn edit_bool_value(doc: &mut DocumentMut, section: &str, key: &str, on: bool) -> Option<bool> {
+pub(crate) fn edit_bool_value(doc: &mut DocumentMut, section: &str, key: &str, on: bool) -> Option<bool> {
     let t = doc.entry(section).or_insert_with(table).as_table_like_mut()?;
     if t.get(key).and_then(Item::as_bool) == Some(on) {
         return Some(false);

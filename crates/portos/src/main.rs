@@ -257,12 +257,30 @@ pub enum DevicesCmd {
 pub enum AgentCmd {
     #[command(about = "Show ChatGPT plan usage, reset times and credits from the running droid")]
     Usage,
+    /// Show computer access or change permissions for local MCP clients, including the droid.
+    ComputerAccess {
+        /// Replace allowed application IDs and enable computer control for all local MCP clients. Repeat for each app.
+        #[arg(long = "app", value_name = "ID", conflicts_with = "off")]
+        apps: Vec<String>,
+        /// Disable computer control for all local MCP clients.
+        #[arg(long)]
+        off: bool,
+    },
+    /// Give a task to the Grok background agent without opening a voice call.
+    GrokAsk {
+        /// The task. Omit to read it from standard input.
+        task: Option<String>,
+    },
     /// Sign in to Grok with an X or Grok account, then select Grok Voice.
     GrokLogin,
     /// Remove the Grok account credential from this profile.
     GrokLogout,
     /// Check the selected voice runtime and plugin. Exit 69 if a requirement is missing.
-    Doctor,
+    Doctor {
+        /// Check only the Grok credential and plugin, without launching Codex or changing providers.
+        #[arg(long)]
+        grok: bool,
+    },
     /// Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor.
     Setup {
         /// The agent plugin release directory (default: the one bundled with this portos).
@@ -279,6 +297,9 @@ pub enum AgentCmd {
         force: bool,
         #[arg(long, hide = true)]
         wifedive_default: bool,
+        /// Start a new droid on Grok without launching Codex. Existing settings are preserved.
+        #[arg(long, conflicts_with_all = ["wifedive_default","copy_codex_auth"])]
+        grok_default: bool,
     },
     /// Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character.
     Avatar {

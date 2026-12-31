@@ -170,6 +170,17 @@
   footer .status.bad { color: var(--color-destructive); }
   input.short { width: 96px; height: var(--control-height); text-align: center; font-variant-numeric: tabular-nums; }
   .check input { width: 18px; height: 18px; accent-color: var(--control-on); }
+  #computer-access summary { cursor: pointer; padding: var(--space-2) 0; font: var(--type-label); }
+  #computer-access:not([open]) > :not(summary), #computer-access p:empty { display: none; }
+  #computer-access p { margin: 0 0 var(--space-3); }
+  #computer-access fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  #computer-access .check, #computer-actions { display: flex; gap: var(--space-2); align-items: center; }
+  #computer-access .check { padding: var(--space-1) 0; cursor: pointer; }
+  #computer-access .check input { flex-shrink: 0; margin: 0; }
+  #computer-apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-1); }
+  #computer-advanced summary, #computer-advanced label { font: var(--type-caption); }
+  #computer-extra { min-height: 64px; margin: var(--space-1) 0; }
+  #computer-actions { flex-wrap: wrap; margin-top: var(--space-3); }
   /* The call shortcut: its keys as keycaps on a button that records the next combination. */
   button.keys { width: 132px; height: var(--control-height); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); padding: 0 var(--space-3); white-space: nowrap; }
   #wd-hotkey-off { height: var(--control-height); }
@@ -183,7 +194,11 @@
   /* The calling runtimes keep separate settings while sharing the character and sounds. */
   body:not([data-voice="live"]) .gpt-live,
   body:not([data-voice="live"], [data-voice="realtime"]) .codex-call,
-  body:is([data-voice="wifedive"], [data-voice="grok"]) .codex,
+  body:not([data-agent="chatgpt"]) .codex,
+  body:not([data-agent="chatgpt"]) label.codex-call,
+  body:not([data-agent="grok"]) .grok-agent,
+  body:not([data-voice="grok"]) .grok-voice,
+  body[data-voice="off"] .grok-camera,
   body[data-voice="grok"] .quiet-time,
   body[data-voice="wifedive"] .quiet-time, body:not([data-voice="wifedive"]) .wd { display: none !important; }
   #grok-privacy { margin-top: var(--space-1); }
@@ -215,13 +230,24 @@
         <label for="voice">Talk to</label>
         <span class="about">
           <button type="button" class="info" aria-label="About Voice model" aria-describedby="voice-model-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
-          <span class="tip" role="tooltip" id="voice-model-note">Skydive sees your screen and uses it for you. GPT Live talks and hands tasks to Codex. Grok Voice talks directly with xAI.</span>
+          <span class="tip" role="tooltip" id="voice-model-note">Skydive sees your screen and uses it for you. GPT Live and Grok Voice can hand tasks to the background agent you choose below.</span>
         </span>
       </span>
       <div class="control"><span class="select"><select id="voice" aria-describedby="voice-requirement voice-error"></select></span></div>
     </div>
     <p class="help" id="voice-requirement" role="status"></p>
     <p class="error" id="voice-error" role="alert"></p>
+    <div class="setting" id="delegate-row">
+      <label for="delegate_provider" class="name">Background agent</label>
+      <div class="control"><span class="select"><select id="delegate_provider" aria-describedby="delegate-note delegate_provider-error">
+        <option value="auto">Same as voice</option>
+        <option value="grok">Grok</option>
+        <option value="chatgpt">ChatGPT</option>
+        <option value="off">Off</option>
+      </select></span></div>
+    </div>
+    <p class="help" id="delegate-note" role="status"></p>
+    <p class="error" id="delegate_provider-error" role="alert"></p>
   </section>
 
   <section aria-labelledby="h-character">
@@ -275,7 +301,8 @@
 
   <section aria-labelledby="h-grok" id="grok-section" hidden>
     <h2 id="h-grok">Grok Voice</h2>
-    <p class="help" id="grok-privacy">Calls send microphone audio, text and your Grok instructions to xAI. Grok has no camera or screen access. Calls and searches may incur xAI charges.</p>
+    <p class="help" id="grok-privacy">Grok Voice sends microphone audio to xAI. The Grok agent sends tasks and tool results, including any permitted images. Calls, tasks and searches may incur charges.</p>
+    <p class="help grok-voice" id="grok-usage"></p>
     <div class="setting" id="grok-login" hidden>
       <label class="name" for="grok_auth">Sign in with</label>
       <div class="control"><span class="select"><select id="grok_auth" aria-describedby="grok_auth-error">
@@ -301,8 +328,9 @@
         <pre id="grok-key-command" tabindex="0" aria-label="Store the xAI API key"></pre>
       </details>
     </div>
+    <div class="grok-voice">
     <div class="setting">
-      <label class="name" for="grok_model">Model</label>
+      <label class="name" for="grok_model">Voice model</label>
       <div class="control"><span class="select"><select id="grok_model" aria-describedby="grok_model-error"></select></span></div>
     </div>
     <p class="error" id="grok_model-error" role="alert"></p>
@@ -325,6 +353,7 @@
       <div class="control"><span class="select"><select id="grok_reasoning_effort" aria-describedby="grok_reasoning_effort-error"></select></span></div>
     </div>
     <p class="error" id="grok_reasoning_effort-error" role="alert"></p>
+    </div>
     <label class="setting toggle">
       <span class="name">Search the web</span>
       <input type="checkbox" id="grok_web_search" role="switch" aria-describedby="grok_web_search-error">
@@ -337,6 +366,7 @@
       <span class="track" aria-hidden="true"></span>
     </label>
     <p class="error" id="grok_x_search-error" role="alert"></p>
+    <div class="grok-voice">
     <label class="setting toggle">
       <span class="name">Transcribe as you speak</span>
       <input type="checkbox" id="grok_live_transcript" role="switch" aria-describedby="grok_live_transcript-error">
@@ -364,10 +394,45 @@
       </div>
       <p class="error" id="grok_instructions-error" role="alert"></p>
     </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-grok-agent" id="grok-agent-section" class="grok-agent" hidden>
+    <h2 id="h-grok-agent">Grok agent</h2>
+    <div class="setting">
+      <label class="name" for="grok_agent_model">Agent model</label>
+      <input id="grok_agent_model" type="text" list="grok-agent-models" maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="grok_agent_model-error">
+      <datalist id="grok-agent-models"></datalist>
+    </div>
+    <p class="error" id="grok_agent_model-error" role="alert"></p>
+    <label class="setting toggle">
+      <span class="name">Use local Port OS tools</span>
+      <input type="checkbox" id="grok_local_tools" role="switch" aria-describedby="grok-tools-note grok_local_tools-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="help" id="grok-tools-note">Grok can use connected devices. To let it see and control app windows, choose apps under Computer access.</p>
+    <p class="error" id="grok_local_tools-error" role="alert"></p>
+    <label class="setting toggle grok-camera">
+      <span class="name">Allow camera snapshots during calls</span>
+      <input type="checkbox" id="grok_camera" role="switch" aria-describedby="grok-camera-note grok_camera-error">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <p class="help grok-camera" id="grok-camera-note">Lets the agent request a still image and send it to xAI. Grok Voice opens the camera only for a snapshot.</p>
+    <p class="error" id="grok_camera-error" role="alert"></p>
+    <div class="block">
+      <label class="name" for="grok_agent_instructions">Agent instructions</label>
+      <textarea id="grok_agent_instructions" rows="3" spellcheck="true" aria-describedby="grok_agent_instructions-count grok_agent_instructions-error"
+        placeholder="Ask before switching apps. Summarize what changed."></textarea>
+      <div class="meta">
+        <span class="count" id="grok_agent_instructions-count"></span>
+        <button class="link" data-reset="grok_agent_instructions">Reset to default</button>
+      </div>
+      <p class="error" id="grok_agent_instructions-error" role="alert"></p>
+    </div>
   </section>
 
   <section aria-labelledby="h-codex" class="codex">
-    <h2 id="h-codex">Delegate agent</h2>
+    <h2 id="h-codex">ChatGPT agent</h2>
     <div class="block">
       <div class="block-head">
         <span class="name">
@@ -409,6 +474,34 @@
         <svg class="glyph chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </summary>
       <pre id="codex-base" tabindex="0" aria-label="What Codex is told already"></pre>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-computer">
+    <h2 id="h-computer">Computer access</h2>
+    <details id="computer-access">
+      <summary>Choose apps for Grok and Codex</summary>
+      <p id="computer-status" role="status"></p>
+      <p class="help">Grok and Codex can send window images and app content to their providers. Other local MCP clients can use the same apps. This is separate from Wifedive’s display permission.</p>
+      <p id="computer-broad" class="help" hidden>This profile also allows other desktop plugins through MCP. Turning off access disables them for every local MCP client.</p>
+      <fieldset id="computer-picks" disabled>
+        <legend>Allowed apps</legend>
+        <div id="computer-apps"></div>
+        <details id="computer-advanced">
+          <summary>Other application IDs</summary>
+          <label for="computer-extra">One app ID per line or separated by commas</label>
+          <textarea id="computer-extra" rows="2" spellcheck="false" autocomplete="off" aria-describedby="computer-invalid"></textarea>
+        </details>
+        <p class="error" id="computer-invalid" role="alert"></p>
+        <label class="check"><input type="checkbox" id="computer-consent">I allow all local MCP clients to see, click and type in the selected apps.</label>
+      </fieldset>
+      <div id="computer-actions">
+        <button type="button" id="computer-apply" disabled>Allow selected apps</button>
+        <button type="button" id="computer-off" hidden>Turn off MCP desktop control</button>
+        <button type="button" class="link" id="computer-refresh">Check again</button>
+      </div>
+      <p class="help">Changes apply immediately. Allowing apps replaces the list. Turning off MCP desktop control keeps the list for local CLI commands.</p>
+      <p class="error" id="computer-error" role="alert"></p>
     </details>
   </section>
 
@@ -558,6 +651,7 @@
 <script src="build.js"></script>
 <script src="settings-wifedive.js"></script>
 <script src="grok-auth.js"></script>
+<script src="computer-access.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

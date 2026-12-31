@@ -162,6 +162,16 @@ impl Runtime {
             Origin::Mcp if desktop && !config.as_ref().is_some_and(|c| c.mcp.allow_computer_use) => {
                 deny("desktop control is not offered to local MCP clients; set [mcp] allow_computer_use = true to allow it")
             }
+            Origin::Mcp
+                if desktop
+                    && config
+                        .as_ref()
+                        .and_then(|c| c.mcp.computer_use_instance.as_deref())
+                        .is_some_and(|id| id != route.instance_id || route.plugin_id != "computer-use") =>
+            {
+                Err(RpcError::new(error_codes::DENIED, "This desktop plugin is outside the allowed MCP computer-use instance.")
+                    .with_data("reason", json!("TARGET_NOT_ALLOWED")))
+            }
             Origin::Cloud if !published => deny("this instance is not shared with Port OS Cloud"),
             // Publication and the device client must both allow it
             // (architecture plan §8).

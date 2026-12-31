@@ -13,9 +13,10 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 use tokio_tungstenite::{Connector, WebSocketStream, connect_async_tls_with_config};
 
 pub mod account;
+pub mod agent;
 mod credential;
 pub mod profile;
-pub use credential::{valid_voice, validate_key, validate_key_async};
+pub use credential::{Access, valid_voice, validate_for, validate_for_async, validate_key, validate_key_async};
 
 pub const DEFAULT_VOICE: &str = "eve";
 pub const DEFAULT_MODEL: &str = "grok-voice-latest";
@@ -270,7 +271,9 @@ impl State {
                 )
             }
             Input::ToolResult { id, output, respond } if self.pending.remove(&id) => {
-                self.create = respond;
+                // A quiet tool (for example a gesture) may finish after a
+                // spoken task in the same response. Preserve that reply.
+                self.create |= respond;
                 Ok(
                     json!({"type":"conversation.item.create","item":{"type":"function_call_output","call_id":id,"output":output.to_string()}}),
                 )
@@ -380,7 +383,11 @@ impl State {
             | "response.audio_transcript.done"
             | "conversation.item.input_audio_transcription.completed" => {
                 let Some(text) = e["transcript"].as_str() else { return Ok(()) };
-                Event::Transcript { assistant: kind.starts_with("response."), text: text.to_owned() }
+                Event::Transcript {
+                    item: e["item_id"].as_str().map(str::to_owned),
+                    assistant: kind.starts_with("response."),
+                    text: text.to_owned(),
+                }
             }
             "response.function_call_arguments.done" if e.get("name").is_some() => return self.collect(e),
             "response.output_item.done" if e["item"]["type"] == "function_call" => return self.collect(&e["item"]),

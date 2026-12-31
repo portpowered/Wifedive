@@ -32,11 +32,14 @@ fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
 pub const GPT_LIVE: &str = "GPT_LIVE";
 /// An audio-only session authenticated by the runner.
 pub const GROK_VOICE: &str = "GROK_VOICE";
+/// One visit with voice, on-demand camera images and bounded controls.
+pub const GROK_AGENT: &str = "GROK_AGENT";
 
 #[derive(Clone)]
 pub struct GrokSettings {
     pub(super) auth: GrokAuth,
     pub(super) config: grok::Config,
+    pub(super) agent: Option<String>,
 }
 
 #[derive(Clone)]
@@ -81,7 +84,7 @@ fn switch(value: Option<String>, variable: &'static str, default: bool) -> Resul
 }
 
 impl GrokSettings {
-    fn read(get: impl Fn(&str) -> Option<String>) -> Result<Self, EnvError> {
+    fn read(get: impl Fn(&str) -> Option<String>, with_agent: bool) -> Result<Self, EnvError> {
         let choice = |name, valid: fn(&str) -> bool, default: &str| {
             let value = get(name).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| default.to_owned());
             if valid(&value) { Ok(value) } else { Err(wrong(name, "is not a supported Grok option")) }
@@ -104,7 +107,8 @@ impl GrokSettings {
             live_transcript: switch(get("GROK_LIVE_TRANSCRIPT"), "GROK_LIVE_TRANSCRIPT", true)?,
             ..grok::Config::default()
         };
-        Ok(Self { auth, config })
+        let agent = with_agent.then(|| choice("GROK_AGENT_MODEL", grok::agent::valid_model, grok::agent::DEFAULT_MODEL)).transpose()?;
+        Ok(Self { auth, config, agent })
     }
 }
 
@@ -137,6 +141,17 @@ struct RawConfig {
     max_seconds: Option<u64>,
     #[serde(default)]
     greeting: Option<String>,
+    #[serde(flatten)]
+    voice: VoicePermissions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoicePermissions {
+    #[serde(default)]
+    allow_movement: bool,
+    #[serde(default)]
+    allow_talkback: bool,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +217,10 @@ pub struct RunEnv {
     pub chatgpt_token: String,
     pub chatgpt_account: String,
     pub grok: Option<GrokSettings>,
+    /// Owner permission for this Grok agent visit to move the selected device.
+    pub allow_movement: bool,
+    /// Also play on the negotiated RTC speaker of a fixed camera.
+    pub allow_talkback: bool,
     pub relay: Option<RelayConfig>,
     /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
     pub voice_folder: Option<PathBuf>,
@@ -274,13 +293,13 @@ impl RunEnv {
         if !file_name(&model_runtime) {
             return Err(wrong("MODEL_RUNTIME", "is not a model's name"));
         }
-        let talks = matches!(model_runtime.as_str(), GPT_LIVE | GROK_VOICE);
+        let talks = matches!(model_runtime.as_str(), GPT_LIVE | GROK_VOICE | GROK_AGENT);
         let sign_in = |variable| if talks { Ok(String::new()) } else { need(variable) };
-        let grok = if model_runtime == GROK_VOICE {
+        let grok = if matches!(model_runtime.as_str(), GROK_VOICE | GROK_AGENT) {
             if loopback.is_some() {
                 return Err(wrong("MODEL_RUNTIME", "would contact an external voice service in a loopback test"));
             }
-            Some(GrokSettings::read(&get)?)
+            Some(GrokSettings::read(&get, model_runtime == GROK_AGENT)?)
         } else {
             None
         };
@@ -307,6 +326,8 @@ impl RunEnv {
             ask_for_name: config.ask_for_name,
             api_url: address("PORTOS_API_URL")?,
             model_url: if talks { String::new() } else { address("MODEL_URL")? },
+            allow_movement: model_runtime == GROK_AGENT && config.voice.allow_movement,
+            allow_talkback: model_runtime == GROK_AGENT || model_runtime == GROK_VOICE && config.voice.allow_talkback,
             model_runtime,
             folder: need("AGENT_FOLDER")?.into(),
             portos_token: need("PORTOS_TOKEN")?,
@@ -314,7 +335,8 @@ impl RunEnv {
             chatgpt_token: sign_in("CHATGPT_ACCESS_TOKEN")?,
             chatgpt_account: sign_in("CHATGPT_ACCOUNT_ID")?,
             grok,
-            relay: relay(&need("RELAY_CREDENTIALS")?)?,
+            // The service omits the variable when there is no viewer relay.
+            relay: get("RELAY_CREDENTIALS").as_deref().map(relay).transpose()?.flatten(),
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             microphone: on("MICROPHONE")?,
             // What a visitor says and does is not kept.
@@ -532,6 +554,39 @@ mod tests {
     }
 
     #[test]
+    fn only_the_explicit_agent_runtime_grants_device_tools() {
+        let mut vars = variables();
+        for name in ["MODEL_URL", "CHATGPT_ACCESS_TOKEN", "CHATGPT_ACCOUNT_ID"] {
+            vars.remove(name);
+        }
+        vars.extend([("MODEL_RUNTIME", GROK_AGENT.into()), ("RECORDING", "on".into())]);
+        assert_eq!(read(&vars, false).unwrap_err().variable, "XAI_API_KEY");
+        vars.insert("XAI_API_KEY", "SECRETagent".into());
+        let env = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(env.secrets().contains(&"SECRETagent") && !format!("{env:?}").contains("SECRET"));
+        assert!(!env.recording && env.model_url.is_empty() && env.chatgpt_token.is_empty() && env.chatgpt_account.is_empty());
+        assert!(!env.allow_movement && env.allow_talkback);
+        assert_eq!(env.grok.and_then(|s| s.agent).as_deref(), Some(grok::agent::DEFAULT_MODEL));
+        vars.insert("RUN_CONFIG", r#"{"sessionExpiresAt":"2026-12-25T18:05:00Z","allowMovement":true}"#.into());
+        assert!(read(&vars, false).unwrap_or_else(|e| unreachable!("{e}")).allow_movement);
+        assert_eq!(read(&vars, true).unwrap_err().variable, "MODEL_RUNTIME");
+        vars.insert("GROK_AGENT_MODEL", "grok-4.7-test".into());
+        let selected =
+            |vars: &HashMap<&'static str, String>| read(vars, false).unwrap_or_else(|e| unreachable!("{e}")).grok.and_then(|s| s.agent);
+        assert_eq!(selected(&vars).as_deref(), Some("grok-4.7-test"));
+        vars.insert("GROK_AGENT_MODEL", "SECRET invalid".into());
+        let error = read(&vars, false).unwrap_err();
+        assert!(error.variable == "GROK_AGENT_MODEL" && !error.to_string().contains("SECRET"));
+        vars.insert("MODEL_RUNTIME", GROK_VOICE.into());
+        assert_eq!(selected(&vars), None);
+        let audio = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(!audio.allow_movement && !audio.allow_talkback);
+        vars.insert("RUN_CONFIG", r#"{"sessionExpiresAt":"2026-12-25T18:05:00Z","allowTalkback":true,"allowMovement":true}"#.into());
+        let audio = read(&vars, false).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(audio.allow_talkback && !audio.allow_movement);
+    }
+
+    #[test]
     fn a_grok_account_requires_an_explicit_profile_and_never_falls_back_to_a_key() {
         let mut vars = variables();
         vars.extend([("MODEL_RUNTIME", GROK_VOICE.into()), ("GROK_AUTH", "account".into())]);
@@ -622,5 +677,14 @@ mod tests {
         let mut vars = variables();
         vars.insert("RELAY_CREDENTIALS", r#"{"iceServers":[]}"#.into());
         assert!(read(&vars, false).is_ok_and(|e| e.relay.is_none()));
+        vars.remove("RELAY_CREDENTIALS");
+        for name in ["MODEL_URL", "CHATGPT_ACCESS_TOKEN", "CHATGPT_ACCOUNT_ID"] {
+            vars.remove(name);
+        }
+        vars.insert("XAI_API_KEY", "SECRETvoice".into());
+        for runtime in [GROK_AGENT, GROK_VOICE] {
+            vars.insert("MODEL_RUNTIME", runtime.into());
+            assert!(read(&vars, false).is_ok_and(|e| e.relay.is_none() && e.grok.is_some()));
+        }
     }
 }

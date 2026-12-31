@@ -36,9 +36,12 @@ app.run()
 
 
 def smoke(client, fixture):
-    def rpc(method, **body):
+    def rpc(method, *, expect_error=None, **body):
         print(json.dumps(dict(id=1, method=method, params=body)), file=client.stdin, flush=True)
         reply = json.loads(client.stdout.readline())
+        if expect_error:
+            assert reply["error"]["data"]["reason"] == expect_error, reply
+            return
         if "error" in reply:
             raise RuntimeError((method, reply["error"]))
         return reply["result"]
@@ -46,6 +49,11 @@ def smoke(client, fixture):
     status = rpc("status")
     assert status["input-control-permission"] == status["screen-capture-permission"] == "granted", status
     sid = rpc("start-session")["sessionId"]
+    # Resolve names and browsers, then enforce the session before dispatch.
+    # No application is opened and the URL never leaves the machine.
+    for args in [dict(app="TextEdit"), dict(app="com.apple.TextEdit"), dict(url="https://example.invalid/")]:
+        rpc("open", sessionId=sid, expect_error="TARGET_NOT_ALLOWED", **args)
+    rpc("open", sessionId=sid, app="PortOSmissingApp-20261231", expect_error="UNKNOWN_APPLICATION")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if rpc("list-windows", sessionId=sid)["windows"]:
@@ -62,7 +70,7 @@ def smoke(client, fixture):
         raise RuntimeError("the test button did not receive the click")
     assert fixture.stdout.readline().strip() == "click verified"
     rpc("end-session", sessionId=sid)
-    print("macOS window capture, typing and click passed")
+    print("macOS app restrictions, window capture, typing and click passed")
 
 
 def main():

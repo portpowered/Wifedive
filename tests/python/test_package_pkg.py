@@ -50,7 +50,7 @@ class PkgTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
-        for name in ("portos-mac-backend", "wifedive"):
+        for name in ("portos-mac-backend", "wifedive", "portos-tray"):
             (self.build / name).write_bytes(name.encode())
         (self.build / "portos").write_bytes(b"\xcf\xfa\xed\xfe portos\r\n")
         for worker in ("portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"):
@@ -72,6 +72,7 @@ class PkgTests(unittest.TestCase):
                 "Library/LaunchDaemons/com.portoperatingsystem.portos.daemon.plist",
                 "usr/local/bin/portos",
                 "usr/local/bin/portos-mac-backend",
+                "usr/local/bin/portos-tray",
                 "usr/local/bin/wifedive",
                 "usr/local/lib/portos/managed",
                 "usr/local/lib/portos/plugins/agent/bin/codex",
@@ -107,6 +108,7 @@ class PkgTests(unittest.TestCase):
             {
                 "usr/local/bin/portos",
                 "usr/local/bin/portos-mac-backend",
+                "usr/local/bin/portos-tray",
                 "usr/local/bin/wifedive",
                 "usr/local/lib/portos/plugins/agent/bin/codex",
                 "usr/local/lib/portos/plugins/agent/bin/codex-code-mode-host",

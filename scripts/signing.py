@@ -334,9 +334,7 @@ def check_pkg(pkg: Path, platform_name: str, notary: Path, run) -> dict:
                         problems.append(f"{pkg.name} has conflicting copies of {path.name}")
                         signed = False
                     inside[path.name] = path
-            # The tray is the archive's only; the package installs the CLI and the plugins.
-            wanted = [name for name in binaries(platform_name) if name != "portos-tray"]
-            for name in wanted:
+            for name in binaries(platform_name):
                 if name not in inside:
                     problems.append(f"{pkg.name} lacks {name}")
                     signed = False

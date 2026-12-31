@@ -578,12 +578,50 @@ fn changing_voice_waits_until_the_current_session_has_ended() {
     let refused = switch();
     assert_eq!(refused.status.code(), Some(7), "{}", text(&refused));
     assert!(text(&refused).contains("VOICE_CALL_ACTIVE"));
+    let edited = portos(home).env("PORTOS_ERROR_FORMAT", "json").args(["agent", "settings", "set", "grok_voice=eve"]).output().unwrap();
+    assert_eq!(edited.status.code(), Some(7), "{}", text(&edited));
+    assert!(text(&edited).contains("VOICE_CALL_ACTIVE"));
     assert_eq!(droid(home)["session-id"], session);
     let end = control(home, "end-session", &json!({"sessionId":session}));
     assert!(end.status.success(), "{}", text(&end));
     wait_state(home, "idle");
     let switched = switch();
     assert!(switched.status.success(), "{}", text(&switched));
+}
+
+fn invalid_delegate_keeps_old_settings(th: &TestHome) {
+    for pairs in [
+        ["voice=live", "delegate_provider=grok"],
+        ["voice=off", "delegate_provider=grok"],
+        ["voice=live", "delegate_provider=off"],
+        ["voice=realtime", "delegate_provider=grok"],
+        ["voice=wifedive", "delegate_provider=grok"],
+        ["voice=grok", "grok_agent_model=https://example.invalid"],
+    ] {
+        let rejected = run(th.path(), &["agent", "settings", "set", pairs[0], pairs[1], "grok_camera=true"]);
+        assert!(!rejected.status.success(), "{pairs:?}");
+        let unchanged: Value = serde_json::from_slice(&run(th.path(), &["--json", "agent", "settings"]).stdout).unwrap();
+        assert_eq!(unchanged["voice"], "off");
+        assert_eq!(unchanged["settings"]["delegate_provider"], Value::Null);
+        assert_eq!(unchanged["settings"]["grok_camera"], Value::Null);
+    }
+}
+
+#[test]
+fn changing_the_active_grok_model_checks_the_credential_before_saving() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let changed = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok"}"#]);
+    assert!(changed.status.success(), "{}", text(&changed));
+    let change_model = portos(th.path())
+        .env("PORTOS_ERROR_FORMAT", "json")
+        .args(["agent", "settings", "set", "grok_agent_model=grok-4.7-test"])
+        .output()
+        .unwrap();
+    assert!(text(&change_model).contains("GROK_KEY_REQUIRED"), "{}", text(&change_model));
+    let settings = run(th.path(), &["--json", "agent", "settings"]);
+    assert!(settings.status.success(), "{}", text(&settings));
+    let after: Value = serde_json::from_slice(&settings.stdout).unwrap();
+    assert_eq!(after["settings"]["grok_agent_model"], Value::Null);
 }
 
 #[test]
@@ -599,6 +637,10 @@ fn grok_settings_are_independent_and_never_show_the_key() {
     assert_eq!(before["grokKeySet"], false);
     assert_eq!(before["grokAccountSet"], false);
     assert_eq!(before["defaults"]["grok_auth"], "api_key");
+    assert_eq!(before["defaults"]["delegate_provider"], "auto");
+    assert_eq!(before["defaults"]["grok_agent_model"], "grok-4.7");
+    assert_eq!(before["defaults"]["grok_local_tools"], true);
+    assert_eq!(before["defaults"]["grok_camera"], false);
     assert_eq!(before["defaults"]["grok_voice"], "eve");
     assert_eq!(before["defaults"]["grok_model"], "grok-voice-latest");
     assert_eq!(before["limits"]["grok_instructions"], 4000);
@@ -623,6 +665,8 @@ fn grok_settings_are_independent_and_never_show_the_key() {
     assert!(text(&missing).contains("GROK_KEY_REQUIRED"));
     assert_eq!(settings()["voice"], "off");
     assert_eq!(settings()["settings"]["grok_voice"], Value::Null);
+
+    invalid_delegate_keeps_old_settings(&th);
 
     // Simulate a previously verified profile. Tests never send a key over the network.
     let changed = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok"}"#]);
@@ -658,6 +702,13 @@ fn grok_settings_are_independent_and_never_show_the_key() {
     assert_eq!(grok["settings"]["grok_model"], "grok-voice-3.0");
     assert_eq!(grok["settings"]["grok_reasoning_effort"], "none");
     assert_eq!(grok["settings"]["grok_instructions"], "Use short sentences.");
+    let no_agent_account = portos(th.path())
+        .env("PORTOS_ERROR_FORMAT", "json")
+        .args(["agent", "settings", "set", "delegate_provider=chatgpt", "grok_local_tools=false"])
+        .output()
+        .unwrap();
+    assert!(text(&no_agent_account).contains("CODEX_SIGN_IN_REQUIRED"), "{}", text(&no_agent_account));
+    assert_eq!(settings()["settings"]["grok_local_tools"], Value::Null);
     let no_sign_in =
         portos(th.path()).env("PORTOS_ERROR_FORMAT", "json").args(["agent", "settings", "set", "voice=live"]).output().unwrap();
     assert!(text(&no_sign_in).contains("CODEX_SIGN_IN_REQUIRED"), "{}", text(&no_sign_in));
@@ -761,4 +812,48 @@ fn settings_from_the_cli_reach_the_droids_codex() {
         read("config.toml").contains("model_reasoning_effort = \"low\"").then_some(())
     });
     assert!(!read("AGENTS.md").contains("pirate"), "an emptied setting goes back to none");
+}
+
+#[test]
+fn skydive_switch_checks_installed_route_and_the_correct_codex_home() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let own = th.path().join("own-codex");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("auth.json"), "{}").unwrap();
+    let switch = |voice: &str| {
+        portos(th.path())
+            .env("PORTOS_ERROR_FORMAT", "json")
+            .env("CODEX_HOME", &own)
+            .args(["agent", "settings", "set", voice])
+            .output()
+            .unwrap()
+    };
+    let missing = switch("voice=wifedive");
+    assert!(text(&missing).contains("WIFEDIVE_NOT_AVAILABLE"), "{}", text(&missing));
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-skydive/plugin");
+    let bundle = th.home.plugin_dir("wifedive", "0.1.0");
+    std::fs::create_dir_all(bundle.join("bin")).unwrap();
+    for file in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(file), bundle.join(file)).unwrap();
+    }
+    let worker = workspace_bin("portos-skydive-worker");
+    std::fs::copy(&worker, bundle.join("bin").join(worker.file_name().unwrap())).unwrap();
+    std::fs::write(
+        th.home.instances_dir().join("wifedive.toml"),
+        "schema_version = 1\n[instance]\nid = \"wifedive\"\nplugin = \"wifedive\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let selected = switch("voice=wifedive");
+    assert!(selected.status.success(), "{}", text(&selected));
+    let refused = switch("voice=live");
+    assert!(text(&refused).contains("CODEX_SIGN_IN_REQUIRED"), "{}", text(&refused));
+    assert!(std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap().contains("voice = \"wifedive\""));
+    let private = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("auth.json"), "{}").unwrap();
+    let live = switch("voice=live");
+    assert!(live.status.success(), "{}", text(&live));
+    std::fs::write(own.join("fake-signed-out"), "").unwrap();
+    let refused = switch("voice=wifedive");
+    assert!(text(&refused).contains("CODEX_SIGN_IN_REQUIRED"), "{}", text(&refused));
 }

@@ -9,8 +9,13 @@ Each release also calls out every change to permissions, data retention, network
 ### Added
 
 - [Grok Voice](docs/guides/agent-avatar.md#grok-voice) in setup and Droid settings. Choose the model,
-  voice, speed, instructions and search options. The headless droid runner can use the same voice
-  implementation with `MODEL_RUNTIME=GROK_VOICE`.
+  voice, speed, background agent, instructions and search options. `wifedive grok` opens
+  the desktop droid. Its Grok delegate can run a typed task from **Ask Grok** or `--ask`, operate connected
+  devices and use explicitly permitted apps without a ChatGPT account.
+- `portos agent computer-access` and the Computer access panel grant or revoke individual
+  applications for local MCP clients. macOS can open named apps and web pages within the grant.
+- The headless runner shares the same voice and agent implementations. `GROK_VOICE` uses
+  duplex audio. `GROK_AGENT` adds observations and guarded movement during one RTC visit.
 
 - The Skydive protocol is written down for clients in other languages: `api/skydive/` has an OpenAPI file for the
   call that creates or re-establishes a session, an AsyncAPI file for every message on the data channel, and a
@@ -137,14 +142,19 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
-- Selecting Grok authorizes direct connections to xAI for key verification and speech. The agent
+- Selecting Grok authorizes direct connections to xAI for credential checks, speech and agent tasks. The agent
   plugin uses either the instance secret `xai-api-key` or a refreshable device authorization
   grant stored in `private/xai/credential`. Account sign-in contacts `auth.x.ai` and requires
   a configured public client. Grok receives microphone audio, typed prompts,
-  voice instructions and tool results. Camera and screen input stay off. Web and X search and
+  instructions and tool results. Authorized app windows and explicitly enabled camera snapshots
+  can be sent to the selected agent. First-time computer access is scoped to the computer-use
+  instance for all local MCP clients. Turning it off closes MCP desktop access even when another
+  instance prevents a full config reload. Web and X search and
   conversation resumption are enabled by default on Desktop. Resumption allows up to 30 minutes
   of server-side context retention. The shared Rust provider uses the workspace's existing HTTPS,
-  TLS, WebSocket and audio encoding dependencies. No Port OS Cloud link is required.
+  TLS, WebSocket and audio encoding dependencies. The desktop agent uses the existing local MCP
+  library to enforce tool permissions, plus `time` and `tempfile` to update local UTC monthly
+  connection totals atomically. No usage data is sent to Port OS. No cloud link is required.
 
 - With `transport=tcp`, `skydive-roborock` opens a TCP connection to the TURN relay you name. It is
   not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password

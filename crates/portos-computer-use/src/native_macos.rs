@@ -36,6 +36,7 @@ fn request<T: DeserializeOwned>(body: &Value) -> BackendResult<T> {
         Some("permission") => {
             Err(BackendError::new(BackendErrorKind::Permission, "check Screen Recording and Accessibility in System Settings"))
         }
+        Some("unknownApp") => Err(BackendError::new(BackendErrorKind::NotFound, "application is not installed or cannot open this page")),
         Some("stale") => Err(BackendError::new(BackendErrorKind::NotFound, "focus the target and observe it again")),
         Some("unsupported") => Err(unsupported()),
         Some(_) => Err(failed("operation failed")),
@@ -53,7 +54,7 @@ impl ComputerBackend for MacBackend {
             kind: "native".into(),
             operations: OPERATIONS
                 .into_iter()
-                .filter(|s| !matches!(*s, "open" | "perform-element-action" | "set-element-value"))
+                .filter(|s| !matches!(*s, "perform-element-action" | "set-element-value"))
                 .map(String::from)
                 .collect(),
             screen_capture_permission: state["screen"] == true,
@@ -84,14 +85,14 @@ impl ComputerBackend for MacBackend {
     async fn launch(&self, app_id: &str) -> BackendResult<()> {
         request::<Value>(&json!({"op":"launch","app":app_id})).map(drop)
     }
-    async fn resolve_application(&self, _: &str) -> BackendResult<AppRef> {
-        Err(unsupported())
+    async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
+        request(&json!({"op":"resolve", "name":name}))
     }
     async fn default_browser(&self) -> BackendResult<AppRef> {
-        Err(unsupported())
+        request(&json!({"op":"browser"}))
     }
-    async fn open(&self, _: &str, _: Option<&str>) -> BackendResult<()> {
-        Err(unsupported())
+    async fn open(&self, app_id: &str, url: Option<&str>) -> BackendResult<()> {
+        request::<Value>(&json!({"op":"open","app":app_id,"url":url})).map(drop)
     }
     async fn focus(&self, id: &str) -> BackendResult<()> {
         request::<Value>(&json!({"op":"focus","id":id})).map(drop)

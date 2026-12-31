@@ -60,6 +60,9 @@ pub(super) fn bind_key(identity: &OnceLock<String>, key: &str) -> Result<(), Err
 struct Call {
     id: Option<String>,
     state: State,
+    // Once the host has acted, never resume silently past a lost result
+    // or an unacknowledged request for its spoken reply.
+    returning_result: bool,
 }
 
 impl Call {
@@ -102,13 +105,25 @@ impl Call {
         unsent: &mut VecDeque<Input>,
         events: &mpsc::Sender<Event>,
     ) -> Result<(), Error> {
+        let mut acknowledge_by = None;
         loop {
             tokio::select! {
+                () = async {
+                    match acknowledge_by {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => return Err(Error::AgentOutcomeUnknown),
                 input = async {
                     if unsent.is_empty() { inputs.recv().await } else { unsent.pop_front() }
                 } => {
                     let Some(input) = input else { return Ok(()) };
-                    send(&mut stream, self.state.input(input)?).await?;
+                    let tool = matches!(&input, Input::ToolResult { .. });
+                    self.returning_result |= matches!(&input, Input::ToolResult { respond: true, .. });
+                    let message = self.state.input(input)?;
+                    if let Err(e) = send(&mut stream, message).await {
+                        return Err(if tool { Error::AgentOutcomeUnknown } else { e });
+                    }
                 }
                 event = receive(&mut stream) => {
                     let event = event?;
@@ -116,11 +131,23 @@ impl Call {
                         self.remember(&event)?;
                     } else {
                         self.state.handle(&event, events).await?;
+                        if acknowledge_by.is_some() {
+                            if event["type"] == "error" {
+                                // VAD won the race. Wait for a fresh response.create.
+                                acknowledge_by = None;
+                            } else if event["type"] == "response.created" {
+                                self.returning_result = false;
+                                acknowledge_by = None;
+                            }
+                        }
                     }
                 }
             }
             if self.state.create && !self.state.active && self.state.pending.is_empty() {
                 send(&mut stream, json!({"type":"response.create"})).await?;
+                if self.returning_result {
+                    acknowledge_by = Some(tokio::time::Instant::now() + WITHIN);
+                }
                 self.state.active = true;
                 self.state.create = false;
             }
@@ -181,6 +208,7 @@ where
     let mut attempts = 0;
     loop {
         match call.pump(stream, config, &mut inputs, &mut queued, &events).await {
+            Err(Error::Disconnected | Error::Timeout) if call.returning_result => return Err(Error::AgentOutcomeUnknown),
             Err(Error::Disconnected | Error::Timeout) if call.id.is_some() && attempts < MAX_RETRIES => {}
             done => return done,
         }
@@ -301,8 +329,8 @@ mod tests {
             send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
             assert_eq!(session.next().await.unwrap(), Event::Speech(false));
 
-            // Drop before acknowledging the result. The next connection
-            // must not submit that result or its response request again.
+            // After the reply was acknowledged, a later reconnect
+            // must not submit the result or its response request again.
             drop(peer);
             let (_, mut peer) = rx.recv().await.unwrap();
             assert_eq!(receive(&mut peer).await.unwrap(), update(&config));
@@ -312,6 +340,29 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_tool_write_or_lost_reply_is_never_silently_retried() {
+        for loss in ["write", "disconnect", "no-ack"] {
+            let (mut session, mut peer, mut attempts) = first(Config::default()).await;
+            let call = json!({"type":"function_call","name":"background_agent","arguments":"{}","call_id":"job"});
+            send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[call]}})).await.unwrap();
+            assert!(matches!(session.next().await.unwrap(), Event::ToolCall { .. }));
+            // A result larger than the pipe blocks until the peer drains it.
+            let output = json!("x".repeat(16_384));
+            session.input.send(Input::ToolResult { id: "job".into(), output, respond: true }).await.unwrap();
+            if loss != "write" {
+                assert_eq!(receive(&mut peer).await.unwrap()["item"]["call_id"], "job");
+                assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+                if loss == "disconnect" {
+                    drop(peer);
+                }
+            }
+            let terminal = timeout(WITHIN * 2, session.next()).await.unwrap();
+            assert_eq!(terminal, Err(Error::AgentOutcomeUnknown), "{loss}");
+            assert!(attempts.try_recv().is_err());
+        }
     }
 
     #[tokio::test(start_paused = true)]

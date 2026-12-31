@@ -43,6 +43,8 @@ pub enum Event {
     Speech(bool),
     TranscriptDelta(String),
     Transcript {
+        /// Identity shared with the corresponding audio, when supplied.
+        item: Option<String>,
         assistant: bool,
         text: String,
     },
@@ -64,6 +66,10 @@ pub enum Error {
     CredentialChanged,
     #[error("This xAI account or plan does not allow access to voice.")]
     PlanRefused,
+    #[error("xAI refused access to the selected Grok agent model. Check the plan and model.")]
+    AgentRefused,
+    #[error("The Grok agent stopped after starting a tool. Check what happened before repeating the task.")]
+    AgentOutcomeUnknown,
     #[error("Sign in to your Grok account in Droid settings.")]
     SignInExpired,
     #[error("Grok account sign-in was denied.")]

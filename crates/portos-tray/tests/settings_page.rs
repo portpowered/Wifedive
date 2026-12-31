@@ -77,7 +77,7 @@ impl Tray {
         self.commands.lock().unwrap().push(command.clone());
         match command {
             SettingsCommand::Load => settings::load(&self.cli, &self.home, &self.agents),
-            SettingsCommand::GrokKey(key) => settings::grok::verify(&self.cli, &self.home, &key),
+            SettingsCommand::GrokKey(key, access) => settings::grok::verify_for(&self.cli, &self.home, &key, &access),
             SettingsCommand::Save(changes) => settings::save(&self.cli, &self.home, &self.agents, &changes),
             _ => json!({}),
         }
@@ -272,29 +272,14 @@ fn has_rows_and_no_descriptions(page: &mut Cdp) {
     assert!(padding.as_f64().unwrap() >= 32.0, "the caret's room: {padding}");
 }
 
-/// The voice model: an unset droid shows its default, GPT Live. Skydive hides GPT Live's own
-/// settings and is saved; so is GPT Live again.
+/// An unset droid shows its default, GPT Live. A profile without the
+/// separate Skydive worker cannot switch into a broken call route.
 fn picks_the_voice_model(page: &mut Cdp, th: &TestHome) {
     assert_eq!(eval(page, "document.getElementById('voice').value"), "live");
     assert_eq!(
-        eval(page, "[...document.getElementById('voice').options].map((o) => [o.value, o.textContent])"),
-        json!([["wifedive", "Skydive"], ["live", "GPT Live"], ["realtime", "GPT Realtime"], ["grok", "Grok Voice (xAI)"], ["off", "Off"]])
+        eval(page, "[...document.getElementById('voice').options].map((o) => [o.value, o.disabled])"),
+        json!([["wifedive", true], ["live", false], ["realtime", false], ["grok", false], ["off", false]])
     );
-    set(page, "voice", &json!("wifedive"));
-    let shown = "['voice_name', 'live_instructions', 'model', 'camera', 'session_idle_seconds', 'sounds'].map((id) => document.getElementById(id).closest('.setting, .block').getClientRects().length > 0)";
-    assert_eq!(eval(page, shown), json!([false, false, false, false, false, true]));
-    eval(page, "document.getElementById('save').click()");
-    until(page, "document.getElementById('status').textContent === 'Saved — applies to your next call'", Duration::from_secs(30));
-    assert_eq!(first_run::droid_config(&th.home).unwrap()["voice"], "wifedive");
-    set(page, "voice", &json!("live"));
-    assert_eq!(eval(page, shown), json!([true, true, true, true, true, true]));
-    eval(page, "document.getElementById('save').click()");
-    until(
-        page,
-        "document.getElementById('save').disabled && document.getElementById('status').textContent.startsWith('Saved')",
-        Duration::from_secs(30),
-    );
-    wait_for_gpt_live(th);
     picks_realtime_and_off(page, th);
     picks_grok_and_back(page, th);
 }
@@ -358,6 +343,7 @@ fn picks_grok_and_back(page: &mut Cdp, th: &TestHome) {
     eval(page, "document.getElementById('form').scrollTop = 0");
     browser::screenshot(page, "grok-settings", Some((600, 920)));
     checks_grok_key_before_switching(page, th);
+    picks_background_agent(page);
     let switches = ["grok_web_search", "grok_x_search", "grok_live_transcript", "grok_resumption"];
     for id in switches {
         assert_eq!(eval(page, &format!("document.getElementById('{id}').checked")), true);
@@ -383,16 +369,25 @@ fn picks_grok_and_back(page: &mut Cdp, th: &TestHome) {
     set(page, "grok_model", &json!("grok-voice-3.0"));
     set(page, "grok_reasoning_effort", &json!("high"));
     set(page, "grok_instructions", &json!("Answer briefly."));
+    set(page, "grok_agent_instructions", &json!("Check the result."));
+    set(page, "grok_agent_model", &json!("grok-4.7-fast"));
+    set(page, "grok_camera", &json!(true));
+    set(page, "grok_local_tools", &json!(false));
     set(page, "voice", &json!("live"));
     assert_eq!(eval(page, "document.getElementById('voice_name').value"), "juniper");
     set(page, "voice", &json!("grok"));
     assert_eq!(eval(page, "document.getElementById('grok_voice').value"), "ara");
+    verify_model_switch(page, th);
     let grok = save_and_read(page, th);
     assert_eq!(grok["voice"], "grok");
     assert_eq!(grok["grok_voice"], "ara");
     assert_eq!(grok["grok_model"], "grok-voice-3.0");
     assert_eq!(grok["grok_reasoning_effort"], "high");
     assert_eq!(grok["grok_instructions"], "Answer briefly.");
+    assert_eq!(grok["grok_agent_instructions"], "Check the result.");
+    assert_eq!(grok["grok_agent_model"], "grok-4.7-fast");
+    assert_eq!(grok["grok_camera"], true);
+    assert_eq!(grok["grok_local_tools"], false);
     assert_eq!(grok["voice_name"], "juniper");
     assert_eq!(grok["camera"], true, "preserve the saved GPT Live preference");
     set(page, "voice", &json!("live"));
@@ -408,6 +403,38 @@ fn picks_grok_and_back(page: &mut Cdp, th: &TestHome) {
     assert_eq!(back["voice"], "live");
     assert_eq!(back["voice_name"], "juniper");
     assert_eq!(back["grok_voice"], "ara");
+}
+
+fn verify_model_switch(page: &mut Cdp, th: &TestHome) {
+    // A different agent model needs a new check even though voice did not
+    // change. No credential is present, so this stays offline.
+    eval(page, "document.getElementById('save').click()");
+    until(page, "!document.getElementById('settings-error').hidden", Duration::from_secs(10));
+    assert_eq!(browser::error_card(page, "#settings-error")["code"], "GROK_KEY_REQUIRED");
+    let config = first_run::droid_config(&th.home).unwrap();
+    assert!(config.get("grok_agent_model").is_none());
+    assert_eq!(config["grok_voice"], "custom_123456");
+    // Model approval is simulated as it was for the speech credential.
+    let setup = run(th.path(), &["instances", "update", "agent", "--set", r#"{"grok_agent_model":"grok-4.7-fast"}"#]);
+    assert!(setup.status.success(), "{}", String::from_utf8_lossy(&setup.stderr));
+}
+
+fn picks_background_agent(page: &mut Cdp) {
+    let visible = "['grok_agent_model','grok_camera','grok_local_tools','grok_voice','model','camera','grok_web_search'].map(id => !!document.getElementById(id).getClientRects().length)";
+    assert_eq!(eval(page, "document.getElementById('delegate_provider').value"), "auto");
+    assert_eq!(eval(page, "document.getElementById('grok_agent_model').value"), "grok-4.7");
+    assert_eq!(eval(page, visible), json!([true, true, true, true, false, false, true]));
+    set(page, "delegate_provider", &json!("chatgpt"));
+    assert_eq!(eval(page, visible), json!([false, false, false, true, true, false, true]));
+    set(page, "delegate_provider", &json!("off"));
+    assert_eq!(eval(page, visible), json!([false, false, false, true, false, false, true]));
+    set(page, "delegate_provider", &json!("grok"));
+    set(page, "voice", &json!("live"));
+    assert_eq!(eval(page, visible), json!([true, true, true, false, false, false, true]));
+    set(page, "voice", &json!("off"));
+    assert_eq!(eval(page, visible), json!([true, false, true, false, false, false, true]));
+    set(page, "voice", &json!("grok"));
+    set(page, "delegate_provider", &json!("auto"));
 }
 
 fn checks_grok_key_before_switching(page: &mut Cdp, th: &TestHome) {
@@ -426,17 +453,6 @@ fn checks_grok_key_before_switching(page: &mut Cdp, th: &TestHome) {
     eval(page, "window.portosSettings({grokKey:{ok:true,voices:['eve','ara']}})");
     let voices = eval(page, "[...document.getElementById('grok_voice').options].map(o => o.value)");
     assert_eq!(voices, json!(["eve", "ara", "custom"]));
-}
-
-/// GPT Live picked again: the droid's `voice` is saved as `live` (a deadline loop: the status can
-/// show before the read-back on a slow machine).
-fn wait_for_gpt_live(th: &TestHome) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while first_run::droid_config(&th.home).unwrap().get("voice") == Some(&json!("wifedive")) {
-        assert!(std::time::Instant::now() < deadline, "GPT Live was not saved");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(first_run::droid_config(&th.home).unwrap()["voice"], "live");
 }
 
 /// The quiet time is put in its range; − and + step it by 5 seconds.
@@ -528,7 +544,7 @@ fn grok_account_checks_before_switching_and_discards_cancelled_approvals() {
     assert_eq!(eval(&mut page, save), true);
     let sign_in = "document.getElementById('grok-sign-in').click()";
     eval(&mut page, sign_in);
-    assert_eq!(eval(&mut page, last), json!({"cmd":"grok-sign-in"}));
+    assert_eq!(eval(&mut page, last), json!({"cmd":"grok-sign-in","speech":true,"agentModel":"grok-4.7"}));
     eval(&mut page, "window.portosSettings({grokAccount:{phase:'device',url:'https://auth.x.ai/device',code:'DEMO-CODE'}})");
     keeps_to_the_type_scale(&mut page, "Grok account");
     browser::screenshot(&mut page, "grok-account", Some((600, 920)));

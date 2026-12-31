@@ -198,7 +198,7 @@ async fn surface_streams_and_its_button_becomes_a_turn() {
 
     let click = br#"{"surfaceId":"kitchen","componentId":"off"}"#;
     let (asked, answered) = tokio::join!(request(&server, "POST", "/v1/surface/action", click), async {
-        let AvatarRequest::Action { text, reply } = next_request(&mut rx).await else { panic!("not an action") };
+        let AvatarRequest::Action { text, external: false, reply } = next_request(&mut rx).await else { panic!("not an action") };
         assert!(text.starts_with("Screen action turn-off on surface kitchen."), "{text}");
         reply.send(Ok(())).unwrap();
     });

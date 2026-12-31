@@ -1,0 +1,202 @@
+//! One background task at a time. Poll it beside the voice transport so cancellation drops
+//! its HTTP request and its access to the device before the visit can continue.
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_voice::grok::agent::{self, Output, Tools};
+use portos_voice::{Error, Input, MAX_TEXT_BYTES};
+use serde_json::{Value, json};
+
+/// The host owns the device and the authority to use it. Every hold or cancellation
+/// invalidates the current permit permanently, including across a quick handback.
+pub trait VoiceDevice: Send + Sync {
+    fn permit(&self) -> Option<u64>;
+    /// Discard buffered playback when the user speaks over it.
+    fn clear_audio(&self);
+    /// None means the device could not play the greeting.
+    fn greeting_drained(&self) -> Option<bool>;
+    /// Whether speech must be heard during playback so a person can stop motion.
+    fn duplex(&self) -> bool {
+        false
+    }
+    /// Timestamp of the last device microphone frame forwarded to the voice.
+    fn listening(&self, _heard: Option<std::time::Instant>) {}
+    /// Audio-only devices have no motion or tools.
+    fn stop(&self) {}
+    fn tools(&self, _permit: u64) -> Option<VoiceTools> {
+        None
+    }
+    /// A lost device reply overrides any success claimed by the model.
+    fn outcome_unknown(&self) -> bool {
+        false
+    }
+}
+
+// Erase the concrete host type at the Model boundary. Keep borrowing the tools until
+// each call completes so two commands cannot run concurrently.
+type Answer<'a> = Pin<Box<dyn Future<Output = Output> + Send + 'a>>;
+
+trait Host: Send {
+    fn definitions(&self) -> Vec<Value>;
+    fn invoke<'a>(&'a mut self, name: &'a str, arguments: Value) -> Answer<'a>;
+}
+
+impl<T: Tools> Host for T {
+    fn definitions(&self) -> Vec<Value> {
+        Tools::definitions(self)
+    }
+
+    fn invoke<'a>(&'a mut self, name: &'a str, arguments: Value) -> Answer<'a> {
+        Box::pin(self.call(name, arguments))
+    }
+}
+
+/// The tools authorized for a single agent task.
+pub struct VoiceTools(Box<dyn Host>);
+
+impl VoiceTools {
+    pub fn new(tools: impl Tools + 'static) -> Self {
+        Self(Box::new(tools))
+    }
+}
+
+impl Tools for VoiceTools {
+    fn definitions(&self) -> Vec<Value> {
+        self.0.definitions()
+    }
+
+    async fn call(&mut self, name: &str, arguments: Value) -> Output {
+        self.0.invoke(name, arguments).await
+    }
+}
+
+type Work = Pin<Box<dyn Future<Output = Result<String, Error>> + Send>>;
+pub(super) type Delegate = Arc<dyn Fn(String, VoiceTools) -> Work + Send + Sync>;
+
+struct Job {
+    id: String,
+    permit: u64,
+    unknown_before: bool,
+    work: Work,
+}
+
+pub(super) struct Background {
+    device: Arc<dyn VoiceDevice>,
+    delegate: Delegate,
+    job: Option<Job>,
+}
+
+pub(super) fn functions() -> [Value; 2] {
+    [
+        agent::background_tool(),
+        json!({
+            "type":"function","name":"stop_device",
+            "description":"Immediately stop this device and cancel the current task. Use when asked to stop or unsure.",
+            "parameters":{"type":"object","properties":{},"additionalProperties":false}
+        }),
+    ]
+}
+
+fn result(id: String, output: Value, respond: bool) -> Input {
+    Input::ToolResult { id, output, respond }
+}
+
+impl Background {
+    pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
+        Self { device, delegate, job: None }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn invalidated(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| self.device.permit() != Some(job.permit))
+    }
+
+    /// Drop a running task before acknowledging a stop or returning control to the visitor.
+    pub(super) fn cancel(&mut self) -> Option<Input> {
+        let job = self.job.take()?;
+        Some(result(job.id, json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}), false))
+    }
+
+    pub(super) fn interrupt(&mut self) -> Option<Input> {
+        if self.busy() { self.stop() } else { None }
+    }
+
+    pub(super) fn stop(&mut self) -> Option<Input> {
+        self.device.stop();
+        self.cancel()
+    }
+
+    pub(super) fn handle(
+        background: &mut Option<Self>,
+        id: String,
+        name: &str,
+        args: &Value,
+        send: impl Fn(Input) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let reply = match (name, background) {
+            ("stop_device", Some(agent)) => {
+                if let Some(cancelled) = agent.stop() {
+                    send(cancelled)?;
+                }
+                result(id, json!({"stop_requested":true}), true)
+            }
+            ("background_agent", Some(agent)) => {
+                let Some(reply) = agent.start(id, args) else { return Ok(()) };
+                reply
+            }
+            _ => result(id, json!({"error":"unknown tool"}), true),
+        };
+        send(reply)
+    }
+
+    /// No unbounded queue of commands. A new request must be made after a task is done.
+    pub(super) fn start(&mut self, id: String, arguments: &Value) -> Option<Input> {
+        let reject = |reason: &str| json!({"error":reason});
+        let task = arguments["task"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_TEXT_BYTES && arguments.as_object().is_some_and(|m| m.len() == 1));
+        let Some(task) = task else {
+            return Some(result(id, reject("Provide a single non-empty task."), true));
+        };
+        if self.busy() {
+            return Some(result(id, reject("A task is already running. Wait for its result."), false));
+        }
+        let Some(permit) = self.device.permit() else {
+            return Some(result(id, reject("The device is unavailable. Do not retry."), false));
+        };
+        let Some(tools) = self.device.tools(permit) else {
+            return Some(result(id, reject("No device tools."), true));
+        };
+        let work = (self.delegate)(task.to_owned(), tools);
+        let work =
+            Box::pin(async move { tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err(Error::AgentOutcomeUnknown)) });
+        self.job = Some(Job { id, permit, unknown_before: self.device.outcome_unknown(), work });
+        None
+    }
+
+    /// Only the original task has a result to speak. While held, never report a stale success.
+    pub(super) async fn next(background: &mut Option<Self>) -> Input {
+        let Some(this) = background else { return std::future::pending().await };
+        let Some(job) = &mut this.job else { return std::future::pending().await };
+        let answer = job.work.as_mut().await;
+        let done = if !job.unknown_before && this.device.outcome_unknown() { Err(Error::AgentOutcomeUnknown) } else { answer };
+        let id = std::mem::take(&mut job.id);
+        let valid = this.device.permit() == Some(job.permit);
+        this.job = None;
+        let output = match done {
+            Ok(text) if valid => json!({"result":text}),
+            Err(e) if valid => {
+                this.device.stop();
+                json!({"error":e.to_string(),"retry":false})
+            }
+            _ => json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}),
+        };
+        result(id, output, valid)
+    }
+}

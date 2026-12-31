@@ -1,7 +1,6 @@
-//! The input line under the droid with `voice = "wifedive"`
-//! (`assets/inputline.js`): what the page shows of it ([`Line`], in each
-//! frame) and its three commands, `POST /v1/say` (the typed text, into the
-//! call), `POST /v1/mic` (`on` or `off`) and `POST /v1/stop` (end the call).
+//! The input line under the droid (`assets/inputline.js`). The Wifedive
+//! call link handles all three commands. A local delegate uses session-
+//! scoped `/v1/say` and `/v1/stop`, with Talk opening a voice call explicitly.
 
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -12,10 +11,13 @@ use super::{AvatarRequest, SAY_TIMEOUT, Shared, http};
 /// The most bytes of typed text `/v1/say` takes.
 pub const MAX_SAY: usize = 4096;
 
-/// The input line, in every frame with `voice = "wifedive"` and in none
-/// with another voice ([`super::Frame::line`]).
+/// The input line in [`super::Frame::line`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
 pub struct Line {
+    /// For local tasks, the page echoes the current scope. It changes on
+    /// both opening and closing a session, including between idle frames.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<u64>,
     /// The microphone is on: the line shows the level meter and Stop
     /// instead of the microphone.
     pub mic: bool,
@@ -70,9 +72,11 @@ pub fn request(path: &str, body: &[u8]) -> Option<Result<Command, Refused>> {
 /// (for `/v1/say`, once the text went into the call), 400 or 413 for a
 /// refused body, 503 when the worker is gone or did not send the text.
 /// False, with nothing sent, when `path` is not one of the line's.
-pub(super) async fn answer(stream: &mut TcpStream, shared: &Shared, path: &str, body: &[u8]) -> bool {
-    let Some(command) = request(path, body) else { return false };
+pub(super) async fn answer(stream: &mut TcpStream, shared: &Shared, head: &http::Head, body: &[u8]) -> bool {
+    let Some(command) = request(&head.path, body) else { return false };
+    let scope = http::query_param(&head.query, "line");
     let status = match command {
+        Ok(command) if let Some(scope) = scope => local(shared, scope, command).await,
         Ok(Command::Say(text)) => said(shared, text).await,
         Ok(Command::Mic(on)) => forwarded(shared.forward(AvatarRequest::Mic { on }).await),
         Ok(Command::Stop) => forwarded(shared.forward(AvatarRequest::Stop).await),
@@ -81,6 +85,19 @@ pub(super) async fn answer(stream: &mut TcpStream, shared: &Shared, path: &str, 
     };
     http::status(stream, status).await;
     true
+}
+
+async fn local(shared: &Shared, scope: &str, command: Command) -> u16 {
+    let Ok(scope) = scope.parse() else { return 400 };
+    let (reply, accepted) = oneshot::channel();
+    if !shared.forward(AvatarRequest::LocalLine { scope, command, reply }).await {
+        return 503;
+    }
+    match timeout(super::FORWARD_TIMEOUT, accepted).await {
+        Ok(Ok(true)) => 204,
+        Ok(Ok(false)) => 409,
+        _ => 503,
+    }
 }
 
 fn forwarded(ok: bool) -> u16 {

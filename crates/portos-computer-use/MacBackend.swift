@@ -175,6 +175,55 @@ func input(_ request: Object, _ w: Window) {
     }
 }
 
+// Names come from the application inventory. Never interpolate model input
+// into a filesystem path, shell command or launch argument.
+func application(named name: String) -> URL? {
+    if let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) {
+        return installed
+    }
+    let manager = FileManager.default
+    let name = name.lowercased()
+    let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications",
+                "/System/Applications/Utilities"].map { URL(fileURLWithPath: $0) }
+        + [manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+    for dir in dirs {
+        guard let entries = try? manager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil,
+                                                            options: [.skipsHiddenFiles]) else { continue }
+        for entry in entries where entry.pathExtension.lowercased() == "app" {
+            if entry.lastPathComponent.lowercased() == name || entry.deletingPathExtension().lastPathComponent.lowercased() == name {
+                return entry
+            }
+        }
+    }
+    return nil
+}
+
+func identify(_ url: URL?) -> Never {
+    guard let url, let id = Bundle(url: url)?.bundleIdentifier else { fail("unknownApp") }
+    finish(["appId": id, "name": url.deletingPathExtension().lastPathComponent])
+}
+
+// The engine has already checked the bundle ID against the live session.
+// Use that exact app even if the default browser changed since resolution.
+@MainActor func openApplication(_ req: Object) async {
+    let workspace = NSWorkspace.shared
+    guard let id = req["app"] as? String,
+          let target = workspace.urlForApplication(withBundleIdentifier: id),
+          Bundle(url: target)?.bundleIdentifier == id else { fail("unknownApp") }
+    do {
+        if let raw = req["url"] as? String {
+            guard #available(macOS 12, *), let page = URL(string: raw),
+                  ["http", "https"].contains(page.scheme?.lowercased() ?? ""),
+                  page.host?.isEmpty == false,
+                  workspace.urlsForApplications(toOpen: page).contains(where: { $0.standardizedFileURL == target.standardizedFileURL })
+            else { fail("unknownApp") }
+            _ = try await workspace.open([page], withApplicationAt: target, configuration: .init())
+        } else {
+            _ = try await workspace.openApplication(at: target, configuration: .init())
+        }
+    } catch { fail("failed") }
+}
+
 @main struct Main {
     @MainActor static func main() async {
         alarm(12)
@@ -190,9 +239,14 @@ func input(_ request: Object, _ w: Window) {
         case "apps":
             var seen = Set<String>()
             finish(all.filter { seen.insert($0.id).inserted }.map { ["appId": $0.id, "name": $0.app.localizedName ?? $0.id] })
-        case "launch":
-            guard let id = req["app"] as? String, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { fail("stale") }
-            do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init()) } catch { fail("failed") }
+        case "resolve":
+            guard let name = req["name"] as? String else { fail("unknownApp") }
+            identify(application(named: name))
+        case "browser":
+            guard let scheme = URL(string: "https://example.invalid") else { fail("unknownApp") }
+            identify(NSWorkspace.shared.urlForApplication(toOpen: scheme))
+        case "launch", "open":
+            await openApplication(req)
         default:
             guard let w = all.first(where: { $0.key == key }) else { fail("stale") }
             switch req["op"] as? String {

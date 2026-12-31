@@ -1,15 +1,16 @@
 //! Optional file-backed xAI grant for trusted hosts. Each profile has its own
 //! private directory. A grant can rotate tokens but never changes accounts.
 use super::{
-    Config, Error, Event, Grok, Input, Provider,
+    Access, Config, Error, Event, Grok, Input, Provider,
     account::{self, Account},
-    resume, validate_key_async,
+    resume, validate_for_async,
 };
 use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
+    time::Duration,
 };
 use tokio::sync::mpsc;
 
@@ -43,6 +44,27 @@ fn store_lock(private: &Path) -> Result<File, Error> {
     let lock = lock_file(private, "lock")?;
     lock.try_lock().map_err(|_| Error::AccountStore)?;
     Ok(lock)
+}
+
+// A voice reconnect and a Responses request may encounter the same token
+// rotation, even from different processes. Wait asynchronously for both
+// 30-second OAuth requests plus the write, then reload under the lock.
+// Account replacement and removal still use the non-waiting locks above.
+const ROTATION_WAIT: Duration = Duration::from_secs(65);
+
+async fn reader_lock(private: &Path) -> Result<File, Error> {
+    let file = lock_file(private, "lock")?;
+    tokio::time::timeout(ROTATION_WAIT, async {
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(fs::TryLockError::Error(_)) => return Err(Error::AccountStore),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
 }
 
 // Rotation under the same grant remains possible while a call is active.
@@ -100,7 +122,7 @@ pub fn account_set(private: &Path) -> bool {
 }
 
 async fn resolve(private: &Path, rejected: Option<&Account>) -> Result<Account, Error> {
-    let lock = store_lock(private)?;
+    let lock = reader_lock(private).await?;
     let current = load(private)?;
     if rejected.is_some_and(|old| old.id != current.id) {
         return Err(Error::CredentialChanged);
@@ -137,25 +159,68 @@ fn login_error(e: Error) -> Error {
 
 /// Test a newly approved account before replacing an existing credential.
 /// A stale first bearer gets one refresh, never an API key fallback.
-pub async fn verify_grant(account: Account) -> Result<(Account, Vec<String>), Error> {
-    match validate_key_async(&account.access_token).await {
+pub async fn verify_grant(account: Account, access: &Access) -> Result<(Account, Vec<String>), Error> {
+    match validate_access(&account, access).await {
         Err(Error::Rejected) => {
             let renewed = account::refresh(&account).await?;
-            let voices = validate_key_async(&renewed.access_token).await.map_err(login_error)?;
+            let voices = validate_access(&renewed, access).await.map_err(login_error)?;
             Ok((renewed, voices))
         }
         result => Ok((account, result?)),
     }
 }
 
+async fn validate_access(account: &Account, access: &Access) -> Result<Vec<String>, Error> {
+    let mut voices = Vec::new();
+    for model in access.checks() {
+        voices = validate_for_async(&account.access_token, model).await?;
+    }
+    Ok(voices)
+}
+
 pub async fn validate_account(private: &Path) -> Result<Vec<String>, Error> {
+    validate_account_for(private, None).await
+}
+
+/// Validate the selected capability, retrying only a rejected access token.
+pub async fn validate_account_for(private: &Path, agent_model: Option<&str>) -> Result<Vec<String>, Error> {
     let account = resolve(private, None).await?;
-    match validate_key_async(&account.access_token).await {
+    match validate_for_async(&account.access_token, agent_model).await {
         Err(Error::Rejected) => {
             let renewed = resolve(private, Some(&account)).await?;
-            validate_key_async(&renewed.access_token).await.map_err(login_error)
+            validate_for_async(&renewed.access_token, agent_model).await.map_err(login_error)
         }
         result => result,
+    }
+}
+
+/// Keep a single grant across reconnects and agent steps. Only an explicit
+/// 401 may trigger a second request, after renewing that same grant.
+pub(super) struct CallGrant {
+    private: PathBuf,
+    identity: OnceLock<String>,
+    _lock: File,
+}
+
+impl CallGrant {
+    pub(super) fn open(private: PathBuf) -> Result<Self, Error> {
+        let lock = call_lock(&private, false)?;
+        Ok(Self { private, identity: OnceLock::new(), _lock: lock })
+    }
+
+    pub(super) async fn request<T, F>(&self, send: impl Fn(String) -> F) -> Result<T, Error>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
+        let account = resolve(&self.private, None).await?;
+        resume::bind_key(&self.identity, &account.id)?;
+        match send(account.access_token.clone()).await {
+            Err(Error::Rejected) => {
+                let renewed = resolve(&self.private, Some(&account)).await?;
+                send(renewed.access_token).await.map_err(login_error)
+            }
+            result => result,
+        }
     }
 }
 
@@ -175,24 +240,13 @@ impl AccountVoice {
 
 impl Provider for AccountVoice {
     async fn run(self, inputs: mpsc::Receiver<Input>, events: mpsc::Sender<Event>) -> Result<(), Error> {
-        let identity = Arc::new(OnceLock::new());
         let config = &self.config;
-        let private = self.private.as_path();
-        let _call = call_lock(private, false)?;
+        let grant = CallGrant::open(self.private)?;
         Box::pin(resume::drive(config, inputs, events, |id| {
-            let identity = Arc::clone(&identity);
-            async move {
-                let account = resolve(private, None).await?;
-                resume::bind_key(&identity, &account.id)?;
-                let provider = Grok::new(account.access_token.clone(), config.clone());
-                match provider.connect(id.clone()).await {
-                    Err(Error::Rejected) => {
-                        let renewed = resolve(private, Some(&account)).await?;
-                        Grok::new(renewed.access_token, config.clone()).connect(id).await.map_err(login_error)
-                    }
-                    result => result,
-                }
-            }
+            grant.request(move |key| {
+                let id = id.clone();
+                async move { Grok::new(key, config.clone()).connect(id).await }
+            })
         }))
         .await
     }
@@ -202,6 +256,53 @@ impl Provider for AccountVoice {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_callers_wait_for_rotation_and_reload_the_same_grant() {
+        use futures_util::FutureExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = Account {
+            id: "same".into(),
+            client_id: "test".into(),
+            access_token: "old".into(),
+            refresh_token: "offline fixture".into(),
+            expires_at: u64::MAX,
+        };
+        save(root, &old).unwrap();
+        let voice = CallGrant::open(root.to_owned()).unwrap();
+        let agent = CallGrant::open(root.to_owned()).unwrap();
+        let lock = store_lock(root).unwrap();
+        let next = Account { access_token: "next".into(), ..old.clone() };
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let rotating = tokio::spawn(rotate(root.to_owned(), lock, async move {
+            wait.await.unwrap();
+            Ok(next)
+        }));
+        let first = voice.request(|token| async move { Ok(token) });
+        let second = agent.request(|token| async move { Ok(token) });
+        let stale = resolve(root, Some(&old));
+        tokio::pin!(first, second, stale);
+        assert!((&mut first).now_or_never().is_none());
+        assert!((&mut second).now_or_never().is_none());
+        assert!((&mut stale).now_or_never().is_none());
+        assert_eq!(save(root, &old), Err(Error::CallActive));
+        assert_eq!(sign_out(root), Err(Error::CallActive));
+        release.send(()).unwrap();
+        rotating.await.unwrap().unwrap();
+        assert_eq!(first.await.unwrap(), "next");
+        assert_eq!(second.await.unwrap(), "next");
+        assert_eq!(stale.await.unwrap().access_token, "next");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_rotation_cannot_block_a_reader_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = store_lock(dir.path()).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(matches!(resolve(dir.path(), None).await, Err(Error::Timeout)));
+        assert_eq!(start.elapsed(), ROTATION_WAIT);
+    }
 
     #[tokio::test]
     async fn cancelling_the_waiter_does_not_lose_a_rotated_grant() {

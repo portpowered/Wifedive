@@ -64,15 +64,17 @@ Set up and check the droid: the voice agent with an avatar (bundled `agent` plug
 Usage: portos agent [OPTIONS] <COMMAND>
 
 Commands:
-  usage        Show ChatGPT plan usage, reset times and credits from the running droid
-  grok-login   Sign in to Grok with an X or Grok account, then select Grok Voice
-  grok-logout  Remove the Grok account credential from this profile
-  doctor       Check the selected voice runtime and plugin. Exit 69 if a requirement is missing
-  setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
-  avatar       Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
-  wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
-  settings     Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera
-  help         Print this message or the help of the given subcommand(s)
+  usage            Show ChatGPT plan usage, reset times and credits from the running droid
+  computer-access  Show computer access or change permissions for local MCP clients, including the droid
+  grok-ask         Give a task to the Grok background agent without opening a voice call
+  grok-login       Sign in to Grok with an X or Grok account, then select Grok Voice
+  grok-logout      Remove the Grok account credential from this profile
+  doctor           Check the selected voice runtime and plugin. Exit 69 if a requirement is missing
+  setup            Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
+  avatar           Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
+  wake-enroll      Teach the droid a wake word from recordings of it (WAV files, three or more work best)
+  settings         Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera
+  help             Print this message or the help of the given subcommand(s)
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -87,6 +89,39 @@ Options:
 Show ChatGPT plan usage, reset times and credits from the running droid
 
 Usage: portos agent usage [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent computer-access`
+
+```text
+Show computer access or change permissions for local MCP clients, including the droid
+
+Usage: portos agent computer-access [OPTIONS]
+
+Options:
+      --app <ID>      Replace allowed application IDs and enable computer control for all local MCP clients. Repeat for each app
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --off           Disable computer control for all local MCP clients
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent grok-ask`
+
+```text
+Give a task to the Grok background agent without opening a voice call
+
+Usage: portos agent grok-ask [OPTIONS] [TASK]
+
+Arguments:
+  [TASK]  The task. Omit to read it from standard input
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -131,6 +166,7 @@ Check the selected voice runtime and plugin. Exit 69 if a requirement is missing
 Usage: portos agent doctor [OPTIONS]
 
 Options:
+      --grok          Check only the Grok credential and plugin, without launching Codex or changing providers
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
@@ -152,6 +188,7 @@ Options:
       --copy-codex-auth  Copy your Codex sign-in (~/.codex/auth.json) to the droid instead of signing it in with a code
       --json             Print machine-readable JSON
       --force            Reinstall the plugin release even when that version is installed
+      --grok-default     Start a new droid on Grok without launching Codex. Existing settings are preserved
   -h, --help             Print help
 ```
 

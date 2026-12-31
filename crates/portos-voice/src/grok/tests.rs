@@ -89,7 +89,7 @@ async fn duplex_audio_text_interruption_and_teardown() {
         send(&mut peer, audio).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"id":"first","status":"cancelled"}})).await.unwrap();
         send(&mut peer, json!({"type":"conversation.item.input_audio_transcription.completed","transcript":"new question"})).await.unwrap();
-        assert_eq!(session.next().await.unwrap(), Event::Transcript { assistant: false, text: "new question".into() });
+        assert_eq!(session.next().await.unwrap(), Event::Transcript { item: None, assistant: false, text: "new question".into() });
         drop(session);
         assert_eq!(receive(&mut peer).await.unwrap_err(), Error::Disconnected);
     })
@@ -105,8 +105,8 @@ async fn tools_execute_once_on_completed_responses_and_results_continue_the_turn
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"cancelled","output":[tool]}})).await.unwrap();
         send(&mut peer, json!({"type":"response.created","response":{"id":"next"}})).await.unwrap();
-        send(&mut peer, json!({"type":"response.output_audio_transcript.done","transcript":"OK"})).await.unwrap();
-        assert_eq!(session.next().await.unwrap(), Event::Transcript { assistant: true, text: "OK".into() });
+        send(&mut peer, json!({"type":"response.output_audio_transcript.done","item_id":"item-1","transcript":"OK"})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::Transcript { item: Some("item-1".into()), assistant: true, text: "OK".into() });
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[tool]}})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::ToolCall { id: "job".into(), name: "jump".into(), arguments: json!({}) });

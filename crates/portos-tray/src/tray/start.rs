@@ -11,6 +11,17 @@ use super::{
     page,
 };
 
+// A CLI may have provisioned a standalone droid without opening setup.
+// Let an explicit settings request through. Keep setup unfinished so a
+// normal tray launch still guides an unsigned owner through sign-in.
+fn launch_setup(home: &Home, request: instance::Request) -> bool {
+    matches!(request, instance::Request::Setup | instance::Request::Choose)
+        || (first_run::needs_setup(home)
+            && !(request == instance::Request::Show && first_run::grok_ready(home))
+            && !(request == instance::Request::Settings
+                && first_run::droid_config(home).is_some_and(|c| c.get("voice").is_some_and(|v| v == "grok"))))
+}
+
 /// Runs the tray for `home` until Quit. If a tray already runs for it,
 /// hands it `request` and returns.
 pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), String> {
@@ -36,8 +47,11 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     let p = proxy.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |e| p.send(User::Menu(e)))));
 
-    let open_setup_now = matches!(request, instance::Request::Setup | instance::Request::Choose) || first_run::needs_setup(&home);
+    let open_setup_now = launch_setup(&home, request);
     let mut tray = make_tray(home, cli, proxy, stop, rt.handle().clone())?;
+    if request == instance::Request::Show && !open_setup_now && first_run::grok_ready(&tray.home) {
+        tray.show_when_ready = Some("show-avatar");
+    }
     let mut open_usage = request == instance::Request::Usage && !open_setup_now;
     let mut open_tasks = request == instance::Request::Tasks && !open_setup_now;
     let mut first = open_setup_now;

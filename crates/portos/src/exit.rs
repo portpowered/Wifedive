@@ -151,6 +151,25 @@ mod tests {
     use portos_jsonrpc::error_codes as c;
 
     #[test]
+    fn grok_and_desktop_grants_preserve_error_reasons_and_uncertain_actions() {
+        for (code, reason, exit) in [
+            (c::UNAVAILABLE, "GROK_AGENT_REFUSED", FAILURE),
+            (c::UNAVAILABLE, "COMPUTER_PLUGIN_MISSING", FAILURE),
+            (c::UNAVAILABLE, "COMPUTER_ACCESS_WRITE", FAILURE),
+            (c::INVALID_CONFIG, "COMPUTER_ACCESS_CONFIG", INVALID_CONFIG),
+            (c::CONFLICT, "COMPUTER_ACCESS_CONFLICT", TARGET),
+            (c::DENIED, "DESKTOP_DISABLED", DENIED),
+            (c::OUTCOME_UNKNOWN, "GROK_AGENT_BUSY", OUTCOME_UNKNOWN),
+            (c::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", OUTCOME_UNKNOWN),
+        ] {
+            let error = RpcError::new(code, "droid").with_data("reason", reason.into());
+            let failure = Failure::from(error);
+            assert_eq!(failure.code, exit);
+            assert_eq!(failure.error.unwrap()["reason"], reason);
+        }
+    }
+
+    #[test]
     fn unavailable_plan_usage_is_a_typed_failure() {
         let failure = Failure::from(portos_agent::codex::usage::unavailable());
         assert_eq!(failure.code, FAILURE);

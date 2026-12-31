@@ -150,13 +150,32 @@ pub struct PortOsDriver {
     log: CommandLog,
     path: OpenPath,
     kind: Mutex<Option<DeviceKind>>,
+    fixed_speaker: bool,
+    lease: Option<Box<dyn Fn() -> Duration + Send + Sync>>,
 }
 
 impl PortOsDriver {
     /// The device behind `messenger`; `log` is told of every message sent to it.
     #[must_use]
     pub fn new(messenger: Arc<EndpointMessenger>, log: CommandLog, path: OpenPath) -> PortOsDriver {
-        PortOsDriver { messenger, log, path, kind: Mutex::new(None) }
+        PortOsDriver { messenger, log, path, kind: Mutex::new(None), fixed_speaker: false, lease: None }
+    }
+
+    /// Opt into two-way audio on fixed cameras. Movement remains unavailable,
+    /// and a receive-only camera has no alternative media player.
+    #[must_use]
+    pub fn with_fixed_speaker(mut self) -> Self {
+        self.fixed_speaker = true;
+        self
+    }
+
+    /// Limit each shared media offer, including a reopen, to the time the
+    /// host still has permission to use the device. The service enforces
+    /// its own signed limit independently.
+    #[must_use]
+    pub fn with_media_lease(mut self, remaining: impl Fn() -> Duration + Send + Sync + 'static) -> Self {
+        self.lease = Some(Box::new(remaining));
+        self
     }
 
     fn kind(&self) -> Result<DeviceKind, OpenError> {
@@ -178,6 +197,18 @@ fn open_error(e: &ControllerError) -> OpenError {
     }
 }
 
+fn camera_options(remaining: Option<Duration>) -> Result<CameraOptions, OpenError> {
+    let mut options = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
+    if let Some(remaining) = remaining {
+        let seconds = u32::try_from(remaining.as_secs()).unwrap_or(u32::MAX);
+        if seconds == 0 {
+            return Err(OpenError::Refused("the media lease has expired".into()));
+        }
+        options.session_secs = options.session_secs.min(seconds);
+    }
+    Ok(options)
+}
+
 impl DeviceDriver for PortOsDriver {
     fn open(&self) -> Result<Box<dyn OpenDevice>, OpenError> {
         let kind = self.kind()?;
@@ -193,10 +224,11 @@ impl DeviceDriver for PortOsDriver {
             })
         };
         let messenger: Arc<dyn Messenger> = Arc::new(LoggedMessenger::new(Arc::clone(&self.messenger) as Arc<dyn Messenger>, log));
-        let options = CameraOptions { session: CameraSession::Shared, ..CameraOptions::default() };
+        let options = camera_options(self.lease.as_ref().map(|remaining| remaining()))?;
         let opened = match kind {
             DeviceKind::Vacuum(remote_control) => PortOsRig::start_docked(messenger, remote_control, path, &options),
             DeviceKind::PanTilt(turns_on) => PortOsRig::start_pan_tilt(messenger, path, &options).map(|rig| rig.turning_on(turns_on)),
+            DeviceKind::Fixed if self.fixed_speaker => PortOsRig::start_fixed_voice(messenger, path, &options),
             DeviceKind::Fixed => PortOsRig::start_stationary(messenger, path, &options),
         };
         let refused = refused.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -237,5 +269,24 @@ impl OpenDevice for PortOsRig {
     fn let_go(&self) {
         self.robot.disown();
         self.camera.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portos::DEFAULT_SESSION_SECS;
+
+    #[test]
+    fn each_media_offer_fits_the_hosts_remaining_permission() {
+        for (remaining, expected) in [
+            (None, DEFAULT_SESSION_SECS),
+            (Some(Duration::MAX), DEFAULT_SESSION_SECS),
+            (Some(Duration::from_millis(59_900)), 59),
+            (Some(Duration::from_secs(1)), 1),
+        ] {
+            assert!(camera_options(remaining).is_ok_and(|o| o.session_secs == expected && o.session == CameraSession::Shared));
+        }
+        assert!(matches!(camera_options(Some(Duration::from_millis(999))), Err(OpenError::Refused(_))));
     }
 }

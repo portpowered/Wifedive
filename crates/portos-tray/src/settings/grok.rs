@@ -12,10 +12,10 @@ use crate::portos::{Cli, INSTANCE};
 
 /// Explicit actions only. The page never supplies the OAuth client, the
 /// verification URL or a token. Sign-out is a separate confirmed action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountAction {
-    SignIn,
-    Verify,
+    SignIn(Option<grok::Access>),
+    Verify(Option<grok::Access>),
     Open,
     Cancel,
     Commit(u64),
@@ -26,8 +26,8 @@ impl AccountAction {
     #[must_use]
     pub fn parse(msg: &Value) -> Option<Self> {
         Some(match msg["cmd"].as_str()? {
-            "grok-sign-in" => Self::SignIn,
-            "grok-verify-account" => Self::Verify,
+            "grok-sign-in" => Self::SignIn(access(msg)),
+            "grok-verify-account" => Self::Verify(access(msg)),
             "grok-open" => Self::Open,
             "grok-cancel" => Self::Cancel,
             "grok-commit" => Self::Commit(msg["request"].as_u64()?),
@@ -35,6 +35,24 @@ impl AccountAction {
             _ => return None,
         })
     }
+}
+
+/// Settings describes the proposed selection. First-run setup always
+/// enables both Grok Voice and the default delegate for this profile.
+pub(super) fn access(msg: &Value) -> Option<grok::Access> {
+    let model = msg["agentModel"].as_str().filter(|s| !s.is_empty());
+    match (msg["speech"].as_bool()?, model) {
+        (true, Some(model)) => Some(grok::Access::Both(model.into())),
+        (true, None) => Some(grok::Access::Voice),
+        (false, Some(model)) => Some(grok::Access::Agent(model.into())),
+        (false, None) => None,
+    }
+}
+
+fn setup_access(home: &Home) -> grok::Access {
+    let config = crate::first_run::droid_config(home);
+    let model = config.as_ref().and_then(|c| c.get("grok_agent_model")).and_then(Value::as_str);
+    grok::Access::Both(model.unwrap_or(grok::agent::DEFAULT_MODEL).into())
 }
 
 /// The grant stays in native memory until the initiating window acknowledges
@@ -68,8 +86,15 @@ fn failure(e: &portos_voice::Error) -> Value {
 pub async fn authenticate(home: &Home, action: AccountAction, present: impl FnOnce(&str, &str)) -> Result<Approved, Value> {
     let private = home.private_dir();
     match action {
-        AccountAction::Verify => grok::profile::validate_account(&private).await.map(|voices| Approved { grant: None, voices }),
-        AccountAction::SignIn => sign_in(present).await,
+        AccountAction::Verify(selection) => {
+            let access = selection.unwrap_or_else(|| setup_access(home));
+            let mut voices = Vec::new();
+            for model in access.checks() {
+                voices = grok::profile::validate_account_for(&private, model).await.map_err(|e| failure(&e))?;
+            }
+            Ok(Approved { grant: None, voices })
+        }
+        AccountAction::SignIn(selection) => sign_in(present, &selection.unwrap_or_else(|| setup_access(home))).await,
         _ => Err(portos_voice::Error::InvalidInput),
     }
     .map_err(|e| failure(&e))
@@ -89,7 +114,7 @@ pub fn verification_url(url: &str) -> bool {
     crate::page::is_plain_https(url) && (url.starts_with("https://auth.x.ai/") || url.starts_with("https://accounts.x.ai/"))
 }
 
-async fn sign_in(present: impl FnOnce(&str, &str)) -> Result<Approved, portos_voice::Error> {
+async fn sign_in(present: impl FnOnce(&str, &str), access: &grok::Access) -> Result<Approved, portos_voice::Error> {
     let client = grok::profile::client_id().ok_or(portos_voice::Error::ClientRefused)?;
     let device = grok::account::begin(client).await?;
     if !verification_url(&device.url) {
@@ -97,7 +122,7 @@ async fn sign_in(present: impl FnOnce(&str, &str)) -> Result<Approved, portos_vo
     }
     present(&device.url, &device.user_code);
     let account = device.poll().await?;
-    let (account, voices) = grok::profile::verify_grant(account).await?;
+    let (account, voices) = grok::profile::verify_grant(account, access).await?;
     Ok(Approved { grant: Some(account), voices })
 }
 
@@ -129,7 +154,13 @@ impl std::fmt::Debug for Private {
 /// can replace it. A rejected replacement leaves existing calls alone.
 #[must_use]
 pub fn verify(cli: &Cli, home: &Home, key: &Private) -> Value {
-    let result = check(home, key, grok::validate_key, |key| cli.store_grok_key(key));
+    verify_for(cli, home, key, &setup_access(home))
+}
+
+/// A key used only by a background agent can be scoped to text models.
+#[must_use]
+pub fn verify_for(cli: &Cli, home: &Home, key: &Private, access: &grok::Access) -> Value {
+    let result = check(home, key, |key| access.validate(key), |key| cli.store_grok_key(key));
     json!({"grokKey": result})
 }
 
@@ -172,7 +203,11 @@ pub fn activate(cli: &Cli, home: &Home, key: &Private) -> Value {
 #[must_use]
 fn activate_verified(cli: &Cli, account: bool) -> Value {
     let auth = if account { "account" } else { "api_key" };
-    let changes = serde_json::Map::from_iter([("voice".into(), json!("grok")), ("grok_auth".into(), json!(auth))]);
+    let changes = serde_json::Map::from_iter([
+        ("voice".into(), json!("grok")),
+        ("grok_auth".into(), json!(auth)),
+        ("delegate_provider".into(), json!("auto")),
+    ]);
     if let Err(failure) = super::save_droid(cli, &changes) {
         if account {
             return json!({"grokAccount":{"phase":"error","reason":failure["error"]["reason"],"message":failure["error"]["message"]}});
@@ -185,6 +220,27 @@ fn activate_verified(cli: &Cli, account: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_and_settings_validate_every_requested_capability() {
+        use grok::Access;
+        let th = portos_testkit::TestHome::new();
+        assert_eq!(setup_access(&th.home), Access::Both(grok::agent::DEFAULT_MODEL.into()));
+        std::fs::create_dir_all(th.home.instances_dir()).unwrap();
+        std::fs::write(th.home.instances_dir().join("agent.toml"), "[config]\ngrok_agent_model = 'grok-custom'\n").unwrap();
+        assert_eq!(setup_access(&th.home), Access::Both("grok-custom".into()));
+        let model = "grok-4.7";
+        for (speech, agent, expected) in [
+            (true, None, Access::Voice),
+            (true, Some(model), Access::Both(model.into())),
+            (false, Some(model), Access::Agent(model.into())),
+        ] {
+            let request = json!({"cmd":"grok-sign-in","speech":speech,"agentModel":agent});
+            assert_eq!(access(&request), Some(expected.clone()));
+            assert_eq!(AccountAction::parse(&request), Some(AccountAction::SignIn(Some(expected))));
+        }
+        assert!(access(&json!({"speech":false})).is_none());
+    }
 
     #[test]
     fn only_committed_grants_are_saved_and_the_page_gets_no_tokens() {

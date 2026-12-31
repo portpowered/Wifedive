@@ -175,6 +175,30 @@ Not traced yet, with what each waits for: F07 (provisioning the managed Python r
 
 ### Grok Voice
 
+The ordinary workspace tests include a package-shaped launcher, the settings
+pages, local permission changes, cancellation during a pending tool call,
+connection loss while returning a result, and loopback RTC visits. No xAI
+login or physical device is needed. After a full workspace build run
+
+```sh
+cargo test -p skydive-cli --test grok
+cargo test -p portos --test computer_access
+cargo test -p portos-tray --test computer_access --test settings_page
+cargo test -p portos-agent --lib grok
+cargo test -p droid-runner --test grok
+```
+
+On a Mac with the required system permissions, `python3 scripts/test_mac_computer.py`
+uses a disposable AppKit window. It checks that other apps are denied, verifies
+a screenshot of the test window and types and clicks inside it. This is an
+explicit interactive test. Keep sensitive windows out of the way.
+
+For an optional model metadata check only, set `PORTOS_GROK_LIVE_PRIVATE` to the
+absolute path of a signed-in profile's private directory and run
+`cargo test -p portos-voice --test grok_agent_live saved_account_can_list_the_agent_model -- --ignored --exact`.
+The other ignored agent test sends a billable synthetic image and tool task.
+Do not run the ignored suite indiscriminately.
+
 Build the workspace before the process tests. Use `cargo test -p portos-voice` for synthetic
 session, device grant and refresh tests. The avatar browser test (`cargo test -p portos-agent --test pcm`)
 uses a synthetic microphone and verifies playback, interruption, reconnect and teardown.

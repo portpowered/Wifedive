@@ -62,8 +62,8 @@ impl Runtime {
     }
 
     /// Loads configuration and converges running instances onto it.
-    /// Serialized: concurrent calls run one after another. An invalid
-    /// configuration changes nothing and keeps the last accepted state.
+    /// Serialized: concurrent calls run one after another. Invalid snapshots
+    /// keep the last accepted state, except for revoking MCP desktop access.
     ///
     /// `only` limits which instances may be started (one-shot runs).
     pub async fn reconcile(&self, only: Option<&BTreeSet<String>>) -> Result<ReconcileReport, ConfigIssues> {
@@ -80,7 +80,22 @@ impl Runtime {
             }
             Ok(desired)
         })
-        .await?;
+        .await;
+        let desired = match desired {
+            Ok(d) => d,
+            Err(issues) => {
+                // A broken neighboring instance cannot keep the desktop open
+                // after the user turns access off. Accept only a revocation
+                // from a valid portos.toml. A grant still needs a valid snapshot.
+                let home = self.home.clone();
+                if off_thread(move || portos_config::load_config(&home).is_ok_and(|c| !c.mcp.allow_computer_use)).await
+                    && let Some(active) = self.last_desired.write().await.as_mut()
+                {
+                    active.config.mcp.allow_computer_use = false;
+                }
+                return Err(issues);
+            }
+        };
         self.known_good.store(false, Ordering::SeqCst);
         let revisions = revisions(&desired);
         let report = self.apply(desired, only).await;

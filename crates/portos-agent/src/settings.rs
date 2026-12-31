@@ -92,6 +92,11 @@ pub struct Settings {
     /// `None` keeps GPT-Live's account voice (and the Realtime API's `marin`).
     pub voice_name: Option<String>,
     /// Kept separately so changing the voice provider preserves each choice.
+    pub delegate_provider: String,
+    pub grok_agent_model: Option<String>,
+    pub grok_agent_instructions: Option<String>,
+    pub grok_local_tools: bool,
+    pub grok_camera: bool,
     pub grok_auth: String,
     pub grok_voice: Option<String>,
     pub grok_model: Option<String>,
@@ -167,18 +172,42 @@ fn path(config: &Value, key: &str) -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Resolve the per-call backend independently of the speech provider.
+    #[must_use]
+    pub fn grok_agent(&self) -> bool {
+        match self.voice {
+            Voice::Grok => matches!(self.delegate_provider.as_str(), "auto" | "grok"),
+            Voice::Live | Voice::Off => self.delegate_provider == "grok",
+            Voice::Realtime | Voice::Wifedive => false,
+        }
+    }
+
+    #[must_use]
+    pub fn uses_grok(&self) -> bool {
+        self.voice == Voice::Grok || self.grok_agent()
+    }
+
+    #[must_use]
+    pub fn needs_codex(&self) -> bool {
+        match self.voice {
+            Voice::Grok => self.delegate_provider == "chatgpt",
+            Voice::Off => !self.grok_agent(),
+            _ => true,
+        }
+    }
+
     /// The call opens the camera and the brain has the `camera` tool:
     /// `camera` with a call the page makes ([`Voice::codex_call`]).
     #[must_use]
     pub fn sees(&self) -> bool {
-        self.camera && self.voice.codex_call()
+        if self.grok_agent() { self.grok_camera && self.voice != Voice::Off } else { self.camera && self.voice.codex_call() }
     }
 
     /// The brain hears the call directly: `direct_speech` on a GPT-Live
     /// call. The Realtime API (`voice = "realtime"`) answers itself.
     #[must_use]
     pub fn direct(&self) -> bool {
-        self.direct_speech && self.voice == Voice::Live
+        (self.direct_speech || self.grok_agent()) && self.voice == Voice::Live
     }
 
     /// The page also sends the realtime model camera stills when the user
@@ -238,6 +267,20 @@ impl Settings {
 
     pub fn from_config(config: &Value) -> Result<Self, RpcError> {
         let (voice, voice_name) = Self::voice_config(config)?;
+        let delegate_provider = checked_text(config, "delegate_provider")?.unwrap_or_else(|| "auto".into());
+        let supported = match voice {
+            Voice::Grok => true,
+            Voice::Live | Voice::Off => delegate_provider != "off",
+            Voice::Realtime => matches!(delegate_provider.as_str(), "chatgpt" | "auto"),
+            Voice::Wifedive => delegate_provider == "auto",
+        };
+        if !supported {
+            return Err(invalid_setting(crate::editable::Invalid {
+                key: "delegate_provider".to_owned(),
+                reason: "DELEGATE_PROVIDER_INVALID",
+                message: "This voice does not support that agent. Set delegate_provider=auto or select Grok Voice.".into(),
+            }));
+        }
         let (wake_engine, wake_model, wake_threshold) = Self::wake_config(config)?;
         let avatar = match text(config, "avatar").as_deref() {
             None | Some("window") => AvatarMode::Window,
@@ -256,9 +299,16 @@ impl Settings {
         let live_instructions = checked_text(config, "live_instructions")?;
         let codex_instructions = checked_text(config, "codex_instructions")?;
         let reasoning_effort = checked_text(config, "codex_reasoning_effort")?;
-        for key in
-            ["grok_session_idle_seconds", "grok_speed", "grok_live_transcript", "grok_resumption", "grok_web_search", "grok_x_search"]
-        {
+        for key in [
+            "grok_camera",
+            "grok_local_tools",
+            "grok_session_idle_seconds",
+            "grok_speed",
+            "grok_live_transcript",
+            "grok_resumption",
+            "grok_web_search",
+            "grok_x_search",
+        ] {
             editable::check(key, &config[key]).map_err(|e| invalid_config(e.reason, e.message))?;
         }
         let service_tier = text(config, "codex_service_tier");
@@ -277,6 +327,11 @@ impl Settings {
             model: text(config, "model"),
             voice,
             voice_name,
+            delegate_provider,
+            grok_agent_model: checked_text(config, "grok_agent_model")?,
+            grok_agent_instructions: checked_text(config, "grok_agent_instructions")?,
+            grok_local_tools: config["grok_local_tools"].as_bool().unwrap_or(true),
+            grok_camera: config["grok_camera"].as_bool().unwrap_or(false),
             grok_auth: checked_text(config, "grok_auth")?.unwrap_or_else(|| "api_key".into()),
             grok_voice: checked_text(config, "grok_voice")?,
             grok_model: checked_text(config, "grok_model")?,

@@ -65,6 +65,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/timings.js", "text/javascript", include_bytes!("../assets/timings.js")),
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
+    ("/computer-access.js", "text/javascript", include_bytes!("../assets/computer-access.js")),
     ("/settings-wifedive.js", "text/javascript", include_bytes!("../assets/settings-wifedive.js")),
     ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
     ("/type.css", "text/css", include_bytes!("../../../assets/brand/type.css")),

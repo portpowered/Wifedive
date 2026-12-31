@@ -5,13 +5,41 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use droid_devices::{BatchLimits, Bounds, Camera, CameraFrame, Direction, MoveCmd, Moved, OpenDevice, Parts, Robot, RobotError, Speaker};
-use droid_sound::mixer::Begun;
+use droid_sound::mixer::{Begun, Mixer};
 use droid_sound::{Delivery, Desk, Voices};
 
 /// How long going home waits for a start of remote control to be answered: it may take 45 s.
 const SETTLE: Duration = Duration::from_secs(45);
 /// How long after it was sent home a device is taken to be there: not every one says so.
 const HOME_WITHIN: Duration = Duration::from_mins(10);
+
+/// The initial action can take a vacuum off its dock. It consumes its own
+/// observation and does not include the subsequent directional move.
+pub(super) const ENTERED: &str = "Remote control started. Observe again before taking a directional step.";
+pub(super) const FRESH: Duration = Duration::from_millis(crate::panel::CAMERA_LOST_MS);
+const MIC_LIVE: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct VoiceMotion {
+    heard: Option<Instant>,
+    observed: Option<Instant>,
+    dispatched: bool,
+    uncertain: bool,
+}
+
+impl VoiceMotion {
+    fn listening(&self) -> bool {
+        self.heard.is_some_and(|at| at.elapsed() < MIC_LIVE)
+    }
+
+    /// A cancelled action that may have reached the device is never
+    /// repeated. Keep that decision for the full visit, including handback.
+    fn finish(&mut self, known: bool) {
+        self.observed = None;
+        self.uncertain |= self.dispatched && !known;
+        self.dispatched = false;
+    }
+}
 
 /// Why the device may not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,12 +94,14 @@ struct Open {
     robot: Arc<dyn Robot>,
     camera: Arc<dyn Camera>,
     desk: Arc<Desk>,
+    mixer: Arc<Mixer>,
 }
 
 impl Open {
     fn new(device: &dyn OpenDevice) -> Open {
         let Parts { robot, camera, speaker } = device.parts();
-        Open { robot, camera, desk: Arc::new(Desk::new(speaker)) }
+        let mixer = Arc::new(Mixer::default());
+        Open { robot, camera, desk: Arc::new(Desk::with_mixer(Arc::clone(&mixer), speaker)), mixer }
     }
 }
 
@@ -86,6 +116,7 @@ struct State {
     last_robot: Arc<dyn Robot>,
     holds: Vec<Hold>,
     driving: Driving,
+    voice: Option<VoiceMotion>,
     /// Stops asked for so far.
     stops: u64,
     /// Entering remote control may or may not have worked: a stop must get through before it is
@@ -106,6 +137,29 @@ struct State {
 }
 
 impl State {
+    /// Consume exactly one observation at the worker's point of dispatch,
+    /// after queueing, and again for a new step following vacuum entry.
+    fn authorize(&mut self) -> Result<(), RobotError> {
+        let Some(voice) = &mut self.voice else { return Ok(()) };
+        if !self.holds.is_empty()
+            || voice.uncertain
+            || !voice.listening()
+            || voice.dispatched
+            || voice.observed.take().is_none_or(|at| at.elapsed() >= FRESH)
+            || self.open.as_ref().and_then(|o| o.camera.latest()).is_none_or(|f| !f.is_complete() || f.captured.elapsed() >= FRESH)
+        {
+            return Err(RobotError::Unavailable("No live microphone or fresh authorized view".into()));
+        }
+        voice.dispatched = true;
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            voice.finish(false);
+        }
+    }
+
     fn moving(&mut self) {
         self.may_move = true;
         self.motions += 1;
@@ -127,6 +181,9 @@ impl State {
 /// its dock.
 pub struct DeviceSlot {
     state: Mutex<State>,
+    /// Serialize a delegated button click with invalidation. The panel can ask for state
+    /// while handling a click, so never hold the state lock across a click.
+    permission: Mutex<u64>,
     bounds: Bounds,
     step_bounds: Bounds,
     batch: Option<BatchLimits>,
@@ -144,6 +201,7 @@ impl DeviceSlot {
         let open = Open::new(device);
         let robot = Arc::clone(&open.robot);
         Arc::new(DeviceSlot {
+            permission: Mutex::new(0),
             bounds: robot.bounds(),
             step_bounds: robot.step_bounds(),
             batch: robot.batch_limits(),
@@ -159,6 +217,7 @@ impl DeviceSlot {
                 last_robot: Arc::clone(&robot),
                 holds: Vec::new(),
                 driving: Driving::Off,
+                voice: None,
                 stops: 0,
                 unsure: false,
                 away: away && !stays(robot.as_ref()),
@@ -232,6 +291,21 @@ impl DeviceSlot {
         self.free_desk()?.talk(pcm)
     }
 
+    /// The mixer waits for every outgoing frame to be submitted to the RTC
+    /// writer. A lost packet, unavailable line or muted device fails closed.
+    pub(super) fn greeting_drained(&self) -> Option<bool> {
+        let state = self.state();
+        let open = state.open.as_ref()?;
+        if state.volume == 0 || !state.holds.is_empty() || !open.desk.connected() {
+            return None;
+        }
+        let drained = !open.mixer.busy();
+        if open.desk.broke_off() {
+            return None;
+        }
+        Some(drained && open.desk.delivery().frames != 0)
+    }
+
     /// How the sound went out so far, on a speaker that takes it frame by frame.
     #[must_use]
     pub fn delivery(&self) -> Delivery {
@@ -239,12 +313,81 @@ impl DeviceSlot {
         state.open.as_ref().map_or(state.delivered, |open| state.delivered + open.desk.delivery())
     }
 
+    /// A task started before a hold cannot resume after handback.
+    pub(super) fn permit(&self) -> Option<u64> {
+        let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        self.held().is_none().then_some(*permit)
+    }
+
+    pub(super) fn cancel_tasks(&self) {
+        let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        *permit += 1;
+        self.state().cancel();
+    }
+
+    pub(super) fn guard_motion(&self) {
+        self.state().voice = Some(VoiceMotion::default());
+    }
+
+    pub(super) fn uncertain(&self) -> bool {
+        self.state().voice.as_ref().is_some_and(|voice| voice.uncertain)
+    }
+
+    /// Called on every voice tick. Losing the live stop channel during
+    /// execution requires an immediate halt and cancels pending work.
+    pub(super) fn listening(&self, heard: Option<Instant>) -> bool {
+        let mut state = self.state();
+        let Some(voice) = &mut state.voice else { return false };
+        voice.heard = heard;
+        if !voice.listening() && (voice.observed.is_some() || voice.dispatched) {
+            voice.finish(false);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn voice_click(&self, token: u64, captured: Instant, action: impl FnOnce()) -> bool {
+        let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        if *permit != token || self.held().is_some() || captured.elapsed() >= FRESH {
+            return false;
+        }
+        {
+            let mut state = self.state();
+            let Some(voice) = &mut state.voice else { return false };
+            if voice.uncertain || voice.dispatched || !voice.listening() {
+                return false;
+            }
+            voice.observed = Some(captured);
+        }
+        action();
+        true
+    }
+
+    pub(super) fn finish_step(&self, known: bool) {
+        if let Some(voice) = &mut self.state().voice {
+            voice.finish(known);
+        }
+    }
+
+    /// Execute only a non-blocking panel action. The worker sending it checks holds again.
+    pub(super) fn while_permitted(&self, token: u64, action: impl FnOnce()) -> bool {
+        let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        if *permit != token || self.held().is_some() {
+            return false;
+        }
+        action();
+        true
+    }
+
     /// Turns a hold on or off; whether that changed anything. One that comes on ends all music;
     /// a sentence or a sound that has started plays to its end.
     pub fn hold(&self, hold: Hold, on: bool) -> bool {
+        let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state();
         let was = state.holds.contains(&hold);
         if on && !was {
+            *permit += 1;
+            state.cancel();
             state.holds.push(hold);
             // With the state locked: no key can start in between.
             if hold.silences()
@@ -286,6 +429,11 @@ impl DeviceSlot {
         if self.can_leave() {
             self.state().away = true;
         }
+    }
+
+    /// The next driver owns the vacuum's position. Do not dock it on their behalf.
+    pub(super) fn relinquish_docking(&self) {
+        self.state().away = false;
     }
 
     /// Leaves remote control, if it was entered: somebody else has had it since.
@@ -382,7 +530,11 @@ impl DeviceSlot {
 
     /// Sends something that moves the device.
     fn sending<T>(&self, send: impl FnOnce() -> Result<T, RobotError>) -> Result<T, RobotError> {
-        self.state().moving();
+        {
+            let mut state = self.state();
+            state.authorize()?;
+            state.moving();
+        }
         let sent = send();
         let mut state = self.state();
         // Its reply may come after a stop that it overtook on the way.
@@ -442,6 +594,12 @@ impl DeviceSlot {
             let started = stopped.and_then(|()| {
                 let mut state = self.state();
                 state.unsure = false;
+                if self.can_leave()
+                    && let Err(error) = state.authorize()
+                {
+                    state.driving = Driving::Off;
+                    return Err(error);
+                }
                 before = Some((state.away, state.may_move, state.homeward.take()));
                 // It leaves its dock before the answer comes.
                 state.away |= self.can_leave();
@@ -453,10 +611,15 @@ impl DeviceSlot {
             state.driving = if started.is_ok() { Driving::On } else { Driving::Off };
             match &started {
                 Ok(()) => state.moving(),
+                Err(_) if before.is_none() && state.voice.is_some() => {}
                 // Nothing was sent: the device is where it was, unless a person has moved it since.
                 Err(RobotError::NotSignedIn(_) | RobotError::LinkRevoked(_) | RobotError::OutOfTime(_) | RobotError::Stationary) => {
                     if let Some((away, may_move, homeward)) = before {
-                        state.away = away || (self.can_leave() && state.holds.contains(&Hold::TakenOver));
+                        state.away = if state.voice.is_some() && state.holds.contains(&Hold::TakenOver) {
+                            false
+                        } else {
+                            away || (self.can_leave() && state.holds.contains(&Hold::TakenOver))
+                        };
                         state.may_move = may_move;
                         state.homeward = homeward;
                     }
@@ -470,6 +633,9 @@ impl DeviceSlot {
             started?;
             if state.stops != stops {
                 return Err(RobotError::NotCarriedOut("stopped before it began".into()));
+            }
+            if self.can_leave() && state.voice.is_some() {
+                return Err(RobotError::NotCarriedOut(ENTERED.into()));
             }
         }
         // Entering takes a vacuum up to 20 s, and much can happen in that time.
@@ -642,5 +808,41 @@ impl Voices for DeviceSlot {
 
     fn broke_off(&self) -> bool {
         self.desk().is_some_and(|desk| desk.broke_off())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use droid_devices::DeviceDriver as _;
+    use portos_testkit::droid::ScriptedDevice;
+
+    #[test]
+    fn the_worker_rechecks_the_observed_frame_before_entry_and_the_actual_move() -> Result<(), Box<dyn std::error::Error>> {
+        let device = ScriptedDevice::new();
+        let open = device.open()?;
+        let slot = DeviceSlot::new(open.as_ref(), false);
+        slot.guard_motion();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(5);
+        while slot.latest().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        let step = MoveCmd { velocity: 0.3, omega: 0.0, duration_ms: 1000 };
+        for driving in [Driving::Off, Driving::On] {
+            slot.state().driving = driving;
+            let now = Instant::now();
+            slot.listening(Some(now));
+            assert!(slot.voice_click(0, now, || {}), "accepted at queue time");
+            // The camera continues producing fresh frames. Only the frame
+            // actually seen by the agent has aged in the work queue.
+            slot.state().voice.as_mut().ok_or("guard gone")?.observed = Some(now.checked_sub(FRESH).ok_or("clock too young")?);
+            assert!(matches!(slot.move_and_wait(1, step), Err(RobotError::Unavailable(_))));
+            assert!(!slot.away() && !slot.uncertain());
+        }
+        assert_eq!((device.count("start"), device.count("move")), (0, 0));
+        open.close();
+        Ok(())
     }
 }

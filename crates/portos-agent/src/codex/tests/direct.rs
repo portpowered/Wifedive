@@ -148,3 +148,209 @@ async fn codex_diagnostics_never_reach_the_agent_log() {
         assert!(!log.contains(secret), "Codex diagnostic leaked into the agent log");
     }
 }
+
+#[tokio::test]
+async fn grok_delegate_answers_live_without_a_codex_turn_or_screen_tool() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-direct-lines"), "first question\nsecond question").unwrap();
+    let (tx, _events) = mpsc::channel(32);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
+    brain.set_direct(true, true).await;
+    let agent: Respond =
+        Arc::new(|question| Box::pin(async move { Ok(AgentAnswer { text: format!("Answered {question}"), hang_up: false }) }));
+    let answer = brain.call_with_agent("v=0 offer", None, agent).await.unwrap();
+    assert_eq!(answer, "v=0 fake-answer");
+    let answers = lines(home.path(), "appended.jsonl", 2).await;
+    for (raw, expected) in answers.iter().zip(["Answered first question", "Answered second question"]) {
+        let value: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(value["method"], "thread/realtime/appendSpeech");
+        assert_eq!(value["text"], expected);
+    }
+    let requests = std::fs::read_to_string(home.path().join("requests.log")).unwrap();
+    for forbidden in ["turn/start", "thread/inject_items", "mcpServer/tool/call"] {
+        assert!(!requests.contains(forbidden), "{requests}");
+    }
+    brain.end_call().await;
+    brain.stop().await;
+}
+
+#[tokio::test]
+async fn grok_delegate_in_live_cancels_on_hangup() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-direct-lines"), "hold it").unwrap();
+    let (tx, _events) = mpsc::channel(32);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
+    brain.set_direct(true, false).await;
+    let (started, mut started_rx) = mpsc::channel(1);
+    let agent: Respond = Arc::new(move |_| {
+        let started = started.clone();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel::<()>();
+            let _ = started.send(rx).await;
+            std::future::pending::<()>().await;
+            drop(tx);
+            unreachable!()
+        })
+    });
+    brain.call_with_agent("v=0 offer", None, agent).await.unwrap();
+    let dropped = tokio::time::timeout(Duration::from_secs(10), started_rx.recv()).await.unwrap().unwrap();
+    brain.end_call().await;
+    assert!(tokio::time::timeout(Duration::from_secs(5), dropped).await.unwrap().is_err());
+    assert!(!home.path().join("appended.jsonl").exists());
+    brain.stop().await;
+}
+
+async fn mixed_call(home: &Path, agent: Respond) -> (CodexBrain, mpsc::Receiver<BrainEvent>) {
+    let (tx, events) = mpsc::channel(32);
+    let brain = CodexBrain::start(&fake(), home, tx, None, None, None, true).await.unwrap();
+    brain.set_direct(true, false).await;
+    brain.call_with_agent("v=0 offer", None, agent).await.unwrap();
+    (brain, events)
+}
+
+#[tokio::test]
+async fn spoken_controls_preempt_a_running_job_and_discard_queued_actions() {
+    const FIRST: &str = "Stop the music.";
+    const AFTER: &str = "Cancel my appointment.";
+    for (control, hang_up) in [
+        ("Stop!", false),
+        ("Please cancel.", false),
+        ("Hang up, please.", true),
+        ("<realtime_delegation><input>Cancel</input></realtime_delegation>\nCancel!", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let gate = home.join("fake-wait-direct-after-first");
+        std::fs::write(&gate, "").unwrap();
+        std::fs::write(home.join("fake-direct-lines"), format!("{FIRST}\nqueued action\n{control}\n{AFTER}")).unwrap();
+        let (started, mut jobs) = mpsc::unbounded_channel();
+        let agent: Respond = Arc::new(move |task| {
+            let started = started.clone();
+            Box::pin(async move {
+                let (alive, dropped) = oneshot::channel::<()>();
+                started.send((task.clone(), dropped)).unwrap();
+                if task == FIRST {
+                    std::future::pending::<()>().await;
+                }
+                drop(alive);
+                Ok(AgentAnswer { text: "Done.".into(), hang_up: false })
+            })
+        });
+        let (brain, mut events) = mixed_call(home, agent).await;
+        let limit = Duration::from_secs(10);
+        let (first, dropped) = tokio::time::timeout(limit, jobs.recv()).await.unwrap().unwrap();
+        assert_eq!(first, FIRST);
+        std::fs::remove_file(gate).unwrap();
+        assert!(tokio::time::timeout(limit, dropped).await.unwrap().is_err());
+        let mut hung_up = false;
+        loop {
+            match next_event(&mut events).await.unwrap() {
+                BrainEvent::HangUp => hung_up = true,
+                BrainEvent::Transcript { text, .. } if text == AFTER => break,
+                BrainEvent::Transcript { .. } => {}
+                event => panic!("unexpected event: {event:?}"),
+            }
+        }
+        assert_eq!(hung_up, hang_up);
+        let said = lines(home, "appended.jsonl", if hang_up { 1 } else { 2 }).await;
+        assert!(said[0].contains("may already have gone through"));
+        if !hang_up {
+            assert_eq!(jobs.try_recv().unwrap().0, AFTER);
+        }
+        brain.end_call().await;
+        brain.stop().await;
+        assert!(jobs.try_recv().is_err());
+        assert!(!requests(home).iter().any(|(_, m)| m == "turn/start" || m == "thread/inject_items"));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_handoff_interrupt_or_spoken_answer_warns_without_replaying_an_action() {
+    for (method, words, expected) in [
+        ("turn/interrupt", "<realtime_delegation><input>Act</input></realtime_delegation>\nAct", None),
+        ("thread/realtime/appendSpeech", "Act\nQueued", Some("Act")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("fake-direct-lines"), words).unwrap();
+        let refusal = json!({"method": method, "error": {"code": -32600, "message": "private server response"}});
+        std::fs::write(home.join("fake-refusal.json"), refusal.to_string()).unwrap();
+        let (started, mut jobs) = mpsc::unbounded_channel();
+        let agent: Respond = Arc::new(move |task| {
+            started.send(task).unwrap();
+            Box::pin(async { Ok(AgentAnswer { text: "Action done".into(), hang_up: false }) })
+        });
+        let (brain, mut events) = mixed_call(home, agent).await;
+        let failure = loop {
+            match next_event(&mut events).await {
+                Some(BrainEvent::Transcript { .. }) => {}
+                Some(BrainEvent::DirectFailed(error)) => break error,
+                event => panic!("missing direct failure: {event:?}"),
+            }
+        };
+        assert_eq!(failure.code, error_codes::OUTCOME_UNKNOWN);
+        assert_eq!(reason(&failure), Some(CODEX_LOST));
+        assert!(failure.message.contains("Check"));
+        assert!(!failure.message.contains("private server response"));
+        // Wait for the owner to finish retiring any interrupted worker.
+        assert!(brain.signed_in().await.unwrap());
+        brain.stop().await;
+        assert_eq!(jobs.try_recv().ok().as_deref(), expected);
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(requests(home).iter().filter(|(_, m)| m == method).count(), 1);
+        assert!(!requests(home).iter().any(|(_, m)| m == "turn/start" || m == "thread/inject_items"));
+        assert!(!home.join("appended.jsonl").exists());
+        if expected.is_some() {
+            assert_eq!(requests(home).iter().filter(|(_, m)| m == "thread/realtime/stop").count(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_confirmed_handoff_and_its_transcript_make_one_delegated_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let words = "<realtime_delegation><input>Act</input></realtime_delegation>\nAct!";
+    std::fs::write(home.join("fake-direct-lines"), words).unwrap();
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let agent: Respond = Arc::new(move |task| {
+        started.send(task).unwrap();
+        Box::pin(async { Ok(AgentAnswer { text: "Done.".into(), hang_up: false }) })
+    });
+    let (brain, _events) = mixed_call(home, agent).await;
+    lines(home, "appended.jsonl", 1).await;
+    brain.end_call().await;
+    brain.stop().await;
+    assert_eq!(jobs.try_recv().unwrap(), "Act");
+    assert!(jobs.try_recv().is_err());
+    assert_eq!(requests(home).iter().filter(|(_, m)| m == "turn/interrupt").count(), 1);
+    assert!(!requests(home).iter().any(|(_, m)| m == "turn/start" || m == "thread/inject_items"));
+}
+
+#[tokio::test]
+async fn grok_delegate_cancelled_during_chatgpt_thread_setup_never_starts_a_turn() {
+    for dropped in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let gate = home.path().join("fake-wait-thread-start");
+        std::fs::write(&gate, "").unwrap();
+        let (tx, _rx) = mpsc::channel(32);
+        let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
+        let mut pending = Box::pin(brain.turn("do not run"));
+        tokio::select! {
+            result = pending.as_mut() => panic!("turn did not wait for setup: {result:?}"),
+            _ = lines(home.path(), "threads.log", 1) => {}
+        }
+        if dropped {
+            drop(pending);
+            std::fs::remove_file(&gate).unwrap();
+        } else {
+            brain.new_thread().await;
+            std::fs::remove_file(&gate).unwrap();
+            let err = pending.await.unwrap_err();
+            assert_eq!(reason(&err), Some(TURN_CANCELLED));
+        }
+        assert_eq!(brain.turn("a new task").await.unwrap(), "You said: a new task");
+        assert_eq!(lines(home.path(), "turns.log", 1).await, ["a new task"]);
+        brain.stop().await;
+    }
+}

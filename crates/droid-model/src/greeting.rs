@@ -35,6 +35,23 @@ fn bare(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase)
 }
 
+/// Accept the default greeting or a plain first-person introduction.
+/// A quoted fragment or a denial is insufficient for a device visit.
+pub(super) fn identifies_assistant(text: &str) -> bool {
+    let normalized = text.chars().take(160).collect::<String>().to_ascii_lowercase().replace(['\'', '’'], "");
+    let mut words = normalized.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).peekable();
+    if matches!(words.peek().copied(), Some("hi" | "hey" | "hello")) {
+        words.next();
+    }
+    let introduction = match words.next() {
+        Some("i") => words.next() == Some("am"),
+        Some("im") => true,
+        Some("this") => words.next() == Some("is"),
+        _ => false,
+    };
+    introduction && matches!(words.next(), Some("an" | "your")) && words.next() == Some("automated") && words.next() == Some("assistant")
+}
+
 impl Greeting {
     pub(super) fn new(greeting: Option<String>) -> Greeting {
         let text = match greeting.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
@@ -43,6 +60,20 @@ impl Greeting {
             Some(own) => format!("{FALLBACK} {own}"),
         };
         Greeting { text, stage: Stage::First, spoke: false, heard: String::new() }
+    }
+
+    // Keep a direct identification first even if a custom greeting only
+    // mentions the required words in another context.
+    pub(super) fn for_visit(own: Option<String>) -> Self {
+        let mut greeting = Self::new(own);
+        if !identifies_assistant(&greeting.text) {
+            greeting.text = format!("{FALLBACK} {}", greeting.text);
+        }
+        greeting
+    }
+
+    pub(super) fn disclosed(&self) -> bool {
+        self.stage == Stage::Done
     }
 
     /// The model's voice was heard.
@@ -97,6 +128,18 @@ mod tests {
         assert_eq!(greeting.finished(), Verdict::Fine);
         greeting.said("Anything else.");
         assert_eq!(greeting.finished(), Verdict::Fine, "judged once");
+    }
+
+    #[test]
+    fn device_disclosure_needs_a_positive_introduction() {
+        for words in [FALLBACK, "Hi, I'm an automated assistant. How can I help?", "I’m your automated assistant."] {
+            assert!(identifies_assistant(words));
+        }
+        for words in ["I am not an automated assistant.", "Ask the automated assistant.", "I am an automated assistantship."] {
+            assert!(!identifies_assistant(words));
+            let greeting = Greeting::for_visit(Some(words.into()));
+            assert!(greeting.prompt().contains(FALLBACK));
+        }
     }
 
     #[test]

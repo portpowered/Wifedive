@@ -33,6 +33,46 @@ wifedive run --application ring --simulate --session-id demo --no-agent --view
 Close the window, press Escape or use Ctrl-C to finish. Omit `--view` for
 headless use. The panel renders independently of the monitor refresh rate.
 
+## Use Grok on your computer
+
+Use the **full desktop package** on Windows or macOS. Keep the companion
+`portos`, tray and plugins installed together. If you built the Mac app from
+source, run `sh scripts/install_wifedive_mac.sh --grok` to include them.
+The local development app opens the droid when double-clicked and uses
+`~/.portos-grok` by default. The full desktop package uses your normal
+Port OS profile. Pass `--home PATH` to choose another.
+
+1. Run `wifedive grok`. A new droid starts with Grok Voice and **Same as voice**
+   for background tasks. On an existing profile, select **Grok Voice (xAI)**
+   under **Talk to**. Your previous runtime stays selected until you save.
+2. Sign in with **X or Grok** and confirm the code on xAI's site. If the
+   build offers only API keys, choose **API key** and verify an xAI key.
+   Neither path requires a ChatGPT account. Pick a voice, then **Save**.
+   The next time you run `wifedive grok`, it shows the droid without
+   starting a call. Use `wifedive grok --settings` to change your choices.
+3. In **Computer access**, select just the apps you want the droid to see
+   and control, acknowledge the scope and apply it. This permission covers
+   all local Port OS MCP clients. On Mac, check **Privacy & Security** for
+   Screen Recording and Accessibility access, then refresh the status.
+4. Open a new document in an approved app such as TextEdit. Type a request
+   in **Ask Grok** and press **Enter**, or click the microphone and ask
+   Grok to type a short line into the document. Click **Stop** to end the
+   session. You can revoke access from the same panel at any time.
+
+To check the installation without starting a call, or to type a task, use
+
+```sh
+wifedive grok --status --json
+wifedive grok --settings
+wifedive grok --ask "What can you help me with?"
+```
+
+The last command sends a task to xAI and may incur a charge. Omit its text
+to read the task from standard input. The agent can use configured Port OS
+tools. A shared window image or a requested, enabled camera snapshot can
+reach xAI. For a voice-only setup choose **Off** for the background agent.
+See [Grok Voice](agent-avatar.md#grok-voice) for the complete set of controls.
+
 ## Connect a Ring camera
 
 Use your linked Port OS account or sign in with the separate `port` CLI.

@@ -25,8 +25,8 @@
 // page plays Talk's sound and makes the call, and the voice answers the
 // agent's text in it (on the Realtime API, the page sends that text into
 // the call; on GPT-Live, the worker does).
-// With `voice = "wifedive"` the frames carry the input line under the
-// droid (inputline.js), made on the first of them; other voices have none.
+// Wifedive and the local Grok delegate share the input line under the
+// droid (inputline.js), made on the first frame that carries it.
 // The wifedive call is the worker's, not the page's: while one is up the
 // frames carry its session and where it is (`call`), which the call button
 // says (Connecting…, Listening, Thinking, Working, Paused, Call ended).
@@ -226,6 +226,7 @@
   // ---- Events from the worker ----------------------------------------------
 
   let line = null; // the input line (inputline.js), once a frame has one
+  let textSession = false; // local task with the microphone off
   // The line's microphone starts the call when there is none (Talk, which
   // turns the microphone on) and its Stop ends one as End call does.
   const callButton = document.getElementById("call");
@@ -248,9 +249,11 @@
   }
 
   function apply(frame) {
-    document.body.classList.toggle("wifedive", Boolean(frame.line));
+    const local = Number.isSafeInteger(frame.line?.scope);
+    document.body.classList.toggle("wifedive", !!frame.line && !local);
+    document.body.classList.toggle("local-line", local);
     if (frame.line && !line && window.DroidInputLine) line = window.DroidInputLine.create({ post, talk: lineTalk, end: lineEnd });
-    if (line) line.apply(frame.line);
+    if (line) line.apply(frame.line, frame);
     window.DroidPerfPanel?.apply(frame.perf);
     show(frame.show);
     say(frame.say);
@@ -278,7 +281,7 @@
     if (call && (frame.state === "idle" || !session || session !== call.session || pcmVoice !== call.pcm)) endCall(call, false);
     // A session that ended: briefly say so, unless it failed (the error
     // card says why).
-    if (current && current !== session && !(problem && problem.session === current)) {
+    if (current && current !== session && !textSession && !(problem && problem.session === current)) {
       // The user's End call already sounded.
       if (current !== hungUp) earcon("end");
       holdStatus("Call ended", "ended", current, ENDED_MS);
@@ -294,6 +297,9 @@
     callPhase = phase;
     current = session;
     voiceOn = frame.voice === true;
+    // A voice retry would open the microphone after a failed text task.
+    textFailure = local && state === "error" && (textSession || textFailure || !voiceOn);
+    textSession = local && !!session && !voiceOn;
     starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();

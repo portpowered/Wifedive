@@ -57,7 +57,20 @@ fn pcm_voice_streams_audio_text_and_interruptions_only_while_connected() {
         }
     });
     for session in ["s-2", "s-3", "s-4"] {
-        server.publish(Frame { state: "listening".into(), voice: true, pcm: true, session: Some(session.into()), ..Frame::default() });
+        let camera = session == "s-4";
+        server.publish(Frame {
+            state: "listening".into(),
+            voice: true,
+            pcm: true,
+            camera,
+            session: Some(session.into()),
+            ..Frame::default()
+        });
+        if camera {
+            assert_eq!(page.eval("window.readyForSnapshot()").unwrap(), "ready");
+            let image = runtime.block_on(server.camera().look(portos_agent::avatar::LOOK_TIMEOUT)).unwrap();
+            assert!(image.starts_with(&[0xff, 0xd8]) && image.len() <= portos_agent::avatar::MAX_PICTURE);
+        }
         let result = page.eval(&format!("window.testPcmClose('{session}')")).unwrap();
         assert_eq!(result, json!("passed"));
     }

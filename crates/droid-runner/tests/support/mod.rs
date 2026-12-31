@@ -169,6 +169,9 @@ pub struct Plan {
     pub relay: Option<RelayConfig>,
     /// A voice provider in place of GPT-Live.
     pub voice_model: Option<Arc<dyn Model>>,
+    pub allow_movement: bool,
+    pub allow_talkback: bool,
+    pub driver: Option<Arc<dyn droid_devices::DeviceDriver>>,
 }
 
 impl Default for Plan {
@@ -190,6 +193,9 @@ impl Default for Plan {
             talks: false,
             relay: None,
             voice_model: None,
+            allow_movement: false,
+            allow_talkback: false,
+            driver: None,
         }
     }
 }
@@ -231,6 +237,8 @@ impl Rig {
             chatgpt_account: String::new(),
             relay: plan.relay.clone(),
             grok: None,
+            allow_movement: plan.allow_movement,
+            allow_talkback: plan.allow_talkback,
             voice_folder: None,
             microphone: plan.microphone,
             recording: !plan.talks,
@@ -271,7 +279,7 @@ impl Rig {
         let deps = Deps {
             control: Arc::new(rig.port_os.clone()),
             model: plan.voice_model.clone().unwrap_or_else(|| if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) }),
-            driver: Arc::new(rig.device.clone()),
+            driver: plan.driver.clone().unwrap_or_else(|| Arc::new(rig.device.clone())),
             home: Arc::clone(&rig.street) as _,
             voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),
             journal,

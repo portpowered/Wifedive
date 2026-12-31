@@ -134,6 +134,23 @@ pub fn droid_config(home: &Home) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
+/// A returning owner can go straight to the droid. Check the selected
+/// credential locally without making a model request or starting a call.
+#[must_use]
+pub fn grok_ready(home: &Home) -> bool {
+    let Some(config) = droid_config(home) else { return false };
+    let voice = config.get("voice").and_then(Value::as_str);
+    let agent = config.get("delegate_provider").and_then(Value::as_str);
+    if voice != Some("grok") && !(voice == Some("off") && agent == Some("grok")) {
+        return false;
+    }
+    if config.get("grok_auth").is_some_and(|v| v == "account") {
+        portos_voice::grok::profile::account_set(&home.private_dir())
+    } else {
+        portos_runtime::FileSecrets::new(home).is_set(INSTANCE, crate::settings::editable::GROK_KEY)
+    }
+}
+
 /// Whether the droid may use the camera (`camera`, default off).
 #[must_use]
 pub fn camera(home: &Home) -> bool {
@@ -169,8 +186,15 @@ pub fn update_droid(portos: &dyn Portos, home: &Home, reason: &'static str, set:
 /// Everything the setup page shows.
 pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
     let config = droid_config(home);
-    // A voice-only provider needs no Codex launch, sign-in or camera check.
-    if config.as_ref().and_then(|c| c.get("voice")).and_then(Value::as_str) == Some("grok") {
+    // A Grok-only profile needs no Codex launch, sign-in or camera check.
+    if config.as_ref().is_some_and(|c| {
+        let agent = c.get("delegate_provider").and_then(Value::as_str).unwrap_or("auto");
+        match c.get("voice").and_then(Value::as_str) {
+            Some("grok") => agent != "chatgpt",
+            Some("off") => agent == "grok",
+            _ => false,
+        }
+    }) {
         return json!({"droid": true, "standaloneVoice": true, "skipCodex": true});
     }
     let doctor = portos.run(&["--json", "agent", "doctor"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
@@ -286,6 +310,24 @@ mod tests {
         }
         fn start_daemon(&self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn returning_grok_droids_open_only_with_the_selected_credential() {
+        let (_dir, home) = home();
+        let dir = home.private_dir().join("secrets/agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(dir.join("xai-api-key"), "fake").unwrap();
+        for (options, ready) in [
+            ("voice = 'grok'", true),
+            ("voice = 'off'\ndelegate_provider = 'grok'", true),
+            ("voice = 'live'", false),
+            ("voice = 'grok'\ngrok_auth = 'account'", false),
+        ] {
+            std::fs::write(instance_file(&home), format!("[config]\n{options}\n")).unwrap();
+            assert_eq!(grok_ready(&home), ready, "{options}");
         }
     }
 

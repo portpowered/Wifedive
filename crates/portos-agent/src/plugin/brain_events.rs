@@ -64,7 +64,11 @@ impl Actor {
             self.words = Said::default();
             self.call_up = false;
             self.call_connected = false;
-            self.handle(Event::CallEnded);
+            if self.external.is_some() {
+                self.hung_up();
+            } else {
+                self.handle(Event::CallEnded);
+            }
         }
     }
 

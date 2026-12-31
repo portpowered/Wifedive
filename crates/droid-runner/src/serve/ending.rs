@@ -121,7 +121,9 @@ impl Run<'_> {
             // What was typed meanwhile.
             self.save_tabs();
         }
-        if end.dock {
+        // A previous run or a person taking over can set away_from_dock. Neither
+        // grants an audio-only or observation-only visit permission to move.
+        if end.dock && !self.model.audio_only() && (!self.model.voice_agent() || self.env.allow_movement) {
             self.dock(&mut exit);
         }
         if !end.hurry {

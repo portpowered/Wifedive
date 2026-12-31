@@ -13,6 +13,14 @@ For the standalone CLI on macOS, Linux and Windows, see the
 [Wifedive quickstart](docs/guides/wifedive-quickstart.md). It covers Ring,
 Roborock, lights, MIDI, Clicker, Notes and Mac window control.
 
+## Use Grok on your laptop
+
+The full Wifedive desktop install can use one Grok account or xAI API key for
+both speech and background tasks. Run `wifedive grok`, sign in, and choose
+which apps it may control in **Droid settings → Computer access**. Start with
+[the Grok quickstart](docs/guides/wifedive-quickstart.md#use-grok-on-your-computer).
+For another host, see [the shared voice and agent interfaces](docs/how-it-works/voice-providers.md).
+
 ## How to install
 
 1. [Download the installer](https://github.com/portpowered/Wifedive/releases/latest/download/portos-windows-x64.msi)

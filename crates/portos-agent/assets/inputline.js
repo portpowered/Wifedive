@@ -1,8 +1,6 @@
-// The input line under the droid with `voice = "wifedive"`
-// (docs/wifedive-cx.md §4.3): one light, rounded line for typing and talking
-// to the call alike. avatar.js creates it on the first frame that carries a
-// `line` (only wifedive's do) and hands it each one; with any other voice
-// there is no line on the page at all.
+// The input line under the droid (docs/wifedive-cx.md §4.3). Wifedive
+// sends text through the call link. A local delegate also accepts typed
+// tasks without a call, with each command bound to the frame's scope.
 //
 // Its states, in `#line[data-state]`:
 //
@@ -46,6 +44,7 @@
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">' +
     '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>';
   const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="7.5" y="7.5" width="9" height="9" rx="2.5" fill="currentColor"/></svg>';
+  const SEND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
 
   const clamp = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
   const heightAt = (level, i) => Math.round(BAR_MIN + (BAR_MAX - BAR_MIN) * clamp(level * WEIGHTS[i]));
@@ -60,7 +59,7 @@
     return b;
   }
 
-  // `post(path, body, type)` sends a command to the worker; `ipc(message)`
+  // `post(path, body, type, scope)` sends a command to the worker; `ipc(message)`
   // talks to the window; `talk()` and `end()` start and end the call (the
   // page's own Talk and End call, as the line is the call's only control);
   // `now()` and `later(fn, ms)` are the clock (the tests' own).
@@ -94,10 +93,15 @@
     meter.setAttribute("aria-hidden", "true");
     const bars = WEIGHTS.map(() => meter.appendChild(document.createElement("span")));
     const stop = button("line-stop", "Stop", STOP_SVG);
-    root.append(field, count, mic, meter, stop);
+    const submit = button("line-send", "Send", SEND_SVG);
+    root.append(field, count, submit, mic, meter, stop);
     document.body.appendChild(root);
 
     let on = false; // the microphone, from the worker's frames
+    let scope; // a local task or call, including idle, changes on each session boundary
+    let active = false;
+    let voice = true;
+    let working = false;
     let holding = false; // the window has the keyboard for the field
     let level = 0; // the level to show
     let shownLevel = -1; // the level the bars show
@@ -136,9 +140,11 @@
       root.dataset.full = n >= MAX_TEXT ? "true" : "false";
       root.dataset.state = typing ? "typing" : on ? "listening" : "ready";
       root.dataset.mic = on ? "on" : "off";
-      mic.hidden = on;
-      meter.hidden = !on;
-      stop.hidden = !on;
+      submit.hidden = scope === undefined || !typing;
+      submit.disabled = sending || working;
+      mic.hidden = active || !voice || !submit.hidden;
+      meter.hidden = !on || scope !== undefined;
+      stop.hidden = !active;
     }
 
     // The keyboard: the window's while the user types in the field.
@@ -158,18 +164,21 @@
     // kept when it did not.
     function send() {
       const text = field.value.trim();
-      if (!text || sending) return;
+      if (!text || sending || root.hidden) return;
+      if (working) return bump();
       sending = true;
       root.dataset.sending = "true";
+      render();
       field.blur();
       release();
-      Promise.resolve(post("/v1/say", text, "text/plain; charset=utf-8"))
+      Promise.resolve(post("/v1/say", text, "text/plain; charset=utf-8", scope))
         .then((r) => r && r.ok)
         .catch(() => false)
         .then((sent) => {
           sending = false;
           delete root.dataset.sending;
           if (sent && field.value.trim() === text) field.value = "";
+          if (!sent && scope !== undefined) bump();
           render();
         });
     }
@@ -213,18 +222,23 @@
         release();
       }
     });
-    mic.addEventListener("click", () => talk());
+    submit.addEventListener("click", send);
+    mic.addEventListener("click", () => {
+      if (!root.hidden && !mic.hidden) talk();
+    });
     stop.addEventListener("click", () => {
+      if (root.hidden || stop.hidden) return;
       field.value = "";
       render();
-      end();
+      if (scope === undefined) end();
+      else post("/v1/stop", "", "text/plain", scope);
     });
     // A click on the line is the line's, not the character's.
     root.addEventListener("click", (e) => e.stopPropagation());
 
-    // A frame's `line`: none hides the line (the voice is no longer wifedive).
+    // The worker hides local controls during sessions begun by another agent.
     let hotkey;
-    function apply(line) {
+    function apply(line, frame = {}) {
       const next = JSON.stringify(line?.hotkey_worker && line?.hotkey_chord ? [line.hotkey_worker, line.hotkey_chord] : null);
       if (next !== hotkey) {
         hotkey = next;
@@ -232,8 +246,20 @@
       }
       root.hidden = !line;
       document.body.classList.toggle("has-line", !!line);
-      if (!line) return;
+      if (!line) {
+        field.blur();
+        release();
+        return;
+      }
       on = line.mic === true;
+      scope = line.scope;
+      active = scope === undefined ? on : !!frame.session;
+      voice = scope === undefined || frame.voice === true;
+      working = scope !== undefined && frame.state === "thinking";
+      const label = scope === undefined ? PLACEHOLDER : "Ask Grok";
+      field.placeholder = working ? "Working…" : label;
+      field.setAttribute("aria-label", label);
+      root.setAttribute("aria-label", label);
       render();
       setLevel(line.level);
     }
@@ -242,7 +268,7 @@
       return {
         shown: !root.hidden,
         state: root.dataset.state,
-        right: on ? ["meter", "stop"] : ["mic"],
+        right: [submit, mic, meter, stop].filter((el) => !el.hidden).map((el) => el.className.slice(5)),
         text: field.value,
         bars: bars.map((b) => parseFloat(b.style.height) || BAR_MIN),
         draws,

@@ -3,13 +3,14 @@
 //! A [`Model`] starts a [`ModelCall`]: the runner pushes pictures into a [`Surface`], says
 //! instructions, and the model answers with pointer and key actions on an [`InputSink`]. Nothing
 //! here knows a device, a panel or Port OS, so another model can be added behind the same trait.
-//! [`SkydiveModel`] works with a pointer and keys, [`GptLiveModel`] watches and talks, and [`VoiceModel`] only talks.
+//! [`SkydiveModel`] works with a pointer and keys, [`GptLiveModel`] watches and talks, and [`VoiceModel`] can delegate to a host-authorized agent.
 //!
 //! What a model remembers between calls lives in a folder the runner names
 //! ([`CallSetup::memory`]). Only the model knows what is in it: the runner copies it out and back in
 //! as bytes ([`Model::export`], [`Model::import`]).
 #![forbid(unsafe_code)]
 
+mod delegate;
 mod gpt_live;
 mod greeting;
 mod microphone;
@@ -18,8 +19,10 @@ mod voice;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+pub use delegate::{VoiceDevice, VoiceTools};
 pub use gpt_live::{GptLiveModel, OpenPath, PlaceCall, PlacedCall, Timing};
 pub use skydive::{
     AudioIn, Button, Credentials, Effort, Frame, Frames, InputError, InputSink, Key, Samples, Size, Stop, Surface, audio_in, surface,
@@ -37,7 +40,8 @@ pub type Sent = Box<dyn FnMut(&[u8], bool) + Send>;
 
 /// Is given the model's own voice as it comes: 48 kHz mono, mostly 20 ms at a time, silence included.
 /// Says how long it is until all of it so far has been played: what comes late delays the rest.
-pub type Speaker = Box<dyn FnMut(&[i16]) -> Duration + Send>;
+/// Returns `None` when audio could not be handed to the speaker.
+pub type Speaker = Box<dyn FnMut(&[i16]) -> Option<Duration> + Send>;
 
 /// Is told once that the model wants to hang up, with the note it leaves (empty when it left none).
 /// The call ends by itself, once the model has finished speaking.
@@ -60,6 +64,9 @@ pub struct CallSetup {
     pub speaker: Option<Speaker>,
     /// For a model that hangs up with a note. Return quickly.
     pub end_call: Option<OnEndCall>,
+    /// One visit's audio control and optional guarded tools. Only a voice model
+    /// with an explicit delegate may use tools.
+    pub voice_device: Option<Arc<dyn VoiceDevice>>,
     /// What a model that talks was told to say first, to ask for it again.
     pub greeting: Option<String>,
     /// The call's first message.
@@ -92,6 +99,11 @@ pub trait Model: Send + Sync {
 
     /// A direct voice session takes its instructions and tasks here and receives no pictures.
     fn audio_only(&self) -> bool {
+        false
+    }
+
+    /// A direct voice call with a host-authorized background agent.
+    fn voice_agent(&self) -> bool {
         false
     }
 

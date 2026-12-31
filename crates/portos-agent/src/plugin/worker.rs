@@ -68,8 +68,9 @@ impl AgentPlugin {
         if settings.camera && !settings.sees() {
             eprintln!("agent: the camera needs the window's voice call (voice = \"live\" or \"realtime\"); it stays off");
         }
-        if settings.voice != Voice::Grok {
-            home::write(&codex_home, &spec).map_err(|e| {
+        if settings.needs_codex() {
+            let write = if settings.grok_agent() { home::write_voice_only } else { home::write };
+            write(&codex_home, &spec).map_err(|e| {
                 typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display()))
             })?;
         }
@@ -85,8 +86,9 @@ impl AgentPlugin {
         // Settings and setup provision an account for the profile's named
         // droid. Other agent instances must never inherit its account.
         let private = (params.instance_id == "agent").then(|| paths.portos_home.join("private"));
-        let stream = super::stream::factory(&settings, Some(ctx.clone()), private);
-        let droid = Droid::launch(settings.clone(), paths, detector, super::Deadlines::default(), stream).await?;
+        let external = super::external::factory(&settings, &paths, Some(ctx.clone()), private.clone());
+        let stream = super::stream::factory(&settings, &paths, Some(ctx.clone()), private);
+        let droid = Droid::launch(settings.clone(), paths, detector, super::Deadlines::default(), stream, external).await?;
         // The page's URL (with its token), for opening it in another
         // webview or browser; readable only by this user, like the home.
         if let Some(url) = droid.url() {

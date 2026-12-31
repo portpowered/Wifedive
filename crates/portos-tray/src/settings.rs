@@ -31,6 +31,7 @@ use crate::wifedive_settings;
 
 // The rules, shared with `portos agent settings` without linking the
 // droid's crate (as `agents` shares its list).
+pub mod computer;
 #[path = "../../portos-agent/src/editable.rs"]
 #[allow(dead_code)]
 pub mod editable;
@@ -58,8 +59,10 @@ pub enum Command {
     /// The settings as they are.
     Load,
     /// Check a stored credential or verify and replace it.
-    GrokKey(grok::Private),
+    GrokKey(grok::Private, portos_voice::grok::Access),
     GrokAccount(grok::AccountAction),
+    /// Applied separately from ordinary settings, with explicit consent.
+    ComputerAccess(computer::Action),
     /// Refresh shortcut activation without resetting unsaved fields.
     Hotkey,
     /// Separately confirmed, never part of Save.
@@ -89,7 +92,8 @@ impl Command {
         }
         Some(match msg["cmd"].as_str()? {
             "settings-load" => Self::Load,
-            "grok-key" => Self::GrokKey(grok::Private::from(msg["key"].as_str()?.to_owned())),
+            "computer-access" => Self::ComputerAccess(computer::Action::parse(&msg)?),
+            "grok-key" => Self::GrokKey(grok::Private::from(msg["key"].as_str()?.to_owned()), grok::access(&msg)?),
             "settings-hotkey" => Self::Hotkey,
             "settings-forget-history" if msg["confirmed"] == true => Self::ForgetHistory,
             "settings-delete-data" if msg["confirmed"] == true => Self::DeleteData,
@@ -243,6 +247,8 @@ fn save_droid(portos: &dyn Portos, changes: &Map<String, Value>) -> Result<(), V
                 | "GROK_KEY_REQUIRED"
                 | "GROK_KEY_REJECTED"
                 | "GROK_PLAN_REFUSED"
+                | "GROK_AGENT_REFUSED"
+                | "WIFEDIVE_NOT_AVAILABLE"
                 | "GROK_SIGNIN_EXPIRED"
                 | "GROK_SIGNIN_DENIED"
                 | "GROK_ACCOUNT_STORE"

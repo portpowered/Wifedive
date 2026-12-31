@@ -1,6 +1,6 @@
 [package]
 name = "portos-agent"
-description = "The bundled agent plugin: a wake-word droid with a VRM avatar and a Codex app-server brain."
+description = "The bundled agent plugin with a wake word, an avatar and selectable voice and background agents."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,7 +16,12 @@ name = "portos-avatar"
 path = "src/bin/avatar.rs"
 
 [dependencies]
+# Atomic local connection-time totals by UTC month. Both crates already ship
+# with the workspace. The counter never stores audio or account information.
+time = { version = "0.3", default-features = false, features = ["std"] }
+tempfile.workspace = true
 portos-voice.workspace = true
+portos-local-mcp.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
 portos-domain.workspace = true
@@ -48,7 +53,6 @@ codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowe
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }
-tempfile.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # The wake word listens on the microphone (WASAPI, Core Audio). Already in

@@ -132,9 +132,10 @@ class FakeMac:
     """codesign, spctl, pkgutil and stapler, as `signing.verify` runs them on
     macOS; each answer can be turned bad."""
 
-    def __init__(self, no_runtime=(), rejected=(), unstapled=False, pkg_unsigned=False):
+    def __init__(self, no_runtime=(), rejected=(), unstapled=False, pkg_unsigned=False, pkg_missing=()):
         self.no_runtime, self.rejected = set(no_runtime), set(rejected)
         self.unstapled, self.pkg_unsigned = unstapled, pkg_unsigned
+        self.pkg_missing = set(pkg_missing)
         self.calls = []
 
     def __call__(self, command, **_):
@@ -158,7 +159,7 @@ class FakeMac:
         if command[:2] == ["pkgutil", "--expand-full"]:
             # The payload as package_pkg.py lays it out.
             for installed, _, mode in package_pkg.contents(Path("build")):
-                if mode == 0o755 and "/bin/" in f"/{installed}":
+                if mode == 0o755 and "/bin/" in f"/{installed}" and Path(installed).name not in self.pkg_missing:
                     target = path / "Payload" / installed
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(b"\xcf\xfa\xed\xfe")
@@ -188,9 +189,9 @@ class WhatIsSigned(unittest.TestCase):
         self.assertEqual(codex, ["codex-code-mode-host.exe", "codex.exe"])
         self.assertEqual(signing.signed_by_publisher("linux-amd64"), [])
         self.assertEqual(msi, sorted(WINDOWS_EXES + codex))
-        # The PKG's executables are all signed (it leaves out only the tray).
+        # The PKG ships the same executables as the archive.
         pkg = {Path(path).name for path, _, mode in package_pkg.contents(Path("build")) if mode == 0o755 and not path.endswith(".sh")}
-        self.assertEqual(pkg, set(MACOS_BINARIES) - {"portos-tray"} | set(signing.signed_by_publisher("macos-arm64")))
+        self.assertEqual(pkg, set(MACOS_BINARIES) | set(signing.signed_by_publisher("macos-arm64")))
         # This host's archive: every executable in it.
         host = package.host_platform()
         if host in package.PLATFORMS:
@@ -302,7 +303,7 @@ class Verify(unittest.TestCase):
         self.assertTrue(any(check.startswith(f"codesign portos-{VERSION}-macos-arm64.pkg/portos-agent-worker: valid") for check in pkg["verification"]))
         # Every executable in the archive and in the package was checked.
         displayed = sorted(Path(c[-1]).name for c in fake.calls if c[:2] == ["codesign", "--display"])
-        self.assertEqual(displayed, sorted(MACOS_BINARIES + [b for b in MACOS_BINARIES if b != "portos-tray"]))
+        self.assertEqual(displayed, sorted(MACOS_BINARIES * 2))
 
     def test_macos_what_is_missing_fails_and_says_so(self):
         cases = [
@@ -311,6 +312,7 @@ class Verify(unittest.TestCase):
             (FakeMac(), {"archive": "Invalid"}, f"portos-{VERSION}-macos-arm64.tar.gz is not notarized"),
             (FakeMac(unstapled=True), {}, f"portos-{VERSION}-macos-arm64.pkg is not stapled"),
             (FakeMac(pkg_unsigned=True), {}, f"portos-{VERSION}-macos-arm64.pkg is not signed, notarized"),
+            (FakeMac(pkg_missing=["portos-tray"]), {}, f"portos-{VERSION}-macos-arm64.pkg lacks portos-tray"),
         ]
         for i, (fake, notary, reason) in enumerate(cases):
             with self.subTest(reason=reason):

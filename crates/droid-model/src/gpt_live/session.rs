@@ -222,7 +222,7 @@ impl Session {
     /// Plays the model's voice, and notes when it speaks.
     fn play(&mut self, now: Instant) {
         for chunk in self.sound.try_iter() {
-            let left = self.speaker.as_mut().map_or(Duration::ZERO, |speaker| speaker(&chunk.pcm));
+            let left = self.speaker.as_mut().and_then(|speaker| speaker(&chunk.pcm)).unwrap_or_default();
             if level(&chunk.pcm) >= VOICE {
                 // It sounds until then, and what counts from its end does not begin before.
                 self.voice_at = Some(now + left);

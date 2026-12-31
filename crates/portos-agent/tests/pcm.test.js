@@ -14,7 +14,13 @@
   let stream;
   const devices = navigator.mediaDevices;
   const capture = devices.getUserMedia.bind(devices);
-  devices.getUserMedia = async (constraints) => (stream = await capture(constraints));
+  const snapshots = [];
+  devices.getUserMedia = async (constraints) => {
+    const media = await capture(constraints);
+    if (constraints.audio) stream = media;
+    else snapshots.push(media);
+    return media;
+  };
   const posts = [];
   const request = window.fetch;
   window.fetch = (path, options) => {
@@ -51,7 +57,7 @@
     check(host === location.host && protocol === "ws:" && pathname === "/v1/voice", "unexpected voice endpoint");
     check(searchParams.get("t") === new URLSearchParams(location.search).get("t"), "missing page token");
     check(searchParams.get("session") === "s-1", "wrong session");
-    check(!stream.getVideoTracks().length, "opened the camera");
+    check(!stream.getVideoTracks().length && !snapshots.length, "opened the camera");
     check(!packets.length && !commands.length, "sent before ready");
     voice.emit({ type: "ready" });
     voice.emit({ type: "ready" });
@@ -83,11 +89,18 @@
     check(stream.getTracks().every((track) => track.readyState === "ended") && voice.readyState === 3, "call leaked resources");
     return "passed";
   }
+  window.readyForSnapshot = async () => {
+    await until("the last session", () => voice?.onmessage && voice.url.searchParams.get("session") === "s-4");
+    check(!stream.getVideoTracks().length && !snapshots.length, "opened the camera without a request");
+    voice.emit({ type: "ready" });
+    return "ready";
+  };
   window.testPcmClose = async (session) => {
     await until("another voice connection", () => voice?.onmessage && voice.url.searchParams.get("session") === session);
     const problem = document.getElementById("problem");
     if (session === "s-4") {
-      voice.emit({ type: "ready" });
+      check(snapshots.length === 1 && snapshots[0].getVideoTracks()[0].readyState === "ended", "snapshot leaked camera");
+      check(stream.getAudioTracks()[0].readyState === "live", "snapshot stopped speech");
       voice.emit(new Int16Array(3200).fill(5000).buffer);
       voice.emit({ type: "hangup" });
       check(voice.readyState === 1, "last words cut off");

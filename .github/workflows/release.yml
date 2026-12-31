@@ -63,6 +63,8 @@ concurrency:
 # tag with signing set up takes longer: the reviewers' approval, then
 # signing, packing again and notarization (Apple's queue, usually minutes).
 env:
+  # Public OAuth application ID only. An empty variable keeps key-only setup.
+  PORTOS_XAI_CLIENT_ID: ${{ vars.PORTOS_XAI_CLIENT_ID }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1

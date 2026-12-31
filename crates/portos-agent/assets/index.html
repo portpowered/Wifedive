@@ -54,7 +54,7 @@
 // Every request carries the page's token, so the stylesheets, font, icon and
 // scripts are added here with it rather than as static tags. The scripts run
 // in order: avatar.js uses errors.js, captions.js, call-button.js, inputline.js and perfpanel.js
-// (the input line and the performance panel, with wifedive only). a2ui.js draws the droid's surface.
+// (the input line and Wifedive's performance panel). a2ui.js draws the droid's surface.
 (function () {
   var q = "?t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
   var icon = document.createElement("link");

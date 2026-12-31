@@ -1,7 +1,7 @@
   const token = new URLSearchParams(location.search).get("t") || "";
   const url = (path) => `${path}?t=${encodeURIComponent(token)}`;
-  const post = (path, body, type) =>
-    fetch(url(path), {
+  const post = (path, body, type, lineScope) =>
+    fetch(url(path) + (lineScope === undefined ? "" : "&line=" + encodeURIComponent(lineScope)), {
       method: "POST",
       body: body === undefined ? "" : body,
       headers: type ? { "Content-Type": type } : {},

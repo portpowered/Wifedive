@@ -20,7 +20,7 @@
 //! what it can do, `POST` to do one), which the worker runs with
 //! `portos-tray` ([`crate::tray`]).
 //!
-//! With `voice = "wifedive"` the page shows the input line under the droid
+//! Wifedive and the local Grok delegate show an input line under the droid
 //! ([`line`]): each frame carries it ([`Frame::line`]), and its commands
 //! are `POST /v1/say`, `/v1/mic` and `/v1/stop`.
 //!
@@ -191,8 +191,7 @@ pub struct Frame {
     /// tray's click). The page passes it to the window as "show". Only in
     /// the frame that carries it.
     pub show: Option<u64>,
-    /// `voice = "wifedive"`: the input line under the droid. Not sent at all
-    /// with another voice, whose page has no line.
+    /// Wifedive's or the local delegate's input line under the droid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<Line>,
     /// `voice = "wifedive"`: where the wifedive call is, from the route's
@@ -284,8 +283,15 @@ pub enum AvatarRequest {
     /// brain turn it makes ([`Surfaces::action`]). Reply whether the turn
     /// started.
     Action {
+        external: bool,
         text: String,
         reply: oneshot::Sender<Result<(), MachineError>>,
+    },
+    /// A command bound to the local input line the person saw.
+    LocalLine {
+        scope: u64,
+        command: line::Command,
+        reply: oneshot::Sender<bool>,
     },
     /// `POST /v1/say`: Enter in the input line (wifedive): the typed text,
     /// trimmed, for the call. Reply whether it went into the call; the page

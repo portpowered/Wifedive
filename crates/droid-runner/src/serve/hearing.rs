@@ -1,7 +1,7 @@
 //! What the model hears: the device's microphone, for as long as the run lasts. Camera sessions and
 //! calls come and go, each on its own; this joins the one that is open to the one that is open.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use droid_devices::{MicPump, MicSink, OpenDevice, SAMPLE_RATE};
@@ -15,6 +15,8 @@ pub struct Hearing {
     call: Arc<Mutex<Option<AudioIn>>>,
     /// Whether devices are heard ([`super::env::RunEnv::microphone`]).
     wanted: bool,
+    /// Closed during a direct voice visit's initial disclosure.
+    muted: Arc<AtomicBool>,
     /// Is given what the calls are.
     copy: Option<Heard>,
     /// The open device's end.
@@ -27,7 +29,12 @@ impl Hearing {
     /// Hears the devices it is given if `wanted`, else none, and gives `copy` the sound too.
     #[must_use]
     pub fn new(wanted: bool, copy: Option<Heard>) -> Hearing {
-        Hearing { call: Arc::default(), wanted, copy, device: None, spoken: Arc::default() }
+        Hearing { call: Arc::default(), wanted, muted: Arc::default(), copy, device: None, spoken: Arc::default() }
+    }
+
+    /// Do not even queue microphone frames captured before the greeting.
+    pub(super) fn mute(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Release);
     }
 
     /// Listens to `device`, which has just been opened, if it is to be heard.
@@ -36,7 +43,11 @@ impl Hearing {
         if self.wanted {
             let (call, copy, spoken) = (Arc::clone(&self.call), self.copy.clone(), Arc::clone(&self.spoken));
             let mut talk = Talk::default();
+            let muted = Arc::clone(&self.muted);
             let sink: MicSink = Box::new(move |pcm| {
+                if muted.load(Ordering::Acquire) {
+                    return;
+                }
                 if let Some(call) = call.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                     call.push(pcm);
                 }

@@ -31,6 +31,10 @@ hosts give a container, on a network that leads nowhere.
 The same run is a Rust test, `cargo test -p droid-runner --test binary`. Each failure, and a whole day
 on a clock the test moves, is in `cargo test -p droid-runner --test serve`.
 
+Run `cargo test -p droid-runner --test grok --test talking --test port_os` for the voice and device paths.
+They use in-memory providers and loopback WebRTC, including a simulated vacuum behind the Port OS API.
+No Grok account, API key or physical device is needed.
+
 ## Release
 
 ```sh
@@ -54,17 +58,17 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `ENDPOINT_ID` | The device. |
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
-| `MODEL_RUNTIME`, `MODEL_URL` | Choose `SKYDIVE`, [`GPT_LIVE`](#agents-that-talk) or [`GROK_VOICE`](#grok-voice). Only `SKYDIVE` needs `MODEL_URL`. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES` and `DEVICES`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). Fields that this version does not know are ignored. |
+| `MODEL_RUNTIME`, `MODEL_URL` | Choose `SKYDIVE`, [`GPT_LIVE`](#agents-that-talk), [`GROK_VOICE`](#grok-voice) or [`GROK_AGENT`](#grok-agent). Only `SKYDIVE` needs `MODEL_URL`. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES` and `DEVICES`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). See [Grok Voice](#grok-voice) for `allowTalkback` and [Grok Agent](#grok-agent) for `allowMovement`. Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
 | `CHATGPT_ACCESS_TOKEN`, `CHATGPT_ACCOUNT_ID` | Secret. The model's sign-in, for `SKYDIVE` only. Never refreshed. |
-| `XAI_API_KEY` | Secret. Required for `GROK_VOICE` with the default `GROK_AUTH=api_key`. Supply it through the container's secret environment. |
-| `RELAY_CREDENTIALS` | Secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
+| `XAI_API_KEY` | Secret. Required for both Grok runtimes with the default `GROK_AUTH=api_key`. Supply it through the container's secret environment. |
+| `RELAY_CREDENTIALS` | Optional secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
 | `MICROPHONE` | Optional: `on` (as when unset) or `off`. Whether the model hears the device's microphone. |
-| `RECORDING` | Optional. Defaults to `on` for `SKYDIVE`. Always off for `GPT_LIVE` and `GROK_VOICE`. |
+| `RECORDING` | Optional. Defaults to `on` for `SKYDIVE`. Always off for `GPT_LIVE` and both Grok runtimes. |
 
 `--stun host:port` names the server that says what the container's public address is, for the camera
 (default `stun.cloudflare.com:3478`, then `global.stun.twilio.com:3478`). Give it again for more; they are asked in
@@ -106,7 +110,8 @@ A device that a person has taken over is never sent to its dock, and a camera ha
 the device back, the agent carries on with its open tasks, and is told that whatever else it was asked before,
 also while the person had the device, is off.
 
-Nothing else keeps the agent from moving: it may move without being asked, also a robot off its dock.
+A Skydive agent may move without being asked, including taking a robot off its dock. Grok visits
+have [separate movement restrictions](#grok-agent).
 
 The panel has an End session button. The agent is told to click it, twice, when it is asked to end the session
 or to switch itself off, and not to do so unasked. It may finish what it is saying first, for up to 20 seconds.
@@ -218,11 +223,26 @@ name, standing and behavior instructions, session input and tasks. The local cam
 provides the microphone and streaming speaker. Camera pictures stay on the runner and the run accepts
 no viewer. Grok has no device controls. It can hang up with the same `end_call` note as GPT-Live.
 
-The same greeting, echo, silence and one-call limits apply. The runner uses the session expiry in
-`RUN_CONFIG`, skips Pocket TTS and ChatGPT, and never resumes the visitor's conversation. A dropped
-connection ends the run. The `--loopback` test mode rejects Grok to keep tests offline.
+By default this uses the streaming speaker on a pan-tilt camera or vacuum. To enable the RTC
+speaker on a fixed camera, set `"allowTalkback":true` in `RUN_CONFIG`. This grants no access to
+camera pictures or movement. Both Grok runtimes require negotiated RTC talkback. A robot's
+`media-player/play-audio` path can open another camera preview and is never used in these visits.
 
-The default `GROK_AUTH=api_key` reads only `XAI_API_KEY`. For a trusted installation serving a single
+Before either Grok visit opens, the first final voice transcript must identify the droid as an
+"automated assistant" in a direct introduction. When a custom greeting lacks this opening, the
+runner adds it. The final transcript and all greeting audio must have the same nonempty item ID.
+The device speaker must take audible greeting frames and the RTC writer
+must drain them. This checks the local audio path. There is no remote playout acknowledgment.
+A viewer cannot stand in for the device speaker. No visitor microphone audio, viewer feed, task
+or device access is released to the call before this check. Failure ends the visit with
+`MODEL_REFUSED`. The same echo, silence and one-call limits apply, except for [movement](#grok-agent).
+The runner limits each shared RTC offer to the remaining run or visit lifetime,
+whichever ends first. It uses the session expiry in `RUN_CONFIG`, skips Pocket TTS
+and ChatGPT, and never resumes the visitor's conversation. A dropped connection ends the run. The `--loopback` test mode rejects
+Grok to keep tests offline.
+
+Both Grok modes use the following settings. The default `GROK_AUTH=api_key` reads only
+`XAI_API_KEY`. For a trusted installation serving a single
 account, you can instead use `GROK_AUTH=account`. Sign in with Port OS first, then mount that profile's
 private `xai` directory at e.g. `/run/grok/xai` and set `GROK_ACCOUNT_DIR=/run/grok`. This absolute
 path must contain `xai/credential`. Give the runner write access to the mounted directory so it can
@@ -240,6 +260,45 @@ Set only one credential source. The runner rejects `XAI_API_KEY` in account mode
 | `GROK_REASONING_EFFORT` | `none` (default) or `high` |
 | `GROK_LIVE_TRANSCRIPT` | `on` (default) or `off` for transcription of the visitor's speech |
 | `GROK_WEB_SEARCH`, `GROK_X_SEARCH` | Each defaults to `off` for visitors. Set to `on` to let xAI search the web or X during a visit. |
+| `GROK_AGENT_MODEL` | For `GROK_AGENT` only. A vision-capable Grok Responses model, default `grok-4.7`. |
+
+### Grok Agent
+
+Set `MODEL_RUNTIME=GROK_AGENT` for a one-call visit with on-demand vision. The same voice settings,
+greeting, credential, expiry and recording rules apply. After the automated-assistant greeting, the
+voice can delegate one task at a time to `background_agent`. Each task starts a fresh xAI Responses
+conversation. It can ask for a current PNG from this endpoint's RTC camera, scaled to at most 768 pixels
+on its longer side. Only the task and requested pictures go to that agent along with its instructions
+and tool results. It has no web or X search. Its text answer returns to the voice. No camera frames go
+over the voice socket. Work pauses the silence countdown for at most 60 seconds per task. The session
+deadline still applies. The runner keeps no conversation or media recording. As for other talking agents,
+the visit note and task statuses can be saved in `runner.json`.
+
+Movement is off by default, including automatic docking. Set `"allowMovement":true` in this visit's
+`RUN_CONFIG` only when the owner has approved it. Anyone the microphone picks up could then ask to
+move the device. A fixed camera stays fixed. A pan-tilt camera can step left, right, up or down.
+A remote-control vacuum can turn left or right and drive forward or back. The agent has no docking
+tool, arbitrary panel access, macros or access to other endpoints.
+
+- The microphone must be enabled and delivering real RTC frames. While motion is enabled, the
+  microphone stays open even during playback so a person can interrupt. A second without a
+  microphone frame during motion triggers a stop.
+- Each requested action consumes one current picture. The runner checks its age again at
+  dispatch, measured from capture or receipt. At two seconds the picture has expired, even if
+  newer pictures are arriving. If the response takes too long the step is refused. No automatic
+  retry is made.
+- The first request on a vacuum enters remote control and can undock it. No directional
+  movement is sent until the agent inspects a new picture and requests a step. Each step
+  uses one panel button with the normal device limits. On shutdown the runner can dock only
+  a vacuum this visit tried to drive, unless a person has since taken it over.
+- A stop request, interruption, takeover or camera hold cancels the task. The voice can also
+  call `stop_device` directly. A lost movement reply triggers a stop. Later tasks in the
+  same visit cannot move the device.
+
+Choosing `GROK_AGENT` includes fixed-camera talkback. With `RELAY_CREDENTIALS`, an authorized
+viewer receives the plain camera picture and the assistant's voice after disclosure. Selecting a
+screen for sound silences the device while that screen is connected. The viewer gets no microphone
+audio.
 
 ## The agent's folder
 

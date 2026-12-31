@@ -8,11 +8,11 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
-  const TEXTS = ["live_instructions", "grok_instructions", "codex_instructions"];
+  const TEXTS = ["live_instructions", "grok_instructions", "grok_agent_instructions", "codex_instructions"];
   const GROK_SELECTS = ["grok_voice", "grok_model", "grok_reasoning_effort"];
-  const GROK_SWITCHES = ["grok_web_search", "grok_x_search", "grok_live_transcript", "grok_resumption"];
+  const GROK_SWITCHES = ["grok_web_search", "grok_x_search", "grok_live_transcript", "grok_resumption", "grok_camera", "grok_local_tools"];
   const IDLES = ["session_idle_seconds", "grok_session_idle_seconds"];
-  const KEYS = ["voice", "voice_name", "grok_auth", ...GROK_SELECTS, ...GROK_SWITCHES, "grok_speed", ...TEXTS, "model", "codex_reasoning_effort", "camera", "sounds", ...IDLES];
+  const KEYS = ["voice", "delegate_provider", "grok_agent_model", "voice_name", "grok_auth", ...GROK_SELECTS, ...GROK_SWITCHES, "grok_speed", ...TEXTS, "model", "codex_reasoning_effort", "camera", "sounds", ...IDLES];
   const post = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
   // The Wifedive section (settings-wifedive.js), with a wifedive instance.
   const wifedive = window.PortosWifediveSettings;
@@ -26,7 +26,8 @@
   let grokVerified = false;
   const grokVoices = {};
   const auth = window.createGrokAuth({
-    send: post, setup: false, changed: update, select: selectedCredential,
+    send: (msg) => post(["grok-sign-in", "grok-verify-account"].includes(msg.cmd) ? { ...msg, ...grokAccess() } : msg),
+    setup: false, changed: update, select: selectedCredential,
     verified(voices) {
       grokVoices.account = voices;
       fillGrokVoices(grokVoice());
@@ -43,6 +44,7 @@
     o.value = value;
     o.textContent = label;
     select.append(o);
+    return o;
   }
 
   function fillVoices(mode) {
@@ -87,7 +89,18 @@
   }
 
   function fillGrok(settings) {
-    auth.fill(loaded, settings.grok_auth, loaded.voice === "grok");
+    auth.fill(loaded, settings.grok_auth, usesGrok());
+    const usage = loaded.grokVoiceUsage;
+    $("grok-usage").textContent = usage ?
+      "Grok Voice on this profile this month (UTC) · " +
+      (usage.connectedMillis / 60000).toLocaleString(undefined, { maximumFractionDigits: 2 }) +
+      " min in " + usage.calls + (usage.calls === 1 ? " call" : " calls") +
+      ". Local estimate after hangup. See xAI for billing." : "";
+    const defaultModel = loaded.defaults.grok_agent_model || "grok-4.7";
+    $("grok_agent_model").value = settings.grok_agent_model || defaultModel;
+    $("grok_agent_model").placeholder = defaultModel;
+    $("grok-agent-models").replaceChildren();
+    option($("grok-agent-models"), defaultModel, "Default");
     fillGrokVoices(settings.grok_voice || loaded.defaults.grok_voice);
     const options = {
       grok_model: loaded.grokModels || [],
@@ -110,7 +123,7 @@
     speed.value = settings.grok_speed ?? loaded.defaults.grok_speed;
     $("grok-key").value = "";
     $("grok-key-error").textContent = "";
-    grokVerified = loaded.grokKeySet && loaded.voice === "grok" && settings.grok_auth !== "account";
+    grokVerified = loaded.grokKeySet && usesGrok() && settings.grok_auth !== "account";
     $("grok-key-status").textContent = loaded.grokKeySet ? "Stored" : "Key required";
   }
 
@@ -120,12 +133,19 @@
     else if (loaded.grokKeySet && !grokVerified) checkGrokKey();
   }
 
+  function grokAccess() {
+    const agentModel = document.body.dataset.agent === "grok"
+      ? $("grok_agent_model").value.trim() || loaded.defaults.grok_agent_model
+      : null;
+    return { speech: $("voice").value === "grok", agentModel };
+  }
+
   function checkGrokKey() {
     if (verifying || saving || auth.account()) return;
     verifying = true;
     $("grok-key-status").textContent = "Checking with xAI…";
     $("grok-key-error").textContent = "";
-    post({ cmd: "grok-key", key: $("grok-key").value });
+    post({ cmd: "grok-key", key: $("grok-key").value, ...grokAccess() });
     $("grok-key").value = "";
     update();
   }
@@ -135,7 +155,7 @@
     grokVerified = !!result.ok;
     if (result.ok) {
       loaded.grokKeySet = true;
-      grokVoices.api_key = result.voices;
+      grokVoices.api_key = result.voices?.length ? result.voices : undefined;
       fillGrokVoices(grokVoice());
     }
     $("grok-key-status").textContent = result.ok ? "Verified and stored" : "Could not verify";
@@ -169,7 +189,7 @@
   }
 
   function count(key) {
-    const max = loaded.limits[key];
+    const max = loaded.limits[key] ?? loaded.limits.grok_instructions;
     const n = [...$(key).value].length;
     const el = $(`${key}-count`);
     el.textContent = `${n.toLocaleString("en")} / ${max.toLocaleString("en")} characters`;
@@ -194,24 +214,50 @@
     return /^\d+$/.test(seconds) ? Number(seconds) : seconds;
   }
 
-  // All supported runtimes stay selectable after saving a switch.
+  // Skydive requires a separate installed worker.
   const VOICES = { wifedive: "Skydive", live: "GPT Live", realtime: "GPT Realtime", grok: "Grok Voice (xAI)", off: "Off" };
 
-  function fillVoiceModels(current) {
+  function fillVoiceModels(current, hasSkydive) {
     const select = $("voice");
     select.textContent = "";
-    for (const [value, label] of Object.entries(VOICES)) option(select, value, label);
+    for (const [value, label] of Object.entries(VOICES)) {
+      const missing = value === "wifedive" && !hasSkydive;
+      option(select, value, missing ? label + " (not installed)" : label).disabled = missing;
+    }
     if (current && !VOICES[current]) option(select, current, current);
     select.value = current || loaded.defaults.voice || "live";
     unsetVoice = current ? undefined : select.value;
     showVoice();
   }
 
+  function usesGrok() {
+    return document.body.dataset.agent === "grok" || $("voice").value === "grok";
+  }
+
+  function showAgent() {
+    const mode = $("voice").value;
+    const picker = $("delegate_provider");
+    const fixed = mode === "wifedive" || mode === "realtime";
+    $("delegate-row").hidden = fixed;
+    picker.querySelector('[value="off"]').disabled = mode !== "grok";
+    if (fixed || (mode !== "grok" && picker.value === "off")) picker.value = "auto";
+    const agent = picker.value === "auto" ? (mode === "grok" ? "grok" : "chatgpt") : picker.value;
+    document.body.dataset.agent = mode === "wifedive" ? "skydive" : agent;
+    $("grok-section").hidden = !usesGrok();
+    $("grok-agent-section").hidden = document.body.dataset.agent !== "grok";
+    $("h-grok").textContent = mode === "grok" ? "Grok Voice" : "Grok account and search";
+    $("delegate-note").textContent = fixed ? "" :
+      agent === "off" ? "Voice and search only. The droid cannot act on your computer." :
+      agent === "grok" ? (mode === "live" ? "GPT Live sends what you say to Grok for answers and actions. Both accounts are needed." :
+        "Grok handles tasks. No ChatGPT sign-in is needed. ChatGPT apps are unavailable.") :
+      mode === "grok" ? "Grok sends tasks to ChatGPT. Both accounts are needed." : "";
+  }
+
   // Switching changes visibility only. Each provider keeps its own choices.
   function showVoice() {
     const mode = $("voice").value;
     document.body.dataset.voice = mode;
-    $("grok-section").hidden = mode !== "grok";
+    showAgent();
     $("voice-requirement").textContent =
       mode === "realtime" ? "GPT Realtime requires a patched Codex build." :
       mode === "off" ? "The droid answers in text only." : "";
@@ -227,6 +273,9 @@
       // Unset stays unset until another model is picked.
       voice: voice === unsetVoice ? null : voice || null,
       voice_name: voice === "live" || voice === "realtime" ? codexVoices[voice] : loaded.settings.voice_name || null,
+      delegate_provider: $("delegate_provider").value,
+      grok_agent_model: $("grok_agent_model").value.trim() || null,
+      grok_agent_instructions: text("grok_agent_instructions"),
       grok_auth: $("grok_auth").value,
       grok_voice: grokVoice(),
       grok_speed: $("grok_speed").value === "" ? null : Number($("grok_speed").value),
@@ -251,7 +300,7 @@
       const was = saved[key] === undefined ? null : saved[key];
       // Keep drafts when browsing providers. Only the settings visible for
       // the final selection are applied or can block Save with an error.
-      if (JSON.stringify(now[key]) !== JSON.stringify(was) && $(key).getClientRects().length) out[key] = now[key];
+      if (JSON.stringify(now[key]) !== JSON.stringify(was) && (key === "delegate_provider" || $(key).getClientRects().length)) out[key] = now[key];
     }
     const wd = $("voice").value === "wifedive" && wifedive.changes();
     if (wd) out.wifedive = wd;
@@ -268,9 +317,9 @@
     if (!loaded) return;
     const dirty = Object.keys(changes()).length > 0;
     const newKey = !!$("grok-key").value.trim();
-    const needsLogin = $("voice").value === "grok" && (auth.account() ? !auth.usable() : !grokVerified || newKey);
+    const needsLogin = usesGrok() && (auth.account() ? !auth.usable() : !grokVerified || newKey);
     $("grok_auth").disabled = saving || verifying || auth.committing();
-    $("voice").disabled = $("cancel").disabled = $("choose-agent").disabled = auth.committing();
+    $("delegate_provider").disabled = $("voice").disabled = $("cancel").disabled = $("choose-agent").disabled = auth.committing();
     $("grok-key").placeholder = loaded.grokKeySet ? "Enter a replacement key" : "Paste your xAI key";
     $("grok-key").disabled = saving || verifying;
     $("grok-verify").disabled = saving || verifying || (!newKey && !loaded.grokKeySet);
@@ -308,7 +357,8 @@
     const name = state.character ? state.character.name : "Your own character";
     $("character-name").textContent = name;
     codexVoices = { live: s.voice_name || null, realtime: s.voice_name || null };
-    fillVoiceModels(s.voice);
+    $("delegate_provider").value = s.delegate_provider || "auto";
+    fillVoiceModels(s.voice, !!state.wifedive);
     fillGrok(s);
     $("grok-key-command").textContent = state.grokKeyCommand;
     for (const key of TEXTS) {
@@ -336,6 +386,10 @@
   }
 
   window.portosSettings = (state) => {
+    if (state.computerAccess) {
+      window.PortosComputerAccess.receive(state.computerAccess);
+      return;
+    }
     if (state.grokAccount) {
       auth.receive(state.grokAccount);
       return;
@@ -379,15 +433,17 @@
       update();
     });
   }
-  $("voice").addEventListener("change", () => {
+  function changedRuntime() {
     showVoice();
     if ($("voice").value === "wifedive") wifedive.shown();
-    if ($("voice").value !== "grok") {
+    if (!usesGrok()) {
       auth.cancel();
       $("grok-key").value = "";
     } else selectedCredential();
     update();
-  });
+  }
+  $("voice").addEventListener("change", changedRuntime);
+  $("delegate_provider").addEventListener("change", changedRuntime);
   $("grok-key").addEventListener("input", update);
   $("grok-verify").addEventListener("click", checkGrokKey);
   $("grok_voice").addEventListener("change", () => {
@@ -401,7 +457,7 @@
     codexVoices[$("voice").value] = $("voice_name").value || null;
     update();
   });
-  for (const id of [...GROK_SELECTS, ...GROK_SWITCHES, "grok-custom", "grok_speed", "codex_reasoning_effort", "camera", "sounds", ...IDLES]) {
+  for (const id of [...GROK_SELECTS, ...GROK_SWITCHES, "grok_agent_model", "grok-custom", "grok_speed", "codex_reasoning_effort", "camera", "sounds", ...IDLES]) {
     $(id).addEventListener("input", update);
     $(id).addEventListener("change", update);
   }

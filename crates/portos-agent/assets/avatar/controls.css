@@ -25,7 +25,8 @@
 }
 
 /* Leave the whole row available for typing and ending a text-only call. */
-body.has-line #problem[data-code="MICROPHONE_UNAVAILABLE"] {
+body.has-line #problem[data-code="MICROPHONE_UNAVAILABLE"],
+body.local-line #problem {
   max-height: calc(100vh - 22px - var(--space-2, 8px) - var(--space-4, 16px) - var(--droid-call-space));
 }
 
@@ -147,9 +148,9 @@ body.login #call {
   }
 }
 
-/* ---- Input line (wifedive) ------------------------------------------------ */
+/* ---- Input line ----------------------------------------------------------- */
 
-/* The line under the character with `voice = "wifedive"` (inputline.js),
+/* The line under the character (inputline.js),
    the full width of the window and the call's only control (no Talk button
    beside it): a light pill with the grey "Control
    computer" field at the left and its controls at the right (an outline
@@ -235,6 +236,21 @@ body.login #line {
   height: 22px;
 }
 
+.line-send {
+  background: var(--droid-accent);
+  color: var(--portos-brand-ink, #17191d);
+}
+
+.line-send svg {
+  width: 20px;
+  height: 20px;
+}
+
+#line .line-send:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
 /* Four short bars at rest; inputline.js sets their heights from the level. */
 .line-count {
   flex: none;
@@ -303,6 +319,28 @@ body.has-line #bubble,
 body.has-line #subtitle {
   bottom: calc(var(--space-4, 16px) + var(--droid-call-size) + var(--space-2, 8px));
   translate: none;
+}
+
+/* A task reply may be several paragraphs. Keep it readable above the line. */
+body.local-line #bubble.shown {
+  right: var(--space-4, 16px);
+  max-height: 45vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  font: var(--type-body);
+  text-align: start;
+}
+
+@media (min-width: 640px) {
+  body.local-line.a2ui-open #line,
+  body.local-line.a2ui-open #bubble.shown {
+    right: calc(58vw + var(--space-2, 8px));
+  }
 }
 
 /* ---- Sign-in card ------------------------------------------------------- */

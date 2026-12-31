@@ -32,10 +32,51 @@ own call path.
    Keep raw frames, transcripts and credentials out of logs.
 
 The [desktop adapter](../../crates/portos-agent/src/plugin/stream.rs) connects the
-avatar's authenticated local audio socket and offers gestures and hangup. The
-[runner adapter](../../crates/droid-model/src/voice.rs) handles a 48 kHz device.
-Its [factory](../../crates/droid-runner/src/serve/real.rs) supplies per-visit settings
-and disables search and resumption. Both keep camera frames out of Grok calls.
+avatar's authenticated local audio socket and offers gestures, delegation,
+cancellation and hangup. The [runner adapter](../../crates/droid-model/src/voice.rs)
+handles a 48 kHz device. Its [factory](../../crates/droid-runner/src/serve/real.rs)
+supplies per-visit settings and disables search and resumption. The speech
+WebSocket carries audio and text. An authorized image goes to a separate
+agent turn only.
+
+## Background tasks
+
+The [Grok agent](../../crates/portos-voice/src/grok/agent.rs) uses the
+[Responses API](https://docs.grok.com/developers/rest-api-reference/inference/responses)
+directly. Its bounded loop uses ordinary function calls and handles empty
+reasoning content without requiring a patched Codex or a ChatGPT login.
+A host owns one `Conversation` per session, supplies a `Source` and implements
+`Tools`. The conversation keeps prior turns in memory. Cancelling a turn drops
+its pending work. A dispatched action ID remains consumed, including when a
+connection breaks. Check the effect before retrying an uncertain action.
+
+- [Desktop](../../crates/portos-agent/src/delegate.rs) runs the same delegate
+  for text and speech. It loads the droid's local MCP tools through `portos`.
+  The daemon enforces the caller origin, desktop master switch, instance
+  restriction and app grants. A job cannot grant itself more access.
+- [The RTC runner](../../crates/droid-runner/src/serve/agent.rs) supplies a
+  different tool set for a single visit. `GROK_VOICE` handles audio.
+  `GROK_AGENT` adds frame observations and guarded device actions. Each visit
+  uses a host-supplied service credential. See [the runner contract](../../docker/droid-runner/README.md)
+  for disclosure, movement, interruption and shutdown.
+- An Echo bridge or another host can implement its own capture, playback,
+  storage and permissions around these interfaces. It need not depend on
+  the desktop worker or Cloud Run.
+
+## Credentials and validation
+
+Desktop accepts the `xai-api-key` instance secret or the user's device-code
+grant. To build with X or Grok sign-in, supply the approved public OAuth
+application ID as `PORTOS_XAI_CLIENT_ID` at compile time. Release builds read
+the same GitHub Actions repository variable. An empty ID leaves API key
+setup available. Do not put a user's key, token or another application's
+client ID in the release configuration.
+
+Switching to Grok checks the selected capabilities without starting a speech
+connection or a model turn. Voice uses the voice catalogue. The delegate
+checks [metadata for the selected model](https://docs.grok.com/developers/rest-api-reference/inference/models).
+Neither check promises a successful call. Transport and authentication errors
+do not silently reroute audio to another account or provider.
 
 ## Adding a provider
 

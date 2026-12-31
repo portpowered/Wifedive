@@ -1,4 +1,4 @@
-//! The input line under the droid with `voice = "wifedive"`
+//! The input line under the droid with Wifedive or a local Grok delegate
 //! (`assets/inputline.js`) in headless Chrome or Edge, so CI needs no Node:
 //!
 //! - `inputline_js`: its three states and their transitions (mic click,
@@ -6,7 +6,7 @@
 //!   keyboard asked of and given back to the window, and the level meter
 //!   driven by a fake level feed (`tests/inputline.test.js`);
 //! - `the_droid_page_shows_the_line_with_wifedive_only`: the real page from
-//!   the real page server: no line with another voice's frames; with
+//!   the real page server: no line with a ChatGPT voice's frames; with
 //!   wifedive's, the line on the call button's row, and its mic, Enter and
 //!   Stop reaching the worker as `Mic`, `Say` and `Stop`.
 //!
@@ -117,6 +117,92 @@ fn the_droid_page_shows_the_line_with_wifedive_only() {
     server.publish(wifedive(false, 0.0));
     until(&mut page, "ready again", "document.getElementById('line').dataset.state === 'ready'");
     assert!(rx.try_recv().is_err(), "nothing else reached the worker");
+    drop(page);
+    drop(server);
+    runtime.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn grok_line_posts_scoped_tasks_and_displays_the_answer_without_media() {
+    use portos_agent::avatar::line::Command;
+    let Some(exe) = browser::find_or_skip("grok_line_posts_scoped_tasks") else { return };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    let server = runtime.block_on(AvatarServer::start(0, None, None, None, tx)).unwrap();
+    let local = |scope| Some(Line { scope: Some(scope), ..Line::default() });
+    server.publish(Frame { state: "idle".into(), voice: true, pcm: true, camera: true, line: local(0), ..Frame::default() });
+    let dir = tempfile::tempdir().unwrap();
+    let browser = Browser::launch(&exe, &dir.path().join("profile"), &dir.path().join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.call("Emulation.setDeviceMetricsOverride", json!({"width":360,"height":480,"deviceScaleFactor":1,"mobile":false})).unwrap();
+    page.open_with(
+        "window.mediaCalls = 0; navigator.mediaDevices.getUserMedia = async () => { window.mediaCalls++; throw new Error('Unexpected media'); };",
+        &server.url(),
+    ).unwrap();
+    until(&mut page, "the local line", "document.body.classList.contains('local-line')");
+    assert_eq!(page.eval("document.body.classList.contains('wifedive')").unwrap(), false);
+    assert_eq!(page.eval("document.querySelector('.line-mic').hidden").unwrap(), false);
+    page.eval(
+        "(() => {
+        const f = document.getElementById('line-text');
+        f.value = 'run the task';
+        f.dispatchEvent(new Event('input'));
+        document.querySelector('.line-send').click();
+        return true;
+    })()",
+    )
+    .unwrap();
+    let AvatarRequest::LocalLine { scope: 0, command: Command::Say(text), reply } = next(&mut rx) else { panic!("no typed task") };
+    assert_eq!(text, "run the task");
+    reply.send(true).unwrap();
+    let mut active = Frame { state: "thinking".into(), session: Some("s-1".into()), line: local(1), ..Frame::default() };
+    server.publish(active.clone());
+    until(
+        &mut page,
+        "the task",
+        "document.querySelector('#line-text').placeholder === 'Working…' && !document.querySelector('#line-text').value",
+    );
+    assert_eq!(page.eval("document.querySelector('.line-stop').hidden").unwrap(), false);
+    assert_eq!(page.eval("document.querySelector('.line-mic').hidden && document.querySelector('.line-meter').hidden").unwrap(), true);
+    active.state = "listening".into();
+    active.caption = Some("A long reply.\n".repeat(30));
+    server.publish(active);
+    until(&mut page, "the entire reply", "document.querySelector('#bubble.shown')?.textContent === 'A long reply.\\n'.repeat(30)");
+    let readable = page
+        .eval(
+            "(() => {
+        const b = document.querySelector('#bubble');
+        b.scrollTop = b.scrollHeight;
+        return b.scrollTop > 0 && b.getBoundingClientRect().bottom <= document.querySelector('#line').getBoundingClientRect().top;
+    })()",
+        )
+        .unwrap();
+    assert_eq!(readable, true);
+    assert_eq!(page.eval("window.mediaCalls").unwrap(), 0);
+    page.eval("document.querySelector('.line-stop').click()").unwrap();
+    let AvatarRequest::LocalLine { scope: 1, command: Command::Stop, reply } = next(&mut rx) else { panic!("no scoped stop") };
+    reply.send(true).unwrap();
+    server.publish(Frame { state: "idle".into(), line: local(2), ..Frame::default() });
+    until(&mut page, "voice off", "document.querySelector('.line-stop').hidden && document.querySelector('.line-mic').hidden");
+    page.eval("document.getElementById('stage').click()").unwrap();
+    assert_eq!(page.eval("document.activeElement.id").unwrap(), "line-text");
+    assert!(rx.try_recv().is_err(), "a silent task must not ask for a call");
+    server.publish(Frame { state: "thinking".into(), session: Some("s-2".into()), line: local(3), ..Frame::default() });
+    until(&mut page, "second task", "document.body.dataset.state === 'thinking'");
+    server.publish(Frame {
+        state: "error".into(),
+        caption: Some("Task failed".into()),
+        voice: true,
+        pcm: true,
+        line: local(4),
+        ..Frame::default()
+    });
+    until(&mut page, "typed error", "document.body.classList.contains('problem')");
+    assert_eq!(page.eval("document.getElementById('problem-retry').hidden").unwrap(), true);
+    assert_eq!(page.eval("window.mediaCalls").unwrap(), 0);
+    page.eval("document.querySelector('.line-mic').click()").unwrap();
+    let AvatarRequest::Wake { reply, .. } = next(&mut rx) else { panic!("the microphone should explicitly wake the avatar") };
+    reply.send(Ok(())).unwrap();
     drop(page);
     drop(server);
     runtime.shutdown_timeout(Duration::from_secs(5));

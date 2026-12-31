@@ -230,6 +230,17 @@ pub fn write(dir: &Path, spec: &HomeSpec) -> io::Result<()> {
     std::fs::write(dir.join("AGENTS.md"), agents_md(spec))
 }
 
+/// A GPT Live transport with a different agent has no Port OS MCP server,
+/// unattended permissions or local tools of its own.
+pub(crate) fn write_voice_only(dir: &Path, _spec: &HomeSpec) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(
+        dir.join("config.toml"),
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\ncli_auth_credentials_store = \"file\"\n[features]\napps = false\nplugins = false\nshell_tool = false\n",
+    )?;
+    std::fs::write(dir.join("AGENTS.md"), "This is a speech transport. Do not answer, run tools, or act on requests.")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
