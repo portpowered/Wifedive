@@ -178,6 +178,8 @@ async fn grok_login(home: &Home, ne: bool, out: Out) -> Result<(), Failure> {
     eprintln!("Open {} and enter {}. Do not share this code.", device.url, device.user_code);
     let grant = device.poll().await.map_err(grok_error)?;
     let (grant, _) = profile::verify_grant(grant, &access).await.map_err(grok_error)?;
+    // The profile may have changed while the device code was pending.
+    current_config(home)?.ok_or_else(no_droid)?;
     profile::save(&home.private_dir(), &grant).map_err(grok_error)?;
     set_settings(home, ne, &["voice=grok".into(), "grok_auth=account".into(), "delegate_provider=auto".into()], out).await
 }
@@ -335,8 +337,8 @@ async fn set_settings(home: &Home, ne: bool, pairs: &[String], out: Out) -> Resu
     }
     let set: Vec<(&str, Value)> = set.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+    let old = current_config(home)?.ok_or_else(no_droid)?;
     if seen.iter().any(|key| key.starts_with("grok_") || matches!(*key, "voice" | "voice_name" | "delegate_provider")) {
-        let old = current_config(home)?.ok_or_else(no_droid)?;
         let mut next = old.clone();
         for key in &remove {
             next.remove(*key);
@@ -488,14 +490,11 @@ async fn codex_ready(home: &Home, old: &Map<String, Value>, skydive: bool) -> bo
 /// The instance's `[config]`, or `None` when there is no instance.
 fn current_config(home: &Home) -> Result<Option<Map<String, Value>>, Failure> {
     let invalid = |message| portos_jsonrpc::RpcError::new(portos_jsonrpc::error_codes::INVALID_CONFIG, message);
-    let Some(file) = portos_config::find_instance(home, INSTANCE).map_err(|e| invalid(e.to_string()))? else { return Ok(None) };
-    let text = std::fs::read_to_string(&file).map_err(|e| invalid(format!("{}: {e}", file.display())))?;
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| invalid(format!("{}: {}", file.display(), e.message())))?;
-    let config = doc.get("config").map(|c| serde_json::to_value(c).unwrap_or(Value::Null));
-    Ok(Some(match config {
-        Some(Value::Object(m)) => m,
-        _ => Map::new(),
-    }))
+    let Some(droid) = portos_config::droid_instance(home).map_err(|e| invalid(e.to_string()))? else { return Ok(None) };
+    match serde_json::to_value(droid.config).map_err(|e| invalid(e.to_string()))? {
+        Value::Object(config) => Ok(Some(config)),
+        _ => Err(invalid("Expected a table for the droid configuration.".to_owned()).into()),
+    }
 }
 
 /// The droid's data directory, which must exist only once there is an instance.
@@ -590,11 +589,7 @@ fn doctor_for(home: &Home) -> doctor::Doctor {
 /// The release the instance names (the newest installed one before there is
 /// an instance), as the trust check sees it.
 fn plugin_check(home: &Home) -> Option<PluginCheck> {
-    let named = portos_config::find_instance(home, INSTANCE)
-        .ok()?
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
-        .and_then(|v| v.get("instance")?.get("version")?.as_str().map(str::to_owned));
+    let named = portos_config::droid_instance(home).ok()?.map(|droid| droid.instance.version);
     let dir = match named {
         Some(version) => home.plugin_dir(PLUGIN, &version),
         None => installed_bin_dir(home)?.parent()?.to_owned(),
@@ -695,6 +690,7 @@ async fn setup(
     // not permission to replace an existing release or create a new droid.
     let existing = !portos_config::needs_droid_setup(home)
         .map_err(|e| portos_jsonrpc::RpcError::new(portos_jsonrpc::error_codes::INVALID_CONFIG, e.to_string()))?;
+    let bundled = from.is_none();
     let from = from
         .or_else(|| portos_config::bundled_plugin(PLUGIN))
         .ok_or_else(|| Failure::new(exit::FAILURE, "the agent plugin is not bundled with this portos; pass --from <plugin dir>"))?;
@@ -738,6 +734,9 @@ async fn setup(
         }
         let params = json!({"instance": INSTANCE, "plugin": PLUGIN, "version": version, "config": config});
         call(home, ne, "instances/create", params, out).await?;
+        if bundled {
+            crate::wifedive::record_droid_install(home)?;
+        }
         if options.default_voice == Some("wifedive") {
             crate::wifedive::finish_voice_default(home)?;
         }

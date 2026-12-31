@@ -214,7 +214,7 @@ impl Setup {
     /// Codex signed in.
     pub fn ready_state(th: &TestHome) -> Value {
         let signed_in = json!({"state": "signed-in", "message": "Codex, signed in.", "login": null});
-        json!({"boot": {"stage": "ready"}, "cloud": {"state": "linked"}, "agents": Agents::new(None).page_state(&th.home), "codex": signed_in})
+        json!({"boot": {"stage": "ready"}, "standaloneVoice": false, "cloud": {"state": "linked"}, "agents": Agents::new(None).page_state(&th.home), "codex": signed_in})
     }
 }
 

@@ -21,7 +21,8 @@ fn a_new_profile_can_choose_grok_before_any_other_sign_in() {
         window.commands = [];
         window.ipc = { postMessage: body => window.commands.push(JSON.parse(body)) };
     ";
-    page.open_with(ipc, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    let url = format!("http://127.0.0.1:{}/setup.html", server.port);
+    page.open_with(ipc, &url).unwrap();
     until(&mut page, "window.commands?.length === 1", Duration::from_secs(30));
     text(&mut page, "window.portosSetup({boot:{stage:'provider'}})");
     assert_eq!(buttons(&mut page, "view-provider"), json!(["Continue with ChatGPT", "Continue with Grok"]));
@@ -34,6 +35,22 @@ fn a_new_profile_can_choose_grok_before_any_other_sign_in() {
     assert_eq!(text(&mut page, "document.querySelector('section.on').id"), "view-grok");
     assert_eq!(text(&mut page, "document.getElementById('grok-background').checked"), true);
     assert_eq!(text(&mut page, "window.commands"), json!([{"cmd":"refresh"}, {"cmd":"first-voice","provider":"grok"}]));
+
+    // Reopening setup or launching through the CLI skips the provider chooser.
+    let profile = "window.portosSetup({standaloneVoice:true,skipCodex:true})";
+    let instance = "window.portosSetup({wifedive:null})";
+    for replies in [[instance, profile], [profile, instance]] {
+        page.open_with(ipc, &url).unwrap();
+        until(&mut page, "window.commands?.length === 1", Duration::from_secs(30));
+        text(&mut page, "window.portosSetup({boot:{stage:'ready'}})");
+        for reply in replies {
+            text(&mut page, reply);
+            assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
+        }
+        assert_eq!(text(&mut page, "document.querySelector('section.on').id"), "view-grok");
+        text(&mut page, "document.getElementById('grok-cancel').click()");
+        assert_eq!(text(&mut page, "window.commands"), json!([{"cmd":"refresh"}, {"cmd":"done"}]));
+    }
 }
 
 #[test]

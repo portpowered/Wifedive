@@ -35,6 +35,7 @@ fn voice_usage(portos: &dyn Portos) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::first_run::TEST_DROID;
     use crate::portos::Output;
     use portos_testkit::TestHome;
 
@@ -58,7 +59,7 @@ mod tests {
         let home = &th.home;
         std::fs::create_dir_all(home.instances_dir()).unwrap();
         let configure = |profile: &str| {
-            std::fs::write(home.instances_dir().join("desk.toml"), format!("[instance]\nid = 'agent'\n[config]\n{profile}\n")).unwrap();
+            std::fs::write(home.instances_dir().join("desk.toml"), format!("{TEST_DROID}{profile}\n")).unwrap();
         };
         for profile in [
             "voice = 'live'",

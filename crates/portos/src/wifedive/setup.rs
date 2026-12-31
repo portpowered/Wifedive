@@ -4,8 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use portos_config::{
-    Home, InstanceEditError, atomic_write, create_instance, default_droid_voice, find_instance, install_plugin, model::InstanceFile,
-    read_plugin, refresh_plugin_copy, repin_instance, signing::statement,
+    Home, InstanceEditError, atomic_write, create_instance, default_droid_voice, droid_instance, find_instance, install_plugin,
+    model::InstanceFile, read_plugin, refresh_plugin_copy, repin_instance, signing::statement,
 };
 use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::json;
@@ -22,7 +22,7 @@ pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
         .map_err(|e| failed(&e.to_string()))?;
     let Some(bundle) = package else {
         // The macOS packages ship the droid without the Skydive plugin.
-        let changed = (cfg!(target_os = "macos") && refresh_mac_droid(home)?) || computer;
+        let changed = (cfg!(target_os = "macos") && mac_droid(home, DroidAction::Refresh)?) || computer;
         out.value(&json!({"configured": false, "changed": changed, "defaultVoice": false}));
         return Ok(());
     };
@@ -36,10 +36,26 @@ pub(super) fn run(home: &Home, out: Out) -> Result<(), RpcError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum DroidAction {
+    Record,
+    Refresh,
+}
+
+/// Tray startup can run bundled setup before the droid exists. Record the
+/// exact installed files immediately after creating the bundled instance,
+/// even when a running daemon performed the creation. Never replace files here.
+pub(crate) fn record_droid_install(home: &Home) -> Result<(), RpcError> {
+    if cfg!(target_os = "macos") {
+        mac_droid(home, DroidAction::Record)?;
+    }
+    Ok(())
+}
+
 /// Reconcile rebuilds under the same version without running agent setup,
 /// which would also edit the user's instance. Older installs have no receipt,
 /// so a mismatch there needs an explicit choice to replace the release.
-fn refresh_mac_droid(home: &Home) -> Result<bool, RpcError> {
+fn mac_droid(home: &Home, action: DroidAction) -> Result<bool, RpcError> {
     let Some(bundle) = portos_config::bundled_plugin("agent") else { return Ok(false) };
     let invalid = || failed("The bundled droid release is incomplete or invalid.");
     let plugin = read_plugin(&bundle, &[]).map_err(|_| invalid())?;
@@ -60,16 +76,9 @@ fn refresh_mac_droid(home: &Home) -> Result<bool, RpcError> {
     };
     let _provision = provision_lock(home)?;
     let owner = portos_runtime::HomeLock::try_acquire(home);
-    let unreadable = || failed("Could not read the droid's instance configuration.");
-    let instance = match find_instance(home, "agent").map_err(|_| unreadable())? {
-        Some(file) => {
-            let text = fs::read_to_string(file).map_err(|_| unreadable())?;
-            Some(toml::from_str::<InstanceFile>(&text).map_err(|_| unreadable())?)
-        }
-        None => None,
-    };
+    let instance = droid_instance(home).map_err(|e| failed(&e.to_string()))?;
     if let Some(pin) = &instance {
-        if pin.instance.id != "agent" || pin.instance.plugin != "agent" || !pin.instance.enabled || pin.instance.version != *version {
+        if !pin.instance.enabled || pin.instance.version != *version {
             return Ok(false);
         }
     } else if !installed.try_exists().map_err(|_| repair())? {
@@ -97,11 +106,12 @@ fn refresh_mac_droid(home: &Home) -> Result<bool, RpcError> {
     let path = exe.to_str().ok_or_else(invalid)?;
     let record = |files: &str| json!({"portos": path, "statement": files}).to_string();
     let known = fs::read_to_string(&receipt).ok();
-    if changed && known != Some(record(&actual)) {
+    if changed && (matches!(action, DroidAction::Record) || known != Some(record(&actual))) {
         return Err(repair());
     }
     let _owner = match owner {
-        Ok(lock) => lock,
+        Ok(lock) => Some(lock),
+        Err(portos_runtime::LockError::Busy(_)) if !changed && matches!(action, DroidAction::Record) => None,
         Err(portos_runtime::LockError::Busy(_)) if !changed => return Ok(false),
         Err(_) => return Err(failed("Quit Wifedive and stop this profile's daemon before updating the droid. Then retry Wifedive.")),
     };
@@ -183,7 +193,7 @@ fn pending_droid_voice(home: &Home, bundle: &Path) -> Result<(bool, bool), RpcEr
     if state == b"done" {
         return Ok((false, false));
     }
-    let absent = find_instance(home, "agent").map_err(|_| failed("Could not read the droid's instance configuration."))?.is_none();
+    let absent = droid_instance(home).map_err(|e| failed(&e.to_string()))?.is_none();
     let changed = match (state.as_slice(), absent) {
         (b"creating", false) => {
             // An upgrade can leave an earlier build of the droid's release, under the same version,

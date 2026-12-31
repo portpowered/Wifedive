@@ -267,6 +267,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::first_run::TEST_DROID;
     use std::cell::RefCell;
 
     use super::*;
@@ -355,14 +356,14 @@ mod tests {
         std::fs::write(pack_dir.join("art").join("face.png"), b"\x89PNG").unwrap();
         std::fs::write(pack_dir.join("unlisted.js"), b"// not the pack's").unwrap();
         std::fs::create_dir_all(home.instances_dir()).unwrap();
-        std::fs::write(home.instances_dir().join("agent.toml"), "[instance]\nid = \"agent\"\n\n[config]\nvoice = \"off\"\n").unwrap();
+        std::fs::write(home.instances_dir().join("agent.toml"), format!("{TEST_DROID}voice = \"off\"\n")).unwrap();
         (dir, home, agents)
     }
 
     #[test]
     fn changing_a_grok_character_leaves_both_voice_choices_alone() {
         let (_dir, home, agents) = installed();
-        let file = "[instance]\nid = \"agent\"\n[config]\nvoice = \"grok\"\ngrok_voice = \"ara\"\nvoice_name = \"juniper\"\n";
+        let file = format!("{TEST_DROID}voice = \"grok\"\ngrok_voice = \"ara\"\nvoice_name = \"juniper\"\n");
         std::fs::write(home.instances_dir().join("agent.toml"), file).unwrap();
         let portos = Recorder(RefCell::new(vec![]));
         let model = agents.list.iter().find(|a| agents.model_path(a).is_some() && a.model.as_ref().unwrap().format == Format::Vrm).unwrap();
@@ -393,7 +394,7 @@ mod tests {
         assert_eq!(config, json!({"vrm": path.display().to_string(), "voice_name": with_model.voice}));
         assert_eq!(portos.0.borrow()[0][6..], ["--remove", "character"]);
 
-        let file = format!("[instance]\nid = \"agent\"\n\n[config]\nvrm = {}\n", toml::Value::String(path.display().to_string()));
+        let file = format!("{TEST_DROID}vrm = {}\n", toml::Value::String(path.display().to_string()));
         std::fs::write(home.instances_dir().join("agent.toml"), file).unwrap();
         assert_eq!(agents.current(&droid_config(&home).unwrap()).map(|a| &a.id), Some(&with_model.id));
         assert_eq!(agents.page_state(&home)["current"], json!(with_model.id));
@@ -404,7 +405,7 @@ mod tests {
         assert_eq!(portos.0.borrow()[1][6..], ["--remove", "vrm", "--remove", "character"]);
 
         // A pack: its folder is the droid's `character`, and the VRM goes.
-        let file = format!("[instance]\nid = \"agent\"\n\n[config]\nvrm = {}\n", toml::Value::String(path.display().to_string()));
+        let file = format!("{TEST_DROID}vrm = {}\n", toml::Value::String(path.display().to_string()));
         std::fs::write(home.instances_dir().join("agent.toml"), file).unwrap();
         agents.choose(&portos, &home, &pack.id).unwrap();
         let config: Value = serde_json::from_str(&portos.0.borrow()[2][5]).unwrap();
@@ -412,7 +413,7 @@ mod tests {
         assert_eq!(config, json!({"character": pack_dir.display().to_string(), "voice_name": pack.voice}));
         assert_eq!(portos.0.borrow()[2][6..], ["--remove", "vrm"]);
         let file = format!(
-            "[instance]\nid = \"agent\"\n\n[config]\ncharacter = {}\nvrm = {}\n",
+            "{TEST_DROID}character = {}\nvrm = {}\n",
             toml::Value::String(pack_dir.display().to_string()),
             toml::Value::String(path.display().to_string())
         );

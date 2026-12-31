@@ -125,9 +125,27 @@ pub struct Approved {
     setup_delegate: Option<&'static str>,
 }
 
+// Check before resolving a credential, then again before committing it.
+// A device-code prompt or key check can outlive the instance it started for.
+fn droid_problem(home: &Home, account: bool) -> Option<Value> {
+    if matches!(portos_config::droid_instance(home), Ok(Some(_))) {
+        return None;
+    }
+    let mut problem = json!({"reason":"DROID_SETUP_FAILED","message":"Check this profile’s droid settings before using Grok credentials."});
+    if account {
+        problem["phase"] = json!("error");
+        Some(json!({"grokAccount":problem}))
+    } else {
+        Some(json!({"grokKey":problem}))
+    }
+}
+
 impl Approved {
     #[must_use]
     pub fn commit(self, home: &Home, portos: &dyn Portos) -> Value {
+        if let Some(problem) = droid_problem(home, true) {
+            return problem;
+        }
         if let Some(grant) = self.grant
             && let Err(e) = grok::profile::save(&home.private_dir(), &grant)
         {
@@ -147,6 +165,9 @@ fn failure(e: &portos_voice::Error) -> Value {
 /// The one-time user code and public verification page are all the UI
 /// needs. A successful verification still needs a separate commit.
 pub async fn authenticate(home: &Home, action: AccountAction, present: impl FnOnce(&str, &str)) -> Result<Approved, Value> {
+    if let Some(problem) = droid_problem(home, true) {
+        return Err(problem);
+    }
     match action {
         AccountAction::Verify(selection) => verify_account_with(home, selection, grok::profile::validate_account_for).await,
         AccountAction::SignIn(selection) => sign_in(home, present, selection).await,
@@ -233,6 +254,9 @@ pub struct CheckedKey {
 
 /// Dropping this future cancels the check without touching the profile.
 pub async fn verify_key(home: &Home, key: &Private, selection: Selection) -> Result<CheckedKey, Value> {
+    if let Some(problem) = droid_problem(home, false) {
+        return Err(problem);
+    }
     verify_key_with(home, key, selection, grok::validate_for_async).await
 }
 
@@ -260,11 +284,14 @@ async fn verify_key_with(
 
 impl CheckedKey {
     #[must_use]
-    pub fn commit(self, cli: &Cli) -> Value {
-        self.commit_with(cli, |key| cli.store_grok_key(key))
+    pub fn commit(self, home: &Home, cli: &Cli) -> Value {
+        self.commit_with(home, cli, |key| cli.store_grok_key(key))
     }
 
-    fn commit_with(self, portos: &dyn Portos, store: impl FnOnce(&str) -> std::io::Result<()>) -> Value {
+    fn commit_with(self, home: &Home, portos: &dyn Portos, store: impl FnOnce(&str) -> std::io::Result<()>) -> Value {
+        if let Some(problem) = droid_problem(home, false) {
+            return problem;
+        }
         let delegate = self.setup_delegate;
         let result = self.store(store);
         if let Some(delegate) = delegate
@@ -305,6 +332,7 @@ fn activate_verified(portos: &dyn Portos, account: bool, delegate: &str) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::first_run::TEST_DROID;
 
     #[derive(Default)]
     struct Saves(std::cell::RefCell<Vec<Vec<String>>>);
@@ -329,11 +357,7 @@ mod tests {
         let th = portos_testkit::TestHome::new();
         assert_eq!(Selection::SetupVoiceAndTasks.resolve(&th.home), (Access::Both(grok::agent::DEFAULT_MODEL.into()), Some("auto")));
         std::fs::create_dir_all(th.home.instances_dir()).unwrap();
-        std::fs::write(
-            th.home.instances_dir().join("agent.toml"),
-            "[instance]\nid = 'agent'\n[config]\ngrok_agent_model = 'grok-custom'\n",
-        )
-        .unwrap();
+        std::fs::write(th.home.instances_dir().join("agent.toml"), format!("{TEST_DROID}grok_agent_model = 'grok-custom'\n")).unwrap();
         assert_eq!(Selection::SetupVoiceAndTasks.resolve(&th.home), (Access::Both("grok-custom".into()), Some("auto")));
         assert_eq!(Selection::SetupVoice.resolve(&th.home), (Access::Voice, Some("off")));
         let model = "grok-4.7";
@@ -353,11 +377,7 @@ mod tests {
     async fn setup_commits_only_the_delegate_verified_with_the_key_or_account() {
         let th = portos_testkit::TestHome::new();
         std::fs::create_dir_all(th.home.instances_dir()).unwrap();
-        std::fs::write(
-            th.home.instances_dir().join("agent.toml"),
-            "[instance]\nid = 'agent'\n[config]\ngrok_agent_model = 'grok-custom'\n",
-        )
-        .unwrap();
+        std::fs::write(th.home.instances_dir().join("agent.toml"), format!("{TEST_DROID}grok_agent_model = 'grok-custom'\n")).unwrap();
         let activated = json!({"grokActivated":true, "standaloneVoice":true, "skipCodex":true});
         for (selection, expected, delegate) in [
             (Selection::SetupVoice, vec![None], "off"),
@@ -380,7 +400,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(account_checks, expected);
-            assert_eq!(key.commit_with(&saves, |_| Ok(())), activated);
+            assert_eq!(key.commit_with(&th.home, &saves, |_| Ok(())), activated);
             assert_eq!(approved.commit(&th.home, &saves), activated);
             let changes = |auth: &str| vec![format!("delegate_provider={delegate}"), format!("grok_auth={auth}"), "voice=grok".to_owned()];
             assert_eq!(*saves.0.borrow(), [changes("api_key"), changes("account")]);
@@ -393,7 +413,7 @@ mod tests {
         let th = portos_testkit::TestHome::new();
         let home = &th.home;
         std::fs::create_dir_all(home.instances_dir()).unwrap();
-        std::fs::write(home.instances_dir().join("agent.toml"), "[instance]\nid = 'agent'\n[config]\nvoice = 'grok'\n").unwrap();
+        std::fs::write(home.instances_dir().join("agent.toml"), format!("{TEST_DROID}voice = 'grok'\n")).unwrap();
         let validate = async |_: &str, model: Option<&str>| {
             if model.is_some() { Err(portos_voice::Error::AgentRefused) } else { Ok(vec!["eve".into()]) }
         };
@@ -420,7 +440,7 @@ mod tests {
         let home = &th.home;
         std::fs::create_dir_all(home.instances_dir()).unwrap();
         let configure = |options: &str| {
-            let config = format!("[instance]\nid = 'agent'\n[config]\ngrok_auth = 'account'\ngrok_agent_model = 'grok-4.5'\n{options}\n");
+            let config = format!("{TEST_DROID}grok_auth = 'account'\ngrok_agent_model = 'grok-4.5'\n{options}\n");
             std::fs::write(home.instances_dir().join("agent.toml"), config).unwrap();
         };
         configure("voice = 'grok'");
@@ -467,6 +487,16 @@ mod tests {
         drop(approved());
         assert!(!grok::profile::account_set(&private));
         let saves = Saves::default();
+        th.add_mock_instance("agent", "");
+        let refused = approved().commit(&th.home, &saves);
+        assert_eq!(refused["grokAccount"]["phase"], "error");
+        assert_eq!(refused["grokAccount"]["reason"], "DROID_SETUP_FAILED");
+        assert!(!grok::profile::account_set(&private));
+        let key = CheckedKey { replacement: Some("test".to_owned().into()), voices: vec![], setup_delegate: Some("off") };
+        let refused = key.commit_with(&th.home, &saves, |_| panic!("cannot save a key for a foreign plugin"));
+        assert_eq!(refused["grokKey"]["reason"], "DROID_SETUP_FAILED");
+
+        std::fs::write(th.home.instances_dir().join("agent.toml"), TEST_DROID).unwrap();
         let state = approved().commit(&th.home, &saves);
         assert!(saves.0.borrow().is_empty());
         assert!(grok::profile::account_set(&private));

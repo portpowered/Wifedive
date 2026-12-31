@@ -154,7 +154,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let signed_in = first_run::codex_step(&doctor, Some(&json!({"state": "idle", "login": null})));
     assert_eq!(signed_in["state"], "signed-in");
     let state = json!({
-        "boot": {"stage": "ready"}, "cloud": {"state": "linked"}, "agents": agents.page_state(&th.home), "codex": signed_in, "camera": false,
+        "boot": {"stage": "ready"}, "standaloneVoice": false, "cloud": {"state": "linked"}, "agents": agents.page_state(&th.home), "codex": signed_in, "camera": false,
         "droid": true,
     });
     let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };

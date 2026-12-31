@@ -51,7 +51,7 @@ impl Portos for Fake {
 }
 
 const READY: &str = r#"{"starting": false, "daemon": true}"#;
-const WITH_DROID: &str = r#"{"instances": [{"id": "agent", "status": "ready"}]}"#;
+const WITH_DROID: &str = r#"{"instances": [{"id": "agent", "plugin": "agent", "status": "ready"}]}"#;
 const WITH_WIFEDIVE: &str = r#"{"instances":[{"id":"wifedive","plugin":"wifedive","version":"0.1.1","status":"ready"}]}"#;
 
 #[test]
@@ -75,8 +75,17 @@ fn a_running_daemon_and_droid_are_left_alone() {
 }
 
 #[test]
+fn a_running_foreign_plugin_is_not_a_ready_droid() {
+    let foreign = r#"{"instances":[{"id":"agent","plugin":"lamp","status":"ready"}]}"#;
+    let fake = Fake::default().on("status", vec![out(0, READY)]).on("instances list", vec![out(0, foreign)]);
+    let problem = ensure(&fake, Duration::ZERO).problem.unwrap();
+    assert_eq!((problem.kind, problem.reason), ("INVALID_CONFIG", "DROID_SETUP_FAILED"));
+    assert_eq!(fake.called("agent setup"), 0);
+}
+
+#[test]
 fn a_failed_wifedive_apply_result_stops_setup_even_with_exit_zero() {
-    let both_ready = WITH_WIFEDIVE.replace(r#""instances":["#, r#""instances":[{"id":"agent","status":"ready"},"#);
+    let both_ready = WITH_WIFEDIVE.replace(r#""instances":["#, r#""instances":[{"id":"agent","plugin":"agent","status":"ready"},"#);
     let fake = Fake::default()
         .on("status", vec![out(0, READY)])
         .on("wifedive setup-bundled", vec![out(0, r#"{"configured":true,"changed":true,"defaultVoice":false,"version":"0.1.1"}"#)])
@@ -92,7 +101,7 @@ fn a_failed_wifedive_apply_result_stops_setup_even_with_exit_zero() {
 #[test]
 fn a_retry_applies_the_saved_pin_when_only_the_old_worker_is_ready() {
     let old = WITH_WIFEDIVE.replace("0.1.1", "0.1.0");
-    let new = WITH_WIFEDIVE.replace(r#""instances":["#, r#""instances":[{"id":"agent","status":"ready"},"#);
+    let new = WITH_WIFEDIVE.replace(r#""instances":["#, r#""instances":[{"id":"agent","plugin":"agent","status":"ready"},"#);
     let fake = Fake::default()
         .on("status", vec![out(0, READY)])
         .on("wifedive setup-bundled", vec![out(0, r#"{"configured":true,"changed":false,"defaultVoice":false,"version":"0.1.1"}"#)])
@@ -111,9 +120,10 @@ fn an_unconfirmed_wifedive_apply_has_unknown_outcome() {
 
 #[test]
 fn no_daemon_starts_one_and_waits_for_it() {
-    let fake = Fake::default()
-        .on("status", vec![out(4, ""), out(4, ""), out(0, r#"{"starting": true}"#), out(0, READY)])
-        .on("instances list", vec![out(0, r#"{"instances": [{"id": "agent", "status": "starting"}]}"#), out(0, WITH_DROID)]);
+    let fake = Fake::default().on("status", vec![out(4, ""), out(4, ""), out(0, r#"{"starting": true}"#), out(0, READY)]).on(
+        "instances list",
+        vec![out(0, r#"{"instances": [{"id": "agent", "plugin": "agent", "status": "starting"}]}"#), out(0, WITH_DROID)],
+    );
     let r = ensure(&fake, Duration::ZERO);
     assert_eq!(r.problem, None, "{r:?}");
     assert_eq!(r.daemon, Some("started"));

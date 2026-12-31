@@ -112,7 +112,7 @@ impl Tray {
         self.runtime.spawn_blocking(move || {
             let check = grok::verify_key(&home, &key, selection);
             let Some(result) = runtime.block_on(stop.run_until_cancelled(check)) else { return };
-            if let Some(state) = finish_key(&permit, result, |verified| verified.commit(&cli)) {
+            if let Some(state) = finish_key(&permit, result, |verified| verified.commit(&home, &cli)) {
                 proxy.send(User::Grok(Update { id, setup, state, approved: None }));
             }
         });

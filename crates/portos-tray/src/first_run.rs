@@ -45,40 +45,39 @@ pub fn needs_provider(home: &Home) -> bool {
     needs_setup(home) && matches!(portos_config::needs_droid_setup(home), Ok(true))
 }
 
-/// A verified Grok credential or a linked Port OS account lets the owner
-/// close setup without explicitly finishing the remaining steps.
-#[must_use]
-pub fn can_finish(state: &Value) -> bool {
-    state["grokActivated"] == true || state["cloud"]["state"] == "linked"
-}
-
 /// Native replies for one setup window. Wifedive and the droid report
 /// independently, and only Finish completes the bundled `ChatGPT` flow.
 #[derive(Default)]
 pub struct Completion {
-    unlocked: bool,
+    grok_activated: bool,
+    cloud_linked: bool,
     wifedive: bool,
-    codex_ready: bool,
+    /// None until the profile arrives, or while Grok is the standalone provider.
+    codex_ready: Option<bool>,
 }
 
 impl Completion {
     pub fn update(&mut self, state: &Value) {
-        self.unlocked |= can_finish(state);
+        self.grok_activated |= state["grokActivated"] == true;
+        self.cloud_linked |= state["cloud"]["state"] == "linked";
         if let Some(instance) = state.get("wifedive") {
             self.wifedive = instance.is_object();
         }
         if let Some(standalone) = state["standaloneVoice"].as_bool() {
-            self.codex_ready = !standalone && (state["skipCodex"] == true || state["codex"]["state"] == "signed-in");
+            self.codex_ready = (!standalone).then(|| state["skipCodex"] == true || state["codex"]["state"] == "signed-in");
         }
     }
 
     #[must_use]
     pub fn should_mark_done(&self, home: &Home, finished: bool) -> bool {
+        if self.grok_activated {
+            return true;
+        }
+        // A Cloud reply cannot complete a standalone Grok setup, in either reply order.
+        let Some(ready) = self.codex_ready else { return false };
         // A device-code sign-in may have finished after the last Check again.
-        self.unlocked
-            || finished
-                && self.wifedive
-                && (self.codex_ready || skips_codex(droid_config(home).as_ref(), home, own_codex_home().as_deref()))
+        self.cloud_linked
+            || finished && self.wifedive && (ready || skips_codex(droid_config(home).as_ref(), home, own_codex_home().as_deref()))
     }
 }
 
@@ -157,11 +156,8 @@ pub fn read_frame(home: &Home, within: Duration) -> Option<Value> {
 /// there is no droid instance.
 #[must_use]
 pub fn droid_config(home: &Home) -> Option<serde_json::Map<String, Value>> {
-    let file = portos_config::find_instance(home, INSTANCE).ok()??;
-    let text = std::fs::read_to_string(file).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    let config = table.get("config").cloned().unwrap_or(toml::Value::Table(toml::Table::new()));
-    match serde_json::to_value(config).ok()? {
+    let droid = portos_config::droid_instance(home).ok()??;
+    match serde_json::to_value(droid.config).ok()? {
         Value::Object(m) => Some(m),
         _ => None,
     }
@@ -256,6 +252,9 @@ fn own_codex_home() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+pub(crate) const TEST_DROID: &str = "schema_version = 1\n[instance]\nid = 'agent'\nplugin = 'agent'\nversion = '0.1.0'\n[config]\n";
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
 
@@ -277,8 +276,6 @@ mod tests {
         let (_dir, home) = home();
         assert!(needs_setup(&home));
         assert!(needs_provider(&home));
-        assert!(!can_finish(&json!({"standaloneVoice": false})));
-        assert!(can_finish(&json!({"cloud": {"state": "linked"}})));
         mark_done(&home).unwrap();
         assert!(!needs_setup(&home));
         assert!(!needs_provider(&home));
@@ -309,15 +306,33 @@ mod tests {
         setup.update(&json!({"grokActivated":true}));
         assert!(setup.should_mark_done(home, false));
         let mut linked = Completion::default();
+        linked.update(&json!({"standaloneVoice":false}));
         linked.update(&json!({"cloud":{"state":"linked"}}));
         assert!(linked.should_mark_done(home, false));
+    }
+
+    #[test]
+    fn a_cloud_reply_cannot_complete_grok_setup_in_either_order() {
+        let (_dir, home) = home();
+        let linked = json!({"cloud":{"state":"linked"}});
+        let grok = json!({"standaloneVoice":true, "skipCodex":true});
+        for replies in [[&linked, &grok], [&grok, &linked]] {
+            let mut setup = Completion::default();
+            for reply in replies {
+                setup.update(reply);
+                assert!(!setup.should_mark_done(&home, false), "closing the window");
+                assert!(!setup.should_mark_done(&home, true), "cancelling Grok setup");
+            }
+            setup.update(&json!({"grokActivated":true}));
+            assert!(setup.should_mark_done(&home, false));
+        }
     }
 
     #[test]
     fn finishing_rechecks_a_wifedive_sign_in_completed_in_the_browser() {
         let th = portos_testkit::TestHome::new();
         let home = &th.home;
-        std::fs::write(instance_file(home), "[instance]\nid = 'agent'\n[config]\nvoice = 'wifedive'\n").unwrap();
+        std::fs::write(instance_file(home), format!("{TEST_DROID}voice = 'wifedive'\n")).unwrap();
         let mut setup = Completion::default();
         setup.update(&json!({"wifedive":{},"standaloneVoice":false,"codex":{"state":"signing-in"}}));
         let codex = home.instance_data_dir(INSTANCE).join("codex");
@@ -332,7 +347,7 @@ mod tests {
         let (_dir, home) = home();
         std::fs::create_dir_all(home.instances_dir()).unwrap();
         for voice in ["live", "wifedive", "grok"] {
-            std::fs::write(instance_file(&home), format!("[instance]\nid = 'agent'\n[config]\nvoice = '{voice}'\n")).unwrap();
+            std::fs::write(instance_file(&home), format!("{TEST_DROID}voice = '{voice}'\n")).unwrap();
             assert!(needs_setup(&home));
             assert!(!needs_provider(&home));
         }
@@ -348,7 +363,11 @@ mod tests {
             assert!(!needs_provider(home));
             assert!(droid_config(home).is_none());
         }
-        std::fs::write(&file, "[instance]\nid = 'agent'\n[config]\nvoice = 'grok'\n").unwrap();
+        let foreign = TEST_DROID.replace("plugin = 'agent'", "plugin = 'lamp'");
+        std::fs::write(&file, format!("{foreign}voice = 'grok'\n")).unwrap();
+        assert!(!needs_provider(home));
+        assert!(droid_config(home).is_none());
+        std::fs::write(&file, format!("{TEST_DROID}voice = 'grok'\n")).unwrap();
         std::fs::write(instance_file(home), "[instance]\nid = 'unrelated'\n[config]\nvoice = 'live'\n").unwrap();
         assert!(!needs_provider(home));
         assert_eq!(droid_config(home).unwrap()["voice"], "grok");
@@ -387,7 +406,7 @@ mod tests {
     fn wifedive_setup_skips_codex_when_the_droids_file_exists() {
         let (_dir, home) = home();
         std::fs::create_dir_all(home.instances_dir()).unwrap();
-        std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"wifedive\"\n").unwrap();
+        std::fs::write(instance_file(&home), format!("{TEST_DROID}voice = \"wifedive\"\n")).unwrap();
         let skips = || skips_codex(droid_config(&home).as_ref(), &home, None);
         assert!(!skips());
         let codex = home.instance_data_dir(INSTANCE).join("codex");
@@ -435,7 +454,7 @@ mod tests {
             ("voice = 'live'", false),
             ("voice = 'grok'\ngrok_auth = 'account'", false),
         ] {
-            std::fs::write(instance_file(&home), format!("[instance]\nid = 'agent'\n[config]\n{options}\n")).unwrap();
+            std::fs::write(instance_file(&home), format!("{TEST_DROID}{options}\n")).unwrap();
             assert_eq!(grok_ready(&home), ready, "{options}");
         }
     }
@@ -444,12 +463,15 @@ mod tests {
     fn grok_setup_needs_neither_codex_nor_the_camera() {
         let (_dir, home) = home();
         std::fs::create_dir_all(home.instances_dir()).unwrap();
-        std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"grok\"\ncamera = true\n").unwrap();
+        std::fs::write(instance_file(&home), format!("{TEST_DROID}voice = \"grok\"\ncamera = true\n")).unwrap();
         let portos = Recorder(RefCell::new(vec![]), 0);
         let state = page_state(&portos, &home);
         assert_eq!(state, json!({"droid": true, "standaloneVoice": true, "skipCodex": true}));
-        assert!(!can_finish(&state), "a stored selection still needs its key checked");
-        assert!(can_finish(&json!({"grokActivated": true})));
+        let mut setup = Completion::default();
+        setup.update(&state);
+        assert!(!setup.should_mark_done(&home, false), "a stored selection still needs its key checked");
+        setup.update(&json!({"grokActivated": true}));
+        assert!(setup.should_mark_done(&home, false));
         assert!(portos.0.borrow().is_empty());
     }
 
@@ -461,8 +483,8 @@ mod tests {
         assert_eq!(set_camera(&portos, &home, true).unwrap_err().reason, "DROID_SETUP_FAILED");
 
         std::fs::create_dir_all(home.instances_dir()).unwrap();
-        let file = "[instance]\nid = \"agent\"\n\n[config]\nvoice = \"off\"\n";
-        std::fs::write(instance_file(&home), file).unwrap();
+        let file = format!("{TEST_DROID}voice = \"off\"\n");
+        std::fs::write(instance_file(&home), &file).unwrap();
         assert!(!camera(&home));
         set_camera(&portos, &home, true).unwrap();
         let call = portos.0.borrow()[0].clone();
@@ -484,13 +506,17 @@ mod tests {
     fn a_voice_save_after_the_setup_read_survives_the_camera_patch() {
         let th = portos_testkit::TestHome::new();
         th.install_mock_light(&std::env::current_exe().unwrap());
-        let plugin = th.home.plugin_dir("mock-light", "0.1.0");
+        let plugin = th.home.plugin_dir("agent", "0.1.0");
+        std::fs::rename(th.home.plugins_dir().join("mock-light"), th.home.plugins_dir().join("agent")).unwrap();
+        let manifest = plugin.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap().replacen("mock-light", "agent", 1);
+        std::fs::write(manifest, text).unwrap();
         std::fs::write(
             plugin.join("config.schema.json"),
             r#"{"type":"object","properties":{"voice":{"type":"string"},"camera":{"type":"boolean"}}}"#,
         )
         .unwrap();
-        portos_config::create_instance(&th.home, INSTANCE, "mock-light", "0.1.0", &json!({"voice":"off"})).unwrap();
+        portos_config::create_instance(&th.home, INSTANCE, "agent", "0.1.0", &json!({"voice":"off"})).unwrap();
         set_camera(&SaveVoiceFirst(&th.home), &th.home, true).unwrap();
         assert_eq!(droid_config(&th.home).unwrap(), json!({"camera":true,"voice":"wifedive"}).as_object().unwrap().clone());
     }

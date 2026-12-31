@@ -384,7 +384,10 @@ fn ensure_steps(
     }
 
     stage(Stage::Droid);
-    if instance(portos, INSTANCE)?.is_some() {
+    if let Some(droid) = instance(portos, INSTANCE)? {
+        if droid["plugin"] != "agent" {
+            return Err(Problem::new("INVALID_CONFIG", "DROID_SETUP_FAILED", "The instance ID 'agent' belongs to a different plugin."));
+        }
         report.droid = Some("existing");
     } else {
         let mut args = vec!["--json", "agent", "setup"];

@@ -31,8 +31,8 @@ pub use dev_trust::{DevTrustError, enable_dev_plugin_trust};
 pub use edit::{set_instance_enabled, set_instance_publish};
 pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};
 pub use instances::{
-    InstanceEditError, create_instance, default_droid_voice, delete_instance, find_instance, merge_instance_config, needs_droid_setup,
-    patch_instance_config, repin_instance, update_instance_config,
+    InstanceEditError, create_instance, default_droid_voice, delete_instance, droid_instance, find_instance, merge_instance_config,
+    needs_droid_setup, patch_instance_config, repin_instance, update_instance_config,
 };
 pub use known_good::{last_known_good_dir, load_last_known_good, save_last_known_good};
 pub use load::{

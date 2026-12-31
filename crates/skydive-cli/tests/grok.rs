@@ -120,6 +120,12 @@ fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
         .output()
         .unwrap();
     assert_eq!(setup.status.code(), Some(69), "{setup:?}");
+    // The tray runs agent setup after its initial reconciliation. A current
+    // package must record the new droid before the next launch. Remove this
+    // receipt to simulate upgrading from an older package.
+    let receipt = profile.home.state_dir().join("bundled-agent/0.1.0");
+    assert!(receipt.is_file());
+    fs::remove_file(receipt).unwrap();
     let instance = profile.home.instances_dir().join("agent.toml");
     let settings = fs::read(&instance).unwrap();
     let installed = profile.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
@@ -196,31 +202,40 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
 }
 
 #[test]
-fn a_damaged_instance_does_not_start_fresh_grok_setup() {
+fn a_damaged_or_foreign_instance_does_not_start_fresh_grok_setup() {
     let profile = TestHome::new();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
     fs::copy(&exe, root.join(format!("portos-tray{}", std::env::consts::EXE_SUFFIX))).unwrap();
     let file = profile.home.instances_dir().join("my-droid.toml");
-    for damaged in ["[instance", "[config]\nvoice = 'grok'\n"] {
+    let foreign = "schema_version = 1\n[instance]\nid = 'agent'\nplugin = 'mock-light'\nversion = '0.1.0'\n[config]\n";
+    for damaged in ["[instance", "[config]\nvoice = 'grok'\n", foreign] {
         fs::write(&file, damaged).unwrap();
         let result = invoke(&profile, &exe, &[], 2);
         let error = String::from_utf8(result.stderr).unwrap();
         let line: Value = serde_json::from_str(error.lines().last().unwrap()).unwrap();
         assert_eq!(line["error"]["type"], "INVALID_CONFIG");
-        let setup = Command::new(root.join(format!("portos{}", std::env::consts::EXE_SUFFIX)))
-            .arg("--home")
-            .arg(profile.path())
-            .args(["agent", "setup", "--grok-default"])
-            .env("PORTOS_ERROR_FORMAT", "json")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(setup.status.code(), Some(3), "{setup:?}");
-        let stderr = String::from_utf8(setup.stderr).unwrap();
-        let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
-        assert_eq!(error["error"]["type"], "INVALID_CONFIG");
+        for args in [
+            &["agent", "setup", "--grok-default"][..],
+            &["agent", "settings"],
+            &["agent", "settings", "set", "camera=true"],
+            &["agent", "settings", "set", "grok_camera=true"],
+            &["agent", "doctor", "--grok"],
+        ] {
+            let setup = Command::new(root.join(format!("portos{}", std::env::consts::EXE_SUFFIX)))
+                .arg("--home")
+                .arg(profile.path())
+                .args(args)
+                .env("PORTOS_ERROR_FORMAT", "json")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(setup.status.code(), Some(3), "{args:?}: {setup:?}");
+            let stderr = String::from_utf8(setup.stderr).unwrap();
+            let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(error["error"]["type"], "INVALID_CONFIG");
+        }
         assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
         assert!(!profile.home.instances_dir().join("agent.toml").exists());
         assert!(!profile.home.plugins_dir().join("agent").exists());

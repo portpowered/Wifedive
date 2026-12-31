@@ -17,7 +17,7 @@ impl Portos for Late {
         let state = match args {
             ["--no-ephemeral", "--json", "status"] => json!({"starting": false}),
             ["--no-ephemeral", "--json", "instances", "list"] => {
-                json!({"instances": [{"id": portos::INSTANCE, "status": "ready"}]})
+                json!({"instances": [{"id": portos::INSTANCE, "plugin": "agent", "status": "ready"}]})
             }
             ["--json", "wifedive", "analytics", "record", event] => {
                 assert_eq!(serde_json::from_str::<serde_json::Value>(event).unwrap(), json!({"event": "wd_install"}));
@@ -81,7 +81,11 @@ fn explicit_grok_settings_do_not_silently_finish_first_run() {
     for config in ["voice = 'grok'", "voice = 'off'\ndelegate_provider = 'grok'"] {
         let home = TestHome::new();
         assert!(launch_setup(&home.home, instance::Request::Settings));
-        std::fs::write(home.home.instances_dir().join("desktop.toml"), format!("[instance]\nid = 'agent'\n[config]\n{config}\n")).unwrap();
+        std::fs::write(
+            home.home.instances_dir().join("desktop.toml"),
+            format!("schema_version = 1\n[instance]\nid = 'agent'\nplugin = 'agent'\nversion = '0.1.0'\n[config]\n{config}\n"),
+        )
+        .unwrap();
         assert!(!launch_setup(&home.home, instance::Request::Settings));
         assert!(launch_setup(&home.home, instance::Request::Setup));
         assert!(first_run::needs_setup(&home.home));
