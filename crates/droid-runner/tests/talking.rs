@@ -297,29 +297,51 @@ mod audio_only {
 
     use super::*;
 
-    /// A service in memory. Its channels are the real session's for the duration of the call.
-    struct Fake(mpsc::Sender<(Receiver<Input>, Sender<Event>)>);
+    #[derive(Clone, Copy)]
+    enum Feed {
+        All,
+        Commands,
+    }
+
+    /// A service in memory. Most tests inspect the real session channels directly.
+    struct Fake(mpsc::Sender<(Receiver<Input>, Sender<Event>)>, Feed);
     impl Provider for Fake {
-        async fn run(self, input: Receiver<Input>, events: Sender<Event>) -> Result<(), Error> {
-            self.0.send((input, events)).unwrap();
-            std::future::pending().await
+        async fn run(self, mut input: Receiver<Input>, events: Sender<Event>) -> Result<(), Error> {
+            if matches!(self.1, Feed::All) {
+                self.0.send((input, events)).unwrap();
+                return std::future::pending().await;
+            }
+            // During handback the test waits for device playback and the control plane.
+            // Keep consuming 20 ms microphone frames then, just as the provider does.
+            let (commands, reader) = tokio::sync::mpsc::channel(16);
+            self.0.send((reader, events)).unwrap();
+            while let Some(item) = input.recv().await {
+                if !matches!(item, Input::Audio(_)) && commands.send(item).await.is_err() {
+                    break;
+                }
+            }
+            Ok(())
         }
     }
 
     fn direct() -> (Rig, Receiver<Input>, Sender<Event>) {
-        direct_with(false, |rig| {
+        streaming(Feed::All)
+    }
+
+    fn streaming(feed: Feed) -> (Rig, Receiver<Input>, Sender<Event>) {
+        direct_with(false, feed, |rig| {
             rig.device.drives(false);
             rig.device.stream();
         })
     }
 
-    fn direct_with(allow_talkback: bool, prepare: impl FnOnce(&Rig)) -> (Rig, Receiver<Input>, Sender<Event>) {
+    fn direct_with(allow_talkback: bool, feed: Feed, prepare: impl FnOnce(&Rig)) -> (Rig, Receiver<Input>, Sender<Event>) {
         let (give, take) = mpsc::channel();
         let model = VoiceModel::new(GROK_VOICE, move |instructions: String, tools: Vec<Value>| {
             assert!(instructions.contains("Be kind to the cat.") && instructions.contains("audio-only"));
             assert_eq!(tools.len(), 1);
             assert_eq!(tools[0]["name"], "end_call");
-            Fake(give.clone())
+            Fake(give.clone(), feed)
         });
         let plan = Plan { voice_model: Some(Arc::new(model)), speaks: false, allow_talkback, ..plan() };
         let rig = Rig::start(&plan, |rig| {
@@ -384,7 +406,7 @@ mod audio_only {
 
     #[test]
     fn an_audio_only_handback_drops_old_speech_before_releasing_new_owner_text() {
-        let (mut rig, mut inputs, events) = direct();
+        let (mut rig, mut inputs, events) = streaming(Feed::Commands);
         greet(&rig, &events);
         next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
         let old = Instant::now();
@@ -460,7 +482,7 @@ mod audio_only {
     #[test]
     fn an_audio_only_visit_cannot_fall_back_to_a_second_camera_preview() {
         for enabled in [false, true] {
-            let (mut rig, mut inputs, events) = direct_with(enabled, |_| {});
+            let (mut rig, mut inputs, events) = direct_with(enabled, Feed::All, |_| {});
             events.blocking_send(Event::Ready).unwrap();
             next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains(GREETING)));
             events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
