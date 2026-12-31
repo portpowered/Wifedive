@@ -427,7 +427,7 @@ impl App for MessagesApp {
         "Messages: WhatsApp messages to the people in your owner's address book. They come from your owner's own account. Type a part of a \
 name, click the person, type the message; Take picture, From Notes and Film 10 s put a picture or a film with it; then SEND, and Yes, send. \
 Write only when your owner's instructions or a person ask for it, and say in it that you are the droid. You cannot see answers. Never send \
-the same message twice. The digits after a name are the end of the phone number: when you know the number, write only if they match."
+the same message twice. Digits after a name are the end of the phone number: when you know the number, write only if they match. Without digits, trust the name."
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<String> {
@@ -559,6 +559,19 @@ mod tests {
         b.click("Clear");
         assert_eq!(b.names()[1], "Anna Lee", "the last one is on top");
         assert_eq!(b.rows("input"), ["message of 16 letters to Anna Lee"]);
+    }
+
+    #[test]
+    fn the_end_of_a_number_is_seen_after_the_longest_name_it_comes_with() {
+        let sheet = |ending: &str| {
+            let name = format!("Anna Maria Lee of the Thir ...{ending}, Acme");
+            let (mut b, _) = tab(&[&name], None);
+            let list = b.picture();
+            b.click(&name);
+            (list, b.picture())
+        };
+        let (one, other) = (sheet("0123"), sheet("0124"));
+        assert!(one.0 != other.0 && one.1 != other.1, "the last digit is on the list and on the sheet");
     }
 
     #[test]
