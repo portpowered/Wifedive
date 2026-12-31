@@ -65,6 +65,7 @@ fn setup(memory: Option<&std::path::Path>) -> (CallSetup, std::sync::mpsc::Recei
         sent: None,
         speaker: None,
         end_call: None,
+        voice_device: None,
         greeting: None,
         instructions: "press a".into(),
         effort: None,

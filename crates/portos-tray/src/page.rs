@@ -6,8 +6,8 @@
 //! The page has three views, picked by its URL's `view`:
 //!
 //! - `setup` (the first start, and Setup... in the menu): Port OS starting,
-//!   signing in to Port OS (required, [`crate::cloud`]), then the agents,
-//!   Codex, the camera and done.
+//!   signing in to Port OS ([`crate::cloud`]), then the agents, Codex,
+//!   the camera and done. Grok setup needs only the key and agent.
 //! - `agents` (Choose agent... in the menu): Port OS starting if it is,
 //!   then the agents.
 //! - `boot` (Open droid before Port OS is up, or a failed start): Port OS
@@ -47,6 +47,7 @@ pub const SETUP_WINDOW: Window = Window { size: (520.0, 720.0), min_size: (520.0
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
     ("/setup.js", "text/javascript", include_bytes!("../assets/setup.js")),
+    ("/grok-auth.js", "text/javascript", include_bytes!("../assets/grok-auth.js")),
     ("/carousel.js", "text/javascript", include_bytes!("../assets/carousel.js")),
     ("/carousel-slides.js", "text/javascript", include_bytes!("../assets/carousel-slides.js")),
     // The Wifedive steps: the microphone, the screen and usage statistics.
@@ -64,6 +65,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/timings.js", "text/javascript", include_bytes!("../assets/timings.js")),
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
+    ("/computer-access.js", "text/javascript", include_bytes!("../assets/computer-access.js")),
     ("/settings-wifedive.js", "text/javascript", include_bytes!("../assets/settings-wifedive.js")),
     ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
     ("/type.css", "text/css", include_bytes!("../../../assets/brand/type.css")),
@@ -120,6 +122,9 @@ pub enum Command {
     Refresh,
     /// Start Port OS again after it failed.
     Retry,
+    /// Verify an xAI key and switch to Grok Voice.
+    ActivateGrok(crate::settings::grok::Private),
+    GrokAccount(crate::settings::grok::AccountAction),
     Camera(bool),
     /// Make this agent the droid, then show the droid.
     Choose(String),
@@ -150,10 +155,14 @@ impl Command {
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
         let msg = serde_json::from_str::<Value>(body).ok()?;
+        if let Some(action) = crate::settings::grok::AccountAction::parse(&msg) {
+            return (action != crate::settings::grok::AccountAction::SignOut).then_some(Self::GrokAccount(action));
+        }
         let text = |key: &str| msg[key].as_str().map(str::to_owned);
         Some(match msg["cmd"].as_str()? {
             "refresh" => Self::Refresh,
             "retry" => Self::Retry,
+            "grok-activate" => Self::ActivateGrok(text("key")?.into()),
             "camera" => Self::Camera(msg["on"] == true),
             "choose" => Self::Choose(text("agent")?),
             "open-droid" => Self::OpenDroid,
@@ -210,6 +219,10 @@ pub fn started(report: &Report) -> Value {
 pub fn state(portos: &dyn Portos, home: &Home, agents: &Agents) -> Value {
     let mut state = first_run::page_state(portos, home);
     state["agents"] = agents.page_state(home);
+    state["grokAccountAvailable"] = json!(portos_voice::grok::profile::client_id().is_some());
+    state["grokAccountSet"] = json!(portos_voice::grok::profile::account_set(&home.private_dir()));
+    state["grokKeySet"] = json!(portos_runtime::FileSecrets::new(home).is_set(portos::INSTANCE, crate::settings::editable::GROK_KEY));
+    state["grokAuth"] = first_run::droid_config(home).and_then(|mut c| c.remove("grok_auth")).unwrap_or(Value::Null);
     state
 }
 

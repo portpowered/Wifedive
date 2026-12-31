@@ -1,5 +1,5 @@
-//! What a run does for a model that talks, instead of one that works with the panel: the model sees the camera's plain
-//! picture, its voice goes to the device's speaker as it comes, and Port OS places its one call.
+//! Play a talking agent's voice, pass camera frames to authorized viewers and
+//! connect video models via Port OS. A direct voice call gets no continuous video.
 
 use std::io;
 use std::sync::Arc;
@@ -71,24 +71,42 @@ impl Phrases {
     }
 }
 
-/// Plays the model's voice on `slot`'s speaker, or on the page of a viewer that has it. Whoever listens gets it either
-/// way, silence too: a page plays best what comes without a break. What it says while the device is held is lost.
+/// An audio-only visit has no device tools.
+pub(super) struct Talkback(pub Arc<DeviceSlot>);
+
+impl droid_model::VoiceDevice for Talkback {
+    fn permit(&self) -> Option<u64> {
+        self.0.permit()
+    }
+
+    fn clear_audio(&self) {
+        self.0.cancel_tasks();
+    }
+
+    fn greeting_drained(&self) -> Option<bool> {
+        self.0.greeting_drained()
+    }
+}
+
+/// A connected screen can take the voice after the device has delivered the
+/// greeting. Use only the negotiated RTC speaker. A media-player clip would
+/// open a second camera session on some vacuums.
 pub fn speaker(slot: Arc<DeviceSlot>, viewers: Arc<Viewers>, journal: Journal) -> Speaker {
     let mut phrases = Phrases::default();
     let mut failed = false;
     Box::new(move |pcm| {
-        let on_a_page = !slot.silenced() && viewers.push_voice(pcm);
-        let Some(piece) = phrases.take(pcm) else { return Duration::ZERO };
-        if on_a_page {
-            return PAGE_LATER;
+        if !slot.silenced() && viewers.push_voice(pcm) {
+            return Some(PAGE_LATER);
         }
-        slot.talk(&piece).unwrap_or_else(|e| {
-            if slot.held().is_none() && !std::mem::replace(&mut failed, true) {
-                tracing::warn!(error = %e, "the speaker does not take the agent's voice");
-                journal.note(EventKind::Error, "The agent could not be heard: the device's speaker did not take its voice", None);
-            }
-            Duration::ZERO
-        })
+        let Some(piece) = phrases.take(pcm) else { return Some(Duration::ZERO) };
+        slot.talk(&piece)
+            .inspect_err(|_| {
+                if slot.held().is_none() && !std::mem::replace(&mut failed, true) {
+                    tracing::warn!("the speaker does not take the agent's voice");
+                    journal.note(EventKind::Error, "The agent could not be heard: the device's speaker did not take its voice", None);
+                }
+            })
+            .ok()
     })
 }
 
@@ -106,25 +124,33 @@ impl Eyes {
     pub fn open(slot: Arc<DeviceSlot>, viewers: Arc<Viewers>) -> io::Result<(Eyes, Surface)> {
         let size = slot.latest().map_or(super::PANEL, |picture| Size::new(picture.width.max(2), picture.height.max(2)));
         let (surface, frames) = surface(size);
+        Ok((Self::watch(slot, viewers, Some(frames))?, surface))
+    }
+
+    /// In a voice visit, only the viewers need a continuous stream. The
+    /// background agent obtains its own snapshots on request.
+    pub(super) fn watch(slot: Arc<DeviceSlot>, viewers: Arc<Viewers>, frames: Option<Frames>) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::Builder::new().name("droid-eyes".into()).spawn(move || {
             let mut shown = None;
             while !stopped.load(Ordering::Acquire) {
-                show(&slot, &frames, &viewers, &mut shown);
+                show(&slot, frames.as_ref(), &viewers, &mut shown);
                 std::thread::park_timeout(LOOK_EVERY);
             }
         })?;
-        Ok((Eyes { stop, thread: Some(thread) }, surface))
+        Ok(Eyes { stop, thread: Some(thread) })
     }
 }
 
 /// Passes on the camera's picture if it is newer than the one `shown`.
-fn show(slot: &DeviceSlot, frames: &Frames, viewers: &Viewers, shown: &mut Option<Instant>) {
+fn show(slot: &DeviceSlot, frames: Option<&Frames>, viewers: &Viewers, shown: &mut Option<Instant>) {
     let Some(picture) = slot.latest().filter(|picture| picture.is_complete() && Some(picture.captured) != *shown) else { return };
     *shown = Some(picture.captured);
     let (width, height) = (picture.width, picture.height);
-    frames.push_at(Frame::Rgba { width, height, stride: width as usize * 4, pixels: &picture.rgba }, picture.captured);
+    if let Some(frames) = frames {
+        frames.push_at(Frame::Rgba { width, height, stride: width as usize * 4, pixels: &picture.rgba }, picture.captured);
+    }
     viewers.push_frame(width, height, &picture.rgba);
 }
 

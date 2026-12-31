@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use droid_devices::portos::EndpointMessenger;
 use droid_devices::{OpenPath, PortOsDriver};
-use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop};
+use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop, VoiceModel};
 use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
+use portos_voice::grok;
 use skydive_rtc::{PacketPath, UdpPath};
 
-use super::env::{GPT_LIVE, RunEnv};
+use super::env::{GPT_LIVE, GROK_AGENT, GROK_VOICE, GrokAuth, GrokSettings, RunEnv};
 use super::journal::Journal;
 use super::outside::PortOsHome;
 use super::pocket::PocketVoice;
@@ -75,6 +76,14 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     let home = Arc::new(PortOsHome::new(controller()?, &env.session, &env.endpoint_id));
     let messenger = Arc::new(EndpointMessenger::new(controller()?, env.endpoint_id.clone(), None));
     let driver = PortOsDriver::new(messenger, journal.commands(), media_path(options.stun.clone(), env.loopback));
+    let driver = if env.allow_talkback { driver.with_fixed_speaker() } else { driver };
+    let driver = if env.grok.is_some() {
+        let clock = time.clone();
+        let deadline = clock.at(env.visit_deadline());
+        driver.with_media_lease(move || deadline.saturating_sub(clock.now()))
+    } else {
+        driver
+    };
     let voice = voice(env, &options.work);
     let model = model(env, options.stun, &control)?;
     Ok(Deps { control, model, driver: Arc::new(driver), home, voice, journal, time, stop, work: options.work, records: options.records })
@@ -82,7 +91,7 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
 
 /// The droid's voice. One that cannot be used is no reason not to run.
 fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
-    if env.model_runtime == GPT_LIVE {
+    if matches!(env.model_runtime.as_str(), GPT_LIVE | GROK_VOICE | GROK_AGENT) {
         // It has its own.
         return None;
     }
@@ -100,6 +109,16 @@ fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Re
         let place = Arc::new(ThroughPortOs(Arc::clone(control)));
         return Ok(Arc::new(GptLiveModel::new(media_path(stun, env.loopback), place)));
     }
+    if matches!(env.model_runtime.as_str(), GROK_VOICE | GROK_AGENT) {
+        let settings = env.grok.clone().ok_or("Grok Voice has no credentials")?;
+        if settings.agent.is_some() != (env.model_runtime == GROK_AGENT) || env.loopback.is_some() {
+            return Err("Inconsistent Grok runtime settings".into());
+        }
+        return Ok(match settings.auth.clone() {
+            GrokAuth::ApiKey(key) => grok_model(settings, move |config| grok::Grok::new(key.clone(), config)),
+            GrokAuth::Account(private) => grok_model(settings, move |config| grok::profile::AccountVoice::new(private.clone(), config)),
+        });
+    }
     let access = if let Some(address) = env.loopback {
         SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }
     } else {
@@ -114,6 +133,29 @@ fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Re
     } else {
         Err(format!("This runner does not know the model {}", env.model_runtime))
     }
+}
+
+/// Both transports use the same explicit credential. A new Responses conversation per
+/// delegation keeps earlier pictures and interrupted tasks out of later requests.
+fn grok_model<P: portos_voice::Provider>(
+    settings: GrokSettings,
+    provider: impl Fn(grok::Config) -> P + Send + Sync + 'static,
+) -> Arc<dyn Model> {
+    let GrokSettings { auth, config, agent } = settings;
+    let runtime = if agent.is_some() { GROK_AGENT } else { GROK_VOICE };
+    let voice = VoiceModel::new(runtime, move |instructions, tools| {
+        provider(grok::Config { instructions: Some(instructions), tools, ..config.clone() })
+    });
+    let Some(model) = agent else { return Arc::new(voice) };
+    let source = match auth {
+        GrokAuth::ApiKey(key) => grok::agent::Source::Key(key),
+        GrokAuth::Account(dir) => grok::agent::Source::Account(dir),
+    };
+    let config = grok::agent::Config { model, instructions: super::agent::INSTRUCTIONS.into(), ..Default::default() };
+    Arc::new(voice.with_agent(move |task, mut tools| {
+        let (source, config) = (source.clone(), config.clone());
+        async move { grok::agent::run(source, config, task, &mut tools).await }
+    }))
 }
 
 /// The path of the media of a camera, or of a model that talks: straight to its service over UDP, from this

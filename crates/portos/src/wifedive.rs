@@ -12,7 +12,7 @@ mod analytics;
 mod history;
 mod setup;
 mod timeline;
-pub(crate) use setup::finish_voice_default;
+pub(crate) use setup::{finish_voice_default, require_route};
 
 pub use analytics::store_opt_out;
 

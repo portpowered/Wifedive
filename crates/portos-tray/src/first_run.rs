@@ -38,6 +38,13 @@ pub fn needs_setup(home: &Home) -> bool {
     !marker(home).exists()
 }
 
+/// A standalone provider uses its own validated key. Other providers
+/// must have linked the computer before closing setup counts as done.
+#[must_use]
+pub fn can_finish(state: &Value) -> bool {
+    state["grokActivated"] == true || state["cloud"]["state"] == "linked"
+}
+
 pub fn mark_done(home: &Home) -> std::io::Result<()> {
     std::fs::create_dir_all(home.state_dir())?;
     std::fs::write(marker(home), "The Port OS Wifedive setup page was finished. Delete this file to see it again at the next start.\n")
@@ -127,6 +134,31 @@ pub fn droid_config(home: &Home) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
+/// Profiles opened by the Grok launcher, including a text-only delegate.
+#[must_use]
+pub fn grok_selected(config: &serde_json::Map<String, Value>) -> bool {
+    match config.get("voice").and_then(Value::as_str) {
+        Some("grok") => true,
+        Some("off") => config.get("delegate_provider").is_some_and(|v| v == "grok"),
+        _ => false,
+    }
+}
+
+/// A returning owner can go straight to the droid. Check the selected
+/// credential locally without making a model request or starting a call.
+#[must_use]
+pub fn grok_ready(home: &Home) -> bool {
+    let Some(config) = droid_config(home) else { return false };
+    if !grok_selected(&config) {
+        return false;
+    }
+    if config.get("grok_auth").is_some_and(|v| v == "account") {
+        portos_voice::grok::profile::account_set(&home.private_dir())
+    } else {
+        portos_runtime::FileSecrets::new(home).is_set(INSTANCE, crate::settings::editable::GROK_KEY)
+    }
+}
+
 /// Whether the droid may use the camera (`camera`, default off).
 #[must_use]
 pub fn camera(home: &Home) -> bool {
@@ -161,20 +193,23 @@ pub fn update_droid(portos: &dyn Portos, home: &Home, reason: &'static str, set:
 
 /// Everything the setup page shows.
 pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
+    let config = droid_config(home);
+    // A Grok-only profile needs no Codex launch, sign-in or camera check.
+    if config.as_ref().is_some_and(|c| grok_selected(c) && !c.get("delegate_provider").is_some_and(|v| v == "chatgpt")) {
+        return json!({"droid": true, "standaloneVoice": true, "skipCodex": true});
+    }
     let doctor = portos.run(&["--json", "agent", "doctor"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
     let frame = read_frame(home, Duration::from_secs(3));
     let codex = match &doctor {
         Some(d) => codex_step(d, frame.as_ref()),
         None => json!({"state": "error", "message": "portos agent doctor did not run.", "login": null}),
     };
-    let config = droid_config(home);
     let skip_codex = skips_codex(config.as_ref(), home, own_codex_home().as_deref());
-    json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "skipCodex": skip_codex})
+    json!({"codex": codex, "camera": camera(home), "droid": config.is_some(), "standaloneVoice": false, "skipCodex": skip_codex})
 }
 
 /// Whether a Skydive droid's setup leaves out the Codex step: it has a sign-in already, the
-/// droid's own or the person's (`own`, their Codex home), which its calls then use. GPT-Live and
-/// the other voices always show the step: their Codex is the droid's.
+/// droid's own or the person's (`own`, their Codex home), which its calls then use.
 fn skips_codex(config: Option<&serde_json::Map<String, Value>>, home: &Home, own: Option<&std::path::Path>) -> bool {
     let skydive = config.is_some_and(|config| config.get("voice").and_then(Value::as_str) == Some("wifedive"));
     let signed_in = |dir: &std::path::Path| dir.join("auth.json").is_file();
@@ -204,6 +239,8 @@ mod tests {
     fn setup_opens_until_it_is_done_once() {
         let (_dir, home) = home();
         assert!(needs_setup(&home));
+        assert!(!can_finish(&json!({"standaloneVoice": false})));
+        assert!(can_finish(&json!({"cloud": {"state": "linked"}})));
         mark_done(&home).unwrap();
         assert!(!needs_setup(&home));
         assert!(marker(&home).starts_with(home.state_dir()));
@@ -275,6 +312,37 @@ mod tests {
         fn start_daemon(&self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn returning_grok_droids_open_only_with_the_selected_credential() {
+        let (_dir, home) = home();
+        let dir = home.private_dir().join("secrets/agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(dir.join("xai-api-key"), "fake").unwrap();
+        for (options, ready) in [
+            ("voice = 'grok'", true),
+            ("voice = 'off'\ndelegate_provider = 'grok'", true),
+            ("voice = 'live'", false),
+            ("voice = 'grok'\ngrok_auth = 'account'", false),
+        ] {
+            std::fs::write(instance_file(&home), format!("[config]\n{options}\n")).unwrap();
+            assert_eq!(grok_ready(&home), ready, "{options}");
+        }
+    }
+
+    #[test]
+    fn grok_setup_needs_neither_codex_nor_the_camera() {
+        let (_dir, home) = home();
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(instance_file(&home), "[instance]\nid = \"agent\"\n[config]\nvoice = \"grok\"\ncamera = true\n").unwrap();
+        let portos = Recorder(RefCell::new(vec![]), 0);
+        let state = page_state(&portos, &home);
+        assert_eq!(state, json!({"droid": true, "standaloneVoice": true, "skipCodex": true}));
+        assert!(!can_finish(&state), "a stored selection still needs its key checked");
+        assert!(can_finish(&json!({"grokActivated": true})));
+        assert!(portos.0.borrow().is_empty());
     }
 
     #[test]

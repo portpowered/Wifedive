@@ -335,6 +335,10 @@ enum Done {
     /// Codex answered the page's call, or failed to; with a problem for the
     /// droid's status when the failure is one the user must fix.
     CallSettled(Option<String>),
+    Stream {
+        session: String,
+        event: stream::Update,
+    },
 }
 
 struct Actor {
@@ -342,6 +346,11 @@ struct Actor {
     settings: Settings,
     avatar: AvatarServer,
     brain: Option<Arc<CodexBrain>>,
+    stream: Option<stream::Factory>,
+    external: Option<external::Factory>,
+    conversation: Option<crate::codex::Respond>,
+    external_job: Option<AbortOnDrop>,
+    stream_task: Option<AbortOnDrop>,
     /// The startup account check, cancelled with the droid.
     usage_task: Option<AbortOnDrop>,
     login_check: sign_in::LoginCheck,
@@ -412,7 +421,7 @@ struct Actor {
     link: Option<CallLink>,
     /// Where the wifedive call is ([`call`]).
     call: CallView,
-    /// The input line (wifedive, [`line`]): its microphone and level.
+    /// Input line state ([`line`]): microphone or local task scope.
     line: Line,
 }
 
@@ -540,13 +549,13 @@ impl DroidHandle {
         };
         match h.name.as_str() {
             "show-surface" => {
-                self.surfaces.show(body)?;
+                self.surfaces.external_writer().show(body)?;
                 if let Err(e) = self.show_avatar().await {
                     eprintln!("agent: {}", e.message);
                 }
                 Ok(None)
             }
-            "update-surface" => self.surfaces.update(body).map(|_| None),
+            "update-surface" => self.surfaces.external_writer().update(body).map(|_| None),
             "close-surface" => self.surfaces.close(body).map(|()| None),
             "get-surface" => Ok(reply("get-surface-response", self.surfaces.get(body)?)),
             "get-components" => Ok(reply("get-components-response", surface::components())),
@@ -563,11 +572,13 @@ impl DroidHandle {
 
 mod actor;
 mod brain_events;
-/// The input line (wifedive).
+mod external;
+/// The avatar input line.
 mod line;
 mod sign_in;
 mod startup;
 mod state;
+mod stream;
 mod worker;
 
 pub use worker::AgentPlugin;

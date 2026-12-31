@@ -13,10 +13,12 @@ pub mod avatar;
 pub mod character;
 pub mod codex;
 pub mod codex_bundle;
+pub mod delegate;
 pub mod doctor;
 pub mod editable;
 pub mod focus_back;
 pub mod gestures;
+pub mod grok_usage;
 #[cfg(windows)]
 pub mod hotkey;
 pub mod machine;

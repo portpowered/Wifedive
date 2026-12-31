@@ -148,6 +148,10 @@ pub struct Directions {
     pub tasks: Vec<AgentTask>,
     #[serde(default)]
     pub viewer_offers: Vec<ViewerOffer>,
+    /// Unexpired viewers including unanswered offers. An empty list revokes
+    /// every connection. Older servers omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_viewer_ids: Option<Vec<String>>,
     /// Port OS counts the run as lost when nothing is reported by then (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_until: Option<String>,

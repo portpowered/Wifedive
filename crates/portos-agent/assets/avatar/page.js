@@ -13,6 +13,10 @@
   }
 
   async function wake(press) {
+    if (document.body.classList.contains("local-line") && !voiceOn) {
+      line?.field.focus();
+      return;
+    }
     clearHold();
     clearProblem();
     refused = null;
@@ -37,7 +41,7 @@
     }
     // Once the call is asked for, the input line (wifedive) shows it
     // listening, with its Stop.
-    if (!why && line) post("/v1/mic", "on", "text/plain");
+    if (!why && document.body.classList.contains("wifedive")) post("/v1/mic", "on", "text/plain");
     if (why) {
       console.warn("droid: wake refused:", why);
       stopConnecting();
@@ -137,7 +141,9 @@
   let callPhase = null; // the wifedive call's, from the worker's last frame
 
   function liveStatus() {
+    if (textSession) return state === "thinking" ? ["Working", "busy"] : null;
     if (current && current === hungUp) return ["Call ended", "ended"];
+    if (current && call?.reconnecting) return ["Reconnecting…", "busy"];
     if (current && CALL_STATUS[callPhase]) return CALL_STATUS[callPhase];
     if (!current) return connecting ? [starting ? "Connecting… (Codex is starting)" : "Connecting…", "busy"] : null;
     if (state === "thinking") return ["Thinking", "live"];
@@ -170,6 +176,7 @@
   const retryButton = document.getElementById("problem-retry");
   const screenButton = document.getElementById("problem-screen");
   let problem = null; // {code, message, session}: a call or click that failed
+  let textFailure = false;
   let callNotice = null; // a card for the call that is still active
   let noticedSession = null;
   const dismissedNotices = new Set();
@@ -196,7 +203,7 @@
       else window.PortosErrors.hide(problemCard);
       screenButton.hidden = !p || p.code !== "DISPLAY_GRANT_REQUIRED";
       screenButton.title = "";
-      retryButton.hidden = !!p?.notice;
+      retryButton.hidden = !!p?.notice || textFailure;
     }
     document.body.classList.toggle("problem", !!p);
   }
@@ -238,7 +245,10 @@
     // repeat them. Any other caption (a text reply) shows; an error's is the
     // error card's.
     const text = notice || (state === "error" || (call && call.captioned && captionSpoken) ? null : caption);
-    if (text) bubble.textContent = text;
+    if (text && bubble.textContent !== text) {
+      bubble.textContent = text;
+      bubble.scrollTop = 0;
+    }
     bubble.classList.toggle("shown", !!text);
   }
 

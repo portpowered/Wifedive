@@ -96,14 +96,14 @@ impl Actor {
             paths,
             events,
             done: done.clone(),
-            camera: self.settings.sees().then(|| self.avatar.camera()),
-            gestures: Some(self.avatar.gestures()),
-            surfaces: Some(self.avatar.surfaces()),
+            camera: (self.settings.sees() && !self.settings.grok_agent()).then(|| self.avatar.camera()),
+            gestures: (!self.settings.grok_agent()).then(|| self.avatar.gestures()),
+            surfaces: (!self.settings.grok_agent()).then(|| self.avatar.surfaces()),
             voice: self.settings.voice,
             deadlines,
             live_instructions: self.settings.live_instructions.clone(),
             direct: self.settings.direct(),
-            direct_screen: self.settings.direct() && self.settings.direct_screen,
+            direct_screen: self.settings.direct() && !self.settings.grok_agent() && self.settings.direct_screen,
         };
         let start = move || AbortOnDrop(tokio::spawn(launch.clone().run()));
         if self.starting.is_some() {

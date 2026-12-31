@@ -26,6 +26,7 @@ window.PortosWifediveSettings = (() => {
   let deleting = false;
   // The microphone list has been filled (until then, the saved one stands).
   let filled = false;
+  let enumeratedFor = null;
 
   function option(select, value, label, disabled) {
     const o = document.createElement("option");
@@ -54,21 +55,29 @@ window.PortosWifediveSettings = (() => {
   // The microphones Windows lists, by name (their names need the
   // microphone's permission; without it only the default and the saved one).
   async function fillMicrophones() {
+    // A bundled Skydive instance can be present while another provider
+    // is selected. Only its visible settings need microphone permission.
+    if (!state || enumeratedFor === state || $("voice").value !== "wifedive") return;
+    const request = state;
+    enumeratedFor = request;
     const select = $("wd-microphone");
     const now = state.microphone || "";
     select.replaceChildren();
     option(select, "", DEFAULT_MIC);
     let names = [];
+    let stream;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const devices = await navigator.mediaDevices.enumerateDevices();
-      for (const track of stream.getTracks()) track.stop();
       names = devices
         .filter((d) => d.kind === "audioinput" && d.label && d.deviceId !== "default" && d.deviceId !== "communications")
         .map((d) => d.label);
     } catch {
       // Blocked or none: the default and the saved one only.
+    } finally {
+      for (const track of stream?.getTracks() || []) track.stop();
     }
+    if (state !== request) return;
     for (const name of new Set(names)) option(select, name, name);
     if (now && !names.includes(now)) option(select, now, now);
     select.value = now;
@@ -316,6 +325,7 @@ window.PortosWifediveSettings = (() => {
   }
 
   return {
+    shown: fillMicrophones,
     fill(next) {
       state = next || null;
       clearTimeout(hotkeyCheck);

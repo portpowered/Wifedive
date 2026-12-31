@@ -418,7 +418,8 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 }
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
-    RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+    RpcError::new(error_codes::INVALID_CONFIG, "Configuration is invalid. No new grants or instance changes were applied.")
+        .with_data("issues", issues_json(&issues))
 }
 
 #[derive(Deserialize)]

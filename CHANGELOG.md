@@ -8,6 +8,14 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- [Grok Voice](docs/guides/agent-avatar.md#grok-voice) in setup and Droid settings. Choose the model,
+  voice, speed, background agent, instructions and search options. `wifedive grok` opens
+  the desktop droid. Its Grok delegate can run a typed task from **Ask Grok** or `--ask`, operate connected
+  devices and use explicitly permitted apps without a ChatGPT account.
+- `portos agent computer-access` and the Computer access panel grant or revoke individual
+  applications for local MCP clients. macOS can open named apps and web pages within the grant.
+- The headless runner shares the same voice and agent implementations. `GROK_VOICE` uses
+  duplex audio. `GROK_AGENT` adds observations and guarded movement during one RTC visit.
 - **Computer use: lists of actions.** `computer-use/perform-actions` does up to 50 mouse and keyboard actions in order
   in an observed window: clicks, double clicks, held clicks, button and key down and up, timed moves and drags,
   scrolling, key presses, text and pauses. `observeAfter` returns the window once it has settled, and `keepHeldMs`
@@ -130,6 +138,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- On macOS, the computer-use helper's own typing and clicks no longer
+  interrupt a list of actions with `USER_ACTIVE`.
+- Archive updates and rollbacks keep the Windows and macOS tray in sync with Wifedive.
+  Restart the tray to use the updated settings.
+
 - The Google Cast plugin plays DASH streams (`.mpd`) with `play-uri`: they were loaded as MP3 audio. HLS streams
   (`.m3u8`) get the same type whatever Python and system the plugin runs on.
 - On macOS, a command or window that reaches for a Port OS program just as that program quits finds that nobody is
@@ -159,6 +172,19 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- Selecting Grok authorizes direct connections to xAI for credential checks, speech and agent tasks. The agent
+  plugin uses either the instance secret `xai-api-key` or a refreshable device authorization
+  grant stored in `private/xai/credential`. Account sign-in contacts `auth.x.ai` and requires
+  a configured public client. Grok receives microphone audio, typed prompts,
+  instructions and tool results. Authorized app windows and explicitly enabled camera snapshots
+  can be sent to the selected agent. First-time computer access is scoped to the computer-use
+  instance for all local MCP clients. Turning it off closes MCP desktop access even when another
+  instance prevents a full config reload. Web and X search and
+  conversation resumption are enabled by default on Desktop. Resumption allows up to 30 minutes
+  of server-side context retention. The shared Rust provider uses the workspace's existing HTTPS,
+  TLS, WebSocket and audio encoding dependencies. The desktop agent uses the existing local MCP
+  library to enforce tool permissions, plus `time` and `tempfile` to update local UTC monthly
+  connection totals atomically. No usage data is sent to Port OS. No cloud link is required.
 - **Computer use stops when you use the computer.** While a session is open, Port OS watches for your own mouse and
   keyboard, and keeps only when they were last used. Using them stops a running list of actions, and a new one waits
   until you have been still for 1.5 seconds.

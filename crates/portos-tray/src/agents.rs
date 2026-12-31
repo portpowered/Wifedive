@@ -13,7 +13,7 @@
 //!
 //! Choosing an agent sets the droid's `vrm` (a model's path) or `character`
 //! (a pack's folder), removes the other (none for the droid's face), and
-//! sets `voice_name`, keeping the rest of its `[config]`.
+//! sets `voice_name` unless Grok is active, keeping the rest of its `[config]`.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -175,7 +175,10 @@ impl Agents {
                 )
             })?),
         };
-        let mut set = json!({"voice_name": agent.voice});
+        // Grok voices are chosen separately. A character change there must
+        // also leave the previous GPT voice intact for switching back.
+        let grok = droid_config(home).is_some_and(|c| c.get("voice").and_then(Value::as_str) == Some("grok"));
+        let mut set = if grok { json!({}) } else { json!({"voice_name": agent.voice}) };
         let mut remove = vec!["vrm", "character"];
         if let Some((key, path)) = &character {
             set[*key] = json!(path.display().to_string());
@@ -354,6 +357,22 @@ mod tests {
         std::fs::create_dir_all(home.instances_dir()).unwrap();
         std::fs::write(home.instances_dir().join("agent.toml"), "[instance]\nid = \"agent\"\n\n[config]\nvoice = \"off\"\n").unwrap();
         (dir, home, agents)
+    }
+
+    #[test]
+    fn changing_a_grok_character_leaves_both_voice_choices_alone() {
+        let (_dir, home, agents) = installed();
+        let file = "[instance]\nid = \"agent\"\n[config]\nvoice = \"grok\"\ngrok_voice = \"ara\"\nvoice_name = \"juniper\"\n";
+        std::fs::write(home.instances_dir().join("agent.toml"), file).unwrap();
+        let portos = Recorder(RefCell::new(vec![]));
+        let model = agents.list.iter().find(|a| agents.model_path(a).is_some() && a.model.as_ref().unwrap().format == Format::Vrm).unwrap();
+        let face = agents.list.iter().find(|a| a.model.is_none()).unwrap();
+        agents.choose(&portos, &home, &model.id).unwrap();
+        agents.choose(&portos, &home, &face.id).unwrap();
+        let edits = portos.0.borrow();
+        assert_eq!(serde_json::from_str::<Value>(&edits[0][5]).unwrap(), json!({"vrm": agents.model_path(model).unwrap()}));
+        assert_eq!(serde_json::from_str::<Value>(&edits[1][5]).unwrap(), json!({}));
+        assert_eq!(edits[1][6..], ["--remove", "vrm", "--remove", "character"]);
     }
 
     #[test]

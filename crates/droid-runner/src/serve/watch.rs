@@ -114,6 +114,10 @@ impl CameraWatch {
         self.lost_since.is_none()
     }
 
+    pub(super) fn revoked(&self) -> bool {
+        self.device.as_ref().is_some_and(|device| device.revoked())
+    }
+
     /// Looks at the camera.
     ///
     /// # Errors
@@ -209,7 +213,7 @@ const STALLED: Duration = Duration::from_secs(2);
 
 enum Ask {
     Look,
-    Say(String),
+    Say(String, Option<Instant>),
 }
 
 enum Reply {
@@ -269,8 +273,8 @@ impl Line {
         }
     }
 
-    fn say(&mut self, text: &str) -> bool {
-        if self.state.ended.is_some() || self.asks.send(Ask::Say(text.to_owned())).is_err() {
+    fn say(&mut self, text: &str, requested: Option<Instant>) -> bool {
+        if self.state.ended.is_some() || self.asks.send(Ask::Say(text.to_owned(), requested)).is_err() {
             return false;
         }
         if self.asked.is_some() || self.late > 0 {
@@ -321,8 +325,8 @@ fn hold_line(model: &dyn Model, setup: CallSetup, opened: &Sender<Result<(), Mod
                     say(call.as_ref(), &mut waiting);
                     Reply::State(call.state())
                 }
-                Ask::Say(text) => {
-                    waiting.push_back(text);
+                Ask::Say(text, requested) => {
+                    waiting.push_back((text, requested));
                     Reply::Said(say(call.as_ref(), &mut waiting))
                 }
             };
@@ -336,9 +340,9 @@ fn hold_line(model: &dyn Model, setup: CallSetup, opened: &Sender<Result<(), Mod
 
 /// Says what is waiting to be said, in order, until the call is too busy or over; false when it is
 /// over.
-fn say(call: &dyn ModelCall, waiting: &mut VecDeque<String>) -> bool {
-    while let Some(text) = waiting.front() {
-        match call.say(text) {
+fn say(call: &dyn ModelCall, waiting: &mut VecDeque<(String, Option<Instant>)>) -> bool {
+    while let Some((text, requested)) = waiting.front() {
+        match call.say_with_origin(text, *requested) {
             Ok(()) => waiting.pop_front(),
             Err(ModelError::Unavailable(_)) => return true,
             Err(e) => {
@@ -393,10 +397,10 @@ impl CallWatch {
         self.calling.is_some()
     }
 
-    /// Says something to the model; false when there is nobody to hear it. One that the call is too
+    /// Says something to the model; false when it cannot fit or there is nobody to hear it. One that the call is too
     /// slow to take now is said as soon as it can be.
-    pub fn say(&mut self, text: &str) -> bool {
-        self.call.as_mut().is_some_and(|c| c.say(text))
+    pub fn say(&mut self, text: &str, requested: Option<Instant>) -> bool {
+        text.len() <= self.model.max_text_bytes() && self.call.as_mut().is_some_and(|c| c.say(text, requested))
     }
 
     /// How the open call was when it last answered.

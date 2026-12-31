@@ -116,9 +116,10 @@ impl Rig {
                 // The closure owns it.
                 debug_assert!(Arc::strong_count(&holds) > 1);
                 let _ = play.send(pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
-                behind
+                Some(behind)
             })),
             end_call: Some(Box::new(move |note| drop(tell.send(note)))),
+            voice_device: None,
             greeting: Some(GREETING.into()),
             instructions: "not for this model".into(),
             effort: None,
@@ -580,7 +581,7 @@ fn a_bug_during_the_call_ends_it_here_and_on_the_service() {
     rig.setup.lock().unwrap().as_mut().unwrap().speaker = Some(Box::new(|pcm| {
         // The track is silent until the model speaks.
         assert!(pcm.iter().all(|s| s.unsigned_abs() < 1000), "a bug in the speaker");
-        Duration::ZERO
+        Some(Duration::ZERO)
     }));
     let call = rig.start();
     rig.live.say("Hello.", 100 * MS);

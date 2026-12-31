@@ -473,6 +473,63 @@ async fn desktop_plugins_are_gated_by_origin() {
 }
 
 #[tokio::test]
+async fn a_broken_neighbor_cannot_prevent_mcp_revocation_or_reenable_it() {
+    let e = env();
+    let home = &e.th.home;
+    let manifest = home.plugin_dir("mock-light", "0.1.0").join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("local_network = false", "local_network = false\ndesktop = true");
+    std::fs::write(&manifest, text).unwrap();
+    e.th.add_mock_instance("desk", "");
+    let cfg = home.config_file();
+    let open = std::fs::read_to_string(&cfg).unwrap().replace("allow_computer_use = false", "allow_computer_use = true");
+    std::fs::write(&cfg, &open).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    let mut expected = e.rt.config().await.unwrap();
+    assert!(e.rt.dispatch("kitchen", off(), json!({}), Origin::Mcp, None).await.is_ok());
+
+    std::fs::write(home.instances_dir().join("broken.toml"), "[").unwrap();
+    std::fs::write(&cfg, open.replace("[desktop]\nenabled = true", "[desktop]\nenabled = false")).unwrap();
+    portos_config::set_computer_access(home, &[]).unwrap();
+    assert!(e.rt.reconcile(None).await.is_err());
+    expected.mcp.allow_computer_use = false;
+    assert_eq!(e.rt.config().await.unwrap(), expected);
+    assert_eq!(e.rt.applied_config().await["config"]["mcp"]["allow_computer_use"], false);
+    assert!(e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.is_ok());
+    let blocked = || e.rt.dispatch("kitchen", off(), json!({}), Origin::Mcp, None);
+    assert_eq!(blocked().await.unwrap_err().kind(), Some("DENIED"));
+    std::fs::write(&cfg, open).unwrap();
+    assert!(e.rt.reconcile(None).await.is_err());
+    assert_eq!(blocked().await.unwrap_err().kind(), Some("DENIED"));
+    e.rt.reconcile_last_known_good().await.unwrap().unwrap();
+    assert_eq!(blocked().await.unwrap_err().kind(), Some("DENIED"));
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_app_grants_do_not_open_other_desktop_plugins() {
+    let e = env();
+    e.th.add_mock_instance("desk", "");
+    let cfg = e.th.home.config_file();
+    let unscoped = std::fs::read_to_string(&cfg).unwrap().replace("allow_computer_use = false", "allow_computer_use = true");
+    std::fs::write(&cfg, format!("{unscoped}\ncomputer_use_instance = \"desk\"\n")).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    let mut route = e.rt.resolve("kitchen").await.unwrap();
+    let refused = e.rt.check_policy(&route, true, false, Origin::Mcp).await.unwrap_err();
+    assert_eq!(refused.kind(), Some("DENIED"));
+    assert_eq!(refused.data.unwrap()["reason"], "TARGET_NOT_ALLOWED");
+    assert!(e.rt.check_policy(&route, false, false, Origin::Mcp).await.is_ok());
+    assert!(e.rt.check_policy(&route, true, false, Origin::Local).await.is_ok());
+    route.plugin_id = "computer-use".into();
+    assert!(e.rt.check_policy(&route, true, false, Origin::Mcp).await.is_ok());
+    route.instance_id = "other".into();
+    assert!(e.rt.check_policy(&route, true, false, Origin::Mcp).await.is_err());
+    std::fs::write(&cfg, unscoped).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    assert!(e.rt.check_policy(&route, true, false, Origin::Mcp).await.is_ok());
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn one_shot_starts_only_requested_instances() {
     let e = env();
     e.th.add_mock_instance("a", "").add_mock_instance("b", "");

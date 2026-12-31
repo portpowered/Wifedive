@@ -10,6 +10,7 @@ repository = "https://github.com/portpowered/portos-wifedive"
 rust-version = "1.100"
 
 [workspace.dependencies]
+portos-voice = { path = "crates/portos-voice" }
 portos-jsonrpc = { path = "crates/portos-jsonrpc" }
 portos-domain = { path = "crates/portos-domain" }
 portos-config = { path = "crates/portos-config" }

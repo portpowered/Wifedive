@@ -295,12 +295,12 @@ fn failed(what: &str, e: impl std::fmt::Display) -> RpcError {
 }
 
 /// What an archive install has beside the binary that an update replaces
-/// with it. Include the standalone CLI, its guide and the platform helper.
+/// with it. Keep the standalone CLI and the tray it launches in sync.
 fn companions() -> &'static [&'static str] {
     if cfg!(windows) {
-        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md"]
+        &["plugins", "portosw.exe", "wifedive.exe", "WIFEDIVE.md", "portos-tray.exe"]
     } else if cfg!(target_os = "macos") {
-        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend"]
+        &["plugins", "wifedive", "WIFEDIVE.md", "portos-mac-backend", "portos-tray"]
     } else {
         &["plugins", "wifedive", "WIFEDIVE.md"]
     }
@@ -424,12 +424,18 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
     };
     for name in companions() {
         let source = staging.join(&verified.root).join(name);
+        let target = dir.join(name);
+        let old = previous_path(&target);
+        // Rollback uses .old to identify the last update's companions. A
+        // release without a tray must not restore one from two versions ago.
+        if let Err(e) = remove_any(&old) {
+            undo(&replaced);
+            return Err(failed(&format!("cannot remove {}", old.display()), e));
+        }
         if !exists(&source) {
             continue;
         }
-        let target = dir.join(name);
-        let old = previous_path(&target);
-        let step = remove_any(&old).and_then(|()| if exists(&target) { rename(&target, &old) } else { Ok(()) });
+        let step = if exists(&target) { rename(&target, &old) } else { Ok(()) };
         let step = step.and_then(|()| {
             rename(&source, &target).inspect_err(|_| {
                 let _ = rename(&old, &target);

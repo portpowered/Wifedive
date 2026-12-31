@@ -21,6 +21,9 @@ use http::{Head, ReadError};
 pub(super) async fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = stream.set_nodelay(true);
     match http::read_head(&mut stream).await {
+        Ok(head) if head.path == "/v1/voice" && shared.authorized(&head) => {
+            super::voice::upgrade(stream, shared, head).await;
+        }
         Ok(head) => {
             if route(&mut stream, shared, head).await == Done::Respond {
                 linger(&mut stream).await;
@@ -438,7 +441,7 @@ async fn surface_post(stream: &mut TcpStream, shared: &Shared, head: &mut Head) 
         http::status(stream, 400).await;
         return Done::Respond;
     };
-    let text = match shared.surfaces.action(surface, component) {
+    let (text, external) = match shared.surfaces.scoped_action(surface, component) {
         Ok(text) => text,
         Err(why) => {
             http::respond(stream, 409, Some(TEXT), stale(why), false).await;
@@ -446,7 +449,7 @@ async fn surface_post(stream: &mut TcpStream, shared: &Shared, head: &mut Head) 
         }
     };
     let (reply, started) = oneshot::channel();
-    if !shared.forward(AvatarRequest::Action { text, reply }).await {
+    if !shared.forward(AvatarRequest::Action { text, external, reply }).await {
         http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
         return Done::Respond;
     }

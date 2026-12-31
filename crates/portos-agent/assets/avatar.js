@@ -1,6 +1,7 @@
 // The droid's page: shows the character (a character pack through
 // characters.js, else Echo's VRM runtime, else glowing eyes), follows the worker's state over SSE, and carries
-// the voice call over WebRTC. During a call it reads the realtime events on
+// the voice call over WebRTC or streams PCM to the local worker (pcm.js).
+// During a WebRTC call it reads the realtime events on
 // the `oai-events` data channel: the droid's transcript becomes subtitles
 // (captions.js), and when the server cuts the droid off because the user
 // talked over it (barge-in), its mouth closes and the rest of the cut reply
@@ -24,8 +25,8 @@
 // page plays Talk's sound and makes the call, and the voice answers the
 // agent's text in it (on the Realtime API, the page sends that text into
 // the call; on GPT-Live, the worker does).
-// With `voice = "wifedive"` the frames carry the input line under the
-// droid (inputline.js), made on the first of them; other voices have none.
+// Wifedive and the local Grok delegate share the input line under the
+// droid (inputline.js), made on the first frame that carries it.
 // The wifedive call is the worker's, not the page's: while one is up the
 // frames carry its session and where it is (`call`), which the call button
 // says (Connecting…, Listening, Thinking, Working, Paused, Call ended).
@@ -55,11 +56,10 @@
     earcon("wake");
   }
 
-  // Another agent's text for a Realtime API call (`voice = "realtime"`): once
-  // the session's call is up and the droid is not speaking, it goes on the
-  // call's `oai-events` channel as the user's item, then `response.create`
-  // (Codex's appendText asks for no reply), and the voice answers it. The
-  // worker hears it was sent (`/v1/call-text`) and stops sending it.
+  // Another agent's text waits for the voice to be ready and quiet. For PCM
+  // the worker translates it. On WebRTC the page asks for a reply itself
+  // (Codex's appendText asks for none). The worker hears it was sent
+  // (`/v1/call-text`) and stops sending it.
   let callTextSent = 0; // the last text sent, by id
   let callText = null; // {id, text, session}: waiting for the call
   function setCallText(t, session) {
@@ -72,17 +72,21 @@
     const c = call;
     const t = callText;
     if (!t || !c || c.closed || !c.up || c.speaking || c.session !== t.session) return;
-    if (!c.channel || c.channel.readyState !== "open") return;
+    if (!c.channel || c.channel.readyState !== (c.pcm ? WebSocket.OPEN : "open")) return;
     callText = null;
     callTextSent = t.id;
     try {
-      c.channel.send(
-        JSON.stringify({
-          type: "conversation.item.create",
-          item: { type: "message", role: "user", content: [{ type: "input_text", text: t.text }] },
-        }),
-      );
-      c.channel.send(JSON.stringify({ type: "response.create" }));
+      if (c.pcm) {
+        c.channel.send(JSON.stringify({ type: "text", text: t.text }));
+      } else {
+        c.channel.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: { type: "message", role: "user", content: [{ type: "input_text", text: t.text }] },
+          }),
+        );
+        c.channel.send(JSON.stringify({ type: "response.create" }));
+      }
     } catch (err) {
       console.warn("droid: the text did not go into the call:", err);
       return;
@@ -222,6 +226,7 @@
   // ---- Events from the worker ----------------------------------------------
 
   let line = null; // the input line (inputline.js), once a frame has one
+  let textSession = false; // local task with the microphone off
   // The line's microphone starts the call when there is none (Talk, which
   // turns the microphone on) and its Stop ends one as End call does.
   const callButton = document.getElementById("call");
@@ -244,13 +249,16 @@
   }
 
   function apply(frame) {
-    document.body.classList.toggle("wifedive", Boolean(frame.line));
+    const local = Number.isSafeInteger(frame.line?.scope);
+    document.body.classList.toggle("wifedive", !!frame.line && !local);
+    document.body.classList.toggle("local-line", local);
     if (frame.line && !line && window.DroidInputLine) line = window.DroidInputLine.create({ post, talk: lineTalk, end: lineEnd });
-    if (line) line.apply(frame.line);
+    if (line) line.apply(frame.line, frame);
     window.DroidPerfPanel?.apply(frame.perf);
     show(frame.show);
     say(frame.say);
     woke(frame.wake);
+    pcmVoice = frame.pcm === true;
     camera = frame.camera === true;
     cameraStills = camera && frame.camera_stills === true;
     setState(frame.state);
@@ -267,13 +275,13 @@
     if (session && session !== current && hangUpPending) {
       stopHangUpPending();
       hungUp = session;
-      post("/v1/ended", "hang-up", "text/plain");
+      post("/v1/ended", pcmVoice ? session : "hang-up", "text/plain");
     }
     // The worker ended the session (or moved to another): close quietly.
-    if (call && (frame.state === "idle" || !session || session !== call.session)) endCall(call, false);
+    if (call && (frame.state === "idle" || !session || session !== call.session || pcmVoice !== call.pcm)) endCall(call, false);
     // A session that ended: briefly say so, unless it failed (the error
     // card says why).
-    if (current && current !== session && !(problem && problem.session === current)) {
+    if (current && current !== session && !textSession && !(problem && problem.session === current)) {
       // The user's End call already sounded.
       if (current !== hungUp) earcon("end");
       holdStatus("Call ended", "ended", current, ENDED_MS);
@@ -289,6 +297,9 @@
     callPhase = phase;
     current = session;
     voiceOn = frame.voice === true;
+    // A voice retry would open the microphone after a failed text task.
+    textFailure = local && state === "error" && (textSession || textFailure || !voiceOn);
+    textSession = local && !!session && !voiceOn;
     starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();

@@ -250,7 +250,12 @@ fn refusal_message(plugin: &InstalledPlugin) -> String {
 pub fn load_config(home: &Home) -> Result<PortosConfig, String> {
     match std::fs::read_to_string(home.config_file()) {
         Ok(text) => match toml::from_str::<PortosConfig>(&text) {
-            Ok(c) if c.schema_version == SCHEMA_VERSION => Ok(c),
+            Ok(c) if c.schema_version == SCHEMA_VERSION => {
+                if let Some(id) = &c.mcp.computer_use_instance {
+                    validate_name("mcp.computer_use_instance", id).map_err(|e| e.to_string())?;
+                }
+                Ok(c)
+            }
             Ok(c) => Err(format!("unsupported schema_version {}; expected {SCHEMA_VERSION}", c.schema_version)),
             Err(e) => Err(e.message().to_owned()),
         },

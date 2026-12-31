@@ -54,6 +54,7 @@ pub mod transport;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -190,6 +191,15 @@ struct Entry {
 }
 
 impl Entry {
+    // A session can end while a request already owns its state lock but
+    // is waiting for the input writer or a backend lookup.
+    fn require_active(&self, session: &Session) -> Result<(), RpcError> {
+        if self.signal.borrow().ended || Instant::now() >= session.expires {
+            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session ended or expired; start a new one"));
+        }
+        Ok(())
+    }
+
     fn end(&self) {
         self.signal.send_modify(|s| s.ended = true);
     }
@@ -205,6 +215,7 @@ pub struct Core<B> {
     backend: B,
     settings: Settings,
     sessions: Mutex<HashMap<String, Arc<Entry>>>,
+    stopping: AtomicBool,
     /// One writer per desktop (contract C08): input from every session goes
     /// through this lock, in arrival order, from the final check against
     /// the live window to the end of the injection.
@@ -238,7 +249,15 @@ impl<B: ComputerBackend> Engine<B> {
     }
 
     fn build(backend: B, settings: Settings, host: Option<Context>) -> Self {
-        let core = Core { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()), held: Mutex::default(), host };
+        let core = Core {
+            backend,
+            settings,
+            stopping: AtomicBool::new(false),
+            sessions: Mutex::default(),
+            input: tokio::sync::Mutex::new(()),
+            held: Mutex::default(),
+            host,
+        };
         Self { core: Arc::new(core) }
     }
 }
@@ -255,18 +274,18 @@ impl<B: ComputerBackend> Core<B> {
     }
 
     /// Locks a live session: one operation at a time per session.
-    async fn session(&self, body: &Value) -> Result<(String, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
+    async fn session(&self, body: &Value) -> Result<(Arc<Entry>, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
         let (id, entry) = self.entry(body)?;
         let guard = self.locked(&id, &entry).await?;
-        Ok((id, guard))
+        Ok((entry, guard))
     }
 
     async fn locked(&self, id: &str, entry: &Entry) -> Result<tokio::sync::OwnedMutexGuard<Session>, RpcError> {
         let guard = entry.state.clone().lock_owned().await;
-        if entry.signal.borrow().ended || Instant::now() >= guard.expires {
+        if let Err(error) = entry.require_active(&guard) {
             drop(guard);
             self.end(id).await;
-            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session ended or expired; start a new one"));
+            return Err(error);
         }
         Ok(guard)
     }
@@ -281,6 +300,23 @@ impl<B: ComputerBackend> Core<B> {
             self.let_go_of(id).await;
         }
         self.unwatch_when_idle().await;
+    }
+
+    /// An app grant can be replaced with another while a list has a key down.
+    /// Signal every entry before waiting for any one of them. Otherwise an
+    /// operation waiting on the desktop could run as its predecessor stops.
+    async fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Release);
+        let entries: Vec<_> = self.sessions().drain().map(|(_, e)| e).collect();
+        for entry in &entries {
+            entry.end();
+        }
+        for entry in entries {
+            drop(entry.state.lock().await);
+        }
+        let _writer = self.input.lock().await;
+        self.let_go().await;
+        self.backend.watch_person(false).await;
     }
 
     async fn unwatch_when_idle(&self) {
@@ -449,10 +485,12 @@ impl<B: ComputerBackend> Core<B> {
 
     /// Every allowed window, the one in front first.
     async fn list_windows(&self, body: &Value) -> Result<Value, RpcError> {
-        let (_, s) = self.session(body).await?;
+        let (entry, s) = self.session(body).await?;
         let windows = self.backend.all_windows().await.map_err(backend_error)?;
+        entry.require_active(&s)?;
         // Names are a convenience: without them the IDs still do.
         let apps = self.backend.applications().await.unwrap_or_default();
+        entry.require_active(&s)?;
         let list: Vec<Value> = windows
             .into_iter()
             .filter(|w| s.permits(&w.app_id))
@@ -502,12 +540,19 @@ impl<B: ComputerBackend> Core<B> {
         // Watched for the whole session, so that a list of actions starts
         // knowing whether the person is busy.
         self.backend.watch_person(true).await;
+        if self.stopping.load(Ordering::Acquire) {
+            self.end(&id).await;
+            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the computer-use worker stopped"));
+        }
         self.end_after(&id, ttl);
         Ok(json!({"sessionId": id, "allowedApps": list, "expiresAt": encode::rfc3339(SystemTime::now() + ttl)}))
     }
 
     fn add_session(&self, session: Session) -> Result<String, RpcError> {
         let mut sessions = self.sessions();
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(fail(error_codes::UNAVAILABLE, "SESSION_UNAVAILABLE", "the computer-use worker is stopping"));
+        }
         // Expired sessions nobody ended do not count against the limit. A
         // session being used now is locked and kept; it expires on its own.
         let now = Instant::now();

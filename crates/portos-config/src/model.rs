@@ -216,6 +216,9 @@ fn yes() -> bool {
 pub struct McpSection {
     #[serde(default)]
     pub allow_computer_use: bool,
+    /// An app-scoped grant must not expose other desktop plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_use_instance: Option<String>,
 }
 
 /// `portos update` (release plan §3).

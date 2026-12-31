@@ -488,7 +488,10 @@ async fn the_droid_keeps_the_voices_codex_lists_for_the_settings() {
     let (dir, droid) = live_droid(&[("fake-voices", &listed.to_string())]).await;
     let kept = eventually("the voices kept", || voices::read(dir.path())).await;
     let (shown, from) = kept.view();
-    assert_eq!(shown, json!({"live": ["juniper", "himari", "miko", "hanul", "haetsal"], "realtime": ["marin", "cedar"]}));
+    assert_eq!(
+        shown,
+        json!({"live": ["juniper", "himari", "miko", "hanul", "haetsal"], "realtime": ["marin", "cedar"], "grok": portos_voice::grok::VOICES})
+    );
     assert_eq!(from, "codex");
 
     // Codex lists another voice later: asked again, it is kept.
@@ -566,3 +569,5 @@ mod line;
 
 /// The wifedive call.
 mod call;
+
+mod stream;

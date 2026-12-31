@@ -37,6 +37,12 @@ Windows and X11 have no per-application permission for screen capture or input: 
 
 ## Sessions
 
+A local MCP client can only act in sessions started through MCP on the same
+worker and route. Removing MCP access ends those sessions and stops pending
+input. A separate CLI or cloud session can keep running. Replacing the worker,
+for example after changing the app list, ends all its sessions and releases
+held input. A revoked session cannot return a pending observation.
+
 `start-session` opens a session. It may name some of the instance's `allowed_apps`, never others ([`TARGET_NOT_ALLOWED`](../reference/errors.md#target_not_allowed)). It lasts `session_ttl_seconds` (300 by default); a request may ask for less time, not more. At most four sessions are open at once. A session handles one message at a time.
 
 `end-session` ends a session: a list of actions that is running stops, and held keys and buttons are let go before it answers. The same happens when the session's time is up. Sessions exist only in the worker's memory: an expired session, a restarted worker or a lost helper ends them, and nothing resumes. The next message gets [`SESSION_EXPIRED`](../reference/errors.md#session_expired).

@@ -74,3 +74,23 @@ fn the_install_ping_goes_once_the_instance_is_ready_with_no_restart() {
     spawn_startup(worker(), th.home.clone(), no_bundle, |_| {}, || panic!("nothing owed")).join().unwrap();
     assert_eq!(*attempts.lock().unwrap(), [1, 1, 0], "exactly one ping was accepted");
 }
+
+#[test]
+fn explicit_grok_settings_do_not_silently_finish_first_run() {
+    for config in ["voice = 'grok'", "voice = 'off'\ndelegate_provider = 'grok'"] {
+        let home = TestHome::new();
+        assert!(launch_setup(&home.home, instance::Request::Settings));
+        std::fs::write(home.home.instances_dir().join("agent.toml"), format!("[config]\n{config}\n")).unwrap();
+        assert!(!launch_setup(&home.home, instance::Request::Settings));
+        assert!(launch_setup(&home.home, instance::Request::Setup));
+        assert!(first_run::needs_setup(&home.home));
+        assert!(launch_setup(&home.home, instance::Request::Show));
+        let dir = home.home.private_dir().join("secrets/agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("xai-api-key"), "fake").unwrap();
+        assert!(!launch_setup(&home.home, instance::Request::Show));
+        assert!(!launch_setup(&home.home, instance::Request::Settings));
+        assert!(launch_setup(&home.home, instance::Request::Setup));
+        assert!(first_run::needs_setup(&home.home));
+    }
+}

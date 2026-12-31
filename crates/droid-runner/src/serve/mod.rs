@@ -15,6 +15,7 @@
 //! Everything a run touches is passed in ([`Deps`]), so a test runs it against mocks, on a clock it
 //! moves itself.
 
+mod agent;
 pub mod device;
 mod ending;
 pub mod env;
@@ -377,13 +378,15 @@ impl<'a> Run<'a> {
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
         let saved = Arc::new(Saved::new(Arc::clone(&control), journal.clone()));
+        let hearing = Hearing::new(env.microphone, records.heard());
+        hearing.mute(model.voice_agent() || model.audio_only());
         Run {
             env,
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
             home,
             voice,
-            hearing: Hearing::new(env.microphone, records.heard()),
+            hearing,
             talks: !model.calls_again(),
             model,
             control,
@@ -441,7 +444,7 @@ impl<'a> Run<'a> {
                 save: now + SAVE_EVERY,
                 save_wanted: None,
                 stop: now,
-                session_ends: time.at(env.session_expires_at),
+                session_ends: time.at(env.visit_deadline()),
                 keys_end: time.at(env.run_expires_at),
             },
             time,
@@ -478,7 +481,9 @@ impl<'a> Run<'a> {
             _ => {}
         }
         if let Some(Save { state, .. }) = found.save {
-            self.away = state.away_from_dock;
+            // A Grok visit can target a different endpoint from the previous
+            // run. Its shutdown authority begins and ends with this visit.
+            self.away = state.away_from_dock && !self.model.voice_agent() && !self.model.audio_only();
             self.tasks = Tasks::after(state.tasks);
             self.background.push_str(
                 "\n\nYou have done this before. Time has passed and things may have been moved. Whatever you were asked then, in messages \
@@ -570,6 +575,9 @@ impl<'a> Run<'a> {
                 End::now(ExitReason::Renew, "The container was told to stop")
             };
             return Err(End { hurry: true, ..end });
+        }
+        if (self.model.voice_agent() || self.model.audio_only()) && now >= self.due.session_ends {
+            return Err(End::now(ExitReason::TimeLimit, "The visit's access expired"));
         }
         self.listen(now)?;
         if !self.accepted {
@@ -697,23 +705,31 @@ impl<'a> Run<'a> {
         if silent >= OFFLINE_AFTER {
             self.in_charge = false;
             self.hold(Hold::Offline, true);
+            self.retain_viewers(Some(Vec::new()));
         }
         Ok(())
     }
 
     fn follow(&mut self, directions: Directions, now: Duration) -> Result<(), End> {
-        let Directions { desired_state, tasks, viewer_offers, .. } = directions;
-        for offer in viewer_offers {
-            self.greet(offer);
+        let Directions { desired_state, tasks, viewer_offers, active_viewer_ids, .. } = directions;
+        let can_watch = desired_state != DesiredState::Ended
+            && !self.model.audio_only()
+            && (!self.model.voice_agent() || (self.called && active_viewer_ids.is_some()));
+        self.retain_viewers(if can_watch { active_viewer_ids } else { Some(Vec::new()) });
+        if can_watch {
+            for offer in viewer_offers {
+                self.greet(offer);
+            }
         }
         let called_off = self.tasks.listed(&tasks);
         for task in called_off {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
-            self.tell_called_off(task.number);
             if let Some(live) = &self.live {
+                live.slot.cancel_tasks();
                 live.app.controls().stop_because(CALLED_OFF);
                 live.app.hush(CALLED_OFF);
             }
+            self.tell_called_off(task.number);
         }
         match desired_state {
             DesiredState::Ended => return Err(End::new(ExitReason::UserStopped, "The session was stopped")),
@@ -722,7 +738,11 @@ impl<'a> Run<'a> {
                 self.active_at = now;
                 self.hold(Hold::TakenOver, true);
                 if let Some(live) = &self.live {
-                    live.slot.moved_by_someone();
+                    if self.model.voice_agent() || self.model.audio_only() {
+                        live.slot.relinquish_docking();
+                    } else {
+                        live.slot.moved_by_someone();
+                    }
                 }
                 self.journal.note(EventKind::PersonTookOver, "A person took over", None);
                 self.tell(TAKEN_OVER);
@@ -750,7 +770,15 @@ impl<'a> Run<'a> {
     fn tell_handed_back(&mut self) {
         // One it has not been told about yet is handed out after this.
         let tasks: Vec<_> = self.tasks.open().filter(|t| t.status == TaskStatus::InProgress).map(tasks::Task::line).collect();
-        let text = if tasks.is_empty() { HANDED_BACK_IDLE.to_owned() } else { format!("{HANDED_BACK}\n{}", tasks.join("\n")) };
+        let text = if tasks.is_empty() {
+            HANDED_BACK_IDLE.to_owned()
+        } else if self.model.audio_only() || self.model.voice_agent() {
+            // One continuous call already has these tasks. Combined they may exceed a single message.
+            "The person has handed the device back. Resume the tasks still in progress. Ignore other requests made while they had it."
+                .into()
+        } else {
+            format!("{HANDED_BACK}\n{}", tasks.join("\n"))
+        };
         self.back_untold = !self.tell(&text);
     }
 
@@ -785,6 +813,12 @@ impl<'a> Run<'a> {
         true
     }
 
+    fn retain_viewers(&mut self, active: Option<Vec<String>>) {
+        if let Some(close) = self.viewers.retain_active(active) {
+            self.keeper.queue(move |_| close());
+        }
+    }
+
     /// Answers somebody who wants to watch, on a thread: the relay may take its time.
     fn greet(&mut self, offer: ViewerOffer) {
         if !self.greeted.insert(offer.viewer_id.clone()) {
@@ -815,7 +849,15 @@ impl<'a> Run<'a> {
     }
 
     fn watch_camera(&mut self, now: Duration) -> Result<(), End> {
-        match self.camera.look(now)? {
+        // An SFU can still forward pictures after Port OS has ended a
+        // shared attachment. They cannot authorize more work or a reopen.
+        let direct = self.model.voice_agent() || self.model.audio_only();
+        let news = if direct && self.camera.revoked() { None } else { self.camera.look(now)? };
+        if direct && self.camera.revoked() {
+            self.hold(Hold::Lost, true);
+            return Err(End::now(ExitReason::DeviceLost, "Port OS ended access to the camera"));
+        }
+        match news {
             None => {}
             Some(CameraNews::Opened(device)) => {
                 self.hearing.listen(device.as_ref());
@@ -939,6 +981,7 @@ impl<'a> Run<'a> {
             None => {}
             Some(CallNews::Open) => {
                 self.called = true;
+                self.hearing.mute(false);
                 self.records.trace().row("model", json!({ "what": "open" }));
                 let told = std::mem::take(&mut self.told);
                 for number in told {
@@ -995,8 +1038,10 @@ impl<'a> Run<'a> {
         let Some(live) = &self.live else { return Ok(()) };
         let open: Vec<_> = self.tasks.open().cloned().collect();
         if self.talks {
-            // Port OS puts the oldest open task into the call, and nothing that came later.
-            self.told = open.first().map(|t| t.number).into_iter().collect();
+            // Only calls placed by Port OS already include the oldest open task.
+            if !self.model.audio_only() && !self.model.voice_agent() {
+                self.told = open.first().map(|t| t.number).into_iter().collect();
+            }
             let setup = self.talking()?;
             self.records.trace().row("model", json!({ "what": "calling" }));
             self.hold(Hold::NoModel, false);
@@ -1041,6 +1086,7 @@ impl<'a> Run<'a> {
             sent: self.records.pictures(),
             speaker: None,
             end_call: None,
+            voice_device: None,
             greeting: None,
             memory: Some(self.memory.clone()),
             stop: Stop::new(),
@@ -1050,11 +1096,60 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// The call to a model that talks. Port OS tells it what to do, also about the tasks there are now.
+    /// A call placed by Port OS already has instructions. A direct voice call needs ours.
     fn talking(&mut self) -> Result<CallSetup, End> {
         let Some(live) = &self.live else { return Err(End::now(ExitReason::InternalError, "There is no device to talk through")) };
-        let (eyes, surface) = Eyes::open(Arc::clone(&live.slot), Arc::clone(&self.viewers))
-            .map_err(|e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}")))?;
+        let failed = |e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}"));
+        let surface = if self.model.audio_only() || self.model.voice_agent() {
+            // The voice transport never sees pictures. An authorized viewer
+            // can watch only in agent mode, with a configured relay.
+            if self.model.voice_agent() && self.env.relay.is_some() {
+                self.eyes = Some(Eyes::watch(Arc::clone(&live.slot), Arc::clone(&self.viewers), None).map_err(failed)?);
+            }
+            droid_model::surface(Size::new(2, 2)).0
+        } else {
+            let (eyes, surface) = Eyes::open(Arc::clone(&live.slot), Arc::clone(&self.viewers)).map_err(failed)?;
+            self.eyes = Some(eyes);
+            surface
+        };
+        let device = self.model.voice_agent().then(|| {
+            agent::Device::new(
+                Arc::clone(&live.slot),
+                Arc::clone(&live.app),
+                self.stop.clone(),
+                self.env.allow_movement && self.hearing.on(),
+            )
+        });
+        let mut instructions = String::new();
+        if let Some(agent) = &device {
+            instructions = agent.instructions();
+            if let Some(text) = self.env.replaced.device(live.slot.pan_tilts() || live.slot.stationary()) {
+                let _ = write!(instructions, "\n\n{text}");
+            }
+        } else if self.model.audio_only() {
+            instructions.push_str(
+                "You are an automated assistant on an audio-only call. You cannot see or control devices. \
+                Greet the visitor as instructed. When finished or asked to stop, say goodbye and call end_call.",
+            );
+        }
+        if !instructions.is_empty() {
+            let profile =
+                me::Profile { name: self.env.name.clone(), instructions: self.env.standing_instructions.clone(), ..Default::default() };
+            instructions.push_str(&profile.told());
+            if let Some(behavior) = &self.env.replaced.behavior {
+                let _ = write!(instructions, "\n\n{behavior}");
+            }
+            if let Some(input) = &self.env.input {
+                instructions.push_str(&started_by(input));
+            }
+        }
+        let voice_device: Option<Arc<dyn droid_model::VoiceDevice>> = if let Some(device) = device {
+            Some(Arc::new(device))
+        } else if self.model.audio_only() {
+            Some(Arc::new(talking::Talkback(Arc::clone(&live.slot))))
+        } else {
+            None
+        };
         let hanging_up = self.hanging_up.0.clone();
         let setup = CallSetup {
             surface,
@@ -1064,13 +1159,13 @@ impl<'a> Run<'a> {
             sent: None,
             speaker: Some(speaker(Arc::clone(&live.slot), Arc::clone(&self.viewers), self.journal.clone())),
             end_call: Some(Box::new(move |note| _ = hanging_up.send(note))),
+            voice_device,
             greeting: self.env.greeting.clone(),
-            instructions: String::new(),
+            instructions,
             effort: None,
             memory: None,
             stop: Stop::new(),
         };
-        self.eyes = Some(eyes);
         Ok(setup)
     }
 
@@ -1102,7 +1197,9 @@ impl<'a> Run<'a> {
     fn look_at_call(&mut self, now: Duration) {
         if let Some(state) = self.call.state() {
             let forgot = state.forgot;
-            if state.speech != self.speech {
+            // A delegated observation can take longer than the visitor's silence limit.
+            // The delegate has its own deadline, and the session's hard expiry still applies.
+            if state.speech != self.speech || self.model.voice_agent() && state.thinking {
                 self.speech = state.speech;
                 self.spoke_at = now;
                 self.active_at = now;
@@ -1133,7 +1230,11 @@ impl<'a> Run<'a> {
         let Some(day) = parse(ends_at) else {
             return tracing::warn!("when the session ends is not readable: it ends as it was to at its start");
         };
-        self.due.session_ends = self.time.at(day);
+        self.due.session_ends = if self.model.voice_agent() || self.model.audio_only() {
+            self.due.session_ends.min(self.time.at(day))
+        } else {
+            self.time.at(day)
+        };
         self.closing = false;
     }
 
@@ -1199,7 +1300,11 @@ impl<'a> Run<'a> {
 
     /// Says something to the model, if it is there.
     fn tell(&mut self, text: &str) -> bool {
-        let ok = self.call.say(text);
+        self.tell_at(text, None)
+    }
+
+    fn tell_at(&mut self, text: &str, requested: Option<Instant>) -> bool {
+        let ok = self.call.say(text, requested);
         self.records.trace().row("told", json!({ "text": self.traced(text), "ok": ok }));
         ok
     }
@@ -1235,7 +1340,16 @@ impl<'a> Run<'a> {
             && self.call.open()
             && let Some(task) = self.tasks.next()
         {
-            if !self.tell(&task.line()) {
+            // Check the complete instruction (including the task number) before queuing it.
+            // A permanent refusal would otherwise block this task and everything behind it.
+            let line = task.line();
+            if line.len() > self.model.max_text_bytes() {
+                self.tasks.reject(task.number);
+                self.journal.note(EventKind::TaskChanged, "A task was too long for the model and was dropped", Some(&task.id));
+                self.due.save_wanted.get_or_insert(now);
+                continue;
+            }
+            if !self.tell_at(&line, Some(Instant::now())) {
                 return;
             }
             self.started(task.number, now);
@@ -1491,7 +1605,9 @@ impl<'a> Run<'a> {
             last_event: self.journal.last(),
             tasks: self.tasks.saved(),
             note: self.visit_note.clone().filter(|note| !note.is_empty()),
-            away_from_dock: self.live.as_ref().map_or(self.away, |l| l.slot.away()),
+            away_from_dock: !self.model.voice_agent()
+                && !self.model.audio_only()
+                && self.live.as_ref().map_or(self.away, |l| l.slot.away()),
             ..SavedState::default()
         };
         self.keeper.save(&self.model, self.memory.clone(), state, self.time.stamp(), &self.journal);

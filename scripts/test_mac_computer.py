@@ -36,9 +36,12 @@ app.run()
 
 
 def smoke(client, fixture):
-    def rpc(method, **body):
+    def rpc(method, *, expect_error=None, **body):
         print(json.dumps(dict(id=1, method=method, params=body)), file=client.stdin, flush=True)
         reply = json.loads(client.stdout.readline())
+        if expect_error:
+            assert reply["error"]["data"]["reason"] == expect_error, reply
+            return
         if "error" in reply:
             raise RuntimeError((method, reply["error"]))
         return reply["result"]
@@ -46,6 +49,11 @@ def smoke(client, fixture):
     status = rpc("status")
     assert status["input-control-permission"] == status["screen-capture-permission"] == "granted", status
     sid = rpc("start-session")["sessionId"]
+    # Resolve names and browsers, then enforce the session before dispatch.
+    # No application is opened and the URL never leaves the machine.
+    for args in [dict(app="TextEdit"), dict(app="com.apple.TextEdit"), dict(url="https://example.invalid/")]:
+        rpc("open", sessionId=sid, expect_error="TARGET_NOT_ALLOWED", **args)
+    rpc("open", sessionId=sid, app="PortOSmissingApp-20261231", expect_error="UNKNOWN_APPLICATION")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         windows = rpc("list-windows", sessionId=sid)["windows"]
@@ -57,17 +65,20 @@ def smoke(client, fixture):
     rpc("focus-window", sessionId=sid, windowId=window)
     observed = rpc("observe", sessionId=sid, windowId=window)["observation"]
     assert observed["image"]["byteLength"] > 500
-    # A list waits for the person at the keyboard to be still, then says how far it got.
+    # Check takeover after both keyboard and pointer input. WAIT keeps the
+    # guard polling past the Mac backend's 150 ms idle cache each time.
     done = rpc("perform-actions", sessionId=sid, observationId=observed["observationId"], actions=[
         {"type": "TYPE_TEXT", "text": "verified"},
+        {"type": "WAIT", "durationMs": 200},
         {"type": "CLICK", "position": {"x": 190, "y": observed["pixelHeight"] - 72}},
+        {"type": "WAIT", "durationMs": 200},
     ])
-    assert done["outcome"] == "COMPLETED", done
+    assert done["outcome"] == "COMPLETED" and done["completedActions"] == 4, done
     if not select.select([fixture.stdout], [], [], 5)[0]:
         raise RuntimeError("the test button did not receive the click")
     assert fixture.stdout.readline().strip() == "click verified"
     rpc("end-session", sessionId=sid)
-    print("macOS window capture, typing and click passed")
+    print("macOS app restrictions, window capture, typing and click passed")
 
 
 def main():

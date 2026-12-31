@@ -41,10 +41,11 @@ mod direct;
 pub mod home;
 mod launch;
 mod owner;
-mod tools;
+pub(crate) mod tools;
 pub mod usage;
 
 pub use calls::{LIVE_CAMERA_RULE, LIVE_DIRECT_RULE, LIVE_GESTURE_RULE, LIVE_HANG_UP_RULE, OPENING_ANSWERED, Opening};
+pub(crate) use direct::delegate::{Answer as AgentAnswer, Respond};
 use direct::{Lines, Writing};
 pub use tools::{CAMERA_TOOL, END_CALL_TOOL, GESTURE_TOOL, SURFACE_TOOLS};
 
@@ -281,8 +282,8 @@ enum Cmd {
     Usage(usage::Usage, Reply<Value>),
     SignedIn(Reply<bool>),
     Login(Reply<Login>),
-    Turn(String, Reply<String>),
-    Call(String, Voice, Option<String>, Option<Opening>, Reply<String>),
+    Turn(String, u64, Reply<String>),
+    Call(String, Voice, Option<String>, Option<Opening>, Option<Respond>, Reply<String>),
     /// Another agent's text and the brain's answer to it, into the call
     /// that is up ([`CodexBrain::answer_in_call`]).
     AnswerInCall(Opening, Reply<()>),
@@ -428,7 +429,8 @@ impl CodexBrain {
 
     /// Runs one agent turn and returns its final message.
     pub async fn turn(&self, text: &str) -> Result<String, RpcError> {
-        self.ask(|tx| Cmd::Turn(text.to_owned(), tx)).await
+        let generation = *self.cancel.borrow();
+        self.ask(|tx| Cmd::Turn(text.to_owned(), generation, tx)).await
     }
 
     /// Codex's voices for each `voice` setting
@@ -471,7 +473,11 @@ impl CodexBrain {
         speaker: Option<&str>,
         opening: Option<Opening>,
     ) -> Result<String, RpcError> {
-        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), opening, tx)).await
+        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), opening, None, tx)).await
+    }
+
+    pub(crate) async fn call_with_agent(&self, offer: &str, speaker: Option<&str>, agent: Respond) -> Result<String, RpcError> {
+        self.ask(|tx| Cmd::Call(offer.to_owned(), Voice::Live, speaker.map(str::to_owned), None, Some(agent), tx)).await
     }
 
     /// Puts another agent's text and the brain's answer to it into the
@@ -560,8 +566,8 @@ struct Owner {
     cwd: PathBuf,
     /// Codex's output is still open.
     alive: bool,
-    /// The request Codex did not answer in time during this command, if
-    /// any: Codex is restarted once the command has its answer.
+    /// A timed-out request or failed handoff interruption. Codex is
+    /// restarted once the command has its answer.
     late: Option<&'static str>,
     /// The `live_instructions` setting ([`CodexBrain::set_live_instructions`]).
     live_instructions: Option<String>,
@@ -579,6 +585,7 @@ struct Owner {
     direct: bool,
     /// The thread of the direct call that is up, if one is.
     direct_call: Option<String>,
+    inbox: direct::delegate::Inbox,
     /// A turn is running on Codex (`turn/started` until `turn/completed`).
     turn_running: bool,
     /// Each line heard on a direct call brings the window in front.
@@ -625,6 +632,7 @@ impl Owner {
             model_chosen: false,
             direct: false,
             direct_call: None,
+            inbox: direct::delegate::Inbox::default(),
             turn_running: false,
             direct_screen: false,
             screen_session: None,

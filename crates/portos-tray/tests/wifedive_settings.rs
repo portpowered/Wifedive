@@ -28,7 +28,8 @@ use portos_config::Home;
 use portos_testkit::browser::{self, Browser, Cdp};
 use portos_testkit::{TestHome, workspace_bin};
 use portos_tray::agents::Agents;
-use portos_tray::portos::Cli;
+use portos_tray::first_run;
+use portos_tray::portos::{self, Cli};
 use portos_tray::settings::{self, Command as SettingsCommand};
 use portos_tray::wifedive::{self, STATISTICS_PAGE};
 use serde_json::{Value, json};
@@ -61,6 +62,32 @@ const DROID: &str = "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"
 const WIFEDIVE: &str = "schema_version = 1\n[instance]\nid = \"wifedive\"\nplugin = \"wifedive\"\nversion = \"0.1.0\"\n[config]\n\
                         display = \"off\"\nendpoint = \"http://127.0.0.1:9\"\n";
 
+/// A voice switch can check both the app's Codex home and the droid's
+/// private one. Neither may use the account of the person running this test.
+struct TestSettings<'a>(&'a Cli);
+
+impl portos::Portos for TestSettings<'_> {
+    fn run(&self, args: &[&str]) -> std::io::Result<portos::Output> {
+        let result = Command::new(&self.0.exe)
+            .arg("--home")
+            .arg(&self.0.home)
+            .env("CODEX_HOME", self.0.home.join("test-codex"))
+            .env("PORTOS_ERROR_FORMAT", "json")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()?;
+        Ok(portos::Output {
+            code: result.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
+        })
+    }
+
+    fn start_daemon(&self) -> std::io::Result<()> {
+        panic!("settings need no daemon")
+    }
+}
+
 /// What the tray does for the window, over HTTP.
 struct Tray {
     cli: Cli,
@@ -78,7 +105,7 @@ impl Tray {
             SettingsCommand::Hotkey => settings::hotkey_status(&self.cli, &self.home),
             SettingsCommand::ForgetHistory => portos_tray::wifedive_settings::forget_history(&self.cli),
             SettingsCommand::DeleteData => portos_tray::wifedive_settings::delete_data(&self.cli),
-            SettingsCommand::Save(changes) => settings::save(&self.cli, &self.home, &self.agents, &changes),
+            SettingsCommand::Save(changes) => settings::save(&TestSettings(&self.cli), &self.home, &self.agents, &changes),
             _ => json!({}),
         }
     }
@@ -226,6 +253,34 @@ fn save(page: &mut Cdp) {
     eval(page, "document.getElementById('save').click()");
 }
 
+/// Neither an unconfirmed display grant nor an unsaved recording choice
+/// follows the user into another provider's settings.
+fn switch_without_applying_hidden_changes(page: &mut Cdp, home: &Home) {
+    let before = config(home);
+    set(page, "wd-display", &json!("primary"));
+    set(page, "wd-record", &json!(true));
+    set(page, "voice", &json!("grok"));
+    assert_eq!(eval(page, "document.getElementById('wd-record').getClientRects().length"), 0);
+    assert_eq!(eval(page, "document.getElementById('save').disabled"), true, "Grok needs a verified key");
+    // Off still uses the droid's private Codex for typed tasks.
+    set(page, "voice", &json!("off"));
+    eval(
+        page,
+        "window.mics = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (...args) => { window.mics++; return gum(...args); }; true",
+    );
+    save(page);
+    until(page, "document.getElementById('status').textContent.startsWith('Saved')", WAIT);
+    assert_eq!(first_run::droid_config(home).unwrap()["voice"], "off");
+    assert_eq!(eval(page, "window.mics"), 0, "hidden microphone list didn't request permission");
+    assert_eq!(config(home), before);
+    set(page, "voice", &json!("wifedive"));
+    assert_eq!(eval(page, "window.mics"), 1);
+    save(page);
+    until(page, "document.getElementById('status').textContent.startsWith('Saved')", WAIT);
+    assert_eq!(eval(page, "document.getElementById('wd-display').value"), "off");
+    assert_eq!(eval(page, "document.getElementById('wd-record').checked"), false);
+}
+
 /// A new grant: the tick shows, and without it nothing is saved. **Screen...** brings the display
 /// setting into focus.
 fn grants_the_screen_with_the_tick(page: &mut Cdp, home: &Home) {
@@ -273,7 +328,12 @@ fn saves_the_rest_in_one_save(page: &mut Cdp, home: &Home) {
 fn the_wifedive_section_grants_the_screen_with_the_tick_and_saves_the_rest_together() {
     let Some(exe) = browser::find_or_skip("the_wifedive_section") else { return };
     let th = TestHome::new();
-    install(&th, "portos-agent", "portos-agent-worker", DROID);
+    for profile in [th.home.instance_data_dir("agent").join("codex"), th.path().join("test-codex")] {
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("auth.json"), "{}").unwrap();
+    }
+    let fake = toml::Value::String(workspace_bin("portos-fake-codex").display().to_string());
+    install(&th, "portos-agent", "portos-agent-worker", &format!("{DROID}codex_path = {fake}\n"));
     let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
     let tray = Arc::new(Tray { cli, home: th.home.clone(), agents: Agents::new(None), commands: Mutex::new(vec![]) });
     let server = Server::start(tray.clone());
@@ -308,6 +368,7 @@ fn the_wifedive_section_grants_the_screen_with_the_tick_and_saves_the_rest_toget
     let rows: Vec<u64> = serde_json::from_value(rows).unwrap();
     assert!(rows.iter().all(|h| *h == rows[0]), "the section's rows are the window's height: {rows:?}");
 
+    switch_without_applying_hidden_changes(&mut page, &th.home);
     grants_the_screen_with_the_tick(&mut page, &th.home);
     saves_the_rest_in_one_save(&mut page, &th.home);
     eval(&mut page, "document.getElementById('wd-open-folder').click()");
@@ -325,13 +386,22 @@ fn sections_are_grouped(page: &mut Cdp) {
     let headings = "[...document.querySelectorAll('main section')].filter((s) => s.getClientRects().length).map((s) => s.querySelector('h2').textContent)";
     assert_eq!(
         eval(page, headings),
-        json!(["Voice model", "Character & voice", "Behaviour", "Screen and microphone", "Data / History", "Ease of use", "Analytics"])
+        json!([
+            "Voice model",
+            "Character & voice",
+            "Computer access",
+            "Behaviour",
+            "Screen and microphone",
+            "Data / History",
+            "Ease of use",
+            "Analytics"
+        ])
     );
-    let under = "Object.fromEntries(['voice', 'sounds', 'wd-display', 'wd-microphone', 'wd-wait', 'wd-record', 'wd-forget', 'wd-delete', 'wd-hotkey', 'wd-perf', 'wd-analytics', 'wd-sent-list'].map((id) => [id, document.getElementById(id).closest('section').querySelector('h2').textContent]))";
+    let under = "Object.fromEntries(['voice', 'computer-apply', 'sounds', 'wd-display', 'wd-microphone', 'wd-wait', 'wd-record', 'wd-forget', 'wd-delete', 'wd-hotkey', 'wd-perf', 'wd-analytics', 'wd-sent-list'].map((id) => [id, document.getElementById(id).closest('section').querySelector('h2').textContent]))";
     assert_eq!(
         eval(page, under),
         json!({
-            "voice": "Voice model", "sounds": "Behaviour", "wd-display": "Screen and microphone", "wd-microphone": "Screen and microphone",
+            "voice": "Voice model", "computer-apply": "Computer access", "sounds": "Behaviour", "wd-display": "Screen and microphone", "wd-microphone": "Screen and microphone",
             "wd-wait": "Screen and microphone", "wd-record": "Data / History", "wd-forget": "Data / History", "wd-delete": "Data / History",
             "wd-hotkey": "Ease of use", "wd-perf": "Ease of use", "wd-analytics": "Analytics", "wd-sent-list": "Analytics"
         })

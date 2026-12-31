@@ -97,6 +97,8 @@ pub fn components() -> Value {
 /// The surface the droid holds.
 #[derive(Debug, Clone)]
 struct Surface {
+    /// External updates taint the whole card, including @path data bindings.
+    external: bool,
     id: String,
     catalog: String,
     /// Component ids, in the order they first came.
@@ -347,6 +349,7 @@ pub enum Stale {
 /// The droid's surface, shared by the route, the brain's tools and the page.
 #[derive(Clone)]
 pub struct Surfaces {
+    external_writer: bool,
     inner: Arc<Inner>,
 }
 
@@ -371,7 +374,13 @@ impl std::fmt::Debug for Surfaces {
 impl Surfaces {
     #[must_use]
     pub fn new() -> Self {
-        Self { inner: Arc::new(Inner { held: Mutex::new(None), page: watch::channel(Value::Null).0 }) }
+        Self { external_writer: false, inner: Arc::new(Inner { held: Mutex::new(None), page: watch::channel(Value::Null).0 }) }
+    }
+
+    /// An externally authored card cannot grant the sender the local
+    /// privileges of a person clicking a button.
+    pub(crate) fn external_writer(&self) -> Self {
+        Self { external_writer: true, inner: Arc::clone(&self.inner) }
     }
 
     fn held(&self) -> MutexGuard<'_, Option<Surface>> {
@@ -398,6 +407,7 @@ impl Surfaces {
     pub fn show(&self, body: &Value) -> Result<u64, RpcError> {
         let (id, messages, size) = call(body)?;
         let mut draft = Surface {
+            external: self.external_writer,
             id: id.to_owned(),
             catalog: catalog::BASIC_CATALOG.to_owned(),
             order: Vec::new(),
@@ -435,6 +445,7 @@ impl Surfaces {
             ));
         }
         let mut draft = surface.clone();
+        draft.external |= self.external_writer;
         for (i, m) in messages.iter().enumerate() {
             apply(&mut draft, m, i, false)?;
         }
@@ -510,6 +521,10 @@ impl Surfaces {
     /// # Errors
     /// [`Stale`] when the page is behind the droid.
     pub fn action(&self, id: &str, component: &str) -> Result<String, Stale> {
+        self.scoped_action(id, component).map(|(text, _)| text)
+    }
+
+    pub(crate) fn scoped_action(&self, id: &str, component: &str) -> Result<(String, bool), Stale> {
         let held = self.held();
         let surface = held.as_ref().filter(|s| s.id == id).ok_or(Stale::Surface)?;
         let button = surface
@@ -528,7 +543,7 @@ impl Surfaces {
             .and_then(Value::as_object)
             .map_or_else(Map::new, |c| c.iter().map(|(k, v)| (k.clone(), read(v))).collect());
         let said = event.get("userMessage").map(read).and_then(|v| v.as_str().map(str::to_owned)).filter(|s| !s.trim().is_empty());
-        Ok(action_text(name, id, said.as_deref(), &context, &surface.data))
+        Ok((action_text(name, id, said.as_deref(), &context, &surface.data), surface.external))
     }
 }
 

@@ -3,7 +3,7 @@
 //! droid. See `docs/guides/cli.md` ("The tray").
 //!
 //! ```text
-//! portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --usage | --tasks | --screen]
+//! portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --grok | --usage | --tasks | --screen]
 //!                                           the tray (one per user and home)
 //! portos-tray [--home <dir>] --check [--show]
 //! portos-tray [--home <dir>] --quit         the running tray quits
@@ -47,7 +47,7 @@ use std::time::Duration;
 use portos_config::Home;
 use portos_tray::{first_run, instance, portos};
 
-const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --usage | --tasks | --screen | --quit | --status | --start-at-sign-in on|off | --analytics off] | [--home <dir>] --check [--show]";
+const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --grok | --usage | --tasks | --screen | --quit | --status | --start-at-sign-in on|off | --analytics off] | [--home <dir>] --check [--show]";
 
 /// What this run does.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,8 @@ enum Mode {
     Choose,
     /// The tray with Droid settings open (or ask the running one to open it).
     Settings,
+    /// Show a configured Grok droid or open its settings without starting a call.
+    Grok,
     Usage,
     Tasks,
     /// The tray with Droid settings open at its screen section.
@@ -97,6 +99,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--setup" => modes.push(Mode::Setup),
             "--choose-agent" => modes.push(Mode::Choose),
             "--settings" => modes.push(Mode::Settings),
+            "--grok" => modes.push(Mode::Grok),
             "--usage" => modes.push(Mode::Usage),
             "--tasks" => modes.push(Mode::Tasks),
             "--screen" => modes.push(Mode::Screen),
@@ -122,7 +125,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ([_] | [], true) => return Err("--show goes with --check (a second launch of the tray already shows the droid)".into()),
         _ => {
             return Err(
-                "--check, --setup, --choose-agent, --settings, --usage, --tasks, --screen, --status, --quit, --start-at-sign-in and --analytics go alone"
+                "--check, --setup, --choose-agent, --settings, --grok, --usage, --tasks, --screen, --status, --quit, --start-at-sign-in and --analytics go alone"
                     .into(),
             );
         }
@@ -273,7 +276,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Mode::Tray | Mode::Setup | Mode::Choose | Mode::Settings | Mode::Usage | Mode::Tasks | Mode::Screen => run_tray(&args, home),
+        Mode::Tray | Mode::Setup | Mode::Choose | Mode::Settings | Mode::Grok | Mode::Usage | Mode::Tasks | Mode::Screen => {
+            run_tray(&args, home)
+        }
     }
 }
 
@@ -290,6 +295,7 @@ fn run_tray(args: &Args, home: Home) -> ExitCode {
         Mode::Setup => instance::Request::Setup,
         Mode::Choose => instance::Request::Choose,
         Mode::Settings => instance::Request::Settings,
+        Mode::Grok if !first_run::grok_ready(&home) => instance::Request::Settings,
         Mode::Usage => instance::Request::Usage,
         Mode::Tasks => instance::Request::Tasks,
         Mode::Screen => instance::Request::Screen,
@@ -328,6 +334,7 @@ mod tests {
         assert_eq!(args(&["--setup"]).unwrap().mode, Mode::Setup);
         assert_eq!(args(&["--choose-agent"]).unwrap().mode, Mode::Choose);
         assert_eq!(args(&["--settings"]).unwrap().mode, Mode::Settings);
+        assert_eq!(args(&["--grok"]).unwrap().mode, Mode::Grok);
         assert_eq!(args(&["--usage"]).unwrap().mode, Mode::Usage);
         assert_eq!(args(&["--tasks"]).unwrap().mode, Mode::Tasks);
         assert_eq!(args(&["--screen"]).unwrap().mode, Mode::Screen);

@@ -19,6 +19,7 @@
 mod apps;
 #[cfg(all(target_os = "macos", feature = "mac-computer"))]
 mod computer;
+mod grok;
 mod stream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -54,6 +55,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Open Grok voice settings or run a task through the installed Port OS droid.
+    Grok(grok::Options),
     /// Local JSON-RPC computer-use session on macOS, scoped to explicit bundle IDs.
     #[cfg(all(target_os = "macos", feature = "mac-computer"))]
     ComputerUse {
@@ -220,13 +223,23 @@ enum SessionsAction {
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
-    let cli =
-        if cfg!(feature = "viewer") && std::env::args_os().len() == 1 && std::env::current_exe().is_ok_and(|p| p.ends_with("Wifedive")) {
-            Cli::parse_from(["wifedive", "run", "--application", "notes", "--session-id", "workspace", "--no-agent", "--view"])
+    let cli = if cfg!(feature = "viewer")
+        && std::env::args_os().len() == 1
+        && (grok::default_app() || std::env::current_exe().is_ok_and(|p| p.ends_with("Wifedive")))
+    {
+        if grok::default_app() {
+            Cli::parse_from(["wifedive", "grok"])
         } else {
-            Cli::parse()
-        };
+            Cli::parse_from(["wifedive", "run", "--application", "notes", "--session-id", "workspace", "--no-agent", "--view"])
+        }
+    } else {
+        Cli::parse()
+    };
     let result = match &cli.command {
+        Command::Grok(options) => match grok::run(options) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
         #[cfg(all(target_os = "macos", feature = "mac-computer"))]
         Command::ComputerUse { app_id } => computer::run(app_id),
         Command::Run(args) => run(cli.store.as_deref(), args),

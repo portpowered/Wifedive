@@ -9,6 +9,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+portos-voice.workspace = true
+tokio.workspace = true
 serde_json.workspace = true
 skydive = { path = "../skydive" }
 # The call to GPT-Live. Ours, and already in every build that has a droid's camera.
@@ -19,7 +21,6 @@ tracing.workspace = true
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["gpt_live", "skydive"] }
 tempfile.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

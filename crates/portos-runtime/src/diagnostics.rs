@@ -20,6 +20,14 @@ pub fn all_ok(checks: &[Value]) -> bool {
     !checks.iter().any(|c| c["status"] == "fail")
 }
 
+/// Grok can also run tasks with speech off or behind GPT Live. Account
+/// sign-in stores a separate grant and never needs the instance API key.
+fn needs_grok_key(config: &Value) -> bool {
+    config["grok_auth"] != "account"
+        && (config["voice"] == "grok"
+            || (matches!(config["voice"].as_str(), None | Some("live" | "off")) && config["delegate_provider"] == "grok"))
+}
+
 /// The checks that read only the home: configuration, the secrets enabled
 /// instances need, the installation identity, the Port OS Cloud link and
 /// unreadable plugin releases. Blocking; it reads files.
@@ -33,6 +41,9 @@ pub fn offline_checks(home: &Home) -> Vec<Value> {
             let secrets = FileSecrets::new(home);
             for (id, inst) in desired.instances.iter().filter(|(_, i)| i.spec.instance.enabled) {
                 for name in &inst.plugin.manifest.permissions.secrets {
+                    if inst.plugin.manifest.plugin.id == "agent" && name == "xai-api-key" && !needs_grok_key(&inst.config) {
+                        continue;
+                    }
                     if secrets.is_set(id, name) {
                         checks.push(check("secrets", "ok", format!("{id}: {name} is set")));
                     } else {
@@ -99,4 +110,23 @@ fn cloud_checks(home: &Home, desired: &DesiredState) -> Vec<(&'static str, Strin
 
 fn s(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+}
+
+#[test]
+fn grok_key_requirement_follows_the_voice_and_delegate() {
+    for (voice, delegate, required) in [
+        ("grok", "off", true),
+        ("grok", "chatgpt", true),
+        ("live", "grok", true),
+        ("off", "grok", true),
+        ("wifedive", "grok", false),
+        ("realtime", "grok", false),
+        ("live", "auto", false),
+        ("off", "chatgpt", false),
+    ] {
+        let mut config = json!({"voice":voice,"delegate_provider":delegate});
+        assert_eq!(needs_grok_key(&config), required, "{voice} / {delegate}");
+        config["grok_auth"] = json!("account");
+        assert!(!needs_grok_key(&config));
+    }
 }

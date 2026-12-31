@@ -88,6 +88,13 @@ impl Tasks {
         }
     }
 
+    /// The task cannot be given to the model, even on a later attempt.
+    pub fn reject(&mut self, number: usize) {
+        if let Some(t) = self.all.iter_mut().find(|t| t.number == number && t.status == TaskStatus::Queued) {
+            t.status = TaskStatus::Dropped;
+        }
+    }
+
     /// The model is through with every task it was told about. Returns them.
     pub fn finished(&mut self) -> Vec<Task> {
         let mut done = Vec::new();

@@ -185,6 +185,11 @@ impl Server {
             "threads.log",
             &format!("{thread} tools: {}", if names.is_empty() { "none".to_owned() } else { names.join(",") }),
         );
+        let gate = self.home.join("fake-wait-thread-start");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while gate.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         self.tools.insert(thread.clone(), names);
         append(&self.home, "thread-models.log", params.get("model").and_then(Value::as_str).unwrap_or("none"));
         send(out, &json!({"id": id, "result": {"thread": {"id": thread}}}));
@@ -348,7 +353,24 @@ impl Server {
             send(out, &json!({"method": "turn/started", "params": {"threadId": old, "turn": {"id": "unrelated"}}}));
         }
         if let Ok(lines) = std::fs::read_to_string(self.home.join("fake-direct-lines")) {
-            for words in lines.lines().filter(|l| !l.trim().is_empty()) {
+            for (index, words) in lines.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+                if index == 1 {
+                    // Let a test start a blocked job before the next utterance.
+                    let gate = self.home.join("fake-wait-direct-after-first");
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while gate.exists() && std::time::Instant::now() < deadline {
+                        std::thread::park_timeout(std::time::Duration::from_millis(10));
+                    }
+                }
+                if words.starts_with("<realtime_delegation>") {
+                    self.turns += 1;
+                    let turn = format!("handoff-{}", self.turns);
+                    send(out, &json!({"method":"turn/started","params":{"threadId":thread,"turn":{"id":turn,"status":"inProgress"}}}));
+                    let item = json!({"type":"userMessage","content":[{"type":"text","text":words}]});
+                    send(out, &json!({"method":"item/started","params":{"threadId":thread,"turnId":turn,"item":item}}));
+                    self.held = Some((thread.clone(), turn));
+                    continue;
+                }
                 let params = json!({"threadId": thread, "role": "user", "text": words});
                 send(out, &json!({"method": "thread/realtime/transcript/done", "params": params}));
             }

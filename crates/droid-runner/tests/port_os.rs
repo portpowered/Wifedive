@@ -186,3 +186,36 @@ fn a_token_that_is_refused_is_a_lost_sign_in() {
     let driver = driver(&server, "expired", Arc::new(|_, _, _| {}));
     assert!(matches!(driver.open().err(), Some(OpenError::SignIn(_))));
 }
+
+#[test]
+fn fixed_camera_voice_is_opt_in_and_never_moves_or_uses_the_media_player() {
+    use droid_devices::portos::{CameraOptions, PortOsRig};
+    use droid_devices::{OpenDevice as _, RobotError};
+    let server = server(&ScriptedPortOs::new());
+    for voice in [false, true] {
+        let service = DeviceClientSection { api_url: server.url(), auth_url: server.url(), ..DeviceClientSection::default() };
+        let controller = BlockingController::from_access_token("device".into(), &service).unwrap();
+        let messenger = Arc::new(EndpointMessenger::new(controller, "endpoint", None));
+        let path = Box::new(UdpPath::bind(Ipv4Addr::LOCALHOST.into()).unwrap());
+        let device = if voice {
+            PortOsRig::start_fixed_voice(messenger, path, &CameraOptions::default()).unwrap()
+        } else {
+            PortOsRig::start_stationary(messenger, path, &CameraOptions::default()).unwrap()
+        };
+        until("fixed camera video", || device.pictures() > 0);
+        let parts = device.parts();
+        assert!(parts.robot.stationary());
+        assert_eq!(parts.robot.go_home(), Err(RobotError::Stationary));
+        if voice {
+            let line = parts.speaker.line().unwrap();
+            until("negotiated speaker", || line.connected());
+            assert!(line.send(&[5000; 960]));
+            until("a sent audio frame", || line.sent() > 0);
+        } else {
+            assert!(parts.speaker.line().is_none());
+            assert_eq!(parts.speaker.play(&[5000; 960]), Err(RobotError::Stationary));
+        }
+        device.close();
+    }
+    assert!(server.messages().iter().all(|m| m.starts_with("rtc-session/")));
+}

@@ -24,7 +24,7 @@ It holds one folder with the same name as the archive:
 | `agents/` (Windows and macOS) | The characters of the agents the tray offers: VRM models (`<id>/model.vrm`) and character packs (`<id>/character.json` and its files, such as Claudia's), and their licences in `NOTICE.md` |
 | `README.md` | The project README, and any `LICENSE` file the repository has |
 
-Keep these files together. `portos update` updates both CLIs, the quickstart, `plugins/` and the platform helper together, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.
+Keep these files together. `portos update` updates both CLIs, the quickstart, `plugins/`, the tray on Windows and macOS, and the platform helper together, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.
 
 ## Build the archive
 

@@ -111,7 +111,9 @@ window.ipc = { postMessage() {} };
 
 /// Shows the microphone step with `microphone` saved, and waits for the meter to move or the card.
 fn open_the_microphone_step(page: &mut Cdp, microphone: &str) -> Value {
-    until(page, "!!window.PortosOobe");
+    // setup.js loads after oobe.js. Wait for its initial render before we take over the view,
+    // or that render can hide the card between a retry and the assertion that reads it.
+    until(page, "!!window.portosSetup");
     let state = json!({"wifedive": {"display": "off", "microphone": microphone, "analytics": {"analytics": true}, "displays": []}});
     // The step on show (no tray state comes to move setup.js on), so its card can be read.
     eval(page, "document.querySelectorAll('body > section').forEach((s) => s.classList.toggle('on', s.id === 'view-mic'))");
@@ -164,19 +166,7 @@ fn the_microphone_card_says_which_step_failed_and_why() {
                   navigator.mediaDevices.getUserMedia = () => Promise.reject(new OverconstrainedError('deviceId', ''));";
     let mut setup = Setup::open_with_ipc(&exe, &th, Setup::ready_state(&th), refuse);
     let page = &mut setup.page;
-    open_the_microphone_step(page, "");
-    // The card as drawn, once it carries its code. The tray's state can reach the page late and
-    // move it to another step, which hides the card: show the microphone step again to read it.
-    let deadline = std::time::Instant::now() + WAIT;
-    let card = loop {
-        eval(page, "document.querySelectorAll('body > section').forEach((s) => s.classList.toggle('on', s.id === 'view-mic'))");
-        let card = browser::error_card(page, "#mic-error");
-        if card["hidden"] == false && !card["code"].is_null() {
-            break card;
-        }
-        assert!(std::time::Instant::now() < deadline, "the microphone card never showed: {card}");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    let card = open_the_microphone_step(page, "");
     assert_eq!((&card["code"], &card["what"]), (&json!("MICROPHONE_UNAVAILABLE"), &json!("The microphone didn't open.")), "{card}");
     assert_eq!(
         card["detail"], "The microphone didn't open: getUserMedia failed with OverconstrainedError (constraint deviceId).",

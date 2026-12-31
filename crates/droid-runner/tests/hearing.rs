@@ -94,6 +94,7 @@ fn each_call_gets_the_sound_that_comes_while_it_is_the_last_one() {
             sent: None,
             speaker: None,
             end_call: None,
+            voice_device: None,
             greeting: None,
             instructions: "press a".into(),
             effort: None,

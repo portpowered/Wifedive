@@ -4,9 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use portos_config::Home;
-use portos_jsonrpc::{Limits, Peer};
+use portos_domain::MessageRef;
+use portos_jsonrpc::{Limits, Peer, RpcError};
 use portos_local_mcp::{McpServer, backend};
 use portos_runtime::{HomeLock, LocalApi, LockError, Runtime, RuntimeDeps, ipc, watch_config};
+use serde_json::Value;
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{Client, Need};
@@ -94,7 +97,7 @@ async fn apply_at_start(runtime: &Runtime) {
 }
 
 /// Ctrl-C, or SIGTERM on Unix.
-async fn terminate_signal() {
+pub(crate) async fn terminate_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -238,23 +241,57 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The MCP session's client: `None` only while a handover failed.
-type Shared = Arc<tokio::sync::RwLock<Option<Client>>>;
+/// Handover first drains ordinary calls. Tokio queues new readers behind
+/// a waiting writer, so the requests that interrupt an action must still
+/// be able to read the current client while that action is running.
+struct McpClient {
+    ordinary: RwLock<()>,
+    current: RwLock<Option<Client>>,
+}
+
+impl McpClient {
+    fn new(client: Client) -> Self {
+        Self { ordinary: RwLock::new(()), current: RwLock::new(Some(client)) }
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let stop = method == "message/dispatch" && computer_use_stop(&params["message"]);
+        let _ordinary = if stop { None } else { Some(self.ordinary.read().await) };
+        match self.current.read().await.as_ref() {
+            Some(client) => client.call(method, params).await,
+            None => Err(crate::client::daemon_stopped()),
+        }
+    }
+
+    async fn drain(&self) -> RwLockWriteGuard<'_, Option<Client>> {
+        let _ordinary = self.ordinary.write().await;
+        // Also finish any stops before closing the old runtime.
+        self.current.write().await
+    }
+}
+
+/// Only scheduling changes here. The local API still checks the original
+/// request and the runtime applies its usual MCP permissions.
+fn computer_use_stop(message: &Value) -> bool {
+    let is_stop = |namespace: &str, name: &str| {
+        namespace.rsplit('/').next() == Some("computer-use") && matches!(name, "stop-actions" | "end-session")
+    };
+    if let Some(reference) = message.as_str() {
+        return MessageRef::parse(reference).is_ok_and(|m| is_stop(&m.namespace, &m.name));
+    }
+    let header = &message["header"];
+    matches!((header["namespace"].as_str(), header["name"].as_str()), (Some(ns), Some(name)) if is_stop(ns, name))
+}
 
 pub async fn mcp(home: Home, no_ephemeral: bool) -> Result<(), Failure> {
     home.init()?;
     let first = Client::connect(&home, no_ephemeral, Need::All).await?;
     tracing::info!(daemon = first.is_daemon(), "portos mcp serving on stdio");
-    let client: Shared = Arc::new(tokio::sync::RwLock::new(Some(first)));
+    let client = Arc::new(McpClient::new(first));
     let c = client.clone();
     let server = McpServer::new(backend(move |method, params| {
         let c = c.clone();
-        async move {
-            match c.read().await.as_ref() {
-                Some(client) => client.call(&method, params).await,
-                None => Err(crate::client::daemon_stopped()),
-            }
-        }
+        async move { c.call(&method, params).await }
     }));
     let handover = tokio::spawn(hand_over_when_asked(home.clone(), client.clone()));
     let peer = server.serve(tokio::io::stdin(), tokio::io::stdout());
@@ -264,7 +301,7 @@ pub async fn mcp(home: Home, no_ephemeral: bool) -> Result<(), Failure> {
     }
     handover.abort();
     peer.close().await;
-    if let Some(client) = client.write().await.take() {
+    if let Some(client) = client.drain().await.take() {
         client.close().await;
     }
     Ok(())
@@ -274,14 +311,14 @@ pub async fn mcp(home: Home, no_ephemeral: bool) -> Result<(), Failure> {
 /// runtime, a daemon that starts asks for the home: the session lets its
 /// calls finish, stops its runtime, releases the home and talks to the
 /// daemon from then on.
-async fn hand_over_when_asked(home: Home, client: Shared) {
+async fn hand_over_when_asked(home: Home, client: Arc<McpClient>) {
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let temporary = client.read().await.as_ref().is_some_and(|c| !c.is_daemon());
+        let temporary = client.current.read().await.as_ref().is_some_and(|c| !c.is_daemon());
         if !temporary || !HomeLock::handover_wanted(&home) {
             continue;
         }
-        let mut current = client.write().await;
+        let mut current = client.drain().await;
         tracing::info!("a Port OS daemon is starting; handing the home over to it");
         if let Some(old) = current.take() {
             old.close().await;
@@ -311,5 +348,101 @@ async fn after_handover(home: &Home) -> Option<Client> {
             tracing::warn!("{}", e.message);
             None
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // Fixture setup and the fake worker's replies must succeed.
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use portos_testkit::{TestHome, workspace_bin};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_computer_use_stops_can_pass_a_pending_handover() {
+        assert!(computer_use_stop(&json!("computer-use/end-session")));
+        assert!(computer_use_stop(&json!("port1/systems/zero/capability-interfaces/computer-use/stop-actions@1.0")));
+        assert!(computer_use_stop(&json!({"header":{"namespace":"computer-use","name":"end-session","version":"1.0"}})));
+        for message in ["computer-use/perform-actions", "computer-use/start-session", "other/stop-actions", "end-session"] {
+            assert!(!computer_use_stop(&json!(message)));
+        }
+    }
+
+    fn fake_desktop() -> TestHome {
+        let th = TestHome::new();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-computer-use/plugin");
+        let dir = th.home.plugin_dir("computer-use", "0.1.0");
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        for file in ["plugin.toml", "config.schema.json"] {
+            fs::copy(source.join(file), dir.join(file)).unwrap();
+        }
+        let worker = workspace_bin("portos-computer-use-worker");
+        fs::copy(&worker, dir.join("bin").join(worker.file_name().unwrap())).unwrap();
+        fs::write(
+            th.home.instances_dir().join("computer.toml"),
+            "schema_version = 1\n[instance]\nid = \"computer\"\nplugin = \"computer-use\"\nversion = \"0.1.0\"\n[config]\n\
+             backend = \"fake\"\nallowed_apps = [\"fixture-app\"]\n",
+        )
+        .unwrap();
+        let path = th.home.config_file();
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, text.replace("allow_computer_use = false", "allow_computer_use = true")).unwrap();
+        th
+    }
+
+    #[tokio::test]
+    async fn handover_allows_ending_a_session_during_a_running_action() {
+        let th = fake_desktop();
+        let first = Client::connect(&th.home, false, Need::All).await.unwrap();
+        let client = Arc::new(McpClient::new(first));
+        let control = |action: &str, body: Value| {
+            let params = json!({"origin":"mcp","target":"computer/computer","message":format!("computer-use/{action}"),"body":body});
+            client.call("message/dispatch", params)
+        };
+        let start = control("start-session", json!({})).await.unwrap();
+        let id = &start["response"]["body"]["sessionId"];
+        let seen = control("observe", json!({"sessionId":id,"windowId":"win-1"})).await.unwrap();
+        let observation = &seen["response"]["body"]["observation"]["observationId"];
+        let actions = control(
+            "perform-actions",
+            json!({"sessionId":id,"observationId":observation,"actions":[
+                {"type":"KEY_DOWN","key":"Shift"}, {"type":"WAIT","durationMs":10_000}, {"type":"CLICK","position":{"x":20,"y":20}}
+            ]}),
+        );
+
+        let _request = HomeLock::request_handover(&th.home).unwrap();
+        let cancel = async {
+            // A failed read proves the handover writer is queued behind our call.
+            while client.ordinary.try_read().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            // The delegate gives its end-session request two seconds.
+            let end = control("end-session", json!({"sessionId":id}));
+            tokio::select! {
+                biased;
+                _ = client.call("endpoints/query", json!({})) => unreachable!("ordinary calls must wait for the daemon"),
+                result = tokio::time::timeout(Duration::from_secs(2), end) => result,
+            }
+        };
+        // Poll the action first. Stop polling handover as soon as both calls
+        // finish: this fixture requests the home without starting a daemon.
+        let calls = async { tokio::join!(biased; actions, cancel) };
+        let result = tokio::select! {
+            biased;
+            result = tokio::time::timeout(Duration::from_secs(5), calls) => result,
+            () = hand_over_when_asked(th.home.clone(), client.clone()) => unreachable!(),
+        };
+        client.drain().await.take().unwrap().close().await;
+        let (actions, ended) = result.unwrap();
+        ended.unwrap().unwrap();
+        let body = &actions.unwrap()["response"]["body"];
+        assert_eq!(body["outcome"], "STOPPED", "{body}");
+        assert_eq!(body["stopReason"], "SESSION_ENDED", "{body}");
+        assert!(body["completedActions"].as_u64().unwrap() <= 1);
+        assert_eq!(body["heldKeys"], json!([]));
     }
 }

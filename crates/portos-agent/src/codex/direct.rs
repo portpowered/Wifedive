@@ -1,8 +1,9 @@
 //! Handle direct speech, screen observations and sentence-by-sentence replies.
 
+pub(super) mod delegate;
 use super::calls::bounded;
 use super::tools::brain_event;
-use super::{BrainEvent, Duration, Owner, Value, json};
+use super::{BrainEvent, CODEX_LOST, Duration, Owner, Value, error_codes, json, typed};
 use codex_jsonrpc::Message;
 use tokio::time::Instant;
 
@@ -18,6 +19,7 @@ impl Owner {
         self.turn_fresh = false;
         self.replaced = None;
         self.pending_line = None;
+        self.inbox.set(None);
         self.lines.clear();
         self.writing = Writing::default();
         self.screen_session = None;
@@ -37,7 +39,13 @@ impl Owner {
                 self.turn = None;
                 if self.replaced.is_some() && self.replaced == turn_id() {
                     self.replaced = None;
-                    resumed = self.pending_line.take();
+                    if self.inbox.enabled() && params.pointer("/turn/status").and_then(Value::as_str) != Some("interrupted") {
+                        // An acknowledged interrupt can race a completed turn.
+                        // Do not hand the same work to the other provider.
+                        self.direct_warning("The voice handoff may already have acted. Check the result before asking again.");
+                    } else {
+                        resumed = self.pending_line.take();
+                    }
                 }
             }
             _ => {}
@@ -69,12 +77,14 @@ impl Owner {
             // GPT-Live handed this line over already, sooner.
             return self.lines.first_time(&text, Source::Transcript).then_some((thread, Heard::User(text)));
         }
-        if method == "item/agentMessage/delta"
+        if !self.inbox.enabled()
+            && method == "item/agentMessage/delta"
             && let (Some(item), Some(delta)) = (params.get("itemId").and_then(Value::as_str), params.get("delta").and_then(Value::as_str))
         {
             return self.writing.wrote(item, delta).map(|said| (thread, Heard::Brain(said)));
         }
-        if method == "item/completed"
+        if !self.inbox.enabled()
+            && method == "item/completed"
             && params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage")
             && let Some(text) = params.pointer("/item/text").and_then(Value::as_str)
         {
@@ -90,7 +100,7 @@ impl Owner {
                 // A turn Codex started for the hand-off alone: it runs again
                 // with the window in front, or not at all when the line was
                 // heard already.
-                if let Some(turn) = self.turn.clone().filter(|_| fresh && (self.direct_screen || !first)) {
+                if let Some(turn) = self.turn.clone().filter(|_| fresh && (self.inbox.enabled() || self.direct_screen || !first)) {
                     return Some((thread, Heard::Replace { turn, line: first.then_some(line) }));
                 }
             }
@@ -98,18 +108,43 @@ impl Owner {
         None
     }
 
+    /// Retire the thread and its deduplication state together. A later
+    /// transcript from this call can never retry the action.
+    fn direct_warning(&mut self, message: &'static str) {
+        self.reset_direct();
+        let error = typed(error_codes::OUTCOME_UNKNOWN, CODEX_LOST, message);
+        let _ = self.forward.send(BrainEvent::DirectFailed(error));
+    }
+
     /// A direct call's [`Heard`]: the user's line goes to the brain, as a
     /// new turn or, while one runs, as input it reads before its next step
     /// (`thread/inject_items`, which does not stop the step); the brain's
     /// message goes to GPT-Live to say (`thread/realtime/appendSpeech`).
     pub(super) async fn hear(&mut self, thread: &str, heard: Heard) {
-        if let Heard::Replace { turn, line } = heard {
+        // Drop the agent and any queued work before even waiting for the
+        // interruption of a Codex handoff carrying a spoken stop command.
+        let control = self.preempt(&heard);
+        if let Heard::Replace { turn, line } = &heard {
             if let Err(e) = self.append("turn/interrupt", &json!({"threadId": thread, "turnId": turn})).await {
                 eprintln!("codex note: direct turn/interrupt failed ({})", e.code);
+                self.direct_warning("Could not stop the voice handoff. It may already have acted. Check the result before asking again.");
+                // Codex may still be executing that turn. Retire the worker
+                // and its children without ever resubmitting the handoff.
+                self.late = Some("turn/interrupt");
                 return;
             }
-            self.replaced = Some(turn);
-            self.pending_line = line;
+            self.replaced = Some(turn.clone());
+            if control.is_none() {
+                self.pending_line.clone_from(line);
+                return;
+            }
+        }
+        let hang_up = control.as_ref().is_some_and(|answer| answer.hang_up);
+        let heard = control.map_or(heard, |answer| Heard::Brain(answer.text));
+        if self.inbox.enabled()
+            && let Heard::User(line) = heard
+        {
+            self.enqueue(line);
             return;
         }
         let seen = match &heard {
@@ -142,10 +177,26 @@ impl Owner {
         }
         let r = self.append(method, &params).await;
         match self.noted(method, r) {
-            Ok(()) => eprintln!("codex note: direct {method}"),
+            Ok(()) => {
+                eprintln!("codex note: direct {method}");
+                if hang_up {
+                    let _ = self.forward.send(BrainEvent::HangUp);
+                }
+            }
             Err(e) => {
                 eprintln!("agent: direct call: {method} failed ({})", e.code);
-                if e.code == super::error_codes::OUTCOME_UNKNOWN {
+                if method == "thread/realtime/appendSpeech" {
+                    self.direct_warning(
+                        "The voice call could not deliver the answer. An action may have completed. Check before asking again.",
+                    );
+                    // The failed thread has already been detached. Close its
+                    // live transport explicitly unless a restart will do it.
+                    if self.late.is_none() {
+                        const STOP: &str = "thread/realtime/stop";
+                        let stopped = self.append(STOP, &json!({"threadId": thread})).await;
+                        let _ = self.noted(STOP, stopped);
+                    }
+                } else if e.code == error_codes::OUTCOME_UNKNOWN {
                     self.reset_direct();
                     let _ = self.forward.send(BrainEvent::DirectFailed(e));
                 } else if method == "turn/start" {

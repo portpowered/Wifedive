@@ -56,6 +56,7 @@
   let misses = 0;
   let showing = null; // the step shown last
   let skipCodex = false;
+  let standaloneVoice = false; // No Codex, camera, or Skydive display grant.
   let showedCodex = false;
   const counted = new Set(); // the steps already sent as `setup-step` (the tray also records each once per computer)
 
@@ -343,6 +344,10 @@
     const reply = "wifediveError" in state || "save" in state;
     if (reply && (!saving || state.save !== saving.id)) return null;
     if (typeof state.skipCodex === "boolean") skipCodex = state.skipCodex;
+    if (typeof state.standaloneVoice === "boolean") {
+      standaloneVoice = state.standaloneVoice;
+      $("voice-ready").hidden = !standaloneVoice;
+    }
     const incoming = state.wifediveRevision ?? 0;
     if ("wifedive" in state && incoming >= revision && (wifedive !== undefined || !reply)) {
       revision = incoming;
@@ -394,7 +399,15 @@
     update,
     // The setup's steps: the camera step gives way to the three Wifedive ones.
     checking: () => wifedive === undefined,
+    standaloneVoice: () => standaloneVoice,
     steps: (base) => {
+      if (standaloneVoice) {
+        // Statistics cover installation and setup too. Keep the opt-out
+        // where they are active even though the call won't use Skydive.
+        const stats = wifedive?.analytics;
+        const active = stats && stats.enabled !== false && stats.analytics !== false && !stats.offBy;
+        return active ? ["view-agents", "view-stats", "view-done"] : ["view-agents", "view-done"];
+      }
       if (!wifedive) return base;
       const steps = skipCodex && !showedCodex ? base.filter((view) => view !== "view-codex") : base;
       return steps.flatMap((view) => (view === "view-devices" ? STEPS : [view]));
@@ -417,7 +430,7 @@
       if (view === "view-mic" && !audio && $("mic-error").hidden) openMic();
       if (view !== "view-mic") stop();
       if (view !== "view-done") clearTimeout(poll);
-      if (view === "view-done" && wifedive && entering) finish();
+      if (view === "view-done" && wifedive && !standaloneVoice && entering) finish();
     },
     // Next on `view`: true when the step saves first and advances itself.
     leave(view, advance) {
@@ -428,6 +441,8 @@
         return true;
       }
       if (view === "view-stats") {
+        // Continue keeps the existing choice. Only Turn off writes it.
+        if (standaloneVoice) return false;
         window.PortosErrors.hide($("stats-error"));
         change(view, { cmd: "analytics", on: true }, advance);
         return true;

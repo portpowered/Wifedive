@@ -121,6 +121,22 @@ fn quiet(command: &mut Command) -> &mut Command {
 }
 
 impl Cli {
+    /// The API key is passed over stdin only. The child cannot emit its
+    /// value into the tray log or onto the settings page.
+    pub(crate) fn store_grok_key(&self, key: &str) -> io::Result<()> {
+        use std::io::Write as _;
+        let args = ["secrets", "set", INSTANCE, crate::settings::editable::GROK_KEY];
+        let mut child = self.command(&args).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let written =
+            child.stdin.take().ok_or(io::Error::from(io::ErrorKind::BrokenPipe)).and_then(|mut pipe| pipe.write_all(key.as_bytes()));
+        let status = child.wait()?;
+        written?;
+        if !status.success() {
+            return Err(io::Error::other("could not store the Grok API key"));
+        }
+        Ok(())
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.exe);
         if let Some(home) = &self.home_arg {
@@ -128,6 +144,7 @@ impl Cli {
         }
         quiet(&mut c);
         if args == WIFEDIVE_PROVISION_ARGS
+            || args.starts_with(&["--json", "agent", "settings", "set"])
             || args.contains(&"--wifedive-default")
             || args == crate::wifedive_settings::DELETE_ARGS
             || args == crate::wifedive_settings::FORGET_ARGS

@@ -15,6 +15,79 @@ fn shown(page: &mut Cdp, id: &str) -> Value {
 }
 
 #[test]
+fn grok_setup_skips_codex_and_device_grants() {
+    let Some(exe) = browser::find_or_skip("grok_setup_skips_codex_and_device_grants") else { return };
+    let th = home_with_droid();
+    let set = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok"}"#]);
+    assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let agents = Agents::new(None);
+    let mut chosen = agents.page_state(&th.home);
+    chosen["chosen"] = json!("droid");
+    let tray = Arc::new(Tray {
+        cli,
+        home: th.home.clone(),
+        agents,
+        boot: json!({"boot": {"stage": "ready"}}),
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: None,
+        opened: Mutex::new(vec![]),
+    });
+    let server = Server::start(tray.clone());
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    until(&mut page, "document.getElementById('view-grok').classList.contains('on')", Duration::from_secs(30));
+    text(
+        &mut page,
+        "document.getElementById('grok_auth').value = 'api_key'; document.getElementById('grok_auth').dispatchEvent(new Event('change'))",
+    );
+    browser::screenshot(&mut page, "grok-setup", Some((520, 720)));
+    text(&mut page, "document.getElementById('grok-activate').click()");
+    until(&mut page, "document.getElementById('grok-result').innerText.includes('missing')", Duration::from_secs(10));
+    assert_eq!(text(&mut page, "document.getElementById('footer').hidden"), true);
+    keeps_to_the_type_scale(&mut page, "the Grok key card");
+    text(&mut page, "window.portosSetup({grokAccountAvailable:true,grokAuth:'account'})");
+    assert_eq!(text(&mut page, "document.getElementById('grok-key-block').hidden"), true);
+    text(&mut page, "document.getElementById('grok-sign-in').click()");
+    text(&mut page, "window.portosSetup({grokAccount:{phase:'device',url:'https://auth.x.ai/device',code:'DEMO-CODE'}})");
+    keeps_to_the_type_scale(&mut page, "the Grok account card");
+    browser::screenshot(&mut page, "grok-account-setup", Some((520, 720)));
+    text(&mut page, "window.portosSetup({grokAccount:{phase:'approved',request:12}})");
+    assert_eq!(text(&mut page, "document.getElementById('grok_auth').disabled"), true);
+    assert_eq!(text(&mut page, "document.getElementById('grok-cancel').hidden"), true);
+    text(&mut page, "window.portosSetup({grokActivated: true, standaloneVoice: true, skipCodex: true})");
+    until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
+    assert_eq!(text(&mut page, "document.querySelectorAll('#progress li').length"), 2);
+    // An active installation still needs its statistics opt-out, without
+    // asking for the Skydive screen grant or a practice call.
+    text(&mut page, "window.portosSetup({wifedive: {displays: [], display: 'off', analytics: {analytics: true, enabled: true}}})");
+    text(&mut page, &format!("window.portosSetup({})", json!({"agents": chosen})));
+    assert_eq!(text(&mut page, "document.querySelectorAll('#progress li').length"), 3);
+    assert_eq!(text(&mut page, "document.getElementById('view-stats').classList.contains('on')"), true);
+    text(&mut page, "document.getElementById('stats-off').click()");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let save = loop {
+        if let Some(id) = tray.commands.lock().unwrap().iter().find_map(|cmd| match cmd {
+            PageCommand::Wifedive(portos_tray::wifedive::Change::Analytics(false), Some(id)) => Some(id.clone()),
+            _ => None,
+        }) {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "statistics opt-out not sent");
+        std::thread::sleep(POLL);
+    };
+    let response = json!({"save": save, "wifedive": {"displays": [], "display": "off", "analytics": {"analytics": false}}});
+    text(&mut page, &format!("window.portosSetup({response})"));
+    assert_eq!(text(&mut page, "document.getElementById('view-done').classList.contains('on')"), true);
+    assert_eq!(shown(&mut page, "view-done"), json!(["Done!", "Grok Voice is ready. Choose a voice in Droid settings."]));
+    assert_eq!(buttons(&mut page, "footer"), json!(["Finish"]));
+    assert!(!tray.commands.lock().unwrap().contains(&PageCommand::Cloud));
+}
+
+#[test]
 fn the_setup_steps_after_the_agent_are_a_line_each() {
     let Some(exe) = browser::find_or_skip("the_setup_steps_after_the_agent_are_a_line_each") else { return };
     let th = TestHome::new();
@@ -48,6 +121,10 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     // The agent, chosen: the tray says so, and the page goes on to Codex.
     until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
     has_one_header(&mut page, "Set up Port OS Wifedive", "the agent step");
+    text(&mut page, "document.getElementById('grok-start').click()");
+    assert_eq!(text(&mut page, "document.getElementById('view-grok').classList.contains('on')"), true);
+    text(&mut page, "document.getElementById('grok-cancel').click()");
+    assert_eq!(text(&mut page, "document.getElementById('view-agents').classList.contains('on')"), true);
     let mut chosen = state["agents"].clone();
     chosen["chosen"] = json!("droid");
     text(&mut page, &format!("window.portosSetup({})", json!({"agents": chosen})));

@@ -40,6 +40,8 @@ pub struct FakeState {
     pub unsupported: Vec<String>,
     /// How long each input takes to inject, to expose overlapping input.
     pub act_delay_ms: u64,
+    /// Gate one observation until the test has revoked its session.
+    pub pause_capture: Option<Arc<tokio::sync::Notify>>,
     /// Keys and buttons down now.
     pub held: Vec<String>,
     /// Whether the plugin is watching the person.
@@ -139,6 +141,9 @@ impl ComputerBackend for FakeBackend {
             "win-2" => OTHER_APP,
             _ => return Err(not_found("window")),
         };
+        if let Some(resume) = self.with_state(|s| s.pause_capture.take()) {
+            resume.notified().await;
+        }
         Ok(self.with_state(|s| NativeObservation {
             window: Some(Self::window(app, s.epoch)),
             width: W,

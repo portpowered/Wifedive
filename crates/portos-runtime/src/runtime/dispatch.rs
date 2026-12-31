@@ -25,6 +25,7 @@ impl Runtime {
         // By the interface's last segment: any namespace of that name is refused.
         let interface = message.namespace.rsplit('/').next().unwrap_or_default();
         let operation = (interface, message.name.as_str());
+        let computer_use = interface == "computer-use";
         let delete_data = operation == ("wifedive", "delete-data");
         if origin != Origin::Local && LOCAL_ONLY_MESSAGES.contains(&operation) {
             return Err(RpcError::new(
@@ -68,7 +69,11 @@ impl Runtime {
         let mut guard = CommandGuard { rt: self, dispatch_id: dispatch_id.clone(), finished: false };
         let result = match self.acquire(&route).await {
             Ok(worker) => {
-                let result = worker.dispatch(params).await;
+                let result = if computer_use && route.plugin_id == "computer-use" {
+                    self.dispatch_desktop(&worker, params, origin).await
+                } else {
+                    worker.dispatch(params).await
+                };
                 self.release(&route.instance_id).await;
                 result
             }
@@ -168,6 +173,16 @@ impl Runtime {
             Origin::Local => Ok(()),
             Origin::Mcp if desktop && !config.as_ref().is_some_and(|c| c.mcp.allow_computer_use) => {
                 deny("desktop control is not offered to local MCP clients; set [mcp] allow_computer_use = true to allow it")
+            }
+            Origin::Mcp
+                if desktop
+                    && config
+                        .as_ref()
+                        .and_then(|c| c.mcp.computer_use_instance.as_deref())
+                        .is_some_and(|id| id != route.instance_id || route.plugin_id != "computer-use") =>
+            {
+                Err(RpcError::new(error_codes::DENIED, "This desktop plugin is outside the allowed MCP computer-use instance.")
+                    .with_data("reason", json!("TARGET_NOT_ALLOWED")))
             }
             Origin::Cloud if !published => deny("this instance is not shared with Port OS Cloud"),
             // Publication and the device client must both allow it

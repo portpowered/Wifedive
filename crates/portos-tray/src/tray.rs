@@ -35,6 +35,7 @@ use portos_tray::setup_commands::SetupCommands;
 use crate::autostart::{self, Autostart};
 use crate::instance;
 
+mod grok;
 mod settings_window;
 mod start;
 mod tasks_window;
@@ -75,13 +76,14 @@ enum User {
     /// Showing the droid failed.
     ShowFailed(String),
     /// A message from the setup page.
-    PageCommand(u64, String),
+    PageCommand(u64, settings::grok::Private),
     /// New state for the setup page, for setup window number `.0`.
     PageState(u64, Value),
     /// Quitting: the droid's window was asked to close (or could not be).
     DroidClosed,
     /// A message from the Droid settings window.
-    SettingsCommand(String),
+    SettingsCommand(tao::window::WindowId, settings::grok::Private),
+    Grok(grok::Update),
     /// New state for the Droid settings window.
     SettingsState(Value),
     UsageCommand(tao::window::WindowId, String),
@@ -146,6 +148,7 @@ struct Tray {
     icon: Option<TrayIcon>,
     setup: Option<Setup>,
     settings: Option<SettingsWindow>,
+    grok_jobs: grok::Jobs,
     agents: Arc<Agents>,
     /// The page's `boot` state: the start's step, or how it ended.
     boot: Value,
@@ -153,8 +156,8 @@ struct Tray {
     ready: bool,
     /// Show the droid once the start finishes.
     show_when_ready: Option<&'static str>,
-    /// The setup window has seen this computer linked to Port OS Cloud.
-    signed_in: bool,
+    /// The setup window has all required sign-ins.
+    setup_unlocked: bool,
     /// The setup window's Wifedive changes: one at a time, each answered to its own window.
     setup_commands: SetupCommands,
     /// Quitting: exit at this moment at the latest.
@@ -254,13 +257,11 @@ impl Tray {
         }
     }
 
-    /// Closes the window. Closing the setup or the agents counts as having
-    /// seen the setup page, but the setup only once signed in to Port OS:
-    /// the next start asks again.
+    /// Closing setup counts as done once any required sign-in is complete.
     fn close_setup(&mut self) {
         self.setup_commands.close();
         if let Some(setup) = self.setup.take()
-            && (setup.view == View::Agents || setup.view == View::Setup && self.signed_in)
+            && (setup.view == View::Agents || setup.view == View::Setup && self.setup_unlocked)
             && let Err(e) = first_run::mark_done(&self.home)
         {
             log(&self.home, &format!("cannot write the setup marker: {e}"));
@@ -287,6 +288,8 @@ impl Tray {
             }
             Command::Retry if self.ready => self.start(),
             Command::Retry => {}
+            Command::GrokAccount(action) => self.grok_action(Some(from), action),
+            Command::ActivateGrok(key) => self.grok_key(Some(from), key, None),
             Command::Camera(on) => {
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
@@ -331,7 +334,7 @@ impl Tray {
     /// Drops replies to a window that closed while its command was under way.
     fn new_page_state(&mut self, from: u64, state: &Value) {
         if self.setup_commands.is_current(from) {
-            self.signed_in |= state["cloud"]["state"] == "linked";
+            self.setup_unlocked |= first_run::can_finish(state);
             self.page_state(state);
         }
     }
@@ -506,7 +509,10 @@ impl Tray {
             }
             Event::UserEvent(User::PageCommand(from, body)) => self.page_command(from, &body, target),
             Event::UserEvent(User::PageState(from, state)) => self.new_page_state(from, &state),
-            Event::UserEvent(User::SettingsCommand(body)) => self.settings_command(&body, target),
+            Event::UserEvent(User::Grok(update)) => self.grok_update(update),
+            Event::UserEvent(User::SettingsCommand(id, body)) if self.settings.as_ref().is_some_and(|w| w.window.id() == id) => {
+                self.settings_command(&body, target);
+            }
             Event::UserEvent(User::SettingsState(state)) => self.settings_state(&state),
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => self.close_window(window_id),
             _ => {}

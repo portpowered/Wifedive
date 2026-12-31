@@ -54,14 +54,19 @@ impl Keeper {
     /// Does `job` after those before it, waiting a moment for it.
     pub fn run(&mut self, job: impl FnOnce(&mut Folder) + Send + 'static) {
         let waits = self.idle();
+        self.queue(job);
+        if waits && self.left != 0 && self.done.recv_timeout(GRACE).is_ok() {
+            self.left -= 1;
+        }
+    }
+
+    /// Never wait on a viewer thread while handling a stop or takeover.
+    pub fn queue(&mut self, job: impl FnOnce(&mut Folder) + Send + 'static) {
         if self.jobs.send(Box::new(job)).is_err() {
             tracing::error!("nothing can be written any more: the thread for it is gone");
             return;
         }
         self.left += 1;
-        if waits && self.done.recv_timeout(GRACE).is_ok() {
-            self.left -= 1;
-        }
     }
 
     /// Writes the events that are not written yet.

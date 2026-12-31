@@ -73,6 +73,7 @@ impl Run<'_> {
     /// Ends the run and reports it.
     pub(super) fn finish(&mut self, end: &End) -> Exit {
         self.told_to_stop();
+        self.retain_viewers(Some(Vec::new()));
         self.say_status(RunStatus::Stopping);
         if let Some(reporter) = &self.reporter {
             // Nobody acts on the answers any more.
@@ -121,7 +122,9 @@ impl Run<'_> {
             // What was typed meanwhile.
             self.save_tabs();
         }
-        if end.dock {
+        // A previous run or a person taking over can set away_from_dock. Neither
+        // grants an audio-only or observation-only visit permission to move.
+        if end.dock && !self.model.audio_only() && (!self.model.voice_agent() || self.env.allow_movement) {
             self.dock(&mut exit);
         }
         if !end.hurry {
@@ -152,10 +155,11 @@ impl Run<'_> {
             self.report(&exit);
             let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
             self.clean_up((left, left));
-            if self.talks {
-                let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
-                self.wait((left, left), |run| run.call.ended());
-            }
+            // The final report must not wait on storage. Once it has gone out,
+            // give a slow save and the end event queued behind it the remaining
+            // cleanup time. Dropping the keeper discards queued writes.
+            let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
+            self.wait((left, left), |run| run.keeper.idle() && (!run.talks || run.call.ended()));
         } else {
             // First, so that nothing of this run reaches the device once another may start.
             self.clean_up(CLEAN_UP);

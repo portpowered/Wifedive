@@ -341,6 +341,9 @@ fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
     let bundled = bin.join("plugins").join("agent");
     json_from(&portos, h, &["plugin", "install", "--from", bundled.to_str().unwrap()]);
     write_droid_instance(&th, &portos);
+    // On macOS the first launch records which release this installation owns.
+    #[cfg(target_os = "macos")]
+    assert_eq!(json_from(&portos, h, &["wifedive", "setup-bundled"])["changed"], false);
 
     // An upgrade brings other files under the same version: the home's copy
     // is no longer the bundled one, and is refused until it is replaced.

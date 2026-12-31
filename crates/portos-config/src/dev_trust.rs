@@ -53,7 +53,7 @@ fn edit_dev_plugin_trust(home: &Home, on_wait: impl FnOnce(), validate_home: imp
     Ok(())
 }
 
-fn lock_config(config: &Path, on_wait: impl FnOnce()) -> io::Result<File> {
+pub(crate) fn lock_config(config: &Path, on_wait: impl FnOnce()) -> io::Result<File> {
     // The daemon owns the runtime lock for its lifetime. Use a separate lock
     // in the config directory and retain the file so every editor locks the same file.
     let lock = OpenOptions::new().create(true).truncate(false).write(true).open(config.with_extension("toml.dev-trust.lock"))?;

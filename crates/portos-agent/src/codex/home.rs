@@ -135,6 +135,7 @@ Other agents can reach you through Port OS (`assistant-session/start-session`). 
 do what it asks, and say the result out loud.\n",
         name = spec.name,
     ) + SCREEN
+        + include_str!("../computer-actions.md")
         + if spec.direct { DIRECT } else { "" }
         + GESTURES
         + SURFACES
@@ -151,28 +152,6 @@ Computer use goes through the `control` tool with target `computer` (no need to 
 
 - `computer-use/start-session` `{}` gives the `sessionId` every other body needs. Keep using it, and never end it: start \
 another only when one is said to have expired.
-- To see what is on the screen, `computer-use/observe` `{sessionId}` gives the window in front as `observation`: its image, \
-`window` and `observationId`. `computer-use/list-windows` `{sessionId}` lists the open windows, the one in front first, with \
-titles; `observe` `{sessionId, windowId}` shows that one.
-- `computer-use/open` `{sessionId, app}` or `{sessionId, url}` (and `app` for a named browser) starts it.
-- `computer-use/focus-window` `{sessionId, windowId}` brings a window to the front.
-- `computer-use/perform-actions` `{sessionId, observationId, actions, \"observeAfter\": {}}` does a list of actions in the \
-observed window, in order: `{type: \"CLICK\", position: {x, y}}` (and `count`, `button`, `holdMs`), \
-`{type: \"TYPE_TEXT\", text}`, `{type: \"KEY_PRESS\", key: \"n\", modifiers: [\"CONTROL\"]}` (keys such as `Enter`, `Tab`, \
-`ArrowDown`), `{type: \"DRAG\", path: [{x, y}, ...]}` (2 to 64 points), `{type: \"SCROLL\", position, deltaY}`, \
-`{type: \"MOVE\", position}` and `{type: \"WAIT\", durationMs}`. Put steps you are sure of in one list, such as a click into a \
-field, its text and Enter. Stop the list where you need to look before you go on.
-- `computer-use/stop-actions` `{sessionId}` stops a list that is running.
-
-Its answer has `outcome` and, with `observeAfter`, `observation`: the window once it has stopped changing, with its \
-image and the `observationId` for your next input. So after actions do not call `computer-use/observe`; look at that image instead. \
-Positions are pixels in the latest image. Type a whole text with one `TYPE_TEXT`, and draw a shape with one `DRAG` along its \
-path: with a pencil or freehand tool, or the app's own shape tools (rectangle, ellipse) for boxes and circles. A line tool draws \
-one straight segment from a drag's first point to its last, so use one drag per segment with it. Check the image after drawing \
-and fix what did not come out. An `outcome` of `STOPPED` or `UNKNOWN` means the list ended early, after \
-`completedActions` of them: with `STALE_OBSERVATION` the window moved or another covers it, so `focus-window`, observe and go on; with \
-`USER_ACTIVE` the person is using the mouse or keyboard, so ask before you go on. Look before you repeat anything after `UNKNOWN`. Before anything that cannot be undone, \
-such as sending a message, buying, or deleting, ask the person and wait for their yes.
 ";
 
 /// What the droid is told when it hears its calls directly.
@@ -231,6 +210,17 @@ pub fn write(dir: &Path, spec: &HomeSpec) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join("config.toml"), config_toml(spec))?;
     std::fs::write(dir.join("AGENTS.md"), agents_md(spec))
+}
+
+/// A GPT Live transport with a different agent has no Port OS MCP server,
+/// unattended permissions or local tools of its own.
+pub(crate) fn write_voice_only(dir: &Path, _spec: &HomeSpec) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(
+        dir.join("config.toml"),
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\ncli_auth_credentials_store = \"file\"\n[features]\napps = false\nplugins = false\nshell_tool = false\n",
+    )?;
+    std::fs::write(dir.join("AGENTS.md"), "This is a speech transport. Do not answer, run tools, or act on requests.")
 }
 
 #[cfg(test)]

@@ -18,12 +18,15 @@ pub(super) struct Microphone {
     samples: Option<Samples>,
     waiting: Vec<i16>,
     flowing: bool,
+    /// Most recent real frame, including silence from the RTC track. Synthetic
+    /// padding and muted audio must never keep a movement permit alive.
+    pub(super) heard: Option<Instant>,
     next: Instant,
 }
 
 impl Microphone {
     pub(super) fn new(samples: Option<Samples>, now: Instant) -> Microphone {
-        Microphone { samples, waiting: Vec::new(), flowing: false, next: now }
+        Microphone { samples, waiting: Vec::new(), flowing: false, heard: None, next: now }
     }
 
     /// Hands `send` the frames that are due by `now`: silence while `muted` or when nothing came. What
@@ -34,6 +37,7 @@ impl Microphone {
         }
         if muted {
             self.waiting.clear();
+            self.heard = None;
         } else if self.waiting.len() > MOST {
             self.waiting.drain(..self.waiting.len() - CUSHION);
         }
@@ -44,6 +48,7 @@ impl Microphone {
             self.next += FRAME_TIME;
             self.flowing = self.waiting.len() >= if self.flowing { FRAME } else { CUSHION };
             if self.flowing {
+                self.heard = Some(now);
                 send(&self.waiting[..FRAME]);
                 self.waiting.drain(..FRAME);
             } else {

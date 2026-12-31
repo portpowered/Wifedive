@@ -20,7 +20,7 @@
 //! what it can do, `POST` to do one), which the worker runs with
 //! `portos-tray` ([`crate::tray`]).
 //!
-//! With `voice = "wifedive"` the page shows the input line under the droid
+//! Wifedive and the local Grok delegate show an input line under the droid
 //! ([`line`]): each frame carries it ([`Frame::line`]), and its commands
 //! are `POST /v1/say`, `/v1/mic` and `/v1/stop`.
 //!
@@ -34,6 +34,7 @@ pub mod readings;
 mod routes;
 #[cfg(test)]
 mod tests;
+pub mod voice;
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -64,6 +65,7 @@ pub const SCRIPT: &[u8] = concat!(
     include_str!("../../assets/avatar/character.js"),
     include_str!("../../assets/avatar/page.js"),
     include_str!("../../assets/avatar/call.js"),
+    include_str!("../../assets/avatar/pcm.js"),
     include_str!("../../assets/avatar.js"),
     "})();\n",
 )
@@ -153,6 +155,9 @@ pub struct Frame {
     pub login: Option<crate::codex::Login>,
     /// The page starts a WebRTC call on a "listening" frame only when true.
     pub voice: bool,
+    /// Stream the call through the worker instead of making a WebRTC offer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pcm: bool,
     /// The call also opens the camera, so the brain's `camera` tool can ask
     /// for a picture (the `camera` setting). The page never opens the camera
     /// without it.
@@ -186,8 +191,7 @@ pub struct Frame {
     /// tray's click). The page passes it to the window as "show". Only in
     /// the frame that carries it.
     pub show: Option<u64>,
-    /// `voice = "wifedive"`: the input line under the droid. Not sent at all
-    /// with another voice, whose page has no line.
+    /// Wifedive's or the local delegate's input line under the droid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<Line>,
     /// `voice = "wifedive"`: where the wifedive call is, from the route's
@@ -232,10 +236,22 @@ pub type ShortcutPress = [u32; 2];
 pub enum AvatarRequest {
     /// `POST /v1/wake`: a click on the character. Reply whether the droid
     /// takes it, or why not (the page gets a 409 with the reason).
-    Wake { press: Option<ShortcutPress>, reply: oneshot::Sender<Result<(), String>> },
+    Wake {
+        press: Option<ShortcutPress>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// An authenticated loopback socket for the named voice session.
+    Stream {
+        session: String,
+        socket: Box<voice::Socket>,
+    },
+    StreamEnded(String),
     /// `POST /v1/call`: the page's SDP offer. Reply with the SDP answer, or
     /// an error text (the page gets a 502 with it).
-    Call { sdp: String, reply: oneshot::Sender<Result<String, String>> },
+    Call {
+        sdp: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     /// `POST /v1/speaking`: whether the droid's voice is audible.
     Speaking(bool),
     /// `POST /v1/ended`: the page closed the call on its side.
@@ -254,19 +270,40 @@ pub enum AvatarRequest {
     /// `GET /v1/tray` (`action` none) and `POST /v1/tray`: the window
     /// menu's tray actions. Reply with what the menu can do now, or why the
     /// action did not happen.
-    Tray { action: Option<crate::tray::TrayAction>, reply: oneshot::Sender<Result<crate::tray::TrayStatus, String>> },
+    Tray {
+        action: Option<crate::tray::TrayAction>,
+        reply: oneshot::Sender<Result<crate::tray::TrayStatus, String>>,
+    },
     /// `GET /v1/tasks`: the local Wifedive task snapshot.
-    Tasks { cursor: Option<String>, reply: crate::wifedive::TasksReply },
+    Tasks {
+        cursor: Option<String>,
+        reply: crate::wifedive::TasksReply,
+    },
     /// `POST /v1/surface/action`: a click on a surface's button, as the
     /// brain turn it makes ([`Surfaces::action`]). Reply whether the turn
     /// started.
-    Action { text: String, reply: oneshot::Sender<Result<(), MachineError>> },
+    Action {
+        external: bool,
+        text: String,
+        reply: oneshot::Sender<Result<(), MachineError>>,
+    },
+    /// A command bound to the local input line the person saw.
+    LocalLine {
+        scope: u64,
+        command: line::Command,
+        reply: oneshot::Sender<bool>,
+    },
     /// `POST /v1/say`: Enter in the input line (wifedive): the typed text,
     /// trimmed, for the call. Reply whether it went into the call; the page
     /// keeps the text when it did not.
-    Say { text: String, reply: oneshot::Sender<bool> },
+    Say {
+        text: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// `POST /v1/mic` with `on` or `off`: the input line's microphone.
-    Mic { on: bool },
+    Mic {
+        on: bool,
+    },
     /// `POST /v1/stop`: the input line's Stop: the call ends.
     Stop,
     /// The native shortcut registration result, sent by the authenticated page.

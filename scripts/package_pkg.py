@@ -17,6 +17,7 @@ staging directory.
 Installs:
 
     /usr/local/bin/portos
+    /usr/local/bin/portos-tray
     /usr/local/bin/wifedive
     /usr/local/bin/portos-mac-backend
     /usr/local/lib/portos/plugins/<ID>/           the bundled plugins (computer-use,
@@ -68,6 +69,7 @@ def contents(build: Path, platform_name: str = PLATFORMS[0], codex_cache: Path =
     plugins = package.plugin_files(platform_name, build, "", codex_cache, codex_pin)
     files = [
         ("usr/local/bin/portos", build / "portos", 0o755),
+        ("usr/local/bin/portos-tray", build / "portos-tray", 0o755),
         ("usr/local/bin/wifedive", build / "wifedive", 0o755),
         ("usr/local/share/doc/portos/WIFEDIVE.md", package.WIFEDIVE_GUIDE, 0o644),
         ("usr/local/bin/portos-mac-backend", build / "portos-mac-backend", 0o755),

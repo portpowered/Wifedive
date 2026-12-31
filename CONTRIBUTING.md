@@ -26,6 +26,7 @@ cargo test --workspace
 | `portos-domain` | Shared types: names, routes, messages, the plugin protocol |
 | `portos-desktop-contract` | Types the call engine and each OS's desktop package share: keys and input timing. No OS code, no policy |
 | `portos-local-mcp` | MCP server mapping tools onto the local API |
+| [`portos-voice`](docs/how-it-works/voice-providers.md) | Realtime voice sessions shared by the desktop droid and the headless runner |
 | `portos-computer-use` | The bundled computer-use plugin (policy engine, backends, worker) |
 | `portos-testkit` | Test fixtures; never shipped |
 
@@ -56,5 +57,5 @@ CI runs the same checks on Linux, Windows and macOS. See [TESTING.md](docs/devel
 - **Behaviour changes come with tests** at the lowest level that proves them.
 - **No `unsafe`** (the workspace forbids it). The exceptions are two Windows-only crates of Win32 calls: `crates/portos-ipc-security` (the named pipes' access list and peer) and `crates/portos-windows-desktop` (windows, capture and input for computer use). Each `unsafe` block there makes one call or pointer access and says why it is sound (`clippy::undocumented_unsafe_blocks`, `clippy::multiple_unsafe_ops_per_block`). No `unwrap`/`expect` outside tests, and no new clippy allows without a reason in a comment.
 - **Errors are typed.** Return the JSON-RPC error codes and `data.type` / `data.reason` values documented in the guide; never ask callers to parse message text.
-- **Nothing reaches the network** unless the user has linked to Port OS Cloud, with one exception: anonymous install and usage statistics (GA4), which are on by default and can be turned off in setup, in Settings, with `portos wifedive analytics` or with `DO_NOT_TRACK`. They never carry screen, audio, text, tokens or account ids. Local use must keep working offline.
+- **Keep local use offline.** Outside a Port OS Cloud link, explicit Grok sign-in, credential and model verification, voice calls and delegated tasks connect directly to xAI. See [Grok Voice](docs/guides/agent-avatar.md#grok-voice) for the data sent. The other exception is anonymous install and usage statistics (GA4), which are on by default and can be turned off in setup, in Settings, with `portos wifedive analytics` or with `DO_NOT_TRACK`. They never carry screen, audio, text, tokens or account ids. Local use must keep working offline.
 - **Commits:** one logical change each, with an imperative subject line ("Add …", "Fix …").
