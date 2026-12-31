@@ -292,11 +292,12 @@ fn hanging_up_leaves_the_note_once_and_waits_for_the_goodbye() {
 fn a_goodbye_without_end_is_cut_off_and_a_broken_note_is_empty() {
     let rig = Rig::new();
     let call = rig.start();
+    rig.greet();
     rig.live.say("And another thing", Duration::from_secs(60));
     rig.live.call_function("end_call", "{not json");
     assert_eq!(rig.notes.recv_timeout(Duration::from_secs(10)).unwrap(), "");
     let asked = Instant::now();
-    assert_eq!(rig.ends(&*call), hung_up(), "nobody judges a greeting after the model has hung up");
+    assert_eq!(rig.ends(&*call), hung_up());
     assert!(asked.elapsed() > TIMING.goodbye / 2);
     call.end();
     rig.nothing_is_left();
@@ -312,6 +313,40 @@ fn a_model_that_finds_nobody_hangs_up_without_a_word() {
     assert_eq!(call.state().speech, 0);
     call.end();
     assert!(rig.live.instructions().is_empty(), "a model that never spoke is not judged");
+}
+
+#[test]
+fn a_model_that_says_that_nobody_is_there_is_not_heard() {
+    let rig = Rig::new();
+    let call = rig.start();
+    rig.live.say("Nobody is waiting.", 300 * MS);
+    rig.live.end_call("Nobody was waiting");
+    assert_eq!(rig.ends(&*call), hung_up(), "nobody judges a greeting after the model has hung up");
+    assert!(rig.played.try_iter().all(|peak| peak < 1000), "the porch stays quiet");
+    call.end();
+    assert!(rig.live.instructions().is_empty(), "it isn't asked to greet anybody");
+}
+
+#[test]
+fn a_note_said_aloud_while_the_model_hangs_up_is_not_heard() {
+    let rig = Rig::new();
+    let call = rig.start();
+    rig.live.say(GREETING, 200 * MS);
+    // The last words come well before the end of the voice, as the service sends them.
+    rig.live.say("", 400 * MS);
+    // Longer than the pause that ends what it was saying.
+    let mut spoke = Instant::now();
+    rig.live.wait_for("half a second of quiet", |_| {
+        if rig.played.try_iter().any(|peak| peak >= 1000) {
+            spoke = Instant::now();
+        }
+        !rig.live.speaking() && spoke.elapsed() >= 500 * MS
+    });
+    rig.live.say("", 500 * MS);
+    rig.live.end_call("Sam came by");
+    assert_eq!(rig.ends(&*call), hung_up());
+    assert!(rig.played.try_iter().all(|peak| peak < 1000), "the note is for the owner");
+    call.end();
 }
 
 #[test]

@@ -11,6 +11,7 @@ use skydive::Pictures;
 use skydive_rtc::{AudioChunk, CallerSession};
 
 use super::events::{ClientEvents, ServerEvent};
+use super::gate::Gate;
 use super::{Timing, lock};
 use crate::greeting::{Greeting, Verdict};
 use crate::microphone::Microphone;
@@ -59,6 +60,7 @@ pub(super) struct Session {
     said: Receiver<String>,
     events: ClientEvents,
     greeting: Greeting,
+    gate: Gate,
     timing: Timing,
     shared: Arc<Shared>,
     started: bool,
@@ -113,6 +115,7 @@ impl Session {
             said,
             events: ClientEvents::default(),
             greeting: Greeting::new(setup.greeting),
+            gate: Gate::default(),
             timing,
             shared,
             started: false,
@@ -222,16 +225,29 @@ impl Session {
 
     /// Plays the model's voice, and notes when it speaks.
     fn play(&mut self, now: Instant) {
-        for chunk in self.sound.try_iter() {
-            let left = self.speaker.as_mut().and_then(|speaker| speaker(&chunk.pcm)).unwrap_or_default();
-            if level(&chunk.pcm) >= VOICE {
-                // It sounds until then, and what counts from its end does not begin before.
-                self.voice_at = Some(now + left);
-                self.spoke_at = Some(now + left);
+        for chunk in self.sound.try_iter().collect::<Vec<_>>() {
+            let loud = level(&chunk.pcm) >= VOICE;
+            let piece = self.gate.take(&chunk.pcm, loud, now);
+            // Nothing is waited for that nobody hears, once the model has hung up.
+            let heard = piece.is_some() || self.hung_up_at.is_none();
+            let left = piece.map_or(Duration::ZERO, |pcm| self.speak(&pcm));
+            if loud && heard {
+                self.spoke(now + left);
                 self.greeting.spoke();
                 self.shared.state().speech += 1;
             }
         }
+    }
+
+    /// Gives the speaker `pcm`; for how long it still plays.
+    fn speak(&mut self, pcm: &[i16]) -> Duration {
+        self.speaker.as_mut().and_then(|speaker| speaker(pcm)).unwrap_or_default()
+    }
+
+    /// The model's voice sounds until then, and what counts from its end does not begin before.
+    fn spoke(&mut self, until: Instant) {
+        self.voice_at = Some(until);
+        self.spoke_at = Some(until);
     }
 
     fn look_at_the_clock(&mut self, now: Instant) -> Option<Ended> {
@@ -291,6 +307,11 @@ impl Session {
             ServerEvent::Said(words) => {
                 self.spoke_at = self.spoke_at.max(Some(Instant::now()));
                 self.greeting.said(&words);
+                let now = Instant::now();
+                if let Some(pcm) = self.gate.said(self.greeting.begun(), now) {
+                    let left = self.speak(&pcm);
+                    self.spoke(now + left);
+                }
                 self.shared.state().speech += 1;
             }
             ServerEvent::Working(working) => self.shared.state().thinking = working,

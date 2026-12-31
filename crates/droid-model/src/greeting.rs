@@ -72,6 +72,11 @@ impl Greeting {
         greeting
     }
 
+    /// Whether what the model is saying is the greeting, as far as it has got: its words come before its voice.
+    pub(super) fn begun(&self) -> bool {
+        self.stage == Stage::Done || self.heard.chars().count() > 1 && bare(&self.text).collect::<String>().starts_with(&self.heard)
+    }
+
     pub(super) fn disclosed(&self) -> bool {
         self.stage == Stage::Done
     }
@@ -128,6 +133,19 @@ mod tests {
         assert_eq!(greeting.finished(), Verdict::Fine);
         greeting.said("Anything else.");
         assert_eq!(greeting.finished(), Verdict::Fine, "judged once");
+    }
+
+    #[test]
+    fn the_greeting_is_known_from_its_first_words() {
+        let mut greeting = Greeting::new(Some("Hello! I'm the automated assistant.".into()));
+        assert!(!greeting.begun(), "nothing was said");
+        greeting.said("Hello,");
+        assert!(greeting.begun());
+        let mut other = Greeting::new(None);
+        other.said("Nobody is waiting.");
+        assert!(!other.begun());
+        other.said(" I'm an automated assistant.");
+        assert!(other.begun(), "it said what it is, in other words");
     }
 
     #[test]
