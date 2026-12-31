@@ -22,3 +22,12 @@ filter = "test(=a_run_lasts_a_whole_day)"
 threads-required = "num-cpus"
 priority = 100
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These checks share the host clock or the browser renderer with other
+# processes. A stop has to finish within the real ten-second allowance,
+# and the live slide must match its poster on the very first frame. Run
+# each in isolation, retaining the same deadlines and pixel tolerances.
+[[profile.ci.overrides]]
+filter = "test(=a_run_told_to_stop_says_so_in_time_however_slow_the_robot_and_the_folder_are) | test(=poster::claudia_s_poster_is_her_first_frame)"
+threads-required = "num-cpus"
+priority = 90

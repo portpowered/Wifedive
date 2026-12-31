@@ -402,38 +402,68 @@ fn picture_holds_need_the_timing_test() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
 
-/// One HTTP request to the stream's server: the reply's head and body.
-fn fetch(method: &str, url: &str) -> (String, Vec<u8>) {
-    use std::io::{Read as _, Write as _};
+/// A rejected player may be disconnected before it finishes sending the request.
+fn request(method: &str, url: &str) -> Vec<u8> {
+    use std::io::{ErrorKind, Read as _, Write as _};
+    let closed = |e: std::io::Error| {
+        assert!(
+            matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe | ErrorKind::NotConnected),
+            "{e}"
+        );
+    };
     let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
     let mut stream = std::net::TcpStream::connect(host).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(stream, "{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://www.gstatic.com\r\n\r\n").unwrap();
+    let message = format!("{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://www.gstatic.com\r\n\r\n");
+    if let Err(e) = stream.write_all(message.as_bytes()) {
+        closed(e);
+    }
+    // Even after a reset, check every byte the server sent.
     let mut reply = Vec::new();
-    // A connection that is not answered may end in a reset.
-    let _ = stream.read_to_end(&mut reply);
-    let Some(end) = reply.windows(4).position(|w| w == b"\r\n\r\n") else { return (String::new(), reply) };
-    (String::from_utf8_lossy(&reply[..end]).into_owned(), reply[end + 4..].to_vec())
+    if let Err(e) = stream.read_to_end(&mut reply) {
+        closed(e);
+    }
+    reply
+}
+
+/// The reply's head and body for an allowed player.
+fn fetch(method: &str, url: &str) -> (String, Vec<u8>) {
+    let reply = request(method, url);
+    let end = reply.windows(4).position(|w| w == b"\r\n\r\n").expect("an allowed player gets response headers");
+    let head = String::from_utf8(reply[..end].to_vec()).unwrap();
+    let body = reply[end + 4..].to_vec();
+    let expected = format!("Content-Length: {}", body.len());
+    assert!(head.lines().any(|line| line == expected), "expected {expected} in {head}");
+    (head, body)
+}
+
+struct StreamServer(Child);
+
+impl Drop for StreamServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// `wifedive stream` until its stream is ready: the running program and the stream's address.
-fn streaming(to: &str, more: &[&str]) -> (Child, std::io::BufReader<std::process::ChildStdout>, String) {
+fn streaming(to: &str, more: &[&str]) -> (StreamServer, String) {
     use std::io::BufRead as _;
     let mut c = bin();
     c.args(["stream", "--simulate", "--host", "127.0.0.1", "--to", to, "--seconds", "20"]).args(more);
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut child = StreamServer(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut out = std::io::BufReader::new(child.0.stdout.as_mut().unwrap());
     let mut line = String::new();
     // The run ends by itself after its seconds, so this does too.
     out.read_line(&mut line).unwrap();
     let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(ready["event"], "ready", "{line}");
-    (child, out, ready["url"].as_str().unwrap().to_owned())
+    (child, ready["url"].as_str().unwrap().to_owned())
 }
 
 #[test]
 fn a_camera_is_served_as_an_hls_stream() {
-    let (mut child, _out, url) = streaming("127.0.0.1", &[]);
+    let (_server, url) = streaming("127.0.0.1", &[]);
     let (head, list) = fetch("GET", &url);
     let list = String::from_utf8(list).unwrap();
     assert!(head.starts_with("HTTP/1.1 200") && head.contains("Access-Control-Allow-Origin: *"), "{head}");
@@ -453,14 +483,10 @@ fn a_camera_is_served_as_an_hls_stream() {
         let (head, _) = fetch(method, &url);
         assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{method} {url}: {head}");
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
 }
 
 #[test]
 fn a_stream_answers_only_the_player_it_is_for() {
-    let (mut child, _out, url) = streaming("192.0.2.7", &["--max-size", "320x180"]);
-    assert_eq!(fetch("GET", &url), (String::new(), Vec::new()));
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let (_server, url) = streaming("192.0.2.7", &["--max-size", "320x180"]);
+    assert_eq!(request("GET", &url), Vec::<u8>::new());
 }
