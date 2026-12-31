@@ -398,7 +398,10 @@ impl Cdp {
     pub fn open_with(&mut self, script: &str, url: &str) -> Result<(), String> {
         self.call("Page.enable", json!({}))?;
         self.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": script}))?;
-        self.call("Page.navigate", json!({"url": url}))?;
+        let navigation = self.call("Page.navigate", json!({"url": url}))?;
+        if let Some(reason) = navigation["errorText"].as_str().filter(|s| !s.is_empty()) {
+            return Err(format!("Page.navigate: {reason}"));
+        }
         Ok(())
     }
 }
