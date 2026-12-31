@@ -96,6 +96,7 @@ pub(super) struct DeviceCall {
     device: Arc<dyn VoiceDevice>,
     delegate: Option<Delegate>,
     job: Option<Job>,
+    disclosed_at: Option<Instant>,
     accept_after: Option<Instant>,
     latest_speech: Option<Instant>,
     pub(super) handoff: Arc<Mutex<portos_voice::Handoff>>,
@@ -127,6 +128,7 @@ impl DeviceCall {
             device,
             delegate,
             job: None,
+            disclosed_at: None,
             accept_after: None,
             latest_speech: None,
             handoff: Arc::default(),
@@ -137,8 +139,9 @@ impl DeviceCall {
     }
 
     pub(super) fn disclosed(&mut self) {
-        self.accept_after = Some(Instant::now());
-        self.recording_since = self.accept_after;
+        self.disclosed_at = Some(Instant::now());
+        self.accept_after = self.disclosed_at;
+        self.recording_since = self.disclosed_at;
         self.device.accepting_tasks(self.recording_since);
     }
 
@@ -168,6 +171,7 @@ impl DeviceCall {
     pub(super) fn cleared(&mut self) {
         // A second loss of control while waiting invalidates this flush too.
         self.recording_since = self.clearing_since.take();
+        self.accept_after = Some(Instant::now());
         self.device.accepting_tasks(self.recording_since);
     }
 
@@ -186,8 +190,8 @@ impl DeviceCall {
     }
 
     pub(super) fn spoken(&mut self, at: Instant, item: Option<&str>) -> Option<Input> {
-        self.delegate.as_ref()?;
         self.latest_speech = Some(at);
+        self.delegate.as_ref()?;
         let interrupted = self.interrupt();
         if !self.recording() {
             self.accept_after = Some(self.accept_after.map_or(at, |old| old.max(at)));
@@ -264,19 +268,32 @@ impl DeviceCall {
         send(reply)
     }
 
+    // A response may complete while held or after the device has changed hands.
+    // Check the whole turn, including the time spent waiting for the input clear.
+    fn permitted(&self, started: Option<Instant>) -> Option<(Instant, u64)> {
+        let at = started?;
+        if at <= self.accept_after? || self.latest_speech.is_some_and(|latest| at < latest) || !self.recording() {
+            return None;
+        }
+        self.device.response_permit(at).map(|permit| (at, permit))
+    }
+
+    pub(super) fn may_hang_up(&self, started: Option<Instant>) -> bool {
+        // A service notice has no user timestamp. It may finish the original
+        // visit, but is never evidence of consent after a loss of control.
+        match started {
+            Some(_) => self.permitted(started).is_some(),
+            None => self.recording() && self.disclosed_at.and_then(|at| self.device.response_permit(at)).is_some(),
+        }
+    }
+
     /// No unbounded queue of commands. A new request must be made after a task is done.
     fn start(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
         let reject = |reason: &str| json!({"error":reason});
         let Some(delegate) = &self.delegate else {
             return Some(result(id, reject("unknown tool"), true));
         };
-        // response.done can arrive after cancellation or even after control
-        // has been handed back. Never give such a response a fresh permit.
-        let permitted = started
-            .filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff))
-            .filter(|at| self.latest_speech.is_none_or(|latest| *at >= latest))
-            .and_then(|at| self.device.response_permit(at).map(|permit| (at, permit)));
-        let Some((started, permit)) = permitted else {
+        let Some((started, permit)) = self.permitted(started) else {
             return Some(result(id, reject("The device is unavailable. Do not retry."), false));
         };
         let task = arguments["task"]

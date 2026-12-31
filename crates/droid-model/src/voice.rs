@@ -406,8 +406,12 @@ fn hangup(
     state: &watch::Sender<Status>,
     id: String,
     arguments: &Value,
-) -> Input {
+    started: Option<Instant>,
+) -> (Input, Option<Instant>) {
     if let Some(agent) = background {
+        if !agent.may_hang_up(started) {
+            return (Input::ToolResult { id, output: json!({"error":"Expired request. Do not retry."}), respond: false }, None);
+        }
         let _ = agent.stop();
     }
     state.send_modify(|s| {
@@ -417,7 +421,7 @@ fn hangup(
     if let Some(mut tell) = setup.end_call.take() {
         tell(arguments["note"].as_str().unwrap_or_default().trim().chars().take(500).collect());
     }
-    Input::ToolResult { id, output: json!({"ok":true}), respond: false }
+    (Input::ToolResult { id, output: json!({"ok":true}), respond: false }, Some(Instant::now()))
 }
 
 /// The final transcript and every audible frame of the introduction must
@@ -592,8 +596,9 @@ async fn talk(
                 }
                 Event::ToolCall { id, name, arguments, started } => {
                     if name == "end_call" {
-                        goodbye = Some(Instant::now());
-                        let _ = send(hangup(&mut background, &mut setup, state, id, &arguments));
+                        let (reply, end) = hangup(&mut background, &mut setup, state, id, &arguments, started);
+                        goodbye = end;
+                        send(reply)?;
                     } else {
                         let was_busy = background.as_ref().is_some_and(DeviceCall::busy);
                         DeviceCall::handle(&mut background, id, &name, &arguments, started, send)?;

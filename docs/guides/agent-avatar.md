@@ -235,7 +235,8 @@ is using the old copy, quit Wifedive and stop that profile's daemon
 before reopening it. Independently installed and edited copies stay yours
 to update.
 
-To interrupt work, ask the droid to cancel the task. Hanging up also
+Speaking over a reply stops its audio and blocks late requests from that turn.
+To interrupt work already in progress, ask the droid to cancel the task. Hanging up also
 cancels pending work. A delayed reply or an acknowledgment of cancellation
 cannot restart a task. If a request might have reached a device and the result
 is unknown, the agent blocks further tasks in that call. Check the app or

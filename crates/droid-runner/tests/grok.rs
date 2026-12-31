@@ -154,6 +154,19 @@ impl Visit {
         }
     }
 
+    fn stale_hangup(&self, started: Option<Instant>) {
+        self.send(Event::ToolCall { id: "stale".into(), name: "end_call".into(), arguments: json!({"note":"Expired note"}), started });
+        let (answer, respond) = self.result("stale");
+        assert!(!respond && answer["error"].is_string() && !self.rig.over());
+    }
+
+    fn reopen(&self) {
+        self.wait_for_clear();
+        self.send(Event::InputCleared);
+        // Synchronize with the receiver before timing the next request.
+        self.late(None);
+    }
+
     fn wait_for_clear(&self) {
         let deadline = Instant::now() + DEADLINE;
         loop {
@@ -423,6 +436,8 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     visit.send(Event::SpeechStarted { at: during, item: Some("before".into()) });
     visit.send(Event::Transcript { item: None, assistant: false, text: "Visitor phrase on hold".into() });
     visit.send(Event::Clear);
+    visit.stale_hangup(Some(before));
+    visit.stale_hangup(None);
     visit.ask("held", "do something now");
     assert!(!visit.result("held").1);
     visit.rig.port_os.want(DesiredState::Running);
@@ -437,6 +452,9 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     visit.send(Event::SpeechStopped);
     visit.send(Event::InputCleared);
     visit.late(Some(delayed));
+    visit.stale_hangup(Some(delayed));
+    visit.stale_hangup(Some(before));
+    visit.stale_hangup(None);
     visit.late(Some(before));
     visit.late(Some(during));
     visit.late(None);
@@ -483,6 +501,7 @@ fn a_handback_waits_for_buffered_speech_before_delivering_owner_work() {
     visit.send(Event::SpeechStopped);
     visit.send(Event::Audio { item: Some("past".into()), pcm: 5000i16.to_le_bytes().repeat(3200) });
     visit.late(Some(delayed));
+    visit.stale_hangup(Some(delayed));
     visit.send(Event::InputCleared);
     visit.rig.pass(3 * SECOND);
     let Input::Text { requested: Some(started), text } = visit.messages.recv_timeout(DEADLINE).unwrap() else {
@@ -529,6 +548,9 @@ fn a_stop_or_barge_in_interrupts_a_move_without_waiting_for_the_agent() {
             assert_eq!(visit.result("stop"), (json!({"stop_requested":true}), true));
         }
         until("a stop", || visit.rig.device.count("stop") > 0);
+        if stop {
+            visit.reopen();
+        }
         let rig = visit.finish();
         assert_eq!(rig.moves(), 1);
     }
@@ -630,6 +652,7 @@ fn a_cancelled_task_or_frozen_camera_discards_the_pending_agent_request() {
             visit.rig.pass(3 * SECOND);
             visit.rig.ready();
         }
+        visit.reopen();
         visit.late(Some(before));
         let rig = visit.finish();
         assert_eq!((rig.moves(), rig.device.count("start")), (0, 0));
@@ -692,6 +715,7 @@ fn handback_does_not_grant_an_observation_only_visit_permission_to_dock() {
     visit.rig.port_os.want(DesiredState::Running);
     visit.rig.pass(3 * SECOND);
     visit.rig.ready();
+    visit.reopen();
     let rig = visit.finish();
     assert_eq!((rig.moves(), rig.device.count("start"), rig.device.count("home")), (0, 0, 0));
 }
@@ -756,6 +780,7 @@ fn losing_the_real_microphone_while_driving_stops_the_vacuum() {
     visit.mic.lock().unwrap().take();
     assert!(!visit.result("drive").1, "synthetic microphone padding does not count");
     until("microphone-loss stop", || visit.rig.device.count("stop") > 0);
+    visit.reopen();
     let rig = visit.finish();
     assert_eq!(rig.moves(), 1);
 }
@@ -798,6 +823,7 @@ fn after_someone_takes_over_the_vacuum_the_driver_owns_docking() {
     visit.rig.port_os.want(DesiredState::Running);
     visit.rig.pass(3 * SECOND);
     visit.rig.ready();
+    visit.reopen();
     let rig = visit.finish();
     assert_eq!((rig.moves(), rig.device.count("start"), rig.device.count("home")), (0, 1, 0));
 }

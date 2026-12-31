@@ -4,7 +4,7 @@ use super::{Error, Event, Input, Provider, SAMPLE_RATE};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -274,8 +274,10 @@ struct State {
     create: Option<Origin>,
     requested: Option<Origin>,
     speaking: Option<Instant>,
-    spoken: Option<Instant>,
-    competing_speech: Option<Instant>,
+    // A second utterance can start before the first automatic response
+    // arrives. Keep every committed turn until its response is identified.
+    spoken: VecDeque<Instant>,
+    competing_speech: bool,
     announced: HashSet<String>,
     response: Option<String>,
     audio_item: Option<String>,
@@ -299,7 +301,8 @@ impl State {
                 self.calls.clear();
                 self.audio_item = None;
                 self.create = None;
-                self.requested = None;
+                // An already sent response.create still has a reply to
+                // identify. Do not let it consume an automatic response.
                 self.started = None;
                 self.phase = if self.active { Phase::Interrupted } else { Phase::Finished };
                 Ok(json!({"type":"input_audio_buffer.clear"}))
@@ -413,22 +416,73 @@ impl State {
             emit(events, Event::Clear).await?;
         }
         self.calls.clear();
-        let spoken = self.spoken.take();
-        // A response can begin after handback even though its request
-        // preceded the flush. Only resume playback for a new turn.
-        let stale = self.flush.pending() || (self.flush == Flush::Cleared && self.requested.is_none() && spoken.is_none());
+        let requested = self.requested.take();
+        self.competing_speech = requested.is_some() && !self.spoken.is_empty();
+        self.started = match requested {
+            Some(origin) => origin.0,
+            None => self.spoken.pop_front(),
+        };
+        // A delayed acknowledgement cannot undo an interruption. If an
+        // explicit request lost to VAD, wait for the conflict to identify
+        // the response before permitting its sound or tools.
+        let stale = self.flush.pending()
+            || self.speaking.is_some()
+            || !self.spoken.is_empty()
+            || (requested.is_some() && self.phase == Phase::Interrupted)
+            || (self.flush == Flush::Cleared && requested.is_none() && self.started.is_none());
         self.phase = if stale { Phase::Interrupted } else { Phase::Playing };
-        self.competing_speech = self.requested.and(spoken);
-        self.started = self.requested.take().map_or(spoken, |origin| origin.0);
         self.response = response.map(str::to_owned);
         self.active = true;
-        if self.flush != Flush::Draining {
+        self.finish_clear(events).await
+    }
+
+    async fn finish_clear(&mut self, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+        if self.flush != Flush::Draining || !self.spoken.is_empty() {
             return Ok(());
         }
         // The delayed response now has its own identity and is
         // interrupted. New response.create waits for its done.
         self.flush = Flush::Cleared;
         emit(events, Event::InputCleared).await
+    }
+
+    async fn conflict(&mut self, e: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+        // Text or tool results can race an automatic VAD response.
+        // Defer only response creation. Never resend the original item.
+        let message = e["error"]["message"].as_str().or_else(|| e["error"].as_str()).unwrap_or_default();
+        if let Some(conflict) = message.strip_prefix("Conversation already has an active response in progress:") {
+            let id = conflict.trim();
+            let interrupted = self.phase == Phase::Interrupted;
+            if self.announced.contains(id) && (self.requested.is_some() || self.response.as_deref() != Some(id)) {
+                return Ok(());
+            }
+            let retry = if let Some(requested) = self.requested.take() {
+                requested
+            } else if self.competing_speech && self.response.as_deref().is_none_or(|current| current == id) {
+                self.competing_speech = false;
+                let speech = self.spoken.pop_front();
+                if !self.active {
+                    // The conflict can arrive after response.done. Retire
+                    // that automatic turn without replaying either request.
+                    return self.finish_clear(events).await;
+                }
+                let original = Origin(self.started);
+                self.started = speech;
+                if self.spoken.is_empty() && self.speaking.is_none() && !self.flush.pending() {
+                    self.phase = Phase::Playing;
+                }
+                original
+            } else {
+                // A late error cannot reopen a completed turn.
+                return Ok(());
+            };
+            // Retry notices, not user work interrupted by fresh speech.
+            if !self.flush.pending() && (!interrupted || retry.0.is_none()) {
+                self.request(retry);
+            }
+            return self.finish_clear(events).await;
+        }
+        Err(Error::Refused)
     }
 
     async fn handle(&mut self, e: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
@@ -441,29 +495,11 @@ impl State {
             }
         }
         let event = match kind {
-            "error" => {
-                // Text or tool results can race an automatic VAD response.
-                // Defer only response creation. Never resend the original item.
-                let message = e["error"]["message"].as_str().or_else(|| e["error"].as_str()).unwrap_or_default();
-                if message.starts_with("Conversation already has an active response in progress:") {
-                    self.active = true;
-                    let retry = self.requested.take().unwrap_or_else(|| {
-                        // The explicit request lost to automatic VAD. Keep
-                        // the user's spoken turn separate from the retry.
-                        let original = Origin(self.started);
-                        self.started = self.competing_speech.take();
-                        original
-                    });
-                    self.request(retry);
-                    return Ok(());
-                }
-                return Err(Error::Refused);
-            }
+            "error" => return self.conflict(e, events).await,
             "response.created" => return self.created(response, events).await,
             "input_audio_buffer.cleared" if self.flush == Flush::Clearing => {
                 self.speaking = None;
-                self.competing_speech = None;
-                if self.spoken.take().is_some() {
+                if !self.spoken.is_empty() {
                     self.flush = Flush::Draining;
                     return Ok(());
                 }
@@ -479,14 +515,23 @@ impl State {
                 self.calls.clear();
                 // Keep the start, even if control changes during the silence
                 // before the server sends speech_stopped.
-                self.spoken = None;
                 let at = *self.speaking.get_or_insert_with(Instant::now);
+                // A typed item may already be in the conversation while
+                // response.create waits for the previous response to finish.
+                if self.create.is_some_and(|origin| origin.0.is_some_and(|old| old <= at)) {
+                    self.create = None;
+                }
                 let item = e["item_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned);
                 emit(events, Event::SpeechStarted { at, item }).await?;
                 Event::Clear
             }
             "input_audio_buffer.speech_stopped" => {
-                self.spoken = self.speaking.take();
+                if let Some(at) = self.speaking.take() {
+                    if self.spoken.len() >= 128 {
+                        return Err(Error::Protocol);
+                    }
+                    self.spoken.push_back(at);
+                }
                 Event::SpeechStopped
             }
             "response.output_audio.delta" | "response.audio.delta" => {

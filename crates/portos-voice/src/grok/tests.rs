@@ -191,6 +191,42 @@ async fn clearing_the_microphone_drops_uncommitted_speech_and_waits_for_acknowle
 }
 
 #[tokio::test]
+async fn speech_interrupts_a_typed_request_even_before_its_first_response_is_announced() {
+    for before_stop in [true, false] {
+        timeout(WITHIN, async {
+            let (mut session, mut peer) = connected().await;
+            session.input.send(Input::request("Inspect this".into())).await.unwrap();
+            assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+            assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+            send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+            let Event::SpeechStarted { at, .. } = session.next().await.unwrap() else { unreachable!("speech") };
+            assert_eq!(session.next().await.unwrap(), Event::Clear);
+            if !before_stop {
+                send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+                assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+            }
+            let tool = |id: &str| json!({"type":"function_call","name":"background_agent","arguments":"{}","call_id":id});
+            send(&mut peer, json!({"type":"response.created","response":{"id":"late"}})).await.unwrap();
+            send(&mut peer, json!({"type":"response.output_audio.delta","response_id":"late","delta":"AQI="})).await.unwrap();
+            send(&mut peer, json!({"type":"response.done","response":{"id":"late","status":"completed","output":[tool("old")]}}))
+                .await
+                .unwrap();
+            if before_stop {
+                send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+                assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+            }
+            send(&mut peer, json!({"type":"response.created","response":{"id":"spoken"}})).await.unwrap();
+            send(&mut peer, json!({"type":"response.done","response":{"id":"spoken","status":"completed","output":[tool("new")]}}))
+                .await
+                .unwrap();
+            assert!(matches!(session.next().await.unwrap(), Event::ToolCall {id, started:Some(origin), ..} if id=="new" && origin==at));
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_delayed_response_after_clear_cannot_borrow_the_next_owner_request() {
     timeout(WITHIN, async {
         let (mut session, mut peer) = connected().await;
@@ -199,6 +235,11 @@ async fn a_delayed_response_after_clear_cannot_borrow_the_next_owner_request() {
         assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+        // A second utterance starts but never commits. It cannot erase the
+        // pending automatic response for the first utterance.
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
         session.input.send(Input::ClearAudio).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "input_audio_buffer.clear");
         send(&mut peer, json!({"type":"input_audio_buffer.cleared"})).await.unwrap();
@@ -224,6 +265,29 @@ async fn a_delayed_response_after_clear_cannot_borrow_the_next_owner_request() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn clearing_multiple_committed_turns_waits_for_all_their_replies() {
+    let (tx, mut rx) = mpsc::channel(12);
+    let mut state = State::default();
+    for _ in 0..2 {
+        state.handle(&json!({"type":"input_audio_buffer.speech_started"}), &tx).await.unwrap();
+        state.handle(&json!({"type":"input_audio_buffer.speech_stopped"}), &tx).await.unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::SpeechStarted { .. })));
+        assert_eq!(rx.try_recv().unwrap(), Event::Clear);
+        assert_eq!(rx.try_recv().unwrap(), Event::SpeechStopped);
+    }
+    state.input(Input::ClearAudio).unwrap();
+    state.handle(&json!({"type":"input_audio_buffer.cleared"}), &tx).await.unwrap();
+    for id in ["one", "two"] {
+        assert!(rx.try_recv().is_err());
+        state.handle(&json!({"type":"response.created","response":{"id":id}}), &tx).await.unwrap();
+        state.handle(&json!({"type":"response.output_audio.delta","response_id":id,"delta":"AQI="}), &tx).await.unwrap();
+        state.handle(&json!({"type":"response.done","response":{"id":id,"status":"completed"}}), &tx).await.unwrap();
+    }
+    assert_eq!(rx.try_recv().unwrap(), Event::InputCleared);
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -258,6 +322,54 @@ async fn text_racing_a_vad_response_defers_only_the_response_request() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_late_conflict_retires_only_the_competing_turn_and_does_not_mute_new_work() {
+    timeout(WITHIN, async {
+        let (mut session, mut peer) = connected().await;
+        session.input.send(Input::request("Old request".into())).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        for id in ["auto", "next"] {
+            send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+            assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
+            assert_eq!(session.next().await.unwrap(), Event::Clear);
+            send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+            assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+            send(&mut peer, json!({"type":"response.created","response":{"id":id}})).await.unwrap();
+            send(&mut peer, json!({"type":"response.audio.delta","response_id":id,"delta":"AQI="})).await.unwrap();
+            send(&mut peer, json!({"type":"response.done","response":{"id":id,"status":"completed"}})).await.unwrap();
+            if id == "auto" {
+                send(
+                    &mut peer,
+                    json!({"type":"error","error":{"message":"Conversation already has an active response in progress: auto"}}),
+                )
+                .await
+                .unwrap();
+            } else {
+                assert_eq!(session.next().await.unwrap(), Event::Audio { item: None, pcm: vec![1, 2] });
+            }
+        }
+        session.input.send(Input::request("New task".into())).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn speech_drops_a_queued_user_reply_but_keeps_a_pending_notice() {
+    let (tx, _rx) = mpsc::channel(8);
+    for requested in [Some(Instant::now()), None] {
+        let mut state = State::default();
+        state.handle(&json!({"type":"response.created","response":{"id":"a"}}), &tx).await.unwrap();
+        state.input(Input::Text { text: "Queued".into(), requested }).unwrap();
+        assert!(state.create.is_some());
+        state.handle(&json!({"type":"input_audio_buffer.speech_started"}), &tx).await.unwrap();
+        assert_eq!(state.create.is_some(), requested.is_none());
+    }
 }
 
 #[test]

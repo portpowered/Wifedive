@@ -62,6 +62,7 @@ pub(super) struct Work {
     agent: Option<Agent>,
     pending: Option<Pending>,
     cancelled_at: Option<Instant>,
+    latest_speech: Option<Instant>,
     handoff: portos_voice::Handoff,
     speech: bool,
     reconnecting: bool,
@@ -86,6 +87,7 @@ impl Work {
         match event {
             super::Output::SpeechStarted { at, item } => {
                 self.speech = true;
+                self.latest_speech = Some(*at);
                 self.handoff.speech_started(*at, item.as_deref());
             }
             super::Output::SpeechStopped => self.speech = false,
@@ -111,8 +113,8 @@ impl Work {
         if self.pending.is_some() || self.awaiting_speech { Error::AgentOutcomeUnknown } else { error }
     }
 
-    pub(super) fn accepting(&mut self, name: &str) -> bool {
-        if self.ending {
+    pub(super) fn accepting(&mut self, name: &str, started: Option<Instant>) -> bool {
+        if self.ending || started.zip(self.latest_speech).is_some_and(|(origin, latest)| origin < latest) {
             return false;
         }
         self.ending = name == "end_call";
@@ -169,6 +171,19 @@ impl Work {
         self.awaiting_speech = true;
         Input::ToolResult { id, output, respond: true }
     }
+}
+
+#[test]
+fn speech_blocks_late_actions_and_hangups_from_the_previous_turn() {
+    let mut work = Work::default();
+    let old = Instant::now();
+    let at = old + std::time::Duration::from_secs(1);
+    work.activity(&super::Output::SpeechStarted { at, item: None });
+    work.activity(&super::Output::SpeechStopped);
+    assert!(!work.accepting("end_call", Some(old)));
+    assert!(!work.accepting("background_agent", Some(old)));
+    assert!(work.accepting("background_agent", Some(at)));
+    assert!(work.accepting("end_call", Some(at)));
 }
 
 #[test]

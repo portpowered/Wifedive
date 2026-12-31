@@ -387,15 +387,31 @@ mod audio_only {
         let (mut rig, mut inputs, events) = direct();
         greet(&rig, &events);
         next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
+        let old = Instant::now();
+        let stale_end = |input: &mut Receiver<Input>, started| {
+            events
+                .blocking_send(Event::ToolCall {
+                    started,
+                    id: "delayed".into(),
+                    name: "end_call".into(),
+                    arguments: json!({"note":"Expired visit"}),
+                })
+                .unwrap();
+            let reply = next(input, |i| matches!(i, Input::ToolResult { .. }));
+            assert!(matches!(reply, Input::ToolResult {id, output, respond:false} if id == "delayed" && output["error"].is_string()));
+        };
         rig.port_os.want(DesiredState::Paused);
         rig.pass(3 * SECOND);
         assert_eq!(rig.port_os.status(), Some(RunStatus::Paused));
+        stale_end(&mut inputs, Some(old));
+        stale_end(&mut inputs, None);
         rig.port_os.ask("new", "Read this label aloud");
         rig.port_os.want(DesiredState::Running);
         rig.pass(3 * SECOND);
         rig.ready();
         let pending = next(&mut inputs, |i| matches!(i, Input::ClearAudio | Input::Text { requested: Some(_), .. }));
         assert_eq!(pending, Input::ClearAudio);
+        stale_end(&mut inputs, Some(Instant::now()));
         events.blocking_send(Event::Audio { item: Some("old".into()), pcm: 6500i16.to_le_bytes().repeat(3200) }).unwrap();
         let now = Instant::now();
         events.blocking_send(Event::InputCleared).unwrap();
@@ -407,6 +423,8 @@ mod audio_only {
                 break;
             }
         }
+        stale_end(&mut inputs, Some(old));
+        stale_end(&mut inputs, None);
         events.blocking_send(Event::Audio { item: Some("new".into()), pcm: 2500i16.to_le_bytes().repeat(3200) }).unwrap();
         until("fresh speech", || loudest(&rig) > 1400);
         rig.port_os.want(DesiredState::Ended);

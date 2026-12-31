@@ -266,8 +266,11 @@ async fn relay(
         Output::Transcript { assistant: true, text, .. } => json!({"type":"transcript_done","text":text}),
         Output::Transcript { assistant: false, .. } => return Ok(Some(Update::Activity)),
         Output::ToolCall { id, name, arguments, started } => {
-            if !work.accepting(&name) {
-                enqueue(call, Input::ToolResult { id, output: json!({"ok":false,"error":"The call is ending."}), respond: false })?;
+            if !work.accepting(&name, started) {
+                enqueue(
+                    call,
+                    Input::ToolResult { id, output: json!({"ok":false,"error":"This turn has ended. Do not retry."}), respond: false },
+                )?;
                 return Ok(None);
             }
             if name == "background_agent" {

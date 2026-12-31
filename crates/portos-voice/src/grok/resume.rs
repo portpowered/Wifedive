@@ -151,6 +151,8 @@ impl Call {
                 }
             }
             if !self.state.active
+                && self.state.speaking.is_none()
+                && self.state.spoken.is_empty()
                 && !self.state.flush.pending()
                 && self.state.pending.is_empty()
                 && let Some(origin) = self.state.create.take()
