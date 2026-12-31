@@ -52,8 +52,10 @@ pub enum Event {
     },
     /// User speech interrupted playback. Discard queued samples immediately.
     Clear,
-    /// Server-detected user speech. Capture includes silence as well.
-    Speech(bool),
+    /// Local observation of the start of a spoken user turn. The same
+    /// timestamp is carried by the turn's tool calls.
+    SpeechStarted(std::time::Instant),
+    SpeechStopped,
     TranscriptDelta(String),
     Transcript {
         /// Identity shared with the corresponding audio, when supplied.

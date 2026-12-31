@@ -79,7 +79,7 @@ async fn duplex_audio_text_interruption_and_teardown() {
         send(&mut peer, json!({"type":"response.output_audio_transcript.delta","delta":"hi"})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::TranscriptDelta("hi".into()));
         send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
-        assert_eq!(session.next().await.unwrap(), Event::Speech(true));
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted(_)));
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         session.input.send(Input::Truncate { item: "sound".into(), played_ms: 10 }).await.unwrap();
         assert_eq!(
@@ -104,20 +104,24 @@ async fn tools_execute_once_on_completed_responses_and_results_continue_the_turn
         let tool = json!({"type":"function_call","name":"jump","call_id":"job","arguments":"{}"});
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"cancelled","output":[tool]}})).await.unwrap();
-        let before = std::time::Instant::now();
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+        let Event::SpeechStarted(before) = session.next().await.unwrap() else { unreachable!("speech start") };
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
+        let cutoff = Instant::now();
         send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
-        assert_eq!(session.next().await.unwrap(), Event::Speech(false));
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
         send(&mut peer, json!({"type":"response.created","response":{"id":"next"}})).await.unwrap();
         send(&mut peer, json!({"type":"response.output_audio_transcript.done","item_id":"item-1","transcript":"OK"})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::Transcript { item: Some("item-1".into()), assistant: true, text: "OK".into() });
-        let announced = std::time::Instant::now();
+
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[tool]}})).await.unwrap();
         let Event::ToolCall { id, name, arguments, started: Some(started) } = session.next().await.unwrap() else {
             unreachable!("missing tool start")
         };
         assert_eq!((id.as_str(), name.as_str(), arguments), ("job", "jump", json!({})));
-        assert!((before..=announced).contains(&started));
+        assert_eq!(started, before);
+        assert!(started <= cutoff);
         session.input.send(Input::ToolResult { id: "job".into(), output: json!(true), respond: true }).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["item"], json!({"type":"function_call_output","call_id":"job","output":"true"}));
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
@@ -155,7 +159,7 @@ async fn stale_output_cannot_play_audio_or_release_a_different_responses_tool() 
     ] {
         state.handle(&event, &tx).await.unwrap();
     }
-    assert_eq!(rx.try_recv().unwrap(), Event::Speech(true));
+    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted(_)));
     assert_eq!(rx.try_recv().unwrap(), Event::Clear);
     assert!(rx.try_recv().is_err());
     assert!(state.delivered.is_empty());
@@ -164,16 +168,32 @@ async fn stale_output_cannot_play_audio_or_release_a_different_responses_tool() 
 #[tokio::test]
 async fn text_racing_a_vad_response_defers_only_the_response_request() {
     timeout(WITHIN, async {
-        let (session, mut peer) = connected().await;
-        session.input.send(Input::request("hello".into())).await.unwrap();
+        let (mut session, mut peer) = connected().await;
+        session.input.send(Input::Text { text: "task cancelled".into(), requested: None }).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+        let Event::SpeechStarted(start) = session.next().await.unwrap() else { unreachable!("speech start") };
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
         send(&mut peer, json!({"type":"response.created","response":{"id":"auto"}})).await.unwrap();
         send(&mut peer, json!({"type":"error","error":{"message":"Conversation already has an active response in progress: auto"}}))
             .await
             .unwrap();
-        send(&mut peer, json!({"type":"response.done","response":{"id":"auto","status":"completed"}})).await.unwrap();
+        let tool = |id: &str| json!({"type":"function_call","name":"background_agent","arguments":"{}","call_id":id});
+        send(&mut peer, json!({"type":"response.done","response":{"id":"auto","status":"completed","output":[tool("voice")]}}))
+            .await
+            .unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::ToolCall {started:Some(origin),..} if origin==start));
+        session.input.send(Input::ToolResult { id: "voice".into(), output: json!(true), respond: false }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
         assert_eq!(receive(&mut peer).await.unwrap(), json!({"type":"response.create"}));
+        send(&mut peer, json!({"type":"response.created","response":{"id":"retry"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.done","response":{"id":"retry","status":"completed","output":[tool("notice")]}}))
+            .await
+            .unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::ToolCall { started: None, .. }));
     })
     .await
     .unwrap();
@@ -235,7 +255,7 @@ async fn a_notification_cannot_authorize_work_and_duplicate_starts_cannot_undo_i
         state.handle(&event, &tx).await.unwrap();
     }
     assert!(matches!(rx.try_recv().unwrap(), Event::ToolCall { started: None, .. }));
-    assert_eq!(rx.try_recv().unwrap(), Event::Speech(true));
+    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted(_)));
     assert_eq!(rx.try_recv().unwrap(), Event::Clear);
     assert!(rx.try_recv().is_err());
 }

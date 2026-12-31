@@ -92,6 +92,7 @@ pub(super) struct Background {
     delegate: Delegate,
     job: Option<Job>,
     accept_after: Option<Instant>,
+    latest_speech: Option<Instant>,
 }
 
 pub(super) fn functions() -> [Value; 2] {
@@ -111,7 +112,7 @@ fn result(id: String, output: Value, respond: bool) -> Input {
 
 impl Background {
     pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
-        Self { device, delegate, job: None, accept_after: None }
+        Self { device, delegate, job: None, accept_after: None, latest_speech: None }
     }
 
     pub(super) fn disclosed(&mut self) {
@@ -132,8 +133,18 @@ impl Background {
         Some(result(job.id, json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}), false))
     }
 
+    pub(super) fn spoken(&mut self, at: Instant) -> Option<Input> {
+        self.latest_speech = Some(at);
+        self.interrupt()
+    }
+
     pub(super) fn interrupt(&mut self) -> Option<Input> {
-        if self.busy() { self.stop() } else { None }
+        if self.busy() {
+            self.device.stop();
+            self.cancel()
+        } else {
+            None
+        }
     }
 
     pub(super) fn stop(&mut self) -> Option<Input> {
@@ -171,8 +182,10 @@ impl Background {
         let reject = |reason: &str| json!({"error":reason});
         // response.done can arrive after cancellation or even after control
         // has been handed back. Never give such a response a fresh permit.
-        let permit =
-            started.filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff)).and_then(|at| self.device.response_permit(at));
+        let permit = started
+            .filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff))
+            .filter(|at| self.latest_speech.is_none_or(|latest| *at >= latest))
+            .and_then(|at| self.device.response_permit(at));
         let Some(permit) = permit else {
             return Some(result(id, reject("The device is unavailable. Do not retry."), false));
         };

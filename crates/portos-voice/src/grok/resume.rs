@@ -217,7 +217,7 @@ where
             done => return done,
         }
         emit(&events, Event::Clear).await?;
-        emit(&events, Event::Speech(false)).await?;
+        emit(&events, Event::SpeechStopped).await?;
         emit(&events, Event::Reconnecting(true)).await?;
         call.reset_playback();
 
@@ -311,7 +311,7 @@ mod tests {
             );
             drop(peer);
             assert_eq!(session.next().await.unwrap(), Event::Clear);
-            assert_eq!(session.next().await.unwrap(), Event::Speech(false));
+            assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
             assert_eq!(session.next().await.unwrap(), Event::Reconnecting(true));
             for _ in 0..80 {
                 session.input.send(Input::Audio(vec![0, 1])).await.unwrap();
@@ -334,7 +334,7 @@ mod tests {
             send(&mut peer, json!({"type":"response.created","response":{"id":"r2"}})).await.unwrap();
             send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[call]}})).await.unwrap();
             send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
-            assert_eq!(session.next().await.unwrap(), Event::Speech(false));
+            assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
 
             // After the reply was acknowledged, a later reconnect
             // must not submit the result or its response request again.
@@ -378,7 +378,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         drop(peer);
         assert_eq!(session.next().await.unwrap(), Event::Clear);
-        assert_eq!(session.next().await.unwrap(), Event::Speech(false));
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
         assert_eq!(session.next().await.unwrap(), Event::Reconnecting(true));
         for _ in 0..5 {
             let (id, mut peer) = rx.recv().await.unwrap();

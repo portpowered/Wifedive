@@ -399,7 +399,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                     id, output: json!({"error":"Wait for the automated assistant greeting to finish."}), respond: false,
                 })?,
                 Event::Clear => return Ok(false),
-                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::Speech(_) => {}
+                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted(_) | Event::SpeechStopped => {}
             },
             _ = clock.tick() => {
                 let now = Instant::now();
@@ -477,9 +477,13 @@ async fn talk(
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
                 Event::Audio { item, pcm } => playback.push(item, &pcm)?,
                 Event::Clear => playback.interrupt(&setup, &mut background, state, send)?,
-                Event::Speech(on) => {
-                    speaking = on;
-                    if on && let Some(cancelled) = background.as_mut().and_then(Background::interrupt) {
+                Event::SpeechStopped => {
+                    speaking = false;
+                    state.send_modify(|s| s.call.speech += 1);
+                }
+                Event::SpeechStarted(at) => {
+                    speaking = true;
+                    if let Some(cancelled) = background.as_mut().and_then(|agent| agent.spoken(at)) {
                         send(cancelled)?;
                         state.send_modify(|s| s.call.thinking = false);
                     }

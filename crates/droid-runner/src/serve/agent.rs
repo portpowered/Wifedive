@@ -123,7 +123,7 @@ impl VoiceDevice for Device {
     }
 
     fn clear_audio(&self) {
-        self.slot.cancel_tasks();
+        self.slot.barge_in();
     }
 
     fn greeting_drained(&self) -> Option<bool> {

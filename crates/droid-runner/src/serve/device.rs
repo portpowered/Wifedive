@@ -342,6 +342,14 @@ impl DeviceSlot {
         self.state().cancel();
     }
 
+    /// New speech invalidates a running action. Its own request was already
+    /// timestamped by the voice provider, so preserve the external cutoff.
+    pub(super) fn barge_in(&self) {
+        let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        permit.generation += 1;
+        self.state().cancel();
+    }
+
     pub(super) fn guard_motion(&self) {
         self.state().voice = Some(VoiceMotion::default());
     }

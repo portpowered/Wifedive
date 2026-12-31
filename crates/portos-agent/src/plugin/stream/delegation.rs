@@ -75,7 +75,8 @@ impl Work {
 
     pub(super) fn activity(&mut self, event: &super::Output) -> bool {
         match event {
-            super::Output::Speech(on) => self.speech = *on,
+            super::Output::SpeechStarted(_) => self.speech = true,
+            super::Output::SpeechStopped => self.speech = false,
             super::Output::Reconnecting(on) => self.reconnecting = *on,
             super::Output::Transcript { assistant: true, .. } => self.awaiting_speech = false,
             _ => {}

@@ -48,9 +48,9 @@ impl Provider for Fake {
                         let _ = device.hear(&[0; 960]);
                     }
                     if pcm.as_chunks::<2>().0.iter().any(|pair| i16::from_le_bytes(*pair) > 11_000) {
-                        events.send(Event::Speech(true)).await.unwrap();
+                        events.send(Event::SpeechStarted(Instant::now())).await.unwrap();
                         events.send(Event::Clear).await.unwrap();
-                        events.send(Event::Speech(false)).await.unwrap();
+                        events.send(Event::SpeechStopped).await.unwrap();
                     }
                     if pcm.iter().any(|b| *b != 0) {
                         self.heard.fetch_add(1, Ordering::Relaxed);
@@ -366,15 +366,27 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     assert_eq!(visit.rig.port_os.status(), Some(RunStatus::Paused));
     assert!(!visit.result("old").1);
     let during = Instant::now();
+    visit.send(Event::SpeechStarted(during));
+    visit.send(Event::Clear);
     visit.ask("held", "do something now");
     assert!(!visit.result("held").1);
     visit.rig.port_os.want(DesiredState::Running);
     visit.rig.pass(3 * SECOND);
     visit.rig.ready();
+    visit.send(Event::SpeechStopped);
     visit.late(Some(before));
     visit.late(Some(during));
     visit.late(None);
-    visit.ask("fresh", "inspect");
+    let fresh = Instant::now();
+    visit.send(Event::SpeechStarted(fresh));
+    visit.send(Event::Clear);
+    visit.send(Event::SpeechStopped);
+    visit.send(Event::ToolCall {
+        id: "fresh".into(),
+        name: "background_agent".into(),
+        arguments: json!({"task":"inspect"}),
+        started: Some(fresh),
+    });
     assert_eq!(visit.result("fresh"), (json!({"result":"New observation"}), true));
     let rig = visit.finish();
     assert_eq!(rig.moves(), 0);

@@ -255,7 +255,9 @@ struct State {
     active: bool,
     create: Option<Origin>,
     requested: Option<Origin>,
+    speaking: Option<Instant>,
     spoken: Option<Instant>,
+    competing_speech: Option<Instant>,
     announced: HashSet<String>,
     response: Option<String>,
     phase: Phase,
@@ -375,7 +377,13 @@ impl State {
                 let message = e["error"]["message"].as_str().or_else(|| e["error"].as_str()).unwrap_or_default();
                 if message.starts_with("Conversation already has an active response in progress:") {
                     self.active = true;
-                    let retry = self.requested.take().unwrap_or(Origin(self.started));
+                    let retry = self.requested.take().unwrap_or_else(|| {
+                        // The explicit request lost to automatic VAD. Keep
+                        // the user's spoken turn separate from the retry.
+                        let original = Origin(self.started);
+                        self.started = self.competing_speech.take();
+                        original
+                    });
                     self.request(retry);
                     return Ok(());
                 }
@@ -393,6 +401,7 @@ impl State {
                 self.calls.clear();
                 self.phase = Phase::Playing;
                 let spoken = self.spoken.take();
+                self.competing_speech = self.requested.and(spoken);
                 self.started = self.requested.take().map_or(spoken, |origin| origin.0);
                 self.response = response.map(str::to_owned);
                 self.active = true;
@@ -405,12 +414,16 @@ impl State {
                     self.phase = Phase::Interrupted;
                 }
                 self.calls.clear();
-                emit(events, Event::Speech(true)).await?;
+                // Keep the start, even if control changes during the silence
+                // before the server sends speech_stopped.
+                self.spoken = None;
+                let at = *self.speaking.get_or_insert_with(Instant::now);
+                emit(events, Event::SpeechStarted(at)).await?;
                 Event::Clear
             }
             "input_audio_buffer.speech_stopped" => {
-                self.spoken = Some(Instant::now());
-                Event::Speech(false)
+                self.spoken = self.speaking.take();
+                Event::SpeechStopped
             }
             "response.output_audio.delta" | "response.audio.delta" => {
                 let delta = e["delta"].as_str().or_else(|| e["data"].as_str()).ok_or(Error::Protocol)?;
