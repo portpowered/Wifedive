@@ -2094,7 +2094,9 @@ fn live_a_click_while_codex_starts_waits_then_says_why() {
     let (pid, child) = hung.lines().next().and_then(|l| l.split_once(' ')).unwrap();
     for (pid, what) in [(pid, "the Codex that did not start"), (child, "its child")] {
         let pid: u32 = pid.parse().unwrap();
-        wait_for(Duration::from_secs(1), &format!("{what} (pid {pid}) to be gone"), || (!alive(pid)).then_some(()));
+        // A busy Windows still lists one for a moment after its end, and takes its time to say so. One that was left
+        // would run for a minute.
+        wait_for(Duration::from_secs(10), &format!("{what} (pid {pid}) to be gone"), || (!alive(pid)).then_some(()));
     }
 }
 
