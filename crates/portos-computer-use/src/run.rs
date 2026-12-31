@@ -12,13 +12,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{OwnedMutexGuard, oneshot, watch};
 
 use crate::actions::{self, Action, Key, Modifier, MouseButton, PRESS_GAP_MS};
 use crate::backend::{BackendErrorKind, BackendResult, ComputerBackend, Input, NativeObservation, Point, ValidatedAction, WindowRef};
 use crate::{
-    Binding, Core, DEFAULT_SETTLE_MS, MAX_OBSERVATIONS_PER_SESSION, MAX_SETTLE_MS, SETTLE_STEP, Session, Signal, Takeover, backend_error,
-    encode, fail, lock, stale, str_field, window_json,
+    Binding, Core, DEFAULT_SETTLE_MS, Entry, MAX_OBSERVATIONS_PER_SESSION, MAX_SETTLE_MS, SETTLE_STEP, Session, Signal, Takeover,
+    backend_error, encode, fail, lock, stale, str_field, window_json,
 };
 
 /// How often a pause looks for the person's input. A stop wakes it at once.
@@ -40,6 +40,8 @@ pub(crate) struct Held {
     session: String,
     buttons: Vec<MouseButton>,
     keys: Vec<Key>,
+    /// A failed or interrupted release cannot be continued as a deliberate hold.
+    release_pending: bool,
     /// Counts the lists that started, so that a timer lets go only of what
     /// its own list left down.
     lists: u64,
@@ -47,7 +49,7 @@ pub(crate) struct Held {
 
 impl Held {
     fn is_empty(&self) -> bool {
-        self.buttons.is_empty() && self.keys.is_empty()
+        self.buttons.is_empty() && self.keys.is_empty() && !self.release_pending
     }
 }
 
@@ -79,6 +81,15 @@ impl Halt {
 struct After {
     settle: Option<Duration>,
     format: Option<String>,
+}
+
+/// One validated request, ready for the desktop writer.
+struct Batch {
+    id: String,
+    entry: Arc<Entry>,
+    list: Vec<Action>,
+    keep: u64,
+    after: After,
 }
 
 impl After {
@@ -115,7 +126,7 @@ fn invalid_observe(message: impl Into<String>) -> RpcError {
 impl<B: ComputerBackend> Core<B> {
     /// `observe`: the window it names, or else the allowed window in front,
     /// so that "what is on my screen?" is one call.
-    pub(super) async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
+    pub(super) async fn observe(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         let format = response_format(body)?;
         let (entry, mut s) = self.session(body).await?;
         let window = if body.get("windowId").is_some() {
@@ -182,49 +193,65 @@ impl<B: ComputerBackend> Core<B> {
         }
     }
 
-    /// `focus-window`: brings a window to the front.
-    pub(super) async fn focus(&self, body: &Value) -> Result<Value, RpcError> {
-        let (session, entry) = self.entry(body)?;
-        let s = self.locked(&session, &entry).await?;
-        let id = str_field(body, "windowId")?;
-        let _writer = self.input.lock().await;
-        let window = self.window(id, &s).await?;
-        entry.require_active(&s)?;
-        self.backend.focus(id).await.map_err(backend_error)?;
-        Ok(json!({"window": window_json(&window)}))
-    }
-
     /// `stop-actions`: ends the session's running list, and any that waits
     /// its turn, and answers once nothing of theirs is held.
-    pub(super) async fn stop_actions(&self, body: &Value) -> Result<Value, RpcError> {
+    pub(super) async fn stop_actions(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         let (id, entry) = self.entry(body)?;
         entry.signal.send_modify(|_| ());
         let _own = self.locked(&id, &entry).await?;
-        self.let_go_of(&id).await;
+        self.let_go_of(&id).await?;
         Ok(json!({}))
+    }
+
+    /// With the writer locked, only a deliberate hold in this session may carry over.
+    pub(super) async fn prepare_input(&self, session: &str) -> Result<(), RpcError> {
+        let release = {
+            let held = lock(&self.held);
+            held.release_pending || held.session != session
+        };
+        if release {
+            self.let_go().await?;
+        }
+        Ok(())
     }
 
     /// Lets go of what a session holds. Another session's list may be
     /// running; it let go of this one's when it started.
-    pub(super) async fn let_go_of(&self, session: &str) {
+    pub(super) async fn let_go_of(self: &Arc<Self>, session: &str) -> Result<(), RpcError> {
         let holds = |h: &Held| h.session == session && !h.is_empty();
         if holds(&lock(&self.held)) {
-            let _writer = self.input.lock().await;
+            let writer = self.input.clone().lock_owned().await;
             if holds(&lock(&self.held)) {
-                self.let_go().await;
+                // A timeout can drop the caller, even for an explicit stop.
+                // The OS release must finish before the next writer takes over.
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let _writer = writer;
+                    core.let_go().await
+                })
+                .await
+                .map_err(|_| fail(error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", "input release did not report its outcome"))??;
             }
         }
+        Ok(())
     }
 
     /// Lets go of everything held, with `input` locked. What a backend could
     /// not release stays on record, for the next try and for the answer.
-    pub(super) async fn let_go(&self) {
-        if lock(&self.held).is_empty() || self.backend.release_input().await.is_err() {
-            return;
+    pub(super) async fn let_go(&self) -> Result<(), RpcError> {
+        if lock(&self.held).is_empty() {
+            return Ok(());
         }
+        lock(&self.held).release_pending = true;
+        // Even a permission refusal here can leave earlier input down.
+        self.backend.release_input().await.map_err(|_| {
+            fail(error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", "could not confirm release of held keys or mouse buttons")
+        })?;
         let mut held = lock(&self.held);
         held.buttons.clear();
         held.keys.clear();
+        held.release_pending = false;
+        Ok(())
     }
 
     /// Lets go, after `keep`, of what this list left down, unless another
@@ -235,8 +262,9 @@ impl<B: ComputerBackend> Core<B> {
             tokio::time::sleep(keep).await;
             let Some(core) = core.upgrade() else { return };
             let _writer = core.input.lock().await;
-            if lock(&core.held).lists == list {
-                core.let_go().await;
+            let current = lock(&core.held).lists == list;
+            if current && let Err(error) = core.let_go().await {
+                eprintln!("computer use: {}", error.message);
             }
         });
     }
@@ -259,32 +287,82 @@ impl<B: ComputerBackend> Core<B> {
         let after = After::from_body(body)?;
         let window = b.window.clone();
 
-        let writer = self.input.lock().await;
-        if lock(&self.held).session != id {
-            self.let_go().await;
-        }
+        // Subscribe to stop and take both locks in the request's original
+        // order. Until now, dropping the request cannot strand any input.
+        let writer = self.input.clone().lock_owned().await;
+        let batch = Batch { id, entry, list, keep, after };
+        let core = self.clone();
+        let (caller, cancelled) = watch::channel(());
+        let (answer, response) = oneshot::channel();
+        // A JSON-RPC cancellation drops the request future. Only this task
+        // owns the running list, so an in-flight native operation finishes
+        // before cleanup, and before another request can take its place.
+        tokio::spawn(async move {
+            if answer.is_closed() {
+                return;
+            }
+            let mut run = Run {
+                core: &core,
+                window,
+                stop,
+                cancelled,
+                takeover: Takeover::default(),
+                session_ends: s.expires,
+                deadline: Instant::now() + WAIT_FOR_PERSON + Duration::from_millis(actions::MAX_DURATION_MS) + OVERHEAD,
+                pointer: None,
+                sent: false,
+                unknown: false,
+            };
+            let result = core.execute(&batch, &mut s, writer, &mut run).await;
+            let holding = keep > 0 && {
+                let held = lock(&core.held);
+                held.session == batch.id && !held.is_empty() && !held.release_pending
+            };
+            let _ = answer.send(result);
+            // Only hand a deliberate hold to the next list if the request
+            // received its result. A stop or the hold timer can always take
+            // over cleanup even when the caller isn't polling its reply.
+            if holding
+                && !run.claimed(keep).await
+                && let Err(error) = core.let_go_of(&batch.id).await
+            {
+                eprintln!("computer use: {}", error.message);
+            }
+        });
+        let result = response.await.map_err(|_| fail(error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", "computer input was interrupted"))?;
+        let _ = caller.send(());
+        result
+    }
+
+    async fn execute(
+        self: &Arc<Self>,
+        batch: &Batch,
+        s: &mut Session,
+        writer: OwnedMutexGuard<()>,
+        run: &mut Run<'_, B>,
+    ) -> Result<Value, RpcError> {
+        let Batch { id, entry, list, keep, after } = batch;
+        self.prepare_input(id).await?;
         {
             let mut held = lock(&self.held);
-            held.session.clone_from(&id);
+            held.session.clone_from(id);
             held.lists += 1;
         }
-        let mut run = Run {
-            core: self,
-            window,
-            stop,
-            takeover: Takeover::default(),
-            session_ends: s.expires,
-            deadline: Instant::now() + WAIT_FOR_PERSON + Duration::from_millis(actions::MAX_DURATION_MS) + OVERHEAD,
-            pointer: None,
-            sent: false,
-            unknown: false,
-        };
-        let (completed, halt) = run.all(&list).await;
-        let unknown = halt.is_some() && (run.sent || run.unknown);
-        if halt.is_some() || keep == 0 {
-            self.let_go().await;
+        let (completed, mut halt) = run.all(list).await;
+        let mut unknown = halt.is_some() && (run.sent || run.unknown);
+        if halt.is_some() || *keep == 0 || run.cancelled.has_changed().is_err() {
+            // A failed composite action (such as a click) can leave input
+            // held only in the backend. Preserve both the prefix and the
+            // original reason for a stop if cleanup also fails.
+            if run.unknown {
+                lock(&self.held).release_pending = true;
+            }
+            if self.let_go().await.is_err() {
+                unknown = true;
+                halt.get_or_insert(Halt::Failed);
+            }
         } else if !lock(&self.held).is_empty() {
-            self.let_go_after(Duration::from_millis(keep));
+            self.let_go_after(Duration::from_millis(*keep));
         }
         drop(writer);
 
@@ -299,7 +377,7 @@ impl<B: ComputerBackend> Core<B> {
         {
             let held = lock(&self.held);
             // Another session's list may have started since.
-            let own = held.session == id;
+            let own = &held.session == id;
             out["heldButtons"] = json!(if own { held.buttons.clone() } else { vec![] });
             out["heldKeys"] = json!(held.keys.iter().filter(|_| own).map(|k| &k.value).collect::<Vec<_>>());
         }
@@ -309,18 +387,24 @@ impl<B: ComputerBackend> Core<B> {
         if let Some(settle) = after.settle.filter(|_| halt != Some(Halt::SessionEnded)) {
             // Without a picture the answer still says what was done: a
             // failed capture (the window closed) must not hide that.
-            if entry.require_active(&s).is_ok() {
-                let seen = tokio::select! {
-                    biased;
-                    _ = run.stop.changed() => None,
-                    () = tokio::time::sleep_until(s.expires.into()) => None,
-                    capture = self.settled(&run.window.window_id, settle) => capture.ok(),
+            if entry.require_active(s).is_ok() {
+                let mut stop = run.stop.clone();
+                let expires = s.expires;
+                let capture = async {
+                    let seen = self.settled(&run.window.window_id, settle).await.ok()?;
+                    entry.require_active(s).ok()?;
+                    let observation = self.bind(s, seen, after.format.as_deref()).await.ok()?;
+                    entry.require_active(s).ok()?;
+                    Some(observation)
                 };
-                if let Some(seen) = seen
-                    && entry.require_active(&s).is_ok()
-                    && let Ok(observation) = self.bind(&mut s, seen, after.format.as_deref()).await
-                    && entry.require_active(&s).is_ok()
-                {
+                let observation = tokio::select! {
+                    biased;
+                    _ = run.cancelled.changed() => None,
+                    _ = stop.changed() => None,
+                    () = tokio::time::sleep_until(expires.into()) => None,
+                    observation = capture => observation,
+                };
+                if let Some(observation) = observation {
                     out["observation"] = observation;
                 }
             }
@@ -335,6 +419,8 @@ struct Run<'a, B> {
     /// The window as it was observed.
     window: WindowRef,
     stop: watch::Receiver<Signal>,
+    /// Closed when the caller disappears. Scoped to this list alone.
+    cancelled: watch::Receiver<()>,
     takeover: Takeover,
     session_ends: Instant,
     deadline: Instant,
@@ -348,6 +434,15 @@ struct Run<'a, B> {
 }
 
 impl<B: ComputerBackend> Run<'_, B> {
+    /// Only a caller that received the reply may continue a deliberate hold.
+    async fn claimed(&mut self, keep: u64) -> bool {
+        tokio::select! {
+            ack = self.cancelled.changed() => ack.is_ok(),
+            _ = self.stop.changed() => false,
+            () = tokio::time::sleep(Duration::from_millis(keep)) => false,
+        }
+    }
+
     /// How many actions were done for certain, and what ended the list early.
     async fn all(&mut self, list: &[Action]) -> (usize, Option<Halt>) {
         if let Err(halt) = self.wait_for_person().await {
@@ -415,7 +510,7 @@ impl<B: ComputerBackend> Run<'_, B> {
         if self.stop.borrow().ended || Instant::now() >= self.session_ends {
             return Err(Halt::SessionEnded);
         }
-        if signalled {
+        if signalled || self.cancelled.has_changed().is_err() {
             return Err(Halt::StopRequested);
         }
         if Instant::now() >= self.deadline {
@@ -460,6 +555,7 @@ impl<B: ComputerBackend> Run<'_, B> {
         let mut stop = self.stop.clone();
         tokio::select! {
             () = tokio::time::sleep(time) => {}
+            _ = self.cancelled.changed() => {}
             _ = stop.changed() => {}
         }
     }

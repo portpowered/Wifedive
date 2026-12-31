@@ -14,6 +14,7 @@ Each release also calls out every change to permissions, data retention, network
   devices and use explicitly permitted apps without a ChatGPT account.
 - `portos agent computer-access` and the Computer access panel grant or revoke individual
   applications for local MCP clients. macOS can open named apps and web pages within the grant.
+  The panel can take you to missing Mac privacy permissions and show the verified helper in Finder.
 - The headless runner shares the same voice and agent implementations. `GROK_VOICE` uses
   duplex audio. `GROK_AGENT` adds observations and guarded movement during one RTC visit.
 - **Computer use: lists of actions.** `computer-use/perform-actions` does up to 50 mouse and keyboard actions in order
@@ -138,6 +139,14 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- Grok account renewal has a separate timeout from the voice connection. The droid
+  shows progress while it checks the account. You can cancel before Wifedive sends
+  microphone audio to xAI.
+- Replacing the active Grok key or account in settings checks both the saved
+  configuration and the proposed changes before overwriting credentials.
+- Revoking desktop access can interrupt a busy worker even when all four sessions
+  are open. An unconfirmed stop or input release reports `OUTCOME_UNKNOWN`. A
+  worker that cannot stop a revoked session shuts down along with its other sessions.
 - A droid runner stopping during a slow device command or save shares one shutdown
   deadline across all steps and reserves time to report the end of its visit.
 - On macOS, the computer-use helper's own typing and clicks no longer
@@ -173,6 +182,9 @@ Each release also calls out every change to permissions, data retention, network
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
+
+- The macOS input helper checks that its worker is still running before posting new
+  input. A revoked session cannot hand held keys to a later task.
 
 - Selecting Grok authorizes direct connections to xAI for credential checks, speech and agent tasks. The agent
   plugin uses either the instance secret `xai-api-key` or a refreshable device authorization

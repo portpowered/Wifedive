@@ -68,9 +68,12 @@ impl Injector {
     /// # Errors
     /// The server refused the request.
     pub fn button(&mut self, number: u8, down: bool) -> io::Result<()> {
-        self.fake(if down { xproto::BUTTON_PRESS_EVENT } else { xproto::BUTTON_RELEASE_EVENT }, number, 0, 0)?;
-        hold(&mut self.held_buttons, number, down);
-        Ok(())
+        let sent = self.fake(if down { xproto::BUTTON_PRESS_EVENT } else { xproto::BUTTON_RELEASE_EVENT }, number, 0, 0);
+        // A lost reply can leave a press down. Only a confirmed release clears it.
+        if down || sent.is_ok() {
+            hold(&mut self.held_buttons, number, down);
+        }
+        sent
     }
 
     /// A keycode down or up.
@@ -78,9 +81,11 @@ impl Injector {
     /// # Errors
     /// The server refused the request.
     pub fn key(&mut self, keycode: u8, down: bool) -> io::Result<()> {
-        self.key_code(keycode, down)?;
-        hold(&mut self.held_keys, keycode, down);
-        Ok(())
+        let sent = self.key_code(keycode, down);
+        if down || sent.is_ok() {
+            hold(&mut self.held_keys, keycode, down);
+        }
+        sent
     }
 
     fn key_code(&self, keycode: u8, down: bool) -> io::Result<()> {
@@ -111,7 +116,7 @@ impl Injector {
     ///
     /// # Errors
     /// No key types it and no keycode is spare, or the server refused a request.
-    pub fn type_keysym(&self, keysym: u32) -> io::Result<Option<u8>> {
+    pub fn type_keysym(&mut self, keysym: u32) -> io::Result<Option<u8>> {
         let (place, borrowed) = if let Some(p) = self.keymap.find(keysym) {
             (p, None)
         } else {
@@ -125,12 +130,14 @@ impl Injector {
             (Place { keycode: spare, shift: false }, Some(spare))
         };
         let shift = if place.shift { self.keymap.find(SHIFT_L).map(|p| p.keycode) } else { None };
+        // Track even temporary presses so a failed key up can be released later.
+        let shift = shift.filter(|s| !self.held_keys.contains(s));
         if let Some(s) = shift {
-            self.key_code(s, true)?;
+            self.key(s, true)?;
         }
-        let tapped = self.key_code(place.keycode, true).and_then(|()| self.key_code(place.keycode, false));
+        let tapped = self.key(place.keycode, true).and_then(|()| self.key(place.keycode, false));
         if let Some(s) = shift {
-            self.key_code(s, false)?;
+            self.key(s, false)?;
         }
         tapped.map(|()| borrowed)
     }
@@ -148,16 +155,30 @@ impl Injector {
         !self.held_keys.is_empty() || !self.held_buttons.is_empty()
     }
 
-    /// Lets go of every key and button held down.
+    /// Best-effort cleanup for drop and callers without a response channel.
     pub fn release_all(&mut self) {
-        for k in std::mem::take(&mut self.held_keys) {
-            let _ = self.key_code(k, false);
-        }
-        for b in std::mem::take(&mut self.held_buttons) {
-            let _ = self.fake(xproto::BUTTON_RELEASE_EVENT, b, 0, 0);
-        }
-        let _ = self.conn.flush();
+        let _ = self.try_release_all();
     }
+
+    /// Attempts every release, keeping unconfirmed keys and buttons for another try.
+    ///
+    /// # Errors
+    /// A release or the final flush failed.
+    pub fn try_release_all(&mut self) -> io::Result<()> {
+        let keys = self.held_keys.clone();
+        let buttons = self.held_buttons.clone();
+        let keys_up = release_codes(&keys, |k| self.key(k, false));
+        let buttons_up = release_codes(&buttons, |b| self.button(b, false));
+        keys_up.and(buttons_up).and(self.conn.flush().map_err(x_error))
+    }
+}
+
+fn release_codes(held: &[u8], mut release: impl FnMut(u8) -> io::Result<()>) -> io::Result<()> {
+    let mut result = Ok(());
+    for &code in held.iter().rev() {
+        result = result.and(release(code));
+    }
+    result
 }
 
 impl Drop for Injector {
@@ -187,6 +208,23 @@ fn clamp16(v: i32) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failed_release_does_not_skip_the_rest() {
+        let mut attempted = Vec::new();
+        let mut held = vec![50, 38, 39];
+        let result = release_codes(&held.clone(), |code| {
+            attempted.push(code);
+            if code == 38 {
+                return Err(io::Error::other("release refused"));
+            }
+            hold(&mut held, code, false);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(attempted, [39, 38, 50]);
+        assert_eq!(held, [38]);
+    }
 
     #[test]
     fn held_codes_are_remembered_once_and_forgotten_on_release() {

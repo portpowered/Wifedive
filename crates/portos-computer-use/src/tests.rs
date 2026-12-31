@@ -15,6 +15,58 @@ mod in_process {
     }
 
     include!("tests/engine_suite.rs");
+
+    #[tokio::test]
+    async fn cleanup_runs_even_when_the_desktop_is_unavailable() {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let mut body = list(&id, &observe(&e, &id).await, json!([{"type":"KEY_DOWN","key":"Shift"}]));
+        body["keepHeldMs"] = json!(10_000);
+        e.computer_use("perform-actions", &body).await.unwrap();
+        fake.with_state(|s| {
+            s.unavailable = true;
+            s.unsupported = vec!["stop-actions".into(), "end-session".into()];
+        });
+        e.computer_use("stop-actions", &body).await.unwrap();
+        assert!(fake.with_state(|s| s.held.is_empty()));
+        e.computer_use("end-session", &body).await.unwrap();
+        assert!(e.sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn losing_the_desktop_does_not_hide_pending_input_from_session_end() {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let body = json!({"sessionId": id, "app": FIXTURE_APP});
+        let (_, entry) = e.entry(&body).unwrap();
+        let mut ended = entry.signal.subscribe();
+        let resume = Arc::new(tokio::sync::Notify::new());
+        fake.with_state(|s| s.pause_activation = Some(resume.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let unavailable = async {
+                until("a pending launch", &fake, |s| s.pause_activation.is_none()).await;
+                fake.with_state(|s| s.unavailable = true);
+                let err = e.computer_use("list-windows", &body).await.unwrap_err();
+                assert_eq!(reason(&err), "SESSION_UNAVAILABLE");
+            };
+            let revoke = async {
+                ended.changed().await.unwrap();
+                let mut again = entry.signal.subscribe();
+                let release = async {
+                    again.changed().await.unwrap();
+                    resume.notify_one();
+                };
+                let (result, ()) = tokio::join!(e.computer_use("end-session", &body), release);
+                result.unwrap();
+                assert_eq!(fake.with_state(|s| s.effects.len()), 1);
+            };
+            let (launch, (), ()) = tokio::join!(e.computer_use("open", &body), unavailable, revoke);
+            launch.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(e.sessions().is_empty());
+    }
 }
 
 mod over_helper_protocol {

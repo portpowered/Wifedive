@@ -35,8 +35,9 @@ headless use. The panel renders independently of the monitor refresh rate.
 
 ## Use Grok on your computer
 
-Use the **full desktop package** on Windows or macOS. Keep the companion
-`portos`, tray and plugins installed together. If you built the Mac app from
+Use the **full Port OS desktop package** on Windows or macOS. The standalone
+Skydive CLI archive lacks the droid. Keep `portos`, the tray and the plugins
+installed together. If you built the Mac app from
 source, run `sh scripts/install_wifedive_mac.sh --grok` to include them.
 The local development app opens the droid when double-clicked and uses
 `~/.portos-grok` by default. The full desktop package uses your normal
@@ -47,14 +48,17 @@ Port OS profile. Pass `--home PATH` to choose another.
    under **Talk to**. Your previous runtime stays selected until you save.
 2. Sign in with **X or Grok** and confirm the code on xAI's site. If the
    build offers only API keys, choose **API key** and verify an xAI key.
-   Neither path requires a ChatGPT account. Pick a voice, then **Save**.
-   The next time you run `wifedive grok`, it shows the droid without
-   starting a call. Use `wifedive grok --settings` to change your choices.
-3. In **Computer access**, select just the apps you want the droid to see
-   and control, acknowledge the scope and apply it. This permission covers
-   all local Port OS MCP clients. On Mac, check **Privacy & Security** for
-   Screen Recording and Accessibility access, then refresh the status.
-4. Open a new document in an approved app such as TextEdit. Type a request
+   Neither path requires a ChatGPT account. In first-time setup, choose your
+   character and click **Finish**. You can skip the practice call.
+3. Open **Droid settings…** or run `wifedive grok --settings`. Pick a voice
+   and speed, review **Background agent**, then **Save**. The next time you
+   run `wifedive grok`, it shows the droid without starting a call.
+4. In **Computer access**, select just the apps you want the droid to see
+   and control, acknowledge the scope and click **Allow selected apps**.
+   This permission covers all local Port OS MCP clients. On Mac, use the
+   shortcuts for any missing Screen Recording and Accessibility permissions
+   and choose **Check again**. Only you can grant access in System Settings.
+5. Open a new document in an approved app such as TextEdit. Type a request
    in **Ask Grok** and press **Enter**, or click the microphone and ask
    Grok to type a short line into the document. Click **Stop** to end the
    session. You can revoke access from the same panel at any time.

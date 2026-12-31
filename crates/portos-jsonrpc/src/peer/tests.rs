@@ -181,6 +181,33 @@ async fn timeout_is_reported_and_cleared() {
 }
 
 #[tokio::test]
+async fn priority_admission_is_bounded_and_only_a_sent_timeout_has_an_unknown_outcome() {
+    let limits = Limits { max_outgoing_inflight: 2, reserved_outgoing: 1, ..Limits::default() };
+    // No replies: exercise admission independently of a remote handler.
+    let (stream, _remote) = tokio::io::duplex(4096);
+    let (r, w) = tokio::io::split(stream);
+    let peer = Peer::spawn(r, w, "client", Arc::new(NoopHandler), limits);
+    let call = |name| peer.request_priority(name, Value::Null, Duration::from_millis(50));
+    let ordinary = peer.request("busy", Value::Null, None);
+    let priority = peer.request_priority("stop", Value::Null, Duration::from_secs(5));
+    tokio::select! {
+        biased;
+        result = ordinary => panic!("unexpected reply {result:?}"),
+        result = priority => panic!("unexpected reply {result:?}"),
+        () = async {
+            assert_eq!(peer.request("full", Value::Null, None).await, Err(CallError::Overloaded));
+            assert_eq!(peer.lock_pending().len(), 2);
+            assert_eq!(call("not sent").await, Err(CallError::Overloaded));
+            assert_eq!(peer.inner.next_id.load(Ordering::Relaxed), 2);
+        } => {}
+    }
+    let error = call("sent").await.unwrap_err();
+    assert_eq!(error.into_outcome_error().kind(), Some("OUTCOME_UNKNOWN"));
+    assert_eq!(peer.inner.next_id.load(Ordering::Relaxed), 3);
+    peer.close().await;
+}
+
+#[tokio::test]
 async fn incoming_capacity_is_bounded() {
     let limits = Limits { max_incoming_inflight: 1, ..Limits::default() };
     let (host, _worker) = pair(limits);

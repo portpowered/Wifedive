@@ -152,6 +152,7 @@ impl Actor {
         // to local devices through the droid's MCP connection.
         let avatar = self.presentation();
         let mut meter = crate::grok_usage::Meter::new(self.data.clone());
+        let mut checking_account = self.settings.grok_auth == "account";
         self.stream_task = Some(AbortOnDrop(tokio::spawn(async move {
             let notify = |event| done.send(Done::Stream { session: session.clone(), event });
             let mut work = Work::default();
@@ -159,8 +160,15 @@ impl Actor {
                 let (mut call, agent) = open(avatar).await?;
                 work = Work::new(agent);
                 let mut item = None;
+                let slow = tokio::time::sleep(std::time::Duration::from_secs(3));
+                tokio::pin!(slow);
                 loop {
                     tokio::select! {
+                        () = &mut slow, if checking_account => {
+                            checking_account = false;
+                            let ready_ms = grok::profile::AccountVoice::READY_TIMEOUT.as_millis();
+                            socket.send(text(json!({"type":"preparing","ready_ms":ready_ms}))).await?;
+                        }
                         result = work.completion() => {
                             enqueue(&call, result)?;
                             notify(Update::Working(work.active())).await.map_err(|_| Error::Disconnected)?;
@@ -171,6 +179,9 @@ impl Actor {
                         }
                         output = call.next() => {
                             let output = output?;
+                            if matches!(output, Output::Ready) {
+                                checking_account = false;
+                            }
                             meter.observe(&output);
                             let event = relay(&mut socket, &call, &gestures, &mut item, &mut work, output).await?;
                             if let Some(event) = event {

@@ -39,6 +39,24 @@ supplies per-visit settings and disables search and resumption. The speech
 WebSocket carries audio and text. An authorized image goes to a separate
 agent turn only.
 
+### Desktop voice startup
+
+The authenticated local `/v1/voice` WebSocket normally sends `{"type":"ready"}`
+when the microphone can start streaming. If an account call is still opening
+after three seconds, the worker first sends
+`{"type":"preparing","ready_ms":160000}`. This message contains only the
+startup budget. The avatar shows connection progress and extends its local
+timer once. It sends no audio or text until `ready`. Closing the call cancels
+the wait. Discovery is cancellable. Once a refresh request goes to xAI,
+the worker finishes saving any rotated grant privately. Its normal shutdown
+allows 35 seconds for an in-flight exchange and the atomic save. A forced
+kill or power loss during rotation can still require another sign-in.
+
+An account lookup allows 65 seconds for a concurrent rotation or a refresh.
+Each socket handshake has its own 10-second limit. Only a 401 permits a
+second lookup and handshake, followed by up to 10 seconds for session setup.
+API keys keep a single 10-second limit for lookup and handshake.
+
 ## Background tasks
 
 The [Grok agent](../../crates/portos-voice/src/grok/agent.rs) uses the

@@ -55,6 +55,9 @@ pub struct Limits {
     pub max_frame_bytes: usize,
     pub max_incoming_inflight: usize,
     pub max_outgoing_inflight: usize,
+    /// Slots within that limit reserved for [`Peer::request_priority`].
+    /// At least one slot remains available for ordinary requests.
+    pub reserved_outgoing: usize,
     pub outbound_queue: usize,
     /// At end of input, answer the requests already read before closing,
     /// instead of abandoning them. For stdio servers, whose client may
@@ -76,6 +79,7 @@ impl Default for Limits {
             max_frame_bytes: 1024 * 1024,
             max_incoming_inflight: 32,
             max_outgoing_inflight: 32,
+            reserved_outgoing: 0,
             outbound_queue: 256,
             answer_before_close: false,
             cancel_method: None,
@@ -147,6 +151,7 @@ struct Inner {
     out_tx: mpsc::Sender<String>,
     pending: Pending,
     outgoing_slots: Semaphore,
+    ordinary_slots: Option<Semaphore>,
     shutdown: CancellationToken,
     writer: Mutex<Option<JoinHandle<()>>>,
     reader: Mutex<Option<JoinHandle<()>>>,
@@ -176,12 +181,15 @@ impl Peer {
     {
         let (out_tx, out_rx) = mpsc::channel(limits.outbound_queue.max(1));
         let shutdown = CancellationToken::new();
+        let total = limits.max_outgoing_inflight.max(1);
+        let ordinary = total.saturating_sub(limits.reserved_outgoing).max(1);
         let inner = Arc::new(Inner {
             prefix: prefix.into(),
             next_id: AtomicU64::new(0),
             out_tx,
             pending: Mutex::new(HashMap::new()),
-            outgoing_slots: Semaphore::new(limits.max_outgoing_inflight.max(1)),
+            outgoing_slots: Semaphore::new(total),
+            ordinary_slots: (ordinary < total).then(|| Semaphore::new(ordinary)),
             shutdown: shutdown.clone(),
             writer: Mutex::new(None),
             reader: Mutex::new(None),
@@ -205,17 +213,47 @@ impl Peer {
         if self.is_closed() {
             return Err(CallError::NotSent);
         }
+        let _ordinary = self.inner.ordinary_slots.as_ref().map(Semaphore::try_acquire).transpose().map_err(|_| CallError::Overloaded)?;
         let _slot = self.inner.outgoing_slots.try_acquire().map_err(|_| CallError::Overloaded)?;
+        let queue = self.inner.out_tx.reserve().await.map_err(|_| CallError::NotSent)?;
+        self.send_request(queue, method, params, timeout).await
+    }
+
+    /// A control request may use any slot, including the reserved ones.
+    /// Wait for capacity in FIFO order, counting admission against the same
+    /// budget as the reply. An admission timeout is safe to report as
+    /// overload: nothing has been enqueued. Never resend a timed-out call.
+    pub async fn request_priority(&self, method: &str, params: Value, within: Duration) -> Result<Value, CallError> {
+        let started = tokio::time::Instant::now();
+        let admission = async {
+            let slot = self.inner.outgoing_slots.acquire().await.map_err(|_| CallError::NotSent)?;
+            let queue = self.inner.out_tx.reserve().await.map_err(|_| CallError::NotSent)?;
+            Ok::<_, CallError>((slot, queue))
+        };
+        let (_slot, queue) = tokio::select! {
+            () = self.closed() => return Err(CallError::NotSent),
+            result = tokio::time::timeout(within, admission) => result.map_err(|_| CallError::Overloaded)??,
+        };
+        let left = within.checked_sub(started.elapsed()).filter(|d| !d.is_zero()).ok_or(CallError::Overloaded)?;
+        self.send_request(queue, method, params, Some(left)).await
+    }
+
+    async fn send_request(
+        &self,
+        queue: mpsc::Permit<'_, String>,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, CallError> {
+        if self.is_closed() {
+            return Err(CallError::NotSent);
+        }
         let n = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let id = Id::Str(format!("{}:{n}", self.inner.prefix));
         let key = id.key();
         let (tx, rx) = oneshot::channel();
         self.lock_pending().insert(key.clone(), tx);
-        let line = encode_request(&id, method, &params);
-        if self.inner.out_tx.send(line).await.is_err() {
-            self.lock_pending().remove(&key);
-            return Err(CallError::NotSent);
-        }
+        queue.send(encode_request(&id, method, &params));
         let wait = async {
             tokio::select! {
                 r = rx => r.map_err(|_| CallError::Closed),

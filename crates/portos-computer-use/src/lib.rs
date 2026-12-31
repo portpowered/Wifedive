@@ -219,7 +219,7 @@ pub struct Core<B> {
     /// One writer per desktop (contract C08): input from every session goes
     /// through this lock, in arrival order, from the final check against
     /// the live window to the end of the injection.
-    input: tokio::sync::Mutex<()>,
+    input: Arc<tokio::sync::Mutex<()>>,
     /// What `perform-actions` left down. Changed only with `input` locked.
     held: Mutex<run::Held>,
     /// The host connection, for `responseFormat: URL` media.
@@ -254,7 +254,7 @@ impl<B: ComputerBackend> Engine<B> {
             settings,
             stopping: AtomicBool::new(false),
             sessions: Mutex::default(),
-            input: tokio::sync::Mutex::new(()),
+            input: Arc::default(),
             held: Mutex::default(),
             host,
         };
@@ -269,53 +269,77 @@ impl<B: ComputerBackend> Core<B> {
 
     fn entry(&self, body: &Value) -> Result<(String, Arc<Entry>), RpcError> {
         let id = str_field(body, "sessionId")?.to_owned();
-        let entry = self.sessions().get(&id).cloned();
+        let entry = self.sessions().get(&id).filter(|e| !e.signal.borrow().ended).cloned();
         entry.map(|e| (id, e)).ok_or_else(|| fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "no such session; start a new one"))
     }
 
     /// Locks a live session: one operation at a time per session.
-    async fn session(&self, body: &Value) -> Result<(Arc<Entry>, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
+    async fn session(self: &Arc<Self>, body: &Value) -> Result<(Arc<Entry>, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
         let (id, entry) = self.entry(body)?;
         let guard = self.locked(&id, &entry).await?;
         Ok((entry, guard))
     }
 
-    async fn locked(&self, id: &str, entry: &Entry) -> Result<tokio::sync::OwnedMutexGuard<Session>, RpcError> {
+    async fn locked(self: &Arc<Self>, id: &str, entry: &Entry) -> Result<tokio::sync::OwnedMutexGuard<Session>, RpcError> {
         let guard = entry.state.clone().lock_owned().await;
         if let Err(error) = entry.require_active(&guard) {
             drop(guard);
-            self.end(id).await;
+            self.end(id).await?;
             return Err(error);
         }
         Ok(guard)
     }
 
-    /// Ends a session: its running actions stop, and what they held is let
-    /// go before this returns.
-    async fn end(&self, id: &str) {
-        let entry = self.sessions().remove(id);
+    /// Revoke before waiting. Concurrent callers must all wait for running
+    /// actions to stop, even if another caller already sent the signal.
+    async fn end(self: &Arc<Self>, id: &str) -> Result<(), RpcError> {
+        let entry = self.sessions().get(id).cloned();
         if let Some(entry) = entry {
             entry.end();
-            let _running = entry.state.lock().await;
-            self.let_go_of(id).await;
+            self.wait_for_session(id, &entry).await;
         }
+        // An earlier end may have revoked the session but failed to release
+        // its input. Retry only that cleanup, never any action.
+        let released = self.let_go_of(id).await;
         self.unwatch_when_idle().await;
+        released
+    }
+
+    // Keep a revoked entry reachable until its last native operation has
+    // finished. A concurrent end-session must wait for that operation too.
+    async fn wait_for_session(&self, id: &str, entry: &Arc<Entry>) {
+        let _running = entry.state.lock().await;
+        let mut sessions = self.sessions();
+        if sessions.get(id).is_some_and(|current| Arc::ptr_eq(current, entry)) {
+            sessions.remove(id);
+        }
     }
 
     /// An app grant can be replaced with another while a list has a key down.
     /// Signal every entry before waiting for any one of them. Otherwise an
     /// operation waiting on the desktop could run as its predecessor stops.
-    async fn shutdown(&self) {
-        self.stopping.store(true, Ordering::Release);
-        let entries: Vec<_> = self.sessions().drain().map(|(_, e)| e).collect();
-        for entry in &entries {
+    async fn revoke_all(self: &Arc<Self>) -> Result<(), RpcError> {
+        let entries = self.sessions().clone();
+        for entry in entries.values() {
             entry.end();
         }
-        for entry in entries {
-            drop(entry.state.lock().await);
+        let mut result = Ok(());
+        for (id, entry) in entries {
+            self.wait_for_session(&id, &entry).await;
+            result = result.and(self.let_go_of(&id).await);
+        }
+        result
+    }
+
+    async fn shutdown(self: &Arc<Self>) {
+        self.stopping.store(true, Ordering::Release);
+        if let Err(error) = self.revoke_all().await {
+            eprintln!("computer use: {}", error.message);
         }
         let _writer = self.input.lock().await;
-        self.let_go().await;
+        if let Err(error) = self.let_go().await {
+            eprintln!("computer use: {}", error.message);
+        }
         self.backend.watch_person(false).await;
     }
 
@@ -329,11 +353,13 @@ impl<B: ComputerBackend> Core<B> {
     /// nothing was sent, so this is an admission failure, not an unknown
     /// outcome. Sessions do not survive it (contract §4: no automatic resume
     /// after helper replacement).
-    fn admit(&self) -> Result<(), RpcError> {
+    async fn admit(self: &Arc<Self>) -> Result<(), RpcError> {
         if self.backend.interactive_session_available() {
             return Ok(());
         }
-        self.sessions().drain().for_each(|(_, e)| e.end());
+        let released = self.revoke_all().await;
+        self.unwatch_when_idle().await;
+        released?;
         Err(fail(
             error_codes::UNAVAILABLE,
             "SESSION_UNAVAILABLE",
@@ -440,7 +466,7 @@ impl<B: ComputerBackend> Core<B> {
     }
 
     /// `snapshot/get-snapshot`: the whole display, only when allowed.
-    pub async fn get_snapshot(&self, body: &Value) -> Result<Value, RpcError> {
+    pub async fn get_snapshot(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         if !self.settings.allow_display_capture {
             return Err(fail(
                 error_codes::DENIED,
@@ -448,7 +474,7 @@ impl<B: ComputerBackend> Core<B> {
                 "full-display capture is off; set allow_display_capture = true in this instance, or use a computer-use session",
             ));
         }
-        self.admit()?;
+        self.admit().await?;
         let cap = self.backend.capture_display().await.map_err(backend_error)?;
         let image = self.media(&cap.image, body.get("responseFormat").and_then(Value::as_str)).await?;
         Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
@@ -456,6 +482,16 @@ impl<B: ComputerBackend> Core<B> {
 
     /// One `computer-use` message.
     pub async fn computer_use(self: &Arc<Self>, name: &str, body: &Value) -> Result<Value, RpcError> {
+        // Cleanup is owned by the engine. It must reach a running action
+        // even if a helper is gone or busy checking desktop permissions.
+        match name {
+            "end-session" => {
+                self.end(str_field(body, "sessionId")?).await?;
+                return Ok(json!({}));
+            }
+            "stop-actions" => return self.stop_actions(body).await,
+            _ => {}
+        }
         if !self.backend.capabilities().operations.iter().any(|o| o == name) {
             let message = if actions::RETIRED.contains(&name) {
                 format!("computer-use/{name} is now an action of computer-use/perform-actions")
@@ -464,16 +500,9 @@ impl<B: ComputerBackend> Core<B> {
             };
             return Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", message));
         }
-        self.admit()?;
+        self.admit().await?;
         match name {
             "start-session" => self.start_session(body).await,
-            // Both reach a session whose actions are running, so neither
-            // waits for it before asking it to stop.
-            "end-session" => {
-                self.end(str_field(body, "sessionId")?).await;
-                Ok(json!({}))
-            }
-            "stop-actions" => self.stop_actions(body).await,
             "list-windows" => self.list_windows(body).await,
             "open" => self.open(body).await,
             "focus-window" => self.focus(body).await,
@@ -484,7 +513,7 @@ impl<B: ComputerBackend> Core<B> {
     }
 
     /// Every allowed window, the one in front first.
-    async fn list_windows(&self, body: &Value) -> Result<Value, RpcError> {
+    async fn list_windows(self: &Arc<Self>, body: &Value) -> Result<Value, RpcError> {
         let (entry, s) = self.session(body).await?;
         let windows = self.backend.all_windows().await.map_err(backend_error)?;
         entry.require_active(&s)?;
@@ -541,7 +570,7 @@ impl<B: ComputerBackend> Core<B> {
         // knowing whether the person is busy.
         self.backend.watch_person(true).await;
         if self.stopping.load(Ordering::Acquire) {
-            self.end(&id).await;
+            self.end(&id).await?;
             return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the computer-use worker stopped"));
         }
         self.end_after(&id, ttl);
@@ -582,8 +611,8 @@ impl<B: ComputerBackend> Core<B> {
             let Some(core) = core.upgrade() else { return };
             // The ID may name a newer session by now.
             let same = core.sessions().get(&id).is_some_and(|e| std::ptr::eq(Arc::as_ptr(e), entry.as_ptr()));
-            if same {
-                core.end(&id).await;
+            if same && let Err(error) = core.end(&id).await {
+                eprintln!("computer use: {}", error.message);
             }
         });
     }

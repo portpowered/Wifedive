@@ -176,7 +176,7 @@ impl Runtime {
         };
         for (id, worker) in stopping {
             tracing::info!(instance = %id, "stopping idle on-demand instance");
-            worker.stop().await;
+            self.stop_retiring_worker(worker).await;
             let mut records = self.records.write().await;
             if let Some(r) = records.get_mut(&id).filter(|r| r.status == InstanceStatus::Stopping) {
                 r.status = InstanceStatus::Idle;

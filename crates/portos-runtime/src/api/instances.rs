@@ -22,7 +22,7 @@ impl LocalApi {
         // leaves it to the next runtime that starts.
         let applied = changed && rt.is_serving();
         if applied {
-            rt.reconcile(None).await.map_err(config_error)?;
+            self.apply_config().await?;
         }
         Ok(json!({"instance": p.instance, "enabled": enabled, "changed": changed, "applied": applied}))
     }
@@ -33,7 +33,9 @@ impl LocalApi {
         if !rt.is_serving() {
             return Err(RpcError::new(error_codes::UNAVAILABLE, "only a daemon or app-server restarts instances"));
         }
-        rt.restart_instance(&p.instance).await?;
+        let result = rt.restart_instance(&p.instance).await;
+        rt.check_mcp_cleanup()?;
+        result?;
         Ok(json!({"instance": p.instance}))
     }
 
@@ -71,7 +73,7 @@ impl LocalApi {
         };
         let applied = changed && rt.is_serving();
         if applied {
-            rt.reconcile(None).await.map_err(config_error)?;
+            self.apply_config().await?;
         }
         Ok(json!({"instance": instance, "file": file.display().to_string(), "changed": changed, "applied": applied}))
     }

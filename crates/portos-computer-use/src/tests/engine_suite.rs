@@ -419,6 +419,87 @@ async fn held_input_is_let_go_unless_it_is_kept() {
     assert!(fake.with_state(|s| s.held.is_empty()));
 }
 
+#[tokio::test]
+async fn a_failed_release_revokes_the_session_and_can_be_cleaned_up_later() {
+    let (e, fake) = engine(allowed()).await;
+    let id = session(&e).await;
+    let body = json!({"sessionId": id});
+    let down = json!([{"type": "KEY_DOWN", "key": "Shift"}, {"type": "BUTTON_DOWN"}]);
+    let mut keep = list(&id, &observe(&e, &id).await, down);
+    keep["keepHeldMs"] = json!(10_000);
+    assert_eq!(done(&e.computer_use("perform-actions", &keep).await.unwrap()), ("COMPLETED", 2, ""));
+    fake.with_state(|s| s.release_error = Some(BackendErrorKind::Permission));
+    for message in ["stop-actions", "end-session", "end-session"] {
+        let error = e.computer_use(message, &body).await.unwrap_err();
+        assert_eq!((error.code, error.kind(), reason(&error)), (error_codes::OUTCOME_UNKNOWN, Some("OUTCOME_UNKNOWN"), "OUTCOME_UNKNOWN"));
+        assert_eq!(fake.with_state(|s| s.held.clone()), ["shift", "Left"]);
+    }
+    assert!(!fake.with_state(|s| s.watched));
+    assert_eq!(reason(&e.computer_use("perform-actions", &keep).await.unwrap_err()), "SESSION_EXPIRED");
+    fake.with_state(|s| s.release_error = None);
+    e.computer_use("end-session", &body).await.unwrap();
+    assert!(fake.with_state(|s| s.held.is_empty()));
+    assert_eq!(fake.with_state(|s| s.effects.clone()), ["KeyDown(\"shift\")", "ButtonDown(Left)", "release"]);
+}
+
+#[tokio::test]
+async fn unconfirmed_cleanup_preserves_the_prefix_and_blocks_further_input() {
+    let (e, fake) = engine(allowed()).await;
+    let id = session(&e).await;
+    let o = observe(&e, &id).await;
+    fake.with_state(|s| s.release_error = Some(BackendErrorKind::Failed));
+    let result = act(&e, &id, &o, json!([click(), {"type": "KEY_DOWN", "key": "Shift"}])).await;
+    assert_eq!(done(&result), ("UNKNOWN", 2, "FAILED"));
+    assert_eq!(result["heldKeys"], json!(["Shift"]));
+    let other = session(&e).await;
+    for sid in [&id, &other] {
+        for (message, body) in [
+            ("perform-actions", list(sid, &observe(&e, sid).await, json!([click()]))),
+            ("open", json!({"sessionId": sid, "app": FIXTURE_APP})),
+            ("focus-window", json!({"sessionId": sid, "windowId": "win-1"})),
+        ] {
+            assert_eq!(e.computer_use(message, &body).await.unwrap_err().code, error_codes::OUTCOME_UNKNOWN);
+        }
+    }
+    assert_eq!(fake.with_state(|s| (s.effects.len(), s.counter)), (2, 1));
+    fake.with_state(|s| s.release_error = None);
+    e.computer_use("stop-actions", &json!({"sessionId": id})).await.unwrap();
+    assert!(fake.with_state(|s| s.held.is_empty()), "the failed handoff left the hold with its owner");
+    assert_eq!(done(&act(&e, &id, &o, json!([click()])).await), ("COMPLETED", 1, ""));
+    assert_eq!(fake.with_state(|s| s.counter), 2);
+}
+
+#[tokio::test]
+async fn failed_cleanup_during_revocation_keeps_the_stop_reason() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    fake.with_state(|s| s.release_error = Some(BackendErrorKind::Permission));
+    let long = json!([{"type": "KEY_DOWN", "key": "Shift"}, {"type": "WAIT", "durationMs": 10_000}, click()]);
+    let (result, ()) = tokio::join!(act(&e, &sid, &o, long), async {
+        until("the key to go down", &fake, |s| !s.held.is_empty()).await;
+        let error = e.computer_use("end-session", &json!({"sessionId": sid})).await.unwrap_err();
+        assert_eq!(error.code, error_codes::OUTCOME_UNKNOWN);
+    });
+    assert_eq!(done(&result), ("UNKNOWN", 1, "SESSION_ENDED"));
+    assert_eq!(fake.with_state(|s| s.counter), 0);
+    fake.with_state(|s| s.release_error = None);
+    e.shutdown().await;
+    assert!(fake.with_state(|s| s.held.is_empty()));
+}
+
+#[tokio::test]
+async fn an_interrupted_click_can_leave_a_button_held_only_in_the_backend() {
+    let (e, fake) = engine(allowed()).await;
+    let id = session(&e).await;
+    let o = observe(&e, &id).await;
+    fake.with_state(|s| s.interrupt_click = true);
+    let result = act(&e, &id, &o, json!([click(), click()])).await;
+    assert_eq!(done(&result), ("UNKNOWN", 0, "FAILED"));
+    assert!(fake.with_state(|s| s.held.is_empty()));
+    assert_eq!(fake.with_state(|s| s.effects.len()), 2, "only the interrupted click and a release");
+}
+
 /// `stop-actions` and `end-session` reach a list that is running, and answer
 /// once nothing of it is held.
 #[tokio::test]
@@ -442,6 +523,142 @@ async fn a_running_list_can_be_stopped() {
             assert_eq!(done(&act(&e, &sid, &o, json!([click()])).await), ("COMPLETED", 1, ""));
         }
     }
+}
+
+/// The SDK drops the handler future on request/cancel, including a host
+/// timeout. This must not drop an input in flight or leave a modifier down.
+#[tokio::test]
+async fn a_cancelled_request_finishes_only_the_current_input_and_releases_it() {
+    for in_flight in [false, true] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let o = observe(&e, &id).await;
+        let mut body = list(&id, &o, json!([{"type":"KEY_DOWN","key":"Shift"}, {"type":"WAIT","durationMs":10_000}, click()]));
+        body["keepHeldMs"] = json!(10_000);
+        if in_flight {
+            fake.with_state(|s| s.act_delay_ms = 100);
+        }
+        tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::select! {
+                result = e.computer_use("perform-actions", &body) => assert!(result.is_err(), "list finished before cancellation"),
+                () = until("a key press", &fake, |s| !s.held.is_empty() || (in_flight && s.injecting > 0)) => {}
+            }
+            if in_flight {
+                // Even an immediate end must wait for the outstanding press and its release.
+                e.computer_use("end-session", &json!({"sessionId":id})).await.unwrap();
+            } else {
+                until("automatic cleanup after cancellation", &fake, |s| s.held.is_empty()).await;
+            }
+        })
+        .await
+        .unwrap();
+        fake.with_state(|s| {
+            assert!(s.held.is_empty() && s.injecting == 0);
+            assert_eq!(s.effects, ["KeyDown(\"shift\")", "release"]);
+        });
+        if !in_flight {
+            assert_eq!(done(&act(&e, &id, &o, json!([click()])).await), ("COMPLETED", 1, ""));
+            assert_eq!(fake.with_state(|s| s.counter), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_before_the_task_runs_or_stopping_immediately_prevents_input() {
+    let (e, fake) = engine(allowed()).await;
+    let id = session(&e).await;
+    let o = observe(&e, &id).await;
+    let body = list(&id, &o, json!([click()]));
+    // Poll once, then drop the caller before the spawned task gets a turn.
+    tokio::select! {
+        biased;
+        result = e.computer_use("perform-actions", &body) => assert!(result.is_err(), "ran synchronously"),
+        () = std::future::ready(()) => {}
+    }
+    let (_, entry) = e.entry(&body).unwrap();
+    let prior = tokio::time::timeout(Duration::from_secs(3), entry.state.lock()).await.unwrap();
+    drop(prior);
+    assert!(fake.with_state(|s| s.effects.is_empty()));
+    let stop = json!({"sessionId":id});
+    let (result, stopped) = tokio::join!(biased; e.computer_use("perform-actions", &body), e.computer_use("stop-actions", &stop));
+    stopped.unwrap();
+    assert_eq!(done(&result.unwrap()), ("STOPPED", 0, "STOP_REQUESTED"));
+    assert!(fake.with_state(|s| s.effects.is_empty()));
+}
+
+#[tokio::test]
+async fn an_unread_reply_cannot_delay_a_stop_or_session_end() {
+    for message in ["stop-actions", "end-session"] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let mut body = list(&id, &observe(&e, &id).await, json!([{"type":"KEY_DOWN","key":"Shift"}]));
+        body["keepHeldMs"] = json!(10_000);
+        let mut request = Box::pin(e.computer_use("perform-actions", &body));
+        tokio::select! {
+            biased;
+            result = &mut request => assert!(result.is_err(), "ran synchronously"),
+            () = std::future::ready(()) => {}
+        }
+        // Leave the caller parked after dispatch, even when the reply is ready.
+        tokio::time::timeout(Duration::from_secs(4), async {
+            until("a held key", &fake, |s| !s.held.is_empty()).await;
+            drop(e.input.lock().await);
+            e.computer_use(message, &json!({"sessionId":id})).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(fake.with_state(|s| s.held.is_empty()));
+        drop(request);
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_cleanup_cannot_drop_an_in_flight_release() {
+    for name in ["end-session", "stop-actions"] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        let mut body = list(&id, &observe(&e, &id).await, json!([{"type":"KEY_DOWN","key":"Shift"}]));
+        body["keepHeldMs"] = json!(10_000);
+        e.computer_use("perform-actions", &body).await.unwrap();
+        let resume = Arc::new(tokio::sync::Notify::new());
+        fake.with_state(|s| s.pause_release = Some(resume.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = e.computer_use(name, &body) => panic!("release did not pause: {result:?}"),
+                () = until("a pending release", &fake, |s| s.pause_release.is_none()) => {}
+            }
+            assert!(e.input.try_lock().is_err());
+            resume.notify_one();
+            drop(e.input.lock().await);
+            assert!(fake.with_state(|s| s.held.is_empty()));
+            e.computer_use("end-session", &body).await.unwrap();
+            assert_eq!(fake.with_state(|s| s.effects.clone()), ["KeyDown(\"shift\")", "release"]);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_observe_after_releases_an_unclaimed_hold() {
+    let (e, fake) = engine(allowed()).await;
+    let id = session(&e).await;
+    let mut body = list(&id, &observe(&e, &id).await, json!([{"type":"KEY_DOWN","key":"Shift"}]));
+    body["keepHeldMs"] = json!(10_000);
+    body["observeAfter"] = json!({"settleMs":0});
+    let resume = Arc::new(tokio::sync::Notify::new());
+    fake.with_state(|s| s.pause_capture = Some(resume.clone()));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::select! {
+            result = e.computer_use("perform-actions", &body) => assert!(result.is_err(), "capture did not pause"),
+            () = until("a pending capture", &fake, |s| s.pause_capture.is_none()) => {}
+        }
+        until("release of the unclaimed hold", &fake, |s| s.held.is_empty()).await;
+    })
+    .await
+    .unwrap();
+    resume.notify_one();
+    assert_eq!(fake.with_state(|s| s.effects.clone()), ["KeyDown(\"shift\")", "release"]);
 }
 
 /// A list stopped in the middle of an action that already sent something
@@ -681,12 +898,46 @@ async fn ending_a_session_cancels_open_and_focus_waiting_for_the_desktop() {
                 ended.changed().await.unwrap();
                 drop(writer);
             };
-            tokio::join!(e.end(&id), release);
+            let (ended, ()) = tokio::join!(e.end(&id), release);
+            ended.unwrap();
         };
         let run = async { tokio::join!(e.computer_use(operation, &body), cancel) };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
         assert_eq!(reason(&result.unwrap_err()), "SESSION_EXPIRED");
         assert!(fake.with_state(|s| s.effects.is_empty()));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_activation_keeps_the_session_and_writer_until_the_os_finishes() {
+    for (name, mut body) in [
+        ("open", json!({"app": FIXTURE_APP})),
+        ("focus-window", json!({"windowId":"win-1"})),
+    ] {
+        let (e, fake) = engine(allowed()).await;
+        let id = session(&e).await;
+        body["sessionId"] = json!(id);
+        let (_, entry) = e.entry(&body).unwrap();
+        let mut ended = entry.signal.subscribe();
+        let resume = Arc::new(tokio::sync::Notify::new());
+        fake.with_state(|s| s.pause_activation = Some(resume.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = e.computer_use(name, &body) => panic!("activation did not pause: {result:?}"),
+                () = until("a pending activation", &fake, |s| s.pause_activation.is_none()) => {}
+            }
+            // Drop the RPC above while its native operation is pending.
+            let release = async {
+                ended.changed().await.unwrap();
+                assert!(entry.state.try_lock().is_err());
+                assert!(e.input.try_lock().is_err());
+                assert!(fake.with_state(|s| s.effects.is_empty()));
+                resume.notify_one();
+            };
+            let (result, ()) = tokio::join!(e.computer_use("end-session", &body), release);
+            result.unwrap();
+            assert_eq!(fake.with_state(|s| s.effects.len()), 1);
+        }).await.unwrap();
     }
 }
 
@@ -730,10 +981,11 @@ async fn revoking_during_capture_withholds_pixels_but_keeps_the_action_result() 
         fake.with_state(|s| s.pause_capture = Some(resume.clone()));
         let cancel = async {
             until("a pending capture",&fake,|s| s.pause_capture.is_none()).await;
-            tokio::join!(e.end(&id),async {
+            let (ended, ()) = tokio::join!(e.end(&id), async {
                 ended.changed().await.unwrap();
                 resume.notify_one();
             });
+            ended.unwrap();
         };
         let run = async { tokio::join!(e.computer_use(name,&body),cancel) };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(6),run).await.unwrap();

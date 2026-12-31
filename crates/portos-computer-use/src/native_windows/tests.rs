@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn an_expired_input_does_not_focus_or_register_a_press_for_cleanup() {
+    let backend = WindowsBackend::default();
+    let expired = Instant::now();
+    // A null handle would fail the first Win32 lookup with NotFound.
+    // The deadline must prevent even that lookup.
+    for step in [
+        Step::Button { button: win::Button::Left, down: true },
+        Step::Key { key: keys::virtual_key("shift").unwrap(), down: true },
+        Step::Click { at: None, button: win::Button::Left, count: 1 },
+    ] {
+        let result = send(&backend, WindowHandle(0), &step, expired);
+        assert_eq!(result.unwrap_err().kind, BackendErrorKind::Failed);
+    }
+    assert!(backend.with_state(|s| s.buttons.is_empty() && s.keys.is_empty()));
+}
+
+#[test]
 fn captures_fit_the_limit_and_keep_their_shape() {
     assert_eq!(fit(800, 600), (800, 600));
     assert_eq!(fit(2560, 1600), (1280, 800));

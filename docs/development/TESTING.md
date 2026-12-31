@@ -193,6 +193,13 @@ uses a disposable AppKit window. It checks that other apps are denied, verifies
 a screenshot of the test window and types and clicks inside it. This is an
 explicit interactive test. Keep sensitive windows out of the way.
 
+To exercise the same control path as Grok, run
+`python3 scripts/test_mac_mcp_control.py /path/to/portos` with the CLI from a
+full Mac desktop install. It creates a temporary daemon profile, grants the
+test window's app only, uses the MCP `control` tool to type and click, revokes
+access and verifies both the old session and a new one are denied. It uses
+no provider account. The test requires existing Mac permissions.
+
 For an optional model metadata check only, set `PORTOS_GROK_LIVE_PRIVATE` to the
 absolute path of a signed-in profile's private directory and run
 `cargo test -p portos-voice --test grok_agent_live saved_account_can_list_the_agent_model -- --ignored --exact`.

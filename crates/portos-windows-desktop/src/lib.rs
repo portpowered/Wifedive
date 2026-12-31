@@ -23,6 +23,11 @@
 
 pub use portos_desktop_contract::keys;
 
+#[cfg(any(windows, test))]
+mod input_batch;
+#[cfg(windows)]
+pub use input_batch::TypingState;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;

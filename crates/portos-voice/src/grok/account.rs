@@ -13,6 +13,7 @@ const DISCOVERY: &str = "https://auth.x.ai/.well-known/openid-configuration";
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const MAX_BYTES: usize = 128 * 1024;
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A secret grant. The local id follows token rotation but changes on sign-in.
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,7 +41,7 @@ fn client() -> Result<Client, Error> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(30))
+        .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("PortOS/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| Error::Disconnected)
@@ -198,12 +199,24 @@ async fn poll_until(
 /// Refresh a grant without changing it on failure. A successful response can
 /// rotate the refresh token. Persist it before using the new bearer.
 pub async fn refresh(account: &Account) -> Result<Account, Error> {
+    exchange_refresh(account, refresh_endpoint(account).await?).await
+}
+
+// Discovery is read-only and can be cancelled. Only the subsequent exchange
+// needs to outlive the caller and finish saving a rotated credential.
+pub(super) async fn refresh_endpoint(account: &Account) -> Result<Url, Error> {
     if !visible(&account.client_id) || !visible(&account.refresh_token) {
         return Err(Error::Credential);
     }
+    let (_, token) = discover(&client()?).await?;
+    Ok(token)
+}
+
+pub(super) async fn exchange_refresh(account: &Account, token: Url) -> Result<Account, Error> {
     let client = client()?;
-    let (_, token) = discover(&client).await?;
-    refresh_at(&client, &token, account).await
+    // All challenge retries share the exchange budget. A second reader
+    // waiting for the same rotation can then bound its wait reliably.
+    tokio::time::timeout(REQUEST_TIMEOUT, refresh_at(&client, &token, account)).await.map_err(|_| Error::Timeout)?
 }
 
 async fn refresh_at(client: &Client, token: &Url, account: &Account) -> Result<Account, Error> {

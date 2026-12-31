@@ -13,6 +13,20 @@ func finish(_ value: Any) -> Never {
 
 func fail(_ reason: String) -> Never { finish(["error": reason]) }
 
+// One request per process. Start this clock before any system lookup.
+// An app can be slow to respond to Accessibility. Never send fresh input
+// on behalf of a dead worker, even if it died before this helper started.
+struct InputLease {
+    let parent = getppid()
+    let deadline = DispatchTime.now() + .seconds(2)
+
+    func check(parent current: pid_t = getppid(), now: DispatchTime = .now()) {
+        guard parent > 1, current == parent, now < deadline else { fail("failed") }
+    }
+}
+
+let lease = InputLease()
+
 func active() -> Bool {
     guard let s = CGSessionCopyCurrentDictionary() as? Object else { return false }
     return s["kCGSSessionOnConsoleKey"] as? Bool == true && s["CGSSessionScreenIsLocked"] as? Bool != true
@@ -100,9 +114,15 @@ func flags(_ keys: [String]) -> CGEventFlags {
 /// Presses or lets go of one key. `held` is what is down once it is done.
 func key(_ name: String, _ down: Bool, _ held: [String]) {
     guard let code = keyCode(name) else { fail("unsupported") }
-    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { fail("failed") }
+    guard postKey(code, down, held) else { fail("failed") }
+}
+
+func postKey(_ code: CGKeyCode, _ down: Bool, _ held: [String]) -> Bool {
+    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return false }
     event.flags = flags(held)
+    if down { lease.check() }
     event.post(tap: .cgSessionEventTap)
+    return true
 }
 
 func type(_ text: String, _ w: Window) {
@@ -128,12 +148,16 @@ func press(_ chords: [String], _ held: [String], _ w: Window) {
 
 func stroke(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: [UniChar], _ w: Window) {
     guard active(), focused(w) else { fail("failed") }
-    for down in [true, false] {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { fail("failed") }
+    // Prepare both edges before sending either one.
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { fail("failed") }
+    for event in [down, up] {
         event.flags = flags
         if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
-        event.postToPid(w.pid)
     }
+    lease.check()
+    down.postToPid(w.pid)
+    up.postToPid(w.pid)
 }
 
 func focused(_ w:Window) -> Bool {
@@ -149,33 +173,54 @@ func pointer() -> CGPoint {
 
 /// Posts one mouse event, with the modifiers that are held.
 func mouse(_ name: String, _ edge: Int, _ at: CGPoint, _ held: [String], _ w: Window?, _ n: Int = 1) {
+    guard postMouse(name, edge, at, held, w, n) else { fail("failed") }
+}
+
+func postMouse(_ name: String, _ edge: Int, _ at: CGPoint, _ held: [String], _ w: Window?, _ n: Int) -> Bool {
     let button: CGMouseButton = name == "right" ? .right : name == "middle" ? .center : .left
     // Down, dragged, up, moved.
     let types: [CGEventType] = button == .left ? [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved] :
         button == .right ? [.rightMouseDown, .rightMouseDragged, .rightMouseUp, .mouseMoved] :
         [.otherMouseDown, .otherMouseDragged, .otherMouseUp, .mouseMoved]
-    guard let e = CGEvent(mouseEventSource: nil, mouseType: types[edge], mouseCursorPosition: at, mouseButton: button) else { fail("failed") }
+    guard let e = CGEvent(mouseEventSource: nil, mouseType: types[edge], mouseCursorPosition: at, mouseButton: button) else { return false }
     e.flags = flags(held)
     if edge != 3 { e.setIntegerValueField(.mouseEventClickState, value: Int64(n)) }
     if let w {
         e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(w.number))
         e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(w.number))
     }
+    if edge != 2 { lease.check() }
     e.post(tap: .cgSessionEventTap)
+    return true
 }
 
-/// Lets go of buttons where the pointer is, and of keys, the last one first.
-func release(_ buttons: [String], _ keys: [String]) {
-    for name in buttons { mouse(name, 2, pointer(), keys, nil) }
+/// Attempt every release even if an earlier event could not be constructed.
+/// Release buttons at the current pointer and keys in reverse order.
+func release(_ buttons: [String], _ keys: [String]) -> Bool {
+    var complete = true
+    for name in buttons {
+        guard let at = CGEvent(source: nil)?.location, postMouse(name, 2, at, keys, nil, 1) else {
+            complete = false
+            continue
+        }
+    }
     var left = keys
-    while let name = left.popLast() { key(name, false, left) }
+    while let name = left.popLast() {
+        guard let code = keyCode(name), postKey(code, false, left) else {
+            complete = false
+            continue
+        }
+    }
+    return complete
 }
 
 /// Quartz targets the visible window at the pointer. Refuse obscured points.
 func uncovered(_ p: CGPoint, _ w: Window) -> Bool {
     var element: AXUIElement?
     var pid: pid_t = 0
-    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &element) == .success,
+    let system = AXUIElementCreateSystemWide()
+    guard AXUIElementSetMessagingTimeout(system, 0.5) == .success,
+          AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &element) == .success,
           let element, AXUIElementGetPid(element, &pid) == .success else { return false }
     return pid == w.pid && windows().first(where: { $0.bounds.contains(p) })?.key == w.key
 }
@@ -228,6 +273,7 @@ func input(_ request: Object, _ w: Window) -> Object {
         e.flags = flags(keys)
         e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(w.number))
         e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(w.number))
+        lease.check()
         e.post(tap: .cgSessionEventTap)
     case "click":
         guard let button = args["button"] as? String, let count = args["count"] as? Int, count > 0 else { fail("unsupported") }
@@ -262,10 +308,22 @@ func identity(_ url: URL?) -> Never {
     finish(["appId": id, "name": url.deletingPathExtension().lastPathComponent])
 }
 
-@main struct Main {
+#if !PORTOS_TEST_INPUT_LEASE
+@main
+#endif
+struct Main {
     @MainActor static func main() async {
         alarm(12)
         guard let req = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? Object else { exit(1) }
+        // Leave enough of the worker's stop budget to send key and
+        // button releases. Capture has its own longer, read-only deadline.
+        if let op = req["op"] as? String, op != "observe" {
+            alarm(2)
+            if ["act", "launch", "focus"].contains(op) {
+                guard (req["workerPid"] as? pid_t) == lease.parent else { fail("failed") }
+                lease.check()
+            }
+        }
         if req["op"] as? String == "status" {
             finish(["available":active(), "screen":CGPreflightScreenCaptureAccess(), "input":AXIsProcessTrusted() && CGPreflightPostEventAccess()])
         }
@@ -285,8 +343,13 @@ func identity(_ url: URL?) -> Never {
             finish(["seconds": idle])
         }
         if req["op"] as? String == "release" {
-            release(req["buttons"] as? [String] ?? [], req["keys"] as? [String] ?? [])
+            // Quartz gives no result for post(). Still try every release when
+            // access changes, but never claim success without permission.
+            let permitted = AXIsProcessTrusted() && CGPreflightPostEventAccess()
+            let complete = release(req["buttons"] as? [String] ?? [], req["keys"] as? [String] ?? [])
             try? await Task.sleep(for: .milliseconds(100))
+            guard permitted, AXIsProcessTrusted(), CGPreflightPostEventAccess() else { fail("permission") }
+            guard complete else { fail("failed") }
             finish([:] as Object)
         }
         guard active() else { fail("permission") }
@@ -302,8 +365,10 @@ func identity(_ url: URL?) -> Never {
             do {
                 if let text = req["url"] as? String {
                     guard let page = URL(string: text) else { fail("unsupported") }
+                    lease.check()
                     _ = try await NSWorkspace.shared.open([page], withApplicationAt: url, configuration: .init())
                 } else {
+                    lease.check()
                     _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
                 }
             } catch { fail("failed") }
@@ -318,6 +383,7 @@ func identity(_ url: URL?) -> Never {
                 } else { fail("unsupported") }
             case "focus":
                 guard all.first(where: { $0.pid == w.pid })?.key == key else { fail("unsupported") }
+                lease.check()
                 guard w.app.activate(options: []) else { fail("failed") }
             case "act":
                 let done = input(req, w)

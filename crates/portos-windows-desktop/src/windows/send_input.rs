@@ -32,8 +32,13 @@ pub fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
 /// Sends `inputs` in one `SendInput` batch, so no other input interleaves. An error means Windows took
 /// fewer events than were given (none: input is blocked).
 pub fn send(inputs: &[INPUT]) -> io::Result<()> {
+    crate::input_batch::check_count(send_count(inputs)?, inputs.len())
+}
+
+/// Keep the actual prefix for callers that must release a partly sent chord.
+pub(super) fn send_count(inputs: &[INPUT]) -> io::Result<usize> {
     if inputs.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let count = u32::try_from(inputs.len()).map_err(io::Error::other)?;
     let size = i32::try_from(size_of::<INPUT>()).map_err(io::Error::other)?;
@@ -41,15 +46,7 @@ pub fn send(inputs: &[INPUT]) -> io::Result<()> {
     // SAFETY: `inputs` holds `count` initialised INPUTs of `size` bytes.
     let sent = unsafe { SendInput(count, inputs.as_ptr(), size) };
     crate::input_timing::sent(timing, count, sent);
-    if sent == count {
-        Ok(())
-    } else if sent == 0 {
-        // Nothing went in: input is blocked (a secure desktop, or another
-        // program holding it).
-        Err(io::Error::new(io::ErrorKind::PermissionDenied, "Windows blocked the input"))
-    } else {
-        Err(io::Error::other(format!("Windows accepted only {sent} of {count} input events")))
-    }
+    usize::try_from(sent).map_err(io::Error::other)
 }
 
 /// A move to screen point (x, y), in `SendInput`'s absolute coordinates

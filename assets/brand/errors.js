@@ -167,6 +167,21 @@
       what: "Your previous sign-in is unchanged.",
       fix: "Start sign-in again when you're ready.",
     },
+    GROK_ACCOUNT_UNAVAILABLE: {
+      title: "Grok sign-in is unavailable",
+      what: "This build can't sign in to xAI with an account.",
+      fix: "Choose API key in Droid settings or use a build with xAI account sign-in.",
+    },
+    GROK_AGENT_REFUSED: {
+      title: "Grok agent unavailable",
+      what: "xAI refused access to the selected agent model.",
+      fix: "Check your plan or choose another Grok agent model in Droid settings.",
+    },
+    GROK_VOICE_INVALID: {
+      title: "Check the Grok voice",
+      what: "Grok couldn't use the selected voice settings.",
+      fix: "Choose a supported voice and model in Droid settings.",
+    },
     GROK_ACCOUNT_STORE: {
       title: "Couldn't access the Grok account",
       what: "The private account file is unavailable.",
@@ -174,8 +189,8 @@
     },
     GROK_UNREACHABLE: {
       title: "Couldn't reach xAI",
-      what: "Port OS couldn't verify the voice list.",
-      fix: "Check your connection and verify the key again.",
+      what: "Port OS couldn't complete the request to Grok.",
+      fix: "Check your connection and try again.",
     },
     SETTINGS_NOT_SAVED: {
       title: "Couldn't save your settings",

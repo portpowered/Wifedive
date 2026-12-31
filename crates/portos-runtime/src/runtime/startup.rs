@@ -20,6 +20,9 @@ fn worker_spec(desired: &DesiredInstance, data_dir: std::path::PathBuf) -> Worke
         data_dir,
         limits: Limits {
             max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),
+            // A stop must reach the worker even when reads and input occupy
+            // all ordinary slots. Stay within the manifest's concurrency cap.
+            reserved_outgoing: usize::from(manifest.plugin.id == "computer-use"),
             cancel_method: Some(portos_domain::protocol::methods::REQUEST_CANCEL),
             ..Limits::default()
         },
@@ -212,7 +215,7 @@ impl Runtime {
             record.worker.take()
         };
         if let Some(worker) = worker {
-            worker.stop().await;
+            self.stop_retiring_worker(worker).await;
         }
         let mut records = self.records.write().await;
         if remove {
