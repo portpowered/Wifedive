@@ -15,7 +15,23 @@ use std::thread::JoinHandle;
 
 use portos_tray::agents::Agents;
 use portos_tray::page;
+use portos_tray::settings::grok;
 use serde_json::Value;
+
+/// This synchronous window fixture stays open through verification and commit.
+pub fn grok_key(
+    cli: &portos_tray::portos::Cli,
+    home: &portos_config::Home,
+    key: &grok::Private,
+    access: Option<portos_voice::grok::Access>,
+) -> Value {
+    let setup = access.is_none();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    match runtime.block_on(grok::verify_key(home, key, access)) {
+        Ok(checked) => checked.commit(cli, setup),
+        Err(state) => state,
+    }
+}
 
 /// A test's stand-in for the tray: answers one connection of the page's.
 pub trait Respond: Send + Sync + 'static {

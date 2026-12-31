@@ -133,7 +133,7 @@ impl Tray {
             }
             PageCommand::Choose(id) => page::choose(&self.cli, &self.home, &self.agents, &id, POLL),
             PageCommand::Cloud => cloud::status(&self.cli).state,
-            PageCommand::ActivateGrok(key) => portos_tray::settings::grok::activate(&self.cli, &self.home, &key),
+            PageCommand::ActivateGrok(key) => common::grok_key(&self.cli, &self.home, &key, None),
             PageCommand::CloudLink => {
                 let step = cloud::link(&self.cli);
                 self.opened.lock().unwrap().extend(step.sign_in_page);

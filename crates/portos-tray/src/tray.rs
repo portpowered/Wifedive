@@ -148,6 +148,7 @@ struct Tray {
     icon: Option<TrayIcon>,
     setup: Option<Setup>,
     settings: Option<SettingsWindow>,
+    grok_jobs: grok::Jobs,
     agents: Arc<Agents>,
     /// The page's `boot` state: the start's step, or how it ended.
     boot: Value,
@@ -288,10 +289,7 @@ impl Tray {
             Command::Retry if self.ready => self.start(),
             Command::Retry => {}
             Command::GrokAccount(action) => self.grok_action(Some(from), action),
-            Command::ActivateGrok(key) => {
-                let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
-                std::thread::spawn(move || proxy.send(User::PageState(from, settings::grok::activate(&cli, &home, &key))));
-            }
+            Command::ActivateGrok(key) => self.grok_key(Some(from), key, None),
             Command::Camera(on) => {
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 std::thread::spawn(move || {

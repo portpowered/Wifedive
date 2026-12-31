@@ -57,12 +57,7 @@ impl Tray {
                 std::thread::spawn(move || proxy.send(User::SettingsState(settings::computer::run(&cli, &action))));
             }
             settings::Command::GrokAccount(action) => self.grok_action(None, action),
-            settings::Command::GrokKey(key, access) => {
-                let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
-                std::thread::spawn(move || {
-                    proxy.send(User::SettingsState(settings::grok::verify_for(&cli, &home, &key, &access)));
-                });
-            }
+            settings::Command::GrokKey(key, access) => self.grok_key(None, key, Some(access)),
             settings::Command::ForgetHistory => {
                 let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
                 std::thread::spawn(move || proxy.send(User::SettingsState(portos_tray::wifedive_settings::forget_history(&cli))));

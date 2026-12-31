@@ -130,7 +130,9 @@
   function selectedCredential() {
     fillGrokVoices(grokVoice());
     if (auth.account()) auth.verifyStored();
-    else if (loaded.grokKeySet && !grokVerified) checkGrokKey();
+    // Changing the voice or delegate may recheck a stored key. Only an
+    // explicit Verify and store click may send a replacement from the field.
+    else if (loaded.grokKeySet && !grokVerified && !$("grok-key").value.trim()) checkGrokKey();
   }
 
   function grokAccess() {

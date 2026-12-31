@@ -77,7 +77,7 @@ impl Tray {
         self.commands.lock().unwrap().push(command.clone());
         match command {
             SettingsCommand::Load => settings::load(&self.cli, &self.home, &self.agents),
-            SettingsCommand::GrokKey(key, access) => settings::grok::verify_for(&self.cli, &self.home, &key, &access),
+            SettingsCommand::GrokKey(key, access) => common::grok_key(&self.cli, &self.home, &key, Some(access)),
             SettingsCommand::Save(changes) => settings::save(&self.cli, &self.home, &self.agents, &changes),
             _ => json!({}),
         }
@@ -586,6 +586,20 @@ fn grok_account_checks_before_switching_and_discards_cancelled_approvals() {
     eval(&mut page, "window.portosSettings({grokAccount:{phase:'signed-out'}})");
     assert_eq!(eval(&mut page, "document.getElementById('grok-sign-out').hidden"), true);
     assert_eq!(eval(&mut page, save), true);
+
+    // A rejected stored key and a pending replacement. Browsing providers
+    // cannot send the draft, even though it would normally recheck the key.
+    state["loaded"]["grokKeySet"] = json!(true);
+    state["loaded"]["grokAccountSet"] = json!(false);
+    eval(&mut page, &format!("window.portosSettings({state})"));
+    set(&mut page, "grok_auth", &json!("api_key"));
+    assert_eq!(eval(&mut page, last)["key"], "");
+    eval(&mut page, "window.portosSettings({grokKey:{message:'Check failed'}}); window.outgoing = []");
+    set(&mut page, "grok-key", &json!("draft-key"));
+    set(&mut page, "delegate_provider", &json!("off"));
+    assert_eq!(eval(&mut page, "window.outgoing"), json!([]));
+    eval(&mut page, "document.getElementById('grok-verify').click()");
+    assert_eq!(eval(&mut page, last), json!({"cmd":"grok-key","key":"draft-key","speech":true,"agentModel":null}));
 }
 
 #[test]

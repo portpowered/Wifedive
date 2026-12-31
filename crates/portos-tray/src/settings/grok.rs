@@ -150,26 +150,32 @@ impl std::fmt::Debug for Private {
     }
 }
 
-/// An empty field asks to check the stored key. Only a successful check
-/// can replace it. A rejected replacement leaves existing calls alone.
-#[must_use]
-pub fn verify(cli: &Cli, home: &Home, key: &Private) -> Value {
-    verify_for(cli, home, key, &setup_access(home))
+/// A successful check is still provisional until its window claims the write.
+/// Checking the saved key never puts a copy of it in the reply.
+pub struct CheckedKey {
+    replacement: Option<Private>,
+    voices: Vec<String>,
 }
 
-/// A key used only by a background agent can be scoped to text models.
-#[must_use]
-pub fn verify_for(cli: &Cli, home: &Home, key: &Private, access: &grok::Access) -> Value {
-    let result = check(home, key, |key| access.validate(key), |key| cli.store_grok_key(key));
-    json!({"grokKey": result})
+/// Setup checks both capabilities. Settings may request just the delegate or
+/// voice. Dropping this future cancels the check without touching the profile.
+pub async fn verify_key(home: &Home, key: &Private, access: Option<grok::Access>) -> Result<CheckedKey, Value> {
+    let access = access.unwrap_or_else(|| setup_access(home));
+    check(home, key, async |key| {
+        let mut voices = Vec::new();
+        for model in access.checks() {
+            voices = grok::validate_for_async(key, model).await?;
+        }
+        Ok(voices)
+    })
+    .await
 }
 
-fn check(
+async fn check(
     home: &Home,
     candidate: &str,
-    validate: impl FnOnce(&str) -> Result<Vec<String>, portos_voice::Error>,
-    store: impl FnOnce(&str) -> std::io::Result<()>,
-) -> Value {
+    validate: impl AsyncFnOnce(&str) -> Result<Vec<String>, portos_voice::Error>,
+) -> Result<CheckedKey, Value> {
     let candidate = candidate.trim();
     let existing;
     let key = if candidate.is_empty() {
@@ -178,25 +184,23 @@ fn check(
     } else {
         candidate
     };
-    let voices = match validate(key) {
-        Ok(voices) => voices,
-        Err(e) => return json!({"reason": e.reason(), "message": e.to_string()}),
-    };
-    if !candidate.is_empty() && store(key).is_err() {
-        return json!({"reason": "SETTINGS_NOT_SAVED", "message": "Could not store the xAI key in this Port OS profile."});
-    }
-    json!({"ok": true, "voices": voices})
+    let voices = validate(key).await.map_err(|e| json!({"grokKey":{"reason": e.reason(), "message": e.to_string()}}))?;
+    Ok(CheckedKey { replacement: (!candidate.is_empty()).then(|| Private(candidate.to_owned())), voices })
 }
 
-/// Setup can make this the active voice only after a successful check.
-/// The CLI repeats its own guard against a stale key or a call in progress.
-#[must_use]
-pub fn activate(cli: &Cli, home: &Home, key: &Private) -> Value {
-    let checked = verify(cli, home, key);
-    if checked["grokKey"]["ok"] != true {
-        return checked;
+impl CheckedKey {
+    #[must_use]
+    pub fn commit(self, cli: &Cli, setup: bool) -> Value {
+        let result = self.store(|key| cli.store_grok_key(key));
+        if setup && result["ok"] == true { activate_verified(cli, false) } else { json!({"grokKey": result}) }
     }
-    activate_verified(cli, false)
+
+    fn store(self, store: impl FnOnce(&str) -> std::io::Result<()>) -> Value {
+        if self.replacement.is_some_and(|key| store(&key).is_err()) {
+            return json!({"reason": "SETTINGS_NOT_SAVED", "message": "Could not store the xAI key in this Port OS profile."});
+        }
+        json!({"ok": true, "voices": self.voices})
+    }
 }
 
 /// Apply the credential selection and provider together, only after verification.
@@ -278,17 +282,19 @@ mod tests {
         assert_eq!(AccountAction::parse(&json!({"cmd":"grok-sign-out", "confirmed":true})), Some(AccountAction::SignOut));
     }
 
-    #[test]
-    fn stores_a_verified_key_through_the_cli_and_checks_it_again_without_rewriting() {
+    #[tokio::test]
+    async fn stores_a_verified_key_through_the_cli_and_checks_it_again_without_rewriting() {
         let th = portos_testkit::TestHome::new();
         let cli = Cli { exe: portos_testkit::workspace_bin("portos"), home_arg: Some(th.path().into()), home: th.path().into() };
-        let validate = |key: &str| {
+        let validate = async |key: &str| {
             assert_eq!(key, "test-replacement");
             Ok(vec!["eve".to_owned()])
         };
-        let stored = check(&th.home, "test-replacement", validate, |key| cli.store_grok_key(key));
+        let checked = check(&th.home, "test-replacement", validate).await.unwrap();
+        assert!(!FileSecrets::new(&th.home).is_set(INSTANCE, GROK_KEY));
+        let stored = checked.store(|key| cli.store_grok_key(key));
         assert_eq!(stored["ok"], true, "{stored}");
-        let read = check(&th.home, "", validate, |_| panic!("rewrote the saved key"));
+        let read = check(&th.home, "", validate).await.unwrap().store(|_| panic!("rewrote the saved key"));
         assert_eq!(read, stored);
         #[cfg(unix)]
         {
@@ -298,25 +304,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verifies_before_replacing_and_never_returns_the_key() {
+    #[tokio::test]
+    async fn verifies_before_replacing_and_never_returns_the_key() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::new(dir.path());
         let input = Private::from("fake-api-key".to_owned());
         assert!(!format!("{input:?}").contains("fake-api-key"));
-        let rejected = check(&home, &input, |_| Err(portos_voice::Error::Rejected), |_| panic!("replaced a working key"));
-        assert_eq!(rejected["reason"], "GROK_KEY_REJECTED");
+        let rejected = check(&home, &input, async |_| Err(portos_voice::Error::Rejected)).await.err().unwrap();
+        assert_eq!(rejected["grokKey"]["reason"], "GROK_KEY_REJECTED");
         assert!(!rejected.to_string().contains("fake-api-key"));
+        let checked = || check(&home, &input, async |_| Ok(vec!["eve".into()]));
+        let failed = checked().await.unwrap().store(|_| Err(std::io::Error::other("fake-api-key")));
+        assert_eq!(failed["reason"], "SETTINGS_NOT_SAVED");
+        assert!(!failed.to_string().contains("fake-api-key"));
         let mut saved = None;
-        let accepted = check(
-            &home,
-            &input,
-            |_| Ok(vec!["eve".into()]),
-            |key| {
-                saved = Some(key.to_owned());
-                Ok(())
-            },
-        );
+        let accepted = checked().await.unwrap().store(|key| {
+            saved = Some(key.to_owned());
+            Ok(())
+        });
         assert_eq!(accepted, json!({"ok": true, "voices": ["eve"]}));
         assert_eq!(saved.as_deref(), Some("fake-api-key"));
     }

@@ -1,6 +1,7 @@
 //! A sign-in belongs to its window. Dropping the window or cancelling the
 //! flow aborts polling and invalidates queued replies, including approvals.
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use super::{Tray, User, Value, json, open_url};
 use portos_tray::settings::grok::{self, AccountAction, Approved, Private};
@@ -8,8 +9,26 @@ use tokio_util::sync::CancellationToken;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// One credential operation for this tray's profile, across both windows.
+/// During verification only the window owns the permit. A write takes a
+/// strong reference until it finishes, even if the window closes meanwhile.
+#[derive(Default)]
+pub(super) struct Jobs(Weak<()>);
+
+impl Jobs {
+    fn begin(&mut self) -> Option<Job> {
+        if self.0.upgrade().is_some() {
+            return None;
+        }
+        let job = Job::new();
+        self.0 = Arc::downgrade(&job.permit);
+        Some(job)
+    }
+}
+
 pub(super) struct Job {
     id: u64,
+    permit: Arc<()>,
     cancel: CancellationToken,
     url: Option<Private>,
     approved: Option<Approved>,
@@ -18,7 +37,14 @@ pub(super) struct Job {
 
 impl Job {
     fn new() -> Self {
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), cancel: CancellationToken::new(), url: None, approved: None, committing: false }
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            permit: Arc::new(()),
+            cancel: CancellationToken::new(),
+            url: None,
+            approved: None,
+            committing: false,
+        }
     }
 
     fn commit(&mut self, id: u64) -> Option<Approved> {
@@ -29,6 +55,16 @@ impl Job {
         self.committing = true;
         Some(approved)
     }
+}
+
+fn finish_key<T>(permit: &Weak<()>, result: Result<T, Value>, commit: impl FnOnce(T) -> Value) -> Option<Value> {
+    // Claim the write atomically with respect to closing the window. A
+    // cancellation flag checked before storing would leave a race here.
+    let _writing = permit.upgrade()?;
+    Some(match result {
+        Ok(checked) => commit(checked),
+        Err(state) => state,
+    })
 }
 
 impl Drop for Job {
@@ -59,6 +95,29 @@ impl Tray {
         }
     }
 
+    pub(super) fn grok_key(&mut self, setup: Option<u64>, key: Private, access: Option<portos_voice::grok::Access>) {
+        if self.grok_job(setup).is_none() {
+            return;
+        }
+        let Some(job) = self.grok_jobs.begin() else {
+            self.grok_state(setup, &json!({"grokKey":{"message":"Finish or cancel the other Grok sign-in first."}}));
+            return;
+        };
+        let id = job.id;
+        let stop = job.cancel.clone();
+        let permit = Arc::downgrade(&job.permit);
+        let Some(slot) = self.grok_job(setup) else { return };
+        *slot = Some(job);
+        let (cli, home, proxy, runtime) = (self.cli.clone(), self.home.clone(), self.proxy.clone(), self.runtime.clone());
+        self.runtime.spawn_blocking(move || {
+            let check = grok::verify_key(&home, &key, access);
+            let Some(result) = runtime.block_on(stop.run_until_cancelled(check)) else { return };
+            if let Some(state) = finish_key(&permit, result, |verified| verified.commit(&cli, setup.is_some())) {
+                proxy.send(User::Grok(Update { id, setup, state, approved: None }));
+            }
+        });
+    }
+
     pub(super) fn grok_action(&mut self, setup: Option<u64>, action: AccountAction) {
         let Some(slot) = self.grok_job(setup) else { return };
         match action {
@@ -75,29 +134,34 @@ impl Tray {
                 return;
             }
             AccountAction::Commit(id) => {
-                let Some(approved) = slot.as_mut().and_then(|job| job.commit(id)) else { return };
+                let Some(job) = slot.as_mut() else { return };
+                let Some(approved) = job.commit(id) else { return };
+                let writing = Arc::clone(&job.permit);
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 self.runtime.spawn_blocking(move || {
                     let state = approved.commit(&home, setup.map(|_| &cli));
+                    drop(writing);
                     proxy.send(User::Grok(Update { id, setup, state, approved: None }));
                 });
                 return;
             }
             _ => {}
         }
-        if self.settings.as_ref().is_some_and(|w| w.grok.is_some()) || self.setup.as_ref().is_some_and(|w| w.grok.is_some()) {
+        let Some(mut job) = self.grok_jobs.begin() else {
             let state = json!({"grokAccount":{"phase":"error","message":"Finish or cancel the other Grok sign-in first."}});
             self.grok_state(setup, &state);
             return;
-        }
-        let mut job = Job::new();
+        };
         job.committing = action == AccountAction::SignOut;
+        let writing = job.committing.then(|| Arc::clone(&job.permit));
         let id = job.id;
         let stop = job.cancel.clone();
         let (home, proxy, runtime) = (self.home.clone(), self.proxy.clone(), self.runtime.clone());
         self.runtime.spawn_blocking(move || {
-            if action == AccountAction::SignOut {
-                proxy.send(User::Grok(Update { id, setup, state: grok::sign_out(&home), approved: None }));
+            if let Some(writing) = writing {
+                let state = grok::sign_out(&home);
+                drop(writing);
+                proxy.send(User::Grok(Update { id, setup, state, approved: None }));
                 return;
             }
             let poll = grok::authenticate(&home, action, |url, code| {
@@ -149,6 +213,43 @@ mod tests {
     fn events_do_not_print_login_codes() {
         let event = User::Grok(Update { id: 1, setup: None, state: json!({"grokAccount":{"code":"test-code"}}), approved: None });
         assert!(!format!("{event:?}").contains("test-code"));
+    }
+
+    #[test]
+    fn a_late_key_check_after_reopening_cannot_write_or_reply_to_the_new_window() {
+        let mut jobs = Jobs::default();
+        let old = jobs.begin().unwrap();
+        let stale = Arc::downgrade(&old.permit);
+        let stop = old.cancel.clone();
+        assert!(jobs.begin().is_none(), "a second window must wait");
+        drop(old);
+        assert!(stop.is_cancelled());
+
+        let next = jobs.begin().unwrap();
+        let mut stored = None;
+        let mut save = |key| {
+            stored = Some(key);
+            json!({"grokKey":{"ok":true}})
+        };
+        assert!(finish_key(&Arc::downgrade(&next.permit), Ok("second"), &mut save).is_some());
+        assert!(finish_key(&stale, Ok("first"), &mut save).is_none());
+        assert!(finish_key(&stale, Err(json!({"grokKey":{"message":"late failure"}})), &mut save).is_none());
+        assert_eq!(stored, Some("second"));
+    }
+
+    #[test]
+    fn closing_during_a_write_keeps_both_sign_in_paths_busy_until_it_finishes() {
+        let mut jobs = Jobs::default();
+        let job = jobs.begin().unwrap();
+        let permit = Arc::downgrade(&job.permit);
+        let failure = json!({"grokKey":{"message":"could not save"}});
+        let result = finish_key(&permit, Ok(()), |()| {
+            drop(job);
+            assert!(jobs.begin().is_none());
+            failure.clone()
+        });
+        assert_eq!(result, Some(failure));
+        assert!(jobs.begin().is_some(), "a failed write leaves the profile available for retry");
     }
 
     #[tokio::test]

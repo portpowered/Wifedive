@@ -140,6 +140,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         icon: None,
         setup: None,
         settings: None,
+        grok_jobs: super::grok::Jobs::default(),
         agents,
         boot: page::starting(Stage::Daemon),
         ready: false,
