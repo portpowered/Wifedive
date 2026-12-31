@@ -26,6 +26,10 @@ const BUTTON: Rect = Rect { x: 10, y: 10, width: 60, height: 30 };
 const FIELD: Rect = Rect { x: 10, y: 50, width: 140, height: 30 };
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent fixture controls for desktop availability, focus, input faults and activity"
+)]
 pub struct FakeState {
     pub counter: u32,
     pub text: String,
