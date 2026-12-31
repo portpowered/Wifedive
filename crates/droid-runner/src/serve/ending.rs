@@ -154,10 +154,11 @@ impl Run<'_> {
             self.report(&exit);
             let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
             self.clean_up((left, left));
-            if self.talks {
-                let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
-                self.wait((left, left), |run| run.call.ended());
-            }
+            // The final report must not wait on storage. Once it has gone out,
+            // give a slow save and the end event queued behind it the remaining
+            // cleanup time. Dropping the keeper discards queued writes.
+            let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
+            self.wait((left, left), |run| run.keeper.idle() && (!run.talks || run.call.ended()));
         } else {
             // First, so that nothing of this run reaches the device once another may start.
             self.clean_up(CLEAN_UP);

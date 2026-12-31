@@ -934,8 +934,26 @@ fn a_log_that_cannot_be_written_holds_up_neither_the_robot_nor_the_end() {
     rig.ends(ExitReason::Renew);
     assert!(told.elapsed() < SECOND * 10, "{:?}", told.elapsed());
     assert!(!rig.device.sim().moving());
-    assert!(rig.saved().is_some() && rig.wrote(EventKind::StatusChanged, "The run ended"));
+    let saved = rig.saved();
+    let ended = rig.wrote(EventKind::StatusChanged, "The run ended");
     drop(stuck);
+    assert!(saved.is_some(), "the save is independent of the blocked log");
+    assert!(ended, "the end of the run must be in its journal");
+}
+
+#[test]
+fn a_slow_save_can_finish_after_the_last_report_without_losing_the_end_event() {
+    let mut rig = Rig::working(&Plan::default());
+    rig.model.stick(Some(Stuck::Export));
+    let told = Instant::now();
+    rig.stop.stop();
+    until("the last report while the model export is blocked", || rig.port_os.exit().is_some());
+    assert!(rig.saved().is_none());
+    rig.model.stick(None);
+    rig.ends(ExitReason::Renew);
+    assert!(told.elapsed() < SECOND * 10, "{:?}", told.elapsed());
+    assert!(rig.saved().is_some());
+    assert!(rig.wrote(EventKind::StatusChanged, "The run ended"));
 }
 
 /// A container that is told to stop has ten seconds.
