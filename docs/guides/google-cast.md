@@ -50,6 +50,7 @@ With an empty `[config]` the plugin finds devices itself. To list devices from t
 | `request_timeout_ms` | `5000` | How long to wait for a device. |
 | `poll_interval_ms` | `15000` | How often to look for devices and read their state, to pick up changes made elsewhere, such as with a remote or a phone. `0` turns polling off. |
 | `close_when_done` | `false` | When a clip started with `play-uri` plays to its end, stop the Default Media Receiver, so a TV goes back to its home screen. See [Going back to the home screen](#going-back-to-the-home-screen). |
+| `allow_local_http` | `false` | Let `play-uri` also play a plain `http://` address on your network, given as a private IPv4 address. See [Show a camera](#show-a-camera). |
 | `viewer_app_id` | none | The application ID of your live view page. With it, a device with a screen can show a live WebRTC stream. See [Show a live stream](#show-a-live-stream). |
 | `viewer_stun` | none | STUN servers the live view page uses, such as `["stun:stun.cloudflare.com:3478"]`. Needed for a stream from outside your network. |
 
@@ -72,7 +73,7 @@ Without a daemon, each command starts the plugin, finds the devices, runs and st
 | `media-player` | `play`, `pause`, `stop`, `play-uri` (`{"uri": "https://...", "title"?, "sourceType"?: "FILE" or "LIVE_STREAM", "offsetInMilliseconds"?}`) | `playback-state` (`PLAYING`, `PAUSED`, `STOPPED`, `LOADING`), `now-playing` (`active`, and the app, title and position when something plays) |
 
 - `play`, `pause` and `stop` act on whatever is playing, also when it was started from a phone. `play` and `pause` with nothing playing fail with `CONFLICT` and send nothing; `stop` with nothing playing succeeds. `stop` on an app that plays nothing, such as a game, closes the app.
-- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver. Once it has ended, the device reports `STOPPED`, and the Default Media Receiver stays on its idle screen until you `stop` it, unless `close_when_done` is set.
+- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` (unless `allow_local_http` is set) and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver. Once it has ended, the device reports `STOPPED`, and the Default Media Receiver stays on its idle screen until you `stop` it, unless `close_when_done` is set.
 - `play-uri` also plays a video stream on a device with a screen: HLS (an address whose path ends in `.m3u8`), DASH (`.mpd`) or a file such as `.mp4`. For a live one, add `"sourceType": "LIVE_STREAM"`. The kind is taken from the end of the path; an address with no known ending is loaded as MP3 audio. The server of an HLS or DASH stream must allow requests from other sites (CORS), or the Default Media Receiver refuses it.
 - A device with a fixed volume, such as one connected to an amplifier over optical, has no `speaker` interface.
 
@@ -108,6 +109,25 @@ The connection exists only while the plugin runs, so use it with `portos daemon`
 A device's ID comes from its Cast ID, for example `cast/5fbcb5064e9bb44467f9b9657e048126`. It stays the same when the device gets a new IP address. A device that stops answering is listed as `unavailable`; a device that answered once stays listed until the daemon restarts, because mDNS answers are easily lost on Wi-Fi.
 
 From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#use-from-an-ai-coding-tool-portos-mcp); the devices appear to it as devices.
+
+### Show a camera
+
+`wifedive stream` turns a Ring camera's live picture into an HLS stream on your network, which Google's own Default Media Receiver plays. It needs no Google developer account and no page of ours. The picture is some seconds behind, and has no sound.
+
+1. Set `allow_local_http = true` in the instance's `[config]`: the stream is plain HTTP, from this computer to the device.
+2. Start the stream, with the camera's endpoint ID and the Chromecast's address. It prints one line of JSON with the stream's `url` when it is ready, and goes on until Ctrl-C, or for an hour at most (`--seconds`):
+
+   ```sh
+   wifedive stream --endpoint-id "$RING_ID" --to 192.168.1.30
+   ```
+
+3. In another terminal, play that address:
+
+   ```sh
+   portos devices control "Living Room TV" media-player play-uri --body '{"uri": "http://192.168.1.20:52100/SECRET/live.m3u8", "title": "Front door", "sourceType": "LIVE_STREAM"}'
+   ```
+
+`stop` the media player when you are done, then the stream. Only the address given with `--to` is answered, and the URL has a random part that is new each time. The picture is not encrypted between the computer and the Chromecast, so use this only on a network you trust. macOS may ask whether `wifedive` may accept incoming connections. Nothing is written to disk, and the camera is only watched: it is not moved, and its speaker is not used.
 
 ### Show a live stream
 

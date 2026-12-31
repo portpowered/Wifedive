@@ -125,6 +125,11 @@ impl RtcCamera {
         self.session.on_packet(f);
     }
 
+    /// Asks the camera for a keyframe.
+    pub fn request_keyframe(&self) {
+        self.session.request_keyframe();
+    }
+
     /// The robot's microphone: decoded 48 kHz mono audio. The first call takes it.
     #[must_use]
     pub fn microphone(&self) -> Receiver<skydive_rtc::AudioChunk> {

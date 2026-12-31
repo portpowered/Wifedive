@@ -8,6 +8,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- `wifedive stream` serves a Ring camera's live picture as an HLS stream on the local network, for a player that takes
+  no WebRTC, such as a Chromecast. It opens a port on this computer while it runs, plain HTTP, answers only the one
+  address given with `--to`, and stops after an hour at most. The Google Cast plugin's `play-uri` plays it with
+  `allow_local_http = true`, off by default, which lets it take plain HTTP from a private IPv4 address. See
+  [Show a camera](docs/guides/google-cast.md#show-a-camera).
 - The Google Cast plugin can show a live WebRTC stream, such as a droid's view, on a Chromecast or a TV with
   Chromecast built in (`rtc-viewer`, with the device making the offer). It opens a page of ours on the device, which
   you host and register with Google once: set `viewer_app_id`. The page loads Google's Cast library, and asks the STUN
@@ -140,6 +145,9 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- `wifedive stream` opens a port on the local network while it runs, and sends a camera's picture over it as plain,
+  unencrypted HTTP. It answers only the one address you name, on a path with a random part. The Google Cast plugin
+  still refuses plain HTTP unless `allow_local_http` is set.
 - With `transport=tcp`, `skydive-roborock` opens a TCP connection to the TURN relay you name. It is
   not TLS: the media in it is encrypted end to end as before (DTLS-SRTP), and the relay's password
   is never sent, only a hash made with it. The relay's username is readable on the way, as it is over

@@ -8,6 +8,7 @@ addresses; when absent, devices are discovered), ``discovery_timeout_ms``,
 ``request_timeout_ms``, ``poll_interval_ms`` (0 turns polling off),
 ``close_when_done`` (stop the Default Media Receiver when a ``play-uri``
 clip plays to its end, so the TV goes back to its home screen),
+``allow_local_http`` (play-uri also takes plain HTTP from a private address),
 ``viewer_app_id`` (the live view page's Cast application ID, which makes a
 device with a screen an ``rtc-viewer``) and ``viewer_stun`` (STUN servers for it).
 
@@ -17,6 +18,7 @@ IP address or name.
 
 import asyncio
 import datetime
+import ipaddress
 import json
 import mimetypes
 import posixpath
@@ -222,13 +224,24 @@ def body_of(msg: Dict[str, Any]) -> Dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def media_for(body: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
-    """The Cast media description for a play-uri body, and its start offset."""
+def on_this_network(host: str) -> bool:
+    """Whether ``host`` is a private IPv4 address, written as one."""
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return address.is_private and not (address.is_loopback or address.is_link_local or address.is_unspecified)
+
+
+def media_for(body: Dict[str, Any], local_http: bool = False) -> Tuple[Dict[str, Any], float]:
+    """The Cast media description for a play-uri body, and its start offset.
+    ``local_http``: plain HTTP is taken from an address on this network."""
     uri = body.get("uri")
     if not isinstance(uri, str) or not uri:
         raise RpcError(INVALID_PARAMS, "uri is required")
     parts = urllib.parse.urlsplit(uri)
-    if parts.scheme != "https" or not parts.hostname:
+    local = local_http and parts.scheme == "http" and on_this_network(parts.hostname or "")
+    if not local and (parts.scheme != "https" or not parts.hostname):
         raise RpcError(INVALID_PARAMS, "uri must be a public https:// address")
     if parts.username or parts.password:
         raise RpcError(INVALID_PARAMS, "uri must not carry credentials")
@@ -291,6 +304,7 @@ class Cast(Instance):
         self.poller: Optional["asyncio.Task[None]"] = None
         self.problem: Optional[str] = None  # why the last look for devices failed
         self.close_when_done = False
+        self.allow_local_http = False
         self.viewer_app: Optional[str] = None
         self.viewer_stun: List[str] = []
         self.watches: Dict[str, Watch] = {}  # native ID -> the watch on its clip; at most one each
@@ -303,6 +317,8 @@ class Cast(Instance):
             raise RpcError(INVALID_CONFIG, "hosts must be a list of addresses, such as [\"192.168.1.30\"]")
         if not isinstance(config.get("close_when_done", False), bool):
             raise RpcError(INVALID_CONFIG, "close_when_done must be true or false")
+        if not isinstance(config.get("allow_local_http", False), bool):
+            raise RpcError(INVALID_CONFIG, "allow_local_http must be true or false")
         app_id = config.get("viewer_app_id")
         if app_id is not None and (not isinstance(app_id, str) or not re.fullmatch(r"[0-9A-Fa-f]{8}", app_id)):
             raise RpcError(INVALID_CONFIG, "viewer_app_id must be the 8 letters and digits the Google Cast SDK Developer Console shows")
@@ -318,6 +334,7 @@ class Cast(Instance):
         self.discovery_timeout = config.get("discovery_timeout_ms", 3000) / 1000
         self.timeout = config.get("request_timeout_ms", 5000) / 1000
         self.close_when_done = config.get("close_when_done", False)
+        self.allow_local_http = config.get("allow_local_http", False)
         self.viewer_app = str(config["viewer_app_id"]).upper() if config.get("viewer_app_id") else None
         self.viewer_stun = config.get("viewer_stun", [])
         await self.refresh()
@@ -551,7 +568,7 @@ class Cast(Instance):
 
     @message("media-player/play-uri")
     async def play_uri(self, native, msg):
-        media, offset = media_for(body_of(msg))
+        media, offset = media_for(body_of(msg), self.allow_local_http)
         await self.end_watch(native)
         if not self.close_when_done:
             await self.command(native, castv2.load, media, offset)

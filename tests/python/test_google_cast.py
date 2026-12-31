@@ -272,6 +272,18 @@ class CastTests(unittest.TestCase):
             media = [p for _, p in self.commands(tv, MEDIA) if p["type"] == "LOAD"][-1]["media"]
             self.assertEqual((media["contentId"], media["contentType"], media["streamType"]), (uri, content_type, "LIVE"))
 
+    def test_play_uri_takes_plain_http_only_from_this_network_and_only_when_allowed(self):
+        tv = self.device()
+        local = {"uri": "http://192.168.1.20:8080/live.m3u8", "sourceType": "LIVE_STREAM"}
+        w, (native,) = self.started(tv)
+        self.assertEqual(self.error(w.dispatch(native, "media-player/play-uri", local))[0], "INVALID_PARAMS")
+        w, (native,) = self.started(tv, allow_local_http=True)
+        for uri in ("http://example.com/a.m3u8", "http://93.184.215.14/a.m3u8", "http://127.0.0.1/a.m3u8", "http://169.254.169.254/a", "http://nas.local/a.m3u8", "http://me:pw@192.168.1.20/a.m3u8", "file:///a.m3u8"):
+            self.assertEqual(self.error(w.dispatch(native, "media-player/play-uri", {"uri": uri}))[0], "INVALID_PARAMS", uri)
+        self.assertEqual(self.commands(tv), [])
+        self.ok(w.dispatch(native, "media-player/play-uri", local))
+        self.assertEqual(self.commands(tv, MEDIA)[-1][1]["media"]["contentId"], local["uri"])
+
     def test_play_uri_leaves_the_media_receiver_playing_until_stopped(self):
         tv = self.device()
         w, [native] = self.started(tv)
