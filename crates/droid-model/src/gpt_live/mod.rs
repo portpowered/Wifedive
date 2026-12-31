@@ -141,12 +141,16 @@ impl Model for GptLiveModel {
         let shared = Arc::new(Shared::new(ends_at));
         let (say, said) = mpsc::sync_channel(SAYINGS);
         let (opened, opening) = mpsc::sync_channel(1);
+        let connecting = stop.clone();
         let session = Session::new(connection, setup, said, self.timing, Arc::clone(&shared));
         let thread =
             std::thread::Builder::new().name("gpt-live".into()).spawn(move || session.run(&stop, &opened)).map_err(|e| unknown(&e))?;
         // Dropping it on failure joins the thread.
         let call = GptLiveCall { shared, say, thread: Some(thread) };
         opening.recv().unwrap_or_else(|_| Err(unknown(&"the call's thread ended")))?;
+        if connecting.is_stopped() {
+            return Err(ModelError::Ended);
+        }
         Ok(Box::new(call))
     }
 

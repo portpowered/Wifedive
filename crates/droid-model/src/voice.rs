@@ -135,7 +135,8 @@ impl<P: Provider> Model for VoiceModel<P> {
             state.send_modify(|s| s.call.ended = Some(end));
         };
         let thread = std::thread::Builder::new().name("droid-voice".into()).spawn(run).map_err(|e| ModelError::Setup(e.to_string()))?;
-        match opening.recv().unwrap_or(Err(ModelError::Ended)) {
+        let result = opening.recv().unwrap_or(Err(ModelError::Ended));
+        match result.and_then(|input| if stop.is_stopped() { Err(ModelError::Ended) } else { Ok(input) }) {
             Ok(input) => Ok(Box::new(Call { input, state: latest, stop, thread: Some(thread) })),
             Err(e) => {
                 let _ = thread.join();
@@ -366,6 +367,13 @@ fn matches_intro(current: &mut Option<String>, prior: Option<&str>, item: Option
     Some(id) != prior && current.get_or_insert_with(|| id.to_owned()) == id
 }
 
+/// The host may lose the device or cancel while it checks the last outgoing
+/// frame. A quick handback has a new permit and needs a fresh introduction.
+fn greeting_status(device: &dyn crate::VoiceDevice, permit: u64, stop: &Stop) -> Option<bool> {
+    let drained = device.greeting_drained()?;
+    (device.permit() == Some(permit) && !stop.is_stopped()).then_some(drained)
+}
+
 /// No microphone, visitor tasks, viewers or device tools while this is in
 /// progress. The RTC writer must drain the greeting on the device itself.
 async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing) -> Result<bool, Error> {
@@ -420,7 +428,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                     continue;
                 }
                 if audible && greeting.disclosed() {
-                    match device.greeting_drained() {
+                    match greeting_status(device.as_ref(), permit, &setup.stop) {
                         Some(true) => return Ok(true),
                         Some(false) => continue,
                         None => return Ok(false),
@@ -556,4 +564,39 @@ async fn talk(
 
 fn hung_up() -> Ended {
     Ended { why: EndKind::HungUp, reason: "hangup".into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Speaker {
+        on_drain: Option<Stop>,
+        permit: u64,
+    }
+
+    impl crate::VoiceDevice for Speaker {
+        fn permit(&self) -> Option<u64> {
+            Some(self.permit)
+        }
+
+        fn clear_audio(&self) {}
+
+        fn greeting_drained(&self) -> Option<bool> {
+            if let Some(stop) = &self.on_drain {
+                stop.stop();
+            }
+            Some(true)
+        }
+    }
+
+    #[test]
+    fn the_device_must_still_be_available_when_the_introduction_finishes() {
+        let stop = Stop::new();
+        let device = Speaker { on_drain: None, permit: 2 };
+        assert_eq!(greeting_status(&device, 2, &stop), Some(true));
+        assert_eq!(greeting_status(&device, 1, &stop), None);
+        let interrupted = Speaker { on_drain: Some(stop.clone()), ..device };
+        assert_eq!(greeting_status(&interrupted, 2, &stop), None);
+    }
 }
