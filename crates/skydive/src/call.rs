@@ -1,7 +1,6 @@
 //! Starting a call, talking to it, watching it and ending it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_skydive_core::input::bus::CloseReason;
@@ -38,7 +37,7 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Ends a [`run`] from another thread.
 #[derive(Debug, Clone, Default)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop(Arc<OnceLock<Instant>>);
 
 impl Stop {
     #[must_use]
@@ -47,12 +46,18 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.get_or_init(Instant::now);
     }
 
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.get().is_some()
+    }
+
+    /// When any clone first requested a stop. A late observer shares the same shutdown deadline.
+    #[must_use]
+    pub fn stopped_at(&self) -> Option<Instant> {
+        self.0.get().copied()
     }
 }
 
@@ -734,5 +739,30 @@ impl Parts {
             output: OutputOptions::default(),
         };
         Ok((deps, offered))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_clones_keep_the_first_stop_time() {
+        let stop = Stop::new();
+        let other = stop.clone();
+        assert_eq!(stop.stopped_at(), None);
+        assert!(!other.is_stopped());
+
+        let before = Instant::now();
+        other.stop();
+        let after = Instant::now();
+        assert!(stop.is_stopped());
+        let first = stop.stopped_at().unwrap();
+        assert!((before..=after).contains(&first));
+
+        let late = stop.clone();
+        stop.stop();
+        assert_eq!(other.stopped_at(), Some(first));
+        assert_eq!(late.stopped_at(), Some(first));
     }
 }

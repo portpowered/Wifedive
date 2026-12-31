@@ -138,6 +138,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- A droid runner stopping during a slow device command or save shares one shutdown
+  deadline across all steps and reserves time to report the end of its visit.
 - On macOS, the computer-use helper's own typing and clicks no longer
   interrupt a list of actions with `USER_ACTIVE`.
 - Archive updates and rollbacks keep the Windows and macOS tray in sync with Wifedive.

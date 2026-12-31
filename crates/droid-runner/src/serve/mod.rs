@@ -184,7 +184,7 @@ pub fn serve(env: &RunEnv, deps: Deps) -> Exit {
     };
     journal.note(EventKind::StatusChanged, "The run is starting", None);
     let folder = Folder::new(&env.folder, &env.model_runtime, &env.session, env.run_number);
-    let keeper = match Keeper::start(folder.clone()) {
+    let keeper = match Keeper::start(folder.clone(), deps.stop.clone()) {
         Ok(keeper) => keeper,
         Err(e) => {
             let exit = Exit { reason: ExitReason::InternalError, message: format!("The run could not be started: {e}") };
