@@ -259,6 +259,19 @@ class CastTests(unittest.TestCase):
         self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD"])
         self.assertEqual(tv.commands[-1][1]["media"]["streamType"], "LIVE")
 
+    def test_play_uri_tells_the_receiver_what_kind_of_video_stream_it_is(self):
+        tv = self.device()
+        w, (native,) = self.started(tv)
+        for uri, content_type in (
+            ("https://example.com/live/index.m3u8", "application/x-mpegurl"),
+            ("https://example.com/LIVE.M3U8?token=a.mp3", "application/x-mpegurl"),
+            ("https://example.com/live/manifest.mpd", "application/dash+xml"),
+            ("https://example.com/clip.mp4", "video/mp4"),
+        ):
+            self.ok(w.dispatch(native, "media-player/play-uri", {"uri": uri, "sourceType": "LIVE_STREAM"}))
+            media = [p for _, p in self.commands(tv, MEDIA) if p["type"] == "LOAD"][-1]["media"]
+            self.assertEqual((media["contentId"], media["contentType"], media["streamType"]), (uri, content_type, "LIVE"))
+
     def test_play_uri_leaves_the_media_receiver_playing_until_stopped(self):
         tv = self.device()
         w, [native] = self.started(tv)

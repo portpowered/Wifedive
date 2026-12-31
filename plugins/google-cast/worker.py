@@ -16,6 +16,7 @@ IP address or name.
 import asyncio
 import json
 import mimetypes
+import posixpath
 import re
 import sys
 import threading
@@ -53,6 +54,10 @@ VIDEO_OUT = 0x1
 # and how long to watch media of unknown length (a live stream).
 WATCH_MARGIN_S = 600.0
 WATCH_UNKNOWN_S = 3600.0
+# Adaptive streaming manifests, by file extension. Python's own table differs
+# between versions and systems and lacks DASH, and the media receiver chooses
+# its player by this type.
+STREAM_TYPES = {".m3u8": "application/x-mpegurl", ".mpd": "application/dash+xml"}
 
 
 class Device:
@@ -202,7 +207,8 @@ def media_for(body: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
     offset = body.get("offsetInMilliseconds", 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise RpcError(INVALID_PARAMS, "offsetInMilliseconds must be a whole number of milliseconds, 0 or more")
-    content_type = mimetypes.guess_type(parts.path)[0] or "audio/mpeg"
+    extension = posixpath.splitext(parts.path)[1].lower()
+    content_type = STREAM_TYPES.get(extension) or mimetypes.guess_type(parts.path)[0] or "audio/mpeg"
     media: Dict[str, Any] = {
         "contentId": uri,
         "contentType": content_type,

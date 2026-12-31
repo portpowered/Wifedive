@@ -71,6 +71,7 @@ Without a daemon, each command starts the plugin, finds the devices, runs and st
 
 - `play`, `pause` and `stop` act on whatever is playing, also when it was started from a phone. `play` and `pause` with nothing playing fail with `CONFLICT` and send nothing; `stop` with nothing playing succeeds. `stop` on an app that plays nothing, such as a game, closes the app.
 - `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver. Once it has ended, the device reports `STOPPED`, and the Default Media Receiver stays on its idle screen until you `stop` it, unless `close_when_done` is set.
+- `play-uri` also plays a video stream on a device with a screen: HLS (an address whose path ends in `.m3u8`), DASH (`.mpd`) or a file such as `.mp4`. For a live one, add `"sourceType": "LIVE_STREAM"`. The kind is taken from the end of the path; an address with no known ending is loaded as MP3 audio. The server of an HLS or DASH stream must allow requests from other sites (CORS), or the Default Media Receiver refuses it.
 - A device with a fixed volume, such as one connected to an amplifier over optical, has no `speaker` interface.
 
 ### Going back to the home screen
